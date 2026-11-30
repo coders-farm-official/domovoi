@@ -19,7 +19,9 @@ chooses an Official album) and the ids are stored.
 front cover there, the same for the release group. The archive answers
 with a redirect to its storage on archive.org; each hop is checked by the
 outbound gate (``domovoi.net_safety``, on an ``egress`` client) and at most
-:data:`MAX_IMAGE_BYTES` are read. Only a JPEG or PNG is kept. What leaves
+:data:`MAX_IMAGE_BYTES` are read (a larger answer falls through to the
+next copy). Only a JPEG or PNG that decodes whole, at a cover's size, is
+kept (``cover_art_writer.check_cover_image``). What leaves
 the house: the album's MusicBrainz id, and the client's User-Agent.
 
 **What is done with it** (``domovoi/cover_art_writer.py``):
@@ -33,8 +35,12 @@ the house: the album's MusicBrainz id, and the client's User-Agent.
   in Domovoi's cover folder and the dashboard shows it when the file has no
   art of its own (``cached``).
 * A folder Domovoi may not write, a file that changed meanwhile, a copy
-  that didn't verify: the file is left as it was and the reason recorded
-  (``skipped``).
+  that didn't verify, a tag the writer can't read to its end: the file is
+  left as it was and the reason recorded (``skipped``).
+* A write that raised an error nobody planned for (a file that breaks the
+  tag reader, a full disk): ``skipped`` with :data:`FAILED_NOTE`, the queue
+  moves on, and the track is asked again after :data:`FAILED_RETRY_DAYS`
+  days, never on the next tick (R7-MEDIA2-4).
 * The archive has nothing: the file is left exactly as it was and ``no
   art available`` is recorded; asked again only after
   :data:`NO_ART_RETRY_DAYS` days, or after "Rescan library" clears it.
@@ -68,7 +74,15 @@ log = logging.getLogger(__name__)
 
 BATCH_SIZE = 10
 NO_ART_RETRY_DAYS = 30
-MAX_IMAGE_BYTES = 8 * 1024 * 1024
+#: A track whose write raised an error nobody planned for is tried again
+#: after this many days, not on the next tick (R7-MEDIA2-4).
+FAILED_RETRY_DAYS = 7
+#: The note that marks such a track (the retry above matches on it).
+FAILED_NOTE = "the write failed"
+#: Largest answer read from the archive (R7-MEDIA2-5: was 8 MiB; the
+#: 1200-pixel covers are a few hundred kilobytes). A larger 1200-pixel
+#: copy falls through to the 500-pixel one.
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
 FETCH_TIMEOUT_SEC = 20.0
 REQUEST_INTERVAL_SEC = 1.0
 PAUSE_AFTER_ERROR_SEC = 300.0
@@ -137,8 +151,8 @@ async def fetch_front(release_id: str | None, release_group_id: str | None) -> t
     """``(image, mime, kind, id)`` of the first front cover the archive has,
     None when it has none (404s only). Raises :class:`ArchiveUnavailable`
     when it couldn't be asked."""
-    from domovoi import net_safety
-    from domovoi.cover_art_writer import sniff_image
+    from domovoi import executors, net_safety
+    from domovoi.cover_art_writer import CoverWriteSkipped, check_cover_image
 
     for kind, mbid, url in candidate_urls(release_id, release_group_id):
         if not allowed():
@@ -156,7 +170,10 @@ async def fetch_front(release_id: str | None, release_group_id: str | None) -> t
                 await client.aclose()
         except egress.InternetTurnedOff as e:
             raise ArchiveUnavailable("internet turned off") from e
-        except Exception as e:  # noqa: BLE001 — the line, the gate, a too-large answer
+        except net_safety.ResponseTooLarge:
+            # Not a cover Domovoi writes: the smaller copy, or the next id.
+            continue
+        except Exception as e:  # noqa: BLE001 — the line, the gate
             raise ArchiveUnavailable(type(e).__name__) from e
         finally:
             await asyncio.sleep(REQUEST_INTERVAL_SEC)
@@ -166,8 +183,12 @@ async def fetch_front(release_id: str | None, release_group_id: str | None) -> t
             raise ArchiveUnavailable(f"HTTP {result.status_code}")
         if result.status_code != 200:
             continue
-        mime = sniff_image(result.content)
-        if mime is None:
+        # Decoded before anything is embedded (R7-MEDIA2-5): a real JPEG
+        # or PNG of a cover's size, not just its first bytes.
+        try:
+            mime = await executors.run("pictures", check_cover_image, result.content)
+        except CoverWriteSkipped as e:
+            log.info("cover art: the archive's picture for %s %s was refused (%s)", kind, mbid, e)
             continue
         return result.content, mime, kind, mbid
     return None
@@ -214,6 +235,12 @@ def _embedded_any(path: Path) -> bool:
     return False
 
 
+def failed_note(e: BaseException) -> str:
+    """The note for a write that raised an error nobody planned for: the
+    track is ``skipped`` and asked again after :data:`FAILED_RETRY_DAYS`."""
+    return f"{FAILED_NOTE} ({type(e).__name__}); Domovoi tries again in {FAILED_RETRY_DAYS} days"[:300]
+
+
 def apply_cover(track_id: int, file_path: str, image: bytes, mime: str) -> dict[str, Any]:
     """Blocking: write (or cache) ``image`` for one track and say what
     happened: ``{"state", "note", "snapshot_path", "had_art", "created_tag",
@@ -237,12 +264,16 @@ def apply_cover(track_id: int, file_path: str, image: bytes, mime: str) -> dict[
             return out
         from domovoi.cover_art_writer import remove_cached_cover
 
-        remove_cached_cover(track_id)
-        dest = cache_path_for(track_id, mime)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(dest.suffix + ".tmp")
-        tmp.write_bytes(image)
-        tmp.replace(dest)
+        try:
+            remove_cached_cover(track_id)
+            dest = cache_path_for(track_id, mime)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(dest.suffix + ".tmp")
+            tmp.write_bytes(image)
+            tmp.replace(dest)
+        except Exception as e:  # noqa: BLE001 — a full disk: recorded, the queue moves on
+            out["note"] = failed_note(e)
+            return out
         out.update(state="cached", cache_path=str(dest),
                    note="Domovoi doesn't write this kind of file; shown from Domovoi's own copy")
         return out
@@ -257,6 +288,10 @@ def apply_cover(track_id: int, file_path: str, image: bytes, mime: str) -> dict[
         return out
     except OSError as e:
         out["note"] = f"couldn't write the file: {e.strerror or e}"[:300]
+        return out
+    except Exception as e:  # noqa: BLE001 — a file nobody planned for: recorded, never a stall
+        log.warning("cover art: writing track %s raised %s", track_id, type(e).__name__)
+        out["note"] = failed_note(e)
         return out
     out.update(state="written", snapshot_path=res.snapshot_path, had_art=res.had_art,
                created_tag=res.created_tag, size=res.size, mtime_ns=res.mtime_ns)
@@ -279,6 +314,8 @@ _DUE_SQL = text(f"""
       AND t.enrich_outcome IN ({", ".join(f"'{o}'" for o in CONFIRMED_OUTCOMES)})
       AND (c.track_id IS NULL
            OR (c.state = 'no_art' AND c.checked_at < now() - make_interval(days => :retry))
+           OR (c.state = 'skipped' AND starts_with(c.note, CAST(:failed AS text))
+               AND c.checked_at < now() - make_interval(days => :failed_retry))
            OR (c.state IN ('written', 'same', 'cached')
                AND c.source_id IS DISTINCT FROM t.musicbrainz_release_id
                AND c.source_id IS DISTINCT FROM t.musicbrainz_release_group_id))
@@ -385,6 +422,7 @@ class LibraryCoverArt(Worker):
         async with session_scope() as s:
             rows = (await s.execute(_DUE_SQL, {
                 "retry": NO_ART_RETRY_DAYS, "after": self._after, "n": BATCH_SIZE,
+                "failed": FAILED_NOTE, "failed_retry": FAILED_RETRY_DAYS,
             })).all()
         if not rows:
             self._after = 0
@@ -431,8 +469,12 @@ class LibraryCoverArt(Worker):
             image, mime, kind, sid = found
             from domovoi import executors
 
-            outcome = await executors.run("tags", apply_cover, int(row.id), str(row.file_path),
-                                          image, mime)
+            try:
+                outcome = await executors.run("tags", apply_cover, int(row.id), str(row.file_path),
+                                              image, mime)
+            except Exception as e:  # noqa: BLE001 — R7-MEDIA2-4: one file never stalls the queue
+                log.warning("cover art: track %s: %s", row.id, type(e).__name__)
+                outcome = {"state": "skipped", "note": failed_note(e)}
             await _record(int(row.id), outcome, kind, sid)
             result[outcome["state"] if outcome["state"] in result else "skipped"] += 1
             self._after = int(row.id)

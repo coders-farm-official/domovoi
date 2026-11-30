@@ -15,6 +15,7 @@ Many rows below name a fix that came with a particular version. If your Domovoi 
 - [Wake-word training](#wake-word-training)
 - [Rooms with several satellites](#rooms-with-several-satellites)
 - [Music won't play](#music-wont-play)
+- [Song names missing from files Domovoi added a cover to](#song-names-missing-from-files-domovoi-added-a-cover-to)
 - [Acquisitions / downloads stuck](#acquisitions--downloads-stuck)
 - [Everything offline, dashboard up](#everything-offline-dashboard-up)
 - [Chat can't answer](#chat-cant-answer)
@@ -177,6 +178,49 @@ which one **speaks for the room**.
 | Uploaded files don't appear in the library | Index hasn't caught up | Uploads land in `MUSIC_DIR/uploads/` and a reindex is triggered after upload; give the indexer a moment, then check the core log |
 | Music stopped in every room after an update or a restart; plays answer "I couldn't reach the music player." | The rooms' music players failed to start. Usually an empty `podcasts` or `audiobooks` folder was deleted from the music folder (it looks like clutter, but the players need it) | Put the empty folder back, then restart Domovoi (Settings → System → About & updates). Current versions recover by themselves; the details are under [Music: on the server](#music-on-the-server) |
 | One room's music never starts, other rooms fine | That room's music player on the server is unhealthy | Restart Domovoi; if it stays silent, see [Music: on the server](#music-on-the-server) |
+
+### Song names missing from files Domovoi added a cover to
+
+From 1.3.0 until 1.5.0, writing a Cover Art Archive cover into an MP3
+could drop part of the file's tag. When the tag held a frame the writer
+didn't know (old iTunes and other taggers wrote such frames), or an
+ID3v2.4 tag whose frame sizes it read the wrong way, the writer kept only
+the frames it had read: the title, artist, album, lyrics, ReplayGain,
+chapters or anything else behind that point were gone from the file.
+Domovoi's library usually still shows the names it read before the write
+(a rescan of a changed file can have replaced them with names from the
+file name); other players and phones read what is left in the file. FLAC
+files and files in other formats were never affected, and nothing was
+affected unless "Cover art from the Cover Art Archive" was on (it is on by
+default when the internet answer is Yes or Sometimes). 1.5.0 writes a
+file only when its whole tag reads one way only, skips the rest, and
+checks every write frame by frame.
+
+**Check your library.** Signed in as admin on the dashboard, open Music →
+Tools → Cover art and press **Check files**. The check runs on the server
+(one at a time; you can leave the page and come back) and lists the files
+Domovoi wrote a cover into whose tag now lacks a title, artist or album
+the library still has, or a year or genre the library once read from that
+file, with a count per folder and the names the library has for each. It
+changes nothing. On the server you can run the same check:
+`python -m domovoi.cover_art_check` (add `--json` for everything; inside
+the WSL distro on Windows).
+
+**What it can't see.** Lost lyrics, ReplayGain, chapters, comments or
+track numbers from a write before 1.5.0: Domovoi never kept those, so only
+a backup shows whether a file had them. If you have a backup from before
+Domovoi's cover writes, compare the files the check lists against it, and
+the rest of the folders it names.
+
+**What can be restored.** For writes before 1.5.0 Domovoi kept only the
+pictures it replaced (**Undo** still puts those back), not the rest of the
+tag, so it can't put lost frames back into the files itself. Restore the
+listed files from a backup, or type the names back in with a tag editor,
+using the names the check lists. A file whose tag never held a name (its
+title came from the file name or from song recognition) shows up too, so
+compare before you change anything. From 1.5.0 Domovoi keeps each written
+file's whole original tag: Undo puts it back when nobody changed the tag
+since, and the check lists any frame of it the file no longer has.
 
 ### Acquisitions / downloads stuck
 
