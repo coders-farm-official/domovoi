@@ -65,7 +65,12 @@ class RemoveHttpError(val status: Int, val body: String, val retryAfter: String?
  * it, and throws when it can't ([IdentityAdmission]). Injected so tests can
  * say either.
  */
-class ServerRemove(private val api: ApiClient, private val admit: (HttpUrl) -> Unit) {
+class ServerRemove(
+    private val api: ApiClient,
+    private val admit: (HttpUrl) -> Unit,
+    /** This phone's device id at the server: the sign-in is bound to it (core-0189). */
+    private val deviceId: () -> String? = { null },
+) {
 
     /** Whether the server asks for the admin password at all (an open
      *  read). True when it can't be told: then the password is asked for. */
@@ -136,6 +141,7 @@ class ServerRemove(private val api: ApiClient, private val admit: (HttpUrl) -> U
         val body = buildJsonObject {
             put("password", password)
             put("label", SESSION_LABEL)
+            com.domovoi.app.net.signInDeviceId(deviceId())?.let { put("device_id", it) }
         }
         val reply = send("POST", "/api/auth/login", body.toString(), null)
         val raw = runCatching {

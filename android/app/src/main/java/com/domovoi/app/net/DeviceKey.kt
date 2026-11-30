@@ -68,6 +68,9 @@ object DeviceKeyRoutes {
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
     private val EXACT = setOf(
+        // An admin sign-in is bound to the phone its key proves (core-0189).
+        "/api/auth/login",
+        "/api/auth/setup",
         "/api/music/play",
         "/api/music/play-playlist",
         "/api/music/play-track",

@@ -623,16 +623,23 @@ sealed interface AnswerOutcome {
 
 const val ANSWER_CLOSED = "Already answered, or it ran out of time."
 
-/** What a refused answer means (the 409 said plainly). */
+/** What a refused answer means: a 409 (`claim_request_closed`: answered
+ *  elsewhere, cancelled, run out, or the asking row no longer the person's)
+ *  in the house's own plain words. */
 fun answerOutcome(e: ApiException): AnswerOutcome {
     val code = refusalCode(e.body)
     val detail = refusalDetail(e.body)
     return when {
-        e.status == 409 -> AnswerOutcome.Closed(ANSWER_CLOSED)
+        e.status == 409 -> AnswerOutcome.Closed(detail?.replaceFirstChar { it.uppercase() }?.let { if (it.endsWith(".")) it else "$it." } ?: ANSWER_CLOSED)
         code == ClaimCodes.CODE_MISMATCH -> AnswerOutcome.WrongCode(detail ?: "That code doesn’t match.")
         else -> AnswerOutcome.Refused(detail ?: failureText("answer", e))
     }
 }
+
+/** Whether the card offers "Yes": always, but for a key replacement whose
+ *  key is alive (`admin_only`), which only a live admin Bearer may approve
+ *  (anyone else gets `claim_needs_admin`). */
+fun approvalYesShown(q: ApprovalRequest, liveAdmin: Boolean): Boolean = !q.adminOnly || liveAdmin
 
 /**
  * The person this phone may approve for at its server: the one it holds,

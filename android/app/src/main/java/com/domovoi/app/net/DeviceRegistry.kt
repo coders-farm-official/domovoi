@@ -140,7 +140,7 @@ fun rememberDeviceAnswer(book: ClaimBook, server: String, answer: JsonObject) {
     // phone, so this is the same forget, harmless twice. Its `refresh:
     // "full"` needs nothing: the identity change runs the one blocking
     // refresh (net/PersonScope.kt), never a second.
-    if (ownerChangeFlags(answer).adminEnded) AdminSessions.forgetAll(dropGrants = true)
+    if (ownerChangeFlags(answer).adminEnded) AdminSessions.ownerChanged()
 }
 
 /** A claim collected from an approved request ([answer]: its device row

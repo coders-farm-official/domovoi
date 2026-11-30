@@ -113,7 +113,7 @@ class OwnerChangeTest {
         assertTrue(app.contains("settle = { player.settleForPersonChange() }"))
         val hook = app.substringAfter("prefs.personScope.onChange { old, new ->").substringBefore("clearPersonCaches(appContext)")
         assertTrue("an owner change does not end the admin sign-in",
-            hook.contains("PersonScope.personLeft(old, new)") && hook.contains("AdminSessions.forgetAll(dropGrants = true)"))
+            hook.contains("PersonScope.personLeft(old, new)") && hook.contains("AdminSessions.ownerChanged()"))
         val notice = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/settings/ReconnectNotice.kt").readText()
         assertTrue("Start fresh skips the blocking refresh", notice.contains("app.refreshForPerson(name) { startFreshOnThisPhone(app) }"))
         val player = repoFile("android/app/src/main/java/com/domovoi/app/player/PlayerController.kt").readText()

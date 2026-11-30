@@ -291,15 +291,27 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
     var typing by remember { mutableStateOf<ApprovalRequest?>(null) }
     val replaceAsks by app.keyReplaceAsks.collectAsState()
 
+    // A live admin Bearer (not a day kept for later): the only yes a key
+    // still in use takes (`admin_only`).
+    val adminState by app.admin.state.collectAsState()
+    val liveAdmin = (adminState as? AdminSession.State.SignedIn)?.server
+        ?.let { ServerCredentials.normalize(it) == ServerCredentials.normalize(server) } == true
+
     fun answer(q: ApprovalRequest, yes: Boolean, code: String? = null) {
         busy = q.id
         app.scope.launch {
+            val idHeader = mapOf(com.domovoi.app.net.DEVICE_ID_HEADER to app.prefs.deviceId)
             val out = try {
-                app.api.post(
-                    "/api/claim-requests/${q.id}/answer", answerBody(yes, code),
-                    headers = mapOf(com.domovoi.app.net.DEVICE_ID_HEADER to app.prefs.deviceId), onlyTo = server,
-                )
+                if (yes && q.adminOnly) {
+                    app.admin.call { h, srv ->
+                        app.api.post("/api/claim-requests/${q.id}/answer", answerBody(true, code), headers = idHeader + h, onlyTo = srv)
+                    }
+                } else {
+                    app.api.post("/api/claim-requests/${q.id}/answer", answerBody(yes, code), headers = idHeader, onlyTo = server)
+                }
                 AnswerOutcome.Done
+            } catch (e: AdminSession.NotSignedIn) {
+                AnswerOutcome.Refused("Only an admin (signed in) can say yes to this one.")
             } catch (e: ApiException) {
                 answerOutcome(e)
             } catch (e: Exception) {
@@ -326,7 +338,7 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
                 text = approvalCardText(q, person?.name.orEmpty()),
                 detail = approvalDetail(q),
             ) {
-                if (!q.adminOnly) {
+                if (com.domovoi.app.net.approvalYesShown(q, liveAdmin)) {
                     Button(enabled = busy != q.id, onClick = { if (q.replacesKey) typing = q else answer(q, true) }) { Text("Yes") }
                 }
                 OutlinedButton(enabled = busy != q.id, onClick = { answer(q, false) }) { Text("No") }

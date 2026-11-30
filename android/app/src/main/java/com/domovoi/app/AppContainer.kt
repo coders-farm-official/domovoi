@@ -406,7 +406,7 @@ class AppContainer(context: Context) {
             // claim on a phone that was nobody's) ends the admin sign-in,
             // the hour's session and the kept day grant alike.
             if (com.domovoi.app.net.PersonScope.personLeft(old, new)) {
-                com.domovoi.app.net.AdminSessions.forgetAll(dropGrants = true)
+                com.domovoi.app.net.AdminSessions.ownerChanged()
                 // "Who's using this phone?" asks the next person, whatever
                 // the last one said to it.
                 prefs.setWhoSnooze(old.server, null)

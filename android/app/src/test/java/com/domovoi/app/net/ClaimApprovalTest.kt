@@ -373,7 +373,18 @@ class ClaimApprovalTest {
         val swap = approvals(card(kind = "device_key", replaces = true)).single()
         assertTrue(approvalCardText(swap, "Sam").contains("Yes signs out the device called Pixel 8"))
         assertEquals("To say yes, type the 4-digit code the asking device shows.", approvalDetail(swap))
-        assertTrue(approvalDetail(approvals(card(kind = "device_key", replaces = true, adminOnly = true)).single())!!.contains("only an admin"))
+        val alive = approvals(card(kind = "device_key", replaces = true, adminOnly = true)).single()
+        assertTrue(approvalDetail(alive)!!.contains("only an admin"))
+        assertEquals("Yes signs out the device called Pixel 8 that uses this key now.",
+            approvalCardText(swap, "Sam").substringAfter("as Sam’s. "))
+        assertNull("the code is never on the card", swap.matchCode)
+        // admin_only: "No" alone, unless this phone holds a live admin Bearer.
+        assertFalse(approvalYesShown(alive, liveAdmin = false))
+        assertTrue(approvalYesShown(alive, liveAdmin = true))
+        assertTrue(approvalYesShown(swap, liveAdmin = false))
+        // The holder's "No, keep mine" is a plain no, sent with its own key.
+        assertTrue(DeviceKeyRoutes.carries("/api/claim-requests/$rid/answer"))
+        assertEquals("Someone asked to replace this phone’s key.", KEY_REPLACE_TITLE)
         assertEquals(buildJsonObject { put("answer", "yes"); put("code", "4821") }, answerBody(true, " 4821 "))
         assertEquals(buildJsonObject { put("answer", "no") }, answerBody(false, "4821"))
         // Not this phone's own, not one answered here, not one run out; junk ids dropped.
@@ -385,8 +396,12 @@ class ClaimApprovalTest {
     }
 
     @Test fun anAnswerAfterAnotherIsSaidPlainly() {
-        assertEquals(AnswerOutcome.Closed(ANSWER_CLOSED), answerOutcome(refusal(409,
+        assertEquals(AnswerOutcome.Closed("This request was already answered, cancelled, or ran out of time."), answerOutcome(refusal(409,
             """{"detail":"this request was already answered, cancelled, or ran out of time","code":"claim_request_closed"}""")))
+        // The asking row is no longer the person's (or its key changed): said plainly too.
+        assertEquals(AnswerOutcome.Closed("This phone or browser's key or person changed since it asked: ask again."), answerOutcome(refusal(409,
+            """{"detail":"this phone or browser's key or person changed since it asked: ask again","code":"claim_request_closed"}""")))
+        assertEquals(AnswerOutcome.Closed(ANSWER_CLOSED), answerOutcome(refusal(409, "")))
         assertTrue(answerOutcome(refusal(403, """{"detail":"type the 4-digit code","code":"claim_code_mismatch"}""")) is AnswerOutcome.WrongCode)
         assertTrue(answerOutcome(refusal(403, """{"detail":"only one of Sam's own phones","code":"claim_not_approver"}""")) is AnswerOutcome.Refused)
     }
