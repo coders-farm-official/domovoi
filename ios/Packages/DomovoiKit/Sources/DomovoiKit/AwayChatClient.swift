@@ -345,6 +345,39 @@ enum AwayLog {
         let said = known.contains(code) ? code : "other"
         logger.notice("away chat: the house answered ERR \(said, privacy: .public)")
     }
+
+    /// The house's signed checks (R7-TOR-1): ``AwaySigned/Failure``'s codes
+    /// only, never a key, an onion or an id.
+    private static func failure(_ code: String) -> String {
+        AwaySigned.Failure(rawValue: code)?.rawValue ?? "other"
+    }
+
+    /// An enrolment's answer didn't hold up and nothing was kept.
+    static func setUpRefused(_ code: String) {
+        let said = failure(code)
+        logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// A status couldn't be checked: not a pass, asked again later.
+    static func statusNotChecked(_ code: String) {
+        let said = failure(code)
+        logger.notice("away chat: the house's status wasn't checked (\(said, privacy: .public)); asked again later")
+    }
+
+    /// The house's signed status holds keys this phone didn't make.
+    static func statusNotOurs() {
+        logger.error("away chat: the house held keys that aren't this phone's; dropped and set up again")
+    }
+
+    /// An enrolment landed after a wipe signal, and wasn't kept.
+    static func setUpOvertaken() {
+        logger.notice("away chat: an enrolment landed after the keys were wiped; nothing kept")
+    }
+
+    /// The signed `issued_at` is far from this phone's clock: a warning only.
+    static func clockFarOff() {
+        logger.notice("away chat: the house's signed time is more than 10 minutes from this phone's clock")
+    }
 }
 
 /// The line the chat shows for anything away chat threw.

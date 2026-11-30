@@ -152,7 +152,7 @@ final class AwayCountdownTests: XCTestCase {
     func testSecondsLeftIsReadFromStatusAndEnrolAnswers() async {
         let house = FakeAwayHouse()
         let calls = AwayCalls()
-        let api = AwayEnrolApi(deviceID: { "ios-1" }) { m, p, _, _ throws(DomovoiError) in try calls.call(m, p) }
+        let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in try calls.call(m, p, b, h) }
         func status(_ json: String) async -> AwayStatus? {
             calls.answer("GET /api/away/status", json)
             return try? await api.status()
@@ -220,7 +220,7 @@ final class AwayCountdownTests: XCTestCase {
         {"onion":"\(String(repeating: "e", count: 56)).onion","port":80,"house_noise_pub":"\(AwayKeyCodec.base64url(house.key.publicKey))","proto":1,"state":"publishing","seconds_left":42}
         """)
         let hand = HandClock()
-        let api = AwayEnrolApi(deviceID: { "ios-1" }) { m, p, _, _ throws(DomovoiError) in try calls.call(m, p) }
+        let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in try calls.call(m, p, b, h) }
         let m = AwayModel(keys: AwayKeyStore(), api: api, transport: FakeAwayTransport(house: house), version: "1.5.0",
                           server: { home }, clock: hand.clock)
         await m.turnOn()

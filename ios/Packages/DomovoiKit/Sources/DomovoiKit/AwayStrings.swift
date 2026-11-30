@@ -40,6 +40,19 @@ public enum AwayStrings {
     public static let turnedOff = "chat from away is off"
     /// Over 32,000 code points (the home send's cap, core-0078).
     public static let tooLong = "That message is too long to send."
+    /// The house's enrolment answer didn't hold up (R7-TOR-1): unsigned, not
+    /// signed by the house this phone paired with, or not about this phone's
+    /// own keys. Nothing was kept. Shared with Android exactly.
+    public static let setUpUnsafe = "Away chat couldn't be set up safely. Try again at home."
+    /// 400 `bad_challenge` or 503 `identity_unavailable` on the enrolment:
+    /// the house can't sign an answer just now. Shared with Android exactly.
+    public static let houseBusy = "Your house is busy. Try again shortly."
+    /// The signed status showed keys this phone didn't make: they were
+    /// dropped and away chat set up again. Shared with Android exactly.
+    public static let setUpAgainForPhone = "Away chat was set up again for this phone."
+    /// Settings' button after the house enrolled keys that weren't this
+    /// phone's (and was asked to drop them). Shared with Android exactly.
+    public static let tryAgain = "Try again"
 
     /// The offer, on a profile claim, right after pairing and in Settings
     /// (core-0070, core-0092), with its two buttons.

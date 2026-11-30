@@ -461,6 +461,11 @@ public final class ShellModel {
         let api = AwayEnrolApi(deviceID: {
             let base = deviceSelf?().deviceID ?? ""
             return keys.startedOverID(for: store.serverURL) ?? base
+        }, identity: {
+            // The identity pinned for the server the call goes to (it is held
+            // to `store.serverURL`): the only key the house's signed
+            // enrolment and status are checked with (R7-TOR-1).
+            AwayEnrolApi.identityKey(store.pin(forServer: store.serverURL))
         }) { method, path, body, headers throws(DomovoiError) in
             try await client.raw(method: method, path: path, body: body, trackPairing: false, timeout: 20,
                                  headers: headers, onlyTo: store.serverURL)

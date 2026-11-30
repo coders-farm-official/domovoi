@@ -10,11 +10,18 @@ final class AwayCalls: @unchecked Sendable {
     let lock = NSLock()
     var seen: [String] = []
     var answers: [String: Result<Data, DomovoiError>] = [:]
+    /// Signs the answers as the house does (R7-TOR-1); `house.signs = false`
+    /// for an unsigned one.
+    let house = AwaySigningHouse()
 
-    func call(_ m: String, _ p: String) throws(DomovoiError) -> Data {
-        lock.lock(); defer { lock.unlock() }
-        seen.append("\(m) \(p)")
-        return try (answers["\(m) \(p)"] ?? .success(Data("{}".utf8))).get()
+    /// Seen and answered by route (the status's `?challenge=` aside).
+    func call(_ m: String, _ p: String, _ b: Data? = nil, _ h: [String: String] = [:]) throws(DomovoiError) -> Data {
+        let route = AwaySigningHouse.query(p).path
+        lock.lock()
+        seen.append("\(m) \(route)")
+        let answer = answers["\(m) \(route)"] ?? .success(Data("{}".utf8))
+        lock.unlock()
+        return house.process(m, p, b, h, answer: try answer.get())
     }
 
     func answer(_ key: String, _ json: String) {
@@ -27,7 +34,9 @@ func awayModel(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), call
                stopDelay: Double = 0.05, readyRetry: Double = 0.02,
                directories: AwayTorDirectories? = nil) -> (AwayModel, FakeAwayTransport) {
     let transport = FakeAwayTransport(house: house)
-    let api = AwayEnrolApi(deviceID: { "ios-1" }) { m, p, _, _ throws(DomovoiError) in try calls.call(m, p) }
+    let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in
+        try calls.call(m, p, b, h)
+    }
     let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { home },
                       stopDelay: stopDelay, directories: directories, readyRetry: readyRetry)
     return (m, transport)

@@ -380,6 +380,14 @@ public final class AwayModel {
     public private(set) var status: AwayStatus?
     /// Bumped when the keys come or go, so a view re-reads ``enrolled``.
     public private(set) var keysTick = 0
+    /// The house enrolled keys that weren't this phone's (and was asked to
+    /// drop them): Settings' button says "Try again".
+    public private(set) var retryOffered = false
+    /// The server whose signed status (or enrolment) proved, in this run of
+    /// the app, that the house holds this phone's own keys. Until then each
+    /// visit home asks again (R7-TOR-1 §4): an answer that couldn't be
+    /// checked is never a pass.
+    private var keysChecked: String?
 
     public init(keys: AwayKeyStore, api: AwayEnrolApi, transport: any AwayTransport, version: String,
                 server: @MainActor @escaping () -> String, clock: AwayClock = .system,
@@ -473,29 +481,51 @@ public final class AwayModel {
         busy = true
         line = nil
         defer { busy = false }
+        _ = await enrol(at: at)
+    }
+
+    /// One enrolment at `at`, kept only once the house's signed answer has
+    /// checked out (``AwayEnrolApi/enrollment(server:)``) and nothing wiped
+    /// the keys while it was on its way. True when it was kept.
+    private func enrol(at: String) async -> Bool {
+        retryOffered = false
+        // Read BEFORE the request (R7-TOR-1 delta item 5): the token going,
+        // a start-over or a server switch while it is on its way moves this,
+        // and then nothing is kept.
+        let wipes = keys.wipeCount
         do {
             let answer = try await api.enrollment(server: at)
             let enrolment = answer.enrolment
             // The person moved to another house meanwhile: nothing is kept
             // (the house's copy is replaced by the next enrolment there).
-            if enrolment.server != ServerCredentials.normalize(server()) { return }
+            if enrolment.server != ServerCredentials.normalize(server()) { return false }
+            if keys.wipeCount != wipes {
+                AwayLog.setUpOvertaken()
+                return false
+            }
             if !keys.keep(enrolment) {
                 line = AwayStrings.somethingWrong
-                return
+                return false
             }
+            // Ours, signed just now.
+            keysChecked = enrolment.server
             // The answer's own state (B1): the first "starting" or
             // "publishing" window is said, here and in the chat away.
             keys.noteState(answer.state, server: at)
-            let s = AwayStatus(house: "on", enrolled: true, state: answer.state, secondsLeft: answer.secondsLeft)
+            let s = AwayStatus(house: "on", enrolled: true, state: answer.state, secondsLeft: answer.secondsLeft,
+                               keys: .ours)
             controller.noteSecondsLeft(s.gettingReady ? s.secondsLeft : nil)
             status = s
             keysMoved()
             line = statusLine(s)
+            return true
         } catch {
             line = error.line
+            if case .notOurKeys = error { retryOffered = true }
             if error == .awayOff || error == .internetOff {
                 status = AwayStatus(house: error == .awayOff ? "away_off" : "internet_off", enrolled: false, state: nil)
             }
+            return false
         }
     }
 
@@ -543,15 +573,22 @@ public final class AwayModel {
 
     // MARK: the house's word
 
-    /// The phone is home: when a connect met silence since, or Settings is
-    /// open, ask the house why (§8 item 8). Not enrolled any more: the keys
-    /// go, and Settings says so and offers it again.
+    /// The phone is home: when a connect met silence since, Settings is
+    /// open, or the house's signed status hasn't yet shown, in this run of
+    /// the app, that it holds this phone's own keys, ask the house (§8 item 8,
+    /// R7-TOR-1 §4). Not enrolled any more: the keys go, and Settings says so
+    /// and offers it again. Enrolled with keys that aren't this phone's,
+    /// signed by the house: they are dropped at the house and away chat is
+    /// set up again. Enrolled but not signed, or not checking out: not
+    /// checked, asked again next time, and never set up again on that alone.
     public func checkAtHome(force: Bool = false) async {
         let at = server()
         guard atHome, !ServerCredentials.isBlank(at) else { return }
-        guard force || keys.needsRecheck(at) else { return }
+        let mine = keys.enrolment(for: at)
+        let unchecked = mine != nil && keysChecked != ServerCredentials.normalize(at)
+        guard force || keys.needsRecheck(at) || unchecked else { return }
         do {
-            let s = try await api.status()
+            let s = try await api.status(mine: mine)
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
             keys.clearRecheck()
@@ -562,9 +599,44 @@ public final class AwayModel {
                 keysMoved()
             }
             line = statusLine(s)
+            switch s.keys {
+            case .ours:
+                keysChecked = ServerCredentials.normalize(at)
+            case .notOurs:
+                guard mine != nil, keys.enrolment(for: at) == mine else { return }
+                await setUpAgain(at: at)
+            case .notChecked:
+                // Never a pass, whatever an earlier answer proved: asked
+                // again at the next visit home.
+                keysChecked = nil
+            case .none:
+                break
+            }
         } catch {
             // Not answered: asked again next time.
         }
+    }
+
+    /// The house's signed status holds keys this phone didn't make (an
+    /// impostor's, R7-TOR-1 §4): drop them at the house, wipe this phone's
+    /// (the house no longer holds them), and enrol again.
+    private func setUpAgain(at: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        AwayLog.statusNotOurs()
+        keysChecked = nil
+        do {
+            try await api.unenroll()
+        } catch {
+            // Asked again at the next visit home: the keys stay until the
+            // house has dropped the impostor's.
+            return
+        }
+        keys.wipe(server: at)
+        keysMoved()
+        guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at), atHome else { return }
+        if await enrol(at: at) { line = AwayStrings.setUpAgainForPhone }
     }
 
     /// What Settings runs while it is on screen: the house's word now, and
@@ -596,6 +668,8 @@ public final class AwayModel {
         line = nil
         status = nil
         offerUp = false
+        retryOffered = false
+        keysChecked = nil
         keysMoved()
     }
 }

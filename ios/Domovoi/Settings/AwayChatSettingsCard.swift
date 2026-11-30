@@ -47,7 +47,9 @@ struct AwayChatSettingsCard: View {
                 Button(AwayStrings.turnOff) { Task { await away.turnOff() } }
                     .frame(minHeight: 44)
             } else {
-                Button(AwayStrings.turnOn) { Task { await away.turnOn() } }
+                // "Try again" after the house enrolled keys that weren't
+                // this phone's and was asked to drop them (R7-TOR-1).
+                Button(away.retryOffered ? AwayStrings.tryAgain : AwayStrings.turnOn) { Task { await away.turnOn() } }
                     .frame(minHeight: 44)
             }
         }
