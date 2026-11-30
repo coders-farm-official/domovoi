@@ -619,21 +619,55 @@ def _safe_wake_slug(raw: object) -> str | None:
     return None
 
 
-def _effective_wake_word(cfg: "Config") -> str:
-    """The wake word this satellite should listen for: the runtime sidecar
-    slug if present (a model pushed from the dashboard), else the configured
-    ``[wake] wake_word``. The openWakeWord prediction dict is keyed by the
-    loaded model's STEM, so this value MUST equal the stem of whatever model
-    `_effective_wake_model_path` loads — both derive from the same sidecar
-    slug. Mirrors `_effective_voice`."""
+def _wake_slug_loadable(slug: str) -> bool:
+    """Whether this device can load ``slug``: its ``<slug>.onnx`` is in the
+    cache, or it is one of openWakeWord's own words (loaded by name).
+    Anything else fails the model load, and with it every start
+    (security review R7F-SAT-1)."""
     try:
-        if WAKE_SIDECAR.is_file():
-            slug = _safe_wake_slug(WAKE_SIDECAR.read_text(encoding="utf-8"))
-            if slug:
-                return slug
+        if (WAKE_MODELS_DIR / f"{slug}.onnx").is_file():
+            return True
     except (OSError, ValueError):
         pass
-    return cfg.wake_word
+    return slug in _STOCK_WAKE_WORDS
+
+
+# Sidecar slugs already reported as unloadable: one warning each per run,
+# not one per hello.
+_WARNED_UNLOADABLE_WAKE: set[str] = set()
+
+
+def _sidecar_wake_slug() -> str | None:
+    """The pushed wake word in WAKE_SIDECAR, when it is one this device can
+    load; None when there is none or it can't (logged once: the configured
+    word is used instead)."""
+    try:
+        if not WAKE_SIDECAR.is_file():
+            return None
+        slug = _safe_wake_slug(WAKE_SIDECAR.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not slug:
+        return None
+    if not _wake_slug_loadable(slug):
+        if slug not in _WARNED_UNLOADABLE_WAKE:
+            _WARNED_UNLOADABLE_WAKE.add(slug)
+            log.warning("wake word %r was pushed, but there is no model for it in %s; "
+                        "listening for the configured wake word instead", slug, WAKE_MODELS_DIR)
+        return None
+    return slug
+
+
+def _effective_wake_word(cfg: "Config") -> str:
+    """The wake word this satellite should listen for: the runtime sidecar
+    slug if present (a model pushed from the dashboard) AND loadable here,
+    else the configured ``[wake] wake_word``. The openWakeWord prediction
+    dict is keyed by the loaded model's STEM, so this value MUST equal the
+    stem of whatever model `_effective_wake_model_path` loads — both derive
+    from `_sidecar_wake_slug`. A pushed word with no model (a model download
+    that failed, an injected frame) falls back to the configured word, so
+    the device still starts (R7F-SAT-1). Mirrors `_effective_voice`."""
+    return _sidecar_wake_slug() or cfg.wake_word
 
 
 def _effective_wake_model_path(cfg: "Config") -> str | None:
@@ -642,16 +676,18 @@ def _effective_wake_model_path(cfg: "Config") -> str | None:
     file exists, else the configured ``[wake] wake_word_model_path``, else
     None (→ openWakeWord loads the named built-in). Returns a str path (the
     openWakeWord loader takes a path string). Mirrors `_effective_voice`'s
-    precedence: a dashboard-pushed model overrides the TOML."""
-    try:
-        if WAKE_SIDECAR.is_file():
-            slug = _safe_wake_slug(WAKE_SIDECAR.read_text(encoding="utf-8"))
-            if slug:
-                model = WAKE_MODELS_DIR / f"{slug}.onnx"
-                if model.is_file():
-                    return str(model)
-    except (OSError, ValueError):
-        pass
+    precedence: a dashboard-pushed model overrides the TOML. A pushed
+    stock word with no file here loads by name (None), never the TOML's
+    file, whose stem is another word."""
+    slug = _sidecar_wake_slug()
+    if slug:
+        model = WAKE_MODELS_DIR / f"{slug}.onnx"
+        try:
+            if model.is_file():
+                return str(model)
+        except (OSError, ValueError):
+            pass
+        return None
     if cfg.wake_word_model_path and cfg.wake_word_model_path.exists():
         return str(cfg.wake_word_model_path)
     return None
@@ -8398,6 +8434,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
         if not slug:
             log.warning("set_wake_word: no slug provided; ignoring")
             return
+        # Pull the matching <slug>.onnx into the cache FIRST, and keep the
+        # word only when this device can load it (R7F-SAT-1): a word with no
+        # model saved as the room's main word failed the model load at
+        # every start, so one push (an injected frame, or a real one whose
+        # model download failed) took the room off the house for good.
+        self._sync_wake_models()
+        if not _wake_slug_loadable(slug.strip()):
+            log.warning("set_wake_word: no model for %r in %s (the download failed, or the "
+                        "house has none); keeping the current wake word", slug, WAKE_MODELS_DIR)
+            return
         value = None
         if threshold is not None:
             value = _wake_threshold_value(threshold)
@@ -8438,10 +8484,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             "%s kept in %s instead", value, WAKE_THRESHOLD_SIDECAR)
             except OSError as e:
                 log.warning("set_wake_word: could not keep threshold %s: %s", value, e)
-        # Pull the matching <slug>.onnx into the cache BEFORE restarting, so
-        # the freshly-booted process finds it and doesn't fall back to the
-        # config wake word (which would silently never fire on this slug).
-        self._sync_wake_models()
+        # The model was mirrored above, before anything was written, so the
+        # freshly-booted process finds it.
         self._restart_service()
 
     def _sync_wake_models(self) -> None:

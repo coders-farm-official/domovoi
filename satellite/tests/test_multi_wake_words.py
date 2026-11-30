@@ -236,6 +236,7 @@ def test_a_pushed_list_is_kept_and_the_room_restarts(sidecars, monkeypatch):
     monkeypatch.setattr(sat, "_sync_wake_models", lambda: done.append("sync"), raising=False)
     monkeypatch.setattr(sat, "_restart_service", lambda: done.append("restart"), raising=False)
     monkeypatch.setattr(client, "_store_wake_threshold", lambda *a, **k: True)
+    (sidecars / "wake_models" / "domovoi_v1.onnx").write_bytes(b"model")
     sat._apply_wake_switch("domovoi_v1", None, words=[
         {"slug": "domovoi_v1", "threshold": None}, {"slug": "porch_cat", "threshold": 0.62}])
     assert (sidecars / "wake").read_text(encoding="utf-8").strip() == "domovoi_v1"
@@ -313,3 +314,87 @@ def test_extra_words_cost_little(monkeypatch):
     chunk = np.zeros(1280, dtype=np.int16)
     assert set(three.predict(chunk)) == {"hey_jarvis", "alexa", "hey_mycroft"}
     assert set(one.predict(chunk)) == {"hey_jarvis"}
+
+
+# ─── A pushed word with no model (security review R7F-SAT-1) ─────────────
+# One `set_wake_word` frame naming a word the device has no model for was
+# saved as the room's main word, and the model load then failed at every
+# start. Now the word is kept only when it can load, and a stored word that
+# can't falls back to the configured one.
+
+
+def _pusher(monkeypatch, sidecars, sync_writes: str | None = None):
+    sat = object.__new__(client.Satellite)
+    sat.cfg = _cfg()
+    done = []
+
+    def sync():
+        done.append("sync")
+        if sync_writes:
+            (sidecars / "wake_models" / f"{sync_writes}.onnx").write_bytes(b"model")
+
+    monkeypatch.setattr(sat, "_sync_wake_models", sync, raising=False)
+    monkeypatch.setattr(sat, "_restart_service", lambda: done.append("restart"), raising=False)
+    monkeypatch.setattr(client, "_store_wake_threshold", lambda *a, **k: True)
+    return sat, done
+
+
+def test_a_pushed_word_with_no_model_is_not_kept_and_nothing_restarts(sidecars, monkeypatch):
+    sat, done = _pusher(monkeypatch, sidecars)
+    sat._apply_wake_switch("zzz", 0.5)
+    assert not (sidecars / "wake").exists()
+    assert not (sidecars / "wake_words.json").exists()
+    assert not (sidecars / "wake_threshold").exists()
+    assert done == ["sync"]                       # tried the download, no restart
+    assert client._effective_wake_word(_cfg()) == "hey_jarvis"
+
+
+def test_a_pushed_word_whose_download_fails_keeps_the_current_word(sidecars, monkeypatch):
+    (sidecars / "wake").write_text("domovoi_v1\n", encoding="utf-8")
+    (sidecars / "wake_models" / "domovoi_v1.onnx").write_bytes(b"model")
+    sat, done = _pusher(monkeypatch, sidecars)          # the sync brings nothing
+    sat._apply_wake_switch("porch_cat", None)
+    assert (sidecars / "wake").read_text(encoding="utf-8").strip() == "domovoi_v1"
+    assert done == ["sync"]
+
+
+def test_a_pushed_word_the_download_brings_is_kept(sidecars, monkeypatch):
+    sat, done = _pusher(monkeypatch, sidecars, sync_writes="porch_cat")
+    sat._apply_wake_switch("porch_cat", None)
+    assert (sidecars / "wake").read_text(encoding="utf-8").strip() == "porch_cat"
+    assert done == ["sync", "restart"]
+    assert client._effective_wake_model_path(_cfg()) == str(
+        sidecars / "wake_models" / "porch_cat.onnx")
+
+
+def test_a_stock_word_needs_no_file(sidecars, monkeypatch):
+    sat, done = _pusher(monkeypatch, sidecars)
+    sat._apply_wake_switch("alexa", None)
+    assert (sidecars / "wake").read_text(encoding="utf-8").strip() == "alexa"
+    assert done == ["sync", "restart"]
+    assert client._effective_wake_word(_cfg()) == "alexa"
+    assert client._effective_wake_model_path(_cfg()) is None
+
+
+def test_a_stored_word_with_no_model_falls_back_to_the_configured_word(sidecars, monkeypatch, caplog):
+    """A device already holding such a word (from before this fix, or its
+    model deleted since) starts on the configured word, and says so once."""
+    (sidecars / "wake").write_text("zzz\n", encoding="utf-8")
+    client._WARNED_UNLOADABLE_WAKE.discard("zzz")
+    with caplog.at_level("WARNING", logger="satellite"):
+        words = client._effective_wake_words(_cfg())
+        client._effective_wake_words(_cfg())
+    assert [w["slug"] for w in words] == ["hey_jarvis"]
+    assert words[0]["path"] is None
+    assert client._effective_wake_word(_cfg()) == "hey_jarvis"
+    assert sum("no model for it" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_the_fallback_word_loads_the_configured_model_file(sidecars, monkeypatch, tmp_path):
+    own = tmp_path / "hey_jarvis.onnx"
+    own.write_bytes(b"model")
+    (sidecars / "wake").write_text("zzz\n", encoding="utf-8")
+    cfg = types.SimpleNamespace(wake_word="hey_jarvis", wake_threshold=0.7,
+                                wake_word_model_path=own)
+    assert client._effective_wake_word(cfg) == "hey_jarvis"
+    assert client._effective_wake_model_path(cfg) == str(own)
