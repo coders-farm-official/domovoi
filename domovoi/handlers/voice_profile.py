@@ -372,20 +372,20 @@ def _forget_ask(name: str) -> str:
 #: "forget me" with no voice on the turn (typed chat): nothing is deleted.
 _FORGET_NEEDS_VOICE_TEXT = (
     "I only forget someone who asks in their own voice. Say forget me to a room "
-    "or to the app's chat mic, or ask an admin to remove you in Settings, under People."
+    "or to the app's chat mic, or ask an admin to open your profile in Settings, "
+    "Household, People, and choose forget person."
 )
 
 
 def _forget_has_voice(ctx: Context) -> bool:
     """Whether "forget me" may go ahead on this turn (round 7 R7-CHAT-2): a
-    voice was heard (a satellite's turn, the phone's chat mic), or the turn
-    carries a proven admin. A typed turn never: its person is the device's
-    owner, not a voice, so a household device could otherwise delete the
-    person it is linked to."""
+    voice was heard (a satellite's turn, the phone's chat mic). A typed turn
+    never: its person is the device's owner, not a voice, so a household
+    device could otherwise delete the person it is linked to. An admin
+    forgets a person on the People page (``DELETE /api/people/{id}``), not
+    by a turn."""
     if getattr(ctx, "trigger", None) == "typed":
         return False
-    if getattr(ctx, "proven_admin", False):
-        return True
     raw = ctx.embedding_bytes
     return raw is not None and len(raw) == EMBEDDING_DIM * 4
 
@@ -3027,7 +3027,9 @@ class VoiceProfileHandler(Handler):
                 log.info("room check: person_id=%d confirmed in room=%s, learning it", person_id, room_id)
                 learn = await self._start_room_learning(
                     person_id, name, room_id, short, clips, ctx, session,
-                    claimed_by=None, lead=f"Thanks, {name}.", check_score=_score_of(data),
+                    # The check proved X's voice: X's own, so it holds X to
+                    # the room like any own sample (round 7 R7-VOICE-1).
+                    claimed_by=person_id, lead=f"Thanks, {name}.", check_score=_score_of(data),
                 )
             else:
                 learn = await self._offer_room_learning(
@@ -3187,7 +3189,7 @@ class VoiceProfileHandler(Handler):
         log.info("room check: person_id=%d said yes to learning room=%s", person_id, room_id)
         learn = await self._start_room_learning(
             person_id, name, room_id, short, clips, ctx, session,
-            claimed_by=None, lead="Great.", check_score=_score_of(data),
+            claimed_by=person_id, lead="Great.", check_score=_score_of(data),  # X's own (R7-VOICE-1)
         )
         if learn is None:
             await self._keep_offer_seed(data, ctx, session)
@@ -3814,11 +3816,11 @@ class VoiceProfileHandler(Handler):
         * ``("unverified", [])`` — nothing: the voice is not the person's own
           and claimed nothing of theirs that it matches.
         * ``("unheard", [])`` — nothing: this turn has no voice to hold
-          against the person (and no proven admin; round 7 R7-CHAT-2), or
-          the person has claimed samples and the voice is missing.
+          against the person (round 7 R7-CHAT-2), whatever their samples
+          are.
         """
         if not _forget_has_voice(ctx):
-            # No voice on the turn (and no admin): nothing to hold against
+            # No voice on the turn: nothing to hold against
             # the person, whatever their samples are (round 7 R7-CHAT-2).
             return "unheard", []
         repo = VoiceProfilesRepository(session)

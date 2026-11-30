@@ -752,6 +752,30 @@ async def test_a_learning_collection_from_a_claim_never_deletes_the_persons_samp
     assert short not in [r[0] for r in await _rows_of(priya)]
 
 
+async def test_a_room_learned_after_a_passed_check_holds_the_person_there(db_session) -> None:
+    """"Was that you, X?" proved X's voice: the room it learns is X's own
+    (claimed_by X), so its long sample holds X to the room; a claim's long
+    sample beside it does not."""
+    from domovoi.handlers.voice_profile import _CHECK_SCORE_KEY, _CLAIMED_BY_KEY, _LEARN_ROOM_KEY
+
+    priya = await _person("Priya", (PRIYA_OFFICE, "office"))
+    short = await _short_sample(priya, PRIYA_HERE, ROOM)
+    vec = np.frombuffer(await _vec(PRIYA_HERE), dtype=np.float32)
+    data = {_LEARN_ROOM_KEY: ROOM, "replace_ids": [short], "have_secs": 1.0,
+            _CLAIMED_BY_KEY: priya, _CHECK_SCORE_KEY: 0.8}
+    async with SessionLocal() as s:
+        saved = await VoiceProfileHandler()._save_learned_room(data, priya, [[_b64_embedding(vec), 6.0]], s)
+        await s.commit()
+    assert saved is not None and short not in [r[0] for r in await _rows_of(priya)]
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        rows = await repo.all_for_model(repo.EMBEDDING_MODEL_TAG, with_claims=True)
+    mine = [r for r in rows if r[0] == saved]
+    assert mine and mine[0][5] is False                       # not a claim's
+    matching = [(r[1], r[2], r[3], r[4], r[5]) for r in rows]
+    assert priya in voice_identifier.held_to_room(matching, ROOM)
+
+
 def test_a_claimed_long_sample_never_holds_the_person_to_the_room() -> None:
     blob = b"\0" * 8
     own_long = (7, blob, "kitchen", 6.0, False)

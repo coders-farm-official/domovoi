@@ -714,6 +714,8 @@ async def test_a_short_sample_rooms_bare_yes_offers_and_a_second_yes_learns_the_
     collecting = await _pending(db_session, ctx.session_id)
     assert collecting["kind"] == "core.self_intro" and collecting["stage"] == "count"
     assert collecting["learn_room"] == "kitchen"
+    # The check proved her voice: what it learns is hers (R7-VOICE-1).
+    assert collecting["claimed_by"] == pid
     # Seeded with the clip the question was about.
     assert collecting["clips"] == offer["clips"]
     priya_kitchen = (await db_session.execute(text(
@@ -797,6 +799,7 @@ async def test_the_start_hook_starts_the_learning_on_the_first_yes(
     collecting = await _pending(db_session, ctx.session_id)
     assert collecting["kind"] == "core.self_intro" and collecting["stage"] == "count"
     assert collecting["learn_room"] == "kitchen"
+    assert collecting["claimed_by"] == pid                   # hers (R7-VOICE-1)
     priya_kitchen = (await db_session.execute(text(
         "SELECT id FROM voice_profiles WHERE person_id = :p AND room_id = 'kitchen'"),
         {"p": pid})).scalars().all()
