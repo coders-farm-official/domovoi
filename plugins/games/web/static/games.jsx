@@ -13,7 +13,9 @@
  * Upload move a profile between devices as a small JSON file.
  *
  * The live connection is the core's device-tier websocket
- * (ws://<this host>:6370/v1/plugins/games/live?token=<household token>).
+ * (ws://<this host>:<core port>/v1/plugins/games/live?token=<household token>;
+ * the core port is the one the dashboard's own server names in its plugin
+ * manifest, 6370 only when it names none).
  *
  * Games render themselves: each game plugin exports a component at
  * window.DomovoiPlugins[<plugin>].games[<game id>] taking
@@ -23,7 +25,7 @@
  */
 
 const GAMES_STORE = 'domovoi.games.v1';
-const CORE_PORT = 6370;
+const DEFAULT_CORE_PORT = 6370;
 const PALETTE = ['#e0563b', '#e89a2c', '#d6c53a', '#4fae5b', '#2f9c9a', '#3d7fd9', '#7a5bd6', '#c955a8'];
 
 /* ── profile pictures: cartoon faces drawn on the profile's colour ── */
@@ -161,7 +163,15 @@ const deviceToken = () => {
 /* The core's socket lives on the SERVER the dashboard is talking to: the
  * one picked in the server switcher (data.js's API_BASE, a dashboard
  * address like http://192.168.1.20:6369), else the box that served this
- * page. The core is always on that host's port 6370. */
+ * page. The port is the one that server's plugin manifest names
+ * (core_port: the household token goes to the core and nothing else), 6370
+ * only when it names none (an older dashboard). */
+const corePort = () => {
+  let m = null;
+  try { m = window.DomovoiPluginManifest; } catch (_) { m = null; }
+  const p = m && m.core_port;
+  return Number.isInteger(p) && p > 0 && p < 65536 ? p : DEFAULT_CORE_PORT;
+};
 const coreHost = () => {
   let base = '';
   try { base = (typeof API_BASE !== 'undefined' && API_BASE) || ''; } catch (_) { base = ''; }
@@ -176,7 +186,7 @@ const liveUrl = (token) => {
   const { secure, host } = coreHost();
   const q = token ? `?token=${encodeURIComponent(token)}` : '';
   const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;   // an IPv6 literal
-  return `${secure ? 'wss' : 'ws'}://${h}:${CORE_PORT}/v1/plugins/games/live${q}`;
+  return `${secure ? 'wss' : 'ws'}://${h}:${corePort()}/v1/plugins/games/live${q}`;
 };
 
 /* The hub sends each big picture once per connection and then
