@@ -356,6 +356,45 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertTrue(house.seen.contains("POST /api/devices/register"), "whose the phone is was not read again")
     }
 
+    /// Files a share or a save left in tmp were the previous owner's: the
+    /// full refresh empties all three folders (core-0190 #4).
+    func testAChangeOfOwnerEmptiesTheSharedTempFiles() async throws {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shared-temp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        shell.sharedTempRoot = root
+        let chat = try SharedTempFiles.newFile(kind: SharedTempFiles.chatShare, named: "alex-notes.pdf", in: root)
+        try Data("a".utf8).write(to: chat)
+        let picture = try SharedTempFiles.newFile(kind: SharedTempFiles.imageShare, named: "cat.png", in: root)
+        try Data("b".utf8).write(to: picture)
+        let saved = root.appendingPathComponent(FileSaveModel.spool, isDirectory: true)
+            .appendingPathComponent("slot", isDirectory: true)
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
+        try Data("c".utf8).write(to: saved.appendingPathComponent("song.mp3"))
+        let unrelated = root.appendingPathComponent("other.txt")
+        try Data("d".utf8).write(to: unrelated)
+
+        let out = await claimHere(shell, personID: nil)
+        XCTAssertTrue(out.ok)
+        for folder in SharedTempFiles.folders(in: root) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "\(folder.lastPathComponent) survived")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path), "only the share and save folders go")
+    }
+
+    func testASharedFileIsNamedSafelyInAFolderOfItsOwn() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shared-temp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = try SharedTempFiles.newFile(kind: SharedTempFiles.chatShare, named: "../../etc/x:y", in: root)
+        let b = try SharedTempFiles.newFile(kind: SharedTempFiles.chatShare, named: "../../etc/x:y", in: root)
+        XCTAssertEqual("x_y", a.lastPathComponent)
+        XCTAssertNotEqual(a, b, "two shares with one name never overwrite each other")
+        XCTAssertTrue(a.path.hasPrefix(root.appendingPathComponent(SharedTempFiles.chatShare).path))
+    }
+
     func testARefusedNotMeTakesTheBlockingScreenDownAndClearsNothing() async {
         let (shell, chat, _, house) = await claimedChat()
         defer { shell.stop(); house.release(16) }
@@ -444,6 +483,34 @@ final class PersonScopeTests: XCTestCase {
         for _ in 0..<2000 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual("nobody's", read.data, "the old identity's late answer was drawn")
+    }
+
+    /// A read keyed by its address alone also forgets what it holds on a
+    /// lesser change at the same house (token, device id or key, the
+    /// shared-screen answer), as Android's `rememberApi` does; an admin grant
+    /// or "this is me" leaves it be (core-0190 #4 follow-up).
+    func testAnAddressKeyedReadIsClearedOnALesserIdentityChange() async {
+        let container = bareContainer()
+        container.personScope.update(PersonIdentity(server: server, token: "household-abc", personID: 3))
+        let calls = Shared<Int>(0)
+        let read = ApiRead<Int>(in: container) { calls.mutate { n -> Int in n += 1; return n } }
+        read.refresh()
+        _ = await awayEventually { read.data == 1 }
+
+        container.personScope.update(PersonIdentity(server: server, token: "household-abc", personID: 3, admin: true))
+        container.personScope.update(PersonIdentity(server: server, token: "household-abc", personID: 4, admin: true))
+        XCTAssertEqual(1, read.data, "an admin grant or a change of person cleared an address-keyed read")
+
+        container.personScope.update(PersonIdentity(server: server, token: "household-abc", personID: 4,
+                                                    sharedScreen: true, admin: true))
+        XCTAssertNil(read.data, "not emptied in the same turn")
+        let reread = await awayEventually { read.data == 2 }
+        XCTAssertTrue(reread, "a read in use did not ask again")
+
+        container.personScope.update(PersonIdentity(server: server, token: "other", personID: 4,
+                                                    sharedScreen: true, admin: true))
+        XCTAssertNil(read.data, "a new household token kept the old answer")
+        read.stop()
     }
 
     func testAStoppedReadIsEmptiedAndAsksOnlyWhenItsScreenDoes() async {
@@ -744,6 +811,35 @@ final class PersonScopeTests: XCTestCase {
         let out = await claim.value
         XCTAssertFalse(out.ok)
         XCTAssertEqual(epoch + 1, shell.rebuildEpoch, "the refused claim hid the house's move")
+    }
+
+    /// A first claim of a nobody's phone: the house's echo can beat the
+    /// PUT's answer. It is our own claim's news, so it runs no blocking
+    /// refresh (core-0190 #4 follow-up).
+    func testTheEchoOfAFirstClaimAheadOfItsAnswerRunsNoRefresh() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        _ = await claimHere(shell, personID: nil)
+        XCTAssertNil(shell.owners.deviceOwner(for: server), "nobody's now")
+        house.claimAnswer = #"{"device_id":"ios-1","name":"iPhone","owner_person_id":4,"owner_person_name":"Sam","claim_key":"sam-key-AAAAAAAAAAAA"}"#
+        house.holdClaim = true
+        let epoch = shell.rebuildEpoch
+        let claim = Task { await claimHere(shell, personID: 4) }
+        let sent = await awayEventually { house.seen.filter { $0 == "PUT /api/devices/ios-1/person" }.count == 2 }
+        XCTAssertTrue(sent)
+        shell.deviceOwnerEventArrived(StateEvent(
+            type: "device_owner_changed",
+            frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":4}"#))
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertNil(shell.clearingText, "the echo put the blocking screen up")
+        house.holdClaim = false
+        house.release(4)
+        let out = await claim.value
+        XCTAssertTrue(out.ok)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertEqual(epoch, shell.rebuildEpoch, "the claim's own echo ran a blocking refresh")
+        XCTAssertNil(shell.claimInFlight)
+        XCTAssertEqual(4, shell.owners.deviceOwner(for: server)?.id)
     }
 
     // MARK: - what an owner change ends
@@ -1113,6 +1209,23 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertNil(shell.container.awayKeys.enrolment(for: server))
         XCTAssertEqual("device-key-AAAAAAAAAAAA", shell.container.deviceKeys.deviceKey(for: server),
                        "forgetting the token took the device key: the chats are the device's")
+    }
+
+    /// "Forget the token" withdraws the phone's shared calendars at that
+    /// house too, while the token still works (Android parity).
+    func testForgetTheTokenWithdrawsTheSharedCalendarsFirst() async {
+        let (shell, _, store, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        final class Seen { var servers: [String] = []; var tokenThen: [String?] = [] }
+        let seen = Seen()
+        shell.beforeForgetting = { url in
+            seen.servers.append(url)
+            seen.tokenThen.append(store.token(for: url))
+        }
+        await shell.forgetTheTokenAfterParting()
+        XCTAssertEqual([server], seen.servers.map { ServerCredentials.normalize($0) })
+        XCTAssertEqual(["household-abc"], seen.tokenThen, "the calendars went after the token")
+        XCTAssertNil(store.token(for: server))
     }
 
     // MARK: - core-0131: a lost key needs an admin; only the person starts fresh

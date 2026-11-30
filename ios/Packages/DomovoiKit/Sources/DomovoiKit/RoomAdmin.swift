@@ -417,17 +417,28 @@ public final class RoomAdminModel {
     /// Admin ended (or the screen became a shared one).
     public func forget() { problem = nil }
 
-    /// Why an action didn't work. A 404 for a satellite (`who`) is its
-    /// route's "not connected": since 1.5.0 a known satellite's id answers
-    /// for that device only, so it is said plainly (contract §8).
+    /// Why an action didn't work. A 404 for a satellite (`who`) whose detail
+    /// says "not connected" is its route's word for offline: since 1.5.0 a
+    /// known satellite's id answers for that device only, so it is said
+    /// plainly (contract §8). Any other 404 (a route an older core doesn't
+    /// have, an id the house doesn't know) is said as the house sent it.
     static func problem(_ action: String, _ error: any Error, who: String? = nil) -> String {
         if let why = (error as? AdminSession.AdminUnavailable)?.reason { return why }
         if error is AdminSession.NotSignedIn { return adminOnly }
         if let failure = error as? DomovoiError {
-            if let who, failure.failure?.status == 404 { return RoomSatelliteWords.isOffline(who) }
+            if let who, let f = failure.failure, f.status == 404, saysNotConnected(f) {
+                return RoomSatelliteWords.isOffline(who)
+            }
             return failureText(action, failure)
         }
         return "\(action) failed"
+    }
+
+    /// The house's 404 says the device isn't connected ("… is not
+    /// connected", "room … not connected"), as opposed to any other 404.
+    static func saysNotConnected(_ f: ApiFailure) -> Bool {
+        let text = (f.body.isEmpty ? f.message : f.body).lowercased()
+        return text.contains("not connected") || text.contains("isn't connected")
     }
 }
 

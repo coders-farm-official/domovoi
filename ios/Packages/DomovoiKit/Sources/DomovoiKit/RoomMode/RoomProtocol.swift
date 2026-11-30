@@ -1,11 +1,5 @@
 import Foundation
 
-/// The room phone's side of the satellite protocol on `/v1/stream/{room}`
-/// (docs/uml/satellite-protocol.md; the core's contract comment at the top of
-/// domovoi/streaming.py) — `roommode/RoomProtocol.kt`. Frames only, no I/O:
-/// what the phone says, and what it makes of what the core says. Held to the
-/// shared fixtures (docs/uml/satellite-fixtures.json) by `RoomProtocolTests`,
-/// which the core's and the Pi's tests read too.
 /// What kind of device a room-mode phone is, as its hello says
 /// (`form_factor`, 1.5.0): an iPad is a `tablet`, anything else a `phone`.
 public enum RoomFormFactor: String, Equatable, Sendable {
@@ -17,6 +11,12 @@ public enum RoomFormFactor: String, Equatable, Sendable {
     public init(isPad: Bool) { self = isPad ? .tablet : .phone }
 }
 
+/// The room phone's side of the satellite protocol on `/v1/stream/{room}`
+/// (docs/uml/satellite-protocol.md; the core's contract comment at the top of
+/// domovoi/streaming.py) — `roommode/RoomProtocol.kt`. Frames only, no I/O:
+/// what the phone says, and what it makes of what the core says. Held to the
+/// shared fixtures (docs/uml/satellite-fixtures.json) by `RoomProtocolTests`,
+/// which the core's and the Pi's tests read too.
 public enum RoomProtocol {
     public static let protocolVersion = "0.1"
 

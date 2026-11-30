@@ -80,6 +80,13 @@ public struct PersonIdentity: Equatable, Sendable {
             || deviceID != other.deviceID || deviceKeyHeld != other.deviceKeyHeld
             || sharedScreen != other.sharedScreen || admin != other.admin
         switch part {
+        case .reader:
+            // A lesser change at the same house: another asker there. The
+            // house itself moving is the address key's (``ApiRead``'s server
+            // sink), and an admin grant coming or going changes no read.
+            return server == other.server && pin == other.pin
+                && (token != other.token || deviceID != other.deviceID
+                    || deviceKeyHeld != other.deviceKeyHeld || sharedScreen != other.sharedScreen)
         case .device:
             return device
         case .person:
@@ -117,6 +124,13 @@ public final class PersonScope {
 
     /// Which part of ``PersonIdentity`` a cache is keyed by.
     public enum Part: Sendable {
+        /// Every read keyed by its address alone (``ApiRead/init(in:eventTypes:clock:fetch:)``):
+        /// moves when, at the same house, the household token, the device id,
+        /// the device key or the shared-screen answer moves — as Android's
+        /// `rememberApi` forgets what it holds on any identity change. Not
+        /// with an admin grant, and not with "this is me" (a change of owner
+        /// runs the full refresh, which rebuilds every screen).
+        case reader
         /// Data the house keys by the device alone: moves with the address,
         /// token, device id, device key, shared screen or admin grant — never
         /// with "this is me".

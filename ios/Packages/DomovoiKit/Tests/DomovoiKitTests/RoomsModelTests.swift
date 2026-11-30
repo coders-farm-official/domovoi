@@ -1372,6 +1372,23 @@ final class RoomsModelTests: XCTestCase {
     /// pending turn that has landed by then is the new house's to poll, so a
     /// poll keyed to the new house starts, with its own fresh three seconds,
     /// instead of nothing polling until some other list happens to arrive.
+    /// "Upgrade all" is kept per house and room (core-0190 #2): another
+    /// house's `kitchen` is another run, and moving house drops the old one.
+    func testUpgradeAllIsKeyedByHouseAndRoom() async {
+        let (model, _, _, store) = rig()
+        let here = model.upgradeAll(for: "kitchen")
+        XCTAssertTrue(here === model.upgradeAll(for: "kitchen"), "one run per house and room")
+        XCTAssertFalse(here === model.upgradeAll(for: "office"))
+        XCTAssertFalse(model.upgradeAllRunning("kitchen"))
+
+        store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(store.setServerURL(otherServer))
+        let there = model.upgradeAll(for: "kitchen")
+        XCTAssertFalse(here === there, "another house's kitchen is another run")
+        model.serverChanged()
+        XCTAssertFalse(there === model.upgradeAll(for: "kitchen"), "moving house drops the runs held")
+    }
+
     func testAPollTickInAnotherHouseReadsNothingAndStartsOverThere() async {
         let house = House()
         house.conversations.set(Self.pendingTurn)

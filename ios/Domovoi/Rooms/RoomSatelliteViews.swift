@@ -150,7 +150,7 @@ struct RoomSatelliteIconsRow: View {
             ForEach(icons.shown) { sat in
                 Button { onOpen(sat.satelliteID) } label: {
                     SatHealthGlyph(sat: sat)
-                        .frame(minWidth: 40, minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -225,7 +225,10 @@ struct RoomsSatellitesTabView: View {
             } else {
                 list(room)
             }
-        } else if !lone, !model.houseRooms.answered {
+        } else if !lone, !model.houseRooms.everAnswered {
+            // "Has ever answered", never `answered`: that flips false on each
+            // refresh while an older core's /api/rooms keeps failing, and the
+            // device view below (an open confirm, a config edit) would blank.
             ProgressView()
                 .frame(maxWidth: .infinity, alignment: .center)
                 .accessibilityLabel(RoomSatelliteWords.tab)

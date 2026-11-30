@@ -109,6 +109,17 @@ struct PhonesAndBrowsersPanel: View {
                     .font(.footnote)
                     .foregroundStyle(Color.errInk)
                     .fixedSize(horizontal: false, vertical: true)
+                // The way back under the same id: ask the person's devices or
+                // an admin for a yes (`device_key_pending`).
+                if model.claims.keyRequestOffered {
+                    Button(ClaimStrings.askToConfirmThisPhone) { Task { _ = await model.claims.askForKey() } }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                }
+            }
+            // Starting over under a new id only when the house says nothing
+            // hangs on this one (`via` holds "new_id").
+            if model.needsAdminToReconnect, model.startFreshOffered {
                 Button(ShellStrings.startFreshOnThisPhone) { confirmingStartFresh = true }
                     .font(.subheadline)
                     .frame(minHeight: 44)

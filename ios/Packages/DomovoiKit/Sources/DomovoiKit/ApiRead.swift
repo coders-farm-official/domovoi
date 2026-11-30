@@ -63,6 +63,12 @@ public final class ApiRead<Value: Sendable> {
     /// `HomeScreen.kt:106`'s `answered()`.
     public var answered: Bool { !loading && (data != nil || error != nil) }
 
+    /// Whether this read has answered at all (a value or a failure) since it
+    /// was made or last ``reset()`` — unlike ``answered``, it stays true
+    /// while a later refresh is out. For a view that must not blank on every
+    /// re-read of a route that keeps failing (an older core's 404).
+    public private(set) var everAnswered = false
+
     /// There is a value, and the newest attempt to replace it failed.
     public var isStale: Bool { data != nil && error != nil }
 
@@ -169,7 +175,9 @@ public final class ApiRead<Value: Sendable> {
         clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
         fetch: @Sendable @escaping () async throws -> Value
     ) {
-        self.init(in: container, identity: nil, eventTypes: eventTypes, clock: clock, fetch: fetch)
+        // Keyed to the lesser identity too (``PersonScope/Part/reader``): what
+        // it holds was read as another asker at this house.
+        self.init(in: container, identity: .reader, eventTypes: eventTypes, clock: clock, fetch: fetch)
     }
 
     /// A read of `container`'s server whose answer depends on **who asks**:
@@ -226,6 +234,7 @@ public final class ApiRead<Value: Sendable> {
         dataAt = nil
         dataBase = nil
         loading = true
+        everAnswered = false
     }
 
     /// The address ``data`` was read from, or nil with no data. A write
@@ -355,6 +364,7 @@ public final class ApiRead<Value: Sendable> {
             dataAt = clock()
             error = nil
             loading = false
+            everAnswered = true
             onValue?()
             return
         } catch is CancellationError {
@@ -362,6 +372,7 @@ public final class ApiRead<Value: Sendable> {
         } catch let trouble {
             guard !Task.isCancelled, asked == generation else { return }
             error = message(of: trouble)
+            everAnswered = true
         }
         loading = false
     }

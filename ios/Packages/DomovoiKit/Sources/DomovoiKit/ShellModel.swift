@@ -1007,7 +1007,9 @@ public final class ShellModel {
     /// for the active server (not the trust, the pin or the server). That
     /// server's away keys go first, at once (``AwayModel/forgetKeysThenPart(_:timeout:)``);
     /// then away chat is turned off at the house with a short wait, while the
-    /// token still works, and only at the server captured here; then the
+    /// token still works, and only at the server captured here; the phone's
+    /// shared calendars are withdrawn there the same way (``beforeForgetting``,
+    /// as Android's "forget the token" does); then the
     /// token goes (which wipes the away keys again whatever the house said,
     /// ``ShellStore/notifyTokenDropped(to:)``, R7-TOR-2). The button is busy
     /// meanwhile (``forgettingToken``). The device key and device id stay:
@@ -1018,6 +1020,10 @@ public final class ShellModel {
         forgettingToken = true
         defer { forgettingToken = false }
         await away.forgetKeysThenPart(url)
+        // The house's copy of this phone's calendars goes too, while the
+        // token still works and only at that server, as on Android
+        // (calendar sharing's parting delete, ``beforeForgetting``).
+        await beforeForgetting?(url)
         container.store.setToken(nil, for: url)
         showToast(ShellStrings.noLongerPaired)
         refresh()
@@ -1082,6 +1088,9 @@ public final class ShellModel {
     /// delivered notifications, widgets. Nil in a test.
     @ObservationIgnored public var onOwnerRefresh: (@MainActor () async -> Void)?
 
+    /// Where ``SharedTempFiles`` lives: the app's temp folder; a test's own.
+    @ObservationIgnored public var sharedTempRoot = FileManager.default.temporaryDirectory
+
     /// The blocking screen goes up for the owner the phone has now, when a
     /// change of owner could hide anything of theirs. Called by
     /// ``claimHere(_:personID:)`` before its PUT. Answers whether it went up.
@@ -1110,6 +1119,31 @@ public final class ShellModel {
     /// owner (not a nobody's phone being claimed for the first time), which
     /// is what ends the admin sign-in.
     @ObservationIgnored private var clearingHadOwner = false
+
+    /// A claim's PUT on its way (``claimHere(_:personID:phoneChats:admin:)``):
+    /// the server it went to and the person it names. The house's echo of it
+    /// (`device_owner_changed` naming that person) can land before the PUT's
+    /// answer; it is the claim's own news, not a change by the house, so it
+    /// runs no refresh of its own (the claim's answer does what is needed).
+    struct ClaimInFlight: Equatable {
+        let server: String
+        let personID: Int?
+        let token: Int
+    }
+    @ObservationIgnored private(set) var claimInFlight: ClaimInFlight?
+    @ObservationIgnored private var claimTokens = 0
+
+    /// A claim's PUT is about to go: answers the token ``claimLanded(_:)`` takes.
+    func claimStarted(server: String, personID: Int?) -> Int {
+        claimTokens += 1
+        claimInFlight = ClaimInFlight(server: ServerCredentials.normalize(server), personID: personID, token: claimTokens)
+        return claimTokens
+    }
+
+    /// The claim's PUT answered (or failed); a later claim's mark is kept.
+    func claimLanded(_ token: Int) {
+        if claimInFlight?.token == token { claimInFlight = nil }
+    }
 
     /// The house said this phone's owner moved while a claim of ours was on
     /// its way (``ownerChangedByTheHouse(registerAgain:)`` waits behind it):
@@ -1147,6 +1181,8 @@ public final class ShellModel {
             personIdentityMayHaveMoved()
         }
         rebuildEpoch += 1
+        // The files a share or a save left in tmp were the previous owner's.
+        SharedTempFiles.clear(in: sharedTempRoot)
         await onOwnerRefresh?()
         if registerAgain { await register() }
     }
@@ -1220,6 +1256,17 @@ public final class ShellModel {
         _ = deviceKeyTick
         let server = container.store.serverURL
         return !ServerCredentials.isBlank(server) && container.deviceKeys.keyLost(at: server)
+    }
+
+    /// Whether "Start fresh on this phone" is offered: only when the house
+    /// says nothing hangs on this id (`device_key_pending.via` holds
+    /// `"new_id"`: no person, no chats). Otherwise the way back is a yes
+    /// under the same id (``ClaimModel/keyRequestOffered``), never a new id.
+    public var startFreshOffered: Bool {
+        _ = deviceKeyTick
+        let server = container.store.serverURL
+        guard !ServerCredentials.isBlank(server) else { return false }
+        return container.deviceKeys.keyPending(at: server)?.via.contains("new_id") == true
     }
 
     /// "Start fresh on this phone", after its confirm
@@ -2190,6 +2237,12 @@ public final class ShellModel {
         // claim's echo, or a repeat) moves the key above and nothing else.
         let says = Self.ownerNamed(in: frame.frame)
         if case .some(let owner) = says, owner == owners.deviceOwner(for: active)?.id {
+            return
+        }
+        // Our own claim's echo, ahead of the PUT's answer: the answer stores
+        // the owner and runs whatever refresh the change needs.
+        if case .some(let owner) = says, let claim = claimInFlight,
+           claim.server == ServerCredentials.normalize(active), claim.personID == owner {
             return
         }
         // This phone's own ask being collected (claim approval): read the

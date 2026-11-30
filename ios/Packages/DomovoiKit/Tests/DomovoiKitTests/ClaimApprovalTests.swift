@@ -184,6 +184,24 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual("Sam's device said no.", shell.claims.ask.map(ClaimStrings.line))
     }
 
+    /// core-0192: a replacement ask closed after five wrong codes says so.
+    func testAnAskClosedAfterFiveWrongCodesSaysSo() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending(status: "closed", extra: #","closed_reason":"too_many_wrong_codes""#)))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        let done = await awayEventually { shell.claims.ask?.status == "closed" }
+        XCTAssertTrue(done)
+        XCTAssertEqual("too_many_wrong_codes", shell.claims.ask?.closedReason)
+        XCTAssertEqual("Closed: the code was typed wrong five times. Ask again, or ask an admin.",
+                       shell.claims.ask.map(ClaimStrings.line))
+        XCTAssertEqual("Closed: the code was typed wrong five times. Ask again, or ask an admin.",
+                       shell.claims.ask.map(ClaimStrings.keyLine))
+        XCTAssertFalse(shell.claims.ask?.pending ?? true, "a closed ask is not read again")
+    }
+
     func testAnAskThatRanOutSaysNoAnswer() async {
         let house = House()
         house.on("POST \(asks)", .json(Self.pending(), status: 201))
@@ -338,7 +356,7 @@ final class ClaimApprovalTests: XCTestCase {
         let house = House()
         house.on("GET /api/people/3/claim-requests", .json(#"[{"id":"cr_cccccccccccccccccccccccc","kind":"device_key","person_id":3,"asker_device_id":"ios-1x","asker_name":"Old iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":null,"replaces_key":true,"admin_only":false}]"#))
         house.on("POST /api/claim-requests/cr_cccccccccccccccccccccccc/answer",
-                 .json(#"{"detail":"type the 4-digit code the asking phone or browser shows to say yes","code":"claim_code_mismatch"}"#, status: 403))
+                 .json(#"{"detail":"type the 4-digit code the asking phone or browser shows to say yes (4 tries left)","code":"claim_code_mismatch"}"#, status: 403))
         let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
         defer { shell.stop() }
         await shell.claims.refreshApprovals()
@@ -347,7 +365,8 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertTrue(ClaimStrings.approverCard(row, personName: "Alex").contains("Yes signs out the device called Old iPhone"))
         await shell.claims.answer(row, yes: true, code: " 1234 ")
         XCTAssertEqual("1234", body("POST /api/claim-requests/cr_cccccccccccccccccccccccc/answer")?["code"] as? String)
-        XCTAssertEqual(ClaimStrings.codeMismatch, shell.claims.answerNote)
+        XCTAssertEqual("type the 4-digit code the asking phone or browser shows to say yes (4 tries left)",
+                       shell.claims.answerNote, "the house's detail, tries left included, as sent (core-0192)")
         XCTAssertEqual(1, shell.claims.cards.count, "a wrong code took the card away")
     }
 
@@ -495,6 +514,25 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual("device-key-AAAAAAAAAAAA", shell.container.deviceKeys.deviceKey(for: server))
         XCTAssertNil(shell.container.deviceKeys.startedOverID(for: server))
         XCTAssertTrue(shell.container.deviceKeys.keyLost(at: server))
+    }
+
+    /// `device_key_ok: false`: the request is offered; "Start fresh" only
+    /// when `via` holds "new_id" (nothing hangs on this id).
+    func testALostKeyOffersTheRequestAndStartFreshOnlyForANewID() async {
+        let lost = #"{"device_id":"ios-1","name":"iPhone","owner_person_id":null,"shared_screen":false,"device_key":null,"device_key_ok":false,"device_key_pending":{"reason":"lost","person_id":null,"person_name":null,"has_chats":VIA_CHATS,"via":VIA,"approval":{"available":false},"request":null}}"#
+        for (via, chats, fresh) in [(#"["admin"]"#, "true", false), (#"["admin","new_id"]"#, "false", true)] {
+            let house = House()
+            house.on("POST /api/devices/register", .json(lost.replacingOccurrences(of: "VIA_CHATS", with: chats)
+                .replacingOccurrences(of: "VIA", with: via)))
+            let (shell, _) = shell(house)
+            await shell.register()
+            XCTAssertTrue(shell.needsAdminToReconnect)
+            XCTAssertTrue(shell.claims.keyRequestOffered, "the request is the way back (\(via))")
+            XCTAssertEqual(fresh, shell.startFreshOffered, "start fresh with via \(via)")
+            shell.claims.keyNoticeDismissed = true
+            XCTAssertTrue(shell.claims.keyRequestOffered, "Settings still offers it once the notice is dismissed")
+            shell.stop()
+        }
     }
 
     // MARK: - "Who's using this phone?"

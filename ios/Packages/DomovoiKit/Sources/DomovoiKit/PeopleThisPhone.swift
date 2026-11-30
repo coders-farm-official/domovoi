@@ -54,6 +54,8 @@ public func claimHere(
     // full refresh runs behind it once the house has answered. The caller
     // has already shown ``ShellModel/ownerChangeWarning(to:)``.
     let blocking = shell.beginOwnerChange(to: personID)
+    let inFlight = shell.claimStarted(server: server, personID: personID)
+    defer { shell.claimLanded(inFlight) }
     do throws(DomovoiError) {
         let answer = try await claimThisPhoneAnswer(
             client: shell.container.client, book: shell.owners, server: server,

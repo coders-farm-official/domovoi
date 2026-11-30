@@ -118,17 +118,34 @@ public struct ClaimAsk: Equatable, Sendable {
     public let personName: String
     /// "Someone new": the name typed.
     public let name: String?
-    /// `pending`, `approved`, `denied`, `expired` or `cancelled`.
+    /// `pending`, `approved`, `denied`, `expired`, `cancelled` or `closed`.
     public let status: String
     /// The four digits the yes card shows (or, for a key replacement, that
     /// the approver types).
     public let matchCode: String?
     /// The server it was asked of.
     public let server: String
+    /// Why a `closed` ask closed: `"too_many_wrong_codes"` (the approver
+    /// typed the code wrong five times). Nil otherwise.
+    public let closedReason: String?
 
-    func with(status: String, matchCode: String? = nil, personID: Int? = nil) -> ClaimAsk {
+    public init(id: String, kind: ClaimKind, personID: Int?, personName: String, name: String?,
+                status: String, matchCode: String?, server: String, closedReason: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.personID = personID
+        self.personName = personName
+        self.name = name
+        self.status = status
+        self.matchCode = matchCode
+        self.server = server
+        self.closedReason = closedReason
+    }
+
+    func with(status: String, matchCode: String? = nil, personID: Int? = nil, closedReason: String? = nil) -> ClaimAsk {
         ClaimAsk(id: id, kind: kind, personID: personID ?? self.personID, personName: personName, name: name,
-                 status: status, matchCode: matchCode ?? self.matchCode, server: server)
+                 status: status, matchCode: matchCode ?? self.matchCode, server: server,
+                 closedReason: closedReason ?? self.closedReason)
     }
 
     public var pending: Bool { status == "pending" }
@@ -366,9 +383,19 @@ public enum ClaimStrings {
             return ask.kind == .newPerson || ask.personID == nil ? deniedByAdmin : deniedBy(who)
         case "cancelled":
             return cancelled
+        case "closed":
+            return closedLine(ask)
         default:
             return noAnswer
         }
+    }
+
+    /// `status: "closed"` with `closed_reason: "too_many_wrong_codes"`
+    /// (CLAIM-APPROVAL §9.1, core-0192).
+    public static let closedWrongCodes = "Closed: the code was typed wrong five times. Ask again, or ask an admin."
+
+    static func closedLine(_ ask: ClaimAsk) -> String {
+        ask.closedReason == "too_many_wrong_codes" ? closedWrongCodes : noAnswer
     }
 
     // The approver's card.
@@ -422,6 +449,8 @@ public enum ClaimStrings {
     public static func keyAskDevices(_ name: String) -> String { "Ask \(name)'s devices or an admin to confirm this phone." }
     public static let keyAskAdmin = "Ask an admin to confirm this phone."
     public static let ask = "Ask"
+    /// Settings' way back for a lost key (`device_key_ok: false`).
+    public static let askToConfirmThisPhone = "Ask to confirm this phone"
     public static let keyWaiting = "Waiting for a yes for this phone…"
     public static func keyCode(_ code: String) -> String { "The code on the yes card should be \(code)." }
     public static let keyDenied = "The answer was no."
@@ -432,6 +461,7 @@ public enum ClaimStrings {
         case "pending": return keyWaiting
         case "approved": return keyConfirmed
         case "denied": return keyDenied
+        case "closed": return closedLine(ask)
         default: return noAnswer
         }
     }
@@ -753,7 +783,8 @@ public final class ClaimModel {
         guard let current = ask, (object["id"] as? String) == current.id, let shell else { return }
         let status = object["status"] as? String ?? current.status
         let next = current.with(status: status, matchCode: object["match_code"] as? String,
-                                personID: ClaimEvents.int(object["person_id"]))
+                                personID: ClaimEvents.int(object["person_id"]),
+                                closedReason: object["closed_reason"] as? String)
         ask = next
         if status != "pending" { stopPolling() }
         // Collected (once): stored in the line already; now the claim's own
@@ -771,7 +802,8 @@ public final class ClaimModel {
             shell.ownersChanged()
             shell.sendRegister()
         }
-        if status == "denied" || status == "expired" || status == "cancelled", next.kind == .deviceKey {
+        if status == "denied" || status == "expired" || status == "cancelled" || status == "closed",
+           next.kind == .deviceKey {
             shell.container.deviceKeys.rememberPendingKey(nil, for: next.server)
         }
     }
@@ -970,13 +1002,23 @@ public final class ClaimModel {
             let failed = error as? DomovoiError
             let code = failed.flatMap(claimCode)
             if code == "claim_code_mismatch" {
-                answerNote = ClaimStrings.codeMismatch
+                // The house's own sentence, as sent: it says how many tries
+                // are left (core-0192). The card stays.
+                answerNote = failed.flatMap(claimDetail) ?? ClaimStrings.codeMismatch
+                return
+            }
+            if code == "claim_needs_admin" {
+                // Only an admin (signed in) can say yes to this one: the
+                // house's words, and the card stays for an admin or a no.
+                answerNote = failed.flatMap(claimDetail) ?? ClaimStrings.adminOnly
                 return
             }
             if failed?.failure?.status == 409 {
                 let detail = failed.flatMap(claimDetail) ?? ""
                 answerNote = detail.contains("changed since it asked")
-                    ? ClaimStrings.changedSinceAsked : ClaimStrings.alreadyAnswered
+                    ? ClaimStrings.changedSinceAsked
+                    // The fifth wrong code closed it: said as the house said it.
+                    : detail.contains("wrong code") ? detail : ClaimStrings.alreadyAnswered
             } else {
                 answerNote = failed.flatMap(claimDetail) ?? failed.map { failureText("claim", $0) } ?? ClaimStrings.noAnswer
             }
@@ -1051,6 +1093,16 @@ public final class ClaimModel {
         guard let shell, !keyNoticeDismissed, ask?.kind != .deviceKey else { return nil }
         _ = shell.deviceKeyTick
         return shell.container.deviceKeys.keyPending(at: shell.container.store.serverURL)
+    }
+
+    /// Whether a device-key ask can be offered now (the registration said
+    /// `device_key_pending`, `device_key_ok: false` included, and none is
+    /// out), whatever the notice's dismissal: Settings offers it beside "This
+    /// phone needs an admin to reconnect it".
+    public var keyRequestOffered: Bool {
+        guard let shell, ask?.kind != .deviceKey else { return false }
+        _ = shell.deviceKeyTick
+        return shell.container.deviceKeys.keyPending(at: shell.container.store.serverURL) != nil
     }
 
     public func askForKey() async -> ClaimAskResult {

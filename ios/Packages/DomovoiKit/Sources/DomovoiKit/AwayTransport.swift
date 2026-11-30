@@ -229,6 +229,14 @@ public struct AwayTorDirectories: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
+    /// Delete Tor's own state, its cache and every key file: the last
+    /// enrolment is gone, so nothing of Tor stays on the phone (TOR-3). Only
+    /// once Tor has stopped. The folders are made again by the next start.
+    public func removeTorData() {
+        let fm = FileManager.default
+        for dir in [state, cache, auth] { try? fm.removeItem(at: dir) }
+    }
+
     /// Delete every key file (Tor stopped, away chat off, the server forgotten).
     public func removeAuth() {
         let fm = FileManager.default

@@ -155,8 +155,29 @@ public final class AwayChatController {
 
     /// The keys came or went (turned off, wiped, set up again).
     public func keysChanged() {
-        if session != nil { stopNow() }
+        if session != nil {
+            stopNow()
+        } else if keys.enrolment == nil {
+            // Nothing running, and the last keys gone: Tor's state and cache
+            // go too, once any stop still under way has finished (TOR-3).
+            cleanUpAfterStops()
+        }
         reconcile()
+    }
+
+    /// After every stop so far: the key files go, and with no enrolment
+    /// left at all, Tor's own state and cache too (TOR-3). Not while a new
+    /// session runs (its key is the file).
+    private func cleanUpAfterStops() {
+        let directories = directories
+        let keys = keys
+        let previous = lastStop
+        lastStop = Task { @MainActor [weak self] in
+            await previous?.value
+            guard self?.session == nil else { return }
+            directories?.removeAuth()
+            if keys.enrolment == nil { directories?.removeTorData() }
+        }
     }
 
     // MARK: the rule
@@ -336,8 +357,9 @@ public final class AwayChatController {
         link = nil
         phase = .off
         let directories = directories
+        let keys = keys
         guard let s else {
-            directories?.removeAuth()
+            cleanUpAfterStops()
             return
         }
         let previous = lastStop
@@ -347,7 +369,11 @@ public final class AwayChatController {
             await previous?.value
             await s.stop()
             // Not when a new session started meanwhile: its key is the file.
-            if self?.session == nil { directories?.removeAuth() }
+            // With no enrolment left, Tor's state and cache go too (TOR-3).
+            if self?.session == nil {
+                directories?.removeAuth()
+                if keys.enrolment == nil { directories?.removeTorData() }
+            }
         }
     }
 }

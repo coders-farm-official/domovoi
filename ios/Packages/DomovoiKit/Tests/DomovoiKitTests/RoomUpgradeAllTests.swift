@@ -34,21 +34,41 @@ final class RoomUpgradeAllTests: XCTestCase {
         var reads: [String: [HouseRoomsDoc?]] = [:]
         var refusals: [String: Error] = [:]
         let clock = Shared<Int64>(0)
+        /// Whether the app is still on this house.
+        var home = true
+        /// Leave the house (``home`` false) once this call is logged.
+        var leaveAt: String?
+        /// Cancel the running task once this call is logged.
+        var cancelAt: String?
+        /// Reads wait while this is true.
+        var hold = false
+
+        /// Under the lock.
+        private func note(_ entry: String) {
+            log.append(entry)
+            if entry == leaveAt { home = false }
+            if entry == cancelAt { withUnsafeCurrentTask { $0?.cancel() } }
+        }
 
         func deps() -> RoomUpgradeAllDeps {
             RoomUpgradeAllDeps(
                 upgrade: { id in
                     try self.lock.withLock {
-                        self.log.append("upgrade \(id)")
-                        if let e = self.refusals[id] { throw e }
+                        self.note("upgrade \(id)")
+                        if let e = self.refusals[id] {
+                            // A 409: one is already under way there.
+                            if (e as? DomovoiError)?.failure?.status == 409 { self.current = id }
+                            throw e
+                        }
                         self.current = id
                         return "new1234"
                     }
                 },
                 readRooms: {
-                    self.lock.withLock {
+                    while self.lock.withLock({ self.hold }) { try? await Task.sleep(for: .milliseconds(1)) }
+                    return self.lock.withLock {
                         guard let id = self.current else { return nil }
-                        self.log.append("read \(id)")
+                        self.note("read \(id)")
                         var list = self.reads[id] ?? [nil]
                         let next = list.first ?? nil
                         if list.count > 1 { list.removeFirst() }
@@ -57,7 +77,8 @@ final class RoomUpgradeAllTests: XCTestCase {
                     }
                 },
                 now: { self.clock.current },
-                sleep: { ms in self.clock.advance(ms) }
+                sleep: { ms in self.clock.advance(ms) },
+                stillHome: { self.lock.withLock { self.home } }
             )
         }
     }
@@ -67,7 +88,7 @@ final class RoomUpgradeAllTests: XCTestCase {
         return status == 401 || status == 403 ? .refused(f) : .httpError(f)
     }
 
-    func testEachOneIsUpgradedOnlyOnceTheLastIsBack() async {
+    func testEachOneIsUpgradedOnlyOnceTheLastIsBack() async throws {
         let house = FakeHouse()
         house.reads["a"] = [
             doc([sat("a", connected: false, version: "old", codes: ["upgrading"])]),
@@ -77,7 +98,7 @@ final class RoomUpgradeAllTests: XCTestCase {
         house.reads["b"] = [doc([sat("b", connected: true, version: "new1234")])]
         let run = RoomUpgradeAll(deps: house.deps())
 
-        let said = await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        let said = try await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
 
         XCTAssertEqual(["upgrade a", "read a", "read a", "read a", "upgrade b", "read b"], house.log,
                        "b starts only after a is back on the new code")
@@ -88,13 +109,13 @@ final class RoomUpgradeAllTests: XCTestCase {
         XCTAssertEqual(RoomUpgradeAll.pollMs * 2, house.clock.current, "three seconds between reads")
     }
 
-    func testRolledBackAndOldCodeAreSaidAndTheNextStillGoes() async {
+    func testRolledBackAndOldCodeAreSaidAndTheNextStillGoes() async throws {
         let house = FakeHouse()
         house.reads["a"] = [doc([sat("a", connected: true, version: "old", codes: ["upgrade_rolled_back"])])]
         house.reads["b"] = [doc([sat("b", connected: true, version: "old")])]
         let run = RoomUpgradeAll(deps: house.deps())
 
-        let said = await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        let said = try await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
 
         XCTAssertEqual([.rolledBack, .oldCode], run.results.map(\.outcome))
         XCTAssertEqual(
@@ -104,13 +125,13 @@ final class RoomUpgradeAllTests: XCTestCase {
         )
     }
 
-    func testOneThatDidNotComeBackIsSaidAfterSixMinutesAtMost() async {
+    func testOneThatDidNotComeBackIsSaidAfterSixMinutesAtMost() async throws {
         let house = FakeHouse()
         house.reads["a"] = [doc([sat("a", connected: false, version: "old", codes: ["upgrading"])])]
         house.reads["b"] = [doc([sat("b", connected: false, version: "old")])]
         let run = RoomUpgradeAll(deps: house.deps())
 
-        let said = await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        let said = try await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
 
         XCTAssertEqual([.timeout, .notBack], run.results.map(\.outcome))
         XCTAssertGreaterThan(house.clock.current, RoomUpgradeAll.waitMs)
@@ -123,23 +144,88 @@ final class RoomUpgradeAllTests: XCTestCase {
         )
     }
 
-    func testA409IsAlreadyUpgradingAndASignInThatDidNotHappenStops() async {
+    func testA409IsAlreadyUpgradingAndASignInThatDidNotHappenStops() async throws {
         let house = FakeHouse()
         house.refusals["a"] = failure(409)
+        house.reads["a"] = [
+            doc([sat("a", connected: false, version: "old", codes: ["upgrading"])]),
+            doc([sat("a", connected: true, version: "new1234")]),
+        ]
         house.reads["b"] = [doc([sat("b", connected: true, version: "new1234")])]
         let run = RoomUpgradeAll(deps: house.deps())
 
-        let said = await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        let said = try await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        XCTAssertEqual(["upgrade a", "read a", "read a", "upgrade b", "read b"], house.log,
+                       "the one already upgrading is waited for before the next starts (one restarting at a time)")
         XCTAssertEqual([.already, .done], run.results.map(\.outcome))
         XCTAssertEqual("Upgraded 1 of 2 · Kitchen Pi was already upgrading", said)
 
         let refused = FakeHouse()
         refused.refusals["a"] = failure(403)
         let stopped = RoomUpgradeAll(deps: refused.deps())
-        let words = await stopped.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        let words = try await stopped.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
         XCTAssertEqual(["upgrade a"], refused.log, "the rest would be refused too")
         XCTAssertEqual([.refused], stopped.results.map(\.outcome))
         XCTAssertEqual("Upgraded 0 of 2 · Kitchen Pi refused", words)
+    }
+
+    /// The app moved house while a satellite was away: nothing more is
+    /// upgraded (the same id there can be another device) and nothing said.
+    func testAHouseSwitchStopsTheRun() async {
+        let house = FakeHouse()
+        house.reads["a"] = [doc([sat("a", connected: false, version: "old", codes: ["upgrading"])])]
+        house.reads["b"] = [doc([sat("b", connected: true, version: "new1234")])]
+        house.leaveAt = "read a"
+        let run = RoomUpgradeAll(deps: house.deps())
+
+        do {
+            _ = try await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+            XCTFail("a run on a house the app left must throw")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(["upgrade a", "read a"], house.log, "b is never asked for, nor a read again")
+        XCTAssertFalse(run.busy)
+        XCTAssertFalse(run.finished)
+    }
+
+    /// Cancelling the run's task stops it after the step in hand, and the
+    /// cancellation comes back out rather than being read as a refusal.
+    func testCancellingTheTaskStopsTheRun() async {
+        let house = FakeHouse()
+        house.reads["a"] = [doc([sat("a", connected: true, version: "new1234")])]
+        house.reads["b"] = [doc([sat("b", connected: true, version: "new1234")])]
+        house.cancelAt = "upgrade a"
+        let run = RoomUpgradeAll(deps: house.deps())
+
+        let task = Task { @MainActor in
+            try await run.run([(id: "a", name: "Kitchen Pi"), (id: "b", name: "Kitchen phone")])
+        }
+        let outcome = await task.result
+        switch outcome {
+        case .success: XCTFail("a cancelled run must throw")
+        case .failure(let error): XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(["upgrade a"], house.log)
+        XCTAssertTrue(run.results.isEmpty, "a cancelled step is not said as refused")
+        XCTAssertFalse(run.busy)
+    }
+
+    /// A second run while one is going is nil (nothing to say), never "".
+    func testASecondRunWhileOneIsGoingSaysNothing() async throws {
+        let house = FakeHouse()
+        house.reads["a"] = [doc([sat("a", connected: false, version: "old", codes: ["upgrading"])]),
+                            doc([sat("a", connected: true, version: "new1234")])]
+        house.hold = true
+        let run = RoomUpgradeAll(deps: house.deps())
+        let first = Task { @MainActor in try await run.run([(id: "a", name: "Kitchen Pi")]) }
+        // The first is under way (and held at its first read).
+        while !run.busy { await Task.yield() }
+        let second = try await run.run([(id: "a", name: "Kitchen Pi")])
+        XCTAssertNil(second)
+        house.lock.withLock { house.hold = false }
+        let said = try await first.value
+        XCTAssertEqual("Upgraded 1 of 1", said)
     }
 
     func testTheTargetsAreTheConnectedOnesTheServerSaysAreBehind() {

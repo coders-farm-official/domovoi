@@ -97,8 +97,9 @@ yet:
 
 - **No App Store or TestFlight build.** Building it yourself is the only
   way, and with a free Apple ID that means renewing it every 7 days.
-- **Chat from away** (reaching the house over the internet) is still being
-  built. Today, the app works on your home network only.
+- **Away from home, only Chat.** Chat from away (1.5.0) reaches the house
+  over its away onion once it is set up at home (Settings → Chat & AI →
+  Chat); everything else works on your home network only.
 - **No chat on the phone itself.** Chat is always answered by your server.
 - **Notifications only while the app is open.** There is no push and no
   background check.

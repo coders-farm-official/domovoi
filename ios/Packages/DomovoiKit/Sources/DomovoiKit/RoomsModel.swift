@@ -115,9 +115,14 @@ public final class RoomsModel {
     /// The satellite open inside the Satellites tab, or nil for its list.
     public private(set) var openSatelliteID: String?
 
-    /// Each room's "Upgrade all", kept here so a run outlives the tab. Not
-    /// observed: a view reads the run itself, which is.
+    /// Each room's "Upgrade all", kept here so a run outlives the tab, keyed
+    /// by house and room (``upgradeKey(_:house:)``): two houses can both have a
+    /// `kitchen`. Not observed: a view reads the run itself, which is.
     @ObservationIgnored private var upgradeRuns: [String: RoomUpgradeAll] = [:]
+    /// The task running each house-and-room's "Upgrade all", cancelled when
+    /// the app moves house or the screen goes (``serverChanged()``,
+    /// ``stop()``). Also what keeps a second tap from starting a second run.
+    @ObservationIgnored private var upgradeTasks: [String: Task<Void, Never>] = [:]
     public private(set) var toast: String?
 
     /// What is typed into the broadcast field.
@@ -294,40 +299,84 @@ public final class RoomsModel {
         return rooms.first { $0.roomID == id }.map(loneSatellite)
     }
 
-    /// A room's "Upgrade all", made the first time it is asked for.
+    /// The active house, as ``upgradeRuns`` and ``upgradeTasks`` key it.
+    private var activeHouse: String { ServerCredentials.normalize(container.store.serverURL) }
+
+    private func upgradeKey(_ roomID: String, house: String? = nil) -> String {
+        "\(house ?? activeHouse)\n\(roomID)"
+    }
+
+    /// A room's "Upgrade all" on the active house, made the first time it is
+    /// asked for. Pinned to that house: every upgrade it asks for goes only
+    /// there, and it stops (``RoomUpgradeAll/run(_:)`` throws) the moment
+    /// the app is on another.
     public func upgradeAll(for roomID: String) -> RoomUpgradeAll {
-        if let run = upgradeRuns[roomID] { return run }
+        let house = activeHouse
+        let key = upgradeKey(roomID, house: house)
+        if let run = upgradeRuns[key] { return run }
         let admin = container.admin
         let client = container.client
+        let store = container.store
         let api = RoomAdminApi(client: admin.client)
         let wait = self.wait
         let run = RoomUpgradeAll(deps: RoomUpgradeAllDeps(
             upgrade: { id in
-                try await admin.act { h, srv in try await api.upgrade(id, headers: h, onlyTo: srv) }
+                try await admin.act { h, srv in
+                    // Never the house switched to meanwhile, where the same
+                    // id can be another device.
+                    guard ServerCredentials.normalize(srv) == house else { throw CancellationError() }
+                    return try await api.upgrade(id, headers: h, onlyTo: srv)
+                }
             },
             readRooms: { try? await client.get(RoomsApi.houseRooms, as: HouseRoomsDoc.self) },
             now: TokenHealth.monotonicMs,
-            sleep: wait
+            sleep: wait,
+            stillHome: { ServerCredentials.normalize(store.serverURL) == house }
         ))
-        upgradeRuns[roomID] = run
+        upgradeRuns[key] = run
         return run
     }
 
+    /// Whether a room's "Upgrade all" is under way on the active house.
+    public func upgradeAllRunning(_ roomID: String) -> Bool {
+        upgradeTasks[upgradeKey(roomID)] != nil
+    }
+
     /// Run "Upgrade all" for a room, then say how it went and read again.
+    /// One run per house and room: a second tap while one is going (or
+    /// before its task has started) does nothing, so no empty toast.
     public func runUpgradeAll(_ room: HouseRoom) {
+        let house = activeHouse
+        let key = upgradeKey(room.roomID, house: house)
+        guard upgradeTasks[key] == nil else { return }
         let run = upgradeAll(for: room.roomID)
         guard !run.busy else { return }
         let targets = roomUpgradeTargets(room).map {
             (id: $0.satelliteID, name: satelliteDisplayName($0, roomName: room.name))
         }
         guard !targets.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            let said = await run.run(targets)
+        let epoch = houseEpoch
+        upgradeTasks[key] = Task { @MainActor [weak self] in
+            let said = try? await run.run(targets)
             guard let self else { return }
+            // Cancelled: ``cancelUpgrades()`` already took its entry, and a
+            // run started since may hold the key now.
+            guard !Task.isCancelled else { return }
+            self.upgradeTasks[key] = nil
+            // Moved house or the screen went: nothing is said.
+            guard let said, !said.isEmpty, self.stillHome(epoch),
+                  self.activeHouse == house else { return }
             self.say(said)
             self.houseRooms.refresh()
             self.roster.refresh()
         }
+    }
+
+    /// Cancel every "Upgrade all" in flight (the app moved house, or the
+    /// screen went).
+    private func cancelUpgrades() {
+        for task in upgradeTasks.values { task.cancel() }
+        upgradeTasks = [:]
     }
 
     // MARK: - opening a room
@@ -635,6 +684,7 @@ public final class RoomsModel {
         call?.abandon()
         tickLoop?.cancel(); tickLoop = nil
         volumeDebounce?.cancel(); volumeDebounce = nil
+        cancelUpgrades()
         if let eventSink {
             container.removeStateEventSink(eventSink)
             self.eventSink = nil
@@ -680,6 +730,7 @@ public final class RoomsModel {
         openRoomID = nil
         tab = .overview
         openSatelliteID = nil
+        cancelUpgrades()
         upgradeRuns = [:]
         broadcastDraft = ""
         broadcasting = false
