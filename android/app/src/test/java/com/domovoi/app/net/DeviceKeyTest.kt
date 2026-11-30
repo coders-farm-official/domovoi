@@ -2,6 +2,7 @@ package com.domovoi.app.net
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -485,5 +486,38 @@ class DeviceKeyTest {
         assertNotEquals(first, firstDeviceId(null))
         assertEquals("an existing install keeps its own", "android-1a2b", firstDeviceId("android-1a2b"))
         assertEquals("android-0123456789ab", firstDeviceId("android-0123456789ab"))
+    }
+
+    /** devcore check 2026-11-30: a fresh pairing restarts the shell's
+     *  registration `LaunchedEffect` (keyed on the live connection) while
+     *  the first registration is in flight. The server had minted the key;
+     *  the cancelled caller dropped it, and the next registration came back
+     *  `device_key_ok: false`, "This phone lost its key", seconds after
+     *  pairing. Once sent, a registration now stores its answer whatever
+     *  happens to its caller. */
+    @Test fun aRegistrationCancelledInFlightStillKeepsTheKeyTheServerMinted() = runBlocking {
+        val arrived = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        start(object : FakeServer() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val answer = super.dispatch(request)
+                if (minted == 1 && arrived.count > 0L) {
+                    arrived.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                return answer
+            }
+        })
+        val first = launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { register() } }
+        assertTrue("the server got the first registration", arrived.await(10, TimeUnit.SECONDS))
+        first.cancel()
+        release.countDown()
+        first.join()
+        assertEquals("the minted key is kept", "dk-1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", book.deviceKeyFor(base))
+        // The restarted registration presents it: not a lost key.
+        register()
+        assertEquals("dk-1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", fake.registrations.last().third)
+        assertEquals(1, fake.minted)
+        assertFalse(book.reconnectNeededAt(base))
     }
 }

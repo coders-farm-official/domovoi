@@ -5,6 +5,7 @@ import android.os.Build
 import android.provider.Settings
 import com.domovoi.app.AppContainer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -217,6 +218,14 @@ private val registering = Mutex()
  *  * `device_key_ok: true`: nothing changes (a reconnect note goes).
  *  * Neither (a server from before 1.5.0): the phone carries on keyless.
  *
+ * Once sent, a registration runs to the end even if its caller is
+ * cancelled ([NonCancellable]): the server may already have minted the key,
+ * which it answers only once. Most callers are `LaunchedEffect`s keyed on
+ * the live connection, which restart the moment a fresh pairing comes live;
+ * a key minted for the cancelled one was dropped, and the next registration
+ * read as a lost key on a phone paired seconds before (devcore check
+ * 2026-11-30).
+ *
  * Throws on a failure.
  */
 suspend fun registerWith(
@@ -226,7 +235,17 @@ suspend fun registerWith(
     server: String,
     name: String,
     userAgent: String,
-): DeviceRow = registering.withLock {
+): DeviceRow = registering.withLock { withContext(NonCancellable) { registerLocked(api, book, keys, server, name, userAgent) } }
+
+/** [registerWith]'s body, under its lock and not cancellable. */
+private suspend fun registerLocked(
+    api: ApiClient,
+    book: ClaimBook,
+    keys: DeviceKeyBook,
+    server: String,
+    name: String,
+    userAgent: String,
+): DeviceRow {
     suspend fun post(deviceId: String, headers: Map<String, String> = emptyMap()): JsonObject =
         api.post("/api/devices/register", registerPayload(deviceId, name, userAgent), headers = headers, onlyTo = server)
             as? JsonObject ?: throw java.io.IOException("unexpected registration answer")
@@ -269,7 +288,7 @@ suspend fun registerWith(
         DeviceKeyAnswer.None -> {}
     }
     rememberDeviceAnswer(book, server, obj)
-    obj.decode()
+    return obj.decode()
 }
 
 /**

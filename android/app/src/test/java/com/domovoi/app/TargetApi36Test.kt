@@ -56,6 +56,16 @@ class TargetApi36Test {
         assertTrue(Regex("""(?m)^\s*minSdk = 26\s*$""").containsMatchIn(buildScript))
     }
 
+    /** The framework's BiometricManager/BiometricPrompt need USE_BIOMETRIC;
+     *  without it Admin on this phone crashed on open (devcore check
+     *  2026-11-30: SecurityException from canAuthenticate). */
+    @Test fun biometricsInTheCodeMeanUseBiometricInTheManifest() {
+        val uses = sources.any { f -> f.readText().let { "BiometricManager" in it || "BiometricPrompt" in it } }
+        assertTrue("the app uses the framework biometrics", uses)
+        val declared = elements("uses-permission").map { it.attr("name") }
+        assertTrue(declared.toString(), "android.permission.USE_BIOMETRIC" in declared)
+    }
+
     @Test fun everyActivityIsEdgeToEdgeAndNoThemeOptsOut() {
         val activities = sources.filter { Regex(""":\s*ComponentActivity\(\)""").containsMatchIn(it.readText()) }
         assertEquals(
