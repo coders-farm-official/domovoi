@@ -729,12 +729,13 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     }
     // Chat from away (1.5.0, away/): the saved server's chats over its away
     // onion, when it is set up for it and this phone is off the home
-    // network (nothing answered there, or something else did). Not when the
-    // web answers without its core (that is home), nor when the person chose
-    // this phone's media with the server right there.
+    // network (nothing answered there, or something else did). Not while it
+    // is still being looked for (it may answer: Tor never starts at home),
+    // not when the web answers without its core (that is home), nor when the
+    // person chose this phone's media with the server right there.
     val awayTick by app.prefs.awayChanged.collectAsState()
     val awayNotes by app.prefs.awayNotes.collectAsState()
-    val offHome = choice is ServerChoice.Unreachable || choice is ServerChoice.Looking || choice is ServerChoice.NotOurs
+    val offHome = choice.offHome
     // Set up, or set up until the house said it no longer is (its line,
     // "needs setting up again at home", shows in Chat).
     val awayChat = offHome && !shared && savedServer.isNotBlank() &&
@@ -757,15 +758,20 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     val askedRoute by app.pendingRoute.collectAsState()
     LaunchedEffect(askedRoute, tabs, choice) {
         when (askedRoute) {
-            CHAT_ROUTE -> {
-                if (Route.Chat in tabs) {
+            CHAT_ROUTE -> when {
+                Route.Chat in tabs -> {
                     tabName = Route.Chat.name
-                } else {
+                    app.pendingRoute.value = null
+                }
+                // Still looking: away chat's tab comes only once the server
+                // is out of reach (or the workspace, once it answers).
+                choice is ServerChoice.Looking -> Unit
+                else -> {
                     // No Chat here: a help thread from the server has nowhere
                     // to open, and must not pop up on some later visit.
                     app.pendingChatThread.value = null
+                    app.pendingRoute.value = null
                 }
-                app.pendingRoute.value = null
             }
             "home", CONTAINERS_ROUTE, FRIEND_HOUSES_ROUTE ->
                 if (choice !is ServerChoice.Looking) app.pendingRoute.value = null

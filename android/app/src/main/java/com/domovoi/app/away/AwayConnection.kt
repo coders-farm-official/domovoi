@@ -95,7 +95,8 @@ class AwayConnection private constructor(
     private val pingEveryMs: Long,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeLock = Any()
+    /** Encryption and the write, one message at a time; [close] only tries it. */
+    private val writeLock = java.util.concurrent.locks.ReentrantLock()
     private val lastWrite = AtomicLong(clock())
     private val nextReq = AtomicLong(1)
     private val open = Semaphore(AwayWire.OPEN_REQUESTS)
@@ -128,12 +129,15 @@ class AwayConnection private constructor(
     /** Encrypt and write one message; encryption and writing in one lock,
      *  so the nonces go out in order. */
     private fun write(plain: ByteArray) {
-        synchronized(writeLock) {
+        writeLock.lock()
+        try {
             if (!isOpen) throw IOException("the connection is closed")
             val data = AwayWire.frame(transport.encrypt(plain))
             stream.output.write(data)
             stream.output.flush()
             lastWrite.set(clock())
+        } finally {
+            writeLock.unlock()
         }
     }
 
@@ -289,16 +293,36 @@ class AwayConnection private constructor(
         return req to p
     }
 
-    /** Say BYE and close (the chat screen closed). */
+    /**
+     * Say BYE and close (the chat screen closed). Never waits on the wire
+     * (R7-TOR-5): with another write stuck holding the lock (a slow onion,
+     * a picture going out) it closes without the BYE, and a BYE that can't
+     * go out within [BYE_WAIT_MS] is cut short. Closing the stream ends any
+     * write still blocked on it.
+     */
     fun close() {
         if (!isOpen) return
-        runCatching { write(AwayWire.message(AwayWire.BYE, 0)) }
+        if (writeLock.tryLock()) {
+            val guard = scope.launch {
+                delay(BYE_WAIT_MS)
+                end(null)
+            }
+            try {
+                runCatching { write(AwayWire.message(AwayWire.BYE, 0)) }
+            } finally {
+                writeLock.unlock()
+                guard.cancel()
+            }
+        }
         end(null)
     }
 
     companion object {
         /** Handshake deadline: Tor's first connection to an onion can be slow. */
         const val HANDSHAKE_TIMEOUT_MS = 90_000L
+
+        /** How long [close]'s BYE may take before the stream just closes. */
+        const val BYE_WAIT_MS = 2_000L
 
         /**
          * The preface, message 1 (PHONE_HELLO), message 2 (HOUSE_HELLO).

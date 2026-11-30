@@ -154,8 +154,8 @@ class AwaySession(
     fun stopNow(): Job = stopNow(unlessInUse = false)
 
     /**
-     * [unlessInUse]: the grace period's stop. It can wait a while for a Tor
-     * start still in progress (ArtiTransport runs them one at a time); if
+     * [unlessInUse]: the grace period's stop. It runs after any earlier stop
+     * and asks then (before it cuts a Tor start short: ArtiTransport); if
      * the chat came back meanwhile, Tor is wanted again, so it stays (B3:
      * an old stop must never end the Tor a new visit is using).
      */
@@ -170,11 +170,24 @@ class AwaySession(
         _link.value = AwayLink.Idle
         _aiOff.value = false
         _aiOffNotice.value = null
+        return queueStop(conn, unlessInUse)
+    }
+
+    /**
+     * The stop itself, after any earlier one. The transport stops first (R7-
+     * TOR-5): Tor going takes the stream with it, so the BYE after it never
+     * waits on a write stuck behind a slow onion. [AwayConnection.close]
+     * doesn't wait for one either.
+     */
+    @Synchronized
+    private fun queueStop(conn: AwayConnection?, unlessInUse: Boolean): Job {
         val previous = stopping
         val job = scope.launch(Dispatchers.IO + NonCancellable) {
             previous?.join()
-            runCatching { conn?.close() }
             runCatching { if (unlessInUse) transport.stopIf { !inUse } else transport.stop() }
+            // A chat that came back keeps its Tor (stopIf), never this
+            // connection: nobody holds it any more.
+            runCatching { conn?.close() }
         }
         stopping = job
         return job
@@ -193,9 +206,23 @@ class AwaySession(
         val starting = AwayText.starting(e.state)
         _link.value = AwayLink.Connecting(starting)
         stopping?.join()
+        // R7-TOR-4: the chat may have closed while an earlier stop ran, and
+        // its own grace stop, queued behind that one, found nothing to stop.
+        // Starting Tor now would leave it running with nobody to stop it.
+        if (!inUse) {
+            if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
+            throw AwayDropped(null)
+        }
         val conn = try {
-            val stream = transport.open(e)
-            opener(stream, e)
+            try {
+                val stream = transport.open(e)
+                opener(stream, e)
+            } catch (x: Throwable) {
+                // Tor may be up though the handshake failed: with the chat
+                // closed meanwhile, nobody else would stop it (R7-TOR-4).
+                if (!inUse) queueStop(null, unlessInUse = true)
+                throw x
+            }
         } catch (x: AwaySilence) {
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
@@ -222,6 +249,14 @@ class AwaySession(
             // Anything else from the transport (a native library that won't
             // load, say) is a house that can't be reached, never a crash.
             _link.value = AwayLink.Failed(unreachable(starting))
+            throw AwayDropped(null)
+        }
+        // Again once Tor is up: a chat that closed while it started (its
+        // grace stop may have come and gone meanwhile) stops it here. A
+        // stopIf, so a chat that comes straight back keeps it.
+        if (!inUse) {
+            if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
+            queueStop(conn, unlessInUse = true)
             throw AwayDropped(null)
         }
         current = conn
