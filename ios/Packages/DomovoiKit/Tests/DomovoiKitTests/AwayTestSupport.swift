@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import DomovoiKit
@@ -231,4 +232,131 @@ func awayEventually(_ timeout: Double = 3, _ condition: @MainActor () -> Bool) a
         try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()
+}
+
+// MARK: - the house's signed answers (R7-TOR-1)
+
+/// The house's server identity in the fake routes: the shared test vector's
+/// TEST seed (`Fixtures/away_enroll_vector.json`), never any house's.
+enum AwayTestIdentity {
+    static let seedHex = "3c0a21af0f600eed7b0752325092282a28139550c8084e1107ca5a450264970f"
+    static var key: Curve25519.Signing.PrivateKey {
+        try! Curve25519.Signing.PrivateKey(rawRepresentation: AwayHex.data(seedHex))
+    }
+    static var publicKey: Data { key.publicKey.rawRepresentation }
+    static var pin: ServerIdentity.Pin {
+        ServerIdentity.Pin(publicKey: publicKey.base64EncodedString(), fingerprint: ServerIdentity.fingerprintOf(publicKey))
+    }
+
+    /// A `signed` envelope over `doc` by `key` (this identity by default),
+    /// carrying `envelopeKey` as its informational `public_key`.
+    static func envelope(context: String, doc: [String: Any],
+                         key: Curve25519.Signing.PrivateKey = AwayTestIdentity.key,
+                         envelopeKey: Data? = nil) -> [String: Any] {
+        let message = AwaySigned.message(context: context, doc: doc)!
+        return [
+            "algorithm": "ed25519",
+            "public_key": (envelopeKey ?? key.publicKey.rawRepresentation).base64EncodedString(),
+            "doc": doc,
+            "signature": try! key.signature(for: message).base64EncodedString(),
+        ]
+    }
+}
+
+/// What the fake house signs: every enrolment answer that doesn't carry a
+/// `signed` block of its own gets one over the keys the request sent, its
+/// challenge and its device id; every status that says `enrolled: true`
+/// gets one over the keys the house holds (the last enrolment, or
+/// ``holds(_:deviceID:)``), unless ``signs`` is off.
+final class AwaySigningHouse: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _signs = true
+    private var held: (device: String, noise: String, tor: String)?
+    private var place: (onion: String, port: Int, house: String, proto: Int)?
+
+    var signs: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _signs }
+        set { lock.lock(); _signs = newValue; lock.unlock() }
+    }
+
+    /// The house holds `enrolment`'s keys for `deviceID`.
+    func holds(_ enrolment: AwayEnrolment, deviceID: String) {
+        let noise = AwayKeyCodec.base64url(try! enrolment.noiseKey().publicKey)
+        let tor = AwayKeyCodec.base32(try! NoiseKeyPair(privateKey: enrolment.torAuthPrivate).publicKey)
+        lock.lock()
+        held = (deviceID, noise, tor)
+        place = (enrolment.onion, enrolment.port, AwayKeyCodec.base64url(enrolment.houseNoisePublic), enrolment.proto)
+        lock.unlock()
+    }
+
+    /// The house holds keys this phone never made (an impostor's).
+    func holdsImpostor(deviceID: String) {
+        lock.lock()
+        held = (deviceID, AwayKeyCodec.base64url(NoiseKeyPair.generate().publicKey),
+                AwayKeyCodec.base32(NoiseKeyPair.generate().publicKey))
+        lock.unlock()
+    }
+
+    static func query(_ path: String) -> (path: String, challenge: String?) {
+        guard let q = path.firstIndex(of: "?") else { return (path, nil) }
+        let query = path[path.index(after: q)...]
+        let challenge = query.split(separator: "&").first { $0.hasPrefix("challenge=") }.map { String($0.dropFirst(10)) }
+        return (String(path[..<q]), challenge)
+    }
+
+    func process(_ method: String, _ path: String, _ body: Data?, _ headers: [String: String], answer: Data) -> Data {
+        let (route, queryChallenge) = Self.query(path)
+        let device = headers[AwayEnrolApi.deviceIDHeader] ?? ""
+        guard var object = (try? JSONSerialization.jsonObject(with: answer)) as? [String: Any] else { return answer }
+        lock.lock()
+        defer { lock.unlock() }
+        if method == "DELETE" && route == AwayEnrolApi.enrollPath {
+            held = nil
+            return answer
+        }
+        if method == "POST" && route == AwayEnrolApi.enrollPath,
+           let sent = body.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+           let noise = sent["noise_pub"] as? String, let tor = sent["tor_auth_pub"] as? String,
+           let onion = object["onion"] as? String, let port = object["port"] as? Int,
+           let house = object["house_noise_pub"] as? String, let proto = object["proto"] as? Int {
+            held = (device, noise, tor)
+            place = (onion, port, house, proto)
+            guard _signs, object["signed"] == nil else { return answer }
+            var doc: [String: Any] = ["kind": "away_enroll", "device_id": device, "noise_pub": noise, "tor_auth_pub": tor,
+                                      "onion": onion, "port": port, "house_noise_pub": house, "proto": proto,
+                                      "issued_at": Int(Date().timeIntervalSince1970)]
+            if let c = sent["challenge"] as? String { doc["challenge"] = c }
+            object["signed"] = AwayTestIdentity.envelope(context: "domovoi-away-enroll-v1", doc: doc)
+            return try! JSONSerialization.data(withJSONObject: object)
+        }
+        if method == "GET" && route == AwayEnrolApi.statusPath, object["enrolled"] as? Bool == true,
+           _signs, object["signed"] == nil, let held {
+            let p = place ?? (String(repeating: "a", count: 56) + ".onion", 80,
+                              AwayKeyCodec.base64url(NoiseKeyPair.generate().publicKey), 1)
+            var doc: [String: Any] = ["kind": "away_status", "device_id": held.device, "noise_pub": held.noise,
+                                      "tor_auth_pub": held.tor, "onion": p.onion, "port": p.port,
+                                      "house_noise_pub": p.house, "proto": p.proto,
+                                      "issued_at": Int(Date().timeIntervalSince1970)]
+            if let c = queryChallenge { doc["challenge"] = c }
+            object["signed"] = AwayTestIdentity.envelope(context: "domovoi-away-status-v1", doc: doc)
+            return try! JSONSerialization.data(withJSONObject: object)
+        }
+        return answer
+    }
+}
+
+/// A real house's server identity key, as pairing would pin it: proved over
+/// a fresh challenge on `/api/health` (for the end-to-end tests, which talk
+/// to a house of their own and so have no pin book).
+func awayHouseIdentity(web: String) async throws -> Data {
+    let challenge = ServerIdentity.newChallenge()
+    var request = URLRequest(url: URL(string: web + "/api/health?challenge=" + challenge)!)
+    request.timeoutInterval = 10
+    let (data, _) = try await URLSession.shared.data(for: request)
+    guard case let .verified(pin) = ServerIdentity.check(healthBody: String(decoding: data, as: UTF8.self),
+                                                          challenge: challenge, pinned: nil),
+          let key = AwayEnrolApi.identityKey(pin) else {
+        throw XCTSkip("the house proved no server identity on /api/health")
+    }
+    return key
 }

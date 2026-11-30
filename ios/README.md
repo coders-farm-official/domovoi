@@ -258,6 +258,20 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   Keychain items, so the first launch of an install (no mark in
   `UserDefaults`) wipes away chat's keys before anything reads them. The
   device key, the claim keys and the household token are left as they are.
+- **The house signs what it enrolled** (R7-TOR-1, ``AwaySigned``): the
+  enrolment and the status answer over plain LAN HTTP, so each call sends a
+  fresh challenge and the app believes only a document signed by the server
+  identity it pinned at pairing (never the key the answer carries), over that
+  challenge, echoing the two keys this phone made and its device id. The
+  signed onion, port and house key are the ones kept. Anything else keeps
+  nothing ("Away chat couldn't be set up safely. Try again at home."); when
+  the house signed keys that aren't this phone's it is also asked to drop
+  them, and Settings offers "Try again". At home the signed status is asked
+  once per run: keys that aren't this phone's are dropped and away chat is
+  set up again ("Away chat was set up again for this phone."); an unsigned or
+  unverifiable status is "not checked", asked again next time, never a reason
+  to set up again. An enrolment that lands after the keys were wiped (the
+  server forgotten, a start-over) is not kept.
 - **Tor runs only while the chat screen is open and the phone is away** (the
   shell's out-of-reach screen), never in the background, and stops shortly
   after the chat closes (``AwayChatController``). At home chat is today's
@@ -280,7 +294,12 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   about 4.8 MB of the arm64 binary). Not in git: the local package
   `Vendor/domovoi-tor` downloads it from the domovoi-models release and
   checks its SHA-256 (`Vendor/README.md`; `DOMOVOI_TOR_XCFRAMEWORK` builds
-  against a local build instead). ``DomovoiTorEngine`` is its
+  against a local build instead, for Debug only: SwiftPM checks no checksum
+  for a local path, so the app's "Check the Tor library" build phase,
+  `scripts/check-tor-binary.sh`, fails a Release build when the variable is
+  set, and fails it unless the `libdomovoi_tor.a` it linked hashes to its
+  line in `Vendor/domovoi-tor/SHA256SUMS`; a Debug build gets a warning.
+  `release.sh` refuses the variable before it archives). ``DomovoiTorEngine`` is its
   three C calls and ``EngineAwayTransport`` runs it; that is what
   ``AwayTransports/forApp()`` returns. A DEBUG build launched with
   `-domovoi-away-direct 127.0.0.1:PORT` talks plain TCP to a loopback house

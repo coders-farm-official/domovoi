@@ -47,5 +47,11 @@ ios/scripts/build-sim.sh
 ```
 
 (the path is relative to this folder; SwiftPM doesn't check a local file's
-checksum). Its licence notice is
+checksum). **Debug builds only**: the app's "Check the Tor library" build
+phase (`ios/scripts/check-tor-binary.sh`) fails a Release build while the
+variable is set, and fails it unless the `libdomovoi_tor.a` Xcode linked
+hashes to its slice's line in `SHA256SUMS` (that also catches a local build
+Xcode kept after the variable went; File > Packages > Reset Package Caches
+clears it). A Debug build only warns. `ios/scripts/release.sh` refuses the
+variable before it archives. Its licence notice is
 `ios/licences/notices/domovoi-tor/THIRD-PARTY-LICENSES.txt`.

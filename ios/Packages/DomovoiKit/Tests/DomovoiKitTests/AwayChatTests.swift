@@ -240,23 +240,13 @@ final class AwayModelTests: XCTestCase {
 
     private let server = "http://192.168.1.20:6369"
 
-    final class Calls: @unchecked Sendable {
-        let lock = NSLock()
-        var seen: [String] = []
-        var answers: [String: Result<Data, DomovoiError>] = [:]
-
-        func call(_ m: String, _ p: String) throws(DomovoiError) -> Data {
-            lock.lock(); defer { lock.unlock() }
-            seen.append("\(m) \(p)")
-            return try (answers["\(m) \(p)"] ?? .success(Data("{}".utf8))).get()
-        }
-    }
+    typealias Calls = AwayCalls
 
     private func model(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), calls: Calls = Calls(),
                        available: Bool = true, stopDelay: Double = 0.05,
                        directories: AwayTorDirectories? = nil) -> (AwayModel, FakeAwayTransport) {
         let transport = FakeAwayTransport(house: house, available: available)
-        let api = AwayEnrolApi(deviceID: { "ios-1" }) { m, p, _, _ throws(DomovoiError) in try calls.call(m, p) }
+        let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in try calls.call(m, p, b, h) }
         let server = self.server
         let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { server },
                           stopDelay: stopDelay, directories: directories)

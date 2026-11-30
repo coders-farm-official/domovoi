@@ -141,6 +141,15 @@ first: a release is built from a commit and nothing else."
 fi
 commit="$(git rev-parse --short=12 HEAD)"
 
+# ---- the published Tor ------------------------------------------------------
+#
+# DOMOVOI_TOR_XCFRAMEWORK points Vendor/domovoi-tor at a local Tor build that
+# no checksum checks: never in a release. The archive's own build phase
+# refuses it too, and hashes the libdomovoi_tor.a it linked against
+# Vendor/domovoi-tor/SHA256SUMS (scripts/check-tor-binary.sh).
+CONFIGURATION=Release DOMOVOI_TOR_CHECK_ENV_ONLY=1 "$ios_dir/scripts/check-tor-binary.sh" \
+	|| die "unset DOMOVOI_TOR_XCFRAMEWORK: a release links only the published Tor build."
+
 # ---- the version: the iPhone's own -------------------------------------------
 version="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*/\1/p' "$spec" | head -n 1)"
 if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then

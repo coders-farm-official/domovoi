@@ -252,6 +252,9 @@ public struct AwayTorDirectories: Sendable {
 ///   engine at once, so a stop during a bootstrap isn't lost: when that
 ///   bootstrap returns, the start sees the generation moved, stops what it
 ///   started and fails ("stopped while starting");
+/// - each `open` takes the generation before it queues, so an open still
+///   waiting on ``engineQueue`` when a stop came (a stop that found nothing
+///   running or starting yet) starts nothing (R7-TOR-4);
 /// - any non-zero start code is a failure; only 0 means running.
 ///
 /// The controller adds the other half: a new session waits for the previous
@@ -278,7 +281,7 @@ public final class EngineAwayTransport: AwayTransport, @unchecked Sendable {
     public var available: Bool { true }
 
     /// What one serialised start-and-open came to.
-    private enum Opened: Sendable {
+    enum Opened: Sendable, Equatable {
         case fd(Int32)
         case failed(String)
         case stopped
@@ -287,9 +290,18 @@ public final class EngineAwayTransport: AwayTransport, @unchecked Sendable {
     public func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
         let engine = engine
         let dirs = directories
+        // The generation this open belongs to, taken before the hop to
+        // ``engineQueue`` (R7-TOR-4): a stop that comes while the open waits
+        // there finds nothing running or starting, so the start must see the
+        // generation moved and not bootstrap at all. A cancelled caller (the
+        // session's stop cancels its connect before it stops the transport)
+        // is a stop that came before this open.
+        let asked = currentGeneration()
+        if Task.isCancelled { throw AwayTransportError.stopped }
         let outcome: Opened = await withCheckedContinuation { continuation in
             engineQueue.async { [self] in
-                continuation.resume(returning: self.startAndOpen(engine: engine, dirs: dirs, endpoint: endpoint))
+                continuation.resume(returning: self.startAndOpen(engine: engine, dirs: dirs, endpoint: endpoint,
+                                                                 asked: asked))
             }
         }
         switch outcome {
@@ -299,9 +311,11 @@ public final class EngineAwayTransport: AwayTransport, @unchecked Sendable {
         }
     }
 
-    /// On ``engineQueue`` only.
-    private func startAndOpen(engine: any AwayTorEngine, dirs: AwayTorDirectories, endpoint: AwayEndpoint) -> Opened {
-        let (running, asked) = beginStart()
+    /// On ``engineQueue`` only. `asked` is the generation the caller's open
+    /// belongs to: if a stop moved it on meanwhile, nothing starts.
+    func startAndOpen(engine: any AwayTorEngine, dirs: AwayTorDirectories, endpoint: AwayEndpoint,
+                      asked: Int) -> Opened {
+        guard let running = beginStart(asked: asked) else { return .stopped }
         if !running {
             do { try dirs.make() } catch {
                 _ = markStarted(ifStill: -1)
@@ -354,12 +368,20 @@ public final class EngineAwayTransport: AwayTransport, @unchecked Sendable {
         }
     }
 
-    /// Whether Tor is running, and the generation a start begun now belongs
-    /// to (a start is marked as bootstrapping when it isn't).
-    private func beginStart() -> (running: Bool, generation: Int) {
+    /// The generation now (an open takes it before it queues).
+    func currentGeneration() -> Int {
         lock.lock(); defer { lock.unlock() }
+        return generation
+    }
+
+    /// Whether Tor is running (a start is marked as bootstrapping when it
+    /// isn't); nil when a stop moved the generation on since `asked`, the
+    /// open's: that open is stopped and starts nothing.
+    private func beginStart(asked: Int) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        guard generation == asked else { return nil }
         if !started { starting = true }
-        return (started, generation)
+        return started
     }
 
     /// The bootstrap ended. Running from now on only if it worked (`asked`

@@ -101,16 +101,21 @@ final class AwayKeysTests: XCTestCase {
         let lock = NSLock()
         var seen: [(String, String, Data?, [String: String])] = []
         var answer: Result<Data, DomovoiError> = .success(Data("{}".utf8))
+        let house = AwaySigningHouse()
 
         func call(_ m: String, _ p: String, _ b: Data?, _ h: [String: String]) throws(DomovoiError) -> Data {
-            lock.lock(); defer { lock.unlock() }
+            lock.lock()
             seen.append((m, p, b, h))
-            return try answer.get()
+            let answer = self.answer
+            lock.unlock()
+            return house.process(m, p, b, h, answer: try answer.get())
         }
     }
 
     private func api(_ calls: Calls) -> AwayEnrolApi {
-        AwayEnrolApi(deviceID: { "ios-0123456789abcdef" }) { m, p, b, h throws(DomovoiError) in try calls.call(m, p, b, h) }
+        AwayEnrolApi(deviceID: { "ios-0123456789abcdef" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in
+            try calls.call(m, p, b, h)
+        }
     }
 
     private let onion = String(repeating: "d", count: 56) + ".onion"
@@ -128,7 +133,8 @@ final class AwayKeysTests: XCTestCase {
         XCTAssertEqual(path, "/api/away/enroll")
         XCTAssertEqual(headers["X-Domovoi-Device-Id"], "ios-0123456789abcdef")
         let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body!) as? [String: String])
-        XCTAssertEqual(Set(sent.keys), ["tor_auth_pub", "noise_pub"])
+        XCTAssertEqual(Set(sent.keys), ["tor_auth_pub", "noise_pub", "challenge"])
+        XCTAssertEqual(sent["challenge"]?.count, 32, "a fresh challenge, the health one's shape")
         XCTAssertEqual(sent["tor_auth_pub"], AwayKeyCodec.base32(try NoiseKeyPair(privateKey: e.torAuthPrivate).publicKey))
         XCTAssertEqual(sent["noise_pub"], AwayKeyCodec.base64url(try e.noiseKey().publicKey))
         XCTAssertNotEqual(e.torAuthPrivate, e.noisePrivate)
@@ -180,7 +186,13 @@ final class AwayKeysTests: XCTestCase {
                 _ = try await api(calls).enroll(server: "http://192.168.1.20:6369")
                 XCTFail("enrolled: \(body)")
             } catch {
-                guard case .trouble = error else { return XCTFail("\(error)") }
+                // Signed or not, a value with the wrong shape is refused: as
+                // "unsafe" when the signature covers it, "trouble" for a
+                // protocol this build doesn't speak.
+                switch error {
+                case .trouble, .unsafe("bad_value"): break
+                default: XCTFail("\(error)")
+                }
             }
         }
     }
@@ -195,7 +207,7 @@ final class AwayKeysTests: XCTestCase {
         let s = try await api(calls).status()
         XCTAssertEqual(s, AwayStatus(house: "internet_off", enrolled: true, state: nil))
         XCTAssertEqual(calls.seen.last?.0, "GET")
-        XCTAssertEqual(calls.seen.last?.1, "/api/away/status")
+        XCTAssertTrue(calls.seen.last?.1.hasPrefix("/api/away/status?challenge=") == true)
         XCTAssertEqual(AwayStrings.line(forStatus: s), AwayStrings.internetOff)
     }
 

@@ -164,6 +164,8 @@ public final class AwayKeyStore: @unchecked Sendable {
     private let flags: any SavedState
     private let lock = NSLock()
     private var cached: AwayEnrolment??
+    private var wipes = 0
+    private var lastActive: String?
 
     /// Told after the enrolment comes or goes.
     public var changed: (@Sendable () -> Void)?
@@ -262,25 +264,59 @@ public final class AwayKeyStore: @unchecked Sendable {
         return ok
     }
 
+    /// Moves on every wipe, and on every signal that would have wiped keys
+    /// had there been any (the server forgotten, a start-over under a new
+    /// device id, another active server). An enrolment reads it before its
+    /// request and keeps nothing if it moved meanwhile (R7-TOR-1 delta item
+    /// 5): an answer that lands after the token went, or after the person
+    /// started fresh, is not kept afterwards.
+    public var wipeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return wipes
+    }
+
+    private func bumpWipes() {
+        lock.lock()
+        wipes &+= 1
+        lock.unlock()
+    }
+
     /// Wipe the keys, whatever server they are for.
     public func wipe() {
         lock.lock()
+        wipes &+= 1
         try? items.remove(account: Self.account)
         cached = .some(nil)
         lock.unlock()
         changed?()
     }
 
-    /// Wipe them if they are `server`'s.
+    /// Wipe them if they are `server`'s. The wipe signal counts either way
+    /// (``wipeCount``): an enrolment at `server` still on its way has no keys
+    /// here yet, and must not keep them once it lands.
     public func wipe(server: String) {
-        guard enrolment(for: server) != nil else { return }
+        guard enrolment(for: server) != nil else {
+            bumpWipes()
+            return
+        }
         wipe()
     }
 
-    /// The active server is now `server`: keys made at any other go.
+    /// The active server is now `server`: keys made at any other go, and a
+    /// move to another server counts as a wipe (``wipeCount``), so an
+    /// enrolment begun before a switch away and back is not kept.
     public func activeServerIs(_ server: String) {
-        guard let e = enrolment, e.server != ServerCredentials.normalize(server) else { return }
-        wipe()
+        let now = ServerCredentials.normalize(server)
+        lock.lock()
+        let moved = lastActive != nil && lastActive != now
+        lastActive = now
+        lock.unlock()
+        if let e = enrolment, e.server != now {
+            wipe()
+        } else if moved {
+            bumpWipes()
+        }
     }
 
     // MARK: flags (not secret)
@@ -363,11 +399,17 @@ public struct AwayStatus: Equatable, Sendable {
     /// (core-0107): nil otherwise, and from a house before that.
     public let secondsLeft: Int?
 
-    public init(house: String, enrolled: Bool, state: String?, secondsLeft: Int? = nil) {
+    /// What the house's signed status said about this phone's keys
+    /// (R7-TOR-1 §4).
+    public let keys: AwayKeysCheck
+
+    public init(house: String, enrolled: Bool, state: String?, secondsLeft: Int? = nil,
+                keys: AwayKeysCheck = .none) {
         self.house = house
         self.enrolled = enrolled
         self.state = state
         self.secondsLeft = secondsLeft
+        self.keys = keys
     }
 
     /// An answer's `seconds_left`: a whole number, never below 0; nil when it
@@ -386,6 +428,23 @@ public struct AwayStatus: Equatable, Sendable {
         guard let state else { return false }
         return state != "ready"
     }
+}
+
+/// What a status answer proved about the keys the house holds for this phone
+/// (R7-TOR-1 §4, and the binding change 3).
+public enum AwayKeysCheck: Equatable, Sendable {
+    /// Nothing to check: not enrolled, or this phone holds no keys there.
+    case none
+    /// Signed by the pinned identity, over this phone's challenge: the house
+    /// holds exactly the keys this phone made.
+    case ours
+    /// Signed by the pinned identity, over this phone's challenge: the house
+    /// holds keys this phone did NOT make for it (an impostor's, enrolled
+    /// during an attack). The app drops them and enrols again.
+    case notOurs
+    /// Enrolled, but the answer wasn't signed or didn't verify: NOT a pass.
+    /// Asked again later; never a reason to enrol again on its own.
+    case notChecked(String)
 }
 
 /// An enrolment's answer: what to keep, and the onion's state for this phone
@@ -421,6 +480,17 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
     case notSetUp
     /// 400 `bad_key`: the keys were refused (made again on the next try).
     case badKey
+    /// 400 `bad_challenge` or 503 `identity_unavailable`: the house can't sign
+    /// an answer right now, and nothing was set up.
+    case houseBusy
+    /// The answer didn't hold up (R7-TOR-1): unsigned, not signed by the
+    /// pinned identity, not over this phone's challenge, or not matching
+    /// itself. Nothing was kept. `code` is ``AwaySigned/Failure``'s.
+    case unsafe(String)
+    /// The house signed keys that aren't the ones this phone made: an
+    /// impostor's. Nothing was kept, the house was asked to drop them
+    /// (`DELETE /api/away/enroll`), and Settings offers to try again.
+    case notOurKeys(String)
     /// Not reached, or an answer that made no sense.
     case trouble(String)
 
@@ -433,6 +503,8 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
         case .guest: return AwayStrings.guestPhone
         case .deviceKey: return AwayStrings.deviceKeyNeeded
         case .notSetUp: return AwayStrings.houseNotSetUp
+        case .houseBusy: return AwayStrings.houseBusy
+        case .unsafe, .notOurKeys: return AwayStrings.setUpUnsafe
         case .badKey, .trouble: return AwayStrings.somethingWrong
         }
     }
@@ -447,6 +519,7 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
         case (409, "internet_off"): return .internetOff
         case (409, "guest"): return .guest
         case (400, "bad_key"): return .badKey
+        case (400, "bad_challenge"), (503, "identity_unavailable"): return .houseBusy
         case (401, _), (403, _): return .deviceKey
         case (501, _): return .notSetUp
         default: return .trouble("HTTP \(f.status)")
@@ -458,6 +531,11 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
 /// app wires to its client (``DomovoiClient/raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:)``,
 /// which adds the household token and, for `/api/away`, the device key —
 /// ``DeviceKeyRoutes``).
+///
+/// Both answers are checked against the house's signature (R7-TOR-1,
+/// ``AwaySigned``): every call sends a fresh challenge, and only a document
+/// signed by the identity this phone PINNED for the house, over that
+/// challenge, is believed.
 public struct AwayEnrolApi: Sendable {
 
     public typealias Call = @Sendable (_ method: String, _ path: String, _ body: Data?, _ headers: [String: String]) async throws(DomovoiError) -> Data
@@ -477,16 +555,42 @@ public struct AwayEnrolApi: Sendable {
     private let call: Call
     private let scoped: ScopedCall?
     private let deviceID: @Sendable () -> String
+    private let identity: @Sendable () -> Data?
+    private let challenge: @Sendable () -> String
+    private let now: @Sendable () -> Date
 
-    public init(deviceID: @Sendable @escaping () -> String, call: @escaping Call, scoped: ScopedCall? = nil) {
+    /// - Parameters:
+    ///   - deviceID: the id this phone goes by at the house.
+    ///   - identity: the raw 32-byte Ed25519 server identity key this phone
+    ///     pinned for the house it is asking (nil: none pinned, and then no
+    ///     answer can be believed).
+    ///   - challenge: a fresh nonce per call (``ServerIdentity/newChallenge()``).
+    ///   - now: the phone's clock, for the `issued_at` warning.
+    ///   - scoped: the parting DELETE's call, held to one server with its own
+    ///     timeout (nil: the plain call).
+    public init(deviceID: @Sendable @escaping () -> String,
+                identity: @Sendable @escaping () -> Data?,
+                challenge: @Sendable @escaping () -> String = { ServerIdentity.newChallenge() },
+                now: @Sendable @escaping () -> Date = { Date() },
+                call: @escaping Call,
+                scoped: ScopedCall? = nil) {
         self.call = call
         self.scoped = scoped
         self.deviceID = deviceID
+        self.identity = identity
+        self.challenge = challenge
+        self.now = now
     }
 
-    private var headers: [String: String] {
-        let id = deviceID()
-        return id.isEmpty ? [:] : [Self.deviceIDHeader: id]
+    /// A pin's key as the raw bytes ``AwaySigned`` checks with (the pin keeps
+    /// the server's standard base64 spelling).
+    public static func identityKey(_ pin: ServerIdentity.Pin?) -> Data? {
+        guard let pin, let key = Data(base64Encoded: pin.publicKey), key.count == Ed25519Verify.keySize else { return nil }
+        return key
+    }
+
+    private func headers(_ id: String) -> [String: String] {
+        id.isEmpty ? [:] : [Self.deviceIDHeader: id]
     }
 
     /// Make the two key pairs, enrol their public halves, and return what to
@@ -497,35 +601,70 @@ public struct AwayEnrolApi: Sendable {
 
     /// ``enroll(server:)`` with the answer's `state`, which the app keeps
     /// showing ("getting ready") until the house says `ready`.
+    ///
+    /// Nothing comes back unless the house's signed document checks out
+    /// (AWAY-ENROLL-SIGNING §3 and its binding changes): signed by the pinned
+    /// identity over this call's challenge, echoing exactly the two keys made
+    /// here and this phone's device id, and agreeing with the answer's own
+    /// onion, port, house key and protocol, whose SIGNED values are the ones
+    /// returned. When the house signed keys that aren't these, it is asked
+    /// to drop them before ``AwayEnrolRefusal/notOurKeys(_:)`` is thrown.
     public func enrollment(server: String) async throws(AwayEnrolRefusal) -> AwayEnrolled {
         let tor = NoiseKeyPair.generate()
         var noise = NoiseKeyPair.generate()
         while noise.publicKey == tor.publicKey { noise = NoiseKeyPair.generate() }
+        let torPub = AwayKeyCodec.base32(tor.publicKey)
+        let noisePub = AwayKeyCodec.base64url(noise.publicKey)
+        let nonce = challenge()
+        let id = deviceID()
         let body: Data
         do {
-            body = try AwayWire.json([
-                "tor_auth_pub": AwayKeyCodec.base32(tor.publicKey),
-                "noise_pub": AwayKeyCodec.base64url(noise.publicKey),
-            ])
+            body = try AwayWire.json(["tor_auth_pub": torPub, "noise_pub": noisePub, "challenge": nonce])
         } catch {
             throw .trouble("couldn't write the keys")
         }
         let answer: Data
         do {
-            answer = try await call("POST", Self.enrollPath, body, headers)
+            answer = try await call("POST", Self.enrollPath, body, headers(id))
         } catch {
             throw AwayEnrolRefusal.of(error)
         }
-        guard let object = try? JSONSerialization.jsonObject(with: answer) as? [String: Any],
-              let onion = object["onion"] as? String, Self.isOnion(onion),
-              let port = (object["port"] as? NSNumber)?.intValue, (1...65_535).contains(port),
-              let houseKey = (object["house_noise_pub"] as? String).flatMap({ AwayKeyCodec.unbase64url($0, size: 32) }),
-              let proto = (object["proto"] as? NSNumber)?.intValue else {
+        guard let object = try? JSONSerialization.jsonObject(with: answer) as? [String: Any] else {
             throw .trouble("the house's answer made no sense")
         }
-        guard proto == Int(AwayWire.proto) else { throw .trouble("the house speaks a newer away chat") }
+        let doc: AwaySigned.Doc
+        do {
+            doc = try AwaySigned.verify(object["signed"], context: AwaySigned.enrollContext, kind: AwaySigned.enrollKind,
+                                        pinned: identity(), challenge: nonce)
+        } catch {
+            AwayLog.setUpRefused(error.rawValue)
+            throw .unsafe(error.rawValue)
+        }
+        // The house signed what it holds for this phone: anything but the two
+        // keys made here, for this device, is an impostor's enrolment, which
+        // must not outlive this answer.
+        guard !id.isEmpty, doc.deviceID == id, doc.noisePub == noisePub, doc.torAuthPub == torPub else {
+            let code = AwaySigned.Failure.keysNotOurs.rawValue
+            AwayLog.setUpRefused(code)
+            _ = try? await call("DELETE", Self.enrollPath, nil, headers(id))
+            throw .notOurKeys(code)
+        }
+        guard object["onion"] as? String == doc.onion,
+              AwaySigned.integer(object["port"]) == doc.port,
+              object["house_noise_pub"] as? String == doc.houseNoisePub,
+              AwaySigned.integer(object["proto"]) == doc.proto else {
+            AwayLog.setUpRefused(AwaySigned.Failure.topLevel.rawValue)
+            throw .unsafe(AwaySigned.Failure.topLevel.rawValue)
+        }
+        guard Self.isOnion(doc.onion), (1...65_535).contains(doc.port),
+              let houseKey = AwayKeyCodec.unbase64url(doc.houseNoisePub, size: 32) else {
+            AwayLog.setUpRefused(AwaySigned.Failure.badValue.rawValue)
+            throw .unsafe(AwaySigned.Failure.badValue.rawValue)
+        }
+        guard doc.proto == Int(AwayWire.proto) else { throw .trouble("the house speaks a newer away chat") }
+        if AwaySigned.clockFarOff(issuedAt: doc.issuedAt, now: now()) { AwayLog.clockFarOff() }
         let enrolment = AwayEnrolment(server: server, torAuthPrivate: tor.privateKey, noisePrivate: noise.privateKey,
-                                      onion: onion, port: port, houseNoisePublic: houseKey, proto: proto)
+                                      onion: doc.onion, port: doc.port, houseNoisePublic: houseKey, proto: doc.proto)
         return AwayEnrolled(enrolment: enrolment, state: object["state"] as? String,
                             secondsLeft: AwayStatus.secondsLeft(in: object))
     }
@@ -544,7 +683,7 @@ public struct AwayEnrolApi: Sendable {
     public func unenroll(onlyTo server: String, timeout: Double) async throws(AwayEnrolRefusal) {
         guard let scoped else { return try await unenroll() }
         do {
-            _ = try await scoped("DELETE", Self.enrollPath, headers, server, timeout)
+            _ = try await scoped("DELETE", Self.enrollPath, headers(deviceID()), server, timeout)
         } catch {
             throw AwayEnrolRefusal.of(error)
         }
@@ -553,16 +692,21 @@ public struct AwayEnrolApi: Sendable {
     /// Turn it off for this phone. Always `{"ok": true}` at the house.
     public func unenroll() async throws(AwayEnrolRefusal) {
         do {
-            _ = try await call("DELETE", Self.enrollPath, nil, headers)
+            _ = try await call("DELETE", Self.enrollPath, nil, headers(deviceID()))
         } catch {
             throw AwayEnrolRefusal.of(error)
         }
     }
 
-    public func status() async throws(AwayEnrolRefusal) -> AwayStatus {
+    /// The house's word on away chat for this phone. With `mine` (the keys
+    /// this phone holds for the house), the signed status is checked
+    /// (§4): ``AwayStatus/keys`` says whether the house holds exactly those.
+    public func status(mine: AwayEnrolment? = nil) async throws(AwayEnrolRefusal) -> AwayStatus {
+        let nonce = challenge()
+        let id = deviceID()
         let answer: Data
         do {
-            answer = try await call("GET", Self.statusPath, nil, headers)
+            answer = try await call("GET", Self.statusPath + "?challenge=" + nonce, nil, headers(id))
         } catch {
             throw AwayEnrolRefusal.of(error)
         }
@@ -570,7 +714,32 @@ public struct AwayEnrolApi: Sendable {
               let house = object["house"] as? String, let enrolled = object["enrolled"] as? Bool else {
             throw .trouble("the house's answer made no sense")
         }
+        let keys = enrolled ? check(object["signed"], mine: mine, id: id, challenge: nonce) : .none
         return AwayStatus(house: house, enrolled: enrolled, state: object["state"] as? String,
-                          secondsLeft: AwayStatus.secondsLeft(in: object))
+                          secondsLeft: AwayStatus.secondsLeft(in: object), keys: keys)
+    }
+
+    /// What a status's `signed` block proves about `mine`.
+    private func check(_ signed: Any?, mine: AwayEnrolment?, id: String, challenge: String) -> AwayKeysCheck {
+        guard let mine,
+              let noise = try? NoiseKeyPair(privateKey: mine.noisePrivate),
+              let tor = try? NoiseKeyPair(privateKey: mine.torAuthPrivate) else { return .none }
+        let doc: AwaySigned.Doc
+        do {
+            doc = try AwaySigned.verify(signed, context: AwaySigned.statusContext, kind: AwaySigned.statusKind,
+                                        pinned: identity(), challenge: challenge)
+        } catch {
+            AwayLog.statusNotChecked(error.rawValue)
+            return .notChecked(error.rawValue)
+        }
+        // A document about another device proves nothing about this one.
+        guard !id.isEmpty, doc.deviceID == id else {
+            AwayLog.statusNotChecked(AwaySigned.Failure.deviceID.rawValue)
+            return .notChecked(AwaySigned.Failure.deviceID.rawValue)
+        }
+        if AwaySigned.clockFarOff(issuedAt: doc.issuedAt, now: now()) { AwayLog.clockFarOff() }
+        let ours = doc.noisePub == AwayKeyCodec.base64url(noise.publicKey)
+            && doc.torAuthPub == AwayKeyCodec.base32(tor.publicKey)
+        return ours ? .ours : .notOurs
     }
 }
