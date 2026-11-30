@@ -964,7 +964,10 @@ def handle_event(event: dict) -> None:
         from domovoi.friend_houses import messages
 
         try:
-            _event(messages.flush(bytes.fromhex(str(event.get("house", "")))), "friend-houses-flush")
+            # Under the retry pass's deadline: a friend that never acks
+            # can't hold its flush (and an event-pool task) forever (R7-FH-2).
+            _event(messages._flush_now(bytes.fromhex(str(event.get("house", "")))),
+                   "friend-houses-flush")
         except ValueError:
             pass
 

@@ -63,9 +63,11 @@
 // old copies away at once — v4 does exactly that for the browsers that
 // installed v3 before the revalidation fix existed. Forgetting to bump it
 // now costs nothing.
-const SHELL_CACHE = 'domovoi-shell-v4';
+// v5 / runtime v2: a browser upgrading from a worker that kept URLs with
+// their ?device_token= (R7-WEB-2) drops those caches, token keys and all.
+const SHELL_CACHE = 'domovoi-shell-v5';
 const AUDIO_CACHE = 'domovoi-audio-v1';   // shared with player.jsx OfflineCache
-const RUNTIME_CACHE = 'domovoi-runtime-v1';
+const RUNTIME_CACHE = 'domovoi-runtime-v2';
 
 const SHELL_ASSETS = [
   '/',
@@ -146,7 +148,23 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-const isAudio = (url) => /\/api\/music\/library\/\d+\/audio$/.test(url.pathname);
+/* A query parameter that carries a credential (a kiosk's
+ * `display.html?device_token=…`, a one-use `download_token`) never becomes
+ * part of a Cache Storage key: the household token would otherwise sit on
+ * disk under the URL after the page took it out of the address bar, and
+ * outlive an Unpair or a rotated token (round 7, R7-WEB-2). The request
+ * itself goes out as it was asked; only what the cache remembers changes. */
+const SECRET_PARAM = /token|secret|password|passcode|(^|_)key$/i;
+
+function cacheKey(req) {
+  const u = new URL(req.url);
+  const names = Array.from(u.searchParams.keys()).filter((n) => SECRET_PARAM.test(n));
+  if (!names.length) return req;
+  names.forEach((n) => u.searchParams.delete(n));
+  return new Request(u.toString());
+}
+
+const isAudio = (url) =>/\/api\/music\/library\/\d+\/audio$/.test(url.pathname);
 const isCover = (url) => /\/api\/music\/library\/\d+\/cover$/.test(url.pathname);
 const isApi = (url) => url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws');
 const isPluginAsset = (url) => url.pathname.startsWith('/plugins/');
@@ -170,9 +188,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetchFresh(req).then((resp) => {
         const copy = resp.clone();
-        caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy)).catch(() => {});
+        caches.open(RUNTIME_CACHE).then((c) => c.put(cacheKey(req), copy)).catch(() => {});
         return resp;
-      }).catch(() => caches.match(req))
+      }).catch(() => caches.match(cacheKey(req)))
     );
     return;
   }
@@ -212,9 +230,9 @@ self.addEventListener('fetch', (event) => {
   // Anything cross-origin (the shell itself never asks for one: its
   // libraries are vendored): cache opportunistically (opaque is fine).
   event.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((resp) => {
+    caches.match(cacheKey(req)).then((hit) => hit || fetch(req).then((resp) => {
       const copy = resp.clone();
-      caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy)).catch(() => {});
+      caches.open(RUNTIME_CACHE).then((c) => c.put(cacheKey(req), copy)).catch(() => {});
       return resp;
     }).catch(() => hit))
   );
@@ -279,8 +297,9 @@ function shellNetworkFirst(req) {
         // Only cache a real answer: a 404 or a 500 stored here would be
         // served for as long as the box stays offline.
         if (resp && resp.ok) {
-          cache.put(req, resp.clone())
-            .then(() => dropOlderCopies(cache, req))
+          const key = cacheKey(req);
+          cache.put(key, resp.clone())
+            .then(() => dropOlderCopies(cache, key))
             .catch(() => {});
         }
         return resp;
@@ -326,10 +345,11 @@ function dropOlderCopies(cache, req) {
 }
 
 function staleWhileRevalidate(req, cacheName) {
+  const key = cacheKey(req);
   return caches.open(cacheName).then((cache) =>
-    cache.match(req).then((hit) => {
+    cache.match(key).then((hit) => {
       const fetched = fetch(req).then((resp) => {
-        cache.put(req, resp.clone()).catch(() => {});
+        cache.put(key, resp.clone()).catch(() => {});
         return resp;
       }).catch(() => hit);
       return hit || fetched;

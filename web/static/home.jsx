@@ -1337,11 +1337,15 @@ const HomePluginCardList = (manifest) => {
   const registry = window.DomovoiPlugins || {};
   ((manifest && manifest.plugins) || []).forEach((p) => {
     if (!p || p.status === 'uninstalled' || p.status === 'disabled') return;
-    const reg = registry[p.slug];
+    // Own keys only: a manifest name like "__proto__" must not reach
+    // Object.prototype (R7-WEB-1).
+    const own = (obj, key) =>
+      (obj && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key)) ? obj[key] : undefined;
+    const reg = own(registry, p.slug);
     const comps = reg && reg.homeCards;
     if (!comps || typeof comps !== 'object') return;
     (p.home_cards || []).forEach((c) => {
-      const Comp = comps[c.component];
+      const Comp = own(comps, c.component);
       if (typeof Comp !== 'function' || c.default_on === false) return;
       out.push({ slug: p.slug, id: c.id, title: c.title, order: c.order == null ? 50 : c.order, Comp });
     });

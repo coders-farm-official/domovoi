@@ -360,8 +360,11 @@ class FriendHousesHandler(Handler):
 
     def _reply(self, ctx: Context, text_: str, *, ask: bool = False,
                history_text: str | None = None) -> Response:
+        # A reply with a stand-in carries a friend's words or name: a chat
+        # thread marks its row so the chat model gets the stand-in (R7-FH-1).
         return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name,
-                        expect_followup=ask, history_text=history_text)
+                        expect_followup=ask, history_text=history_text,
+                        outside_text=history_text is not None)
 
     async def execute(self, intent: Intent, ctx: Context, session: AsyncSession) -> Response:
         return self._reply(ctx, "Say \"any messages\", \"read my messages\", or \"tell\" and a "

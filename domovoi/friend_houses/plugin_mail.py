@@ -747,6 +747,22 @@ async def note_epoch(s, friend: dict[str, Any], epoch: bytes) -> bool:
     return True
 
 
+#: The largest ``seq`` a friend's plugin mail may carry: the design keeps
+#: sequence numbers below 2^53, and the inbox and mark columns are BIGINT
+#: (R7-FHMAIL-7).
+SEQ_MAX = 2 ** 53
+
+
+async def _charge_refusal(house: bytes, slug: str, why: str) -> None:
+    """Charge the friend ``house``'s breaker for ``slug`` one refusal (a
+    mail refused before it is stored)."""
+    async with _db() as s:
+        friend = await friend_row(s, house=house)
+    if friend is not None:
+        iso = _iso()
+        await iso.charge(slug, str(friend["id"]), None, iso.W_REFUSAL, why, kind=iso.KIND_REFUSAL)
+
+
 async def store_mail(event: dict) -> str | tuple[str, int] | None:
     """Re-check and store one plugin mail. ``"stored"`` (ACK: committed, or
     a duplicate), ``(reason, retry_after)`` for a NACK, or None (no answer:
@@ -764,6 +780,12 @@ async def store_mail(event: dict) -> str | tuple[str, int] | None:
     if env.kind != fe.KIND_PLUGIN:
         return ("not_allowed", 0)
     if env.epoch != hello_epoch:
+        return ("not_allowed", 0)
+    if not 0 <= int(env.seq) <= SEQ_MAX:
+        # R7-FHMAIL-7: past the design's bound (and the BIGINT columns').
+        # Refused before any statement that would carry it, and charged as
+        # a refusal; nothing of the mail is logged.
+        await _charge_refusal(house, body.slug, "a sequence number out of range")
         return ("not_allowed", 0)
     state = await plugin_state(body.slug)
     async with _db() as s:
@@ -1509,6 +1531,10 @@ async def _handle_step(row_id: int, friend_id: str, slug: str) -> None:
         api.mail_handler(house_id, bytes(row[1]).hex(), int(row[2]), value),
         name=f"friend-houses-plugin-handler-{slug}")
     _HANDLERS[key] = (task, row_id, attempt)
+    # Wall time, not the wait's timer (R7-FHMAIL-2): a handler that never
+    # awaits holds the event loop, so the timer can't fire while it runs,
+    # and the task is "done" by the time the wait looks.
+    began = time.monotonic()
     try:
         done, _ = await asyncio.wait({task}, timeout=HANDLER_DEADLINE_SEC)
     finally:
@@ -1538,6 +1564,11 @@ async def _handle_step(row_id: int, friend_id: str, slug: str) -> None:
         await s.execute(text(
             "DELETE FROM friend_houses_plugin_inbox WHERE id = :i AND state = 'handling' "
             "AND attempt_id = CAST(:a AS uuid)"), {"i": row_id, "a": attempt})
+    if time.monotonic() - began > HANDLER_DEADLINE_SEC:
+        # It returned, but held the core past the deadline: its result
+        # stands (the row is handled), and it is a fault all the same.
+        await iso.charge(slug, friend_id, str(row_id), iso.W_HANDLER,
+                         "the handler held the core longer than 10 s", kind=iso.KIND_HANDLER)
 
 
 def _swallow(task: asyncio.Task) -> None:

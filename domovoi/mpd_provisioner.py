@@ -323,6 +323,71 @@ def _warn_hourly(key: str, msg: str, *args: object) -> None:
         log.debug(msg, *args)
 
 
+# ─── how a room's player runs (R7-SUPPLY2-3) ──────────────────────────────
+#
+# Like every other Domovoi container: no capabilities, no new privileges, a
+# read-only root (MPD writes only its data volume, /var/lib/mpd, and /tmp),
+# memory and process caps, and not root. It runs as the core's own account,
+# the one that can read the media library (on Linux the media folders are
+# the service account's, mode 0750; on WSL the drvfs mounts carry its uid),
+# and its data volume is handed to that account first (_own_data_volume):
+# MPD refuses to start when its database file isn't writable, and a player
+# made before this ran as root, so the volume's files are root's.
+#
+# Bump RUN_SHAPE when these arguments change: it is part of the
+# CONF_LABEL fingerprint, so every room's player is made again with them
+# (the same rollout as a changed mpd.conf: at the core's start, a playing
+# room once it has been quiet for CONF_QUIET_SEC).
+
+RUN_SHAPE = "hardened-1"
+#: The caps on one room's player. A large library's database and the
+#: decoders fit well inside them; MPD runs a handful of threads.
+RUN_MEMORY = "1g"
+RUN_PIDS = "128"
+
+
+def run_user() -> str:
+    """``uid:gid`` a room's player runs as: the core's own (a Windows dev
+    box, where Docker Desktop's mounts are readable by every uid, gets a
+    fixed unprivileged one, as the Friend Houses containers do)."""
+    if hasattr(os, "getuid"):
+        return f"{os.getuid()}:{os.getgid()}"
+    return "10001:10001"
+
+
+def hardening_args(user: str) -> list[str]:
+    """The ``docker run`` arguments that confine a room's player. A pure
+    function so tests pin every one of them."""
+    return [
+        "--user", user,
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--memory", RUN_MEMORY, "--memory-swap", RUN_MEMORY, "--pids-limit", RUN_PIDS,
+        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+    ]
+
+
+async def _own_data_volume(image: str, volume_name: str, user: str) -> None:
+    """Hand the room's data volume (database, state file, playlists,
+    stickers) to ``user`` before the player that runs as it is made: a
+    one-off container of the same image with only the right to change
+    owners, no network, gone when done. Links are changed, never followed
+    (``-h``). Raises when Docker refuses: a player that can't write its
+    database would not start."""
+    rc, _, err = await _run_docker(
+        "run", "--rm", "--pull", "never",
+        "--network", "none", "--user", "0:0",
+        "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
+        "--read-only", "--memory", "64m", "--pids-limit", "16",
+        "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=room-player-volume",
+        "-v", f"{volume_name}:/var/lib/mpd",
+        "--entrypoint", "chown",
+        image, "-R", "-h", user, "/var/lib/mpd",
+        timeout=120.0,
+    )
+    if rc != 0:
+        raise RuntimeError(f"docker run (hand {volume_name} to {user}): {err.strip()[:300]}")
+
+
 async def _create_container(
     *,
     name: str,
@@ -343,6 +408,8 @@ async def _create_container(
     for host_path, container_sub in await asyncio.to_thread(_nested_mountpoints, music_dir):
         extra_mounts += ["-v", f"{host_path.as_posix()}:/music/{container_sub}:ro"]
 
+    user = run_user()
+    await _own_data_volume(image, volume_name, user)
     rc, _, err = await _run_docker(
         "run", "-d",
         # The image is Domovoi's own local build: never fetch a same-named
@@ -350,6 +417,7 @@ async def _create_container(
         "--pull", "never",
         "--name", name,
         "--restart", "unless-stopped",
+        *hardening_args(user),
         # Control port: loopback only (see module docstring). Stream port:
         # every interface — the Pis fetch the audio from it over the LAN.
         "-p", f"{_CONTROL_BIND}:{control_port}:6600",
@@ -528,9 +596,10 @@ STOP_GRACE_SEC = 15
 
 def conf_fingerprint() -> str:
     """A short fingerprint of today's mpd.conf (line endings aside, so a
-    Windows checkout matches a Linux one)."""
+    Windows checkout matches a Linux one) and of how the player is run
+    (:data:`RUN_SHAPE`)."""
     data = _MPD_CONF.read_bytes().replace(b"\r\n", b"\n")
-    return hashlib.sha256(data).hexdigest()[:16]
+    return hashlib.sha256(data + b"\0run:" + RUN_SHAPE.encode()).hexdigest()[:16]
 
 
 async def _conf_label(name: str) -> str | None:

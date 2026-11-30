@@ -69,7 +69,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from domovoi import connectivity, egress, feed_prefix, net_safety, podcast_artwork
+from domovoi import connectivity, egress, feed_prefix, media_sniff, net_safety, podcast_artwork
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.mpd_library_sync import update_rooms_for
@@ -555,6 +555,19 @@ def _read_id3_chapters(path: Path) -> list[dict[str, Any]] | None:
     return chaps or None
 
 
+class NotAudio(ValueError):
+    """An enclosure whose bytes are not audio: a playlist, a manifest, a
+    web page (R7-MEDIA-1). A verdict on the episode, never retried."""
+
+
+def _check_enclosure(head: bytes) -> None:
+    """Raise :class:`NotAudio` unless ``head`` (the enclosure's first bytes)
+    starts like audio: a room's player would hand anything else to its
+    decoder, which opens the URLs in a manifest by itself."""
+    if media_sniff.classify(head, video=False) is None:
+        raise NotAudio("the enclosure is not audio (a playlist, a page or an unknown format)")
+
+
 def is_transient_fetch_error(e: BaseException) -> bool:
     """A failure that says nothing about the episode: internet access is
     turned off for this box, or the line itself failed (no route, a name
@@ -605,6 +618,9 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
     if ext not in (".mp3", ".m4a", ".ogg", ".opus", ".aac", ".flac"):
         ext = ".mp3"
     dest = dest_dir / f"{_slug(episode.get('title') or episode['guid'])[:80]}-{ep_id}{ext}"
+    # Written under a name the rooms' players don't index, and kept under
+    # its audio name only once its bytes say it is audio (R7-MEDIA-1).
+    part = dest.with_name(dest.name + ".part")
 
     await session.execute(
         text("UPDATE podcast_episodes SET download_status='downloading' WHERE id=:id"),
@@ -619,16 +635,26 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
             )
             try:
                 r.raise_for_status()
-                with dest.open("wb") as fh:
+                head = b""
+                sniffed = False
+                with part.open("wb") as fh:
                     async for chunk in net_safety.iter_capped(
                         r, MAX_ENCLOSURE_BYTES
                     ):
                         # Switching the box to "never" stops a download
                         # that is already running (back to pending).
                         egress.require_destination(url)
+                        if not sniffed:
+                            head += chunk
+                            if len(head) >= media_sniff.wanted_bytes(head):
+                                _check_enclosure(head)
+                                sniffed = True
                         fh.write(chunk)
+                if not sniffed:
+                    _check_enclosure(head)
             finally:
                 await r.aclose()
+        part.replace(dest)
     except Exception as e:
         transient = is_transient_fetch_error(e)
         log.warning(
@@ -638,11 +664,12 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
         )
         # A partial file from a refused or over-cap transfer must not be
         # left behind looking like an episode.
-        try:
-            if dest.exists():
-                dest.unlink()
-        except OSError:
-            pass
+        for leftover in (part, dest):
+            try:
+                if leftover.exists():
+                    leftover.unlink()
+            except OSError:
+                pass
         if transient:
             # Not a verdict on the episode: the next pass retries it.
             await session.execute(

@@ -92,6 +92,7 @@ class FakeDocker:
             if label is not None else None
         self.labels_unreadable = False
         self.calls: list[tuple[str, ...]] = []
+        self.handed: list[tuple[str, ...]] = []
         self.playing = playing
         self.after: list[str | None] = []
         self.frozen: str | None = None
@@ -111,6 +112,11 @@ class FakeDocker:
                 if c[0] in ("stop", "rm", "run", "start")]
 
     async def run(self, *args: str, timeout: float = 60.0):
+        if args[:2] == ("run", "--rm"):
+            # The data volume handed to the player's account before each
+            # container is made (R7-SUPPLY2-3): kept apart from the verbs.
+            self.handed.append(args)
+            return 0, "", ""
         self.calls.append(args)
         if args[0] == "inspect":
             if self.obs is None:
@@ -192,6 +198,9 @@ async def test_a_new_room_carries_today_s_fingerprint(monkeypatch, tmp_path) -> 
     run = _run_args(docker)
     assert run[run.index("--label") + 1] == (
         f"{mpd_provisioner.CONF_LABEL}={mpd_provisioner.conf_fingerprint()}")
+    # Its data volume was handed to the account it runs as first.
+    assert [h[h.index("-v") + 1] for h in docker.handed] == ["domovoi-mpd-office-data:/var/lib/mpd"]
+    assert run[run.index("--user") + 1] == mpd_provisioner.run_user()
 
 
 # ─── an older mpd.conf ────────────────────────────────────────────────────

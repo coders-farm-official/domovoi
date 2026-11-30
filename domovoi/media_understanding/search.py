@@ -386,7 +386,8 @@ def _name_terms(words: str) -> list[str]:
 async def search(s: Any, query: Query, *, kind: str | None = None, start: datetime | None = None,
                  end: datetime | None = None, limit: int = 40, offset: int = 0,
                  only_ids: list[int] | None = None,
-                 home: tuple[float, float] | None = None) -> dict[str, Any]:
+                 home: tuple[float, float] | None = None,
+                 places: bool = True) -> dict[str, Any]:
     """One page of hits for ``query`` (filters: ``kind``, ``start``/``end``
     as UTC instants on top of the query's own time, and ``only_ids``: only
     these items, the person filter of :mod:`.ask`).
@@ -394,7 +395,13 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     ``home``: the Home location's point, passed only while locations are on
     and the caller may see places. Each hit then says ``near_home``, and
     "at home" filters on it; the point is a query parameter, never stored
-    or returned. Without it, "at home" searches the word "home"."""
+    or returned. Without it, "at home" searches the word "home".
+
+    ``places`` False (a shared screen): each item's own place words are
+    taken out of its document before matching and ranking, and no hit
+    carries a place, so typing a town's name can't tell where pictures
+    were taken (R7-MEDIA-3). A word an item's place shares with its
+    caption is then not matched on that item either: the safe side."""
     from domovoi import household_time
     from domovoi.media_understanding import geocode
 
@@ -430,6 +437,16 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     elif query.at_home:
         words = f"{words} home".strip()
     score = "0"
+    doc = "m.search_doc"
+    place_join = ""
+    if not places:
+        names, lexeme_text = await _place_words_by_name(s)
+        params["pl_names"] = names
+        params["pl_words"] = lexeme_text
+        place_join = ("LEFT JOIN unnest(CAST(:pl_names AS text[]), CAST(:pl_words AS text[])) "
+                      "AS pl(name, words) ON pl.name = m.place_name ")
+        doc = ("(CASE WHEN pl.words IS NULL THEN m.search_doc ELSE ts_delete(m.search_doc, "
+               "tsvector_to_array(to_tsvector('english', pl.words))) END)")
     if words:
         params["q"] = words
         names = _name_terms(words)
@@ -444,16 +461,18 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
             name_score = f"{NAME_WEIGHT} * similarity(m.rel_path, :names)"
         else:
             name_score = "0"
-        where.append(f"((numnode(q.tsq) > 0 AND m.search_doc @@ q.tsq) OR {name_cond})")
-        score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd(m.search_doc, q.tsq), 0) ELSE 0 END "
+        where.append(f"((numnode(q.tsq) > 0 AND {doc} @@ q.tsq) OR {name_cond})")
+        score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd({doc}, q.tsq), 0) ELSE 0 END "
                  f"+ {name_score})")
+    place_col = "m.place_name" if places else "NULL AS place_name"
     sql = (
-        "SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, m.place_name, "
+        f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, {place_col}, "
         f"{WHEN_SQL} AS taken, {score} AS score, {near} AS near_home, "
         "f.caption, f.tags, f.has_text, f.ocr_text "
         "FROM media_items m "
         "CROSS JOIN (SELECT websearch_to_tsquery('english', coalesce(CAST(:q AS text), '')) AS tsq) q "
         "LEFT JOIN media_frames f ON f.item_id = m.id AND f.idx = 0 AND f.at_s IS NULL "
+        + place_join
         + ("WHERE " + " AND ".join(f"({w})" for w in where) + " " if where else "")
         + "ORDER BY score DESC, taken DESC NULLS LAST, m.id DESC LIMIT :limit OFFSET :offset"
     )
@@ -461,6 +480,16 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     rows = (await s.execute(text(sql), params)).mappings().all()
     more = len(rows) > limit
     return {"items": [hit(r) for r in rows[:limit]], "more": more}
+
+
+async def _place_words_by_name(s: Any) -> tuple[list[str], list[str]]:
+    """Every stored place name and its searched words (:func:`place_words`:
+    as written and without accents), as two lists the search joins on."""
+    rows = (await s.execute(text(
+        "SELECT DISTINCT place_name FROM media_items WHERE place_name IS NOT NULL AND place_name <> ''"
+    ))).scalars().all()
+    names = [str(p) for p in rows]
+    return names, [place_words(p) for p in names]
 
 
 #: How much of the text found in a picture a hit carries.

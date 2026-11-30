@@ -33,9 +33,18 @@ PLAYER = "172.17.0.5"
 ROUTE = PlayerRoute(host="172.17.0.1", peer=PLAYER)
 _RealClient = httpx.AsyncClient
 AUDIO = b"\xff\xfb\x90\x64" + b"\x00" * 4000
-FILE = bytes(range(256)) * 64          # 16 KiB a byte range can be checked against
+# A FLAC start (the relay passes on only what starts like audio, R7-MEDIA-1),
+# then 16 KiB a byte range can be checked against.
+FILE = b"fLaC" + bytes(range(256)) * 64
 
-ICY_BODY = b"A" * 16 + bytes([2]) + b"StreamTitle='x';" + b"\0" * 16 + b"B" * 16
+# Audio around one ICY title block every 16 bytes: what the player probes
+# (the audio, title blocks taken out) starts with an MPEG frame header.
+ICY_BODY = AUDIO[:16] + bytes([2]) + b"StreamTitle='x';" + b"\0" * 16 + AUDIO[16:32]
+
+
+def _mp3_body(n: int) -> bytes:
+    """``n`` bytes that start like MPEG audio (the relay sniffs the start)."""
+    return AUDIO[:4] + b"x" * (n - 4)
 
 
 class Remote:
@@ -175,6 +184,97 @@ async def test_only_media_is_relayed(app, remote, kind) -> None:
     ]
     url = player_relay.mint("kitchen", "http://good.example/live", ROUTE, kind=kind)
     assert (await _get(app, url)).status_code == 502
+
+
+# ─── R7-MEDIA-1: only audio, by its bytes ─────────────────────────────────
+
+DASH_MPD = (b'<?xml version="1.0" encoding="utf-8"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" '
+            b'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet>'
+            b'<Representation><BaseURL>http://172.17.0.1:6370/v1/x</BaseURL></Representation>'
+            b'</AdaptationSet></Period></MPD>')
+NOT_AUDIO = {
+    "dash_mpd": DASH_MPD,
+    "dash_mpd_no_prolog": DASH_MPD.split(b"\n", 1)[1],
+    "dash_after_a_comment": b"<!-- x -->\n" + DASH_MPD.split(b"\n", 1)[1],
+    "m3u8": b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nhttp://192.168.1.1/a.ts\n",
+    "m3u_plain": b"http://192.168.1.1/a.mp3\nhttp://192.168.1.20:6370/b.mp3\n",
+    "pls": b"[playlist]\nFile1=http://192.168.1.1/\nNumberOfEntries=1\n",
+    "xspf": b'<playlist version="1" xmlns="http://xspf.org/ns/0/"><trackList/></playlist>',
+    "asx": b'<asx version="3.0"><entry><ref href="http://192.168.1.1/"/></entry></asx>',
+    "smil": b'<smil><body><audio src="http://192.168.1.1/a.mp3"/></body></smil>',
+    "ffconcat": b"ffconcat version 1.0\nfile 'http://192.168.1.1/x.mp3'\n",
+    "html": b"<!DOCTYPE html><html><head><title>x</title></head><body>hi</body></html>",
+    "an_mp3_frame_hiding_a_manifest": AUDIO[:4] + DASH_MPD.split(b"\n", 1)[1] + AUDIO[4:],
+    "id3_hiding_a_manifest": b"ID3\x04\x00\x00\x00\x00\x00\x10" + bytes(16) + DASH_MPD,
+    "text": b"hello, this is not a song at all " * 100,
+}
+
+
+@pytest.mark.parametrize("kind", player_relay.KINDS)
+@pytest.mark.parametrize("ctype", ["audio/mp4", "audio/mpeg", "application/octet-stream"])
+@pytest.mark.parametrize("name", sorted(NOT_AUDIO))
+async def test_a_manifest_or_page_served_as_audio_is_refused(app, remote, kind, ctype, name) -> None:
+    """The type says audio, the bytes say a manifest, playlist or page: the
+    player's decoder would probe the bytes and open the URLs inside, from
+    the player's container, so nothing is relayed."""
+    remote.plan["good.example/live"] = [
+        httpx.Response(200, headers={"content-type": ctype}, content=NOT_AUDIO[name])]
+    r = await _get(app, player_relay.mint("kitchen", "http://good.example/live", ROUTE, kind=kind))
+    assert r.status_code == 502, r.text
+    assert NOT_AUDIO[name][:8] not in r.content
+
+
+AUDIO_STARTS = {
+    "mp3": AUDIO,
+    "mp3_with_id3": b"ID3\x04\x00\x00\x00\x00\x02\x00" + bytes(256) + AUDIO,
+    "flac": b"fLaC\x00\x00\x00\x22" + bytes(4000),
+    "ogg_opus": b"OggS\x00\x02" + bytes(20) + b"OpusHead" + bytes(4000),
+    "wav": b"RIFF\x24\x08\x00\x00WAVEfmt " + bytes(4000),
+    "m4a": b"\x00\x00\x00\x20ftypM4A " + bytes(4000),
+    "adts_aac": (b"\xff\xf1\x50\x80\x02\x1f\xfc" + bytes(9)) * 300,
+    "joined_mid_frame": bytes(range(1, 120)) + (b"\xff\xfb\x90\x64" + bytes(413)) * 10,
+}
+
+
+@pytest.mark.parametrize("kind", player_relay.KINDS)
+@pytest.mark.parametrize("name", sorted(AUDIO_STARTS))
+async def test_audio_passes_byte_for_byte(app, remote, kind, name) -> None:
+    remote.plan["good.example/live"] = [_audio(AUDIO_STARTS[name])]
+    r = await _get(app, player_relay.mint("kitchen", "http://good.example/live", ROUTE, kind=kind))
+    assert r.status_code == 200
+    assert r.content == AUDIO_STARTS[name]
+
+
+async def test_a_seek_on_an_unsniffed_file_looks_at_its_start_first(app, remote) -> None:
+    """A range from the middle carries no magic bytes. On a grant whose
+    start was never looked at, the relay asks for the start first, and
+    refuses the seek when that is not audio."""
+    remote.files["files.example/song.flac"] = FILE
+    url = _file()
+    r = await _get(app, url, Range="bytes=8192-")
+    assert r.status_code == 206 and r.content == FILE[8192:]
+    ranges = [h.get("range") for k, h in remote.seen if k == "files.example/song.flac"]
+    assert ranges == ["bytes=0-", "bytes=8192-"]
+    # The start once seen, later seeks on the same grant go straight.
+    remote.seen.clear()
+    r = await _get(app, url, Range="bytes=100-")
+    assert r.status_code == 206 and r.content == FILE[100:]
+    assert [h.get("range") for _k, h in remote.seen] == ["bytes=100-"]
+
+    manifest = DASH_MPD + b" " * 9000
+    remote.files["files.example/song.flac"] = manifest
+    r = await _get(app, _file(), Range="bytes=4096-")
+    assert r.status_code == 502
+    assert manifest[4096:4200] not in r.content
+
+
+async def test_a_title_block_cannot_hide_a_manifest(app, remote) -> None:
+    """ICY title blocks are taken out before the sniff, as the player's
+    input takes them out before its decoder probes."""
+    body = DASH_MPD[:16] + bytes([1]) + b"StreamTitle='';" + b"\0" + DASH_MPD[16:]
+    remote.plan["good.example/live"] = [_audio(body, **{"icy-metaint": "16"})]
+    r = await _get(app, _radio(), **{"Icy-MetaData": "1"})
+    assert r.status_code == 502
 
 
 def test_media_types_by_kind() -> None:
@@ -320,7 +420,7 @@ async def test_a_file_token_expires(app, remote, monkeypatch) -> None:
 
 
 async def test_a_new_request_ends_the_tokens_earlier_stream(remote) -> None:
-    remote.files["files.example/song.flac"] = b"x" * 200_000
+    remote.files["files.example/song.flac"] = _mp3_body(200_000)
     token = _file().rsplit("/", 1)[-1]
     first = await player_relay.serve(token, _Request())
     second = await player_relay.serve(token, _Request(range="bytes=1000-"))
@@ -439,7 +539,7 @@ async def _drain(response, *, after_first=None) -> int:
 
 @pytest.mark.parametrize("kind", player_relay.KINDS)
 async def test_a_relay_ends_when_the_room_gets_a_new_one_or_stops(remote, kind) -> None:
-    remote.plan["good.example/live"] = [_audio(b"x" * 200_000)]
+    remote.plan["good.example/live"] = [_audio(_mp3_body(200_000))]
     token = player_relay.mint("kitchen", "http://good.example/live", ROUTE, kind=kind)
     resp = await player_relay.serve(token.rsplit("/", 1)[-1], _Request())
     got = await _drain(resp, after_first=lambda: player_relay.revoke_room("kitchen"))
@@ -448,7 +548,7 @@ async def test_a_relay_ends_when_the_room_gets_a_new_one_or_stops(remote, kind) 
 
 @pytest.mark.parametrize("kind", player_relay.KINDS)
 async def test_the_relay_cuts_off_under_never(remote, kind) -> None:
-    remote.plan["good.example/live"] = [_audio(b"x" * 200_000)]
+    remote.plan["good.example/live"] = [_audio(_mp3_body(200_000))]
     token = player_relay.mint("kitchen", "http://good.example/live", ROUTE, kind=kind)
     resp = await player_relay.serve(token.rsplit("/", 1)[-1], _Request())
     with egress.override_policy("never"):
@@ -466,7 +566,7 @@ async def test_a_request_under_never_is_refused(app, remote) -> None:
 
 
 async def test_the_relay_ends_at_its_time_limit(remote, monkeypatch) -> None:
-    remote.plan["good.example/live"] = [_audio(b"x" * 200_000)]
+    remote.plan["good.example/live"] = [_audio(_mp3_body(200_000))]
     now = [0.0]
     monkeypatch.setattr(player_relay, "_clock", lambda: now[0])
     token = _radio().rsplit("/", 1)[-1]
@@ -491,7 +591,7 @@ async def test_the_relay_holds_a_stream_to_its_ceiling(remote, monkeypatch) -> N
 
     monkeypatch.setattr(player_relay.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(player_relay, "_clock", lambda: 0.0)
-    remote.plan["good.example/live"] = [_audio(b"x" * (96 * 1024))]
+    remote.plan["good.example/live"] = [_audio(_mp3_body((96 * 1024)))]
     token = _radio().rsplit("/", 1)[-1]
     await _drain(await player_relay.serve(token, _Request()))
     # 64 KiB past a 32 KiB burst at 16 KiB/s: four seconds of waiting.
@@ -594,7 +694,7 @@ async def test_the_relay_reads_raw_bytes_in_capped_chunks(remote, monkeypatch) -
             yield c
 
     monkeypatch.setattr(net_safety, "iter_raw", spy)
-    remote.plan["good.example/live"] = [_audio(b"x" * 200_000)]
+    remote.plan["good.example/live"] = [_audio(_mp3_body(200_000))]
     resp = await player_relay.serve(_radio().rsplit("/", 1)[-1], _Request())
     sizes = [len(c) async for c in resp.body_iterator]
     assert calls == [player_relay._CHUNK]

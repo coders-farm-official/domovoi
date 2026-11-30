@@ -514,14 +514,44 @@ def test_a_ticket_never_lands_in_the_access_log():
     assert "Abc-123_x" not in line
 
 
-def test_the_ticket_store_is_bounded(monkeypatch):
+def test_the_ticket_store_is_bounded_without_voiding_anyone(monkeypatch):
+    """Round 7, R7-MEDIA-5: a full table refuses the next mint (429); it
+    never drops a live ticket, so one device can't void another's
+    pending download."""
+    from fastapi import HTTPException
+
     monkeypatch.setattr(files_api, "_tickets", {})
     monkeypatch.setattr(files_api, "_TICKET_MAX", 3)
-    first = files_api._mint_ticket("core:music", "a")
-    for i in range(5):
-        files_api._mint_ticket("core:music", f"b{i}")
+    first = files_api._mint_ticket("core:music", "a", address="192.168.1.30", device="pc")
+    for i in range(2):
+        files_api._mint_ticket("core:music", f"b{i}", address="192.168.1.41", device=f"d{i}")
+    with pytest.raises(HTTPException) as e:
+        files_api._mint_ticket("core:music", "c", address="192.168.1.42", device="tablet")
+    assert e.value.status_code == 429
     assert len(files_api._tickets) == 3
-    assert files_api._redeem_ticket(first) is None
+    assert files_api._redeem_ticket(first) == ("core:music", "a")
+
+
+def test_one_device_or_address_cannot_take_the_whole_table(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(files_api, "_tickets", {})
+    for i in range(files_api._TICKETS_PER_DEVICE):
+        files_api._mint_ticket("core:music", f"a{i}", address="192.168.1.41", device="kid")
+    with pytest.raises(HTTPException) as e:
+        files_api._mint_ticket("core:music", "more", address="192.168.1.41", device="kid")
+    assert e.value.status_code == 429
+    # Another device id from the same address gets its own share, up to the
+    # address's cap; another address is untouched.
+    left = files_api._TICKETS_PER_ADDRESS - files_api._TICKETS_PER_DEVICE
+    for i in range(left):
+        files_api._mint_ticket("core:music", f"b{i}", address="192.168.1.41", device=f"spoof{i}")
+    with pytest.raises(HTTPException):
+        files_api._mint_ticket("core:music", "spoofed", address="192.168.1.41", device="spoof-x")
+    assert files_api._mint_ticket("core:music", "pc", address="192.168.1.30", device="pc")
+    # Spent or expired tickets free their place.
+    monkeypatch.setattr(files_api.time, "monotonic", lambda: 10.0 ** 9)
+    assert files_api._mint_ticket("core:music", "later", address="192.168.1.41", device="kid")
 
 
 def test_a_paired_device_saves_into_documents_through_files(claimed, libraries):

@@ -106,7 +106,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from domovoi import egress, net_safety
+from domovoi import egress, media_sniff, net_safety
 from domovoi.webkit import open_endpoint
 
 log = logging.getLogger(__name__)
@@ -153,14 +153,18 @@ _RANGE = re.compile(r"bytes=(\d{1,18})?-(\d{1,18})?")
 _CONTENT_RANGE = re.compile(r"bytes (\d{1,18})-(\d{1,18})/(\d{1,18}|\*)")
 
 # Media types. A list of other URLs (a playlist or manifest) is never
-# passed, whatever it is spelled as.
+# passed, whatever it is spelled as: the type is checked here, and the
+# bytes by domovoi.media_sniff (an allowlist of audio and video starts and
+# a manifest marker scan, R7-MEDIA-1), since the player's decoder probes
+# the bytes whatever the type said.
 _PLAYLIST_TYPES = frozenset({
     "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/mpegurl",
     "audio/mpegurl", "audio/x-mpegurl", "audio/scpls", "audio/x-scpls",
     "application/pls+xml", "application/xspf+xml", "application/dash+xml",
     "audio/x-ms-asx", "video/x-ms-asf", "video/vnd.mpeg.dash.mpd",
+    "application/smil+xml", "application/smil", "audio/x-ms-wax", "video/x-ms-wvx",
+    "application/vnd.ms-sstr+xml",
 })
-_PLAYLIST_PREFIXES = (b"#EXTM3U", b"[playlist]", b"<?xml", b"<asx", b"<playlist")
 _GENERIC_TYPES = frozenset({"", "application/octet-stream"})
 _EXTRA_MEDIA_TYPES = frozenset({"application/ogg"})
 
@@ -190,6 +194,9 @@ class _Grant:
     #: Bumped by every admitted request: a ``file`` stream ends when a
     #: later request for its token is admitted.
     generation: int = 0
+    #: The remote file's start has been looked at and is audio or video
+    #: (media_sniff): a later range from the middle may pass unsniffed.
+    verified: bool = False
 
 
 #: token -> grant. At most one per room: a new grant replaces the room's.
@@ -541,8 +548,26 @@ def media_type(declared: str | None, kind: str) -> str | None:
 
 
 def looks_like_playlist(head: bytes) -> bool:
-    stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
-    return any(stripped[: len(p)].lower() == p.lower() for p in _PLAYLIST_PREFIXES)
+    """A playlist, manifest, XML or HTML body (media_sniff's marker scan)."""
+    return media_sniff.manifest_marker(head) is not None
+
+
+def _range_start(wanted: str | None) -> int | None:
+    """Where a plain range sent on starts (``bytes=-N`` counts as not at 0);
+    None for no range."""
+    if wanted is None:
+        return None
+    first = wanted[len("bytes="):].partition("-")[0]
+    return int(first) if first else -1
+
+
+def _starts_at_zero(resp: Any) -> bool:
+    """Whether a remote answer's body is the file's own start: a 200, or a
+    206 whose range begins at byte 0."""
+    if resp.status_code != 206:
+        return True
+    m = _CONTENT_RANGE.fullmatch(_clean(resp.headers.get("content-range")))
+    return m is not None and int(m.group(1)) == 0
 
 
 def _range_header(value: str | None) -> str | None:
@@ -569,6 +594,8 @@ class _Upstream:
     response: Any
     media_type: str = ""
     head: bytes = b""
+    #: The body is the file's start and its bytes were sniffed as media.
+    sniffed: bool = False
     _chunks: Any = None
     _closed: bool = False
 
@@ -599,6 +626,33 @@ async def _open(url: str, headers: dict[str, str], kind: str, ranged: bool) -> _
         return await asyncio.wait_for(_open_now(url, headers, kind, ranged), OPEN_DEADLINE_SEC)
     except asyncio.TimeoutError as e:
         raise _Refused(504, "upstream didn't answer in time") from e
+
+
+async def _read_head(up: _Upstream, chunks: Any, metaint: int) -> bool:
+    """Read the body's first bytes into ``up.head``: enough for
+    media_sniff to decide (the audio after ICY title blocks, when the
+    stream carries them). True when the body ended within them."""
+    while True:
+        audio = media_sniff.deinterleave_icy(up.head, metaint) if metaint else up.head
+        if len(audio) >= media_sniff.wanted_bytes(audio) or len(up.head) >= 2 * media_sniff.MAX_HEAD:
+            return False
+        try:
+            up.head += await chunks.__anext__()
+        except StopAsyncIteration:
+            return True
+        except net_safety.UnsupportedContentEncoding as e:
+            raise _Refused(502, "upstream sent compressed content, which is never relayed") from e
+
+
+def _sniff(up: _Upstream, kind: str, metaint: int) -> None:
+    """Refuse (502) a body whose start is not audio (or, for a file, video):
+    a playlist, a manifest, a web page, anything else (R7-MEDIA-1)."""
+    audio = media_sniff.deinterleave_icy(up.head, metaint) if metaint else up.head
+    if media_sniff.manifest_marker(audio) is not None:
+        raise _Refused(502, "upstream is a playlist, not media")
+    if media_sniff.classify(audio, video=kind != "radio") is None:
+        raise _Refused(502, "upstream is not audio this server recognises")
+    up.sniffed = True
 
 
 async def _open_now(url: str, headers: dict[str, str], kind: str, ranged: bool) -> _Upstream:
@@ -633,15 +687,23 @@ async def _open_now(url: str, headers: dict[str, str], kind: str, ranged: bool) 
             raise _Refused(502, f"upstream is not playable media (content type {_shown_type(declared)})")
         up.media_type = served
         chunks = up._iterator()
-        while not up.head:
-            try:
-                up.head = (await chunks.__anext__())[:_CHUNK]
-            except StopAsyncIteration:
-                break
-            except net_safety.UnsupportedContentEncoding as e:
-                raise _Refused(502, "upstream sent compressed content, which is never relayed") from e
-        if looks_like_playlist(up.head):
-            raise _Refused(502, "upstream is a playlist, not media")
+        if _starts_at_zero(resp):
+            # The body's own start: what the player's decoder will probe.
+            metaint = 0
+            if kind == "radio" and headers.get("Icy-MetaData") == "1":
+                value = _clean(resp.headers.get("icy-metaint"))
+                metaint = int(value) if value.isdigit() and 0 < len(value) < 7 else 0
+            await _read_head(up, chunks, metaint)
+            _sniff(up, kind, metaint)
+        else:
+            # The middle of a file whose start serve() has sniffed already.
+            while not up.head:
+                try:
+                    up.head = (await chunks.__anext__())[:_CHUNK]
+                except StopAsyncIteration:
+                    break
+                except net_safety.UnsupportedContentEncoding as e:
+                    raise _Refused(502, "upstream sent compressed content, which is never relayed") from e
     except BaseException:
         await up.aclose()
         raise
@@ -716,7 +778,20 @@ async def serve(token: str, request: Any) -> StreamingResponse:
             headers["Range"] = wanted
             ranged = True
     try:
+        if ranged and _range_start(headers.get("Range")) != 0 and not grant.verified:
+            # A range from the middle of a file whose start this grant has
+            # not looked at: look at the start first (R7-MEDIA-1).
+            probe = await _open(grant.url, {**headers, "Range": "bytes=0-"}, grant.kind, True)
+            await probe.aclose()
+            if not probe.sniffed:
+                raise _Refused(502, "upstream is not audio this server recognises")
+            grant.verified = True
         up = await _open(grant.url, headers, grant.kind, ranged)
+        if up.sniffed:
+            grant.verified = True
+        elif not grant.verified:
+            await up.aclose()
+            raise _Refused(502, "upstream is not audio this server recognises")
     except _Refused as e:
         log.warning("player relay: room %s: %s", grant.room_id, e.detail)
         raise HTTPException(status_code=e.status, detail=e.detail) from e
@@ -739,7 +814,7 @@ async def serve(token: str, request: Any) -> StreamingResponse:
         try:
             while True:
                 if first:
-                    chunk, first = first, b""
+                    chunk, first = first[:_CHUNK], first[_CHUNK:]
                 else:
                     chunk = await _next_chunk(chunks, _still_good)
                     if chunk is None:
@@ -815,6 +890,11 @@ def _serve_local(grant: _Grant, request: Any) -> StreamingResponse:
         log.warning("player relay: room %s's file is gone", grant.room_id)
         raise HTTPException(status_code=404, detail="not found")
     if served is None:
+        raise HTTPException(status_code=415, detail="not a playable audio file")
+    if size and media_sniff.check_file(path) is None:
+        # Named like audio but not audio by its bytes (a manifest saved as
+        # .m4a reaches the same decoder: R7-MEDIA-1).
+        log.warning("player relay: room %s's file is not audio by its bytes", grant.room_id)
         raise HTTPException(status_code=415, detail="not a playable audio file")
     try:
         span = _local_range(request.headers.get("range"), size)

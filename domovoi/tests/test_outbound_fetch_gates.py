@@ -577,7 +577,7 @@ async def test_an_enclosure_under_the_cap_lands_on_disk(monkeypatch, dns, tmp_pa
     monkeypatch.setattr(poller, "MAX_ENCLOSURE_BYTES", 4096)
 
     transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, content=b"\0" * 1000)
+        lambda request: httpx.Response(200, content=MP3_START + b"\0" * 996)
     )
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -618,7 +618,7 @@ async def test_an_enclosure_download_connects_to_the_address_the_check_judged(
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, content=b"\0" * 1000)
+        return httpx.Response(200, content=MP3_START + b"\0" * 996)
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -680,6 +680,71 @@ async def test_an_enclosure_pointing_into_the_house_is_never_fetched(
     assert ok is False
     assert list(tmp_path.rglob("*")) != [] or True  # dest dir may exist, file must not
     assert list(tmp_path.rglob("*.mp3")) == []
+
+
+@pytest.mark.parametrize("host", ["nas.local", "printer.lan", "media", "box.internal"])
+def test_internet_no_refuses_a_local_name_that_resolves_publicly(monkeypatch, host) -> None:
+    """Round 7, R7-MEDIA-7: under internet "No" a local-looking name skips
+    the up-front refusal, so it is resolved; when the answer is a public
+    address (a resolver that answers unknown names, a search domain, an
+    mDNS answer) that is the internet all the same, and it is refused
+    before anything connects."""
+    from domovoi import egress
+
+    monkeypatch.setattr(net_safety, "resolve_host", lambda h: [ipaddress.ip_address(PUBLIC_V4)])
+    with egress.override_policy("never"):
+        with pytest.raises(egress.InternetTurnedOff):
+            net_safety.vet_outbound_url(f"http://{host}/feed.xml")
+    # With the internet on, the same name is judged by the address rules only.
+    with egress.override_policy("always"):
+        assert net_safety.vet_outbound_url(f"http://{host}/feed.xml").addresses
+
+
+def test_internet_no_still_refuses_a_local_name_on_a_house_address(monkeypatch) -> None:
+    from domovoi import egress
+
+    monkeypatch.setattr(net_safety, "resolve_host", lambda h: [ipaddress.ip_address("192.168.1.20")])
+    with egress.override_policy("never"):
+        with pytest.raises(net_safety.UnsafeOutboundURL) as e:
+            net_safety.vet_outbound_url("http://nas.local/feed.xml")
+    assert not isinstance(e.value, egress.InternetTurnedOff)
+
+
+#: An MPEG audio frame header: an enclosure is kept only when its bytes
+#: start like audio (R7-MEDIA-1).
+MP3_START = b"\xff\xfb\x90\x64"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    b'<?xml version="1.0"?><MPD profiles="urn:mpeg:dash:profile:isoff-live:2011">'
+    b"<BaseURL>http://192.168.1.1/</BaseURL></MPD>",
+    b"#EXTM3U\n#EXTINF:-1,x\nhttp://192.168.1.1/a.mp3\n",
+    b"<!DOCTYPE html><html><body>Moved</body></html>",
+    b"http://192.168.1.1/a.mp3\n",
+], ids=["dash_mpd", "m3u", "html", "bare_url_list"])
+async def test_an_enclosure_that_is_not_audio_is_never_kept(monkeypatch, dns, tmp_path, body) -> None:
+    """A podcast host serves a manifest (or a page) as the .m4a/.mp3: the
+    rooms' players index the podcasts folder and their decoder would open
+    the URLs inside, from the player's container. It is refused before it
+    is kept under an audio name, and the half-written file goes too."""
+    from domovoi.config import settings
+    from domovoi.workers import podcast_feed_poller as poller
+
+    monkeypatch.setattr(settings, "podcasts_dir", str(tmp_path))
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, headers={"content-type": "audio/mp4"}, content=body)), **kw))
+
+    session = _RecordingSession()
+    ok = await poller.download_episode(session, {
+        "id": 11, "subscription_id": 1, "guid": "ep-11", "title": "Episode 11", "sub_title": "Show",
+        "enclosure_url": "https://feeds.example.com/ep11.m4a",
+    })
+    assert ok is False
+    assert any("failed" in sql for sql in session.statements)
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
 
 class _RecordingSession:

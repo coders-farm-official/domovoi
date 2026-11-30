@@ -258,14 +258,30 @@ async def flush(house_key: bytes) -> int:
         return sent
 
 
+#: What this house reads from a friend it dialled while it waits for an
+#: ack: the small fixed-size frames only. Anything else (a message, a
+#: list batch, a 64 KB frame of any kind) closes the session unread
+#: (R7-FH-2): the dialling side parses a friend's bytes in the core, not
+#: in the sandboxed listener.
+ACK_WAIT_ACCEPTS = frozenset({fs.Kind.MESSAGE_ACK, fs.Kind.MESSAGE_NACK, fs.Kind.PING,
+                              fs.Kind.PONG, fs.Kind.BYE})
+#: Frames that are neither the awaited ack nor a ping (another ack, a
+#: pong, a refusal) a friend may send during one wait; past it the wait
+#: ends. The listener's own per-connection idle cap.
+IGNORED_FRAMES_PER_WAIT = 16
+
+
 async def _await_ack(sess: fs.Session, msg_id: bytes) -> tuple[fs.Kind | None, bytes]:
     """The friend's ack for ``msg_id``, answering pings meanwhile. None when
-    it doesn't come (the friend refused it, or is over its quota), or the
-    friend pings more than :data:`fs.PONGS_PER_WAIT` times meanwhile."""
+    it doesn't come (the friend refused it, or is over its quota), the
+    friend pings more than :data:`fs.PONGS_PER_WAIT` times meanwhile, sends
+    more than :data:`IGNORED_FRAMES_PER_WAIT` other frames, or a kind
+    outside :data:`ACK_WAIT_ACCEPTS`."""
     answered = 0
+    ignored = 0
     while True:
         try:
-            kind, body = await sess.recv(timeout=45)
+            kind, body = await sess.recv(timeout=45, accept=ACK_WAIT_ACCEPTS)
         except fs.SessionRefused:
             return None, b""
         if kind is fs.Kind.MESSAGE_ACK and body == msg_id:
@@ -277,6 +293,10 @@ async def _await_ack(sess: fs.Session, msg_id: bytes) -> tuple[fs.Kind | None, b
             await sess.send(fs.Kind.PONG, body)
         elif kind is fs.Kind.BYE:
             return None, b""
+        else:
+            ignored += 1
+            if ignored > IGNORED_FRAMES_PER_WAIT:
+                return None, b""
 
 
 async def _note_failure(row_ids: list[int], reason: str) -> None:

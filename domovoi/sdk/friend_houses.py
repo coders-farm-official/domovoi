@@ -252,7 +252,8 @@ async def friend_reply(*parts: Any, **response_fields: Any):
     line = FriendSentence(parts)
     if "text" in response_fields or "history_text" in response_fields:
         raise TypeError("friend_reply sets text and history_text itself")
-    return Response(text=await line.spoken(), history_text=line.history(), **response_fields)
+    return Response(text=await line.spoken(), history_text=line.history(), outside_text=True,
+                    **response_fields)
 
 
 async def speakable_for(text: Any, *, always: bool = False) -> str:
@@ -303,6 +304,10 @@ async def guard_response(response: Any) -> Any:
         return response
     if getattr(response, "history_text", None) is None:
         response.history_text = STAND_IN
+    # A chat thread's row then keeps the words for the person and gives the
+    # chat model the stand-in (R7-FH-1).
+    if hasattr(response, "outside_text"):
+        response.outside_text = True
     response.text = await said_whole(text)
     return response
 

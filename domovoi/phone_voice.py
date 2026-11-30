@@ -801,6 +801,7 @@ async def _route_phone_turn(
     no_player: bool = False,
     voice: dict[str, Any] | None = None,
     hooks: Any = None,
+    shared_screen: bool = False,
 ) -> tuple[Response | None, dict[str, str] | None]:
     """Route one phone turn, voice or typed, through the router satellites
     use, in this phone's session for this thread. ``voice``: the Context
@@ -826,6 +827,7 @@ async def _route_phone_turn(
         fast_paths_only=fast_paths_only,
         skip_handlers=tuple(skip_handlers),
         no_player=no_player,
+        shared_screen=shared_screen,
         **(voice or {}),
     )
     intent = Intent(transcript=request, room_id=room, session_id=session_id)
@@ -871,6 +873,13 @@ def _turn_stats(
             stats["expect_followup"] = True
             if asking.asks_yes_no(response.text or ""):
                 stats["yes_no"] = True
+        # What the chat model is given for this row instead of its words
+        # (R7-FH-1): the reply's stand-in, and the mark of words from
+        # outside the house (web/backend/api/chat.py, _MODEL_CONTENT_SQL).
+        if response.history_text is not None:
+            stats["history_text"] = response.history_text[:2000]
+        if response.outside_text:
+            stats["outside_text"] = True
     if error is not None:
         stats["error_code"] = error["code"]
     return {k: v for k, v in stats.items() if v is not None}
@@ -946,7 +955,8 @@ async def run_phone_turn(
 
         async with voice_activity.turn("phone"):
             return await _answer(app, room=room, phone_id=phone_id, thread_id=thread_id,
-                                 pcm=pcm, player=player or {}, speak=speak, device_id=viewer.device_id)
+                                 pcm=pcm, player=player or {}, speak=speak, device_id=viewer.device_id,
+                                 shared_screen=viewer.shared_screen)
     finally:
         _BUSY.discard(room)
 
@@ -961,6 +971,7 @@ async def _answer(
     player: dict[str, Any],
     speak: bool = True,
     device_id: str | None = None,
+    shared_screen: bool = False,
 ) -> dict[str, Any]:
     from domovoi.streaming import run_voice_profile_hooks
 
@@ -989,6 +1000,7 @@ async def _answer(
     response, error = await _route_phone_turn(
         app, room=room, thread_id=thread_id, request=request, player=player,
         person_id=person_id, trigger="push_to_talk", stages=stages, hooks=_hooks,
+        shared_screen=shared_screen,
         voice={
             "presence_tier": getattr(ident, "presence_tier", None),
             "embedding_bytes": embedding.astype("float32").tobytes() if embedding is not None else None,
@@ -1192,6 +1204,7 @@ async def run_phone_text_turn(
                 app, room=room, thread_id=thread_id, said_text=said_text, player=player or {},
                 device_id=viewer.device_id, person_id=await _device_person(viewer),
                 user_message_id=user_message_id, plays_here=plays_here, fast_paths_only=fast_paths_only,
+                shared_screen=viewer.shared_screen,
             )
     finally:
         _BUSY.discard(room)
@@ -1218,6 +1231,7 @@ async def _answer_text(
     user_message_id: int | None,
     plays_here: bool,
     fast_paths_only: bool,
+    shared_screen: bool = False,
 ) -> dict[str, Any]:
     from domovoi.router import plan_route
 
@@ -1229,7 +1243,7 @@ async def _answer_text(
     response, error = await _route_phone_turn(
         app, room=room, thread_id=thread_id, request=said_text, player=player,
         person_id=person_id, trigger="typed", stages=stages, fast_paths_only=fast_paths_only,
-        skip_handlers=skip, no_player=not plays_here,
+        skip_handlers=skip, no_player=not plays_here, shared_screen=shared_screen,
     )
     session_id = str(response.session_id) if response is not None and response.session_id else None
     shaped = _typed_reply(response, plays_here) if response is not None else ("", [], {})

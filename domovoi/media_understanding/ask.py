@@ -243,12 +243,15 @@ def card(hit: dict[str, Any], moments: list[float] | None = None) -> dict[str, A
     }
 
 
-async def find(s: Any, q: str, *, people: bool, cards_max: int = CARDS_MAX) -> Answer:
+async def find(s: Any, q: str, *, people: bool, cards_max: int = CARDS_MAX,
+               places: bool = True) -> Answer:
     """Search for ``q`` (what someone typed or said) as :mod:`.search` reads
     it, with the person filter when faces are on and ``people`` allows.
-    :class:`SearchFailed` (naming only the error's kind) when it fails."""
+    ``places`` False (a shared screen): place words don't match
+    (:func:`.search.search`). :class:`SearchFailed` (naming only the
+    error's kind) when it fails."""
     try:
-        return await _find(s, q, people=people, cards_max=cards_max)
+        return await _find(s, q, people=people, cards_max=cards_max, places=places)
     except Exception as e:  # noqa: BLE001 — re-raised without its text
         try:
             await s.rollback()
@@ -257,7 +260,7 @@ async def find(s: Any, q: str, *, people: bool, cards_max: int = CARDS_MAX) -> A
         raise SearchFailed(type(e).__name__) from None
 
 
-async def _find(s: Any, q: str, *, people: bool, cards_max: int) -> Answer:
+async def _find(s: Any, q: str, *, people: bool, cards_max: int, places: bool = True) -> Answer:
     sw = await switches.read(s)
     parsed = search.parse_query(q)
     if not sw["enabled"]:
@@ -285,7 +288,7 @@ async def _find(s: Any, q: str, *, people: bool, cards_max: int) -> Answer:
                                                       limit=PERSON_ITEMS_MAX):
                     only.append(int(r["item_id"]))
                     moments.setdefault(int(r["item_id"]), r["moments"])
-    page = await search.search(s, parsed, limit=search.LIMIT_MAX, only_ids=only)
+    page = await search.search(s, parsed, limit=search.LIMIT_MAX, only_ids=only, places=places)
     items = page["items"]
     return Answer("found" if items else "none", parsed, person=person,
                   cards=[card(h, moments.get(h["id"])) for h in items[:cards_max]],
