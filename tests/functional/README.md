@@ -16,8 +16,8 @@ by hand or from a script on a development machine.
   `_safety.py`; `domovoi/tests/test_functional_suite_safety.py` tests it.
 
 Run folders (`runs/`, `voice-runs/`, `rs-runs/`, `android-runs/`, `cache/`)
-are git-ignored. They hold logs, the run's generated admin password and
-device token, and evidence. Do not commit them.
+are git-ignored. They hold logs, the run's admin bearer and device token,
+and evidence. Do not commit them. The admin password is never stored.
 
 ## What you need
 
@@ -50,8 +50,10 @@ Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
 `up` flags:
 
 - `--with-core` also starts a real core on the same database and unstubs
-  the web. Admin is claimed through the normal first-run flow with a
-  password generated for the run (kept in `runs/current.json`).
+  the web. Admin is claimed through the normal first-run flow. The
+  password is `FT_ADMIN_PASSWORD` if set (to sign in to the throwaway
+  dashboard by hand), else random; it is never written to disk. Only the
+  bearer it mints is kept, in `runs/current.json`.
 - `--plugin ZIP` (repeatable, needs `--with-core`) installs and enables a
   plugin zip through the core's staged install.
 - `--whisper-model`, `--whisper-device cpu|cuda`, `--whisper-compute-type`.

@@ -32,7 +32,8 @@ a real core boots on 127.0.0.1:6394 (Whisper `tiny` by default, the Piper
 Norman voice, an Ollama only when --ollama-url names one, its own MPD
 containers domovoi-ft-mpd-*), the web runs with USE_STUBS=false and
 DOMOVOI_URL pointed at it, admin is claimed through /api/auth/setup (a
-password generated for this run; password + bearer in runs/current.json)
+password from FT_ADMIN_PASSWORD, else random and never stored; only the
+bearer is kept, in runs/current.json)
 and every --plugin zip goes through the core's staged install -> confirm ->
 enable, exactly like the dashboard flow. `down` removes the core and its
 MPD containers too.
@@ -894,11 +895,15 @@ def cmd_up(args) -> None:
     # 6. --with-core: claim admin (the dashboard's own first-run flow) and
     # install the requested plugin zips through the core's staged flow.
     if with_core:
-        password = secrets.token_urlsafe(18)        # generated per run, kept in current.json
+        # The password is never written anywhere: only the bearer it mints is
+        # kept. To sign in to the throwaway dashboard by hand, set
+        # FT_ADMIN_PASSWORD before `up`; otherwise it is random and forgotten.
+        password = os.environ.get("FT_ADMIN_PASSWORD") or secrets.token_urlsafe(18)
         token = claim_admin(home, password)
+        del password
         state["admin_token"] = token
-        state["admin_password"] = password
-        say(f"admin claimed via /api/auth/setup (password and token in {CURRENT})")
+        say(f"admin claimed via /api/auth/setup (bearer in {CURRENT}; "
+            "the password is not stored - set FT_ADMIN_PASSWORD before `up` to sign in by hand)")
         # /api/auth/setup rotates the household token and rewrites the
         # mirror. Whatever was read at boot is dead; re-read it now.
         dev_token = read_device_token(home, timeout=30.0)
