@@ -49,7 +49,15 @@ public enum DeviceKeyRoutes {
         "/api/devices",
         // Away chat's setup at home (1.5.0): enrol, status, turn off.
         "/api/away",
+        // Claim approval (1.5.0): an approver's answer is proven by its key.
+        "/api/claim-requests",
     ]
+
+    /// The person-scoped reads claim approval proves by the device key:
+    /// `/api/people/{id}/claim-requests` (the approval card) and
+    /// `/api/people/{id}/devices` (the person's devices), with
+    /// `/api/people/{id}/music-mix` from before.
+    static let personTails: Set<String> = ["music-mix", "claim-requests", "devices"]
 
     /// The room plays that replace a room's queue (music.py `_note_room_start`).
     static let exact: Set<String> = [
@@ -62,10 +70,11 @@ public enum DeviceKeyRoutes {
     public static func carries(_ path: String) -> Bool {
         let p = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
         if exact.contains(p) { return true }
-        // `/api/people/{id}/music-mix`
+        // `/api/people/{id}/music-mix`, `/claim-requests`, `/devices`
         let parts = p.split(separator: "/", omittingEmptySubsequences: false)
         if parts.count == 5 || (parts.count == 6 && parts[5].isEmpty),
-           parts[0].isEmpty, parts[1] == "api", parts[2] == "people", !parts[3].isEmpty, parts[4] == "music-mix" {
+           parts[0].isEmpty, parts[1] == "api", parts[2] == "people", !parts[3].isEmpty,
+           personTails.contains(String(parts[4])) {
             return true
         }
         return prefixes.contains { p == $0 || p.hasPrefix($0 + "/") }
@@ -219,10 +228,19 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         /// Servers whose last registration said `device_key_ok: false`. In
         /// memory: every start registers again and is told again.
         var lost: Set<String> = []
+        /// What the last registration said about a key that needs a yes
+        /// (`device_key_pending`), per server. In memory: every start
+        /// registers again and is told again.
+        var pending: [String: DeviceKeyPending] = [:]
     }
 
     private let place: any SavedState
     private let vault: DeviceKeyVault
+    /// The INACTIVE keys (claim approval, 1.5.0): the `device_key` a
+    /// `kind: "device_key"` ask was answered with, kept apart from the active
+    /// one (never sent on any route but the ask's own) until a yes makes it
+    /// the row's key (``activatePendingKey(for:)``).
+    private let pendingVault: DeviceKeyVault
     private let state: Mutex<State>
 
     /// Told after a key comes or goes. Carries nothing.
@@ -233,16 +251,78 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
     /// once by the container before any call.
     public var startedOver: (@Sendable (String) -> Void)?
 
-    public init(place: any SavedState = SavedStateBox(), vault: DeviceKeyVault = DeviceKeyVault(items: InMemoryKeychain())) {
+    public init(
+        place: any SavedState = SavedStateBox(),
+        vault: DeviceKeyVault = DeviceKeyVault(items: InMemoryKeychain()),
+        pendingVault: DeviceKeyVault = DeviceKeyVault(items: InMemoryKeychain())
+    ) {
         self.place = place
         self.vault = vault
+        self.pendingVault = pendingVault
         let ids = place.read().flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
         self.state = Mutex(State(ids: ids))
     }
 
+    /// The Keychain service the inactive keys rest under: their own, never
+    /// the active keys'.
+    public static let pendingService = "org.codersfarm.domovoi.device-key-pending"
+
     /// The app's: the Keychain and `UserDefaults`.
     public static func forApp() -> DeviceKeyStore {
-        DeviceKeyStore(place: UserDefaultsSavedState(key: idsKey), vault: DeviceKeyVault())
+        DeviceKeyStore(
+            place: UserDefaultsSavedState(key: idsKey), vault: DeviceKeyVault(),
+            pendingVault: DeviceKeyVault(items: SystemKeychain(service: pendingService))
+        )
+    }
+
+    // MARK: - a key that waits for a yes (claim approval, 1.5.0)
+
+    /// The inactive key a `device_key` ask was answered with at `server`, or
+    /// nil. Sent only on that ask's own calls (``DomovoiClient/presenting(_:_:)``).
+    public func pendingKey(for server: String) -> String? {
+        let k = Self.k(server)
+        guard !k.isEmpty, case .key(let key) = pendingVault.read(for: k) else { return nil }
+        return key
+    }
+
+    /// Keep (or with nil drop) the inactive key for `server`. It is never
+    /// the active key: nothing but the ask presents it.
+    @discardableResult
+    public func rememberPendingKey(_ key: String?, for server: String) -> Bool {
+        let k = Self.k(server)
+        guard !k.isEmpty else { return false }
+        return pendingVault.set(key, for: k)
+    }
+
+    /// The yes came: the inactive key becomes this phone's device key at
+    /// `server` (replacing exactly the lost one it held, if any), and the
+    /// "lost" mark goes. False when there was none to activate.
+    @discardableResult
+    public func activatePendingKey(for server: String) -> Bool {
+        guard let key = pendingKey(for: server) else { return false }
+        let stored = rememberDeviceKey(key, for: server)
+        guard stored else { return false }
+        rememberPendingKey(nil, for: server)
+        setKeyLost(false, at: server)
+        setKeyPending(nil, at: server)
+        return true
+    }
+
+    /// What the last registration at `server` said about a key that needs a
+    /// yes (`device_key_pending`), or nil.
+    public func keyPending(at server: String) -> DeviceKeyPending? {
+        state.withLock { $0.pending[Self.k(server)] }
+    }
+
+    public func setKeyPending(_ pending: DeviceKeyPending?, at server: String) {
+        let k = Self.k(server)
+        guard !k.isEmpty else { return }
+        let moved = state.withLock { s -> Bool in
+            guard s.pending[k] != pending else { return false }
+            s.pending[k] = pending
+            return true
+        }
+        if moved { changed?() }
     }
 
     private static func k(_ server: String) -> String { ServerCredentials.normalize(server) }
@@ -326,8 +406,10 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         guard !k.isEmpty else { return id }
         state.withLock { s in
             _ = vault.set(nil, for: k)
+            _ = pendingVault.set(nil, for: k)
             s.keys[k] = .some(nil)
             s.lost.remove(k)
+            s.pending.removeValue(forKey: k)
             s.ids[k] = id
             if let blob = try? JSONEncoder().encode(s.ids) { place.write(blob) }
         }
@@ -344,8 +426,10 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         guard !k.isEmpty else { return }
         state.withLock { s in
             _ = vault.set(nil, for: k)
+            _ = pendingVault.set(nil, for: k)
             s.keys[k] = .some(nil)
             s.lost.remove(k)
+            s.pending.removeValue(forKey: k)
             if s.ids.removeValue(forKey: k) != nil, let blob = try? JSONEncoder().encode(s.ids) { place.write(blob) }
         }
         changed?()

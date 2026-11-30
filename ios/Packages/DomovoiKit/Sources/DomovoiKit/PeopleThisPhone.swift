@@ -15,11 +15,15 @@ public struct ClaimOutcome: Equatable, Sendable {
     public let ok: Bool
     public let message: String
     public let refusal: ClaimRefusal?
+    /// `claimed_elsewhere`'s `approval.available` (claim approval, 1.5.0):
+    /// one of the person's own devices can say yes to this phone.
+    public let approvalAvailable: Bool
 
-    public init(ok: Bool, message: String, refusal: ClaimRefusal? = nil) {
+    public init(ok: Bool, message: String, refusal: ClaimRefusal? = nil, approvalAvailable: Bool = false) {
         self.ok = ok
         self.message = message
         self.refusal = refusal
+        self.approvalAvailable = approvalAvailable
     }
 }
 
@@ -37,21 +41,25 @@ public struct ClaimOutcome: Equatable, Sendable {
 /// warning (``ShellModel/asksAboutPhoneChats(to:)``). ``PhoneChatsChoice/delete``
 /// removes them for good once the house has taken the change; anything else
 /// keeps them. Nothing deletes them unasked.
-public func claimHere(_ shell: ShellModel, personID: Int?, phoneChats: PhoneChatsChoice = .keep) async -> ClaimOutcome {
+public func claimHere(
+    _ shell: ShellModel, personID: Int?, phoneChats: PhoneChatsChoice = .keep, admin: [String: String] = [:]
+) async -> ClaimOutcome {
     let server = ServerCredentials.normalize(shell.container.store.serverURL)
     guard let deviceID = shell.deviceID, !server.isEmpty else {
         return ClaimOutcome(ok: false, message: failureText("claim", .noServer))
     }
+    let had = shell.owners.deviceOwner(for: server)
     // The phone stops being someone's (core-0133): the blocking screen goes
     // up before the PUT, so nothing can be opened while it is out, and the
     // full refresh runs behind it once the house has answered. The caller
     // has already shown ``ShellModel/ownerChangeWarning(to:)``.
     let blocking = shell.beginOwnerChange(to: personID)
     do throws(DomovoiError) {
-        let owner = try await claimThisPhone(
+        let answer = try await claimThisPhoneAnswer(
             client: shell.container.client, book: shell.owners, server: server,
-            deviceID: deviceID, personID: personID
+            deviceID: deviceID, personID: personID, admin: admin
         )
+        let owner = answer.owner
         // Every person-scoped cache goes here, in this turn (``PersonScope``).
         shell.ownersChanged()
         // The person said to delete the phone's own chats: only now that the
@@ -59,7 +67,18 @@ public func claimHere(_ shell: ShellModel, personID: Int?, phoneChats: PhoneChat
         // screens are rebuilt. (Cancel never got this far: it called the
         // whole change off before the PUT.)
         if phoneChats == .delete { shell.deletePhoneChats() }
-        if blocking { await shell.finishOwnerChange(changed: true) }
+        if blocking {
+            await shell.finishOwnerChange(changed: true)
+        } else if answer.refreshFull {
+            // The house took the phone away from a person this phone didn't
+            // know it had (`"refresh": "full"`): its one full refresh, here,
+            // and no second one after.
+            await shell.ownerChangedByTheHouse(previous: .some(had), registerAgain: true)
+        } else if answer.adminEnded {
+            // `"admin_ended": true` without a change of person to clear.
+            await shell.container.admin.signOut()
+            shell.personIdentityMayHaveMoved()
+        }
         // "This is me": the moment to offer chat from away (core-0092).
         if owner != nil {
             let away = shell.away
@@ -77,7 +96,8 @@ public func claimHere(_ shell: ShellModel, personID: Int?, phoneChats: PhoneChat
         return ClaimOutcome(
             ok: false,
             message: detail ?? failureText("claim", error),
-            refusal: error.failure.map { claimRefusal(status: $0.status, detail: detail) }
+            refusal: error.failure.map { claimRefusal(status: $0.status, detail: detail, code: claimCode(error)) },
+            approvalAvailable: claimApprovalAvailable(error)
         )
     }
 }
@@ -261,6 +281,51 @@ public final class PeopleThisPhoneModel {
     /// yes (another phone has them, or this phone can't prove whose it is).
     public var refusalOffersDashboard: Bool {
         refused?.refusal == .takenByAnother || refused?.refusal == .cantProve
+    }
+
+    /// Claim approval (1.5.0): a person another device holds comes back as
+    /// the offer: "Ask <Name>'s devices" when one of theirs can say yes, and
+    /// "Sign in as admin" where this phone has it.
+    public func offer(for person: Person) -> ClaimOffer? {
+        refused?.offer(for: person)
+    }
+
+    /// Claim approval's state (the ask outlives this page).
+    public var claims: ClaimModel { shell.claims }
+
+    /// Whether the offer shows "Sign in as admin".
+    public var offersAdminSignIn: Bool { shell.claims.offersAdminSignIn }
+
+    /// "Ask <Name>'s devices": the ask goes out; the waiting line is
+    /// ``ShellModel/claims``' (it outlives this page).
+    public func askDevices(_ offer: ClaimOffer) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let said = await self.shell.claims.askDevices(offer)
+            self.busy = false
+            if let said { self.shell.showToast(said) } else { self.refused = nil }
+        }
+    }
+
+    /// "Sign in as admin": the claim as the admin, or Settings → Admin on
+    /// this phone to sign in first.
+    public func claimAsAdmin(_ offer: ClaimOffer, onPeopleChanged: @escaping @MainActor () -> Void = {}) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let out = await self.shell.claims.claimAsAdmin(offer)
+            self.busy = false
+            guard let out else { return }
+            if out.ok {
+                self.refused = nil
+                onPeopleChanged()
+            } else {
+                self.refused = out
+            }
+        }
     }
 
     // MARK: - clearing

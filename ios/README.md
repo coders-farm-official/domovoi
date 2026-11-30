@@ -109,14 +109,28 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   or switched, the household token for that server is forgotten or replaced
   ("forget the token" turns it off at the house first), the person chooses
   "Start fresh on this phone", or the house says it isn't enrolled any more.
-- **Private chats are the device's, not a person's.** "This is me", "not me"
-  and a re-claim never touch the device id, the device key or the away keys.
-  A registration the house answers with `device_key_ok: false` keeps the id
-  and the key and says "This phone needs an admin to reconnect it to its
-  chats."; only "Start fresh on this phone" (behind a confirm) or forgetting
-  the server starts over under a new id. Registration sends the claim key
-  this phone holds, which the house needs before it mints a claimed row's
-  first device key.
+- **A private chat belongs to the device AND the person it was made under.**
+  "This is me", "not me" and a re-claim never touch the device id, the
+  device key or the away keys. A registration the house answers with
+  `device_key_ok: false` keeps the id and the key and says "This phone needs
+  an admin to reconnect it to its chats."; only "Start fresh on this phone"
+  (behind a confirm) or forgetting the server starts over under a new id.
+  Registration sends the claim key this phone holds, which the house needs
+  before it mints a claimed row's first device key. When the answer carries
+  `device_key_pending`, the phone says why and offers to ask the person's
+  devices (or an admin) to confirm it (`kind: "device_key"`); the key that
+  ask is handed is kept apart, inactive, in its own Keychain service, and
+  becomes the phone's device key only after the yes.
+- **Claim approval** (1.5.0, `ClaimModel`). "This is me" for a person
+  another device holds offers "Ask <Name>'s devices" (and "Sign in as
+  admin"): the ask is read every 3 s and on `claim_request_answered`, and a
+  yes is collected once, stored as after "This is me". A phone that is a
+  person's, holding its device key, shows "A phone wants to be <Name>'s
+  too: … Is it yours?" from `claim_request`. Home shows "Who's using this
+  phone?" on a paired phone that is nobody's; its "Not now" hides it for 7
+  days on this phone, and goes when the phone stops being someone's. The
+  cat on it moves now and then, never in a loop, and is still under Reduce
+  Motion.
 - **Caches keyed by who asks are cleared at once** (``PersonScope``): the
   chat lists, the open conversation and away chat's state when the asking
   device moves (server, pinned key, household token, device id or key,

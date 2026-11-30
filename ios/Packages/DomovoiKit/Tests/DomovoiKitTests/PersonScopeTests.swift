@@ -687,11 +687,14 @@ final class PersonScopeTests: XCTestCase {
 
     // MARK: - the house's frame names the owner (decided by Main)
 
-    func testTheOwnerAFrameNamesIsReadWhereverItIs() {
+    /// The final shape (claim approval, 1.5.0): `{type, device_id,
+    /// owner_person_id}` at the top level; nothing nested is read.
+    func testTheOwnerAFrameNamesIsReadAtTheTopLevelOnly() {
         XCTAssertEqual(.some(.some(4)), ShellModel.ownerNamed(in: #"{"device_id":"ios-1","owner_person_id":4}"#))
-        XCTAssertEqual(.some(.none), ShellModel.ownerNamed(in: #"{"data":{"device_id":"ios-1","owner_person_id":null}}"#))
-        XCTAssertEqual(.some(.some(7)), ShellModel.ownerNamed(in: #"{"payload":{"owner_person_id":7}}"#))
-        XCTAssertEqual(.some(.some(8)), ShellModel.ownerNamed(in: #"{"body":{"owner_person_id":"8"}}"#))
+        XCTAssertEqual(.some(.none), ShellModel.ownerNamed(in: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":null}"#))
+        XCTAssertNil(ShellModel.ownerNamed(in: #"{"data":{"device_id":"ios-1","owner_person_id":null}}"#))
+        XCTAssertNil(ShellModel.ownerNamed(in: #"{"payload":{"owner_person_id":7}}"#))
+        XCTAssertNil(ShellModel.ownerNamed(in: #"{"body":{"owner_person_id":"8"}}"#))
         XCTAssertNil(ShellModel.ownerNamed(in: #"{"device_id":"ios-1"}"#), "not said: read as a change")
         XCTAssertNil(ShellModel.ownerNamed(in: "not json"))
     }
@@ -705,7 +708,7 @@ final class PersonScopeTests: XCTestCase {
         let scope = shell.container.personScope.epoch
         shell.deviceOwnerEventArrived(StateEvent(
             type: "device_owner_changed",
-            frame: #"{"type":"device_owner_changed","data":{"device_id":"ios-1","owner_person_id":3}}"#))
+            frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":3}"#))
         XCTAssertGreaterThan(shell.container.personScope.epoch, scope, "the key did not move")
         XCTAssertTrue(chat.rows.isEmpty)
         for _ in 0..<2000 { await Task.yield() }
@@ -1011,9 +1014,10 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertEqual(0, person.fired)
     }
 
-    func testTheOwnerEventReadsTheIdFromANestedBody() {
-        XCTAssertEqual("ios-1", ShellModel.deviceIDNamed(in: #"{"type":"device_owner_changed","data":{"device_id":"ios-1"}}"#))
-        XCTAssertEqual("ios-1", ShellModel.deviceIDNamed(in: #"{"type":"device_owner_changed","payload":{"device_id":"ios-1"}}"#))
+    func testTheOwnerEventReadsTheIdAtTheTopLevelOnly() {
+        XCTAssertEqual("ios-1", ShellModel.deviceIDNamed(in: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":3}"#))
+        XCTAssertNil(ShellModel.deviceIDNamed(in: #"{"type":"device_owner_changed","data":{"device_id":"ios-1"}}"#))
+        XCTAssertNil(ShellModel.deviceIDNamed(in: #"{"type":"device_owner_changed","payload":{"device_id":"ios-1"}}"#))
         XCTAssertNil(ShellModel.deviceIDNamed(in: "not json"))
     }
 

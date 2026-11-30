@@ -309,7 +309,43 @@ public final class DomovoiClient: Sendable {
         let raw = book.activeServer()
         guard let base = TokenScope.baseOf(raw), TokenScope.sameServer(base, url) else { return nil }
         guard DeviceKeyRoutes.carries(path) else { return nil }
+        // A claim ask's own calls present the INACTIVE key it was handed
+        // (``presenting(pendingKey:under:_:)``), in place of the active one,
+        // and only under that ask's own path.
+        if let shown = Self.presented, path == shown.path || path.hasPrefix(shown.path + "/") {
+            return headerSafeDeviceKey(shown.key)
+        }
         return headerSafeDeviceKey(book.deviceKeyForServer(raw))
+    }
+
+    /// The inactive key a `device_key` claim ask presents, and the one path
+    /// (and what is under it) it is presented on.
+    struct PresentedKey: Sendable {
+        let key: String
+        let path: String
+    }
+
+    @TaskLocal static var presented: PresentedKey?
+
+    /// Run `body` presenting `pendingKey` as the device key on the calls
+    /// under `path` (`/api/devices/{id}/claim-requests`): claim approval's
+    /// `device_key` ask proves itself by the key it was handed, which is not
+    /// yet this phone's key anywhere else (claim_requests.py `_asker_proven`).
+    /// Every other call, inside or outside `body`, carries the active key as
+    /// always; the same-server rule is unchanged.
+    public static func presenting<T: Sendable>(
+        pendingKey: String,
+        under path: String,
+        _ body: @Sendable () async throws(DomovoiError) -> T
+    ) async throws(DomovoiError) -> T {
+        let result: Result<T, DomovoiError> = await $presented.withValue(PresentedKey(key: pendingKey, path: path)) {
+            do throws(DomovoiError) {
+                return .success(try await body())
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try result.get()
     }
 
     func tokenOutcome(for url: ServerURL, wsUpgrade: Bool) -> TokenOutcome {

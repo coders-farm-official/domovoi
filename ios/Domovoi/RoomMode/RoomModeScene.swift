@@ -87,6 +87,8 @@ final class HouseholdRoot {
         model.leftovers = .app()
         // The phone's own chats: asked about, never deleted unasked.
         model.phoneChats = AssistantConversationStore()
+        // "Who's using this phone?"'s "Not now", kept on this phone.
+        model.whoSnoozePlace = UserDefaultsSavedState(key: WhoSnoozeBook.key)
         // **Subscribed before the socket is opened**, in this order and not
         // in a view's `.task`, which runs later: a connect that landed in
         // between would be a connect whose capability refresh and device

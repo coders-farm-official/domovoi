@@ -151,18 +151,30 @@ struct PersonThisPhoneSection: View {
             }
             if let refused = model.refused {
                 // The server's own sentence for a refusal — a 403 or 409 is
-                // shown, never swallowed.
-                Text(refused.message)
-                    .font(.footnote)
-                    .foregroundStyle(Color.errInk)
-                    .fixedSize(horizontal: false, vertical: true)
-                if model.refusalOffersDashboard, let url = model.dashboardURL {
+                // shown, never swallowed (the offer below shows it itself).
+                if model.offer(for: person) == nil {
+                    Text(refused.message)
+                        .font(.footnote)
+                        .foregroundStyle(Color.errInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let offer = model.offer(for: person) {
+                    // Claim approval (1.5.0): ask their devices, or sign in
+                    // as admin where this phone has it.
+                    ClaimOfferView(
+                        offer: offer, busy: model.busy, showsAdmin: model.offersAdminSignIn,
+                        onAsk: { model.askDevices(offer) },
+                        onAdmin: { model.claimAsAdmin(offer, onPeopleChanged: onPeopleChanged) }
+                    )
+                } else if model.refusalOffersDashboard, let url = model.dashboardURL {
                     Button(ListeningStrings.openTheDashboard) { openURL(url) }
                         .font(.subheadline)
                         .foregroundStyle(Color.brandInk)
                         .frame(minHeight: 44)
                 }
             }
+            // This phone's ask, waiting or answered (it outlives the page).
+            ClaimAskStatusView(claims: model.claims)
         }
     }
 

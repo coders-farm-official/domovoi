@@ -37,6 +37,17 @@ public enum DeviceRegistry {
         public let ownerPersonName: String?
         public let ownerClaimedAt: String?
 
+        /// A device key that needs a yes (`device_key_pending`, claim
+        /// approval 1.5.0): why, whose, and how to ask. Nil otherwise.
+        public let keyPending: DeviceKeyPending?
+
+        /// `"refresh": "full"`: this answer took the phone AWAY from a person,
+        /// so what it shows of them goes (one full refresh, never two).
+        public let refreshFull: Bool
+
+        /// `"admin_ended": true`: this change ended the admin sign-in here.
+        public let adminEnded: Bool
+
         public init(
             deviceID: String = "",
             name: String = "",
@@ -45,7 +56,10 @@ public enum DeviceRegistry {
             sharedScreen: Bool? = nil,
             ownerPersonID: Int? = nil,
             ownerPersonName: String? = nil,
-            ownerClaimedAt: String? = nil
+            ownerClaimedAt: String? = nil,
+            keyPending: DeviceKeyPending? = nil,
+            refreshFull: Bool = false,
+            adminEnded: Bool = false
         ) {
             self.deviceID = deviceID
             self.name = name
@@ -55,6 +69,9 @@ public enum DeviceRegistry {
             self.ownerPersonID = ownerPersonID
             self.ownerPersonName = ownerPersonName
             self.ownerClaimedAt = ownerClaimedAt
+            self.keyPending = keyPending
+            self.refreshFull = refreshFull
+            self.adminEnded = adminEnded
         }
 
         // **No `claim_key` here, on purpose.** The one-time key goes from the
@@ -69,6 +86,9 @@ public enum DeviceRegistry {
             case ownerPersonID = "owner_person_id"
             case ownerPersonName = "owner_person_name"
             case ownerClaimedAt = "owner_claimed_at"
+            case keyPending = "device_key_pending"
+            case refresh
+            case adminEnded = "admin_ended"
         }
 
         public init(from decoder: any Decoder) throws {
@@ -81,6 +101,9 @@ public enum DeviceRegistry {
             ownerPersonID = (try? c.decodeIfPresent(Int.self, forKey: .ownerPersonID)) ?? nil
             ownerPersonName = (try? c.decodeIfPresent(String.self, forKey: .ownerPersonName)) ?? nil
             ownerClaimedAt = (try? c.decodeIfPresent(String.self, forKey: .ownerClaimedAt)) ?? nil
+            keyPending = (try? c.decodeIfPresent(DeviceKeyPending.self, forKey: .keyPending)) ?? nil
+            refreshFull = ((try? c.decodeIfPresent(String.self, forKey: .refresh)) ?? nil) == "full"
+            adminEnded = ((try? c.decodeIfPresent(Bool.self, forKey: .adminEnded)) ?? nil) == true
         }
     }
 
@@ -1013,9 +1036,13 @@ public enum ClaimRefusal: Equatable, Sendable {
     case other
 }
 
-/// `claimRefusal` (`DeviceRegistry.kt`), clause for clause.
-public func claimRefusal(status: Int, detail: String?) -> ClaimRefusal {
+/// `claimRefusal` (`DeviceRegistry.kt`), clause for clause. The refusal's
+/// `code` (claim approval, 1.5.0) is read first: `claimed_elsewhere` is
+/// another device's person; without a code (an older server) the sentence
+/// "already claimed by another phone or browser" still says it.
+public func claimRefusal(status: Int, detail: String?, code: String? = nil) -> ClaimRefusal {
     let d = detail ?? ""
+    if status == 403, code == "claimed_elsewhere" { return .takenByAnother }
     if status == 409 { return .sharedScreen }
     if status == 404 { return .gone }
     guard status == 403 else { return .other }
@@ -1023,6 +1050,17 @@ public func claimRefusal(status: Int, detail: String?) -> ClaimRefusal {
     if d.contains("only that phone or browser itself") { return .notThisDevice }
     if d.contains("can't prove it is") || d.contains("say \"this is me\" again") { return .cantProve }
     return .other
+}
+
+/// The `code` of a refusal (`{detail, code}`, claim approval 1.5.0), or nil.
+public func claimCode(_ error: DomovoiError) -> String? {
+    claimBody(error)?["code"] as? String
+}
+
+/// The refusal's whole JSON body, or nil.
+func claimBody(_ error: DomovoiError) -> [String: Any]? {
+    guard let body = error.failure?.body, let data = body.data(using: .utf8) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
 /// The `detail` sentence of a refusal, or nil. `apiDetail` (`DeviceRegistry.kt`).
@@ -1056,6 +1094,32 @@ public func claimThisPhone(
     deviceID: String,
     personID: Int?
 ) async throws(DomovoiError) -> DeviceOwner? {
+    try await claimThisPhoneAnswer(
+        client: client, book: book, server: server, deviceID: deviceID, personID: personID
+    ).owner
+}
+
+/// What a claim came to: whose the phone is now, and what the answer's row
+/// said beside it (`"refresh": "full"`, `"admin_ended": true`), so the
+/// caller runs the one full refresh the house asked for and no second one.
+public struct ClaimAnswer: Equatable, Sendable {
+    public let owner: DeviceOwner?
+    public let refreshFull: Bool
+    public let adminEnded: Bool
+}
+
+/// ``claimThisPhone(client:book:server:deviceID:personID:)`` with the
+/// answer's flags, and `admin`: an admin session's headers (its Bearer)
+/// when the person said "Sign in as admin" for a person another device
+/// holds: the house's admin bypass on the claim route.
+public func claimThisPhoneAnswer(
+    client: DomovoiClient,
+    book: any ClaimBook,
+    server: String,
+    deviceID: String,
+    personID: Int?,
+    admin: [String: String] = [:]
+) async throws(DomovoiError) -> ClaimAnswer {
     let path = "/api/devices/\(DeviceRegistry.pathEscaped(deviceID))/person"
     let body: Data
     if let personID {
@@ -1063,7 +1127,7 @@ public func claimThisPhone(
     } else {
         body = Data("{\"person_id\":null}".utf8)
     }
-    let result: Result<DeviceOwner?, DomovoiError> = await book.line.run {
+    let result: Result<ClaimAnswer, DomovoiError> = await book.line.run {
         // Read before the await, with the key: a forget while the call is
         // out makes its answer stale (integration fix B1).
         let forgets = book.forgetCount(for: server)
@@ -1072,12 +1136,12 @@ public func claimThisPhone(
         do throws(DomovoiError) {
             data = try await client.raw(
                 method: "PUT", path: path, body: body,
-                headers: claimHeaders(deviceID: deviceID, claimKey: sent),
+                headers: claimHeaders(deviceID: deviceID, claimKey: sent).merging(admin) { mine, _ in mine },
                 onlyTo: server
             )
         } catch {
             if let status = error.failure?.status,
-               claimRefusal(status: status, detail: claimDetail(error)) == .cantProve {
+               claimRefusal(status: status, detail: claimDetail(error), code: claimCode(error)) == .cantProve {
                 book.dropClaimKey(ifStill: sent, for: server)
             }
             return .failure(error)
@@ -1086,7 +1150,12 @@ public func claimThisPhone(
             return .failure(.notDomovoi("that isn't Domovoi: the answer is not what this app understands"))
         }
         rememberDeviceAnswer(book, server: server, data: data, forgetCount: forgets)
-        return .success(book.deviceOwner(for: server))
+        let row = try? DomovoiClient.decode(data, as: DeviceRegistry.DeviceRow.self)
+        return .success(ClaimAnswer(
+            owner: book.deviceOwner(for: server),
+            refreshFull: row?.refreshFull ?? false,
+            adminEnded: row?.adminEnded ?? false
+        ))
     }
     return try result.get()
 }

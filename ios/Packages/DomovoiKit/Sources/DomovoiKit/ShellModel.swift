@@ -1138,7 +1138,22 @@ public final class ShellModel {
         heldPlayer?.listenerPersonID = listeners.personID
         let pin = IdentityGate.pinKey(server).flatMap { container.store.pinFor($0) }
         leftovers?.forget(server: server, books: BookServerKey.of(serverURL: server, pin: pin))
+        // "Who's using this phone?" asks the next person: their "Not now"
+        // goes with them (the web's `claimClearPersonLocal`).
+        claims.reopen(server: server)
     }
+
+    // MARK: - claim approval (1.5.0)
+
+    /// Where "Who's using this phone?"'s "Not now" is kept. The app sets
+    /// `UserDefaults` before anything reads ``claims``; a test keeps a box.
+    @ObservationIgnored public var whoSnoozePlace: any SavedState = SavedStateBox()
+
+    /// Claim approval's state for this phone (``ClaimModel``): its ask, the
+    /// approval cards, the device-key notice, the "Who's using" card.
+    @ObservationIgnored public private(set) lazy var claims = ClaimModel(
+        shell: self, snoozes: WhoSnoozeBook(place: whoSnoozePlace)
+    )
 
     /// The house said this phone changed hands (`device_owner_changed`), or
     /// a registration answered with another owner, or the person started
@@ -1547,6 +1562,9 @@ public final class ShellModel {
                     // First: a frame saying this phone changed hands clears
                     // the last owner's caches before anything else reacts.
                     self.deviceOwnerEventArrived(frame)
+                    // Claim approval's frames (ids only): the asker's
+                    // answer, the approver's cards.
+                    self.claims.eventArrived(frame)
                     self.container.stateEventArrived(frame)
                     self.coverEventArrived(frame)
                     event?(frame)
@@ -1690,6 +1708,9 @@ public final class ShellModel {
             userAgent: who.userAgent
         )
         guard let row else { return }
+        // A device key that needs a yes (`device_key_pending`): kept for the
+        // notice that asks for it. Never a start-over.
+        container.deviceKeys.setKeyPending(row.keyPending, at: asked)
         sharedScreenAnswered(DeviceRegistry.sharedScreenAnswer(row), for: asked)
         ownersChanged()
         // The answer moved whose the phone is away from someone (given to
@@ -2079,8 +2100,9 @@ public final class ShellModel {
     /// Any other device, another server, a frame without an id or any other
     /// type: nothing.
     ///
-    /// The body's shape is not final on the server; the id is read from
-    /// `device_id` at the top level or under `data` / `payload`.
+    /// The frame is `{type, device_id, owner_person_id}`, ids at the TOP
+    /// level (claim approval's final shapes, 1.5.0): nothing is read from
+    /// under `data` / `payload` / `body`.
     func deviceOwnerEventArrived(_ frame: StateEvent) {
         guard frame.type == Self.deviceOwnerChangedEvent else { return }
         let active = container.store.serverURL
@@ -2094,8 +2116,14 @@ public final class ShellModel {
         // The house sends this to every socket with the owner it has now
         // (null when released). The owner this phone already holds (our own
         // claim's echo, or a repeat) moves the key above and nothing else.
-        if case .some(let owner) = Self.ownerNamed(in: frame.frame),
-           owner == owners.deviceOwner(for: active)?.id {
+        let says = Self.ownerNamed(in: frame.frame)
+        if case .some(let owner) = says, owner == owners.deviceOwner(for: active)?.id {
+            return
+        }
+        // This phone's own ask being collected (claim approval): read the
+        // ask now; its answer stores the owner and runs the claim's refresh.
+        if claims.expects(owner: says) {
+            Task { @MainActor [weak self] in await self?.claims.poll() }
             return
         }
         Task { @MainActor [weak self] in await self?.ownerChangedByTheHouse() }
@@ -2103,41 +2131,28 @@ public final class ShellModel {
 
     /// The `owner_person_id` a frame names: `.some(nil)` for an explicit
     /// null (released), `.some(id)` for a person, nil when the frame does
-    /// not say (read as a change). Top level or under `data` / `payload` /
-    /// `body`, like the device id.
+    /// not say (read as a change). Top level only.
     static func ownerNamed(in frame: String) -> Int?? {
-        guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.utf8))) as? [String: Any] else {
-            return nil
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.utf8))) as? [String: Any],
+              let value = object["owner_person_id"]
+        else { return nil }
+        if value is NSNull { return .some(nil) }
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            return .some(number.intValue)
         }
-        func read(_ o: [String: Any]) -> Int?? {
-            guard let value = o["owner_person_id"] else { return nil }
-            if value is NSNull { return .some(nil) }
-            if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
-                return .some(number.intValue)
-            }
-            if let text = value as? String, let id = Int(text) { return .some(id) }
-            return nil
-        }
-        if let top = read(object) { return top }
-        for key in ["data", "payload", "body"] {
-            if let inner = object[key] as? [String: Any], let found = read(inner) { return found }
-        }
+        if let text = value as? String, let id = Int(text) { return .some(id) }
         return nil
     }
 
     /// The realtime type the house sends when a device's owner moves.
     public static let deviceOwnerChangedEvent = "device_owner_changed"
 
-    /// The `device_id` a frame names, wherever the body puts it.
+    /// The `device_id` a frame names, at its top level.
     static func deviceIDNamed(in frame: String) -> String? {
         guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.utf8))) as? [String: Any] else {
             return nil
         }
-        if let id = object["device_id"] as? String { return id }
-        for key in ["data", "payload", "body"] {
-            if let inner = object[key] as? [String: Any], let id = inner["device_id"] as? String { return id }
-        }
-        return nil
+        return object["device_id"] as? String
     }
 
     /// Tell ``AppContainer/personScope`` who the requests are made as now. A

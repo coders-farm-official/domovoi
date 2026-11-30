@@ -312,6 +312,11 @@ struct HomeView: View {
             }
         }
 
+        // "Who's using this phone?" (claim approval, 1.5.0): a paired phone
+        // that is nobody's, not a shared screen; where the web has it, after
+        // the first-run hint. Its own rule (``ClaimModel/whoIsUsingVisible``).
+        WhoIsUsingCard(model: model)
+
         HomeAttentionView(
             state: home.attention(
                 shared: shared,
