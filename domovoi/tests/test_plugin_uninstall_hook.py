@@ -552,6 +552,12 @@ def test_uninstall_notes_reads_a_stored_manifest_without_raising() -> None:
 
 # ─── the Plugins page's list carries the lines ───────────────────────────
 
+async def _no_details(request) -> bool:
+    """A non-admin after setup: no source repo, error text or worker
+    notes (R7-ROUTE-5)."""
+    return False
+
+
 async def test_the_plugins_list_carries_the_uninstall_lines(monkeypatch) -> None:
     from web.backend.api import plugins as plugins_api
 
@@ -581,6 +587,7 @@ async def test_the_plugins_list_carries_the_uninstall_lines(monkeypatch) -> None
 
     monkeypatch.setattr(plugins_api, "_ran_versions", _never)
     monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+    monkeypatch.setattr(plugins_api, "plugin_details_visible", _no_details)
     entries = {e["slug"]: e for e in (await plugins_api.list_installed(None))["plugins"]}
     assert entries["uha"]["uninstall"] == {
         "hook": True, "keep": "Keeps it.", "purge": "Deletes it.", "has_run": False,
@@ -995,6 +1002,7 @@ async def test_the_plugins_list_says_whether_the_code_has_run(monkeypatch) -> No
     monkeypatch.setattr(plugins_api, "_worker_notes", _no_notes)
     monkeypatch.setattr(plugins_api, "_ran_versions", _ran)
     monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+    monkeypatch.setattr(plugins_api, "plugin_details_visible", _no_details)
     entries = {e["slug"]: e for e in (await plugins_api.list_installed(None))["plugins"]}
     assert entries["uhr"]["uninstall"]["has_run"] is True
     assert entries["uhs"]["uninstall"]["has_run"] is False      # an older version ran

@@ -226,9 +226,11 @@ def _head(code_dir: Path) -> str | None:
     """The commit ``code_dir`` (this server's checkout) is at, or None."""
     import subprocess
 
+    from domovoi import git_run
+
     try:
-        r = subprocess.run(["git", "-C", str(code_dir), "rev-parse", "--verify", "HEAD^{commit}"],
-                           capture_output=True, text=True, timeout=30)
+        r = git_run.run(["git", "-C", str(code_dir), "rev-parse", "--verify", "HEAD^{commit}"],
+                        timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
     sha = (r.stdout or "").strip()

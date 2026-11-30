@@ -197,7 +197,8 @@ SCENARIOS = {
                    title: (h.find((e) => cls(e) === 'settings-section-title') || {}).text || null,
                    section: (h.find((e) => cls(e) === 'settings-content') || { props: {} }).props['data-section'],
                    pageHeaders: h.findAll((e) => cls(e).includes('page-header')).length,
-                   count: (h.find((e) => cls(e) === 'people-count') || {}).text || null,
+                   countBox: !!h.find((e) => cls(e) === 'people-count'),
+                   count: (h.find((e) => e.type === 'span' && String(e.text).includes(' enrolled · ')) || {}).text || null,
                    roster: h.text().includes('Alex'),
                    groups: w.settingsLayout().groups.map((g) => [g.id, g.label, g.sections.map((s) => s.id)]) };
         """,
@@ -472,6 +473,7 @@ def test_people_is_a_settings_section_and_the_old_address_lands_there(driven) ->
     assert o["section"] == "people" and o["title"] == "People"
     # One page header (Settings), the People page's count line, its roster.
     assert o["pageHeaders"] == 1
+    assert o["countBox"] is True
     assert o["count"] == "1 enrolled · 0 heard in the last 5 min"
     assert o["roster"] is True
     groups = {g[0]: g for g in o["groups"]}

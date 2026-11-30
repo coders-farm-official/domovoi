@@ -280,12 +280,25 @@ async def test_api_plugins_listing_carries_the_page_errors(monkeypatch):
     monkeypatch.setattr(plugins_api.HOST, "rows", {"w1b": _row("w1b", [
         {"route": "videos", "page": "W1bVideosPluginPage", "nav_label": "W1b Videos"}])})
     monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+    monkeypatch.setattr(plugins_api, "plugin_details_visible", _no_details)
     (entry,) = (await plugins_api.list_installed(None))["plugins"]
     assert entry["page_errors"] and "'videos'" in entry["page_errors"][0]
 
 
 async def _not_admin(request):
     return "missing"
+
+
+async def _no_details(request) -> bool:
+    return False
+
+
+async def _details(request) -> bool:
+    return True
+
+
+async def _no_notes(headers=None):
+    return {}
 
 
 @pytest.mark.asyncio
@@ -303,6 +316,7 @@ async def test_a_web_module_load_error_in_full_only_for_an_admin(monkeypatch):
 
     monkeypatch.setattr(plugins_api, "HOST", host)
     monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+    monkeypatch.setattr(plugins_api, "plugin_details_visible", _no_details)
     (entry,) = (await plugins_api.list_installed(None))["plugins"]
     assert entry["web_load_error"] == plugin_host.WEB_LOAD_ERROR_OPEN
 
@@ -310,6 +324,9 @@ async def test_a_web_module_load_error_in_full_only_for_an_admin(monkeypatch):
         return "ok"
 
     monkeypatch.setattr(plugins_api, "check_admin_request", _admin)
+    monkeypatch.setattr(plugins_api, "plugin_details_visible", _details)
+    monkeypatch.setattr(plugins_api, "_worker_notes", _no_notes)
+    monkeypatch.setattr(plugins_api, "auth_forward_headers", lambda request: {})
     (entry,) = (await plugins_api.list_installed(None))["plugins"]
     assert entry["web_load_error"] == text
 

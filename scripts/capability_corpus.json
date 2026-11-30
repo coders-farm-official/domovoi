@@ -7464,7 +7464,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [
         "^Broadcasting to the house"
@@ -7485,7 +7485,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [
         "^Broadcasting to the house",
@@ -7508,7 +7508,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [
         "^Broadcasting to the house",
@@ -8901,7 +8901,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [],
       "did": [],
@@ -8920,7 +8920,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [],
       "did": [],
@@ -8940,7 +8940,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when it's ready, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [],
       "did": [],
@@ -8959,7 +8959,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when that happens, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when that happens, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [],
       "did": [],
@@ -8978,7 +8978,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when that happens, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when that happens, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [],
       "did": [],
@@ -8998,7 +8998,7 @@
       "expect": "EXACT",
       "kind": "command",
       "must_include": [
-        "^I can't tell when that happens, but I can set a timer\\. How long should it be\\?(?: Say how long\\.)?$"
+        "^I can't tell when that happens, but I can set a timer\\. How long should it be\\?(?: Say a time, like ten minutes\\.)?$"
       ],
       "must_not_include": [],
       "did": [],

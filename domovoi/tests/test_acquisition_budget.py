@@ -186,13 +186,19 @@ async def test_a_refused_file_outside_the_music_folder_is_left_alone(
 # ─── add-by-URL without an admin session ─────────────────────────────────
 
 
+# The dashboard's same-site header: a guest's add-by-URL is refused
+# without it (R7-ROUTE-8).
+XRW = {"X-Requested-With": "domovoi-tests"}
+
+
 async def _add(url: str):
     async with AsyncClient(
         transport=ASGITransport(app=core_main.app, raise_app_exceptions=False),
         base_url="http://test",
     ) as c:
         return await c.post(
-            "/v1/admin/music/add-by-url", json={"room_id": "kitchen", "url": url}
+            "/v1/admin/music/add-by-url", json={"room_id": "kitchen", "url": url},
+            headers=XRW,
         )
 
 
@@ -271,12 +277,12 @@ async def test_a_guest_cannot_choose_the_dedup_key(db_session, open_path, monkey
         r = await c.post("/v1/admin/music/add-by-url", json={
             "room_id": "kitchen", "url": "https://93.184.215.14/watch?v=k",
             "dedup_key": "src:abc", "title": "t" * 301,
-        })
+        }, headers=XRW)
         assert r.status_code == 422
         r = await c.post("/v1/admin/music/add-by-url", json={
             "room_id": "kitchen", "url": "https://93.184.215.14/watch?v=k",
             "dedup_key": "src:abc",
-        })
+        }, headers=XRW)
     assert r.status_code == 200, r.text
     key = (await db_session.execute(text("SELECT dedup_key FROM media_acquisitions"))).scalar_one()
     assert key != "src:abc" and key.startswith("url:")
