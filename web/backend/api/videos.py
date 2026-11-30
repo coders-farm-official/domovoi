@@ -150,8 +150,13 @@ def _library_snapshot(lib: MediaLibrary, force: bool) -> listing_cache.Snapshot:
     def build() -> listing_cache.Snapshot:
         meta: dict[str, Any] = {}
         rows = walk_library_files(lib, VIDEO_EXTENSIONS, None, meta)
+        # The key path the poster route computes for the same file
+        # (media_thumbs.canonical_rel: NFC, casefolded where the disk
+        # ignores case — probed once per library, not per file).
+        fold = bool(rows) and media_thumbs.folds_case(lib.root_path, lib.root_path / rows[0]["rel"])
         for r in rows:
-            r["v"] = _poster_cache_key(lib.id, r["rel"], r["size"], r.pop("mtime_ns"))
+            r["v"] = _poster_cache_key(lib.id, media_thumbs.key_rel(r["rel"], fold),
+                                       r["size"], r.pop("mtime_ns"))
         hay = [f"{r['name']}\n{r['rel']}".lower() for r in rows]
         return listing_cache.Snapshot(
             rows=rows, hay=hay, dirs=meta.get("dirs", {}),

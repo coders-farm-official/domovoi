@@ -24,6 +24,14 @@ a way that would otherwise get reported as a bug.
   doesn't listen gets it on a later view. A list row's new `v` field is the
   poster's cache key: put it in the poster URL (`&v=`) and the saved
   poster is cached for good (the key changes with the file).
+  Posters and thumbnails are now saved under the file's canonical path,
+  never the way a request spelled it. Where the disk ignores case (a
+  Windows drive reached from WSL, a Mac volume, Windows itself) that path
+  is lower-cased (and Unicode-normalised), so a picture whose path has
+  capital letters is made once more, in the background like any other,
+  and its old copy is left in the cache folder (`~/.domovoi/video_posters`,
+  `~/.domovoi/image_thumbs`). Nothing to do; the old copies can be
+  deleted by hand.
 
 ## 1.5.0 (unreleased) — Fixes from the code scan
 

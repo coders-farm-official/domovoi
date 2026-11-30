@@ -50,9 +50,9 @@ import asyncio
 import logging
 import os
 import posixpath
-import sys
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -372,14 +372,15 @@ def answer(
 
 # ─── Canonical names (security review round 7, MEDIA.md Low) ─────────────────
 # Every cache here is keyed by the file's CANONICAL library-relative path,
-# never by the caller's spelling: "./a.jpg", "a//b/../a.jpg", "\\a.jpg" and,
-# on a case-insensitive mount (drvfs, a Mac volume), "A.JPG" are one file and
-# make one entry. Otherwise each spelling was a new thumbnail on disk and a
-# new row in memory, without limit.
+# never by the caller's spelling: "./a.jpg", "a//b.jpg", "\\a.jpg" and, on
+# a case-insensitive mount (drvfs, a Mac volume), "A.JPG" or an NFD spelling
+# are one file and make one entry. Otherwise each spelling was a new
+# thumbnail on disk and a new row in memory, without limit. The key is
+# computed from the resolved path alone (NFC, casefolded there): no folder
+# is listed on the request path (security delta pass, R7-MEDIA-4 option 3).
 
 #: In-memory caches hold at most this many entries (least recently used go).
 KNOWN_MAX_ITEMS = 4096
-DIR_NAMES_MAX = 256
 
 
 class _LRU:
@@ -421,38 +422,30 @@ class _LRU:
 def normal_spelling(path: str) -> Optional[str]:
     """``path`` tidied without touching the disk (slashes, ``.``) — the
     in-memory path cache's key, so trivial spellings share a row. None for
-    a path with any ``..`` in it: that always goes through ``safe_join``,
-    which refuses it, so the cache never answers a spelling the route
+    any spelling ``safe_join`` refuses outright — a ``..`` anywhere, a
+    leading ``//`` (UNC), a drive letter — so those always go through the
+    route's own checks and the cache never answers a spelling the route
     would not."""
-    p = path.replace("\\", "/").strip().lstrip("/")
+    p = path.replace("\\", "/").strip()
+    if p.startswith("//") or (len(p) >= 2 and p[1] == ":" and p[0].isascii() and p[0].isalpha()):
+        return None
+    p = p.lstrip("/")
     if not p or ".." in p.split("/"):
         return None
     p = posixpath.normpath(p)
     return None if p in (".", "") else p
 
 
-_dir_names = _LRU(DIR_NAMES_MAX, KNOWN_TTL_SEC)
-
-
-def _names_in(folder: Path) -> dict[str, str]:
-    """``{casefolded name: name on disk}`` for one folder (cached briefly)."""
-    key = str(folder)
-    got = _dir_names.get(key)
-    if got is None:
-        got = {}
-        try:
-            with os.scandir(folder) as it:
-                for e in it:
-                    got.setdefault(e.name.casefold(), e.name)
-        except OSError:
-            pass
-        _dir_names.put(key, got)
-    return got
+#: Libraries whose disk ignores case, as found by :func:`folds_case` (a
+#: handful of roots; dropped wholesale past the bound).
+_FOLDS: dict[str, bool] = {}
+_FOLDS_MAX = 64
 
 
 def _case_insensitive_at(target: Path) -> bool:
     """Does this file answer to its name in another case (drvfs, a Mac
-    volume)? One stat that fails at once on a case-sensitive disk."""
+    volume, NTFS)? Two stats; the second fails at once on a case-sensitive
+    disk."""
     name = target.name
     alt = name.swapcase()
     if alt == name:
@@ -465,21 +458,38 @@ def _case_insensitive_at(target: Path) -> bool:
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
+def folds_case(root: Path, sample: Path) -> bool:
+    """Whether the cache keys under ``root`` are casefolded: its disk ignores
+    case, probed once per library with ``sample`` (an existing file in it)
+    and remembered. A sample whose name has no letters can't tell; it is
+    asked again next time."""
+    k = str(root)
+    got = _FOLDS.get(k)
+    if got is not None:
+        return got
+    got = _case_insensitive_at(sample)
+    if sample.name.swapcase() != sample.name:
+        if len(_FOLDS) >= _FOLDS_MAX:
+            _FOLDS.clear()
+        _FOLDS[k] = got
+    return got
+
+
+def key_rel(rel: str, fold: bool) -> str:
+    """A library-relative path as a cache key: Unicode NFC (a Mac volume
+    hands back NFD), casefolded where the disk ignores case. No disk read."""
+    rel = unicodedata.normalize("NFC", rel)
+    return unicodedata.normalize("NFC", rel.casefold()) if fold else rel
+
+
 def canonical_rel(root: Path, target: Path) -> str:
-    """The canonical library-relative path of ``target`` — already resolved
-    and confined to ``root`` by ``safe_join`` (realpath: no ``..``, no
-    doubled slashes, links followed) — with each part in its on-disk case
-    where the disk ignores case (Windows' own resolve already does that)."""
-    parts = list(target.relative_to(root).parts)
-    if parts and sys.platform != "win32" and _case_insensitive_at(target):
-        out: list[str] = []
-        here = root
-        for p in parts:
-            real = _names_in(here).get(p.casefold(), p)
-            out.append(real)
-            here = here / real
-        parts = out
-    return "/".join(parts)
+    """The cache key path of ``target``: already resolved and confined to
+    ``root`` by ``safe_join`` (realpath: no ``..``, no doubled slashes,
+    links followed), NFC-normalised, and casefolded where the disk ignores
+    case, so "A.JPG", "a.jpg" and an NFD spelling there are one entry. No
+    folder is listed: at most the one-time two-stat probe per library."""
+    rel = "/".join(target.relative_to(root).parts)
+    return key_rel(rel, folds_case(root, target))
 
 
 # ─── Small caches for the slow path ──────────────────────────────────────────
@@ -505,7 +515,7 @@ class KnownKeys:
 
     def clear(self) -> None:
         self._lru.clear()
-        _dir_names.clear()
+        _FOLDS.clear()
 
 
 KNOWN = KnownKeys()
