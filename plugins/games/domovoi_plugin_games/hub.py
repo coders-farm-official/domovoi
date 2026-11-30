@@ -8,12 +8,21 @@ Profiles are DEVICE-ONLY: a client introduces itself with its profile in
 ``hello``; the hub keeps it in memory while that player has a room seat or
 a live connection, and never writes it anywhere.
 
+A profile id is not a secret (every tablemate is told it), so ``hello``
+also carries the player's KEY, a secret the device made with the profile
+(R7-PLG-4). The hub binds a profile id to the key that first said hello
+with it and refuses a ``hello`` with that id and any other key while the
+player is connected or sitting at a table; the key is never sent to
+anyone and only its hash is kept (with a by-mail table's seats, so the
+binding outlives a restart). A ``hello`` with no key is given one in
+``welcome`` (``key``) to keep.
+
 A game is any object a plugin registers under the ``household-games``
 capability (see :class:`GameType`). The hub never imports a game plugin.
 
 Client → server messages (JSON objects, field ``t``):
 
-* ``hello``  {profile: {id, name, color, character?}}   — must come first
+* ``hello``  {profile: {id, name, color, character?}, key?}  — must come first
 * ``games``                                            — list game types
 * ``rooms``                                            — list open rooms
 * ``create`` {game, options?}                          — make a room, sit in it
@@ -32,14 +41,27 @@ Server → client: ``welcome``, ``games``, ``rooms``, ``room``, ``view``,
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import itertools
+import logging
 import random
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Protocol
 
+log = logging.getLogger(__name__)
+
 ROOM_IDLE_SEC = 15 * 60          # a room nobody is connected to goes away
+MAIL_LOBBY_SEC = 86_400          # a by-mail table nobody started in a day goes away (an invite's life)
+ROOMS_MAX = 200                  # tables the hub holds in all (R7-PLG-1)
+MAIL_TABLES_PER_PLAYER = 8       # by-mail tables one player may host
+MAIL_TABLES_PER_SOURCE = 16      # ... and one device (its address) may open
+CODE_TRIES = 64                  # room codes tried before giving up
+OUTBOX_MAX = 1024                # messages waiting for one slow connection before it is closed
+KEY_MIN, KEY_MAX = 16, 128       # a player key's length
+KEY_RE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 TURN_SEC = 90.0                  # a friend house's player quiet this long on their turn: a computer plays for them
 TURN_SEC_MAIL = 2 * 86_400       # by mail: anyone quiet for two days on their turn
 FINISHED_KEEP_SEC = 3 * 86_400   # a finished by-mail table stays this long, to look back at
@@ -85,6 +107,11 @@ class GameError(ValueError):
     """A move or request the rules refuse; sent back as ``error``."""
 
 
+class GameTaken(GameError):
+    """``hello`` with a profile id another key holds (sent with
+    ``code: "profile_taken"``: the page makes itself a fresh id)."""
+
+
 class GameSession(Protocol):
     finished: bool
 
@@ -117,6 +144,18 @@ class Conn:
     id: int
     outbox: "asyncio.Queue[dict]"
     player: str | None = None
+    source: str | None = None                     # the device's address (per-device caps)
+    dead: bool = False                            # its outbox filled: the socket is closed
+
+    def put(self, msg: dict) -> None:
+        """Queue a message; a client too slow to take them is cut off
+        rather than letting its queue grow without bound (R7-PLG-1)."""
+        if self.dead:
+            return
+        try:
+            self.outbox.put_nowait(msg)
+        except asyncio.QueueFull:
+            self.dead = True
 
 
 @dataclass
@@ -151,6 +190,7 @@ class Room:
     events: list = field(default_factory=list)    # by mail: every change since the deal, to replay
     resigned: set = field(default_factory=set)    # by mail: players who got up (a computer plays their seat)
     last_change_wall: float = 0.0                 # wall clock, for by-mail timers
+    source: str | None = None                     # the device that opened it (per-device caps)
 
     @property
     def state(self) -> str:
@@ -182,6 +222,26 @@ def clean_profile(raw: Any) -> Profile:
     return Profile(pid, name, color, character, icon)
 
 
+def secrets_token() -> str:
+    import secrets
+
+    return secrets.token_urlsafe(24)
+
+
+def key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def clean_key(raw: Any) -> str | None:
+    """A player key as a client sends it, or None when there is none."""
+    if raw is None or raw == "":
+        return None
+    if (not isinstance(raw, str) or not KEY_MIN <= len(raw) <= KEY_MAX
+            or not set(raw) <= KEY_RE_CHARS):
+        raise GameError(f"a player key is {KEY_MIN}-{KEY_MAX} letters, digits, - or _")
+    return raw
+
+
 class Hub:
     def __init__(
         self,
@@ -201,6 +261,7 @@ class Hub:
         self.profiles: dict[str, Profile] = {}
         self.rooms: dict[str, Room] = {}
         self.seat_of: dict[str, str] = {}      # player id → room code ("@house|code": a friend's table)
+        self.keys: dict[str, str] = {}         # our player id → hash of their key (R7-PLG-4)
         self._ids = itertools.count(1)
         self.link: Any = None                  # Play Online (link/link.py), when Friend Houses is there
 
@@ -227,8 +288,8 @@ class Hub:
         }
 
     # ── connections ───────────────────────────────────────────────────
-    def connect(self) -> Conn:
-        conn = Conn(next(self._ids), asyncio.Queue())
+    def connect(self, source: str | None = None) -> Conn:
+        conn = Conn(next(self._ids), asyncio.Queue(maxsize=OUTBOX_MAX), source=source)
         self.conns[conn.id] = conn
         return conn
 
@@ -260,12 +321,12 @@ class Hub:
     def send_local(self, player: str, msg: dict) -> None:
         for c in self.conns.values():
             if c.player == player:
-                c.outbox.put_nowait(msg)
+                c.put(msg)
 
     def _broadcast(self, msg: dict) -> None:
         for c in self.conns.values():
             if c.player:
-                c.outbox.put_nowait(msg)
+                c.put(msg)
 
     def push_invites(self) -> None:
         if self.link is not None:
@@ -280,16 +341,21 @@ class Hub:
 
     @staticmethod
     def _reply(conn: Conn, msg: dict) -> None:
-        conn.outbox.put_nowait(msg)
+        conn.put(msg)
 
     # ── the protocol ─────────────────────────────────────────────────
     def receive(self, conn: Conn, msg: Any) -> None:
         try:
             self._dispatch(conn, msg)
+        except GameTaken as e:
+            self._reply(conn, {"t": "error", "message": str(e), "code": "profile_taken"})
         except GameError as e:
             self._reply(conn, {"t": "error", "message": str(e)})
         except ValueError as e:   # a game engine's own rule error
             self._reply(conn, {"t": "error", "message": str(e)})
+        except Exception:  # noqa: BLE001 — one bad message (or bad stored row) never ends the socket (R7-PLG-2)
+            log.exception("games: a %r message failed", msg.get("t") if isinstance(msg, dict) else None)
+            self._reply(conn, {"t": "error", "message": "something went wrong with that; try again"})
 
     def _dispatch(self, conn: Conn, msg: Any) -> None:
         if not isinstance(msg, dict) or not isinstance(msg.get("t"), str):
@@ -332,6 +398,8 @@ class Hub:
             if room.session is not None:
                 raise GameError("the game has started")
             room.options = self._clean_options(room.game, msg.get("options"))
+            room.last_change_wall = self.wall()
+            self._persist(room)
             self._push_room(room)
         elif t == "start" or t == "rematch":
             self._start(pid, rematch=(t == "rematch"))
@@ -357,16 +425,31 @@ class Hub:
         profile = clean_profile(msg.get("profile"))
         if conn.player and conn.player != profile.id:
             raise GameError("this connection already has a player")
+        key = clean_key(msg.get("key"))
+        minted = None
+        bound = self.keys.get(profile.id)
+        if bound is not None and not self._holds_key(profile.id):
+            bound = None                       # nobody holds that id any more: it is free again
+        if bound is not None:
+            if key is None or not hmac.compare_digest(bound, key_hash(key)):
+                raise GameTaken("that profile is in use on another device")
+        else:
+            if key is None:
+                key = minted = secrets_token()
+            self.keys[profile.id] = key_hash(key)
         conn.player = profile.id
         self.profiles[profile.id] = profile
-        self._reply(conn, {
+        welcome = {
             "t": "welcome", "you": profile.id,
             "games": [self.describe(g) for g in self.game_types().values()],
             "rooms": self.room_list(),
             "online": self.link is not None,
             "invites": self.link.invites_view() if self.link is not None else [],
             "tables": self.tables_for(profile.id),
-        })
+        }
+        if minted is not None:
+            welcome["key"] = minted            # only to this connection, never to anyone else
+        self._reply(conn, welcome)
         if self._remote_seat(profile.id) and self.link is not None:
             self.link.replay(profile.id)
             return
@@ -378,12 +461,28 @@ class Hub:
             if room.session is not None:
                 self._reply(conn, {"t": "view", "view": room.session.view(profile.id)})
 
+    def _holds_key(self, pid: str) -> bool:
+        """Is anyone still this player: connected, or sitting at a table
+        here or at a friend's house? Then its key binding stands."""
+        if any(c.player == pid for c in self.conns.values()):
+            return True
+        if pid in self.seat_of or any(pid in r.seats for r in self.rooms.values()):
+            return True
+        if self.link is not None:
+            return any(pid in t.players for t in self.link.guest.values())
+        return False
+
+    def _forget_keys(self) -> None:
+        for pid in [p for p in self.keys if not self._holds_key(p)]:
+            self.keys.pop(pid, None)
+
     # ── rooms ────────────────────────────────────────────────────────
     def _new_code(self) -> str:
-        while True:
+        for _ in range(CODE_TRIES):
             code = "".join(self.rng.choice(CODE_ALPHABET) for _ in range(4))
             if code not in self.rooms:
                 return code
+        raise GameError("there are too many tables right now; try again later")
 
     @staticmethod
     def _clean_options(game: Any, raw: Any) -> dict:
@@ -405,15 +504,40 @@ class Hub:
         mode = "mail" if msg.get("mode") == "mail" else "live"
         if mode == "mail" and not (getattr(game, "online", False) and getattr(game, "by_mail", True)):
             raise GameError(f"{game.name} can't be played by mail")
+        source = self._source_of(pid)
+        self._check_room_caps(pid, mode, source)
         self._unfocus(pid)
         room = Room(self._new_code(), game, pid, [pid],
-                    self._clean_options(game, msg.get("options")), mode=mode)
+                    self._clean_options(game, msg.get("options")), mode=mode, source=source)
         room.last_change_wall = self.wall()
         self.rooms[room.code] = room
         self.seat_of[pid] = room.code
         self._persist(room)
         self._push_room(room)
         self._broadcast_rooms()
+
+    def _source_of(self, pid: str) -> str | None:
+        return next((c.source for c in self.conns.values() if c.player == pid and c.source), None)
+
+    def _check_room_caps(self, pid: str, mode: str, source: str | None) -> None:
+        """R7-PLG-1: a bound on tables in all, and on the by-mail tables
+        (which outlive a restart) one player or one device may open."""
+        # A live table the player sits at is left by the create: it doesn't count.
+        here = self.seat_of.get(pid, "")
+        leaving = 1 if here in self.rooms and self.rooms[here].mode == "live" else 0
+        if len(self.rooms) - leaving >= ROOMS_MAX:
+            raise GameError("there are too many tables right now; try again later")
+        if mode != "mail":
+            return
+        mine = [r for r in self.rooms.values()
+                if r.mode == "mail" and r.state != "finished" and pid not in r.resigned
+                and (r.host == pid or (source is not None and r.source == source))]
+        if sum(1 for r in mine if r.host == pid) >= MAIL_TABLES_PER_PLAYER:
+            raise GameError(f"you already have {MAIL_TABLES_PER_PLAYER} by-mail tables going; "
+                            "finish or leave one first")
+        if source is not None and sum(1 for r in mine if r.source == source) >= MAIL_TABLES_PER_SOURCE:
+            raise GameError("this device already has a lot of by-mail tables going; "
+                            "finish or leave one first")
 
     def _join(self, pid: str, code: str) -> None:
         room = self.rooms.get(code)
@@ -429,6 +553,7 @@ class Hub:
         self._unfocus(pid)
         room.seats.append(pid)
         self.seat_of[pid] = code
+        room.last_change_wall = self.wall()
         self._persist(room)
         self._push_room(room)
         self._broadcast_rooms()
@@ -736,7 +861,8 @@ class Hub:
             return
         self.store.save_table(room.code, {
             "game": room.game.id, "mode": room.mode, "host": room.host,
-            "seats": [{"id": s, **{k: v for k, v in self.profiles[s].public().items() if k in ("name", "color", "icon")}}
+            "seats": [{"id": s, **{k: v for k, v in self.profiles[s].public().items() if k in ("name", "color", "icon")},
+                       **({"key": self.keys[s]} if s in self.keys else {})}
                       for s in room.seats if s in self.profiles],
             "options": room.options, "seed": room.seed, "events": room.events,
             "afk": sorted(room.afk), "resigned": sorted(room.resigned), "revealed": room.revealed,
@@ -752,6 +878,8 @@ class Hub:
         if game is None:
             return False
         for seat in row.get("seats") or []:
+            if isinstance(seat.get("key"), str) and not _is_remote(seat["id"]):
+                self.keys.setdefault(seat["id"], seat["key"])
             if seat["id"] not in self.profiles:
                 icon = seat.get("icon")
                 self.profiles[seat["id"]] = Profile(seat["id"], seat.get("name") or "Player",
@@ -801,10 +929,7 @@ class Hub:
             self._send(s, {"t": "view", "view": room.session.view(s)}, room)
 
     def _broadcast_rooms(self) -> None:
-        msg = {"t": "rooms", "rooms": self.room_list()}
-        for c in self.conns.values():
-            if c.player:
-                c.outbox.put_nowait(msg)
+        self._broadcast({"t": "rooms", "rooms": self.room_list()})
 
     # ── time ─────────────────────────────────────────────────────────
     def tick_interval(self, idle: float) -> float:
@@ -827,9 +952,18 @@ class Hub:
             self._turn_timer(room, now)
             if room.mode == "mail":
                 # By mail nobody needs to be connected; a finished table
-                # stays a few days to look back at.
-                if room.state == "finished" and self.wall() - room.last_change_wall > FINISHED_KEEP_SEC:
+                # stays a few days to look back at. One nobody started
+                # within an invite's life goes away (R7-PLG-1), unless
+                # someone is looking at it right now.
+                quiet = self.wall() - room.last_change_wall
+                if room.state == "finished" and quiet > FINISHED_KEEP_SEC:
                     self._close_room(room)
+                    self._broadcast_rooms()
+                elif (room.state == "lobby" and room.dealing is None and quiet > MAIL_LOBBY_SEC
+                      and not any(self.seat_of.get(s) == room.code and self._connected(s)
+                                  for s in room.seats if not _is_remote(s))):
+                    self._close_room(room)
+                    self._broadcast_rooms()
                 continue
             if any(self._connected(s) for s in room.seats if not _is_remote(s)):
                 room.idle_since = None
@@ -841,3 +975,4 @@ class Hub:
                         self.profiles.pop(s, None)
                 self._close_room(room)
                 self._broadcast_rooms()
+        self._forget_keys()

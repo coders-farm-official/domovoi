@@ -64,6 +64,7 @@ TTL_HELLO = 3600
 HELLO_EVERY = 600         # answer a friend's hello at most this often
 INVITE_SEC = 600
 INVITE_MAIL_SEC = 86_400
+INVITES_PER_HOUSE = 8     # live invites kept from one friend house (the oldest goes) (R7-PLG-3)
 SEEN_MAX = 2000           # mail ids remembered against repeats
 DEAL_WAIT_SEC = 20        # how long the host waits for guests' secrets (live)
 DEAL_WAIT_MAIL_SEC = 6 * 3600
@@ -121,9 +122,28 @@ class GuestTable:
 
     @classmethod
     def from_store(cls, house: str, code: str, d: dict) -> "GuestTable":
-        return cls(house, code, d.get("mode") or "mail", set(d.get("players") or []), d.get("info"),
-                   dict(d.get("views") or {}), dict(d.get("first") or {}), d.get("commit"),
+        # A friend house chose what's in info and the views: only the shapes
+        # the hub reads are kept (R7-PLG-2), so one bad row can't break the lobby.
+        info = d.get("info") if _room_info_ok(d.get("info")) else None
+        return cls(house, code, d.get("mode") or "mail", set(d.get("players") or []), info,
+                   _views_ok(d.get("views")), _views_ok(d.get("first")), d.get("commit"),
                    bytes.fromhex(d["secret"]) if d.get("secret") else None, float(d.get("heard") or 0))
+
+
+def _views_ok(raw: Any) -> dict:
+    """Stored views keyed by our player id, objects only."""
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def _room_info_ok(info: Any) -> bool:
+    """A host's room info with the parts the hub reads in the shape it reads them."""
+    return (isinstance(info, dict) and isinstance(info.get("game"), dict)
+            and isinstance(info["game"].get("name"), str)
+            and isinstance(info.get("players", []), list)
+            and all(isinstance(p, dict) and isinstance(p.get("id"), str) and isinstance(p.get("name"), str)
+                    for p in info.get("players", [])))
 
 
 class Link:
@@ -500,6 +520,13 @@ class Link:
 
     def tick(self) -> None:
         now = self.clock()
+        gone = [k for k, v in self.in_invites.items() if v["expires"] < now]
+        for k in gone:
+            self.in_invites.pop(k, None)
+        for k in [k for k, v in self.out_invites.items() if v["expires"] < now]:
+            self.out_invites.pop(k, None)
+        if gone:
+            self.hub.push_invites()
         for room in list(self.hub.rooms.values()):
             if room.dealing is not None and now >= room.dealing["deadline"]:
                 self._finish_deal(room)          # without the houses that didn't answer
@@ -542,7 +569,8 @@ class Link:
 
     def _save(self, t: GuestTable) -> None:
         if self.store is not None and t.mode == "mail":
-            self.store.save_guest(t.house, t.code, t.to_store())
+            keys = {p: self.hub.keys[p] for p in sorted(t.players) if p in self.hub.keys}
+            self.store.save_guest(t.house, t.code, {**t.to_store(), "keys": keys})
 
     def _drop(self, t: GuestTable) -> None:
         self.guest.pop((t.house, t.code), None)
@@ -551,7 +579,13 @@ class Link:
             self.store.drop_guest(t.house, t.code)
 
     def restore_guest(self, house: str, code: str, data: dict) -> None:
-        self.guest[(house, code)] = GuestTable.from_store(house, code, data)
+        t = GuestTable.from_store(house, code, data)
+        self.guest[(house, code)] = t
+        keys = data.get("keys")
+        if isinstance(keys, dict):
+            for pid, h in keys.items():
+                if pid in t.players and isinstance(h, str):
+                    self.hub.keys.setdefault(pid, h)
 
     def accept(self, pid: str, house: str, invite: str) -> None:
         from domovoi_plugin_games.hub import GameError
@@ -670,11 +704,15 @@ class Link:
         for t in self.guest.values():
             if pid not in t.players or t.mode != "mail" or not t.info:
                 continue
-            view = t.views.get(pid) or {}
-            out.append({"where": self.focus_key(t.house, t.code), "game": t.info["game"]["name"],
-                        "with": self.house_name(t.house), "state": t.info.get("state"),
-                        "your_move": view.get("turn") == self._me(t, pid) and t.info.get("state") == "playing",
-                        "players": [p["name"] for p in t.info.get("players", [])]})
+            try:
+                view = t.views.get(pid)
+                view = view if isinstance(view, dict) else {}
+                out.append({"where": self.focus_key(t.house, t.code), "game": t.info["game"]["name"],
+                            "with": self.house_name(t.house), "state": t.info.get("state"),
+                            "your_move": view.get("turn") == self._me(t, pid) and t.info.get("state") == "playing",
+                            "players": [p["name"] for p in t.info.get("players", [])]})
+            except Exception:  # noqa: BLE001 — one friend's odd table never hides the rest (R7-PLG-2)
+                log.warning("games link: a friend's table (%s) couldn't be listed", t.code)
         return out
 
     def invites_view(self) -> list[dict]:
@@ -718,8 +756,16 @@ class Link:
                 self._hello(house)
             hub.push_friends()
         elif t == "invite":
-            if m["expires"] >= self.clock():
+            now = self.clock()
+            if m["expires"] >= now:
+                # A friend sets the expiry: held to our own invites' longest
+                # life, and at most a handful kept per friend (R7-PLG-3).
+                m = {**m, "expires": min(int(m["expires"]), int(now + INVITE_MAIL_SEC))}
+                self.in_invites.pop((house, m["invite"]), None)
                 self.in_invites[(house, m["invite"])] = m
+                theirs = [k for k in self.in_invites if k[0] == house]
+                for k in theirs[:max(0, len(theirs) - INVITES_PER_HOUSE)]:
+                    self.in_invites.pop(k, None)
                 hub.push_invites()
         elif t == "invite_cancel":
             if self.in_invites.pop((house, m["invite"]), None) is not None:
@@ -752,7 +798,7 @@ class Link:
             if t in ("room", "view") and m.get("room"):
                 pass                    # not a table any of our players sits at (any more)
         elif t == "room":
-            if self._stale(("room", house, m["room"]), m["n"]):
+            if not _room_info_ok(m["info"]) or self._stale(("room", house, m["room"]), m["n"]):
                 return
             if m["info"].get("state") == "lobby":
                 table.first.clear()                       # a new game at this table
@@ -764,6 +810,8 @@ class Link:
             hub.push_tables(table.players)
         elif t == "view":
             pid = m["player"]
+            if not isinstance(m["view"], dict):
+                return                  # a view is an object; anything else is dropped (R7-PLG-2)
             if pid not in table.players or self._stale(("view", house, m["room"], pid), m["n"]):
                 return
             table.views[pid] = m["view"]
