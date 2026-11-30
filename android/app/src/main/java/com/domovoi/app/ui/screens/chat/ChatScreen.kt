@@ -1290,9 +1290,9 @@ internal fun ConversationPane(
                 }
             }
             // A new chat: what it will be, and the switch before it exists.
-            open == null -> newChatLine(hasKey, sharedScreen, shareNew)?.let { line ->
-                ChatPrivacyBar(line, shareNew || sharedScreen, hasKey && !sharedScreen) { shareNew = it }
-            }
+            open == null -> ChatPrivacyBar(
+                newChatLine(hasKey, sharedScreen, shareNew), shareNew || sharedScreen || !hasKey, hasKey && !sharedScreen,
+            ) { shareNew = it }
         }
         if (privateNote) ChatNote(CHAT_TRULY_PRIVATE_NOTE) { privateNote = false }
         if (aiOff) AiOffNotice(aiOffNotice ?: AI_OFF_NOTICE)

@@ -3,6 +3,7 @@ package com.domovoi.app.ui.screens.satellites
 import com.domovoi.app.net.ApiException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -215,11 +216,19 @@ class RoomUpgradeAllTest {
             kotlinx.coroutines.delay(50)
             assertTrue(!RoomUpgradeRuns.running(a))
             assertTrue(RoomUpgradeRuns.running(b))
+            // Main (Low): the button comes back on a house change.
+            assertTrue(a !in RoomUpgradeRuns.active.value)
+            assertTrue(roomUpgradeAllowed(false, a, RoomUpgradeRuns.active.value))
+            assertFalse(roomUpgradeAllowed(false, b, RoomUpgradeRuns.active.value))
             assertTrue(a !in RoomUpgradeRuns.runs.value)
             assertTrue(b in RoomUpgradeRuns.runs.value)
             gate.complete(Unit)
             kotlinx.coroutines.delay(50)
             assertTrue(!RoomUpgradeRuns.running(b))
+            // ...and when the run ends.
+            assertTrue(b !in RoomUpgradeRuns.active.value)
+            assertTrue(roomUpgradeAllowed(false, b, RoomUpgradeRuns.active.value))
+            assertFalse("its line still says it is upgrading", roomUpgradeAllowed(true, b, RoomUpgradeRuns.active.value))
             assertEquals(1, started)
             RoomUpgradeRuns.clear(b)
         }

@@ -79,8 +79,10 @@ class ChatPrivacyTest {
         assertEquals("""{"shared":false}""", createThreadBody(hasKey = true, sharedScreen = false, shareNew = false).toString())
         assertEquals("""{"shared":true}""", createThreadBody(hasKey = true, sharedScreen = false, shareNew = true).toString())
         // Keyless (an older server, or no key yet): the server's default,
-        // shared, which the place chip already says.
-        assertNull(newChatLine(hasKey = false, sharedScreen = false, shareNew = false))
+        // shared, said as the iPhone says it (Main, parity).
+        assertEquals(CHAT_SHARED_LINE, newChatLine(hasKey = false, sharedScreen = false, shareNew = false))
+        assertEquals(CHAT_SHARED_LINE, newChatLine(hasKey = false, sharedScreen = false, shareNew = true))
+        assertEquals("Shared with the household", CHAT_SHARED_LINE)
         assertEquals("{}", createThreadBody(hasKey = false, sharedScreen = false, shareNew = false).toString())
     }
 

@@ -347,6 +347,8 @@ internal fun ConnectionPanel() {
                 // (core-0131): the id and key are kept, and it says so.
                 Spacer(Modifier.height(8.dp))
                 ReconnectNeededNotice()
+                // A key that couldn't be saved yet: said, with a retry.
+                DeviceKeyUnsavedNotice()
             }
         }
 

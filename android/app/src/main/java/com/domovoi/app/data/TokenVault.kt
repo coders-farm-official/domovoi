@@ -73,6 +73,10 @@ class TokenVault(
     /** [read], but null when a record is there and could not be read (an
      *  unknown format, or the sealer failed to open it), where [read] says
      *  empty: "none held" and "couldn't tell" are not the same answer. */
+    /** A record is there in a format this app doesn't know: no later read
+     *  will ever open it. */
+    fun unknownFormat(): Boolean = store.load()?.let { !it.startsWith(PREFIX) } == true
+
     fun readOrNull(): Map<String, String>? {
         val raw = store.load() ?: return emptyMap()
         if (!raw.startsWith(PREFIX)) {

@@ -19,20 +19,58 @@ class HeldDeviceKeys(private val vault: TokenVault) {
 
     private var unread = false
 
+    /** Failed reads of the vault since the app started. */
+    private var failedReads = 0
+
     /** Slots forgotten while the vault was unread. */
     private var forgotten: Set<String> = emptySet()
+
+    /** What is held is not all on disk: a change made while the vault
+     *  couldn't be read (or a write that failed). The phone says so and
+     *  offers a retry (Settings, DeviceKeyUnsavedNotice). */
+    @Volatile
+    var unsaved: Boolean = false
+        private set
 
     /** The first read (Prefs' init). */
     fun load() {
         val read = vault.readOrNull()
         keys = read ?: emptyMap()
         unread = read == null
+        failedReads = if (read == null) 1 else 0
         forgotten = emptySet()
+        unsaved = false
+    }
+
+    /**
+     * The vault will not open however often it is asked: a format this app
+     * doesn't know, or [STUCK_AFTER_READS] failed reads (a Keystore key that
+     * stays broken). Only then may [overwrite] replace it, after the person
+     * was told what that costs.
+     */
+    val stuck: Boolean get() = unread && (failedReads >= STUCK_AFTER_READS || vault.unknownFormat())
+
+    /**
+     * Replaces the unreadable vault with the keys held in memory, only when
+     * it is [stuck]: the keys it held for other houses are lost (those
+     * houses ask to confirm this phone again). True once on disk.
+     */
+    fun overwrite(): Boolean {
+        if (!stuck) return false
+        val ok = vault.write(keys)
+        if (ok) {
+            unread = false
+            failedReads = 0
+            forgotten = emptySet()
+        }
+        unsaved = !ok
+        return ok
     }
 
     /** Holds [next] in memory (not written: [write]). */
     fun set(next: Map<String, String>) {
         if (unread) forgotten = forgotten + (keys.keys - next.keys) - next.keys
+        if (next != keys) unsaved = true
         keys = next
     }
 
@@ -44,18 +82,25 @@ class HeldDeviceKeys(private val vault: TokenVault) {
      */
     fun unreadable(): Boolean {
         if (!unread) return false
-        val again = vault.readOrNull() ?: return true
+        val again = vault.readOrNull() ?: run { failedReads++; return true }
         unread = false
         val merged = (again - forgotten) + keys
         forgotten = emptySet()
         keys = merged
-        if (merged != again) vault.write(merged)
+        unsaved = merged != again && !vault.write(merged)
         return false
     }
 
     /** True once [keys] are ON DISK; never writes while the vault is unread. */
     fun write(): Boolean {
         if (unreadable()) return false
-        return vault.write(keys)
+        val ok = vault.write(keys)
+        unsaved = !ok
+        return ok
+    }
+
+    companion object {
+        /** Failed reads after which the vault counts as [stuck]. */
+        const val STUCK_AFTER_READS = 3
     }
 }

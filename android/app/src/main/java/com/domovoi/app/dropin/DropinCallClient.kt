@@ -144,10 +144,13 @@ class DropinCallClient(
     }
 
     private suspend fun resolveWsUrl(roomId: String): String {
+        // Read once, and the call pinned to it: the answer is that server's,
+        // and the socket goes to that server's host (onlyTo; a switch
+        // meanwhile sends nothing).
         val server = prefs.serverUrl.value
-        val info = api.get("/api/satellites/${encComponent(roomId)}/dropin/phone-info").jsonObject
+        val info = api.get("/api/satellites/${encComponent(roomId)}/dropin/phone-info", onlyTo = server).jsonObject
         return dropinSocketUrl(server, info, roomId, prefs.deviceId)
-            ?: throw java.io.IOException("the server named another address for the call")
+            ?: throw java.io.IOException(DROPIN_NO_ADDRESS)
     }
 
     private fun startPlayback() {
@@ -252,6 +255,10 @@ class DropinCallClient(
         else -> "refused: $code"
     }
 }
+
+/** Why a call can't start when there is no address for it: no saved
+ *  server, or a port the house gave that isn't one. */
+internal const val DROPIN_NO_ADDRESS = "couldn't work out the house's address for the call"
 
 /**
  * The drop-in socket's address from the house's `phone-info` answer [info]:

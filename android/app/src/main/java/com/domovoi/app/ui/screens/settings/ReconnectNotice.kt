@@ -100,3 +100,83 @@ internal fun ReconnectNeededNotice() {
         )
     }
 }
+
+/** The unsaved-key notice's words (Settings → Phones & browsers). */
+const val DEVICE_KEY_UNSAVED =
+    "This phone can't save its key right now. It keeps it until the app closes; try again before then."
+const val DEVICE_KEY_UNSAVED_RETRY = "Try again"
+const val DEVICE_KEY_SAVED = "Saved."
+const val DEVICE_KEY_STILL_UNSAVED = "Still can't save it. Try again in a moment."
+
+/** The vault will never open (DeviceKeyUnsavedNotice): what replacing it costs. */
+const val DEVICE_KEY_REPLACE_TITLE = "Replace this phone's saved keys?"
+const val DEVICE_KEY_REPLACE_BODY =
+    "This phone's saved keys can't be read, and trying again won't change that. Saving now replaces them: " +
+        "the keys saved for your other houses are lost, and those houses will ask to confirm this phone again."
+const val DEVICE_KEY_REPLACE_CONFIRM = "Replace and save"
+const val DEVICE_KEY_REPLACE_CANCEL = "Cancel"
+const val DEVICE_KEY_REPLACE_FAILED = "Couldn't save it. Try again later."
+
+/** What "Try again" does next ([retrySaved]: the retry's answer, [stuck]:
+ *  the vault will never open): done, ask before replacing, or say so. */
+internal enum class UnsavedRetryStep { Saved, AskToReplace, StillUnsaved }
+
+internal fun unsavedRetryStep(retrySaved: Boolean, stuck: Boolean): UnsavedRetryStep = when {
+    retrySaved -> UnsavedRetryStep.Saved
+    stuck -> UnsavedRetryStep.AskToReplace
+    else -> UnsavedRetryStep.StillUnsaved
+}
+
+/**
+ * A device key held in memory that couldn't be saved (the key vault can't
+ * be read yet, or the write failed; data/HeldDeviceKeys.kt): said plainly,
+ * with a retry, instead of nothing. The key stays in memory meanwhile.
+ */
+@Composable
+internal fun DeviceKeyUnsavedNotice() {
+    val app = LocalApp.current
+    val toast = LocalToast.current
+    val unsaved by app.prefs.deviceKeysUnsaved.collectAsState()
+    if (!unsaved) return
+    var busy by remember { mutableStateOf(false) }
+    var askReplace by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(DEVICE_KEY_UNSAVED, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.err)
+        OutlinedButton(enabled = !busy, onClick = {
+            busy = true
+            app.scope.launch {
+                val step = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val ok = app.prefs.retrySaveDeviceKeys()
+                    unsavedRetryStep(ok, app.prefs.deviceKeyVaultStuck())
+                }
+                busy = false
+                when (step) {
+                    UnsavedRetryStep.Saved -> toast(DEVICE_KEY_SAVED)
+                    UnsavedRetryStep.AskToReplace -> askReplace = true
+                    UnsavedRetryStep.StillUnsaved -> toast(DEVICE_KEY_STILL_UNSAVED)
+                }
+            }
+        }) { Text(DEVICE_KEY_UNSAVED_RETRY) }
+    }
+    if (askReplace) {
+        // A vault that will never open: replaced only after a plain yes,
+        // with only the keys this phone holds now.
+        ConfirmDialog(
+            title = DEVICE_KEY_REPLACE_TITLE,
+            body = DEVICE_KEY_REPLACE_BODY,
+            confirmLabel = DEVICE_KEY_REPLACE_CONFIRM,
+            dismissLabel = DEVICE_KEY_REPLACE_CANCEL,
+            destructive = true,
+            onConfirm = {
+                askReplace = false
+                busy = true
+                app.scope.launch {
+                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.prefs.overwriteDeviceKeyVault() }
+                    busy = false
+                    toast(if (ok) DEVICE_KEY_SAVED else DEVICE_KEY_REPLACE_FAILED)
+                }
+            },
+            onDismiss = { askReplace = false },
+        )
+    }
+}

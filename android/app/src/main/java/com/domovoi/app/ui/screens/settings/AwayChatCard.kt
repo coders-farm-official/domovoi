@@ -98,6 +98,30 @@ internal fun awayOfferShown(
  */
 internal fun awayOfferOnClaim(enrolledHere: Boolean): Boolean = !enrolledHere
 
+/** What a pairing's or claim's offer does once the house has answered. */
+internal enum class AwayOfferStep {
+    /** Offer it ("Chat from away? Yes / Not now"). */
+    Offer,
+
+    /** Set up here already: nothing. */
+    Nothing,
+
+    /** The house has this phone set up, but the phone no longer holds its
+     *  keys: no offer popped; Settings says it needs setting up again and
+     *  the toast says where (Main, a follow-up of the dev-core run). */
+    SetUpAgainInSettings,
+}
+
+internal fun awayOfferStep(enrolledHere: Boolean, houseEnrolled: Boolean): AwayOfferStep = when {
+    enrolledHere -> AwayOfferStep.Nothing
+    houseEnrolled -> AwayOfferStep.SetUpAgainInSettings
+    else -> AwayOfferStep.Offer
+}
+
+/** The toast for [AwayOfferStep.SetUpAgainInSettings]. */
+internal const val AWAY_SET_UP_AGAIN_IN_SETTINGS =
+    "Chat from away needs setting up again on this phone: Settings → Chat & AI → Chat."
+
 /** How often the card re-reads the status while the house's away link is
  *  still coming up. */
 internal const val AWAY_STATUS_POLL_MS = 10_000L
@@ -370,8 +394,17 @@ internal fun AwayHomeHost(atHome: Boolean) {
     // (no misleading offer); the next pairing or claim asks again.
     LaunchedEffect(asking, enrolled, house, houseEnrolled) {
         if (asking == null) return@LaunchedEffect
-        if (enrolled || houseEnrolled) dismiss()
-        else if (house != null && house != "on") { app.awayOffer.value = null; again = null }
+        when (awayOfferStep(enrolled, houseEnrolled)) {
+            AwayOfferStep.Nothing -> { dismiss(); return@LaunchedEffect }
+            AwayOfferStep.SetUpAgainInSettings -> {
+                dismiss()
+                app.prefs.setAwayNote(clean, AwayText.SET_UP_AGAIN)
+                toast(AWAY_SET_UP_AGAIN_IN_SETTINGS)
+                return@LaunchedEffect
+            }
+            AwayOfferStep.Offer -> Unit
+        }
+        if (house != null && house != "on") { app.awayOffer.value = null; again = null }
     }
     if (asking != null && awayOfferShown(atHome, shared, HouseholdLock.roomModeActive, hasKey, enrolled, house, houseEnrolled)) {
         AlertDialog(

@@ -551,6 +551,20 @@ class ClaimApprovalTest {
         assertTrue(card.contains("whoCardAsk(") && card.contains("ClaimAskLine(onlyUnfinishedYes = true)"))
     }
 
+    @Test fun noKeepMineThatFailsKeepsTheCard() {
+        // Main (Low), matching the iPhone: sent or already over (409), the
+        // card goes; any other failure keeps it and says so.
+        assertTrue(keepMineCardGoes(null))
+        assertTrue(keepMineCardGoes(refusal(409, """{"detail":"already answered","code":"claim_request_closed"}""")))
+        assertFalse(keepMineCardGoes(java.io.IOException("offline")))
+        assertFalse(keepMineCardGoes(refusal(500, "boom")))
+        assertFalse(keepMineCardGoes(refusal(403, """{"code":"claim_not_approver"}""")))
+        assertEquals("Couldn't send your no. Try again.", KEEP_MINE_FAILED)
+        val ui = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/people/ClaimApprovalUi.kt").readText()
+        val keep = ui.substringAfter("replaceAsks.forEach { rid ->").substringBefore("Text(\"No, keep mine\")")
+        assertTrue(keep.contains("if (com.domovoi.app.net.keepMineCardGoes(failure))") && keep.contains("toast(com.domovoi.app.net.KEEP_MINE_FAILED)"))
+    }
+
     @Test fun notNowHidesItForSevenDays() {
         val day = 24 * 3600 * 1000L
         val at = 1_000_000_000_000L
