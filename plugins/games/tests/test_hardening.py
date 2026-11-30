@@ -162,7 +162,7 @@ def test_a_table_that_fails_every_tick_is_closed_and_its_players_told(caplog) ->
     out = []
     while not conn.outbox.empty():
         out.append(conn.outbox.get_nowait())
-    assert any(m["t"] == "error" and "stopped working" in m["message"] for m in out)
+    assert any(m["t"] == "error" and "paused until Domovoi is updated" in m["message"] for m in out)
     assert any(m["t"] == "left" for m in out)
 
 
@@ -194,3 +194,68 @@ def test_a_restored_friend_table_goes_through_the_same_game_check() -> None:
     link.restore_guest(HOUSE, "GHJK", {"mode": "mail", "players": ["p-alex-0001"], "info": _info("spades", "brawl")})
     t2 = link.guest[(HOUSE, "GHJK")]
     assert t2.game == "spades" and t2.info["game"]["plugin"] == h.game_types()["spades"].plugin
+
+
+def _failing_room(h, code, mode):
+    room = Room(code, h.game_types()["spades"], "p-alex-0001", ["p-alex-0001"], {}, mode=mode)
+    room.session = Ticking(True)
+    room.last_change_wall = h.wall()
+    h.rooms[code] = room
+    return room
+
+
+def test_a_failing_by_mail_game_is_paused_and_its_saved_row_kept() -> None:
+    from domovoi_plugin_games import hub as hubmod
+    from test_mail_tables import FakeStore
+
+    store = FakeStore()
+    h = Hub(games, rng=random.Random(2), clock=Clock(), wall=Clock(), store=store)
+    room = _failing_room(h, "BBBB", "mail")
+    h._persist(room)
+    assert "BBBB" in store.tables
+    for _ in range(hubmod.TICK_FAILS_MAX):
+        h.tick()
+    assert "BBBB" not in h.rooms and "BBBB" in store.tables     # out of memory, still saved
+
+
+def test_a_failing_live_table_is_closed() -> None:
+    from domovoi_plugin_games import hub as hubmod
+
+    h = make_hub()
+    conn = h.connect()
+    h.receive(conn, {"t": "hello", "profile": {"id": "p-alex-0001", "name": "Alex"}, "key": "key-of-p-alex-0001"})
+    _failing_room(h, "CCCC", "live")
+    for _ in range(hubmod.TICK_FAILS_MAX):
+        h.tick()
+    assert "CCCC" not in h.rooms
+    msgs = []
+    while not conn.outbox.empty():
+        msgs.append(conn.outbox.get_nowait())
+    assert any(m["t"] == "error" and "stopped working and was closed" in m["message"] for m in msgs)
+
+
+def test_a_second_invite_for_another_game_to_the_same_table_is_refused() -> None:
+    import pytest
+
+    from domovoi_plugin_games.hub import GameError
+
+    h, link = _guest()
+    for pid in ("p-alex-0001", "p-sam-00001"):
+        c = h.connect()
+        h.receive(c, {"t": "hello", "profile": {"id": pid, "name": pid[2:6]}, "key": f"key-of-{pid}"})
+    link.guest[(HOUSE, "BCDF")] = GuestTable(HOUSE, "BCDF", "live", {"p-alex-0001"}, game="spades")
+    link._dispatch(HOUSE, {**_invite("gofish"), "invite": "inv00000002"})
+    with pytest.raises(GameError):
+        link.accept("p-sam-00001", HOUSE, "inv00000002")
+    assert link.guest[(HOUSE, "BCDF")].players == {"p-alex-0001"}
+
+
+def test_a_restored_table_without_its_info_asks_the_host_again(monkeypatch) -> None:
+    h, link = _guest()
+    sent = []
+    monkeypatch.setattr(link, "send", lambda house, msg, **kw: sent.append((house, msg)))
+    link.restore_guest(HOUSE, "BCDF", {"mode": "mail", "players": ["p-alex-0001"], "info": _info("brawl", "brawl")})
+    assert sent == [(HOUSE, {"t": "resync", "room": "BCDF"})]
+    sent.clear()
+    link.restore_guest(HOUSE, "GHJK", {"mode": "mail", "players": ["p-alex-0001"], "info": _info("spades", "cards")})
+    assert sent == []

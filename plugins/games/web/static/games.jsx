@@ -609,8 +609,10 @@ class GameBoundary extends React.Component {
   componentDidUpdate(prev) { if (prev.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false }); }
   render() {
     if (this.state.failed) {
-      return <Card padded><div style={{ color: 'var(--fg-muted)' }}>
-        This game couldn't be shown. Leave the table and try again.</div></Card>;
+      return <Card padded><Row style={{ justifyContent: 'space-between' }}>
+        <div style={{ color: 'var(--fg-muted)' }}>This game couldn't be shown.</div>
+        <Button onClick={() => this.setState({ failed: false })}>try again</Button>
+      </Row></Card>;
     }
     return this.props.children;
   }

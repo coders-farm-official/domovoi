@@ -760,6 +760,16 @@ class Hub:
                 self.profiles.pop(s, None)
         self.rooms.pop(room.code, None)
 
+    def _unload_room(self, room: Room) -> None:
+        """Take a table out of memory only: no goodbye to friend houses and
+        its saved row (a by-mail table's) is kept."""
+        for s in room.seats:
+            if self.seat_of.get(s) == room.code:
+                self.seat_of.pop(s, None)
+            if _is_remote(s) and not self._seated_elsewhere(s, room):
+                self.profiles.pop(s, None)
+        self.rooms.pop(room.code, None)
+
     def _seated_elsewhere(self, pid: str, room: Room) -> bool:
         return any(pid in r.seats for r in self.rooms.values() if r is not room)
 
@@ -977,16 +987,25 @@ class Hub:
             log.exception("games: a table (%s) failed its tick", room.code)
         if room.tick_fails < TICK_FAILS_MAX or room.code not in self.rooms:
             return
-        log.warning("games: closing table %s: its tick failed %d times in a row", room.code, room.tick_fails)
         here = [s for s in room.seats if not _is_remote(s)]
         focused = [s for s in here if self.seat_of.get(s) == room.code]
-        try:
-            self._close_room(room)
-        except Exception:  # noqa: BLE001
-            log.exception("games: closing table %s failed", room.code)
-            self.rooms.pop(room.code, None)
+        if room.mode == "mail":
+            # A by-mail game may be weeks of play: it is only put aside. Its
+            # saved row stays, so a restart with a fixed game brings it back.
+            log.warning("games: pausing by-mail table %s: its tick failed %d times in a row",
+                        room.code, room.tick_fails)
+            self._unload_room(room)
+            message = f"This {room.game.name} game hit a problem and is paused until Domovoi is updated"
+        else:
+            log.warning("games: closing table %s: its tick failed %d times in a row", room.code, room.tick_fails)
+            try:
+                self._close_room(room)
+            except Exception:  # noqa: BLE001
+                log.exception("games: closing table %s failed", room.code)
+                self._unload_room(room)
+            message = f"the {room.game.name} table stopped working and was closed"
         for pid in here:
-            self.send_local(pid, {"t": "error", "message": f"the {room.game.name} table stopped working and was closed"})
+            self.send_local(pid, {"t": "error", "message": message})
         for pid in focused:
             self.send_local(pid, {"t": "left"})
         self.push_tables(here)

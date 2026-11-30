@@ -642,6 +642,8 @@ class Link:
                 t.info = None
                 if not isinstance(data.get("game"), str):
                     t.game = None          # it came from that info: pin to the next good one instead
+                # Ask the host for the table again, or it stays hidden until it sends one.
+                self.send(house, {"t": "resync", "room": code}, ttl=TTL_MAIL if t.mode == "mail" else TTL_MOVE)
             else:
                 t.game = game.id
                 t.info = {**t.info, "game": {**t.info["game"], "plugin": game.plugin}}
@@ -661,6 +663,9 @@ class Link:
         if self._online_game(inv["game"]) is None:
             raise GameError("that game can't be played with friend houses here")
         profile = self.hub.profiles[pid]
+        held = self.guest.get((house, inv["room"]))
+        if held is not None and held.game is not None and held.game != inv["game"]:
+            raise GameError("that table is playing a different game now")
         t = self.guest.setdefault((house, inv["room"]), GuestTable(house, inv["room"], inv.get("mode") or "live"))
         if t.game is None:
             t.game = inv["game"]
