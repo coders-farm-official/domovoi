@@ -2740,7 +2740,13 @@ async def test_a_keyless_typed_caller_speaks_only_in_its_chats_session(db_sessio
 async def test_typed_announcements_are_paced_per_device(db_session, open_gate, rooms) -> None:
     tid = await _thread()
     async with _client() as c:
-        sent = [await _text(c, tid, f"announce that round {n} is ready") for n in range(1, 5)]
+        sent = []
+        for n in range(1, 5):
+            first = await _text(c, tid, f"announce that round {n} is ready")
+            if first["reply"] == _read_back(f"round {n} is ready"):
+                # Typed: read back first (owner, 2026-11-29); the yes sends it.
+                first = await _text(c, tid, "yes")
+            sent.append(first)
         await _fanned_out()
     assert [b["reply"] for b in sent[:3]] == ["Broadcasting to the house."] * 3
     assert sent[3]["reply"] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
@@ -2793,7 +2799,11 @@ async def test_a_keyless_caller_gets_one_share_however_many_chats_it_opens(db_se
     async with _client() as c:
         for n in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1):
             tid = threads[n % 2]
-            replies.append((await _text(c, tid, f"announce that round {n} is ready"))["reply"])
+            first = await _text(c, tid, f"announce that round {n} is ready")
+            if first["reply"] == _read_back(f"round {n} is ready"):
+                # Typed: read back first (owner, 2026-11-29); the yes sends it.
+                first = await _text(c, tid, "yes")
+            replies.append(first["reply"])
     await _fanned_out()
     assert replies[:-1] == ["Broadcasting to the house."] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE
     assert replies[-1] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT

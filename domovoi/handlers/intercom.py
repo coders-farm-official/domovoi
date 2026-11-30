@@ -589,10 +589,10 @@ _EVERYONE = (
 # "announce the cat is in the house" keeps its words.
 _LEADING_ROUTE_RE = re.compile(r"^(?:to|in)\s+" + _EVERYONE + r"\s*[,:]?\s+(?=\S)")
 _TRAILING_ROUTE_RE = re.compile(r"(?:,?\s+(?:please|to\s+" + _EVERYONE + r"))+\s*$")
-_POINTER_RE = re.compile(
-    r"^(?:that|it|this)(?:\s+(?:to|in)\s+(?P<room>.+?))?"
-    r"(?:,?\s+(?:please|again|now|for me|for us|too|as well))*$"
-)
+_POINTER_RE = re.compile(r"^(?:that|it|this)(?: (?:to|in) (?P<room>.+))?\Z")
+#: Words that may trail a pointer ("that again please"), taken off one at a
+#: time before :data:`_POINTER_RE` matches (no nested repeats in the regex).
+_POINTER_TAIL = ("please", "again", "now", "for me", "for us", "too", "as well")
 #: A reply to "What should I announce?" that takes it back.
 _NEVER_MIND_RE = re.compile(
     r"^(?:(?:no|nope),? )?(?:never ?mind|nothing|cancel|forget it|no|nope|don't|stop)"
@@ -756,7 +756,15 @@ def _match_message(m: re.Match[str]) -> str | None:
 
 def _pointer(message: str) -> re.Match[str] | None:
     """The match when ``message`` only points at something said before."""
-    return _POINTER_RE.match(message.strip().lower())
+    words = " ".join(message.lower().split())
+    trimmed = True
+    while trimmed:
+        trimmed = False
+        for tail in _POINTER_TAIL:
+            if words.endswith(" " + tail):
+                words = words[: -len(tail) - 1].rstrip(",").rstrip()
+                trimmed = True
+    return _POINTER_RE.match(words)
 
 
 # ─── "announce in the office …" (owner, 2026-11-29) ───────────────────────

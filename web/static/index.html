@@ -527,7 +527,7 @@
       let pageSlug = null;   // set only when the resolved page belongs to a plugin
       let pagePlugin = null; // ... and then its manifest entry and page (the frame)
       let pageDecl = null;
-      const coreGetter = ownEntry(window.DomovoiCore.pages, page);
+      const coreGetter = new Map(Object.entries(window.DomovoiCore.pages || {})).get(page);
       if (typeof coreGetter === 'function') Page = coreGetter();
       if (!Page) {
         for (const p of manifest.plugins || []) {
