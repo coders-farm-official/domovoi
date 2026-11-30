@@ -1003,6 +1003,25 @@ class Prefs(
         return ok
     }
 
+    /** Whether the key vault will never open (HeldDeviceKeys.stuck): "Try
+     *  again" then asks before replacing it ([overwriteDeviceKeyVault]). */
+    @Synchronized
+    fun deviceKeyVaultStuck(): Boolean = heldDeviceKeys.stuck
+
+    /** After the person's yes: the unreadable vault replaced with the keys
+     *  in memory (those saved for other houses are lost). True once on disk. */
+    @Synchronized
+    fun overwriteDeviceKeyVault(): Boolean {
+        val ok = heldDeviceKeys.overwrite()
+        _deviceKeysUnsaved.value = heldDeviceKeys.unsaved
+        if (ok) {
+            Log.w(TAG, "device key vault replaced with the keys held in memory, as the person agreed")
+            _deviceKeysChanged.value += 1
+            identityTouched()
+        }
+        return ok
+    }
+
     /** "Try again" on the unsaved-key notice: the vault read and the write
      *  once more. True once everything held is on disk. */
     @Synchronized

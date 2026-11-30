@@ -121,11 +121,11 @@ internal fun privacyLine(shared: Boolean, sharedScreen: Boolean): String = when 
 
 /** A new chat's chip before it exists on the server: private by default when
  *  this phone holds a key ([shareNew] when the switch was turned on first),
- *  always shared on a shared screen, and null without a key (the place chip
- *  then says the old "shared with the household"). */
-internal fun newChatLine(hasKey: Boolean, sharedScreen: Boolean, shareNew: Boolean): String? = when {
+ *  always shared on a shared screen, and "Shared with the household" without
+ *  a key (the server's default; no switch then), as the iPhone says. */
+internal fun newChatLine(hasKey: Boolean, sharedScreen: Boolean, shareNew: Boolean): String = when {
     sharedScreen -> CHAT_SHARED_SCREEN_LINE
-    !hasKey -> null
+    !hasKey -> CHAT_SHARED_LINE
     shareNew -> CHAT_SHARED_LINE
     else -> CHAT_PRIVATE_LINE
 }
