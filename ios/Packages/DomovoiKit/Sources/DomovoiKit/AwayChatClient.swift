@@ -97,7 +97,11 @@ public actor AwaySession {
         defer { opening = nil }
         let connection = try await task.value
         if stopped {
+            // Stopped while this connect ran (R7-TOR-4): close what it opened
+            // and stop the transport too, so a Tor it started is never left
+            // running with the chat closed. Stopping twice is harmless.
             await connection.close()
+            await transport.stop()
             throw AwayClosed.closedHere
         }
         current = connection

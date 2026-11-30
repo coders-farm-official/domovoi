@@ -130,7 +130,12 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   about 4.8 MB of the arm64 binary). Not in git: the local package
   `Vendor/domovoi-tor` downloads it from the domovoi-models release and
   checks its SHA-256 (`Vendor/README.md`; `DOMOVOI_TOR_XCFRAMEWORK` builds
-  against a local build instead). ``DomovoiTorEngine`` is its
+  against a local build instead, for Debug only: SwiftPM checks no checksum
+  for a local path, so the app's "Check the Tor library" build phase,
+  `scripts/check-tor-binary.sh`, fails a Release build when the variable is
+  set, and fails it unless the `libdomovoi_tor.a` it linked hashes to its
+  line in `Vendor/domovoi-tor/SHA256SUMS`; a Debug build gets a warning.
+  `release.sh` refuses the variable before it archives). ``DomovoiTorEngine`` is its
   three C calls and ``EngineAwayTransport`` runs it; that is what
   ``AwayTransports/forApp()`` returns. A DEBUG build launched with
   `-domovoi-away-direct 127.0.0.1:PORT` talks plain TCP to a loopback house

@@ -990,3 +990,244 @@ final class AwayChatExtrasTests: XCTestCase {
         XCTAssertEqual(link.sent.last?.1, "no")
     }
 }
+
+// MARK: - R7-TOR-4: a stop that found nothing running still wins
+
+/// A gate a test opens once; every waiter, before or after, goes on.
+private final class AwayTestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if opened {
+                lock.unlock()
+                c.resume()
+            } else {
+                waiters.append(c)
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        opened = true
+        let all = waiters
+        waiters = []
+        lock.unlock()
+        all.forEach { $0.resume() }
+    }
+}
+
+/// A transport that holds each open at a gate (the moment between a
+/// session's cancellation check and the transport's own open), then hands it
+/// to `inner`, or to a fake house when there is no inner one. Notes stops.
+private final class GatedTransport: AwayTransport, @unchecked Sendable {
+    let gate = AwayTestGate()
+    let entered = AwayTestGate()
+    private let inner: (any AwayTransport)?
+    private let house: FakeAwayHouse?
+    private let lock = NSLock()
+    private var _stops = 0
+    var stops: Int { lock.lock(); defer { lock.unlock() }; return _stops }
+
+    init(inner: any AwayTransport) { self.inner = inner; house = nil }
+    init(house: FakeAwayHouse) { inner = nil; self.house = house }
+
+    var available: Bool { true }
+
+    func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
+        entered.open()
+        await gate.wait()
+        if let inner { return try await inner.open(endpoint, clientAuth: clientAuth) }
+        let (phone, houseEnd) = AwayPipeEnd.pair()
+        await house!.serve(houseEnd)
+        return phone
+    }
+
+    private func countStop() { lock.lock(); _stops += 1; lock.unlock() }
+
+    func stop() async {
+        countStop()
+        await inner?.stop()
+    }
+}
+
+final class AwayStopRaceTests: XCTestCase {
+
+    private func dirs() -> AwayTorDirectories {
+        AwayTorDirectories(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("away-tor-\(UUID().uuidString)", isDirectory: true))
+    }
+
+    private let endpoint = AwayEndpoint(onion: String(repeating: "c", count: 56) + ".onion", port: 80)
+    private let key = AwayClientAuthKey(privateKey: Data(count: 32))
+
+    /// An open still queued behind a bootstrap when the stop came: the stop
+    /// found only the first start to stop, and the queued open must not
+    /// bootstrap a second Tor afterwards.
+    func testAnOpenQueuedBeforeAStopStartsNothingAfterIt() async throws {
+        let engine = SlowEngine()
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let transport = EngineAwayTransport(engine: engine, directories: d)
+        let endpoint = endpoint, key = key
+        let first = Task { try await transport.open(endpoint, clientAuth: key) }
+        await withCheckedContinuation { c in DispatchQueue.global().async { engine.started.wait(); c.resume() } }
+        let queued = Task { try await transport.open(endpoint, clientAuth: key) }
+        try await Task.sleep(for: .milliseconds(50))
+        await transport.stop()
+        engine.release.signal()
+        for task in [first, queued] {
+            do {
+                _ = try await task.value
+                XCTFail("an open from before the stop opened a stream")
+            } catch {
+                XCTAssertEqual(error as? AwayTransportError, .stopped)
+            }
+        }
+        XCTAssertEqual(engine.log, ["start", "stop", "started", "stop"],
+                       "one Tor started and stopped; the queued open started none")
+        // A later open starts Tor as usual.
+        engine.blockStart = false
+        let stream = try await transport.open(endpoint, clientAuth: key)
+        await stream.close()
+        XCTAssertEqual(engine.log.suffix(3), ["start", "started", "open"])
+        await transport.stop()
+    }
+
+    /// The generation an open took before it queued moved on: the start
+    /// does nothing and says stopped.
+    func testAMovedGenerationMakesStartAndOpenStop() async throws {
+        let engine = SlowEngine()
+        engine.blockStart = false
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let transport = EngineAwayTransport(engine: engine, directories: d)
+        let asked = transport.currentGeneration()
+        await transport.stop()
+        XCTAssertEqual(transport.startAndOpen(engine: engine, dirs: d, endpoint: endpoint, asked: asked), .stopped)
+        XCTAssertEqual(engine.log, [], "nothing started for an open from before the stop")
+        // The generation as it is now: Tor starts and the stream opens.
+        guard case .fd(let fd) = transport.startAndOpen(engine: engine, dirs: d, endpoint: endpoint,
+                                                        asked: transport.currentGeneration()) else {
+            return XCTFail("the current generation didn't open")
+        }
+        await FdAwayByteStream(fileDescriptor: fd).close()
+        XCTAssertEqual(engine.log, ["start", "started", "open"])
+        await transport.stop()
+    }
+
+    /// A caller already cancelled (its session stopped) opens nothing.
+    func testACancelledOpenStartsNothing() async {
+        let engine = SlowEngine()
+        engine.blockStart = false
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let transport = EngineAwayTransport(engine: engine, directories: d)
+        let endpoint = endpoint, key = key
+        let task = Task { () throws -> any AwayByteStream in
+            try? await Task.sleep(for: .seconds(5))
+            return try await transport.open(endpoint, clientAuth: key)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("a cancelled open opened")
+        } catch {
+            XCTAssertEqual(error as? AwayTransportError, .stopped)
+        }
+        XCTAssertEqual(engine.log, [])
+    }
+
+    /// The reviewer's case: a session's connect waits for the previous
+    /// session's stop; this session is stopped meanwhile, and its stop
+    /// reaches the transport before the connect's open does, so it finds
+    /// nothing running. The open that follows must leave Tor stopped.
+    func testAStopDuringTheWaitForAnEarlierStopLeavesTheTransportStopped() async throws {
+        let engine = SlowEngine()
+        engine.blockStart = false
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let gated = GatedTransport(inner: EngineAwayTransport(engine: engine, directories: d))
+        let house = FakeAwayHouse()
+        let earlierStop = AwayTestGate()
+        let earlier = Task { await earlierStop.wait() }
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: gated,
+                                  version: "1.5.0", handshakeTimeout: 1, after: earlier)
+        let connecting = Task { try await session.connection() }
+        // The earlier stop finishes; the connect is past its cancellation
+        // check and on its way into the transport.
+        earlierStop.open()
+        await gated.entered.wait()
+        // Now this session is stopped: the transport has nothing to stop.
+        await session.stop()
+        XCTAssertEqual(engine.log, [], "the stop found nothing running")
+        gated.gate.open()
+        do {
+            _ = try await connecting.value
+            XCTFail("a stopped session connected")
+        } catch {}
+        XCTAssertFalse(engine.log.contains("start"), "Tor wasn't started after the stop: \(engine.log)")
+    }
+
+    /// A connect whose open finished after its session was stopped closes
+    /// what it opened and stops the transport.
+    func testAConnectThatLandsAfterTheStopStopsTheTransport() async throws {
+        let house = FakeAwayHouse()
+        let gated = GatedTransport(house: house)
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: gated, version: "1.5.0")
+        let connecting = Task { try await session.connection() }
+        await gated.entered.wait()
+        await session.stop()
+        XCTAssertEqual(gated.stops, 1)
+        gated.gate.open()
+        do {
+            _ = try await connecting.value
+            XCTFail("a stopped session handed back a connection")
+        } catch {
+            XCTAssertEqual(error as? AwayClosed, .closedHere)
+        }
+        XCTAssertEqual(gated.stops, 2, "the transport is stopped again once the late open landed")
+    }
+}
+
+/// The Android delta pass's question for the iPhone: a hard stop (a server
+/// switch or forget, keysChanged) while a connect is on its way into the
+/// transport. Here the enrolment belongs to the session (read once, when the
+/// controller made it) and a hard stop drops the session and its link at
+/// once, so nothing can reach the old house's connection afterwards; this
+/// checks the old connect, landing late, is closed and Tor is stopped.
+@MainActor
+final class AwayHardStopTests: XCTestCase {
+
+    private final class Box { var server = home }
+
+    func testAServerSwitchDuringAConnectLeavesNothingOfTheOldHouse() async {
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore()
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        let gated = GatedTransport(house: house)
+        let box = Box()
+        let c = AwayChatController(keys: keys, transport: gated, version: "1.5.0", server: { box.server })
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        await gated.entered.wait()
+        // The person switches to a house this phone has no away keys for.
+        box.server = "http://192.168.1.30:6369"
+        c.keysChanged()
+        XCTAssertNil(c.link, "the old house's link is gone at once")
+        XCTAssertFalse(c.running)
+        let stopped = await awayEventually { gated.stops == 1 }
+        XCTAssertTrue(stopped, "the old session's stop reached the transport")
+        // Now the old connect's open lands.
+        gated.gate.open()
+        let late = await awayEventually { gated.stops == 2 }
+        XCTAssertTrue(late, "what the late open started is stopped again: \(gated.stops)")
+        XCTAssertNil(c.link)
+        XCTAssertEqual(c.phase, .off, "the old connect never says ready for the new house")
+    }
+}

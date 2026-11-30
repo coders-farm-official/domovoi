@@ -22,7 +22,9 @@ if let local = ProcessInfo.processInfo.environment["DOMOVOI_TOR_XCFRAMEWORK"], !
     // a release is published: a path relative to this folder,
     // ../../../native/domovoi-tor/target/ios/DomovoiTor.xcframework.zip.
     // Not checked against `checksum`; DomovoiTorLibraryTests holds its files
-    // to SHA256SUMS.
+    // to SHA256SUMS. Debug builds only: the app's "Check the Tor library"
+    // build phase (ios/scripts/check-tor-binary.sh) fails a Release build
+    // with this set, or whose linked libdomovoi_tor.a isn't SHA256SUMS's.
     tor = .binaryTarget(name: "DomovoiTor", path: local)
 } else {
     tor = .binaryTarget(name: "DomovoiTor", url: "\(release)/DomovoiTor.xcframework.zip", checksum: checksum)
