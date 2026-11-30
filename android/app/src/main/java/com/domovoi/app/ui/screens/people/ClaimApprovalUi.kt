@@ -124,6 +124,7 @@ internal suspend fun adminClaimHere(app: AppContainer, personId: Long, deleteCha
             try {
                 val deviceId = app.prefs.deviceIdFor(server)
                 val answer = app.admin.act { h, srv ->
+                    com.domovoi.app.net.requireSameServer(srv, server)
                     app.api.put(
                         "/api/devices/${encodePathSegment(deviceId)}/person",
                         buildJsonObject { put("person_id", personId) },
@@ -304,7 +305,7 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
         app.scope.launch {
             val idHeader = mapOf(com.domovoi.app.net.DEVICE_ID_HEADER to app.prefs.deviceId)
             val out = try {
-                if (yes && q.adminOnly) {
+                if (yes && com.domovoi.app.net.answerNeedsAdmin(q)) {
                     app.admin.call { h, srv ->
                         app.api.post("/api/claim-requests/${q.id}/answer", answerBody(true, code), headers = idHeader + h, onlyTo = srv)
                     }
@@ -338,10 +339,10 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
         cards.forEach { q ->
             NoticeCard(
                 text = approvalCardText(q, person?.name.orEmpty()),
-                detail = approvalDetail(q),
+                detail = approvalDetail(q, liveAdmin),
             ) {
                 if (com.domovoi.app.net.approvalYesShown(q, liveAdmin)) {
-                    Button(enabled = busy != q.id, onClick = { if (q.replacesKey) typing = q else answer(q, true) }) { Text("Yes") }
+                    Button(enabled = busy != q.id, onClick = { if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true) }) { Text("Yes") }
                 }
                 OutlinedButton(enabled = busy != q.id, onClick = { answer(q, false) }) { Text("No") }
             }

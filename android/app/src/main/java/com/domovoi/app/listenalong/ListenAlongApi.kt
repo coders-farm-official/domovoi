@@ -64,6 +64,11 @@ class ListenRefused(val code: String?, message: String, val status: Int = 0) : E
 /** The three routes and the room controls the bar uses. */
 interface ListenAlongApi {
     suspend fun join(roomId: String, deviceId: String): ListenAnswer
+
+    /** A join inside a listening session ([stay]: a move to another room,
+     *  or the silent re-join): it goes to the house the session is pinned
+     *  to, never to wherever the app moved meanwhile (R7F-ANDROID-REST-1). */
+    suspend fun join(roomId: String, deviceId: String, stay: Boolean): ListenAnswer = join(roomId, deviceId)
     suspend fun heartbeat(deviceId: String): ListenAnswer
     /** Leave; a `not_listening` answer counts as done. */
     suspend fun leave(deviceId: String)
@@ -127,6 +132,19 @@ fun isHouseStream(url: String?, house: String?): Boolean {
     return host == houseHost
 }
 
+/**
+ * Where a join goes (R7F-ANDROID-REST-1): a first join to the app's server
+ * now ([base]); one inside a session ([stay]) to the pinned house only,
+ * and not at all when the app's server is no longer that house
+ * ([com.domovoi.app.net.ServerChangedException]).
+ */
+internal fun listenJoinTarget(stay: Boolean, pinned: String?, base: String): String {
+    if (!stay || pinned == null) return base
+    val norm = com.domovoi.app.data.ServerCredentials::normalize
+    if (norm(pinned) != norm(base)) throw com.domovoi.app.net.ServerChangedException()
+    return pinned
+}
+
 /** The plain line for a join the house refused without a sentence. */
 internal fun joinFailedText(room: String): String = "Couldn't listen along in $room."
 
@@ -148,10 +166,13 @@ class HttpListenAlongApi(private val api: ApiClient) : ListenAlongApi {
         put("device_id", deviceId)
     }
 
-    override suspend fun join(roomId: String, deviceId: String): ListenAnswer = refusing(joinFailedText(roomId)) {
-        // A move to another room stays on the pinned house; a first join
-        // pins the one the app talks to now.
-        val to = api.baseUrl
+    override suspend fun join(roomId: String, deviceId: String): ListenAnswer = join(roomId, deviceId, stay = false)
+
+    override suspend fun join(roomId: String, deviceId: String, stay: Boolean): ListenAnswer = refusing(joinFailedText(roomId)) {
+        // A first join pins the house the app talks to now; a move to
+        // another room, or the silent re-join, stays on the pinned house
+        // and is refused if the app has moved to another meanwhile.
+        val to = listenJoinTarget(stay, pinned, api.baseUrl)
         api.post(ListenAlongApi.JOIN, body(deviceId, roomId), onlyTo = to).decodeAnswer().also { pinned = to }
     }
 

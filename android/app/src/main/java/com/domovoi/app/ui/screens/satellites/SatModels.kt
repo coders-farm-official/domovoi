@@ -2,7 +2,7 @@ package com.domovoi.app.ui.screens.satellites
 
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.ui.components.Tone
-import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
@@ -389,7 +389,7 @@ internal const val TIMER_SCOPE_HELP =
 /** `/api/satellites/<room><tail>`, the room id escaped as ONE path segment:
  *  a `/`, `?`, `#` or `%` in it must not change which URL this is. */
 internal fun satPath(room: String, tail: String = ""): String =
-    "/api/satellites/${encComponent(room)}$tail"
+    "/api/satellites/${pathSegment(room)}$tail"
 
 internal fun timerScopePath(room: String): String = satPath(room, "/timer-announcements")
 

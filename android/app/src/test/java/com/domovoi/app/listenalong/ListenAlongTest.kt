@@ -100,6 +100,22 @@ class ListenAlongTest {
 
     private fun on() = listen.state.value as ListenState.On
 
+    @Test fun aJoinInsideTheSessionStaysOnItsHouse() {
+        // R7F-ANDROID-REST-1: the silent re-join and a room move go to the
+        // pinned house only, and never once the app has moved.
+        val home = "http://192.168.1.20:6369"
+        val cabin = "http://192.168.1.30:6369"
+        assertEquals("a first join: the app's server now", cabin, listenJoinTarget(stay = false, pinned = home, base = cabin))
+        assertEquals(home, listenJoinTarget(stay = true, pinned = home, base = "$home/"))
+        assertEquals("nothing pinned yet", cabin, listenJoinTarget(stay = true, pinned = null, base = cabin))
+        assertTrue(runCatching { listenJoinTarget(stay = true, pinned = home, base = cabin) }.exceptionOrNull()
+            is com.domovoi.app.net.ServerChangedException)
+        val src = listOf("src/main/java", "app/src/main/java").map { java.io.File(it) }.first { it.isDirectory }
+            .resolve("com/domovoi/app/listenalong/ListenAlong.kt").readText()
+        assertTrue(src.contains("api.join(room, deviceId(), stay = true)"))
+        assertTrue(src.contains("api.join(room, deviceId(), stay = before is ListenState.On)"))
+    }
+
     @Test fun joinPlaysTheStreamHeartbeatsAndLeaveStops() = runBlocking {
         assertNull(listen.join("kitchen"))
         assertEquals("the phone's own music stopped first", 1, handOvers)

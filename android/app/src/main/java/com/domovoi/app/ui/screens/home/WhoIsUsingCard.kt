@@ -193,6 +193,7 @@ internal fun WhoIsUsingCard() {
                         try {
                             val deviceId = app.prefs.deviceIdFor(here)
                             val row = app.admin.act { h, srv ->
+                                com.domovoi.app.net.requireSameServer(srv, here)
                                 app.api.patch(
                                     "/api/devices/${encodePathSegment(deviceId)}/shared-screen",
                                     buildJsonObject { put("shared_screen", true) },

@@ -1136,6 +1136,18 @@ class Prefs(
     fun promotePendingDeviceKey(server: String): Boolean {
         val (key, _) = pendingDeviceKeyFor(server) ?: return false
         val clean = ServerCredentials.normalize(server)
+        // A key this phone holds is replaced only when the house's last
+        // registration said it is lost (R7F-ANDROID-ID-1); else it stays
+        // and the handed one goes.
+        if (!com.domovoi.app.net.pendingKeyMayReplace(
+                deviceKeyFor(clean) != null, reconnectNeededAt(clean), keyPendingAt(clean)?.reason,
+            )
+        ) {
+            Log.w(TAG, "a device_key yes while this phone's key is not lost: the held key is kept")
+            rememberPendingDeviceKey(clean, null, null)
+            setKeyPending(clean, null)
+            return false
+        }
         val next = ServerCredentials.withToken(
             ServerCredentials.withToken(
                 ServerCredentials.withToken(deviceKeys, clean, key), pendingSlot(clean), null,
@@ -1212,6 +1224,7 @@ class Prefs(
         val clean = ServerCredentials.normalize(server)
         if (e == null) awayWipes++
         if (clean.isBlank()) return false
+        val gone = if (e == null) awayEnrolmentFor(clean) else null
         // An enrolment that lands after the token went (an unpair, a forget)
         // is not kept: the away keys belong to a paired phone.
         if (e != null && ServerCredentials.tokenFor(deviceTokens, clean) == null) return false
@@ -1222,7 +1235,7 @@ class Prefs(
             // The record first, then the link: a session that starts in
             // between finds no enrolment.
             if (e == null) com.domovoi.app.away.AwayLinks.stopAll()
-            if (e == null) awayKeysGone()
+            if (e == null) awayKeysGone(gone)
         }
         // Set up again, or turned off here: what was said before is over.
         setAwayRecheck(clean, false)
@@ -1252,13 +1265,14 @@ class Prefs(
         awayWipes++
         if (clean.isBlank()) return
         if (clean in awayRecords) {
+            val gone = awayEnrolmentFor(clean)
             // The record first, then the link (as above).
             awayRecords = awayRecords - clean
             _awayChanged.value += 1
             com.domovoi.app.away.AwayLinks.stopAll()
             val snapshot = awayRecords
             scope.launch { awayVault.write(snapshot) }
-            awayKeysGone()
+            awayKeysGone(gone)
         }
         setAwayRecheck(clean, false)
         setAwayNote(clean, null)
@@ -1274,9 +1288,10 @@ class Prefs(
      * exist (R7-TOR-3; away/AwayTorFiles.kt). With the last enrolment gone,
      * Tor's state and cache go too, off this thread.
      */
-    private fun awayKeysGone() {
+    private fun awayKeysGone(gone: com.domovoi.app.away.AwayEnrolment?) {
         val files = context.filesDir
-        runCatching { com.domovoi.app.away.AwayTorFiles.clearAuth(files) }
+        // That enrolment's key file only (R7F-ANDROID-ID-4).
+        runCatching { com.domovoi.app.away.AwayTorFiles.clearAuthFor(files, gone?.onionHost) }
         if (awayRecords.isEmpty()) {
             scope.launch { if (!holdsAnyAway()) runCatching { com.domovoi.app.away.AwayTorFiles.clearAll(files) } }
         }

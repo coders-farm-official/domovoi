@@ -237,6 +237,20 @@ suspend fun registerWith(
     userAgent: String,
 ): DeviceRow = registering.withLock { withContext(NonCancellable) { registerLocked(api, book, keys, server, name, userAgent) } }
 
+/** The registration's `device_key_pending` to keep: none while the key
+ *  vault can't be read (R7F-ANDROID-ID-1). */
+fun keyPendingUnlessUnreadable(pending: KeyPending?, unreadable: Boolean): KeyPending? = pending.takeUnless { unreadable }
+
+/**
+ * Whether a yes to this phone's `device_key` ask may put the key it was
+ * handed in place of a key it HOLDS (R7F-ANDROID-ID-1): only when the
+ * house's last registration said this phone's key is lost ([reconnectNeeded],
+ * or the stored note's reason `lost`). Without a held key it always may.
+ * Otherwise the held key stays and the handed one is dropped.
+ */
+fun pendingKeyMayReplace(holdsKey: Boolean, reconnectNeeded: Boolean, pendingReason: String?): Boolean =
+    !holdsKey || reconnectNeeded || pendingReason == "lost"
+
 /** The most one registration call may take, end to end. */
 const val REGISTER_CALL_TIMEOUT_MS = 20_000L
 
@@ -267,8 +281,11 @@ private suspend fun registerLocked(
     val obj = post(keys.deviceIdFor(server), registrationHeaders(book.claimKeyFor(server)))
     // A device key that needs a yes (claim approval, 1.5.0): what the note
     // asks for, the right ask or the admin's. Never a reason to start over.
-    val pending = keyPending(obj)
-    keys.setKeyPending(server, pending)
+    // Not while the phone can't READ its keys (R7F-ANDROID-ID-1): it
+    // presented none because the vault failed to open, and an ask then
+    // would retire a key still on disk.
+    val unreadable = withContext(Dispatchers.IO) { keys.deviceKeysUnreadable() }
+    keys.setKeyPending(server, keyPendingUnlessUnreadable(keyPending(obj), unreadable))
     when (val key = deviceKeyAnswer(obj)) {
         is DeviceKeyAnswer.Minted -> withContext(Dispatchers.IO) {
             // Only into an empty place: a key held for this server is never
@@ -291,7 +308,7 @@ private suspend fun registerLocked(
         // over ([startFreshAt]). Not when the phone could not READ its keys:
         // it presented none because the vault failed to open, not because
         // the key is gone.
-        DeviceKeyAnswer.Lost -> if (!withContext(Dispatchers.IO) { keys.deviceKeysUnreadable() }) {
+        DeviceKeyAnswer.Lost -> if (!unreadable) {
             keys.setReconnectNeeded(server, true)
         }
         DeviceKeyAnswer.None -> {}
@@ -541,9 +558,21 @@ fun ownerFrameNeedsAsk(
  * about then ([claimEnded] true). Outside a claim a frame is acted on at
  * once ([frame] true).
  */
-class OwnerFrames {
+class OwnerFrames(private val now: () -> Long = System::currentTimeMillis) {
     private var claims = 0
     private var heard = false
+
+    /** Collections read but not yet stored, by request id, since when
+     *  (R7F-ANDROID-ID-6): one per id, never counted twice, and none holds
+     *  frames longer than [COLLECTION_HOLD_MS], so an answer that is never
+     *  stored can't hold every later frame for the life of the process. */
+    private val collections = HashMap<String, Long>()
+
+    private fun holding(): Boolean {
+        val t = now()
+        collections.entries.removeAll { t - it.value > COLLECTION_HOLD_MS }
+        return claims > 0 || collections.isNotEmpty()
+    }
 
     @Synchronized
     fun claimStarted() {
@@ -554,7 +583,7 @@ class OwnerFrames {
      *  now, false when it waits for the claim in flight. */
     @Synchronized
     fun frame(): Boolean {
-        if (claims == 0) return true
+        if (!holding()) return true
         heard = true
         return false
     }
@@ -564,9 +593,33 @@ class OwnerFrames {
     @Synchronized
     fun claimEnded(refused: Boolean): Boolean {
         if (claims > 0) claims--
+        return settle(refused)
+    }
+
+    /** A request's read carried its claim key ([requestId]): frames wait
+     *  until it is stored ([collectionEnded]), at most [COLLECTION_HOLD_MS]. */
+    @Synchronized
+    fun holdCollection(requestId: String) {
+        collections[requestId] = now()
+    }
+
+    /** That collection was stored (or failed). Nothing for an id not held:
+     *  never ends someone else's hold. */
+    @Synchronized
+    fun collectionEnded(requestId: String, refused: Boolean): Boolean {
+        if (collections.remove(requestId) == null) return false
+        return settle(refused)
+    }
+
+    private fun settle(refused: Boolean): Boolean {
         val ask = refused && heard
-        if (claims == 0 || ask) heard = false
+        if (!holding() || ask) heard = false
         return ask
+    }
+
+    companion object {
+        /** The longest a collection read holds frames before it is stored. */
+        const val COLLECTION_HOLD_MS = 30_000L
     }
 }
 

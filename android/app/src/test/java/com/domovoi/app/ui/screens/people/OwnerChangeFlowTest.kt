@@ -87,6 +87,7 @@ class OwnerChangeFlowTest {
         store.save(store.create(1_000L))
         File(files, "chat-docs/attachments/c-1/a.pdf").apply { parentFile!!.mkdirs(); writeText("x") }
         File(files, "chat-docs/drafts/c-1/d/draft.json").apply { parentFile!!.mkdirs(); writeText("{}") }
+        PhoneChats.reports(files).save(com.domovoi.app.assistant.ReplyReport(id = "r-1-a", created = 1, question = "q", answer = "a", note = "n"))
         return files
     }
 
@@ -95,10 +96,13 @@ class OwnerChangeFlowTest {
         assertTrue(PhoneChats.held(files))
         // Keep (or Cancel): nothing is touched.
         assertEquals(1, PhoneChats.conversations(files).list().size)
+        assertEquals(1, PhoneChats.reports(files).list().size)
         assertTrue(PhoneChats.deleteAll(files))
         assertFalse(PhoneChats.held(files))
         assertFalse(File(files, "chat-docs/attachments/c-1").exists())
         assertFalse(File(files, "chat-docs/drafts").exists())
+        // R7F-ANDROID-ID-2: the saved reports of its replies go too.
+        assertTrue(PhoneChats.reports(files).list().isEmpty())
         assertFalse("none: no question", PhoneChats.held(tmp.newFolder("empty")))
     }
 

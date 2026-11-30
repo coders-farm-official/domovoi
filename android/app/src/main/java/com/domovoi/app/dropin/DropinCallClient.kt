@@ -15,6 +15,7 @@ import com.domovoi.app.data.Prefs
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.intOrNull
@@ -148,7 +149,7 @@ class DropinCallClient(
         // and the socket goes to that server's host (onlyTo; a switch
         // meanwhile sends nothing).
         val server = prefs.serverUrl.value
-        val info = api.get("/api/satellites/${encComponent(roomId)}/dropin/phone-info", onlyTo = server).jsonObject
+        val info = api.get("/api/satellites/${pathSegment(roomId)}/dropin/phone-info", onlyTo = server).jsonObject
         return dropinSocketUrl(server, info, roomId, prefs.deviceId)
             ?: throw java.io.IOException(DROPIN_NO_ADDRESS)
     }
@@ -273,5 +274,6 @@ internal fun dropinSocketUrl(serverUrl: String, info: kotlinx.serialization.json
     val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
     if (port !in 1..65535) return null
     val scheme = if (serverUrl.trim().startsWith("https", ignoreCase = true)) "wss" else "ws"
-    return "$scheme://$savedHost:$port/v1/dropin/${encComponent(roomId)}?phone_id=${encComponent(deviceId)}"
+    val room = runCatching { com.domovoi.app.ui.screens.music.pathSegment(roomId) }.getOrNull() ?: return null
+    return "$scheme://$savedHost:$port/v1/dropin/$room?phone_id=${encComponent(deviceId)}"
 }

@@ -204,7 +204,7 @@ fun MusicScreen() {
     val onFavoriteNp: (String) -> Unit = { room ->
         scope.launchAction(
             action = {
-                app.api.post("/api/music/now-playing/${encComponent(room)}/favorite").decode<NpFavoriteResponse>()
+                app.api.post("/api/music/now-playing/${pathSegment(room)}/favorite").decode<NpFavoriteResponse>()
             },
             onSuccess = { r ->
                 val label = r.title ?: "track"

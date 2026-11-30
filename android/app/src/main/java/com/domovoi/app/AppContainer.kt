@@ -297,10 +297,14 @@ class AppContainer(context: Context) {
                 val obj = com.domovoi.app.net.DomovoiJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
                     ?: throw java.io.IOException("unexpected answer from the house")
                 collected = "claim_key" in obj
+                // The claim key comes once: frames wait for it to be stored,
+                // under a hold of its own for this request id (ended by
+                // `collected`, or by itself after a while).
+                if (collected) ownerFrames.holdCollection(requestId)
                 return obj
             } finally {
-                if (!collected) claimEnded(refused = true)
-                // A collection ends its watch once it is stored (ClaimAskStore).
+                // This read's own watch ends here, always (R7F-ANDROID-ID-6).
+                claimEnded(refused = !collected)
             }
         }
 
@@ -337,7 +341,7 @@ class AppContainer(context: Context) {
                 // No row in the answer: the registration says whose it is.
                 if (answer["device"] !is kotlinx.serialization.json.JsonObject) askWhoseAgain()
             } finally {
-                claimEnded(refused = false)
+                collectionEnded(state.requestId, refused = false)
             }
         }
 
@@ -572,6 +576,15 @@ class AppContainer(context: Context) {
         if (assistantLazy.isInitialized()) runCatching { assistant.clearAll() }
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             runCatching { com.domovoi.app.assistant.PhoneChats.deleteAll(appContext.filesDir) }
+        }
+    }
+
+    /** A collection read for [requestId] was stored (ClaimAskStore): its
+     *  hold ends, if it had one ([com.domovoi.app.net.OwnerFrames]). */
+    fun collectionEnded(requestId: String, refused: Boolean) {
+        if (ownerFrames.collectionEnded(requestId, refused)) {
+            prefs.personScope.invalidate()
+            askWhoseAgain()
         }
     }
 
