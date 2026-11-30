@@ -168,6 +168,128 @@ extension InstallerTests {
         XCTAssertEqual(try RecordStore.load(l.installRecord)?.mediaOwnerUID, Int(getuid()))
     }
 
+    /// An update's repair: the options HelperUpdate's `install --system
+    /// --repair --no-kit` gives (no account).
+    func updateRepairOptions() throws -> InstallOptions {
+        var o = try options()
+        o.isRepair = true
+        o.mediaRefusalWarns = true
+        return o
+    }
+
+    /// R7F-HOSTS-4 (owner decision 2026-11-30): an update's repair that
+    /// finds the recorded media folder refused finishes, leaves the media
+    /// folders and the VM's settings as they were, and says so (record,
+    /// menu); a Setup-page Repair and a new install still refuse.
+    func testAnUpdatesRepairFinishesWithARefusedMediaFolderAndWarns() throws {
+        _ = try systemRoot()
+        let l = layout
+        var o = try options()
+        o.mediaOwner = String(cString: getpwuid(getuid())!.pointee.pw_name)
+        try installer(o).run()
+        let yaml = try String(contentsOf: l.renderedVMConfig, encoding: .utf8)
+        let videos = l.defaultMediaRoot.appendingPathComponent("Videos")
+        try FileManager.default.removeItem(at: videos)
+        try FileManager.default.createSymbolicLink(atPath: videos.path, withDestinationPath: l.launchDaemons.path)
+
+        // A Setup-page Repair (an account clicked it) refuses.
+        var setupRepair = try options()
+        setupRepair.isRepair = true
+        setupRepair.mediaOwner = o.mediaOwner
+        XCTAssertThrowsError(try installer(setupRepair).run()) { XCTAssertTrue("\($0)".contains("Videos is a link"), "\($0)") }
+        XCTAssertNil(try RecordStore.load(l.installRecord)?.mediaProblem)
+
+        // The update's repair finishes every step.
+        fileOps.acls = [:]
+        progress.events = []
+        try installer(try updateRepairOptions()).run()
+        XCTAssertEqual(progress.events.filter { $0.1 == "done" }.map(\.0), Installer.steps)
+        XCTAssertTrue(progress.events.contains { $0.0 == "media" && $0.1 == "done" && $0.2.hasPrefix("skipped") })
+        XCTAssertTrue(fileOps.acls.isEmpty, "no access entry set anywhere: \(fileOps.acls)")
+        XCTAssertEqual(try String(contentsOf: l.renderedVMConfig, encoding: .utf8), yaml, "the VM's settings were not rewritten")
+        let problem = try XCTUnwrap(try RecordStore.load(l.installRecord)?.mediaProblem)
+        XCTAssertTrue(problem.contains("Videos is a link"), problem)
+        // ... and the menu says it, with a notification.
+        var f = MenuFacts()
+        f.install = .installed
+        f.web = .ok
+        f.mediaProblem = problem
+        let att = MenuStatus.attention(f)
+        XCTAssertEqual(att.map(\.kind), [.mediaFolderRefused])
+        XCTAssertTrue(att[0].text.contains("Videos is a link"))
+        let n = AttentionNotifier().next(att)
+        XCTAssertEqual(n.map(\.title), ["Domovoi's media folder needs attention"])
+        XCTAssertEqual(n.first?.body, problem)
+
+        // Fixed: the next update's repair checks it, shares it, clears the warning.
+        try FileManager.default.removeItem(at: videos)
+        try FileManager.default.createDirectory(at: videos, withIntermediateDirectories: false)
+        try installer(try updateRepairOptions()).run()
+        XCTAssertNil(try RecordStore.load(l.installRecord)?.mediaProblem)
+        XCTAssertEqual(fileOps.acls[videos.path], "_domovoi")
+        XCTAssertTrue(try String(contentsOf: l.renderedVMConfig, encoding: .utf8).contains(videos.path))
+    }
+
+    /// A refused media folder and no VM to keep: the update's repair can't
+    /// make one with folders that weren't checked.
+    func testAnUpdatesRepairWithARefusedFolderAndNoVMStops() throws {
+        _ = try systemRoot()
+        let l = layout
+        try installer(try options()).run()
+        let videos = l.defaultMediaRoot.appendingPathComponent("Videos")
+        try FileManager.default.removeItem(at: videos)
+        try FileManager.default.createSymbolicLink(atPath: videos.path, withDestinationPath: l.launchDaemons.path)
+        let inst = try installer(try updateRepairOptions())
+        _ = try inst.runStep("media")
+        XCTAssertTrue(inst.mediaSkipped)
+        created = false   // the VM is gone (deleted by hand)
+        XCTAssertThrowsError(try inst.runStep("vm-config")) { XCTAssertTrue("\($0)".contains("Videos is a link"), "\($0)") }
+    }
+
+    /// R7F-HOSTS-2: a record from before mediaOwnerUID (an install before
+    /// 1.5.0), repaired by an update (no account): a root Setup made vouches
+    /// for its owner, who is then recorded; a root Setup didn't make does
+    /// not, and the update warns "choose Repair" until a Setup-page Repair.
+    func testAnUpdatesRepairWithNoRecordedOwnerTrustsOnlyARootSetupMade() throws {
+        _ = try systemRoot()
+        let l = layout
+        try installer(try options()).run()
+        func forget() throws {
+            var r = try XCTUnwrap(try RecordStore.load(l.installRecord))
+            r.mediaOwnerUID = nil
+            try RecordStore(url: l.installRecord, record: r, fileOps: fileOps).save()
+        }
+        // Setup made /Users/Shared/Domovoi: its owner is trusted, and recorded.
+        try forget()
+        try installer(try updateRepairOptions()).run()
+        var rec = try XCTUnwrap(try RecordStore.load(l.installRecord))
+        XCTAssertNil(rec.mediaProblem)
+        XCTAssertEqual(rec.mediaOwnerUID, Int(getuid()))
+
+        // A media folder Setup didn't make (there before it ran).
+        let mine = l.root.appendingPathComponent("Users/Shared/Theirs")
+        try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: false)
+        var moved = try options()
+        moved.mediaRoot = mine.path
+        try installer(moved).run()
+        try forget()
+        var u = try updateRepairOptions()
+        u.mediaRoot = mine.path
+        try installer(u).run()
+        rec = try XCTUnwrap(try RecordStore.load(l.installRecord))
+        XCTAssertTrue(rec.mediaProblem?.contains("choose Repair") == true, rec.mediaProblem ?? "nil")
+        XCTAssertNil(rec.mediaOwnerUID)
+        // A Setup-page Repair records its account, and the warning goes.
+        var s = try options()
+        s.mediaRoot = mine.path
+        s.isRepair = true
+        s.mediaOwner = String(cString: getpwuid(getuid())!.pointee.pw_name)
+        try installer(s).run()
+        rec = try XCTUnwrap(try RecordStore.load(l.installRecord))
+        XCTAssertNil(rec.mediaProblem)
+        XCTAssertEqual(rec.mediaOwnerUID, Int(getuid()))
+    }
+
     func testTheUninstallLeavesALinkPutInForAMediaFolderAlone() throws {
         _ = try systemRoot()
         try installer(options()).run()

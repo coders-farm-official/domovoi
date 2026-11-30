@@ -28,6 +28,7 @@ public final class MenuProbe {
             if let r = rec {
                 f.install = r.uninstalledAt == nil ? .installed : .dataKept
                 f.ownOllama = !r.answers.ollama.hasPrefix("existing")
+                if r.uninstalledAt == nil { f.mediaProblem = r.mediaProblem }
                 ports = r.answers.ports
             }
         } catch {

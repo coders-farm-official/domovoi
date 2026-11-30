@@ -58,6 +58,9 @@ public struct PreflightReport: Codable, Equatable {
     /// An offline kit plugged in, as the check found it (KitPreflight), or
     /// nil: none. With one, the "Internet now" check isn't made.
     public var kit: KitReport? = nil
+    /// The install record's mediaProblem (an update's repair refused the
+    /// media folder), for the installed page; nil: none.
+    public var mediaProblem: String? = nil
 }
 
 /// Domovoi's ports (PLAN 5, step 2): dashboard, core, Postgres, the rooms'
@@ -185,10 +188,12 @@ public final class Preflight {
             checks.append(.init("installed", "Domovoi", "info", state == "installed" ? "already installed: Setup repairs it" : "data kept from an earlier install: Setup uses it"))
         }
 
-        return PreflightReport(ok: !checks.contains { $0.status == "fail" }, checks: checks, conflicts: conflicts, fileVault: fv,
-                               laptop: laptop, battery: battery, onAC: onAC, memoryGB: gb, tier: kit?.ok == true ? (kit?.tier ?? tier.rawValue) : tier.rawValue,
-                               installState: state, lanIPv4: lanAddr?.ipv4, lanInterface: lanAddr?.interface, wifi: wifi, freeDiskGB: freeGB,
-                               macOS: ver, chip: chip, asRoot: isRoot, kit: kit)
+        var rep = PreflightReport(ok: !checks.contains { $0.status == "fail" }, checks: checks, conflicts: conflicts, fileVault: fv,
+                                  laptop: laptop, battery: battery, onAC: onAC, memoryGB: gb, tier: kit?.ok == true ? (kit?.tier ?? tier.rawValue) : tier.rawValue,
+                                  installState: state, lanIPv4: lanAddr?.ipv4, lanInterface: lanAddr?.interface, wifi: wifi, freeDiskGB: freeGB,
+                                  macOS: ver, chip: chip, asRoot: isRoot, kit: kit)
+        if state == "installed" { rep.mediaProblem = (try? RecordStore.load(layout.installRecord))?.mediaProblem }
+        return rep
     }
 
     /// Where provision.sh downloads from inside the VM (arm64 Ubuntu comes
