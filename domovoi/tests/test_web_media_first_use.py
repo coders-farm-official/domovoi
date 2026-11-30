@@ -151,6 +151,7 @@ def driven(tmp_path_factory) -> dict:
         # Media ▸ Photos
         "photos_first_use": _photos(_mu()),
         "photos_off_catalogued": _photos(_mu(enabled=False)),
+        "photos_off_catalogued_household": _photos(_mu(enabled=False), admin=False),
         "photos_off_empty": _photos(_mu(enabled=False, photos=(0, 0, 0), videos=(0, 0, 0)), search=None),
         "photos_on_empty": _photos(_mu(photos=(0, 0, 0), videos=(0, 0, 0)), search=None),
         "photos_all_done": _photos(_mu(photos=(8, 8, 0), videos=(7, 7, 0)),
@@ -246,6 +247,11 @@ def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
 def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
     o = driven["photos_off_catalogued"]
     assert "cat.jpg" in o["blob"] and "Understanding is off" in o["blob"]
+    assert "#settings/photos-and-videos" in o["hrefs"] and "An admin turns it on" not in o["blob"]
+    # PHO-03: not the admin wording for the household.
+    h = driven["photos_off_catalogued_household"]
+    assert "Understanding is off" in h["blob"] and "An admin turns it on in Settings." in h["blob"]
+    assert "Chat & AI" not in h["blob"] and "#settings/photos-and-videos" not in h["hrefs"]
     e = driven["photos_off_empty"]
     assert "understanding photos and videos is off" in e["blob"] and "#files" in e["hrefs"]
     assert not [h for h in e["hooks"] if h.startswith("/api/media/search")]
