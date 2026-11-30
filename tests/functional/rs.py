@@ -143,6 +143,24 @@ def cmd_up(a) -> None:
                         f"DELETE FROM satellite_pairings WHERE satellite_id = '{a.room}'"],
                        capture_output=True, text=True)
     say(f"reset pairing for {a.room!r} on the throwaway core: {(r.stdout or r.stderr).strip()[-120:]}")
+    # A room connecting for the first time is given the household default
+    # wake word (domovoi/wake_default.py); a new install's is the published
+    # "Domovoi" model, which a synthetic voice may not trigger. Make the
+    # THROWAWAY household's default the word this run speaks, and forget the
+    # room's earlier assignment, so the core keeps the satellite on it.
+    # vt.py sql runs ONE statement per call (a prepared statement).
+    wake_sql = (
+        "UPDATE household_settings SET value = "
+        f"'{{\"slug\": \"{a.wake_word}\", \"set_by\": \"install\"}}' "
+        "WHERE key = 'wake_default'",
+        f"DELETE FROM room_wake_words WHERE room_id = '{a.room}'",
+    )
+    outs = []
+    for stmt in wake_sql:
+        r = subprocess.run([sys.executable, str(HERE / "vt.py"), "sql", stmt],
+                           capture_output=True, text=True)
+        outs.append((r.stdout or r.stderr).strip()[-80:])
+    say(f"household wake default -> {a.wake_word!r} on the throwaway core: {' / '.join(outs)}")
     cfg = home / ".domovoi" / "config.toml"
     cfg.write_text(config_toml(a.room, a.greeting, core_fingerprint(vt), url, a.wake_word),
                    encoding="utf-8", newline="\n")

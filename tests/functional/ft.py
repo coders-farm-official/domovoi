@@ -1452,8 +1452,13 @@ async def _room_session(room: str, ws_base: str, seconds: float, token: str | No
         async with websockets.connect(seen["ws"], max_size=2**24,
                                       **_ws_device_kwargs(seen["ws"])) as ws:
             await ws.send(_hello_frame(room, token, half_duplex, sat_type))   # hello-first
-            first = json.loads(await asyncio.wait_for(ws.recv(), timeout=60.0))
-            record(first)
+            # The core may push a side frame (set_wake_word, from its own task)
+            # before `ready`: record it and keep reading.
+            for _ in range(8):
+                first = json.loads(await asyncio.wait_for(ws.recv(), timeout=60.0))
+                record(first)
+                if first.get("type") == "ready":
+                    break
             if first.get("type") != "ready":
                 seen["closed"] = f"expected ready, got {first.get('type')}: {first}"
                 return seen

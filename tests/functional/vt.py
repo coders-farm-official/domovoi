@@ -697,6 +697,7 @@ def synth_wav(text: str, out: Path, voice: str | None = None) -> Path:
     """`text` as a 16 kHz mono s16 WAV at `out`, spoken by a Piper voice from
     the harness cache (default: the pinned public-domain Norman voice)."""
     ensure_ft_voice()
+    out = out.resolve()  # the engine runs with cwd=REPO; a relative path would land there
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".raw-engine.wav")
     env = os.environ.copy()
@@ -1043,8 +1044,13 @@ async def _speak(wav_path: Path, room: str, ws_base: str, trigger: str,
             await ws.send(_hello_frame(room, token, half_duplex,
                                        speech_pause=bool(rt and rt.get("speech_hints")),
                                        capture_control=bool(rt and rt.get("capture_control"))))
-            ready = json.loads(await ws.recv())
-            result["frames"].append(ready.get("type"))
+            # The core may push a side frame (set_wake_word, from its own task)
+            # before `ready`: record it and keep reading.
+            for _ in range(8):
+                ready = json.loads(await ws.recv())
+                result["frames"].append(ready.get("type"))
+                if ready.get("type") == "ready":
+                    break
             if ready.get("type") != "ready":
                 raise SystemExit(f"expected ready, got {ready}")
             features = {f for f in (ready.get("features") or []) if isinstance(f, str)}
