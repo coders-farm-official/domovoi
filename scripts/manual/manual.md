@@ -1916,6 +1916,8 @@ phone in room mode. [Settings → Household → Rooms](#settings/rooms) lists th
 rooms. Each card shows:
 
 - online or offline;
+- on the dashboard, how many satellites it has when there are several
+  (**2 satellites**);
 - what's playing;
 - its Wi-Fi signal;
 - when the server last heard from it;
@@ -1936,7 +1938,11 @@ rooms. Each card shows:
 Home's room cards show the same icons, and tapping one opens the room on
 that satellite.
 
-**Dashboard:** open a room for its tabs. They are the icons along the
+**Dashboard:** click a room's card (or Tab to it and press Enter) to
+open the room on its **Satellites** tab. A room with no satellites yet,
+or whose satellites haven't connected, has a small card of its own that
+opens the same way. An admin's **Add a room**, and the offers to link or
+merge rooms, sit above the cards. The room's tabs are the icons along the
 top: **Overview** (the "i"), **Satellites** (the tower), **Sessions**,
 **Conversations**, **Recently played**, **Notes**, **Timers**, and
 **Settings** (the gear: the room's quiet hours and command recordings).

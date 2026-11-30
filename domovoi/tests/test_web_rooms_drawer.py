@@ -102,10 +102,13 @@ def _scenario(script: str, *, admin: bool = True, approvals=None) -> dict:
             "script": "const w = h.global('window'); h.render(); await w.__settle(h);\n" + script}
 
 
-_OPEN_KITCHEN = """
-await h.click((e) => e.type === 'button' && w.__cls(e).includes('room-row') && w.__deep(e).includes('Kitchen')); await w.__settle(h);
-// The room drawer opens on the room; its satellites are its Satellites tab.
-await h.click({ type: 'button', title: 'Satellites' }); await w.__settle(h);
+_KITCHEN_CARD = ("(e) => e.type === 'button' && w.__cls(e).includes('sat-card')"
+                 " && w.__deep(e).includes('2 satellites')")
+
+# The Kitchen's room card (the only room with two satellites) opens its
+# drawer straight on the Satellites tab (2026-11-30: the cards are the one
+# list; the separate "rooms and their satellites" list is gone).
+_OPEN_KITCHEN = "\nawait h.click(" + _KITCHEN_CARD + "); await w.__settle(h);" + """
 const labelsNow = () => h.findAll({ type: 'button' }).map((b) => w.__deep(b).trim());
 const moveBtn = () => h.findAll({ type: 'button' }).filter((b) => w.__deep(b).includes('Move to another room'));
 const writes = () => h.calls.filter((c) => c.method !== 'GET');
@@ -122,6 +125,34 @@ return { text: all.join(' | '), labels: all };
     "guest_list": _OPEN_KITCHEN + """
 const all = h.text();
 return { text: all.join(' | '), labels: all, offer: all.some((t) => t.includes('Are they the same room')) };
+""",
+    "cards": f"""
+const cards = h.findAll((e) => e.type === 'button' && w.__cls(e).includes('sat-card'));
+const pills = h.findAll((e) => e.type === 'span' && w.__cls(e).includes('pill'))
+  .map((p) => [w.__cls(p).filter((c) => c !== 'pill').join(' '), w.__deep(p).trim()]);
+const kitchen = h.find({_KITCHEN_CARD});
+const all = h.text();
+return {{
+  cards: cards.map((c) => ({{ text: w.__deep(c), type: c.props.type, cls: w.__cls(c) }})),
+  pills, kitchenType: kitchen ? kitchen.props.type : null,
+  oldList: all.some((t) => t.includes('rooms and their satellites')),
+  rows: h.findAll((e) => w.__cls(e).includes('room-row')).length,
+}};
+""",
+    "card_opens_satellites": _OPEN_KITCHEN + """
+const drawer = h.find((e) => e.type === 'aside' && w.__cls(e).includes('room-drawer'));
+// The tab strip's active tab is the one drawn in --fg with the brand underline.
+const active = h.findAll({ type: 'button' }).filter((b) => b.props.title && b.props.style
+  && String(b.props.style.borderBottom || '').includes('var(--brand)')).map((b) => b.props.title);
+return { drawer: drawer ? drawer.props['aria-label'] : null, active, labels: labelsNow(),
+         text: h.text().join(' | ') };
+""",
+    "empty_room_card": """
+await h.click((e) => e.type === 'button' && w.__cls(e).includes('sat-card')
+  && String(e.props['aria-label'] || '').startsWith('Den')); await w.__settle(h);
+const drawer = h.find((e) => e.type === 'aside' && w.__cls(e).includes('room-drawer'));
+return { drawer: drawer ? drawer.props['aria-label'] : null, text: h.text().join(' | '),
+         labels: h.findAll({ type: 'button' }).map((b) => w.__deep(b).trim()) };
 """,
     "offer_shown_not_applied": """
 const offer = h.find((e) => w.__cls(e).includes('room-merge-offer'));
@@ -194,6 +225,10 @@ def driven(tmp_path_factory) -> dict:
     s = _SCRIPTS
     one = [_approval()]
     sc = {
+        "cards": _scenario(s["cards"]),
+        "card_opens_satellites": _scenario(s["card_opens_satellites"]),
+        "empty_room_card": _scenario(s["empty_room_card"]),
+        "empty_room_card_guest": _scenario(s["empty_room_card"], admin=False),
         "admin_list": _scenario(s["admin_list"]),
         "guest_list": _scenario(s["guest_list"], admin=False),
         "offer_shown_not_applied": _scenario(s["offer_shown_not_applied"]),
@@ -220,6 +255,49 @@ def driven(tmp_path_factory) -> dict:
               if isinstance(v, dict) and "__harness_error" in v}
     assert not broken, broken
     return out
+
+
+def test_the_cards_are_the_one_list_of_rooms(driven):
+    d = driven["cards"]
+    # No second list under the cards (owner, 2026-11-30).
+    assert d["oldList"] is False and d["rows"] == 0
+    # A card per room: the Kitchen's (its own row) and one each for the two
+    # rooms with no row yet (Den, the second "kitchen"), all real buttons.
+    assert len(d["cards"]) == 3, d["cards"]
+    assert all(c["type"] == "button" for c in d["cards"])
+    assert d["kitchenType"] == "button"
+
+
+def test_a_room_with_several_satellites_says_how_many(driven):
+    texts = [c["text"] for c in driven["cards"]["cards"]]
+    assert sum("2 satellites" in t for t in texts) == 1   # the Kitchen only
+    assert not any("1 satellite" in t for t in texts)     # one satellite: no count
+
+
+def test_online_is_green_not_amber(driven):
+    pills = driven["cards"]["pills"]
+    online = [tone for tone, text in pills if text == "online"]
+    assert online and all(tone == "ok" for tone in online), pills
+    assert not any(tone == "live" and text == "online" for tone, text in pills)
+
+
+def test_a_card_opens_its_room_on_the_satellites_tab(driven):
+    d = driven["card_opens_satellites"]
+    assert d["drawer"] == "Kitchen room"
+    assert d["active"] == ["Satellites"]
+    assert "Satellite for the Kitchen" in d["text"] and "Kitchen phone" in d["text"]
+    assert "Move to another room" in d["labels"]
+
+
+def test_an_empty_room_card_opens_what_the_list_did(driven):
+    d = driven["empty_room_card"]
+    assert d["drawer"] == "Den room"
+    assert "no satellites here yet" in d["text"]
+    assert "Delete this room" in d["labels"]
+    assert "Add a satellite to the Den" in d["labels"]
+    g = driven["empty_room_card_guest"]
+    assert g["drawer"] == "Den room" and "no satellites here yet" in g["text"]
+    assert "Delete this room" not in g["labels"]
 
 
 def test_admin_sees_satellites_and_controls(driven):
@@ -292,3 +370,11 @@ def test_approving_into_a_new_room_needs_its_name(driven):
     d = driven["approve_new_room"]
     assert d["blocked"] == [True]
     assert d["calls"][0]["body"] == {"code": "123456", "new_room_name": "Back porch"}
+
+
+def test_a_room_card_shows_a_focus_ring():
+    # The card is a <button> (Enter and Space open it natively); a keyboard
+    # user must see where focus is.
+    css = (REPO_ROOT / "web/static/styles.css").read_text(encoding="utf-8")
+    rule = next((ln for ln in css.splitlines() if ln.startswith(".sat-card:focus-visible")), "")
+    assert "outline: 2px solid var(--brand-ring)" in rule, rule
