@@ -1532,16 +1532,39 @@ def test_the_wheel_fetch_asks_for_the_board_s_branch_whatever_the_host(tmp_path,
     class Done:
         returncode, stdout, stderr = 0, "", ""
 
+    reqs: list[str] = []
+
     def run(argv, **kw):
         seen.append(list(argv))
+        reqs.append(Path(argv[argv.index("-r") + 1]).read_text(encoding="utf-8"))
         return Done()
 
     ok, _ = fetchers.fetch_wheels(_REPO, "3.13", ("manylinux_2_28_aarch64",), run=run)
     assert ok
-    first = seen[0]
-    assert "onnxruntime==1.20.0" in first
-    assert not any(a.startswith("onnxruntime>=") for a in first)
-    assert not any("platform_machine" in a for a in first)
+    # One pip download of exactly the files the locks pin (review round 7,
+    # R7-SUPPLY-4): the aarch64 lock for the board's Python, and the venv
+    # bootstrap; PyPI supplies the bytes, never chooses them.
+    (first,) = seen
+    assert "--require-hashes" in first and "--no-deps" in first
+    assert "onnxruntime==1.20.0 \\" in reqs[0] and "openwakeword==0.6.0 \\" in reqs[0]
+    assert "pip==" in reqs[0] and "setuptools==" in reqs[0] and "wheel==" in reqs[0]
+    assert "--hash=sha256:" in reqs[0] and not any("platform_machine" in a for a in first)
+
+
+def test_the_wheel_fetch_keeps_only_files_the_locks_pin(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetchers.cache, "bucket", lambda *a: tmp_path)
+    monkeypatch.setattr(fetchers.cache, "stamp", lambda *a: None)
+    monkeypatch.setattr(fetchers, "_turned_off", lambda what: None)
+    (tmp_path / "numpy-0.0.1-cp313-cp313-manylinux_2_28_aarch64.whl").write_bytes(b"an older fetch's")
+
+    class Done:
+        returncode, stdout, stderr = 0, "", ""
+
+    assert fetchers.fetch_wheels(_REPO, "3.13", ("manylinux_2_28_aarch64",), run=lambda *a, **k: Done())[0]
+    assert not list(tmp_path.glob("*.whl")), "a wheel no lock pins never reaches a card"
+    # A board whose Python has no lock: no fetch, said why.
+    ok, msg = fetchers.fetch_wheels(_REPO, "3.99", ("manylinux_2_28_aarch64",), run=lambda *a, **k: Done())
+    assert not ok and "no pinned package list" in msg
 
 
 def test_every_marker_in_the_satellite_requirements_is_read_without_packaging():

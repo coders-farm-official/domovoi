@@ -366,7 +366,11 @@ async def build(
                 "offline off: the room device then downloads them and keeps "
                 "only files that match the same pins."
             )
-        if not st["xvf_host"]["ok"]:
+        # Fetched again when the cache's copy isn't the pinned one (one an
+        # offline kit or a hand put there): payload.assemble leaves such a
+        # copy off the card either way (review round 7, R7-SAT-1).
+        if not st["xvf_host"]["ok"] or await asyncio.to_thread(
+                fetchers.verify_xvf_host_tree, cache.CACHE_ROOT / "xvf_host"):
             await progress("fetch", 45, "fetching the XVF3800 LED tool")
             ok, msg = await asyncio.to_thread(fetchers.fetch_xvf_host)
             if not ok:

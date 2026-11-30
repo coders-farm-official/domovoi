@@ -4,6 +4,59 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — offline kits: everything checked against the signed release
+
+- **What changed.**
+  - A server installed or updated from an offline kit places the Windows
+    room Setup only when the release's signed manifest names it
+    (`kit_files` in `DomovoiSetup.manifest.json` and the Mac's, checked
+    with Domovoi's release key and required to name the release the server
+    runs). The stick's own `SHA256SUMS` no longer vouches for it. A kit of
+    a release whose manifest doesn't name it has its Setup refused, with
+    why, in the log and where the dashboard would ask for internet.
+  - An update from a kit loads only the image archives the compose file
+    pins, each read first so it loads under its own name only, then held
+    to its digest; the music player image only from its own archive and
+    only under its own tag. Anything else under `images/` stays unloaded
+    and is named in the update's log.
+  - A Raspberry Pi card's wheels are pinned: online and from a kit, they
+    are exactly the files `satellite/locks/pc-cp313-aarch64.txt` and the
+    new `satellite/locks/pi-bootstrap.txt` (pip, setuptools, wheel) pin.
+    The XVF3800 tool from a kit is held to its pin. Raspberry Pi OS's
+    `.deb` packages and the mic-board overlays have no pin in a release,
+    so kits no longer carry them and a server refuses them from an older
+    kit: a card an offline server prepares installs them at its first
+    start, from the internet.
+  - Root checks the kit's signed release manifest itself, with the
+    release key it carries, before it uses anything from a kit: the update
+    unit (`apply-update.sh`, which no longer takes the core's upload and
+    `request` file on the service account's word) and `provision.sh
+    --offline-kit`, whoever started it. Both read every image archive
+    before loading it, so it loads under its own name only (the music
+    player's included, at install too).
+  - The update's apt source for the kit's Ubuntu packages holds every
+    suite and component folder name to the same rule as `install.sh` and
+    `provision.sh`, and tells apt never to take an unsigned index.
+  - Friend Houses' Tor and listener images run only when they are the
+    image this house built and recorded for the container guard; one that
+    arrived under the same tag another way is rebuilt, and the guard flags
+    a container running anything but the recorded image (it no longer
+    falls back to the tag name for these two).
+  - Preparing a Raspberry Pi card holds the cache to its pins as it copies
+    it onto the card: a wheel no lock allows, an XVF3800 tool or a
+    wake-word model that isn't its pin is left off, and the build says so.
+  - `install.sh --kit` checks the stick's release signature before it
+    installs a missing tool (git, usually) from the stick's Ubuntu
+    packages, when `ssh-keygen` is there to check with
+    ([LINUX_HOST.md](LINUX_HOST.md#installing-without-internet) says the
+    limit).
+  - The four "Update from an offline kit" routes (upload, file, apply,
+    cancel) are security tier at both hops, like **Update Domovoi**: `501`
+    before setup or after `--reset-admin`.
+- **What to know.** Release makers: `finish_release.py` writes
+  `kit_files` into both signed manifests by itself (`KIT_FILES`); a kit
+  made for 1.5.0 needs a 1.5.0 release that carries it.
+
 ## 1.5.0 (unreleased) — "This is me" on a second device, asked of your own devices
 
 - **What changed.**

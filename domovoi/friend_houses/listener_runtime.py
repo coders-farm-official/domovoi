@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from domovoi.friend_houses.tor_runtime import DockerFailed, _docker, _parse_created
+from domovoi.friend_houses.tor_runtime import DockerFailed, RecordUnreadable, _docker, _parse_created
 
 log = logging.getLogger(__name__)
 
@@ -158,13 +158,59 @@ async def build_image() -> str:
     return info.image_id
 
 
+async def _recorded() -> str | None:
+    """The listener image ID the container guard has on record, or None when
+    there is none. A record that can't be read raises
+    :class:`RecordUnreadable`: that is not "no record"."""
+    try:
+        from domovoi.container_guard.engine import listener_image_record
+
+        return await listener_image_record()
+    except Exception as e:  # noqa: BLE001 — told apart from "no record"
+        raise RecordUnreadable(str(e) or type(e).__name__) from e
+
+
+async def _adopt(image_id: str) -> None:
+    log.info("the Friend Houses listener image %s had no record: recorded as this house's", image_id[:19])
+    try:
+        from domovoi.container_guard.engine import note_listener_image
+
+        await note_listener_image(image_id)
+    except Exception as e:  # noqa: BLE001 — the guard is told best-effort
+        log.warning("the listener image wasn't recorded for the container guard: %s", e)
+
+
 async def ensure_image() -> str:
     """The image ID to run, building or rebuilding it when needed."""
     info = await image_info()
     reason = "it isn't built yet" if info is None else info.stale()
     if reason is None:
         assert info is not None
-        return info.image_id
+        # Reused when it is the image this house built (recorded for
+        # the container guard), never one that came under the tag another
+        # way (review round 7, G1).
+        try:
+            recorded = await _recorded()
+        except RecordUnreadable as e:
+            # Never adopt, rebuild or overwrite on a read error: nothing is
+            # started or replaced, the current container stays as it is.
+            log.warning("the container guard's record of the listener image can't be read (%s): "
+                        "the listener container is left as it is", e)
+            raise DockerFailed("the record of the Friend Houses listener image can't be read, so nothing "
+                               "was started or replaced; it is tried again later") from None
+        if recorded == info.image_id:
+            return info.image_id
+        if recorded is None:
+            # Nothing on record at all (a house from before the record, or
+            # one whose record was lost): this image is adopted once, as the
+            # one this house built, and recorded; never rebuilt for it (a
+            # rebuild pulls, and an offline house can't). Only an image that
+            # differs from a record is rebuilt (review round 7, G1). A kit
+            # can't leave one here: its archives load under their own names
+            # only (apply-update.sh / provision.sh).
+            await _adopt(info.image_id)
+            return info.image_id
+        reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses listener image: %s", reason)
     image_id = await build_image()
     try:

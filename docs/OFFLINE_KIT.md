@@ -311,9 +311,8 @@ from an offline kit**.
    the kit's versions, the container images Docker doesn't hold by their
    pinned digests, the music player image, Ubuntu's packages when one the
    update installs is missing, the phone app when the kit's is newer,
-   and, from a kit made with Rooms ticked, the rooms' files (`rooms/`,
-   with the release's `SHA256SUMS` for the Windows room Setup) the server
-   doesn't already hold. A typical update sends 0.5 to 1.5 GB. If the page is closed or the
+   and, from a kit made with Rooms ticked, the rooms' files (`rooms/`)
+   the server doesn't already hold. A typical update sends 0.5 to 1.5 GB. If the page is closed or the
    connection drops, choose the folder again: it picks up where it
    stopped.
 4. Press **update now**. The server checks the release signature again,
@@ -321,9 +320,16 @@ from an offline kit**.
    signed manifest's commit, built on the release the server runs, and
    signed by an allowed signer while signed updates are enforced), moves
    the checkout to it and starts the update, as **Restart** does after a
-   pull. The update installs the Python packages from the hash-pinned
-   lock with no package index, loads the images (each held to the digest
-   the compose file pins) and installs Ubuntu's packages from the kit's
+   pull. The update unit, as root, checks the release's signed manifest in
+   its own copy of the kit once more with the release key it carries, and
+   uses nothing from the kit unless it names the commit being installed
+   (the upload and its request are the service account's word, not
+   root's). The update installs the Python packages from the hash-pinned
+   lock with no package index, loads the images the compose file pins
+   (each read first, so it loads under its own name only, then held to its
+   pinned digest; any other archive under `images/` is left unloaded and
+   named in the update's log), the music player image (its archive may
+   name nothing but the music player's tag) and installs Ubuntu's packages from the kit's
    copy of Ubuntu's signed archive. Nothing comes from the internet, so it
    works with internet access set to **No**.
 5. After a good update the rooms' files go where the server serves them,
@@ -361,7 +367,7 @@ usual: **Settings → Household → Rooms**. With internet access set to
 
 | Room | What it takes from the server | No internet? |
 |---|---|---|
-| A Raspberry Pi | its card, prepared on the dashboard: the Pi's Python packages, its system packages and every wake-word model | Yes |
+| A Raspberry Pi | its card, prepared on the dashboard: the Pi's Python packages and every wake-word model | Not yet: the card installs Raspberry Pi OS's own packages (PortAudio, mpg123 and the like) from the internet at its first start, because a release pins none of them |
 | A Windows PC | `DomovoiSatelliteSetup.exe`, then its Python and packages | Yes |
 | A Linux computer | its packages (and, on older Linux, its own Python) | Yes, when it already has its sound packages (PortAudio, mpg123, the ALSA utilities; most desktops do) |
 | An old computer, from the room stick | Debian's installer image (the server builds the stick from it) | No: Debian installs over the network, so that room needs internet while it sets up |
@@ -371,17 +377,20 @@ What the stick carries for rooms (`rooms/`), and what holds each file:
 
 | On the stick | Held to |
 |---|---|
-| `rooms/DomovoiSatelliteSetup.exe` | the release's `SHA256SUMS` (`release/SHA256SUMS`, as online: the Setup isn't code-signed yet) |
+| `rooms/DomovoiSatelliteSetup.exe` | its `kit_files` entry in the release's signed manifest (`release/DomovoiSetup.manifest.json` or the Mac's), checked with Domovoi's release key and required to name the release the server runs. The Setup isn't code-signed; a checksum file from the same stick would prove nothing, so none is used. A kit of a release from before the manifest named it has its Setup refused |
 | `rooms/windows/<python version>/` | `satellite/windows-runtime.json` |
 | `rooms/linux-python/` | `satellite/locks/linux-python.txt` |
 | `rooms/linux-wheels/` | a hash `satellite/locks/pc-*.txt` lists for that package |
 | `rooms/satellite/oww_models/` (and `wake/`) | `OWW_MODEL_FILES` in `domovoi/satellite_media/fetchers.py` |
 | `rooms/<Debian's netinst>.iso` | `domovoi/usb_stick/debian-image.json` |
-| `rooms/satellite/wheels/`, `debs/`, `dtbo/`, `xvf_host/` | nothing: Pi OS's packages and the satellite's libraries have no pin in a release, so they are "from the house that made this kit" |
+| `rooms/satellite/wheels/3.13/` | a hash `satellite/locks/pc-cp313-aarch64.txt` or `satellite/locks/pi-bootstrap.txt` (pip, setuptools, wheel) lists for that package |
+| `rooms/satellite/xvf_host/` | `XVF_HOST_SHA256` in `domovoi/satellite_media/fetchers.py` (both files, or neither) |
+| `rooms/satellite/debs/`, `dtbo/` | never taken from a kit: Raspberry Pi OS's packages and the mic-board overlays have no pin in a release, and root installs them on every card. A kit from an older Domovoi that carries them has them refused |
 
 The server that makes the kit fetches what it lacks first (the Windows
 files, the Linux Python, the Linux packages from PyPI by the locks'
-hashes, the Pi's packages the way preparing a card fetches them). Under
+hashes, the Pi's packages by `pc-cp313-aarch64.txt` and
+`pi-bootstrap.txt`, which preparing a card online uses too). Under
 internet access "No" the card says "This server has no internet, so it
 can't fetch: the rooms' parts" instead.
 
@@ -391,7 +400,10 @@ otherwise say only "internet access is off", it says so: "This server was
 set up from an offline kit (Domovoi 1.5.0) made without Rooms ticked, so
 it has no …". Update it from a kit made with Rooms ticked, or allow
 internet for a while. A file on the stick that doesn't match its pin is
-refused and named in the install's log; the rest still go in.
+refused and named, with why, in the install's log (an update's: its rooms
+step), and the dashboard says it where it would otherwise ask for internet
+("…carried the Windows room Setup, but this server refused it: …"); the
+rest still go in.
 
 ## Checking a stick
 
@@ -527,7 +539,12 @@ it goes.
 - `images/<repo with / as _>_<tag>.tar`: `docker save` of each image under
   its compose name (for example `images/postgres_16.15-trixie.tar`); a kit
   for a Mac holds the arm64 blobs in the same archive. The music player
-  image is `images/<MPD_IMAGE_TAG as a name>.tar`, not pinned.
+  image is `images/<MPD_IMAGE_TAG as a name>.tar`, not pinned (built by
+  the house that made the kit from the release's `Dockerfile.mpd`): the
+  one image a kit brings that no release pins. An update loads it only
+  from that archive, and only when the archive names nothing but that
+  tag; anything else under `images/` is loaded only when the compose file
+  pins it.
 - `ollama/ollama-linux-amd64.tar.zst`; `ollama/models/` in Ollama's own
   layout (`manifests/registry.ollama.ai/library/<name>/<tag>`,
   `blobs/sha256-<hex>`, split when bigger than `part_size`).
@@ -553,8 +570,9 @@ it goes.
   package of each `satellite/locks/pc-*.txt`, the oldest manylinux build
   first; a file two locks share once), and `satellite/` in the layout of
   the server's `~/.domovoi/satellite_media/cache/`: `oww_models/` (the
-  pinned openWakeWord files `wake/` doesn't already carry), `wheels/3.13/`,
-  `debs/trixie/`, `dtbo/`, `xvf_host/`. An install puts each into that
+  pinned openWakeWord files `wake/` doesn't already carry), `wheels/3.13/`
+  (only files the locks pin), `xvf_host/` (only the pinned tool). An
+  install puts each into that
   cache with `python -m domovoi.kit_rooms install` (provision.sh does it)
   and records it in `~/.domovoi/offline_kit/rooms-from-kit.json`.
 - `licences/`: Domovoi's licence, `LICENSES.md`, the Apache-2.0 and

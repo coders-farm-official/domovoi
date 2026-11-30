@@ -260,7 +260,7 @@ def test_voice_hears_the_cue_typed_does_not():
     assert asking.ask(SimpleNamespace(trigger="followup"), q).endswith("Say yes or no.")
     assert asking.ask(None, q).endswith("Say yes or no.")
     assert asking.ask(_TYPED, q) == q
-    assert asking.ask(_VOICE, "How long should the timer be?", asking.HOW_LONG).endswith("Say how long.")
+    assert asking.ask(_VOICE, "How long should the timer be?", asking.HOW_LONG).endswith("Say a time, like ten minutes.")
     assert asking.ask(_VOICE, q, "") == q
 
 
@@ -303,3 +303,27 @@ def test_a_yes_no_reply_row_carries_yes_no_for_the_chat_buttons():
 
 if __name__ == "__main__":
     print("\n".join(offending_questions() + modules_without_cue()))
+
+
+def test_an_answer_cue_never_asks_again() -> None:
+    """A cue follows a question that already asks: it says how to answer,
+    never the question again ("How long should the timer be? Say how
+    long?" was heard on a live satellite). Every cue is a plain sentence;
+    the open questions' cues give an example."""
+    import ast
+
+    cues = [asking.YES_NO, asking.HOW_LONG, asking.A_TIME, *(asking.pick_cue(n) for n in range(1, 5))]
+    for root in (REPO / "domovoi" / "handlers", REPO / "domovoi"):
+        for path in root.glob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "ask" and len(node.args) == 3
+                        and isinstance(node.args[2], ast.Constant) and isinstance(node.args[2].value, str)):
+                    cues.append(node.args[2].value)
+    for cue in cues:
+        assert cue.endswith(".") and "?" not in cue, cue
+        if cue.lower().startswith(("say how", "say what", "say which", "say when")):
+            assert ", like " in cue, cue   # restates the question unless it gives an example
+    assert "like" in asking.HOW_LONG and "like" in asking.A_TIME
+

@@ -741,10 +741,11 @@ def platform_parts(p: Pins) -> list[Part]:
 ROOMS_WINDOWS = "rooms/windows"            # + /<python version>/<file>: windows-runtime.json
 ROOMS_LINUX_PYTHON = "rooms/linux-python"  # + /<file>: satellite/locks/linux-python.txt
 ROOMS_LINUX_WHEELS = "rooms/linux-wheels"  # + /<file>: satellite/locks/pc-*.txt (hashes)
-ROOMS_PI = "rooms/satellite"               # + /wheels|debs|dtbo|xvf_host/...: the Pi card's cache
-#: The Pi card cache's buckets that go on a kit (the wake-word models are
-#: already in wake/, pinned).
-PI_BUCKETS = ("wheels", "debs", "dtbo", "xvf_host")
+ROOMS_PI = "rooms/satellite"               # + /wheels|xvf_host/...: the Pi card's cache
+#: The Pi card cache's buckets that go on a kit, each file held to a pin
+#: (the wake-word models are already in wake/, pinned). debs and dtbo
+#: have none, so they stay off.
+PI_BUCKETS = ("wheels", "xvf_host")
 #: An estimate for a Pi cache the server hasn't fetched yet (Trixie's
 #: Python 3.13 wheels for aarch64 and the base .debs).
 PI_ESTIMATE = 130_000_000
@@ -757,9 +758,9 @@ def rooms_parts(rel: Release, p: Pins | None = None) -> list[Part]:
     satellite Setup and the Windows laptop's Python and wheels, a Linux
     computer's own Python and wheels, the Raspberry Pi card's package
     cache, and Debian's installer for the room stick. Each pinned file is
-    held to the pin in the release commit (``p``); the Pi cache has no
-    pin (Pi OS's packages and the satellite's requirement ranges), so it
-    goes on as this server's, "from the house that made this kit"."""
+    held to the pin in the release commit (``p``), the Windows room Setup
+    to the release's signed manifest (``kit_files``), the Pi card's wheels
+    to the release's locks; Pi OS's .debs have no pin, so they stay off."""
     from domovoi import satellite_setup
     from domovoi.satellite_media import cache
     from domovoi.usb_stick import image as stick_image
@@ -771,7 +772,7 @@ def rooms_parts(rel: Release, p: Pins | None = None) -> list[Part]:
         m, g = _pinned_file(sat, f"release/{rel.tag}", f"rooms/{sat.name}",
                             local=cache.CACHE_ROOT / satellite_setup.CACHE_BUCKET / sat.name)
         out.append(Part(id="rooms:windows-setup", group="rooms", kind="rooms", name=sat.name,
-                        version=rel.version, licence="MIT", pinned_by="the release's SHA256SUMS",
+                        version=rel.version, licence="MIT", pinned_by="the release's signed manifest",
                         size=sat.size_or_zero, exact=True, download=m, acquire=lambda ctx: [g(ctx)],
                         label=label))
     try:
@@ -790,7 +791,7 @@ def rooms_parts(rel: Release, p: Pins | None = None) -> list[Part]:
         out += _linux_python_parts(p, label)
         out += _linux_wheel_parts(p, label)
     out += _oww_room_parts(label)
-    out += _pi_cache_parts(label)
+    out += _pi_cache_parts(label, p)
     return out
 
 
@@ -922,65 +923,96 @@ def _linux_wheel_parts(p: Pins, label: str) -> list[Part]:
                  acquire=acquire, files_estimate=max(len(known), 25 * len(p.pc_locks)), label=label)]
 
 
-def _pi_files() -> list[tuple[str, Path]]:
-    from domovoi.satellite_media import boards, cache
+def _pi_lock_name() -> str:
+    from domovoi.satellite_media import boards
 
-    board = boards.PI02W
-    roots = {"wheels": cache.CACHE_ROOT / "wheels" / board.python_version,
-             "debs": cache.CACHE_ROOT / "debs" / board.os_release,
-             "dtbo": cache.CACHE_ROOT / "dtbo", "xvf_host": cache.CACHE_ROOT / "xvf_host"}
+    return "pc-cp" + boards.PI02W.python_version.replace(".", "") + "-aarch64"
+
+
+def _pi_allowed(p: Pins) -> dict[str, set[str]]:
+    """Package -> the SHA-256s the release's locks allow on a Pi card: the
+    spare computer's lock for the Pi's Python on aarch64, and
+    satellite/locks/pi-bootstrap.txt (satellite_media.fetchers
+    ``pi_wheel_locks``, at the release commit)."""
+    from domovoi.satellite_linux import normalize
+
+    allowed: dict[str, set[str]] = {}
+    for text in (p.pc_locks.get(_pi_lock_name(), ""), p.pi_bootstrap):
+        for lk in wheels.parse_lock(text):
+            allowed.setdefault(normalize(lk.name), set()).update(lk.hashes)
+    return allowed
+
+
+def _pi_files(p: Pins) -> list[tuple[str, Path]]:
+    """The Pi card's cache files a kit carries: the wheels the release's
+    locks allow, and the XVF3800 tool when it is the pinned one. Pi OS's
+    .debs and the mic-board overlays have no pin in a release, so they stay
+    off the kit (domovoi/kit_rooms.py would refuse them; review round 7,
+    R7-SAT-1, R7-SUPPLY-4)."""
+    from domovoi.satellite_linux import normalize
+    from domovoi.satellite_media import boards, cache, fetchers
+
     files = []
-    for bucket in PI_BUCKETS:
-        root = roots[bucket]
-        if not root.is_dir():
-            continue
-        for f in sorted(root.rglob("*")):
-            if f.is_file() and not f.is_symlink() and not f.name.startswith("."):
+    allowed = _pi_allowed(p)
+    wroot = cache.CACHE_ROOT / "wheels" / boards.PI02W.python_version
+    if wroot.is_dir():
+        for f in sorted(wroot.glob("*.whl")):
+            if not f.is_file() or f.is_symlink():
+                continue
+            if fetchers._sha256_file(f) in allowed.get(normalize(f.name.split("-", 1)[0]), set()):
                 path = f"{ROOMS_PI}/{f.relative_to(cache.CACHE_ROOT).as_posix()}"
                 if fmt.path_problem(path) is None:
                     files.append((path, f))
+    xroot = cache.CACHE_ROOT / "xvf_host"
+    if xroot.is_dir() and fetchers.verify_xvf_host_tree(xroot) is None:
+        files += [(f"{ROOMS_PI}/xvf_host/{name}", xroot / name) for name in sorted(fetchers.XVF_HOST_SHA256)]
     return files
 
 
-def _pi_cache_parts(label: str) -> list[Part]:
-    """The Raspberry Pi card's packages (Trixie's Python wheels for aarch64,
-    Pi OS's arm64 .debs, and the optional mic-board files) as this server
-    holds them; fetched first, the way preparing a card fetches them, when
-    it holds no wheels or misses a base package."""
+def _pi_lacking(p: Pins, files: list[tuple[str, Path]]) -> set[str]:
+    """The locked packages no carried wheel is for."""
+    from domovoi.satellite_linux import normalize
+
+    have = {normalize(Path(k).name.split("-", 1)[0]) for k, _ in files if k.endswith(".whl")}
+    return set(_pi_allowed(p)) - have
+
+
+def _pi_cache_parts(label: str, p: Pins | None) -> list[Part]:
+    """The Raspberry Pi card's Python packages (Trixie's wheels for aarch64),
+    each one a file the release's locks pin, and the XVF3800 tool when this
+    server holds the pinned one; fetched first (by those locks) when a
+    locked package is missing. No pins (an old release): no part."""
     from domovoi.satellite_media import boards, fetchers
 
+    if p is None or not _pi_allowed(p):
+        return []
     board = boards.PI02W
-    files = _pi_files()
-    have_wheels = any(k.startswith(f"{ROOMS_PI}/wheels/") and k.endswith(".whl") for k, _ in files)
-    lacking = not have_wheels or bool(fetchers.base_debs_missing(board.os_release))
+    files = _pi_files(p)
+    lacking = bool(_pi_lacking(p, files))
     size = sum(f.stat().st_size for _, f in files)
 
     def acquire(ctx: Ctx) -> list[Source]:
         from domovoi.config import settings
 
-        if not any(k.endswith(".whl") for k, _ in _pi_files()):
+        if _pi_lacking(p, _pi_files(p)):
             ctx.say("Downloading the Raspberry Pi's Python packages")
             ok, msg = fetchers.fetch_wheels(Path(settings.repo_dir), board.python_version,
                                             board.manylinux_platforms, run=ctx.run)
-            if not ok:
-                raise PartError(f"the Raspberry Pi's packages couldn't be fetched: {msg}")
-        if fetchers.base_debs_missing(board.os_release):
-            ctx.say("Downloading the Raspberry Pi's system packages")
-            ok, msg = fetchers.fetch_debs(board.os_release, run=ctx.run)
-            gone = fetchers.base_debs_missing(board.os_release)
+            gone = _pi_lacking(p, _pi_files(p))
             if not ok or gone:
-                raise PartError("the Raspberry Pi's system packages couldn't be fetched: "
-                                + (msg if not ok else ", ".join(gone)))
-        return [Source(k, f) for k, f in _pi_files()]
+                raise PartError("the Raspberry Pi's packages couldn't be fetched: "
+                                + (msg if not ok else ", ".join(sorted(gone))))
+        return [Source(k, f) for k, f in _pi_files(p)]
 
     return [Part(id="rooms:pi-cache", group="rooms", kind="rooms",
-                 name="The Raspberry Pi card's packages", version="this server's",
-                 licence="LicenseRef-mixed-see-sbom", pinned_by=None,
+                 name="The Raspberry Pi card's packages", version=_pi_lock_name(),
+                 licence="LicenseRef-mixed-see-sbom",
+                 pinned_by=f"satellite/locks/{_pi_lock_name()}.txt, satellite/locks/pi-bootstrap.txt (hashes)",
                  size=max(size, PI_ESTIMATE) if lacking else size, exact=not lacking,
                  download=PI_ESTIMATE if lacking else 0, acquire=acquire,
-                 files_estimate=max(len(files), 60), label=label,
-                 note="from the house that made this kit: Pi OS's packages and the satellite's "
-                      "libraries have no pin in a release")]
+                 files_estimate=max(len(files), 30), label=label,
+                 note="Raspberry Pi OS's own packages have no pin in a release, so they are not on the kit: "
+                      "a card the offline server prepares installs them at its first start, from the internet")]
 
 
 def licence_part(rel: Release, repo_dir: str, model_parts_: list[Part]) -> Part:

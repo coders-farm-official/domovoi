@@ -1100,6 +1100,23 @@ async def note_decoder_image(slug: str, image_id: str) -> None:
         await store.set_baseline(s, DECODER_BASELINE_PREFIX + slug, image_id, "core-build")
 
 
+async def tor_image_record() -> str | None:
+    """The Friend Houses Tor image ID on record (:func:`note_tor_image`):
+    tor_runtime runs no image the guard has no record of."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        b = await store.get_baseline(s, TOR_BASELINE_KEY)
+    return (b or {}).get("value") or None
+
+
+async def listener_image_record() -> str | None:
+    """The Friend Houses listener image ID on record (:func:`note_listener_image`)."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        b = await store.get_baseline(s, LISTENER_BASELINE_KEY)
+    return (b or {}).get("value") or None
+
+
 async def decoder_image_record(slug: str) -> str | None:
     """The decode-only image ID on record for plugin ``slug``: the core
     runs no decoder image the guard has no record of."""
