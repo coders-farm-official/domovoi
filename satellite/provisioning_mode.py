@@ -71,7 +71,15 @@ PAIRING_TOKEN_PATH = CONFIG_DIR / "pairing_token"
 APPROVED_MARKER_PATH = CONFIG_DIR / "approved"
 APPROVAL_NOT_APPROVED = "not-approved"
 STATE_FILE = CONFIG_DIR / "provisioning_state.json"
-IMAGE_FILE = CONFIG_DIR / "setup_gadget.img"
+# The USB route's setup volume lives in root's own folder, not the
+# account's: root formats it, copies into it and hands its path to the
+# kernel's gadget, all by name, so in a folder the account owns a link
+# swapped in under that name would point all three at a file of its
+# choosing (security review round 7, R7-SAT-3). It also carries the house
+# Wi-Fi password and the pairing token once the server writes them, so it
+# is 0600.
+ROOT_STATE_DIR = Path("/var/lib/domovoi")
+IMAGE_FILE = ROOT_STATE_DIR / "setup_gadget.img"
 
 IMAGE_BYTES = 16 * 1024 * 1024
 
@@ -209,12 +217,22 @@ class GadgetBackend:
     ``run()`` is fully testable with a fake."""
 
     def build_image(self, image: Path, device_info: dict[str, Any]) -> None:
-        image.parent.mkdir(parents=True, exist_ok=True)
-        with open(image, "wb") as f:
-            f.truncate(IMAGE_BYTES)
+        from satellite.net_settings import safe_write
+
+        image.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        _refuse_linked_folder(image.parent)
+        # A fresh file, never through a link (O_NOFOLLOW), owner-only.
+        image.unlink(missing_ok=True)
+        fd = os.open(image, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            os.ftruncate(fd, IMAGE_BYTES)
+        finally:
+            os.close(fd)
         self._run(["mkfs.vfat", "-F", "16", "-n", proto.VOLUME_LABEL, str(image)])
         info_tmp = image.parent / "device-info.tmp.json"
-        info_tmp.write_text(json.dumps(device_info, indent=2), encoding="utf-8")
+        safe_write(image.parent, info_tmp.name,
+                   json.dumps(device_info, indent=2).encode("utf-8"), mode=0o600)
         try:
             self._run([
                 "mcopy", "-i", str(image), str(info_tmp),
@@ -1158,9 +1176,30 @@ def _read_state() -> dict[str, Any]:
         return {}
 
 
+def _refuse_linked_folder(directory: Path) -> None:
+    """Raise when ``directory`` is a symbolic link: root does not write
+    into a folder that leads somewhere else. Running as root, the folder
+    must also be root's (the setup volume's folder)."""
+    st = os.lstat(directory)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"{directory} is a link or not a folder; not writing into it")
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0 and st.st_uid != 0:
+        raise OSError(f"{directory} is not root's; not writing into it as root")
+
+
+def _write_account_file(path: Path, text: str, *, mode: int = 0o644) -> None:
+    """Root writes ``path`` in the account's ``~/.domovoi``: never through a
+    link, the file the account's (net_settings.write_account_file,
+    security review round 7, R7-SAT-3). Raises OSError."""
+    from satellite.net_settings import write_account_file
+
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    write_account_file(Path(path), text.encode("utf-8"), mode=mode)
+
+
 def _write_state(state: dict[str, Any]) -> None:
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    _write_account_file(STATE_FILE, json.dumps(state, indent=2))
 
 
 
@@ -1344,9 +1383,7 @@ def _write_not_approved() -> None:
     """Tell the client this device has not been approved by the core it is
     now pointed at. Best-effort: a failure here costs the gate a boot, not
     a provision, and the core still parks the device either way."""
-    tmp = APPROVED_MARKER_PATH.with_name(APPROVED_MARKER_PATH.name + ".tmp")
     try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         # Written to a sibling and renamed, exactly as the client writes
         # it (`client._write_approval_record`). A plain write truncates
         # first, and a customer who power-cycles a Pi that "isn't doing
@@ -1354,28 +1391,17 @@ def _write_not_approved() -> None:
         # verdict. The client reads anything that is neither word as no
         # evidence at all and keeps the microphone shut, so a torn record
         # is not dangerous — but it is also not informative, and a rename
-        # costs nothing.
-        tmp.write_text(
+        # costs nothing. Never through a link, and the account's from the
+        # start (the client replaces the record by rename, which needs the
+        # directory, but owning the file costs nothing).
+        _write_account_file(
+            APPROVED_MARKER_PATH,
             f"{APPROVAL_NOT_APPROVED}\n"
             "# Written by provisioning: a fresh pairing token is a fresh "
             "identity, so this device must be approved again before its "
             "microphone opens at boot.\n",
-            encoding="utf-8",
         )
-        os.replace(tmp, APPROVED_MARKER_PATH)
-        # Best-effort, and it no longer decides anything: this file is
-        # written as root and read by the satellite user, and when the
-        # chown fails the client used to be unable to rewrite it for the
-        # life of the device — a working satellite pinned at "not
-        # approved". The client replaces the record by rename now, which
-        # needs the DIRECTORY and not the file, so a failed chown here
-        # costs the record nothing.
-        give_to_satellite_user(APPROVED_MARKER_PATH)
     except OSError as e:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
         log.warning("could not reset the approval record: %s", e)
 
 
@@ -1434,16 +1460,16 @@ def apply_provision(
     # The directory too: root created it, and the client writes into it (the
     # resolved domovoi_url, the synced-sha sidecar) as the satellite user.
     give_to_satellite_user(CONFIG_DIR)
-    CONFIG_PATH.write_text(merged, encoding="utf-8")
-    give_to_satellite_user(CONFIG_PATH)
+    # Never through a link the account planted in its own folder, and the
+    # account's file from the start (R7-SAT-3).
+    _write_account_file(CONFIG_PATH, merged)
 
     # 2. Pairing token, owner-only. The core already stored its sha256 —
-    #    first connect matches as an already-paired room.
-    PAIRING_TOKEN_PATH.write_text(payload["pairing_token"], encoding="utf-8")
-    # Ownership BEFORE the mode, so 0600 means "only the satellite user"
-    # rather than "only root", which is nobody who needs it.
-    give_to_satellite_user(PAIRING_TOKEN_PATH)
-    PAIRING_TOKEN_PATH.chmod(0o600)
+    #    first connect matches as an already-paired room. Ownership and the
+    #    0600 mode are set on the open file before it gets its name, so
+    #    0600 means "only the satellite user" (not "only root", which is
+    #    nobody who needs it) with no moment at 0644.
+    _write_account_file(PAIRING_TOKEN_PATH, payload["pairing_token"], mode=0o600)
 
     # 2b. A new pairing token is a new identity, so the previous core's
     #     verdict does not travel with it. Approval gates the microphone

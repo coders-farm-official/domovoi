@@ -207,6 +207,23 @@ _WAKE_RESET_NOISE_SAMPLES = 16_000 * 4
 # the in-memory ring the dashboard reads, so a line looks identical whether
 # you read it over SSH or in the browser.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# The [log] level names a stored config may hold: the dashboard's four
+# (remote_config.LOG_LEVELS) and the other names logging itself takes.
+LOG_LEVEL_NAMES = frozenset({"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "FATAL"})
+
+
+def _start_logging(level: str) -> None:
+    """``logging.basicConfig`` at ``level``, or at INFO when logging refuses
+    the level: a client that stops here at every start never reaches the
+    server again (security review round 7, R7-SATROOT-2)."""
+    try:
+        logging.basicConfig(level=level, format=LOG_FORMAT)
+    except (ValueError, TypeError):
+        # basicConfig adds its handler before it sets the level, so the
+        # handler is in place; only the level is left to set.
+        logging.basicConfig(format=LOG_FORMAT)
+        logging.getLogger().setLevel(logging.INFO)
+        log.warning("logging refused the level %r; logging at INFO", str(level)[:40])
 
 # This process's own recent log output, kept in RAM so the core can pull it
 # over the existing WS instead of someone SSH-ing to a Pi in another room.
@@ -1244,6 +1261,19 @@ class Config:
                 f"unknown [pc] server_search {server_search!r}. Valid values: "
                 f"{', '.join(pc_engine.SERVER_SEARCH)}."
             )
+        # A level logging does not know made logging.basicConfig raise at
+        # every start, before anything else ran: one unsigned set_config
+        # frame took the room away for good (security review round 7,
+        # R7-SATROOT-2). Every board starts on INFO instead and says so; a
+        # Pi also lists it as ignored, so a dashboard change that would
+        # store such a level is refused (_merge_into_config).
+        log_level = str(logc.get("level", "INFO")).upper()
+        if log_level not in LOG_LEVEL_NAMES:
+            log.warning("config: unknown [log] level %r (valid: %s); using INFO instead",
+                        log_level[:40], ", ".join(remote_config.LOG_LEVELS))
+            if not on_pc:
+                ignored.append("log level setting ignored: not a known level")
+            log_level = "INFO"
         return cls(
             room_id=str(sat.get("room_id", "kitchen")),
             domovoi_url=str(sat.get("domovoi_url", "ws://domovoi.local:6370")),
@@ -1383,7 +1413,7 @@ class Config:
             wifi_degraded_after_disconnect_sec=float(
                 wifi.get("degraded_after_disconnect_sec", 30.0)
             ),
-            log_level=str(logc.get("level", "INFO")).upper(),
+            log_level=log_level,
             # The core may stop this satellite listening as soon as it has
             # heard a whole command ("pause the music"), instead of waiting
             # out silence_timeout. Whatever is said after that is lost —
@@ -11272,6 +11302,162 @@ def _names_a_pc_profile(config_path: Path) -> bool:
                    for name in engine_platform.PC_PROFILES)
 
 
+# ─── a Pi's config that doesn't load (security review round 7) ───────────
+#
+# A Pi has no keyboard and no SSH, so a config.toml it can't load, or one
+# holding a value it can't use, must not stop it at every start: one
+# unsigned set_config frame with an unknown log level did exactly that
+# (R7-SATROOT-2), and a file written before the frame checks existed is
+# still on disk. The client keeps a copy of the last config that loaded
+# cleanly (config.toml.good, beside it) and falls back to it, or, with no
+# copy, to the defaults of the settings that broke it. config.toml itself
+# is left as it is: the log says what was replaced, and a dashboard save
+# of the broken setting writes a good value over it.
+
+def _last_good_path(config_path: Path) -> Path:
+    return Path(config_path).with_name(Path(config_path).name + ".good")
+
+
+def _read_toml(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _with_settings_from(doc: dict[str, Any], good: dict[str, Any] | None,
+                        keys: list[str]) -> dict[str, Any]:
+    """``doc`` with each ``section.key`` in ``keys`` taken from ``good``,
+    or removed (its default) where ``good`` has none."""
+    out = {name: dict(sec) if isinstance(sec, dict) else sec for name, sec in doc.items()}
+    for dotted in keys:
+        section, _, key = dotted.partition(".")
+        sec = out.get(section)
+        if not isinstance(sec, dict):
+            continue
+        gsec = good.get(section) if isinstance(good, dict) else None
+        if isinstance(gsec, dict) and key in gsec:
+            sec[key] = gsec[key]
+        else:
+            sec.pop(key, None)
+    return out
+
+
+def _settings_present(doc: dict[str, Any]) -> list[str]:
+    return sorted(k for k in remote_config.SETTABLE
+                  if isinstance(doc.get(k.partition(".")[0]), dict)
+                  and k.partition(".")[2] in doc[k.partition(".")[0]])
+
+
+_MISSING = object()
+
+
+def _value_of(doc: dict[str, Any] | None, dotted: str) -> Any:
+    section, _, key = dotted.partition(".")
+    sec = doc.get(section) if isinstance(doc, dict) else None
+    return sec.get(key, _MISSING) if isinstance(sec, dict) else _MISSING
+
+
+def _loads_alone(doc: dict[str, Any], dotted: str) -> bool:
+    """Whether the setting ``dotted`` of ``doc`` loads on its own, on this
+    board's profile: one the loader refuses (an unknown ack mode) is one
+    to put back to its default."""
+    section, _, key = dotted.partition(".")
+    device = doc.get("device") if isinstance(doc.get("device"), dict) else {}
+    alone: dict[str, Any] = {"device": dict(device)}
+    alone.setdefault(section, {})[key] = _value_of(doc, dotted)
+    try:
+        Config.from_toml(alone)
+    except Exception:  # noqa: BLE001 - any refusal makes it a bad setting
+        return False
+    return True
+
+
+def _repairs(doc: dict[str, Any] | None,
+             good: dict[str, Any] | None) -> list[tuple[str, dict[str, Any], list[str]]]:
+    """The configs to try instead of ``doc``, in order: (what, config,
+    the settings replaced)."""
+    out: list[tuple[str, dict[str, Any], list[str]]] = []
+    if doc is not None:
+        present = _settings_present(doc)
+        if good is not None:
+            changed = [k for k in present if _value_of(doc, k) != _value_of(good, k)]
+            if changed:
+                out.append(("the last good config's value", _with_settings_from(doc, good, changed),
+                            changed))
+        bad = [k for k in present if not remote_config.value_ok(k, _value_of(doc, k))
+               or not _loads_alone(doc, k)]
+        if bad:
+            out.append(("the last good config's value or the default" if good is not None
+                        else "the default", _with_settings_from(doc, good, bad), bad))
+    if good is not None:
+        out.append(("the last good config, whole", good, []))
+    return out
+
+
+def _survive_bad_config(config_path: Path, error: Exception) -> "Config":
+    """The config a Pi runs on when ``config_path`` doesn't load: its
+    settings taken from the last good copy or their defaults, or the last
+    good copy whole. Raises ``error`` when nothing loads."""
+    doc = _read_toml(config_path)
+    good = _read_toml(_last_good_path(config_path))
+    for what, candidate, keys in _repairs(doc, good):
+        try:
+            cfg = Config.from_toml(candidate)
+        except Exception:  # noqa: BLE001 - not this one; try the next
+            continue
+        log.error("config: %s doesn't load (%s); running on %s%s, and leaving the file as it is",
+                  config_path, error, what, f" for {', '.join(keys)}" if keys else "")
+        return cfg
+    raise error
+
+
+def _prefer_last_good(config_path: Path, cfg: "Config") -> "Config":
+    """A Pi config that loaded: kept as the last good copy when nothing in
+    it was ignored; when something was (a value it can't use, on its
+    default now), the settings the last good copy holds otherwise are taken
+    from it, if that makes it whole."""
+    if not cfg.settings_ignored:
+        _save_last_good(config_path)
+        return cfg
+    doc = _read_toml(config_path)
+    good = _read_toml(_last_good_path(config_path))
+    if doc is None or good is None:
+        return cfg
+    changed = [k for k in _settings_present(doc) if _value_of(doc, k) != _value_of(good, k)]
+    if not changed:
+        return cfg
+    try:
+        repaired = Config.from_toml(_with_settings_from(doc, good, changed))
+    except Exception:  # noqa: BLE001 - the config as it loaded, then
+        return cfg
+    if repaired.settings_ignored:
+        return cfg
+    log.error("config: %s holds settings this room can't use (%s); running on the last good "
+              "config's value for %s", config_path, "; ".join(cfg.settings_ignored), ", ".join(changed))
+    return repaired
+
+
+def _save_last_good(config_path: Path) -> None:
+    """Copy ``config_path`` to the last good copy beside it, when they
+    differ. Best-effort: the room runs either way."""
+    path = Path(config_path)
+    good = _last_good_path(path)
+    try:
+        data = path.read_bytes()
+        try:
+            if good.read_bytes() == data:
+                return
+        except OSError:
+            pass
+        tmp = good.with_name(good.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, good)
+    except OSError as e:
+        log.debug("could not keep the last good config: %s", e)
+
+
 def _adopt_located(cfg: "Config", config_path: Path, found: Any, is_auto: bool) -> None:
     """Use what :func:`_locate_server` found, and persist it: config.toml for
     a device that already has a real address there (it was approved, or
@@ -11692,21 +11878,26 @@ def main(argv: list[str] | None = None) -> int:
         # A spare computer whose settings don't load stays stopped (exit 78:
         # its unit does not restart it every few seconds, a Windows one's
         # supervisor leaves it stopped and keeps this line for the tray's
-        # notification) and says why to its tray and CLI. A Pi raises as it
-        # always did; a Pi has no load-time refusal of its own settings left
-        # that it can't fall back from.
+        # notification) and says why to its tray and CLI. A Pi has no
+        # keyboard and no SSH: it runs on its last good config, or on the
+        # defaults of the settings that broke it (_survive_bad_config), and
+        # raises only when neither loads.
         if not _names_a_pc_profile(args.config):
-            raise
-        reason = f"its settings in {args.config} don't load: {e}"
-        print(f"domovoi-satellite: not starting: {reason}", file=sys.stderr)
-        not_started.note(reason)
-        return engine_platform.EXIT_UNPINNED
+            cfg = _survive_bad_config(args.config, e)
+        else:
+            reason = f"its settings in {args.config} don't load: {e}"
+            print(f"domovoi-satellite: not starting: {reason}", file=sys.stderr)
+            not_started.note(reason)
+            return engine_platform.EXIT_UNPINNED
+    else:
+        if cfg.device.name not in engine_platform.PC_PROFILES:
+            cfg = _prefer_last_good(args.config, cfg)
     if args.input_device is not None:
         cfg.input_device = args.input_device
     if args.output_device is not None:
         cfg.output_device = args.output_device
 
-    logging.basicConfig(level=cfg.log_level, format=LOG_FORMAT)
+    _start_logging(cfg.log_level)
     # An enrolled spare computer never trusts the first server that
     # answers: no pinned identity, no satellite. Its unit does not restart
     # it for this exit code (RestartPreventExitStatus).

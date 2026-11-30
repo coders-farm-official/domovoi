@@ -1463,6 +1463,31 @@ def safe_write(directory: Path, name: str, data: bytes, *, mode: int = 0o644,
     os.replace(tmp_path, target)
 
 
+def write_account_file(path: Path, data: bytes, *, mode: int = 0o644) -> None:
+    """Write ``path``, a file in the satellite account's own folder
+    (``~/.domovoi``), never through a link (security review round 7,
+    R7-SAT-3).
+
+    Root's provisioning code writes several files there (the config, the
+    pairing token, the approval code and record, the setup state, a
+    discovered address), and the account owns that folder: a plain
+    ``write_text`` follows a link the account planted under one of those
+    names, so root would overwrite whatever it points at. This goes
+    through :func:`safe_write` instead (the folder opened without following
+    a link, a temporary file created exclusively, renamed over the name).
+    As root, the new file is given to the account that owns the home
+    folder, on the open file and before the rename, so a 0600 file is
+    never root's or readable by others even for a moment. As anyone else
+    it is the caller's own. Raises OSError."""
+    path = Path(path)
+    owner: tuple[int, int] | None = None
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
+        st = Path.home().stat()
+        owner = (st.st_uid, st.st_gid)
+    safe_write(path.parent, path.name, data, mode=mode, owner=owner)
+
+
 def write_report(doc: dict[str, Any], path: Path) -> bool:
     """Atomically, into root's own directory (made 0755 if it is missing),
     0644 so the satellite user can read it. Never through a link."""

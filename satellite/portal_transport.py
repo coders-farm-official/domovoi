@@ -47,9 +47,13 @@ PORTAL_PORT = 80
 # Bind every interface rather than PORTAL_IP. Binding a specific address
 # races the AP's address assignment — the socket is created microseconds
 # after nmcli returns, and if the address isn't up yet bind() fails with
-# EADDRNOTAVAIL and takes the whole service down. An unprovisioned device
-# has no network but the setup AP and loopback, so there is nothing else to
-# be exposed on.
+# EADDRNOTAVAIL and takes the whole service down. But a Pi 3/4/5 with a
+# network cable has the house LAN on that socket too, where no setup key is
+# needed, and loopback reaches it from code on the device itself (security
+# review round 7, R7-SATROOT-1). So the handler answers only a request that
+# arrived on the setup network's own address (the transport's ``ip``,
+# PORTAL_IP on a device) and closes every other connection unanswered:
+# see :func:`_arrived_on_setup_network`.
 BIND_HOST = "0.0.0.0"
 AP_CONNECTION = "domovoi-setup"
 
@@ -495,15 +499,18 @@ class PortalTransport:
         ask the customer to match what they saw."""
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
-            path = self.state_dir / "approval_code"
-            path.write_text(self.approval_code + "\n", encoding="utf-8")
             # Written by root, read by the satellite client — see
-            # provisioning_mode.give_to_satellite_user.
+            # provisioning_mode.give_to_satellite_user. The folder is the
+            # account's, so the file is written never through a link, and
+            # is the account's and 0600 before it gets its name
+            # (net_settings.write_account_file; security review round 7,
+            # R7-SAT-3).
+            from satellite.net_settings import write_account_file
             from satellite.provisioning_mode import give_to_satellite_user
 
             give_to_satellite_user(self.state_dir)
-            give_to_satellite_user(path)
-            path.chmod(0o600)
+            write_account_file(self.state_dir / "approval_code",
+                               (self.approval_code + "\n").encode("utf-8"), mode=0o600)
         except OSError as e:
             # Not fatal: the satellite still adopts, the dashboard just has
             # nothing to match against and falls back to plain approval.
@@ -865,6 +872,19 @@ class PortalTransport:
         self._queue.put(payload)
 
 
+def _arrived_on_setup_network(connection: Any, ip: str) -> bool:
+    """Whether a connection reached the portal on the setup network's own
+    address ``ip``: its LOCAL (server-side) address, not the peer's, which
+    is what tells the hotspot apart from a network cable or loopback on a
+    socket bound to every interface. Anything that can't be read is no."""
+    try:
+        local = connection.getsockname()
+    except (OSError, AttributeError):
+        return False
+    host = local[0] if isinstance(local, tuple) and local else local
+    return isinstance(host, str) and host == ip
+
+
 def _make_handler(transport: PortalTransport):
     """Handler bound to one transport. A factory rather than attributes on
     the class so two portals can't collide in tests."""
@@ -886,6 +906,22 @@ def _make_handler(transport: PortalTransport):
         # they are indistinguishable without this line.
         def log_message(self, fmt: str, *args: Any) -> None:
             log.info("portal %s - %s", self.address_string(), fmt % args)
+
+        def handle(self) -> None:
+            # Only the setup network: a request that came in over a network
+            # cable (the house LAN, no setup key needed) or loopback gets
+            # no form, no approval code and no answer at all. Checked
+            # before a byte of the request is read.
+            if not _arrived_on_setup_network(self.connection, transport.ip):
+                self.close_connection = True
+                try:
+                    local = self.connection.getsockname()[0]
+                except (OSError, AttributeError, IndexError, TypeError):
+                    local = "?"
+                log.warning("portal: refused a connection from %s on %s (not the setup network)",
+                            self.client_address[0] if self.client_address else "?", local)
+                return
+            super().handle()
 
         # ── helpers ──
         def _send(self, body: str, status: int = 200,
