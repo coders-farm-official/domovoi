@@ -642,7 +642,7 @@ async def _names_one(f: dict[str, Any], run_id: str) -> dict[str, Any]:
     try:
         res = await anyio.to_thread.run_sync(lambda: cover_art_names.put_names(
             Path(row.file_path), f["names"], snapshot_path=snap, run_id=run_id,
-            track_id=f["track_id"]))
+            track_id=f["track_id"], expect_file_key=f.get("file_key")))
     except cover_art_writer.CoverWriteSkipped as e:
         return {**out, "outcome": "skipped", "reason": str(e)}
     except OSError as e:

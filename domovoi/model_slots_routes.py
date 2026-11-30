@@ -83,6 +83,11 @@ async def hold_lines(request: Request, priority: str, label: str) -> AsyncIterat
                 pass
         if key is not None:
             sched.release(key)
+        elif acquire.done() and not acquire.cancelled() and acquire.exception() is None:
+            # Granted as the caller went, before anyone read it: give it
+            # back, or it holds a slot until the 15-minute expiry
+            # (R7F-SLOTS-2).
+            sched.release(acquire.result())
 
 
 @router.post("/v1/model-slots/hold", dependencies=[Depends(require_slot_secret)])

@@ -112,11 +112,17 @@ class NamesResult:
 
 
 def put_names(path: Path, names: dict[str, str], *, snapshot_path: Path,
-              run_id: str, track_id: int) -> NamesResult:
+              run_id: str, track_id: int, expect_file_key: str | None = None) -> NamesResult:
     """Append the ``names`` (``{"title" | "artist" | "album": text}``) the
     file's tag has no frame for (module docstring). Raises
     :class:`cover_art_writer.CoverWriteSkipped` when the file is left as it
-    was. Blocking."""
+    was. Blocking.
+
+    ``expect_file_key``: the file as the check that listed it read it
+    (``cover_art_check.file_key``). When given, a file whose size,
+    modification time or tag differs now is left alone: it was replaced or
+    changed since the check, and the names were meant for the file that
+    was listed (R7F-MEDIA-1)."""
     from domovoi import media_tags
 
     path = Path(path)
@@ -126,6 +132,11 @@ def put_names(path: Path, names: dict[str, str], *, snapshot_path: Path,
     old = cw.read_snapshot(snapshot_path)
     stat_before = cw._stat_key(path)
     parsed = cw._parse(path, "id3")          # the strict walk, or skipped
+    if expect_file_key is not None:
+        from domovoi.cover_art_check import file_key_of
+
+        if file_key_of(stat_before[0], stat_before[1], parsed.raw) != expect_file_key:
+            raise cw.CoverWriteSkipped("the file changed since the check; check the files again")
     if old is not None and not old.get("undone") and not _stale(old, parsed):
         raise cw.CoverWriteSkipped("names were put back into this file already; undo that first")
     try:
@@ -309,7 +320,10 @@ def plan_digest(files: list[dict[str, Any]]) -> str:
     confirmation sends it back, and a run whose plan differs is refused."""
     import json
 
-    body = [[f["track_id"], f["path"], sorted(f["names"].items())] for f in files]
+    # The file's key too: the confirmation is bound to the file the check
+    # read, not only to its path (R7F-MEDIA-1).
+    body = [[f["track_id"], f["path"], sorted(f["names"].items()), f.get("file_key")]
+            for f in files]
     return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -351,6 +365,7 @@ def plan(result: dict[str, Any] | None, track_ids: Iterable[int]) -> dict[str, A
         info = it.get("names") or {}
         files.append({
             "track_id": tid, "path": it["path"], "folder": it["folder"],
+            "file_key": it.get("file_key"),
             "group": it.get("group") or "unknown", "names": names,
             "name_groups": {n: (info.get(n) or {}).get("group", "unknown") for n in names},
         })

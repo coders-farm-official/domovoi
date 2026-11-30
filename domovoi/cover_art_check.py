@@ -375,6 +375,28 @@ def _file_group(names: dict[str, dict[str, str]], lost: list[str]) -> str:
     return "unknown"
 
 
+def file_key_of(size: int, mtime_ns: int, tag: bytes) -> str:
+    """The fingerprint of one file as a check read it: its size, its
+    modification time and the sha256 of its ID3 tag bytes."""
+    return hashlib.sha256(
+        f"{int(size)}:{int(mtime_ns)}:".encode("ascii") + hashlib.sha256(tag).digest()
+    ).hexdigest()
+
+
+def file_key(path: Path) -> str | None:
+    """:func:`file_key_of` for ``path`` now, or None when it can't be read
+    safely. What binds a names run to the file the check listed
+    (R7F-MEDIA-1): a file replaced at the same path since is another key."""
+    from domovoi import cover_art_writer as cw
+
+    try:
+        size, mtime = cw._stat_key(path)
+        tag = cw._parse(path, "id3").raw if cw.writable_kind(path) == "id3" else b""
+    except (OSError, cw.CoverWriteSkipped):
+        return None
+    return file_key_of(size, mtime, tag)
+
+
 def check(rows: list[Row], *, music_root: Path | None = None,
           progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     """The suspects among ``rows``, read from the files. Blocking: a stat
@@ -435,6 +457,8 @@ def check(rows: list[Row], *, music_root: Path | None = None,
             "lost_frames": lost or [], "problem": problem,
             "library": {n: db[n] for n in lacking}, "state": row.state,
             "picture_snapshot": has_pictures, "original_tag": has_tag,
+            # The file as this check read it (R7F-MEDIA-1).
+            "file_key": file_key(path),
         })
     if progress is not None:
         progress(total, total)

@@ -406,6 +406,18 @@ def _walked_poster(lib: MediaLibrary, path: str) -> tuple[Path, str, int] | None
     return root / rel, str(row["v"]), int(row.get("size") or 0)
 
 
+async def _make_walked_poster(lib: MediaLibrary, path: str, jpg: Path) -> str:
+    """Make a poster for a path the cached walk knows: the row only names
+    the key; the file ffmpeg opens is resolved and confined to the library
+    now (R7F-MEDIA-2), since a walked file or a folder above it may have
+    become a link out of the library since the walk."""
+    try:
+        target = await asyncio.to_thread(_resolve_video, lib, path)
+    except HTTPException:
+        return "failed"
+    return await _extract_poster(target, jpg)
+
+
 @router.get("/poster")
 async def poster(
     library_id: str = Query(...),
@@ -456,7 +468,8 @@ async def poster(
     resp = media_thumbs.answer(
         key=key, kind="poster", out=jpg, sentinel=sentinel, media_type="image/jpeg",
         request_v=v if isinstance(v, str) else None, if_none_match=inm,
-        make=lambda: _extract_poster(target, jpg),
+        make=(lambda: _make_walked_poster(lib, path, jpg)) if walked is not None
+        else (lambda: _extract_poster(target, jpg)),
         ident={"kind": "poster", "library_id": library_id, "path": path},
         est_bytes=min(size, media_thumbs.POSTER_READ_EST) if size else media_thumbs.POSTER_READ_EST,
     )

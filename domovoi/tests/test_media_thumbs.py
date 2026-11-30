@@ -578,3 +578,27 @@ def test_an_in_process_caller_waits_for_the_worker(tmp_path, monkeypatch, shared
     monkeypatch.setattr(shared_worker, "autostart", True)
     resp = asyncio.run(videos_api.poster(library_id="core:videos", path="a.mp4"))
     assert resp.status_code == 200 and resp.headers["cache-control"] == "no-store"
+
+
+async def test_a_walked_poster_resolves_the_file_again_before_ffmpeg(tmp_path, monkeypatch) -> None:
+    """R7F-MEDIA-2: the cached walk's row names the poster key only; the
+    file ffmpeg opens is confined to the library at make time, so a walked
+    file that became a link out of the library is never read."""
+    from web.backend.api import videos as videos_api
+
+    root = tmp_path / "lib"
+    root.mkdir()
+    lib = SimpleNamespace(id="lib1", root_path=root)
+    seen: list = []
+
+    async def extract(target, jpg):
+        seen.append(target)
+        return "ok"
+
+    monkeypatch.setattr(videos_api, "_extract_poster", extract)
+    # Not in the library (gone, or a link out that safe_join refuses).
+    assert await videos_api._make_walked_poster(lib, "clip.mp4", tmp_path / "p.jpg") == "failed"
+    assert seen == []
+    (root / "clip.mp4").write_bytes(b"v")
+    assert await videos_api._make_walked_poster(lib, "clip.mp4", tmp_path / "p.jpg") == "ok"
+    assert seen == [(root / "clip.mp4").resolve()] or seen == [root / "clip.mp4"]

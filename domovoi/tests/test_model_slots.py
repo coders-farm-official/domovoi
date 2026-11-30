@@ -696,6 +696,30 @@ async def test_the_hold_route_grants_in_order_and_gives_back_on_disconnect(monke
     assert sched.holding() == 0
 
 
+async def test_a_grant_that_lands_as_the_caller_goes_is_given_back(monkeypatch):
+    """R7F-SLOTS-2: the slot is granted while the hold is asking whether
+    the caller is still there, and the caller is gone. Nobody read the
+    grant; it must not stay held until the 15-minute expiry."""
+    from domovoi import model_slots_routes
+
+    monkeypatch.setattr(model_slots_routes, "DISCONNECT_POLL_SEC", 0.01)
+    model_slots.enable(True)
+    sched = model_slots.SCHEDULER
+    sched.set_capacity(1)
+    voice = await sched.acquire(VOICE)
+
+    class _GoesAsGranted:
+        async def is_disconnected(self) -> bool:
+            sched.release(voice)          # the grant lands during this await
+            await _settle(3)
+            return True
+
+    gen = model_slots_routes.hold_lines(_GoesAsGranted(), TYPED, "chat")
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(gen.__anext__(), 2.0)
+    assert sched.holding() == 0
+
+
 async def test_the_hold_route_refuses_voice_and_answers_at_once_when_off():
     from fastapi import HTTPException
 

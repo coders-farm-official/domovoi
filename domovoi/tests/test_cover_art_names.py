@@ -635,3 +635,38 @@ def test_undo_run_rechecks_the_job_after_reading_the_records(tmp_path, monkeypat
     finally:
         app.dependency_overrides.pop(admin_auth.require_admin_mutation, None)
     assert r.status_code == 200 and r.json()["state"] == "running" and started == []
+
+
+# ─── bound to the file that was listed (security review R7F-MEDIA-1) ─────
+
+
+def test_a_file_replaced_since_the_check_gets_no_names(tmp_path) -> None:
+    """The check read one file; another was saved at the same path since.
+    The names were meant for the first: the second is left alone."""
+    from domovoi import cover_art_check
+
+    p = tmp_path / "song.mp3"
+    p.write_bytes(mw.silent_mp3())
+    listed = cover_art_check.file_key(p)
+    assert listed is not None
+    p.write_bytes(mw.silent_mp3() + b"another recording")
+    with pytest.raises(cw.CoverWriteSkipped, match="changed since the check"):
+        cn.put_names(p, {"title": "Song"}, snapshot_path=snap_for(tmp_path, 1, p),
+                     run_id="r" * 32, track_id=1, expect_file_key=listed)
+    assert p.read_bytes() == mw.silent_mp3() + b"another recording"
+    # The file as listed: written.
+    res = cn.put_names(p, {"title": "Song"}, snapshot_path=snap_for(tmp_path, 1, p),
+                       run_id="r" * 32, track_id=1, expect_file_key=cover_art_check.file_key(p))
+    assert res.fields == ["title"]
+
+
+def test_the_plan_digest_binds_the_file_that_was_listed() -> None:
+    a = _result()
+    for it in a["items"]:
+        it["file_key"] = "k1"
+    b = _result()
+    for it in b["items"]:
+        it["file_key"] = "k2"
+    pa, pb = cn.plan(a, [1, 2]), cn.plan(b, [1, 2])
+    assert pa["files"] and pa["files"][0]["file_key"] == "k1"
+    assert pa["digest"] != pb["digest"]
