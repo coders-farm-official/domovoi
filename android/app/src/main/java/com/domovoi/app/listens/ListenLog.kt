@@ -150,6 +150,14 @@ class ListenLog(
     /** Send what waits now (the app going to the background). */
     fun flushNow() = flushSoon(0)
 
+    /** The phone forgot the server at [server] (data/Prefs.kt forgetServer):
+     *  the listens still waiting for it go, never sent there (R7-APP-6). */
+    fun forgetServer(server: String) {
+        val key = ServerCredentials.normalize(server)
+        if (key.isBlank()) return
+        io { outbox.forgetServer(key) }
+    }
+
     /** A server said it keeps no listening history. */
     fun recordingOff() {
         recording = false

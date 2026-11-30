@@ -63,6 +63,13 @@ object DeviceDownloads {
         return cleaned.take(150).ifBlank { fallback }
     }
 
+    /** [ext] when it is a plain extension (a dot and 1-5 letters or digits,
+     *  audiobooks/BookStore.kt's rule), else [fallback]: an extension from
+     *  the server never carries a path or anything else into the file name
+     *  (R7-APP3-2). */
+    fun safeExt(ext: String?, fallback: String): String = ext?.takeIf { EXT.matches(it) } ?: fallback
+    private val EXT = Regex("^\\.[A-Za-z0-9]{1,5}$")
+
     /** What would be enqueued: the URL and the header, or why not. */
     data class Plan(val url: String, val token: String?, val refusal: String?)
 

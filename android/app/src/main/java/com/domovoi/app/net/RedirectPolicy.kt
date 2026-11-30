@@ -90,8 +90,18 @@ object RedirectPolicy {
         // The device key likewise: the interceptor puts it back on a hop
         // that is the active server's own route, and on nothing else.
         builder.removeHeader(DEVICE_KEY_HEADER)
+        // Every other X-Domovoi-* header too (the calendar key, the away
+        // device id, anything added later): each is meant for the request
+        // made to the server, never for wherever a Location points
+        // (R7-APP-5).
+        request.headers.names()
+            .filter { it.startsWith(DOMOVOI_HEADER_PREFIX, ignoreCase = true) }
+            .forEach { builder.removeHeader(it) }
         return builder.url(url).build()
     }
+
+    /** The prefix of the app's own headers, none of which a hop keeps. */
+    private const val DOMOVOI_HEADER_PREFIX = "X-Domovoi-"
 
     private fun sameConnection(a: HttpUrl, b: HttpUrl): Boolean =
         a.scheme == b.scheme && a.host == b.host && a.port == b.port

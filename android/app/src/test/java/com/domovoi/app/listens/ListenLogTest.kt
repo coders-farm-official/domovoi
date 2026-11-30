@@ -133,4 +133,21 @@ class ListenLogTest {
         l.stopped()
         assertTrue(o.all().isEmpty())
     }
+
+    @Test fun aForgottenServersWaitingListensGoAndOthersStay() {
+        // R7-APP-6: Prefs.forgetServer's hook (AppContainer) calls this.
+        val o = outbox()
+        fun row(id: String, at: String) = OutboxRow(
+            id = id, server = at, trackId = 812, deviceId = "android-1a2b",
+            startedAt = "2026-11-12T18:03:11Z", playedSec = 20, durationSec = 200, outcome = "skipped",
+        )
+        o.add(row("a", server))
+        o.add(row("b", "http://10.0.0.6:6369"))
+        o.add(row("c", server))
+        val l = log(o)
+        l.forgetServer("  $server/ ")
+        assertEquals("the address as saved, any spelling of it", listOf("b"), o.all().map { it.id })
+        l.forgetServer("")
+        assertEquals(listOf("b"), o.all().map { it.id })
+    }
 }

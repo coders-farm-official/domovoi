@@ -67,6 +67,22 @@ class RedirectPolicyTest {
         assertNull(next.header(CLAIM_KEY_HEADER))
     }
 
+    @Test fun noXDomovoiHeaderRidesAlongEvenOnHost() {
+        // R7-APP-5: the calendar key, the away device id, and any later one.
+        val req = request("http://10.0.0.9:6369/api/x") {
+            header("X-Domovoi-Calendar-Key", "cal-abc")
+            header("X-Domovoi-Device-Id", "android-0123456789ab")
+            header("x-domovoi-something-new", "v")
+            header(DEVICE_KEY_HEADER, "dk-abc")
+            header("X-Requested-With", "DomovoiApp")
+        }
+        for (location in listOf("/api/y", "http://10.0.0.10:6369/api/y")) {
+            val next = RedirectPolicy.followUp(req, redirect(req, 302, location))!!
+            assertEquals(location, emptyList<String>(), next.headers.names().filter { it.startsWith("x-domovoi-", ignoreCase = true) })
+            assertEquals("DomovoiApp", next.header("X-Requested-With"))
+        }
+    }
+
     @Test fun anHttpsToHttpDowngradeIsNotFollowed() {
         val req = request("https://domovoi.example/api/x")
         assertNull(RedirectPolicy.followUp(req, redirect(req, 302, "http://domovoi.example/api/x")))

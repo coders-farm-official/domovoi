@@ -208,6 +208,19 @@ class AppContainer(context: Context) {
     val savedShelf = SavedShelf(books, scope)
 
     init {
+        // Away chat's Tor client-auth key in plain text, left behind when
+        // the process was killed while Tor ran (R7-TOR-3): gone before any
+        // away session can exist. With no enrolment left, Tor's state and
+        // cache go too (away/AwayTorFiles.kt).
+        runCatching { com.domovoi.app.away.AwayTorFiles.clearAuth(appContext.filesDir) }
+        if (!prefs.holdsAnyAway()) {
+            scope.launch(Dispatchers.IO) {
+                if (!prefs.holdsAnyAway()) runCatching { com.domovoi.app.away.AwayTorFiles.clearAll(appContext.filesDir) }
+            }
+        }
+        // A forgotten server's listens still waiting in the outbox go with
+        // it (R7-APP-6), as on the iPhone.
+        prefs.onServerForgotten { server -> listens.forgetServer(server) }
         player.bookPositions = bookPositions
         // Up next on the phone itself (player/PhoneUpNext.kt): the server
         // the app talks to keeps a session for this phone's queue. Only

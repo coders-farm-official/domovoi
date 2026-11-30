@@ -33,7 +33,6 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
-import kotlin.random.Random
 
 private val Context.dataStore by preferencesDataStore(name = "domovoi")
 
@@ -90,6 +89,9 @@ class Prefs(
     com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook,
     com.domovoi.app.away.AwayKeyBook {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Who hears that a server was forgotten ([onServerForgotten]). */
+    private val serverForgotten = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
 
     /** Who this phone's requests are made as on the active server, and the
      *  one place that says it changed (net/PersonScope.kt). Every write
@@ -454,8 +456,9 @@ class Prefs(
             _voiceChoice.value = p[kVoiceChoice] ?: "server"
             voiceInfo = decodeVoiceInfo(p[kVoiceInfo])
             developerOptions = p[kDeveloperOptions]
-            baseDeviceId = p[kDeviceId] ?: ("android-" + Random.nextInt(0x10000).toString(16).padStart(4, '0')).also { id ->
-                scope.launch { context.dataStore.edit { it[kDeviceId] = id } }
+            val savedId = p[kDeviceId]
+            baseDeviceId = com.domovoi.app.net.firstDeviceId(savedId).also { id ->
+                if (savedId == null) scope.launch { context.dataStore.edit { it[kDeviceId] = id } }
             }
         }
         // Who the phone is at start: nothing is cached yet, nothing to clear.
@@ -742,6 +745,16 @@ class Prefs(
         forgetAway(url)
         setAwayOffered(url, false)
         setReconnectNeeded(url, false)
+        // What lives outside Prefs (the listening-history outbox: R7-APP-6).
+        val clean = ServerCredentials.normalize(url)
+        if (clean.isNotBlank()) serverForgotten.forEach { hook -> runCatching { hook(clean) } }
+    }
+
+    /** Run [hook] with the (normalised) address of every server this phone
+     *  forgets, after Prefs has forgotten it (AppContainer: the listening
+     *  outbox), as the iPhone does. */
+    fun onServerForgotten(hook: (String) -> Unit) {
+        serverForgotten += hook
     }
 
     // ── Shared screen ──────────────────────────────────────────────────
@@ -1013,6 +1026,7 @@ class Prefs(
             if (e == null) com.domovoi.app.away.AwayLinks.stopAll()
             awayRecords = next
             _awayChanged.value += 1
+            if (e == null) awayKeysGone()
         }
         // Set up again, or turned off here: what was said before is over.
         setAwayRecheck(clean, false)
@@ -1045,9 +1059,28 @@ class Prefs(
             _awayChanged.value += 1
             val snapshot = awayRecords
             scope.launch { awayVault.write(snapshot) }
+            awayKeysGone()
         }
         setAwayRecheck(clean, false)
         setAwayNote(clean, null)
+    }
+
+    /** Whether away chat is set up on this phone for any server. */
+    @Synchronized
+    fun holdsAnyAway(): Boolean = awayRecords.isNotEmpty()
+
+    /**
+     * Away chat's keys for a server just went: Tor's client-auth key file
+     * goes now, directly rather than through an away session, which may not
+     * exist (R7-TOR-3; away/AwayTorFiles.kt). With the last enrolment gone,
+     * Tor's state and cache go too, off this thread.
+     */
+    private fun awayKeysGone() {
+        val files = context.filesDir
+        runCatching { com.domovoi.app.away.AwayTorFiles.clearAuth(files) }
+        if (awayRecords.isEmpty()) {
+            scope.launch { if (!holdsAnyAway()) runCatching { com.domovoi.app.away.AwayTorFiles.clearAll(files) } }
+        }
     }
 
     fun setAwayRecheck(server: String, on: Boolean) {

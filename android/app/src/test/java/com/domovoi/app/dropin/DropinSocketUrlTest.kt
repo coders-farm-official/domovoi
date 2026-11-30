@@ -1,0 +1,37 @@
+package com.domovoi.app.dropin
+
+import com.domovoi.app.net.DomovoiJson
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** The drop-in socket goes to the saved server's host only (R7-APP3-5). */
+class DropinSocketUrlTest {
+    private fun info(json: String) = DomovoiJson.parseToJsonElement(json).jsonObject
+
+    @Test fun theCoresPortOnTheSavedHost() {
+        assertEquals(
+            "ws://192.168.1.20:6370/v1/dropin/kitchen?phone_id=android-0123456789ab",
+            dropinSocketUrl("http://192.168.1.20:6369", info("""{"domovoi_host":"192.168.1.20","domovoi_port":6370}"""), "kitchen", "android-0123456789ab"),
+        )
+        assertEquals(
+            "no host named: the saved one",
+            "wss://domovoi.example:7000/v1/dropin/living%20room?phone_id=p",
+            dropinSocketUrl("https://domovoi.example:6369", info("""{"domovoi_port":7000}"""), "living room", "p"),
+        )
+        assertEquals(
+            "case does not matter",
+            "ws://domovoi.example:6370/v1/dropin/k?phone_id=p",
+            dropinSocketUrl("http://domovoi.example:6369", info("""{"domovoi_host":"DOMOVOI.example"}"""), "k", "p"),
+        )
+    }
+
+    @Test fun anotherHostIsRefused() {
+        for (host in listOf("192.168.1.99", "evil.example", "192.168.1.20.evil.example")) {
+            assertNull(host, dropinSocketUrl("http://192.168.1.20:6369", info("""{"domovoi_host":"$host","domovoi_port":6370}"""), "k", "p"))
+        }
+        assertNull("no saved server", dropinSocketUrl("", info("""{"domovoi_host":"192.168.1.20"}"""), "k", "p"))
+        assertNull("no port of the house's", dropinSocketUrl("http://192.168.1.20:6369", info("""{"domovoi_port":70000}"""), "k", "p"))
+    }
+}

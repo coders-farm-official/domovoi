@@ -442,4 +442,13 @@ class DeviceKeyTest {
         assertFalse(DeviceKeyRoutes.carries("/api/people/3/music-mix/extra"))
         assertFalse(DeviceKeyRoutes.carries("/v1/dropin/kitchen"))
     }
+
+    @Test fun aNewInstallsFirstIdIsTwelveHexFromSecureRandomAndAnOldOneIsKept() {
+        // R7-APP-7: no more android-XXXX from kotlin.random.
+        val first = firstDeviceId(null)
+        assertTrue(first, Regex("^android-[0-9a-f]{12}$").matches(first))
+        assertNotEquals(first, firstDeviceId(null))
+        assertEquals("an existing install keeps its own", "android-1a2b", firstDeviceId("android-1a2b"))
+        assertEquals("android-0123456789ab", firstDeviceId("android-0123456789ab"))
+    }
 }

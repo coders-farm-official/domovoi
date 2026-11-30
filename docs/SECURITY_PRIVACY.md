@@ -2839,9 +2839,17 @@ it as the `domovoi-device-key` cookie, **HttpOnly** (no page script reads
 it) and **SameSite=Strict** (a page on another site can't make the browser
 present it); the apps keep it in their secure storage (Android Keystore,
 iPhone Keychain) and send `X-Domovoi-Device-Key`. A row that has a key is
-never given another: a client that lost its key (cleared storage, a
-reinstall) starts over under a new device id, and its old private chats
-stay, for the admins. A row that holds a claim ("this is me", with its
+never given another. A browser that lost its key (cleared storage) starts
+over under a new device id, and its old private chats stay, for the
+admins. The phone apps (Android and iPhone) never start over on their own:
+when the server answers `device_key_ok: false` they keep their device id
+and key and say "This phone needs an admin to reconnect it to its chats."
+Only "Start fresh on this phone" (warned first) or forgetting the server
+starts over under a new id; a reinstall is a new start. Every registration
+sends the claim key the app holds (`X-Domovoi-Claim-Key`). "This is not
+me" on a phone warns first, then clears everything the phone held for the
+person behind a blocking screen before anything is shown again; the phone
+keeps its device id and key. A row that holds a claim ("this is me", with its
 claim key) is given its first device key only on a registration that also
 presents that claim key (`X-Domovoi-Claim-Key`): someone who merely knows
 a 1.4.x phone's id can't take its migrated chats or its claim (pre-merge
@@ -2935,7 +2943,9 @@ both the web and the core use it):
   household member who knew that device's id could register under it first
   and read its migrated chats, which every household device could read the
   day before anyway; the device then finds its key taken
-  (`device_key_ok: false`) and starts over under a new id.
+  (`device_key_ok: false`): a browser starts over under a new id, and a
+  phone app asks for an admin to reconnect it (or the person picks "Start
+  fresh on this phone").
 
 ## Documents in chat
 

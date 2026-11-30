@@ -126,4 +126,13 @@ class DeviceDownloadsTest {
         assertEquals("a b c", DeviceDownloads.safeName("a/b\\c"))
         assertEquals("audio", DeviceDownloads.safeName("..."))
     }
+
+    @Test fun anEpisodesExtensionIsTakenOnlyWhenItIsAPlainOne() {
+        // R7-APP3-2: the server's file_ext goes into the Downloads file name.
+        assertEquals(".m4a", DeviceDownloads.safeExt(".m4a", ".mp3"))
+        assertEquals(".opus", DeviceDownloads.safeExt(".opus", ".mp3"))
+        for (bad in listOf(null, "", "mp3", ".", ".mp3/../../x", "/../../evil.mp3", ".toolong", ".m p3", ".mp3\n", ".m4ä")) {
+            assertEquals(bad.toString(), ".mp3", DeviceDownloads.safeExt(bad, ".mp3"))
+        }
+    }
 }

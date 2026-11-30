@@ -154,10 +154,17 @@ fun deviceKeyAnswer(answer: JsonObject): DeviceKeyAnswer {
     }
 }
 
-/** A fresh device id for a phone starting over: `android-` and 12 hex
- *  digits (the server takes 3–64 of `[A-Za-z0-9._:-]`). Longer than the
- *  first id's 4 so it can't land on another phone's row. */
+/** A fresh device id: `android-` and 12 hex digits from SecureRandom (the
+ *  server takes 3–64 of `[A-Za-z0-9._:-]`), for a new install's first id
+ *  ([firstDeviceId]) and for a phone starting over. Long enough that it
+ *  can't land on another phone's row (older installs kept a 4-digit one). */
 fun newDeviceId(random: java.util.Random = java.security.SecureRandom()): String {
     val bytes = ByteArray(6).also { random.nextBytes(it) }
     return "android-" + bytes.joinToString("") { "%02x".format(it) }
 }
+
+/** This install's first device id: the one [saved] from before (an
+ *  existing install keeps its own, whatever its length), else a new one
+ *  like [newDeviceId] (R7-APP-7: no longer 4 hex digits from Random). */
+fun firstDeviceId(saved: String?, random: java.util.Random = java.security.SecureRandom()): String =
+    saved ?: newDeviceId(random)

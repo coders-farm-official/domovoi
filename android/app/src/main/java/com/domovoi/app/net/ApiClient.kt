@@ -276,9 +276,12 @@ class ApiClient(
         }
     }
 
-    fun absolute(path: String): String {
+    fun absolute(path: String): String = absolute(path, baseUrl)
+
+    /** [path] against [base], a server address the caller already read. */
+    private fun absolute(path: String, base: String): String {
         if (path.startsWith("http://") || path.startsWith("https://")) return path
-        return baseUrl + path
+        return base + path
     }
 
     /** Short-fused copy of [http] for [answers]: same interceptors, but a
@@ -346,13 +349,17 @@ class ApiClient(
         onlyTo: String? = null,
     ): String =
         withContext(Dispatchers.IO) {
-            if (baseUrl.isBlank()) throw IOException("no server configured")
+            // The server read ONCE: the onlyTo check and the URL are built from
+            // the same value, so a switch between them can't send the call
+            // (and its headers) to a server it was not meant for (R7-APP-10).
+            val base = baseUrl
+            if (base.isBlank()) throw IOException("no server configured")
             // Who this read is made as: an answer that lands after a claim,
             // "not me", a switch or an unpair is the old identity's, and is
             // never handed to the new one (net/PersonScope.kt). Writes keep
             // their answer: the caller has to know a change landed.
             val asIdentity = identityGeneration()
-            if (onlyTo != null && onlyTo.trim().trimEnd('/') != baseUrl.trim().trimEnd('/')) {
+            if (onlyTo != null && onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
             // A credential a caller set goes only to the server's own paths:
@@ -362,7 +369,7 @@ class ApiClient(
                 throw IOException("an admin call goes only to this server's own paths")
             }
             val req = Request.Builder()
-                .url(absolute(path))
+                .url(absolute(path, base))
                 // Makes every call a preflighted one: a multipart or body-less
                 // POST would otherwise be a CORS simple request the server
                 // can't refuse before the side effect lands (WEB-6). The
