@@ -4,6 +4,48 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Cover art no longer drops names from MP3 files; a check for files it did
+
+- **What was wrong (since 1.3.0).** Writing a Cover Art Archive cover into
+  an MP3 rebuilt the file's ID3 tag from the frames the writer had read,
+  and its read stopped without an error at the first frame id it didn't
+  know: an old three-letter id padded with a NUL or a space inside a v2.3
+  tag (`TCP`, `TS2`, `COM `, which older iTunes versions and other taggers
+  wrote), a damaged frame, or a v2.4 tag whose frame sizes it read the
+  wrong way. Every frame after that point (title, artist, album, lyrics,
+  ReplayGain, chapters) was gone from the file. The check after the write
+  compared only the length, the audio and the new cover, and Undo put back
+  only the pictures. The library database kept its own copy of the names,
+  so Domovoi itself kept showing them; other players reading the file did
+  not.
+- **Which files could be affected.** MP3 files with an ID3v2.3 or v2.4
+  tag that Domovoi wrote a cover into, with "Cover art from the Cover Art
+  Archive" on (the default when the internet answer is Yes or Sometimes),
+  on 1.3.0 up to this version. With "replace existing art", the default,
+  every identified MP3 was written once. FLAC, M4A, Ogg and other files
+  were not affected.
+- **How to check.** Signed in as admin, Music → Tools → Cover art →
+  **Check files** lists the files Domovoi wrote into whose tag now lacks a
+  title, artist or album the library still has, with counts per folder
+  and the names the library has for each. It changes nothing. On the
+  server: `python -m domovoi.cover_art_check` (`--json` for everything).
+  Domovoi's old snapshots hold only the pictures it replaced, so it can't
+  put lost names back itself: restore those files from a backup, or type
+  the listed names back in with a tag editor.
+- **What changed.** A tag the writer can't read to its very end is now
+  skipped and the file left byte for byte as it was. Every write is read
+  back frame by frame (ids, flags and bytes) before it replaces the file,
+  and once more after; on a difference the original tag is put back. Each
+  written file's whole original tag is now kept beside its snapshot
+  (`~/.domovoi/cover_art/originals/<snapshot>.tag`), and Undo puts it back
+  when nobody changed the tag since. A file that makes the write raise is
+  recorded as not written and tried again after 7 days instead of holding
+  up the queue and fetching its cover every 20 seconds. A fetched cover is
+  decoded before it is embedded (a JPEG or PNG, 100 to 4000 pixels a side,
+  at most 2 MiB, was 8 MiB); a larger 1200-pixel copy falls back to the
+  500-pixel one. New route: `GET /api/music/library-tools/cover-art/check`
+  (admin, read-only).
+
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 
 - **What changed.** A spoken question no longer hears "Just a moment, I'm

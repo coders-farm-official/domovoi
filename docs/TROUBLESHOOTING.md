@@ -15,6 +15,7 @@ Many rows below name a fix that came with a particular version. If your Domovoi 
 - [Wake-word training](#wake-word-training)
 - [Rooms with several satellites](#rooms-with-several-satellites)
 - [Music won't play](#music-wont-play)
+- [Song names missing from files Domovoi added a cover to](#song-names-missing-from-files-domovoi-added-a-cover-to)
 - [Acquisitions / downloads stuck](#acquisitions--downloads-stuck)
 - [Everything offline, dashboard up](#everything-offline-dashboard-up)
 - [Chat can't answer](#chat-cant-answer)
@@ -177,6 +178,37 @@ which one **speaks for the room**.
 | Uploaded files don't appear in the library | Index hasn't caught up | Uploads land in `MUSIC_DIR/uploads/` and a reindex is triggered after upload; give the indexer a moment, then check the core log |
 | Music stopped in every room after an update or a restart; plays answer "I couldn't reach the music player." | The rooms' music players failed to start. Usually an empty `podcasts` or `audiobooks` folder was deleted from the music folder (it looks like clutter, but the players need it) | Put the empty folder back, then restart Domovoi (Settings → System → About & updates). Current versions recover by themselves; the details are under [Music: on the server](#music-on-the-server) |
 | One room's music never starts, other rooms fine | That room's music player on the server is unhealthy | Restart Domovoi; if it stays silent, see [Music: on the server](#music-on-the-server) |
+
+### Song names missing from files Domovoi added a cover to
+
+From 1.3.0 until 1.5.0, writing a Cover Art Archive cover into an MP3
+could drop the file's own names. When the file's tag held a frame the
+writer didn't know (old iTunes and other taggers wrote such frames), the
+writer kept only the frames in front of it: the title, artist, album,
+lyrics, ReplayGain and chapters behind it were gone from the file. The
+library kept its own copy of the names, so Domovoi kept showing them;
+other players and phones reading the file did not. FLAC files and files in
+other formats were never affected, and nothing was affected unless "Cover
+art from the Cover Art Archive" was on (it is on by default when the
+internet answer is Yes or Sometimes). 1.5.0 skips such files instead and
+checks every write frame by frame.
+
+**Check your library.** Signed in as admin on the dashboard, open Music →
+Tools → Cover art and press **Check files**. It reads the files Domovoi
+wrote a cover into and lists the ones whose tag now lacks a title, artist
+or album the library still has, with a count per folder and the names the
+library has for each. It changes nothing. On the server you can run the
+same check: `python -m domovoi.cover_art_check` (add `--json` for
+everything; inside the WSL distro on Windows).
+
+**What can be restored.** Domovoi kept only the pictures it replaced
+(**Undo** still puts those back), not the rest of the tag, so it can't put
+the lost names back into the files itself. Restore the listed files from a
+backup, or type the names back in with a tag editor, using the names the
+check lists. A file whose tag never held a name (its title came from the
+file name or from song recognition) shows up too, so compare before you
+change anything. From 1.5.0 Domovoi keeps each written file's whole
+original tag, and Undo puts it back when nobody changed the tag since.
 
 ### Acquisitions / downloads stuck
 

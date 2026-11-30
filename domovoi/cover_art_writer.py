@@ -13,7 +13,16 @@ without touching anything else, from the format specifications:
   type 3 is added. A file with no ID3 tag gets an ID3v2.3 tag holding only
   the picture. A tag that is unsynchronised as a whole, has a footer, or is
   ID3v2.2 is not written (rare, and rewriting it safely needs more than
-  this module does).
+  this module does). Neither is a tag the walk can't read to its end
+  (:func:`_walk_id3`): a frame id that isn't four letters or digits (an
+  old tagger's three-letter id padded with a NUL or a space inside a v2.3
+  tag), anything but zero padding after the last frame, a frame that runs
+  past the tag, or a v2.4 tag whose frame sizes read cleanly neither as
+  syncsafe nor as plain integers (or cleanly but differently both ways).
+  Such a file is skipped and left byte for byte as it was: rebuilding a
+  tag from the frames read before the walk stopped would drop every frame
+  after that point (R7-MEDIA2-3, 2026-11-29; before 1.5.0 the walk stopped
+  silently and those frames were lost).
 * **FLAC**: the ``PICTURE`` blocks of type 3 / 0 are replaced by one of
   type 3; every other metadata block is kept byte for byte; the padding is
   remade. A FLAC file with an ID3 tag in front is not written.
@@ -25,20 +34,30 @@ cover folder instead and the dashboard shows it from there.
 **How a write is done** (:func:`write_front_cover`): the file is read, a
 new copy is made beside it (same folder, so same drive) with the new
 tags and the audio copied unchanged, the copy is read back (it must parse,
-hold the new cover, keep the length, and its audio bytes must hash the
-same as the original's), the original is checked not to have changed
-since it was read (size and modification time), and only then does the
-copy replace it in one rename. A folder or file Domovoi may not write is
-skipped (:class:`CoverWriteSkipped`, with a plain reason).
+hold the new cover, keep the length, its audio bytes must hash the same as
+the original's, and its tag must hold exactly the frames meant: every
+frame of the original but the replaced cover pictures, id, flags and bytes
+alike), the original is checked not to have changed since it was read
+(size and modification time), and only then does the copy replace it in
+one rename. The file is then read once more in place; should its frames
+differ after all, the original tag is put back the same way and the write
+is refused. A folder or file Domovoi may not write is skipped
+(:class:`CoverWriteSkipped`, with a plain reason).
 
 **The snapshot.** Before the first write to a file, the pictures it is
 about to lose are saved, as they were (the raw frames or blocks: bytes,
 type, description), in a JSON file in Domovoi's cover folder
-(``~/.domovoi/cover_art/originals``), never in the music folder. Later
-writes keep that first snapshot, so :func:`undo` always returns the file
-to how it was before Domovoi touched it: it takes out the picture Domovoi
-wrote and puts the saved ones back (a file that had none just loses the
-added picture; a tag Domovoi had to create is removed again).
+(``~/.domovoi/cover_art/originals``), never in the music folder. Since
+1.5.0 the file's whole original tag (the ID3 block, or FLAC's metadata
+blocks, byte for byte) is kept beside it (``<snapshot>.tag``). Later
+writes keep that first snapshot. :func:`undo` puts the whole original tag
+back when the file's tag is still exactly what Domovoi last wrote (so
+nothing anyone changed since is lost); otherwise, and for files written
+before 1.5.0 (whose snapshot holds only the pictures), it takes out the
+picture Domovoi wrote and puts the saved ones back (a file that had none
+just loses the added picture; a tag Domovoi had to create is removed
+again). After an Undo the snapshot is marked ``undone``, and a later
+write starts a fresh one.
 """
 
 from __future__ import annotations
@@ -60,8 +79,12 @@ FRONT = 3
 #: Padding left after a written tag / metadata (so a tagger editing the
 #: file later rarely has to rewrite it whole).
 PADDING = 2048
-#: Largest picture written.
-MAX_IMAGE_BYTES = 8 * 1024 * 1024
+#: Largest picture written (the archive's 1200-pixel covers are a few
+#: hundred kilobytes; R7-MEDIA2-5 lowered it from 8 MiB).
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
+#: The sides a fetched cover may have, in pixels (:func:`check_cover_image`).
+MIN_COVER_SIDE = 100
+MAX_COVER_SIDE = 4000
 #: Largest tag / metadata read whole.
 MAX_TAG_BYTES = 64 * 1024 * 1024
 _COPY_CHUNK = 1024 * 1024
@@ -85,6 +108,7 @@ class _Parsed:
     version: int = 3                # ID3 major version
     frames: list[_Frame] = field(default_factory=list)   # id3 frames / flac blocks (fid = str(type))
     created: bool = False           # no ID3 tag was there
+    raw: bytes = b""                # the head as it is in the file (head_len bytes)
 
 
 # ─── images ─────────────────────────────────────────────────────────────
@@ -96,6 +120,38 @@ def sniff_image(data: bytes) -> str | None:
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return "image/png"
     return None
+
+
+def check_cover_image(data: bytes) -> str:
+    """The MIME type of ``data`` when it is a real JPEG or PNG Domovoi will
+    embed: at most :data:`MAX_IMAGE_BYTES`, opened through
+    ``domovoi.image_safety`` (that format only, its pixel cap), each side
+    between :data:`MIN_COVER_SIDE` and :data:`MAX_COVER_SIDE`, and decoded
+    whole without an error (R7-MEDIA2-5). Raises :class:`CoverWriteSkipped`
+    otherwise. Blocking (a decode): run it in the ``pictures`` pool."""
+    import io
+
+    from domovoi import image_safety
+
+    mime = sniff_image(data)
+    if mime is None:
+        raise CoverWriteSkipped("the picture isn't a JPEG or PNG")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise CoverWriteSkipped("the picture is too large")
+    fmt = "JPEG" if mime == "image/jpeg" else "PNG"
+    try:
+        with image_safety.open_image(io.BytesIO(data), (fmt,)) as im:
+            if im.format != fmt:
+                raise CoverWriteSkipped("the picture isn't a JPEG or PNG")
+            w, h = im.size
+            if not (MIN_COVER_SIDE <= w <= MAX_COVER_SIDE and MIN_COVER_SIDE <= h <= MAX_COVER_SIDE):
+                raise CoverWriteSkipped(f"the picture's size ({w} x {h}) isn't a cover's")
+            im.load()
+    except CoverWriteSkipped:
+        raise
+    except Exception as e:  # noqa: BLE001 — PictureRefused, a broken stream, Pillow's own errors
+        raise CoverWriteSkipped("the picture doesn't decode") from e
+    return mime
 
 
 def image_size(data: bytes) -> tuple[int, int] | None:
@@ -175,10 +231,11 @@ def writable_kind(path: Path) -> str | None:
     return None
 
 
-def _walk_id3(data: bytes, major: int, start: int, end: int) -> list[_Frame]:
-    from domovoi.media_tags._id3 import _frame_bits
-
-    bits = _frame_bits(data, major, start, end)
+def _walk_strict(data: bytes, bits: int, start: int, end: int) -> list[_Frame] | None:
+    """Every frame from ``start`` to ``end``, sizes read with ``bits`` bits a
+    byte (7: syncsafe, 8: plain), or None unless the walk accounts for every
+    byte: each frame id four of ``A-Z0-9``, each frame inside the tag, and
+    nothing but zero bytes after the last frame."""
     frames: list[_Frame] = []
     pos = start
     while pos + 10 <= end:
@@ -186,15 +243,57 @@ def _walk_id3(data: bytes, major: int, start: int, end: int) -> list[_Frame]:
             break
         fid = data[pos:pos + 4]
         if not all(48 <= c <= 57 or 65 <= c <= 90 for c in fid):
-            break
+            return None
         raw = data[pos + 4:pos + 8]
-        size = _syncsafe(raw) if bits == 7 else struct.unpack(">I", raw)[0]
+        if bits == 7:
+            if any(b & 0x80 for b in raw):
+                return None
+            size = _syncsafe(raw)
+        else:
+            size = struct.unpack(">I", raw)[0]
         flags = struct.unpack(">H", data[pos + 8:pos + 10])[0]
         if pos + 10 + size > end:
-            raise CoverWriteSkipped("the file's tag is damaged")
+            return None
         frames.append(_Frame(fid.decode("ascii"), flags, bytes(data[pos + 10:pos + 10 + size])))
         pos += 10 + size
+    if any(data[pos:end]):
+        return None          # not padding: an id the walk can't read, or garbage
     return frames
+
+
+def _walk_id3(data: bytes, major: int, start: int, end: int) -> list[_Frame]:
+    """The tag's frames, every one of them, or :class:`CoverWriteSkipped`.
+
+    Never a part: a tag rebuilt from the frames read before a walk stopped
+    loses every frame after that point (R7-MEDIA2-3). v2.3 sizes are plain
+    integers. v2.4 sizes are syncsafe, as the specification says, and that
+    reading is taken when it walks the whole tag cleanly. iTunes and other
+    old writers put plain integers there: when the syncsafe reading
+    mis-steps and the plain one lands on every frame to the end, the plain
+    one is taken. When neither does, the file is skipped rather than
+    guessed at.
+
+    (A syncsafe tag with padding often walks "cleanly" as plain integers
+    too, an oversized step landing in the padding, so a plain walk never
+    overrides a clean syncsafe one. A syncsafe walk that is clean on a tag
+    written with plain sizes reads size bytes with no high bit, and
+    re-encoding those sizes as syncsafe gives the same bytes back, so even
+    then every byte of the tag is carried through.)"""
+    if start > end:
+        raise CoverWriteSkipped("the file's tag is damaged")
+    if major != 4:
+        frames = _walk_strict(data, 8, start, end)
+    else:
+        frames = _walk_strict(data, 7, start, end)
+        if frames is None:
+            frames = _walk_strict(data, 8, start, end)
+    if frames is None:
+        raise CoverWriteSkipped("the file's tag is damaged")
+    return frames
+
+
+def _keys(frames: list[_Frame]) -> list[tuple[str, int, bytes]]:
+    return [(fr.fid, fr.flags, fr.body) for fr in frames]
 
 
 def _parse(path: Path, kind: str) -> _Parsed:
@@ -212,16 +311,20 @@ def _parse(path: Path, kind: str) -> _Parsed:
                 raise CoverWriteSkipped("the file is cut short")
             start = 10
             if flags & 0x40:  # an extended header: skipped (and not written back)
+                if len(data) < 14:
+                    raise CoverWriteSkipped("the file's tag is damaged")
                 if major == 3:
                     start = 14 + struct.unpack(">I", data[10:14])[0]
                 else:
                     start = 10 + _syncsafe(data[10:14])
-            return _Parsed("id3", 10 + size, major, _walk_id3(data, major, start, 10 + size))
+            return _Parsed("id3", 10 + size, major, _walk_id3(data, major, start, 10 + size),
+                           raw=bytes(data))
         # FLAC
         if head[:4] != b"fLaC":
             raise CoverWriteSkipped("not a FLAC file Domovoi can write")
         f.seek(4)
         blocks: list[_Frame] = []
+        raw = bytearray(b"fLaC")
         total = 4
         while True:
             h = f.read(4)
@@ -235,12 +338,13 @@ def _parse(path: Path, kind: str) -> _Parsed:
             if len(body) < size:
                 raise CoverWriteSkipped("the file is cut short")
             total += 4 + size
+            raw += h + body
             blocks.append(_Frame(str(btype), 0, body))
             if last:
                 break
         if not blocks or blocks[0].fid != "0":
             raise CoverWriteSkipped("the file's metadata is damaged")
-        return _Parsed("flac", total, 0, blocks)
+        return _Parsed("flac", total, 0, blocks, raw=bytes(raw))
 
 
 def _apic_info(fr: _Frame, major: int) -> tuple[int, str, str, bytes] | None:
@@ -372,21 +476,15 @@ def _hash_tail(path: Path, start: int) -> str:
     return h.hexdigest()
 
 
-def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before: tuple[int, int],
-                  expect_cover: bytes | None) -> tuple[int, int]:
-    """Write ``frames`` as the file's tag / metadata through a verified copy
-    and an atomic rename; returns the new (size, mtime_ns)."""
-    from domovoi import media_tags
-
-    head = _head_bytes(parsed, frames)
-    before = media_tags.read(path)
-    audio_hash = _hash_tail(path, parsed.head_len)
+def _write_copy(path: Path, head: bytes, skip: int) -> Path:
+    """A new file beside ``path``: ``head``, then ``path``'s bytes from
+    ``skip`` on (the audio), synced, with ``path``'s mode."""
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".domovoi-tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
             out.write(head)
-            src.seek(parsed.head_len)
+            src.seek(skip)
             while True:
                 chunk = src.read(_COPY_CHUNK)
                 if not chunk:
@@ -394,15 +492,83 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
-        try:
-            import shutil
+    except BaseException:
+        _unlink(tmp)
+        raise
+    try:
+        import shutil
 
-            shutil.copymode(path, tmp)
-        except OSError:
-            pass
+        shutil.copymode(path, tmp)
+    except OSError:
+        pass
+    return tmp
+
+
+def _unlink(p: Path) -> None:
+    try:
+        p.unlink()
+    except OSError:
+        pass
+
+
+def _read_head(target: Path, length: int) -> bytes:
+    with open(target, "rb") as f:
+        return f.read(length)
+
+
+def _comparable(kind: str, frames: list[_Frame]) -> list[tuple[str, int, bytes]]:
+    # FLAC's padding block is remade on every write; it holds nothing.
+    return _keys([fr for fr in frames if not (kind == "flac" and fr.fid == "1")])
+
+
+def _check_frames(target: Path, kind: str, frames: list[_Frame]) -> None:
+    """``target``'s tag holds exactly ``frames`` (ids, flags and bytes, in
+    order), else :class:`CoverWriteSkipped`."""
+    try:
+        got = _parse(target, kind).frames
+    except CoverWriteSkipped as e:
+        raise CoverWriteSkipped("the written copy's tag didn't read back") from e
+    if _comparable(kind, got) != _comparable(kind, frames):
+        raise CoverWriteSkipped("the written copy didn't keep the file's tags")
+
+
+def _put_back(path: Path, raw: bytes, written_len: int, audio_hash: str) -> None:
+    """Make ``raw`` the file's head again (the audio after ``written_len``),
+    through the same verified copy and rename."""
+    tmp = _write_copy(path, raw, written_len)
+    try:
+        if _read_head(tmp, len(raw)) != raw or _hash_tail(tmp, len(raw)) != audio_hash:
+            raise CoverWriteSkipped("Domovoi couldn't put the file's original tag back")
+        os.replace(tmp, path)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
+def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before: tuple[int, int],
+                  expect_cover: bytes | None, *, head: bytes | None = None) -> tuple[int, int]:
+    """Write ``frames`` as the file's tag / metadata (or, with ``head``,
+    exactly those bytes: Undo's whole original tag) through a verified copy
+    and an atomic rename; returns the new (size, mtime_ns)."""
+    from domovoi import media_tags
+
+    exact = head is not None
+    if head is None:
+        head = _head_bytes(parsed, frames)
+    try:
+        before = media_tags.read(path)
+    except Exception as e:  # noqa: BLE001 — TagError, a budget: the file isn't read safely
+        raise CoverWriteSkipped("Domovoi can't read the file's tags") from e
+    audio_hash = _hash_tail(path, parsed.head_len)
+    tmp = _write_copy(path, head, parsed.head_len)
+    try:
         # Read the copy back: it must parse, keep the length and the audio,
-        # and hold the cover that was meant (or none of Domovoi's on undo).
-        after = media_tags.read(tmp)
+        # hold exactly the frames meant (every frame of the original but
+        # the covers taken out), and the cover that was meant.
+        try:
+            after = media_tags.read(tmp)
+        except Exception as e:  # noqa: BLE001
+            raise CoverWriteSkipped("the written copy didn't read back; the file was left as it was") from e
         if after is None or (before is not None and after.kind != before.kind):
             raise CoverWriteSkipped("the written copy didn't read back; the file was left as it was")
         if before is not None and before.duration and after.duration is not None \
@@ -410,17 +576,30 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
             raise CoverWriteSkipped("the written copy's length differs; the file was left as it was")
         if _hash_tail(tmp, len(head)) != audio_hash:
             raise CoverWriteSkipped("the written copy's audio differs; the file was left as it was")
+        if exact:
+            if _read_head(tmp, len(head)) != head:
+                raise CoverWriteSkipped("the written copy's tag differs; the file was left as it was")
+        else:
+            try:
+                _check_frames(tmp, parsed.kind, frames)
+            except CoverWriteSkipped as e:
+                raise CoverWriteSkipped(f"{e}; the file was left as it was") from e
         if expect_cover is not None and current_cover(tmp, parsed.kind) != expect_cover:
             raise CoverWriteSkipped("the written copy lacks the cover; the file was left as it was")
         if _stat_key(path) != stat_before:
             raise CoverWriteSkipped("the file changed while Domovoi was writing; left as it is")
         os.replace(tmp, path)
     except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+        _unlink(tmp)
         raise
+    if not exact:
+        # Once more, in place: should the file's frames differ after all,
+        # its original tag goes back and the write is refused.
+        try:
+            _check_frames(path, parsed.kind, frames)
+        except CoverWriteSkipped as e:
+            _put_back(path, parsed.raw, len(head), audio_hash)
+            raise CoverWriteSkipped(f"{e}; the original tag was put back") from e
     return _stat_key(path)
 
 
@@ -452,6 +631,39 @@ def read_snapshot(path: str | os.PathLike[str] | None) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def tag_snapshot_path(snapshot_path: str | os.PathLike[str]) -> Path:
+    """Where the file's whole original tag is kept, beside its snapshot."""
+    return Path(snapshot_path).with_suffix(".tag")
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def original_tag(snapshot_path: str | os.PathLike[str] | None) -> bytes | None:
+    """The file's whole original tag as the snapshot keeps it (checked
+    against the hash recorded with it), or None: a snapshot from before
+    1.5.0, one marked unusable, or a missing or altered ``.tag`` file."""
+    snap = read_snapshot(snapshot_path)
+    if not snap or not snap.get("original_tag_sha256") or snap.get("original_tag_usable") is False:
+        return None
+    try:
+        data = tag_snapshot_path(snapshot_path).read_bytes()  # type: ignore[arg-type]
+    except OSError:
+        return None
+    return data if _sha(data) == snap["original_tag_sha256"] else None
 
 
 @dataclass
@@ -499,13 +711,27 @@ def write_front_cover(path: Path, image: bytes, *, snapshot_path: Path,
         raise CoverWriteSkipped("the file already has art")
     if existing is not None and same_picture(existing, image):
         raise CoverWriteSkipped("same")
+    # Every frame of the original is either kept, byte for byte, or one of
+    # the covers being replaced: nothing else may go missing.
+    if len(keep) + len(removed) != len(parsed.frames):
+        raise CoverWriteSkipped("the file's tag is damaged")
     snap = read_snapshot(snapshot_path)
-    if snap is None:
-        # The first write: keep what the file is about to lose.
+    raw_sha = _sha(parsed.raw)
+    if snap is None or snap.get("undone"):
+        # The first write (or the first since an Undo): keep what the file
+        # is about to lose, and its whole tag as it is now.
+        _write_bytes(tag_snapshot_path(snapshot_path), parsed.raw)
         snap = {
             "format": parsed.kind, "version": parsed.version, "created_tag": parsed.created,
             "had_art": bool(removed), "frames": [_frame_json(parsed, fr) for fr in removed],
+            "original_tag_sha256": raw_sha,
         }
+    elif raw_sha != (snap.get("written_tag_sha256") or snap.get("original_tag_sha256")):
+        # The tag isn't what Domovoi left (someone edited it since, or it
+        # was written before 1.5.0): the kept original no longer fits it,
+        # and putting it back would undo those edits. Undo goes back to
+        # putting the pictures back only.
+        snap["original_tag_usable"] = False
     new_frame = _Frame("APIC", 0, _apic_body(image, mime)) if kind == "id3" else \
         _Frame("6", 0, _flac_picture_body(image, mime))
     # The picture goes in front of the others (players show the first).
@@ -513,14 +739,21 @@ def write_front_cover(path: Path, image: bytes, *, snapshot_path: Path,
     snap["written_sha256"] = hashlib.sha256(image).hexdigest()
     _write_json(Path(snapshot_path), snap)
     size, mtime = _replace_head(path, parsed, frames, stat_before, image)
+    # What Domovoi left, so Undo can tell the tag hasn't changed since.
+    try:
+        snap["written_tag_sha256"] = _sha(_parse(path, kind).raw)
+        _write_json(Path(snapshot_path), snap)
+    except (OSError, CoverWriteSkipped):
+        pass     # Undo then puts the pictures back only
     return WriteResult(size, mtime, bool(snap.get("had_art")), bool(snap.get("created_tag")),
                        str(snapshot_path))
 
 
 def undo(path: Path, snapshot_path: str | os.PathLike[str]) -> tuple[int, int]:
-    """Put the file back as it was before Domovoi's first cover write:
-    the picture Domovoi wrote out, the saved pictures back in. Raises
-    :class:`CoverWriteSkipped` when that can't be done safely."""
+    """Put the file back as it was before Domovoi's first cover write: its
+    whole original tag when the tag is still exactly what Domovoi wrote,
+    else the picture Domovoi wrote out and the saved pictures back in.
+    Raises :class:`CoverWriteSkipped` when that can't be done safely."""
     path = Path(path)
     snap = read_snapshot(snapshot_path)
     if snap is None:
@@ -531,6 +764,22 @@ def undo(path: Path, snapshot_path: str | os.PathLike[str]) -> tuple[int, int]:
     _check_writable(path)
     stat_before = _stat_key(path)
     parsed = _parse(path, kind)
+    whole = original_tag(snapshot_path)
+    if whole is not None and snap.get("written_tag_sha256") == _sha(parsed.raw):
+        result = _replace_head(path, parsed, [], stat_before, None, head=whole)
+    else:
+        result = _undo_pictures(path, parsed, snap, stat_before)
+    snap["undone"] = True
+    try:
+        _write_json(Path(snapshot_path), snap)
+    except OSError:
+        pass
+    return result
+
+
+def _undo_pictures(path: Path, parsed: _Parsed, snap: dict[str, Any],
+                   stat_before: tuple[int, int]) -> tuple[int, int]:
+    kind = parsed.kind
     written = snap.get("written_sha256")
     keep = []
     for fr in parsed.frames:
@@ -552,11 +801,14 @@ def undo(path: Path, snapshot_path: str | os.PathLike[str]) -> tuple[int, int]:
 __all__ = [
     "CoverWriteSkipped",
     "WriteResult",
+    "check_cover_image",
     "current_cover",
     "has_any_picture",
     "image_size",
+    "original_tag",
     "same_picture",
     "sniff_image",
+    "tag_snapshot_path",
     "undo",
     "writable_kind",
     "write_front_cover",

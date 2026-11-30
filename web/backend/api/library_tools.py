@@ -29,7 +29,11 @@ wrote).
 * ``GET  /api/music/library-tools/cover-art``,
   ``POST .../cover-art/{track_id}/undo`` — the Cover Art Archive's
   pictures Domovoi wrote into files (or keeps for formats it doesn't
-  write), and Undo, which puts the file's own pictures back.
+  write), and Undo, which puts the file's own pictures back (its whole
+  original tag, for a write since 1.5.0 whose tag nobody changed since).
+* ``GET  /api/music/library-tools/cover-art/check`` — read-only: the
+  files Domovoi wrote a cover into whose tag now lacks a title, artist or
+  album the library still has (``domovoi/cover_art_check.py``).
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import cover_art_writer, library_cover_version, library_trash
+from domovoi import cover_art_check, cover_art_writer, library_cover_version, library_trash
 from domovoi import library_duplicates as dups
 from domovoi import library_file_ids as _library_file_ids  # noqa: F401 — the indexer's lazy import (restore)
 from domovoi import library_playlists_import as _playlists_import  # noqa: F401 — preloaded for the guard
@@ -469,6 +473,18 @@ async def _undo_one(track_id: int) -> dict[str, Any]:
         await library_cover_version.bump(s, [track_id], {track_id: sig})
         await s.commit()
     return {"undone": True, "track_id": track_id}
+
+
+@router.get("/cover-art/check", dependencies=READ)
+async def check_cover_art_files() -> dict[str, Any]:
+    """Read-only: the files Domovoi wrote a cover into whose tag now lacks a
+    title, artist or album the library still has (the writer's fault before
+    1.5.0, R7-MEDIA2-3; ``domovoi/cover_art_check.py``). Reads the files'
+    tags; changes nothing."""
+    async with session_scope() as s:
+        rows = await cover_art_check.load_rows(s)
+    return await anyio.to_thread.run_sync(
+        lambda: cover_art_check.check(rows, music_root=_music_root()))
 
 
 @router.post("/cover-art/{track_id}/undo", dependencies=ADMIN)

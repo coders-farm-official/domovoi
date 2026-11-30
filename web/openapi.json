@@ -3644,6 +3644,30 @@
         }
       }
     },
+    "/api/music/library-tools/cover-art/check": {
+      "get": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Check Cover Art Files",
+        "description": "Read-only: the files Domovoi wrote a cover into whose tag now lacks a\ntitle, artist or album the library still has (the writer's fault before\n1.5.0, R7-MEDIA2-3; ``domovoi/cover_art_check.py``). Reads the files'\ntags; changes nothing.",
+        "operationId": "check_cover_art_files_api_music_library_tools_cover_art_check_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Check Cover Art Files Api Music Library Tools Cover Art Check Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/music/library-tools/cover-art/{track_id}/undo": {
       "post": {
         "tags": [
