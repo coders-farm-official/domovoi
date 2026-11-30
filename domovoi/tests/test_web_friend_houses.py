@@ -835,3 +835,67 @@ async def test_the_household_token_is_refused_on_every_apps_route(monkeypatch, f
             r = await (c.request(method, url, json=body) if body is not None else c.request(method, url))
             assert r.status_code in (401, 403), (method, path, r.status_code)
     assert forwarded == []
+
+
+# ─── FH-01: who is offered "Turn on", and "unavailable" said as such ──────
+
+FH_LINUX_SIDE = "Friend Houses runs on the server's Linux side"
+
+
+def _drive_fh(status: dict, *, signed_in: bool, script: str, enabled: bool | None = None,
+              setup: str = "") -> dict:
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node, "node is required to drive the page"
+    api = {**FH_API_TABLE, "GET /api/friend-houses": status,
+           "PATCH /api/config/editable": {"applied": ["friend_houses_enabled"]}}
+    if enabled is not None:
+        api["GET /api/config/editable"] = {"fields": [{"name": "friend_houses_enabled", "value": enabled}]}
+    sc = {"files": FH_FILES, "component": "FriendHousesPanel", "props": {"marks": []},
+          "api": api, "setup": FH_AUTH % (json.dumps(signed_in), "false") + setup,
+          "script": "h.render(); await h.settle(); h.rerender();" + script}
+    out = subprocess.run([node, str(FH_HARNESS), str(REPO_ROOT), json.dumps({"s": sc})], capture_output=True,
+                         text=True, encoding="utf-8", timeout=120, check=True)
+    got = json.loads(out.stdout)["s"]
+    assert "__harness_error" not in got, got
+    return got
+
+
+TURN_ON = "(e) => e.type === 'button' && /Turn on/.test(e.text || '')"
+SNAP_FH = f"return {{ texts: h.text(), turnOn: h.findAll({TURN_ON}).length }};"
+
+
+def test_a_household_member_is_not_offered_turn_on() -> None:
+    got = _drive_fh({"status": "off"}, signed_in=False, script=SNAP_FH)
+    assert got["turnOn"] == 0
+    assert "An admin turns it on here." in got["texts"]
+    admin = _drive_fh({"status": "off"}, signed_in=True, enabled=False, script=SNAP_FH)
+    assert admin["turnOn"] == 1 and "An admin turns it on here." not in admin["texts"]
+
+
+def test_unavailable_is_said_with_its_reason_never_on() -> None:
+    st = {"status": "unavailable", "detail": FH_LINUX_SIDE, "unread": 0}
+    for signed_in in (False, True):
+        got = _drive_fh(st, signed_in=signed_in, enabled=True if signed_in else None, script=SNAP_FH)
+        text = " ".join(got["texts"])
+        assert f"Friend Houses is unavailable: {FH_LINUX_SIDE}." in text, text
+        assert "Friend Houses is on" not in text
+    # Switched off and unavailable here: no "Turn on" that can't work.
+    off = _drive_fh(st, signed_in=True, enabled=False, script=SNAP_FH)
+    assert off["turnOn"] == 0
+    assert f"Friend Houses is unavailable: {FH_LINUX_SIDE}." in " ".join(off["texts"])
+
+
+def test_turning_on_where_it_cant_run_says_unavailable_not_on() -> None:
+    # The status read after the switch answers "unavailable" (a
+    # Windows-native core); the page's own status hook still says off.
+    after = ("const __g = apiGet; apiGet = (p, o) => (p === '/api/friend-houses'"
+             f" ? Promise.resolve({{ status: 'unavailable', detail: {FH_LINUX_SIDE!r} }}) : __g(p, o));")
+    got = _drive_fh({"status": "off"}, signed_in=True, enabled=False, setup=after,
+                    script=f"await h.click({TURN_ON}); await h.settle(); return {{ texts: h.text() }};")
+    text = " ".join(got["texts"])
+    assert f"Friend Houses is unavailable: {FH_LINUX_SIDE}" in text, text
+    assert "Friend Houses is on" not in text

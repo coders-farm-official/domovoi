@@ -199,6 +199,20 @@ SCENARIOS: dict = {
         "h.render(); P().playFromList([W().__t(10)], 0, null); await step();"
         "const gone = await P().lessLikeThis(1); await step();"
         "return { gone, fb: bodies(/feedback$/), queue: Q() };"),
+    # MUS-25: the server's answer missed one of Nina's waiting picks (3), and
+    # a refill asked for before the press brings another (4): neither stays.
+    "less_like_this_late": _provider(
+        f"ans('{S}', W().__sess('library', [W().__pk(1, 21, 'same artist', 'Nina'), W().__pk(2, 22, '90s', 'Otis'),"
+        " W().__pk(3, 23, 'soul', 'nina')]));"
+        f"ans('{NEXT}', {{ batch_no: 1, picks: [], removed: [], ended: false }},"
+        " { batch_no: 2, picks: [W().__pk(4, 24, 'soul', 'Nina'), W().__pk(5, 25, 'jazz', 'Sam')], removed: [], ended: false });"
+        f"ans('{FB}', {{ removed: [1] }});"
+        "h.render(); P().playFromList([W().__t(10)], 0, null); await step(); await step();"
+        "const gone = await P().lessLikeThis(1); await step();"
+        "const after = Q();"
+        "P().next(); await step(); await step();"
+        "const notMine = await P().lessLikeThis(0);"
+        "return { gone, after, queue: Q(), notMine: notMine === null };"),
     "remove_pick": _provider(
         f"ans('{S}', W().__sess('library', [W().__pk(1, 21), W().__pk(2, 22)]));"
         "h.render(); P().playFromList([W().__t(10)], 0, null); await step();"
@@ -545,6 +559,11 @@ def test_less_like_this_and_remove_reach_the_session(driven) -> None:
     assert lt["fb"] == [["POST", "/api/music/up-next/sessions/S1/feedback", {"seq": 1, "kind": "less_like_this"}]]
     assert sorted(lt["gone"]) == [1, 3]
     assert [q[2] for q in lt["queue"]] == [0, 2]
+    late = driven["less_like_this_late"]
+    assert sorted(late["gone"]) == [1, 3]          # what left the list, not just what the server named
+    assert [q[2] for q in late["after"]] == [0, 2]
+    assert [q[2] for q in late["queue"]] == [0, 2, 5]   # Nina's pick 4 never joins
+    assert late["notMine"] is True                 # not a pick of this mix: nothing claimed
     rm = driven["remove_pick"]
     assert rm["fb"] == [["POST", "/api/music/up-next/sessions/S1/feedback", {"seq": 2, "kind": "remove"}]]
     assert [q[2] for q in rm["queue"]] == [0, 1]

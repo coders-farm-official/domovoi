@@ -29,7 +29,15 @@ def _view(body: dict[str, Any] | None) -> tuple[plan.ReleaseState, plan.Catalogu
                            "builds": [jobs.public_build(b) for b in jobs.list_builds()],
                            "keep_days": jobs.KEEP_SEC // 86400}
     if state.release is None:
-        out.update(refusal=state.refusal, plan=None, warning=None)
+        if state.preview is None:
+            out.update(refusal=state.refusal, plan=None, warning=None)
+            return state, None, out
+        # Off a release: the plan of the release this checkout comes from,
+        # to SHOW (contents and size); the refusal stays, so start() makes
+        # nothing (SET-15). No catalogue is handed back to make from.
+        cat = plan.catalogue(state.preview, settings.repo_dir, mpd_tag=settings.mpd_image_tag or None)
+        p = plan.plan(cat, plan.Selection.from_body(body), freeable=jobs.builds_bytes(), busy=jobs.busy())
+        out.update(plan=p, refusal=state.refusal, warning=None, plan_release=state.preview.version)
         return state, None, out
     cat = plan.catalogue(state.release, settings.repo_dir, mpd_tag=settings.mpd_image_tag or None)
     sel = plan.Selection.from_body(body)
@@ -48,7 +56,7 @@ def start(body: dict[str, Any] | None, core: str = "") -> tuple[bool, dict[str, 
     behind-the-latest warning needs ``force: true`` (the card's "Make it
     anyway")."""
     state, cat, view = _view(body)
-    if view.get("refusal"):
+    if view.get("refusal") or cat is None or state.release is None:
         return False, view
     if view.get("warning") and not (body or {}).get("force"):
         return False, {**view, "refusal": view["warning"]}

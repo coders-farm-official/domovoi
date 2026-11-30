@@ -216,7 +216,16 @@ const FhNoticeNote = ({ status, fire, onDismissed }) => {
 
 /* ---- off ------------------------------------------------------------ */
 
-const FhOffCard = ({ internetNever, detail, busy, onTurnOn, status }) => (
+/* Why Friend Houses can't run on this server (status "unavailable", e.g.
+ * a Windows-native core: it runs on the server's Linux side), in the
+ * server's words. Said instead of "on" (FH-01). */
+const FhUnavailableNote = ({ detail }) => (
+  <div className="chat-note info" role="status">
+    Friend Houses is unavailable{detail ? `: ${String(detail)}` : ' on this server'}.
+  </div>
+);
+
+const FhOffCard = ({ internetNever, detail, busy, onTurnOn, status, admin }) => (
   <Card title="Friend Houses" sub={FH_DESCRIPTION}>
     <div style={{ ...fhStack, padding: '12px 16px' }}>
       <div style={{ fontSize: 13, lineHeight: 1.5 }}>
@@ -229,6 +238,12 @@ const FhOffCard = ({ internetNever, detail, busy, onTurnOn, status }) => (
           {detail ? String(detail) : 'This Domovoi stays off the internet, so Friend Houses can’t run.'}
           {' '}It can be turned on once <a href="#settings/internet">Settings → Internet</a> allows the internet.
         </div>
+      ) : status && status.status === 'unavailable' ? (
+        <FhUnavailableNote detail={detail}/>
+      ) : !admin ? (
+        // Turning it on is the admin's (FH-01): no button that would only
+        // open a sign-in prompt.
+        <div style={fhMuted}>An admin turns it on here.</div>
       ) : (
         <div>
           <Button variant="primary" icon="power" disabled={busy} onClick={onTurnOn}>
@@ -1502,8 +1517,16 @@ const FriendHousesPanel = ({ marks = [] }) => {
     try {
       const res = await apiPatch('/api/config/editable', { changes: { friend_houses_enabled: on } });
       const why = res && res.rejected && res.rejected.friend_houses_enabled;
+      // Switched on is not running: ask the server before saying "on"
+      // (a Windows-native core answers "unavailable", FH-01).
+      let now = null;
+      if (!why && on) {
+        try { now = await apiGet(FH_API, { quiet: true }); } catch { now = null; }
+      }
       if (why) fire(String(why), { tone: 'warn' });
-      else fire(on ? 'Friend Houses is on' : 'Friend Houses is off', { tone: 'ok' });
+      else if (now && now.status === 'unavailable') {
+        fire(`Friend Houses is unavailable${now.detail ? `: ${String(now.detail)}` : ' on this server'}`, { tone: 'warn' });
+      } else fire(on ? 'Friend Houses is on' : 'Friend Houses is off', { tone: 'ok' });
       cfg.refresh();
       refreshAll();
     } catch (e) { fhFail(fire, e); } finally { setSwitching(false); }
@@ -1536,7 +1559,8 @@ const FriendHousesPanel = ({ marks = [] }) => {
     return (
       <div className="friend-houses" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {toastNode}
-        <FhOffCard internetNever={internetNever} detail={status.detail} busy={switching} onTurnOn={() => turn(true)} status={status}/>
+        <FhOffCard internetNever={internetNever} detail={status.detail} busy={switching} onTurnOn={() => turn(true)} status={status}
+                   admin={live}/>
       </div>
     );
   }
@@ -1545,6 +1569,11 @@ const FriendHousesPanel = ({ marks = [] }) => {
     <div className="friend-houses" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {toastNode}
       {head}
+      {state === 'unavailable' && (
+        <Card title="Friend Houses" sub={FH_DESCRIPTION}>
+          <div style={{ padding: '12px 16px' }}><FhUnavailableNote detail={status.detail}/></div>
+        </Card>
+      )}
       {/* Top to bottom (owner, 2026-11-23): Messages, Shared lists, then
           the admin zone: Requests, Friends, Make a friend file, Add a
           friend, This house, Blocked houses. */}

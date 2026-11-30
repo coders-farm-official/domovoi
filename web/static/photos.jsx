@@ -482,15 +482,17 @@ const PhotosNotReady = ({ mu, admin }) => {
 };
 
 /* The line above the grid while some aren't looked at yet: the photos
- * and videos are all listed; understanding only adds to them. */
-const PhotosProgressLine = ({ mu }) => {
+ * and videos are all listed; understanding only adds to them. Off, it
+ * says who can turn it on: the admin gets the Settings link, everyone
+ * else "An admin turns it on", as the empty page does (PHO-03). */
+const PhotosProgressLine = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
   const t = photosTotals(mu);
   if (!s.enabled) {
     return (
       <div className="photos-progress" role="status">
         <span>Understanding is off: these are listed by date, and found by their file names.</span>
-        {' '}<PhotosSettingsLink/>
+        {admin ? <>{' '}<PhotosSettingsLink/></> : <span> An admin turns it on in Settings.</span>}
       </div>
     );
   }
@@ -559,7 +561,7 @@ const PhotosPage = () => {
   else {
     body = (
       <>
-        <PhotosProgressLine mu={mu}/>
+        <PhotosProgressLine mu={mu} admin={admin}/>
         <form className="photos-search" role="search" onSubmit={submit}>
           <input type="search" className="cal-inp" aria-label="Search photos and videos" maxLength={300}
                  placeholder="dog at the beach, christmas 2023, snow last winter" value={q}

@@ -225,6 +225,10 @@ const OfflineKitView = ({ st, sel, error, busy, onToggle, onStick, onMake, onSto
   const failed = !running && job.ok === false && job.message;
   const stick = plan && plan.stick;
   const about = plan && !plan.exact ? 'About ' : '';
+  // Off a release the server still shows the plan (of the release this
+  // server comes from) so the contents and size can be read; only making
+  // one is refused, and the button isn't offered (SET-15).
+  const offRelease = !!(refusal && refusal.reason === 'not_release');
 
   return (
       <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -234,6 +238,9 @@ const OfflineKitView = ({ st, sel, error, busy, onToggle, onStick, onMake, onSto
 
         {plan && !running && (
           <>
+            {offRelease && st.plan_release && (
+              <div style={note}>What a kit of Domovoi {st.plan_release} holds, and its size:</div>
+            )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div className="label">for</div>
               {plan.targets.map((t) => (
@@ -293,7 +300,7 @@ const OfflineKitView = ({ st, sel, error, busy, onToggle, onStick, onMake, onSto
             {warning && !refusal && <div role="status" style={{ fontSize: 12, color: 'var(--warn-ink)' }}>{warning.message}</div>}
             {failed && job.reason !== 'cancelled' && <div role="alert" style={{ fontSize: 12, color: 'var(--err-ink)' }}>{job.message}</div>}
             {failed && job.reason === 'cancelled' && <div style={note}>{job.message}</div>}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {!offRelease && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {warning && !refusal ? (
                 <>
                   <a className="btn btn-primary" href="#settings/about" style={{ textDecoration: 'none' }}>update first</a>
@@ -306,7 +313,7 @@ const OfflineKitView = ({ st, sel, error, busy, onToggle, onStick, onMake, onSto
                   {busy ? 'starting…' : 'make the kit'}
                 </Button>
               )}
-            </div>
+            </div>}
             <div style={note}>
               Don’t sell this stick: some files on it, like the Domovoi wake word, may only be shared for free.
             </div>
