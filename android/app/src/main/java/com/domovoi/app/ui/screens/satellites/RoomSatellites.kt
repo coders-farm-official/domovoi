@@ -65,6 +65,9 @@ data class RoomSat(
     val version: String? = null,
     val last_seen_at: String? = null,
     val health: SatHealth? = null,
+    /** What THIS satellite declared in its own hello (contract rev 3); null
+     *  when it declared nothing (a Pi), and from an older server. */
+    val supports: List<String>? = null,
 )
 
 @Serializable
@@ -358,6 +361,9 @@ fun satFromRow(row: Satellite): RoomSat = RoomSat(
         else -> "voice"
     },
     last_seen_at = row.last_connected_at,
+    // The row standing alone is its own device: its top-level board and
+    // supports are that device's.
+    supports = row.supports,
 )
 
 /**
@@ -371,7 +377,6 @@ fun satDeviceRow(sat: RoomSat, rows: List<Satellite>): Satellite {
     val base = own ?: Satellite(
         room_id = sat.satellite_id,
         sat_type = sat.sat_type,
-        board = sat.board,
         pairing = SatPairing(paired = sat.paired == true),
     )
     val status = when {
@@ -379,11 +384,20 @@ fun satDeviceRow(sat: RoomSat, rows: List<Satellite>): Satellite {
         base.status == "waiting" -> "waiting"
         else -> "offline"
     }
+    // Its controls come from ITS OWN hello (contract rev 3): GET /api/rooms'
+    // entry, else its entry in a row's devices[]. A row's top-level board
+    // and supports describe the room's speaker, so they stand for this
+    // satellite only when it is the speaker (an older server, which says
+    // nothing per satellite).
+    val entry = rows.asSequence().flatMap { it.devices.orEmpty().asSequence() }
+        .firstOrNull { it.satellite_id == sat.satellite_id }
+    val speaker = own?.takeIf { sat.speaks_for_room }
     return base.copy(
         room_id = sat.satellite_id,
         status = status,
         version = sat.version ?: base.version,
-        board = base.board ?: sat.board,
+        board = sat.board ?: entry?.board ?: speaker?.board,
+        supports = sat.supports ?: entry?.supports ?: speaker?.supports,
         sat_type = base.sat_type ?: sat.sat_type,
     )
 }

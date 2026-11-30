@@ -152,9 +152,15 @@ data class Satellite(
 @Serializable
 data class SatPairing(val paired: Boolean = false, val paired_at: String? = null, val last_seen_at: String? = null)
 
-/** One device a room's row lists (only its id is read). */
+/** One device a room's row lists: its id and (contract rev 3) its own
+ *  board and supports; the row's top-level ones describe the speaker. */
 @Serializable
-data class SatDeviceRef(val satellite_id: String? = null, val connected: Boolean? = null)
+data class SatDeviceRef(
+    val satellite_id: String? = null,
+    val connected: Boolean? = null,
+    val board: String? = null,
+    val supports: List<String>? = null,
+)
 
 @Serializable
 data class SatSession(

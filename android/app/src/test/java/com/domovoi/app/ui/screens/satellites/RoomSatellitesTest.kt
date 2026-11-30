@@ -277,6 +277,53 @@ class RoomSatellitesTest {
         assertTrue(lone.pairing!!.paired)
     }
 
+    @Test fun eachSatellitesControlsComeFromItsOwnHello() {
+        // core-0193 (contract rev 3): GET /api/rooms gives each satellite its
+        // own `supports`; GET /api/satellites devices[] its own board and
+        // supports; the row's top-level ones describe the room's speaker.
+        val doc = DomovoiJson.parseToJsonElement(
+            """{"rooms":[{"room_id":"kitchen","name":"Kitchen","satellites":[
+                 {"satellite_id":"kitchen","board":"linux_pc","connected":true,"speaks_for_room":true,"kind":"voice",
+                  "supports":["restart","code_sync","config"]},
+                 {"satellite_id":"kitchen_2","board":"android_room","connected":true,"kind":"phone","supports":null},
+                 {"satellite_id":"kitchen_3","board":"ios_room","connected":true,"kind":"tablet","supports":null},
+                 {"satellite_id":"kitchen_4","connected":true,"kind":"voice","supports":null}]}]}""",
+        ).decode<RoomsDoc>()
+        val rows = DomovoiJson.parseToJsonElement(
+            """[{"room_id":"kitchen","status":"online","board":"linux_pc","supports":["restart","code_sync","config"],
+                 "devices":[{"satellite_id":"kitchen","connected":true,"board":"linux_pc","supports":["restart","code_sync","config"]},
+                            {"satellite_id":"kitchen_2","connected":true,"board":"android_room","supports":null}]}]""",
+        ).decode<List<Satellite>>()
+        val sats = doc.rooms.single().satellites
+        val speaker = satDeviceRow(sats[0], rows)
+        assertTrue(satCan(speaker, "restart") && satCan(speaker, "config"))
+        // The phone in room mode: its own null on a phone board, never the
+        // speaker's list. No Restart, no config.
+        for (s in sats.subList(1, 3)) {
+            val d = satDeviceRow(s, rows)
+            assertNull(s.satellite_id, d.supports)
+            assertFalse(s.satellite_id, satCan(d, "restart"))
+            assertFalse(s.satellite_id, satCan(d, "code_sync"))
+            assertFalse(s.satellite_id, satCan(d, "config"))
+        }
+        assertEquals("tablet", sats[2].kind)
+        assertEquals(SatKindIcon.Tablet, satKindIcon(sats[2].kind))
+        // A Pi that declared nothing: everything, as before.
+        assertTrue(satCan(satDeviceRow(sats[3], rows), "restart"))
+        // devices[] alone (an entry the rooms' answer left without a list).
+        val fromDevices = satDeviceRow(RoomSat(satellite_id = "kitchen", connected = true), rows)
+        assertEquals(listOf("restart", "code_sync", "config"), fromDevices.supports)
+        // A satellite with its own list keeps it, whatever the speaker's.
+        val pc = satDeviceRow(RoomSat(satellite_id = "kitchen_9", board = "windows_pc", supports = listOf("config")), rows)
+        assertFalse(satCan(pc, "restart"))
+        assertTrue(satCan(pc, "config"))
+        // An older server (no per-satellite word): the row's top-level list
+        // stands for the speaker only, never for another satellite of it.
+        val oldRows = listOf(Satellite(room_id = "kitchen", supports = listOf("restart"), board = "linux_pc"))
+        assertEquals(listOf("restart"), satDeviceRow(RoomSat(satellite_id = "kitchen", speaks_for_room = true), oldRows).supports)
+        assertNull(satDeviceRow(RoomSat(satellite_id = "kitchen", speaks_for_room = false, board = "android_room"), oldRows).supports)
+    }
+
     @Test fun aSatelliteInNoRoomIsListedFromItsRow() {
         val row = Satellite(room_id = "garage_pi", status = "online", version = "v1", board = "android_room", pairing = SatPairing(paired = true))
         val s = satFromRow(row)

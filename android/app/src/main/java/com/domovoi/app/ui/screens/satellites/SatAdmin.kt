@@ -36,7 +36,8 @@ import kotlinx.serialization.json.put
 fun roomAdminHeld(state: AdminSession.State, shared: Boolean): Boolean =
     !shared && state !is AdminSession.State.SignedOut
 
-/** What the device declared (S0): a Pi sends no list, so everything. */
+/** What the device declared (S0), from ITS OWN hello (satDeviceRow): a Pi
+ *  sends no list, so everything; a phone room with no list, nothing. */
 fun satCan(s: Satellite, ability: String): Boolean = s.supports?.contains(ability) ?: (s.board !in PHONE_ROOM_BOARDS)
 
 /** The boards of a phone or tablet as a room: it restarts and updates
