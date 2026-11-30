@@ -464,6 +464,36 @@ async def test_two_early_skips_of_an_artist_take_their_picks_out(clean, room) ->
 
 
 @requires_db
+async def test_a_pick_by_an_artist_taken_out_leaves_even_when_it_came_after(clean, room) -> None:
+    """MUS-25: "less like this" took the artist out, but a batch already on
+    its way put one of their songs in the queue after take_back looked, so
+    Up next said "No more <artist> in this mix" over a song of theirs. The
+    extender's next look takes every waiting pick by an excluded artist out."""
+    d = await _seed()
+    sid = await _library_start(room, d)
+    from domovoi.db.session import session_scope
+    from domovoi.up_next.data import SqlLibrary
+
+    picks = await _picks(sid)
+    target = picks[2]
+    async with session_scope() as s:                       # the exclusion, but no take_back:
+        st = await store.lock(s, sid)                      # the picks stay "queued"
+        track = (await SqlLibrary(s).tracks([target["track_id"]]))[target["track_id"]]
+        st.sess.less_like_this(track)
+        await store.save(s, st)
+    theirs = [p for p in picks if p["artist_norm"] == target["artist_norm"]]
+    assert theirs and {p["status"] for p in theirs} == {"queued"}
+    did = await _look(room)
+    assert did["removed"] == len(theirs)
+    left = set(await _ids(room))
+    assert not {p["mpd_song_id"] for p in theirs} & left
+    status = {p["seq"]: p["status"] for p in await _picks(sid)}
+    assert {status[p["seq"]] for p in theirs} == {"removed"}
+    others = [p for p in picks if p["artist_norm"] != target["artist_norm"]]
+    assert {p["mpd_song_id"] for p in others} <= left      # nobody else's
+
+
+@requires_db
 async def test_the_extender_writes_the_listen_with_its_session(clean, room, monkeypatch) -> None:
     from domovoi.workers import listen_logger
     from domovoi.workers.up_next_extender import UpNextExtender

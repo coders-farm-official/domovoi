@@ -68,6 +68,11 @@ def queue(**over) -> dict:
             "session_id": "S7", "autoplay": True, "up_next": UP, **over}
 
 
+# Echo Band twice (one spelled in lower case) and Hotel, after the song playing.
+LATE_ITEMS = [*ITEMS[:2], ITEMS[4],
+              {**item(16, "Golf", origin="auto", why="soul", seq=6, track_id=6), "artist": "echo band"},
+              item(17, "Hotel", origin="auto", why="jazz", seq=7, track_id=7)]
+
 ACTS_API = {
     "POST /api/music/queue/office/play": {"played": True},
     "POST /api/music/queue/office/remove": {"removed": [15], "skipped": []},
@@ -129,6 +134,14 @@ SCENARIOS: dict = {
                         " return { posts: posts(), after };"),
     "run_guest": _run("(() => RoomUpNext({ roomId: 'office' }))", "h.render(); return snap();",
                       q=queue(guest=True)),
+    # MUS-25: the server's answer named only the pressed pick; another of
+    # Echo Band's songs in the list leaves with it all the same.
+    "run_less_late": {**_run("(() => RoomUpNext({ roomId: 'office' }))",
+                             "h.render(); await h.click((e) => e.type === 'button'"
+                             " && /^less like this: Echo/.test(e.props['aria-label'] || ''));"
+                             " return snap();"),
+                      "api": {Q: queue(items=LATE_ITEMS), **ACTS_API,
+                              "POST /api/music/up-next/sessions/S7/feedback": {"removed": [5]}}},
     "run_none": _run("(() => RoomUpNext({ roomId: 'office' }))", "h.render(); return snap();",
                      q=queue(session_id=None, up_next=None, autoplay=None)),
     # ── save a room's queue as a playlist ──
@@ -260,6 +273,12 @@ def test_the_rooms_section_actions(driven) -> None:
     # Less like this: the artist's picks leave the list at once.
     assert "Echo" not in a["after"]["text"] and "Delta" not in a["after"]["text"]
     assert any("No more Echo Band in this mix (1 more taken out)." in t for t in a["after"]["text"])
+
+
+def test_less_like_this_takes_every_song_of_that_artist_off_the_rooms_list(driven) -> None:
+    t = driven["run_less_late"]["text"]
+    assert "Golf" not in t and "Echo" not in t and "Hotel" in t
+    assert any("No more Echo Band in this mix (1 more taken out)." in x for x in t)
 
 
 def test_the_rooms_section_for_a_guest_and_without_up_next(driven) -> None:

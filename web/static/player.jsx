@@ -159,6 +159,20 @@ const itemFromPick = (pick, sessionId) => Object.assign(
   itemFromTrack({ id: pick.track_id, title: pick.title, artist: pick.artist, album: pick.album,
                   duration_sec: pick.duration_sec }),
   { origin: 'auto', upNextSeq: pick.seq, reasonLabel: pick.reason_label || '', why: pick.why || '', sessionId });
+/* What "less like this" takes out of a mix for the rest of its session:
+ * the song's artist (any case), or the song itself when it names none (the
+ * server's rule, UpNextSession.less_like_this). A queue item (trackId) or
+ * a room queue entry (track_id). Pressed on one song, every waiting pick
+ * with the same key leaves, including one that arrives later from a batch
+ * that was already on its way, so "No more <artist> in this mix" is true
+ * (MUS-25). */
+const upNextOutKey = (it) => {
+  if (!it) return null;
+  const a = String(it.artist || '').trim().toLowerCase();
+  if (a) return `a:${a}`;
+  const t = it.trackId != null ? it.trackId : it.track_id;
+  return t != null ? `t:${t}` : null;
+};
 /* Up next's calls that nobody pressed a button for (the start that rides
  * on a play, a refill, a removed pick): `noPrompt`, so a refused sign-in
  * never opens a prompt over the music. */
@@ -834,6 +848,9 @@ const PlaybackProvider = ({ children }) => {
     setUpNextState(nv);
   };
   const upNextGenRef = React.useRef(0);
+  // The keys (upNextOutKey) "less like this" took out, for one session id.
+  const upNextOutRef = React.useRef({ id: null, keys: new Set() });
+  const upNextOut = (id) => (upNextOutRef.current.id === id ? upNextOutRef.current.keys : new Set());
   const refillingRef = React.useRef(false);
   const [autoplayPref, setAutoplayPrefState] = React.useState(upNextAutoplayPref);
   const autoplayPrefRef = React.useRef(autoplayPref); autoplayPrefRef.current = autoplayPref;
@@ -1437,7 +1454,11 @@ const PlaybackProvider = ({ children }) => {
       .then((r) => {
         if (gen !== upNextGenRef.current || !r) return;
         const gone = new Set(r.removed || []);
-        const picks = (r.picks || []).filter((pk) => pk.seq > u.haveThrough && !gone.has(pk.seq));
+        // A batch asked for before a "less like this" can still carry that
+        // artist: it never joins (the server took those picks back meanwhile).
+        const out = upNextOut(u.id);
+        const picks = (r.picks || []).filter((pk) => pk.seq > u.haveThrough && !gone.has(pk.seq)
+          && !out.has(upNextOutKey(itemFromPick(pk, u.id))));
         const top = (r.picks || []).reduce((m, pk) => Math.max(m, pk.seq), u.haveThrough);
         setQueue((q) => {
           const cur = indexRef.current;
@@ -1507,18 +1528,29 @@ const PlaybackProvider = ({ children }) => {
     if (u.id) await apiPatch(`/api/music/up-next/sessions/${u.id}`, { autoplay: !!on });
   };
   /* "Less like this" on the pick at queue row `i`: that artist is out of
-   * the mix for the rest of the session, their waiting picks with it. */
+   * the mix for the rest of the session, every waiting pick of theirs with
+   * it (the ones the server took back, and any of theirs it didn't know
+   * was waiting). Null when nothing was changed (not a pick of this mix),
+   * so the page doesn't claim it was. */
   const lessLikeThis = async (i) => {
     const it = queueRef.current[i];
     const u = upNextRef.current;
-    if (!it || it.origin !== 'auto' || !u || !u.id || it.sessionId !== u.id) return [];
+    if (!it || it.origin !== 'auto' || !u || !u.id || it.sessionId !== u.id) return null;
     const r = await apiPost(`/api/music/up-next/sessions/${u.id}/feedback`,
       { seq: it.upNextSeq, kind: 'less_like_this' });
     const gone = new Set((r && r.removed) || []);
     gone.add(it.upNextSeq);
+    const key = upNextOutKey(it);
+    if (key) {
+      if (upNextOutRef.current.id !== u.id) upNextOutRef.current = { id: u.id, keys: new Set() };
+      upNextOutRef.current.keys.add(key);
+    }
+    const isOut = (x) => gone.has(x.upNextSeq) || (key != null && upNextOutKey(x) === key);
+    const ahead = queueRef.current.filter((x, j) => j > indexRef.current && x && x.origin === 'auto'
+      && x.sessionId === u.id && isOut(x));
     setQueue((q) => q.filter((x, j) => !(j > indexRef.current && x && x.origin === 'auto'
-      && x.sessionId === u.id && gone.has(x.upNextSeq))));
-    return [...gone];
+      && x.sessionId === u.id && isOut(x))));
+    return ahead.length ? ahead.map((x) => x.upNextSeq) : [it.upNextSeq];
   };
   /* Whose taste the mix follows (the "for" selector): the same "listening
    * as" the rest of the player uses; the session follows it from its next
@@ -2941,7 +2973,8 @@ const PlayerUpNextHere = ({ p }) => {
     setNote(''); setBusy(row.it.uid);
     try {
       const gone = await p.lessLikeThis(row.i);
-      const n = Math.max(0, (gone || []).length - 1);
+      if (gone == null) { setNote("Couldn't change the mix: that song isn't one of this mix's picks."); return; }
+      const n = Math.max(0, gone.length - 1);
       setNote(`No more ${row.it.artist || 'of that'} in this mix${n ? ` (${n} more taken out)` : ''}.`);
     } catch (e) {
       if (!isAuthFailure(e)) setNote(`Couldn't change the mix: ${apiErrorText(e)}`);
@@ -3035,6 +3068,11 @@ const RoomUpNext = ({ roomId, limit = null, onOpenQueue = null, send = null, cla
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState(null);
   const [gone, setGone] = React.useState(() => new Set());
+  // The artists (upNextOutKey) "less like this" took out of this session:
+  // their picks stay off the list for the rest of it, even one the room's
+  // queue still holds for a few seconds or that a refill already on its
+  // way put there (MUS-25). A new session starts with none.
+  const [outKeys, setOutKeys] = React.useState(() => ({ sid: null, keys: new Set() }));
   const deviceId = DeviceIdentity.id();
   const { data: q, refresh } = useApiObject(
     roomId ? `${roomQueuePath(roomId)}?device_id=${encodeURIComponent(deviceId)}` : null,
@@ -3055,7 +3093,9 @@ const RoomUpNext = ({ roomId, limit = null, onOpenQueue = null, send = null, cla
   const guest = !!q.guest;
   const editable = q.editable !== false;
   const post = send || apiPost;
-  const all = roomUpNextRows(q.items).filter(({ it }) => !gone.has(it.song_id));
+  const out = outKeys.sid === q.session_id ? outKeys.keys : null;
+  const all = roomUpNextRows(q.items).filter(({ it }) => !gone.has(it.song_id)
+    && !(out && out.has(upNextOutKey(it))));
   const rows = limit ? all.slice(0, limit) : all;
   const basis = roomUpNextBasis(q);
   const line = roomUpNextLine(q, all);
@@ -3078,9 +3118,16 @@ const RoomUpNext = ({ roomId, limit = null, onOpenQueue = null, send = null, cla
     // The server takes that artist's picks out of the room's queue on its
     // next look; they leave this list now.
     const seqs = new Set((r && r.removed) || []);
-    const out = (q.items || []).filter((x) => x && seqs.has(x.up_next_seq) && !x.playing).map((x) => x.song_id);
-    setGone((g) => new Set([...g, ...out, it.song_id]));
-    const n = Math.max(0, out.length - 1);
+    const key = upNextOutKey(it);
+    if (key) {
+      setOutKeys((o) => ({ sid: q.session_id,
+        keys: new Set([...(o.sid === q.session_id ? o.keys : []), key]) }));
+    }
+    const ahead = roomUpNextRows(q.items).map(({ it: x }) => x);
+    const taken = ahead.filter((x) => seqs.has(x.up_next_seq) || (key != null && upNextOutKey(x) === key))
+      .map((x) => x.song_id);
+    setGone((g) => new Set([...g, ...taken, it.song_id]));
+    const n = Math.max(0, new Set([...taken, it.song_id]).size - 1);
     setNote(`No more ${it.artist || 'of that'} in this mix${n ? ` (${n} more taken out)` : ''}.`);
   });
   return (

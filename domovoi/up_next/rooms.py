@@ -562,6 +562,17 @@ async def look(room_id: str, client: Any, snap: dict[str, Any], *,
                 did["linked"] = len(links)
         pos = {i: n for n, i in enumerate(ids)}
         gone, passed, out = [], [], []
+        # "Less like this" took the artist out for the session; a pick by
+        # them that reached the room's queue after it (a batch already on
+        # its way, so take_back never saw it waiting) leaves too, or the
+        # dashboard would show it under "No more <artist> in this mix" (MUS-25).
+        out_artists = st.sess.excluded_artists
+        out_tracks = st.sess.excluded_tracks
+
+        def _taken_out(p: dict[str, Any]) -> bool:
+            a = p.get("artist_norm")
+            return bool(a and a in out_artists) or int(p["track_id"]) in out_tracks
+
         for p in all_picks:
             m = p["mpd_song_id"]
             if p["status"] != "queued" or m is None:
@@ -573,6 +584,9 @@ async def look(room_id: str, client: Any, snap: dict[str, Any], *,
                 gone.append(int(p["seq"]))
             elif at < cur:
                 passed.append(int(p["seq"]))
+            elif at > cur and _taken_out(p):
+                out.append(int(m))
+                await store.set_status(s, sid, [p["seq"]], "removed")
             elif at > cur and not st.sess.autoplay and st.sess.mode != "list":
                 # Autoplay off: the mix stops; a list keeps the rest of itself.
                 out.append(int(m))
