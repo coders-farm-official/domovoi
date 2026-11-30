@@ -1635,14 +1635,29 @@ async def stop_for(slug: str) -> None:
         log.warning("plugin %s: stopping its decoder failed: %s", slug, e)
 
 
+#: Plugins uninstalled in this process whose decoder containers Docker
+#: failed to remove. The container guard keeps their slots expected
+#: (stopped, on the image the core built for them), so a decoder left
+#: running is not reported as tampering, which would freeze installs and
+#: updates until an admin cleared it (security review R7F-PLUGRUN-5).
+#: Cleared when a later uninstall or install of the slug removes them.
+LEFT_BEHIND: set[str] = set()
+
+
 async def forget(slug: str) -> None:
     """The plugin was uninstalled: its containers and image go."""
     await stop_for(slug)
+    failed = False
     for name in container_names(slug):
         try:
             await remove_container(name)
         except (DockerFailed, OSError) as e:
+            failed = True
             log.warning("plugin %s: %s", slug, e)
+    if failed:
+        LEFT_BEHIND.add(slug)
+    else:
+        LEFT_BEHIND.discard(slug)
     try:
         await remove_image(slug)
     except (DockerFailed, OSError) as e:

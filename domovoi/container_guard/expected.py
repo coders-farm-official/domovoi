@@ -268,7 +268,8 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
 
 # ─── plugins' decode-only containers ──────────────────────────────────────
 
-def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None]) -> list[Expected]:
+def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None],
+                         left_behind: Iterable[str] = ()) -> list[Expected]:
     """One per container slot of each installed plugin with an
     ``[isolated]`` decoder (domovoi/plugins_runtime/isolated.py: one
     container per friend, ``domovoi-plugin-dec-<slug>-<n>``). The core
@@ -278,22 +279,33 @@ def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None]) 
     :func:`domovoi.container_guard.engine.note_decoder_image`, recorded
     before the first run), and nothing else may wear the names. Any other
     running container under the prefix is tampering (``detect``). An
-    installer hold on the plugin holds them too."""
+    installer hold on the plugin holds them too.
+
+    ``left_behind``: slugs of plugins uninstalled in this process whose
+    containers Docker failed to remove (isolated.LEFT_BEHIND). Their slots
+    stay expected the same way, so a leftover running the core's own image
+    is not tampering (R7F-PLUGRUN-5); another image under the name still
+    is."""
     from domovoi.container_guard.model import DECODER_CONTAINER_PREFIX, DECODER_SLOTS
 
     out: list[Expected] = []
+    wanted: list[tuple[str, str]] = []
     for row in rows:
         manifest = getattr(row, "manifest", None) or {}
         if not isinstance(manifest.get("isolated"), dict) or getattr(row, "status", "") == "uninstalled":
             continue
-        slug = row.slug
+        wanted.append((row.slug, getattr(row, "name", row.slug)))
+    for slug in sorted(set(left_behind)):
+        if all(slug != w for w, _ in wanted):
+            wanted.append((slug, slug))
+    for slug, name in wanted:
         for slot in range(DECODER_SLOTS):
             out.append(
                 Expected(
                     name=f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}",
                     owner="core",
                     role="plugin-decoder",
-                    label=f"a decoder of the {getattr(row, 'name', slug)} plugin",
+                    label=f"a decoder of the {name} plugin",
                     state=STOPPED,
                     required=False,
                     image_ref=f"{DECODER_CONTAINER_PREFIX}{slug}:latest",

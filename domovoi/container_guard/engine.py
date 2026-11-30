@@ -935,15 +935,19 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     plugin_rows = await reg.list_plugins()
     # Plugins' decode-only containers: the core's own, before the plugins'
     # declared ones (the first claim wins).
+    from domovoi.plugins_runtime import isolated as _isolated
+
+    left_behind = sorted(_isolated.LEFT_BEHIND)
     decoder_slugs = [r.slug for r in plugin_rows
                      if isinstance((getattr(r, "manifest", None) or {}).get("isolated"), dict)]
+    decoder_slugs += [s_ for s_ in left_behind if s_ not in decoder_slugs]
     decoder_ids: dict[str, str | None] = {}
     if decoder_slugs:
         async with guard.session_factory() as s:
             for slug in decoder_slugs:
                 b = await store.get_baseline(s, DECODER_BASELINE_PREFIX + slug)
                 decoder_ids[slug] = (b or {}).get("value") or None
-    exp.add(decoder_expectations(plugin_rows, decoder_ids))
+    exp.add(decoder_expectations(plugin_rows, decoder_ids, left_behind))
     expected, names, unwatched = await plugin_expectations(
         plugin_rows, dict(LOADER.loaded),
         pending_restart=set(LOADER.pending_restart),

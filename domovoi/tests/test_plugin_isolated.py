@@ -1192,6 +1192,45 @@ def test_an_unexpected_decoder_container_is_tampering(name) -> None:
     assert [(f.cls, f.kind, f.container) for f in det.findings] == [(TAMPER, "unknown", name)]
 
 
+def test_a_decoder_left_running_by_a_failed_uninstall_is_not_tampering() -> None:
+    """R7F-PLUGRUN-5: the plugin's row is gone, Docker failed to remove its
+    decoder. On the image the core built it is a leftover, not tampering
+    (which would freeze installs and updates); another image still is."""
+    built = "sha256:" + "1" * 64
+    exp = gx.ExpectedSet()
+    exp.add(gx.decoder_expectations([], {"games": built}, ["games"]))
+    name = iso.container_name("games", 0)
+    now = 1_800_000_000.0
+    assert detect(exp, _view(name, built), now_wall=now, boot_wall=now - 3600).findings == []
+    swapped = detect(exp, _view(name, "sha256:" + "2" * 64), now_wall=now, boot_wall=now - 3600)
+    assert [(f.cls, f.kind, f.container) for f in swapped.findings] == [(TAMPER, "image", name)]
+    # Never twice for a slug that still has its row.
+    assert len(gx.decoder_expectations([_row("games")], {"games": built}, ["games"])) == DECODER_SLOTS
+
+
+async def test_a_failed_removal_at_uninstall_is_remembered(monkeypatch) -> None:
+    calls = {"fail": True}
+
+    async def remove(name):
+        if calls["fail"]:
+            raise iso.DockerFailed("timed out")
+
+    async def no_image(slug):
+        return None
+
+    monkeypatch.setattr(iso, "remove_container", remove)
+    monkeypatch.setattr(iso, "remove_image", no_image)
+    iso.LEFT_BEHIND.discard("games")
+    try:
+        await iso.forget("games")
+        assert "games" in iso.LEFT_BEHIND
+        calls["fail"] = False
+        await iso.forget("games")
+        assert "games" not in iso.LEFT_BEHIND
+    finally:
+        iso.LEFT_BEHIND.discard("games")
+
+
 def test_an_installer_hold_holds_the_decoder() -> None:
     from domovoi.container_guard import holds
 
