@@ -204,6 +204,65 @@ class SinkStream:
             log.info("debug sink: wrote %s (%.2f s)", self.path, self.frames / max(1, self.samplerate))
 
 
+class CallbackSinkStream:
+    """A stand-in for a callback-driven ``sounddevice.OutputStream`` (the
+    synced room player): a thread pulls one block every block's worth of
+    time from ``callback(outdata, frames, time_info, status)`` and sends it
+    to the sink (dropped, or one WAV file), never to the speakers."""
+
+    def __init__(self, spec: str, *, samplerate: int, channels: int = 2, dtype: str = "int16",
+                 blocksize: int = 0, callback: Callable[..., Any] | None = None,
+                 label: str = "room", **_ignored: Any) -> None:
+        if callback is None:
+            raise ValueError("the callback sink needs a callback")
+        self.samplerate = int(samplerate)
+        self.channels = int(channels)
+        self.blocksize = int(blocksize) or max(1, self.samplerate // 50)
+        self.latency = 0.0
+        self._callback = callback
+        self._sink = SinkStream(spec, samplerate=samplerate, channels=channels, dtype=dtype, label=label)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._sink.start()
+        self._thread = threading.Thread(target=self._run, name="debug-room-sink", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        import numpy as np
+
+        class _Times:
+            currentTime = 0.0
+            outputBufferDacTime = 0.0
+
+        times = _Times()
+        while not self._stop.is_set():
+            out = np.zeros((self.blocksize, self.channels), dtype=np.int16)
+            now = time.monotonic()
+            times.currentTime = now
+            times.outputBufferDacTime = now
+            self._callback(out, self.blocksize, times, None)
+            self._sink.write(out.tobytes())     # paced like a device
+
+    def _halt(self) -> None:
+        self._stop.set()
+        t, self._thread = self._thread, None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=2)
+
+    def stop(self) -> None:
+        self._halt()
+
+    def abort(self) -> None:
+        self._halt()
+
+    def close(self) -> None:
+        self._halt()
+        self._sink.close()
+
+
 # ─── what the engine and the players call ─────────────────────────────────
 
 _warned_sink = False
@@ -229,3 +288,16 @@ def output_stream(sd: Any, *, label: str = "speech", **kwargs: Any) -> Any:
         _warned_sink = True
         log.warning("DEBUG AUDIO SINK in use (%s=%s): nothing plays through the speakers", SINK_ENV, spec)
     return SinkStream(spec, label=label, **kwargs)
+
+
+def callback_output_stream(*, label: str = "room", **kwargs: Any) -> Any:
+    """The sink stand-in for a callback-driven output stream, when
+    :data:`SINK_ENV` is set; ``None`` when it isn't (open the real one)."""
+    global _warned_sink
+    spec = sink_spec()
+    if spec is None:
+        return None
+    if not _warned_sink:
+        _warned_sink = True
+        log.warning("DEBUG AUDIO SINK in use (%s=%s): nothing plays through the speakers", SINK_ENV, spec)
+    return CallbackSinkStream(spec, label=label, **kwargs)

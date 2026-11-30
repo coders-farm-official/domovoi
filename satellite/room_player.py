@@ -54,6 +54,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from satellite import debug_audio
 from satellite.room_calibration import Calibrator
 
 log = logging.getLogger("satellite.room_player")
@@ -645,6 +646,23 @@ class Output:
             pass
 
     def open(self) -> bool:
+        # The test-only debug sink (satellite/debug_audio.py) stands in for
+        # the speakers here too, as for the rest of the satellite's audio:
+        # PortAudio is never loaded and nothing plays out loud.
+        sink = debug_audio.callback_output_stream(
+            samplerate=RATE, channels=2, dtype="int16",
+            blocksize=RATE * BLOCK_MS // 1000, callback=self._callback, label="room",
+        )
+        if sink is not None:
+            self.rate, self.factor, self.channels = RATE, 1, 2
+            self._dec = None
+            self._dac.reset()
+            self._consumed = 0
+            self.player.restart_position()
+            self.stream = sink
+            sink.start()
+            log.info("room audio: debug sink open at %d Hz, 2 channels", RATE)
+            return True
         sd = self._sounddevice()
         self._wasapi_default(sd)
         info = self._device_info(sd)
