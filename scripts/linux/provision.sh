@@ -535,6 +535,8 @@ fi
 # and apply-update.sh carry the same line): an offline kit's signed release
 # manifest is held to it before anything from the kit is used
 # (kit_release_check). The test harness alone may name its own, above.
+# Harness variables, all three needed: DOMOVOI_PROVISION_TEST_HARNESS=1,
+# DOMOVOI_PROVISION_ROOT, then DOMOVOI_TEST_RELEASE_KEY.
 RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
 RELEASE_KEY=${RELEASE_KEY_TEST:-$RELEASE_KEY}
 export LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive
@@ -5708,11 +5710,20 @@ kit_image_store() {
   [[ $st == *io.containerd.snapshotter* ]] && return 0
   die "Docker on this computer keeps images in its older image store, where the offline kit's images lose the digests this release pins (they are checked by digest). Turn on Docker's containerd image store (\"features\": {\"containerd-snapshotter\": true} in /etc/docker/daemon.json, then sudo systemctl restart docker), then run this again. A new Docker 29 uses it already."
 }
+# kit_mpd_name REFS WANT: the kit's music player component. kit.json is
+# the stick's unsigned word, so the name is held to this house's music
+# player tag WANT or the shape domovoi-mpd:<tag>, never "the first image the
+# compose file doesn't pin" (review round 7, M2): a component named
+# domovoi-wake-trainer:latest, or anything else, is not it.
 kit_mpd_name() {
-  local refs=$1 name
+  local refs=$1 want=$2 name
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    printf '%s\n' "$refs" | grep -qxF -- "$name" || { printf '%s' "$name"; return 0; }
+    if printf '%s\n' "$refs" | grep -qxF -- "$name"; then continue; fi
+    if [ "$name" = "$want" ] || [[ $name =~ ^domovoi-mpd:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+      printf '%s' "$name"
+      return 0
+    fi
   done < <(kit_py names container-image)
   return 1
 }
@@ -5725,7 +5736,7 @@ kit_mpd_name() {
 # scripts/linux/apply-update.sh has the same check). Status 0 when all are;
 # 1, the others printed, when one isn't; 2 when it can't be read.
 ARCHIVE_NAMES_PY='# domovoi:archive-names
-import json, sys, tarfile
+import json, posixpath, sys, tarfile
 def norm(n):
     for p in ("docker.io/library/", "docker.io/", "library/"):
         if n.startswith(p):
@@ -5737,7 +5748,16 @@ names = set()
 try:
     with tarfile.open(sys.argv[1]) as t:
         for m in t:
-            base = m.name[2:] if m.name.startswith("./") else m.name
+            raw = m.name
+            base = posixpath.normpath(raw)
+            # Every entry, whatever its spelling: no absolute path, no "..",
+            # and no old-format "repositories" file (it names images too).
+            if raw.startswith("/") or base == ".." or base.startswith("../") or "/../" in "/" + raw + "/":
+                print("(an entry outside the archive: %s)" % raw[:80])
+                sys.exit(1)
+            if posixpath.basename(base) == "repositories":
+                print("(an old-format repositories file)")
+                sys.exit(1)
             if base not in ("manifest.json", "index.json"):
                 continue
             if not m.isfile() or m.size > 4 * 1024 * 1024:
@@ -5757,19 +5777,47 @@ except (OSError, ValueError, AttributeError, TypeError, tarfile.TarError):
 bad = sorted(n for n in names if not isinstance(n, str) or (norm(n) != want and n != tag))
 for n in bad:
     print(n)
-sys.exit(1 if bad else 0)
+if not names:
+    print("(no name at all)")
+sys.exit(1 if bad or not names else 0)
 '
 # kit_load_image NAME: every archive of the kit's component NAME, each read
 # first (ARCHIVE_NAMES_PY: only NAME, its digest dropped), then loaded.
+# kit_image_tags: every REPO:TAG Docker holds and its image ID, "TAG ID" a
+# line. kit_undo_extra_tags BEFORE WANT: after a load, any tag added or
+# moved other than WANT is put back (removed, or back on its earlier image)
+# and logged: the second guard behind ARCHIVE_NAMES_PY (review round 7, M1;
+# scripts/linux/apply-update.sh has the same two).
+kit_image_tags() {
+  as_svc docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null \
+    | grep -v '^<none>' | sort || true
+}
+kit_undo_extra_tags() {
+  local before=$1 want=${2#docker.io/library/} tag id old
+  while read -r tag id; do
+    [ -n "$tag" ] && [ "${tag#docker.io/library/}" != "$want" ] || continue
+    old=$(printf '%s\n' "$before" | awk -v t="$tag" '$1 == t { print $2; exit }')
+    [ "$old" != "$id" ] || continue
+    if [ -n "$old" ]; then
+      as_svc docker tag "$old" "$tag" >/dev/null 2>&1 || true
+      warn "the offline kit's image archive moved $tag: put back on ${old:0:19}"
+    else
+      as_svc docker rmi "$tag" >/dev/null 2>&1 || true
+      warn "the offline kit's image archive added $tag: removed"
+    fi
+  done < <(kit_image_tags)
+}
 kit_load_image() {
-  local name=$1 p f out
+  local name=$1 p f out before
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     f=$(kit_stage "$p")
     out=$("$KIT_PY" -I -c "$ARCHIVE_NAMES_PY" "$f" "${name%@*}" 2>/dev/null) \
-      || die "The offline kit's $p would load more than ${name%@*}${out:+ (also: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200))}, or can't be read, so nothing was loaded: the stick was changed or damaged; make the kit again"
+      || die "The offline kit's $p is not just ${name%@*}${out:+ (it names: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200))}, or can't be read, so nothing was loaded: the stick was changed or damaged; make the kit again"
+    before=$(kit_image_tags)
     out=$(as_svc docker load -i "$f" 2>&1) || die "docker load of the offline kit's $p failed: $(printf '%s' "$out" | tail -n 1)"
     log "docker load $p: $(printf '%s' "$out" | tr '\n' ' ')"
+    kit_undo_extra_tags "$before" "${name%@*}"
     rm -f -- "$f"
   done < <(kit_py files container-image "$name")
 }
@@ -5796,8 +5844,8 @@ kit_images() {
 kit_mpd_image() {
   local tag loaded name comp
   tag=$(mpd_tag)
-  comp=$(kit_mpd_name "$(compose_refs "${DB_SERVICES[@]}")") \
-    || die "The offline kit has no music player image (images/), and without internet it can't be built here: make the kit again"
+  comp=$(kit_mpd_name "$(compose_refs "${DB_SERVICES[@]}")" "$tag") \
+    || die "The offline kit has no music player image named $tag or domovoi-mpd:<tag> (images/), and without internet it can't be built here: make the kit again"
   name=$comp
   [[ $name == *:* ]] || name=$name:latest
   kit_load_image "$comp" >&2

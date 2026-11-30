@@ -239,9 +239,12 @@ def image_verdict(e: Expected, obs: Observed, view: DockerView) -> str:
             return OK
         return FOREIGN
     if e.recorded_only:
-        # Nothing on record: no image is the one the core built, whatever
-        # its tag says (review round 7, G1).
-        return FOREIGN
+        # Nothing on record yet (a house from before the record): no data,
+        # no finding, and the tag never stands in for the record. The
+        # runtime records what it runs at its next start (tor_runtime /
+        # listener_runtime ensure_image); from then on only that ID passes
+        # (review round 7, G1).
+        return NO_DATA
     if not (e.image_digests or e.image_ref):
         return OK
     if e.image_digests and obs.image_id in e.image_digests:

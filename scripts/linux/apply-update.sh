@@ -318,7 +318,9 @@ fi
 # Domovoi's release key (windows/installer/release-signing.pub; install.sh
 # carries the same line): what root holds an offline kit's signed release
 # manifest to before it uses anything from the kit (offline_verify_release).
-# The test harness alone may name its own (DOMOVOI_TEST_RELEASE_KEY).
+# The test harness alone may name its own. Harness variables, all three
+# needed: DOMOVOI_PROVISION_TEST_HARNESS=1 and DOMOVOI_PROVISION_ROOT (which
+# set TEST_ROOT above), then DOMOVOI_TEST_RELEASE_KEY.
 RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
 if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]; then RELEASE_KEY=$DOMOVOI_TEST_RELEASE_KEY; fi
 # The root-owned verifier domovoi-update.service runs (install-update-unit.sh
@@ -3599,7 +3601,7 @@ compose_pin_archives() {
 # docker.io/library/ spelling or the bare tag allowed). Status 0 when they
 # all are; 1, the others printed, when one isn't; 2 when it can't be read.
 ARCHIVE_NAMES_PY='
-import json, sys, tarfile
+import json, posixpath, sys, tarfile
 def norm(n):
     for p in ("docker.io/library/", "docker.io/", "library/"):
         if n.startswith(p):
@@ -3611,7 +3613,16 @@ names = set()
 try:
     with tarfile.open(sys.argv[1]) as t:
         for m in t:
-            base = m.name[2:] if m.name.startswith("./") else m.name
+            raw = m.name
+            base = posixpath.normpath(raw)
+            # Every entry, whatever its spelling: no absolute path, no "..",
+            # and no old-format "repositories" file (it names images too).
+            if raw.startswith("/") or base == ".." or base.startswith("../") or "/../" in "/" + raw + "/":
+                print("(an entry outside the archive: %s)" % raw[:80])
+                sys.exit(1)
+            if posixpath.basename(base) == "repositories":
+                print("(an old-format repositories file)")
+                sys.exit(1)
             if base not in ("manifest.json", "index.json"):
                 continue
             if not m.isfile() or m.size > 4 * 1024 * 1024:
@@ -3631,7 +3642,9 @@ except (OSError, ValueError, AttributeError, TypeError, tarfile.TarError):
 bad = sorted(n for n in names if not isinstance(n, str) or (norm(n) != want and n != tag))
 for n in bad:
     print(n)
-sys.exit(1 if bad else 0)
+if not names:
+    print("(no name at all)")
+sys.exit(1 if bad or not names else 0)
 '
 archive_names_only() {
   local out rc=0
@@ -3642,10 +3655,37 @@ archive_names_only() {
   out=$(timeout -k 5 600 python3 -I -c "$ARCHIVE_NAMES_PY" "$1" "$2" 2>/dev/null) || rc=$?
   case $rc in
     0) return 0 ;;
-    1) echo "the offline kit's ${1##*/} would also load $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)(not only $2): refused, nothing loaded" ;;
+    1) echo "the offline kit's ${1##*/} is not just $2 (it names: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)): refused, nothing loaded" ;;
     *) echo "the offline kit's ${1##*/} is not an image archive this update can read: refused, nothing loaded" ;;
   esac
   return 1
+}
+
+# image_tags: every REPO:TAG Docker holds and its image ID, one "TAG ID" a
+# line (nothing when Docker can't say).
+image_tags() {
+  docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null \
+    | grep -v '^<none>' | sort || true
+}
+
+# undo_extra_tags BEFORE WANT: after a docker load, any tag the load added
+# or moved other than WANT (REPO:TAG) is put back (removed when new, back
+# on its earlier image when moved), each named: the second guard behind
+# archive_names_only, whatever the archive's layout hid (review round 7, M1).
+undo_extra_tags() {
+  local before=$1 want=${2#docker.io/library/} tag id old
+  while read -r tag id; do
+    [ -n "$tag" ] && [ "${tag#docker.io/library/}" != "$want" ] || continue
+    old=$(printf '%s\n' "$before" | awk -v t="$tag" '$1 == t { print $2; exit }')
+    [ "$old" != "$id" ] || continue
+    if [ -n "$old" ]; then
+      docker tag "$old" "$tag" >/dev/null 2>&1 || true
+      echo "the offline kit's archive moved $tag: put back on ${old:0:19}"
+    else
+      docker rmi "$tag" >/dev/null 2>&1 || true
+      echo "the offline kit's archive added $tag: removed"
+    fi
+  done < <(image_tags)
 }
 
 # offline_load_images: docker load of the image archives the kit sent that
@@ -3656,7 +3696,7 @@ archive_names_only() {
 # archive is offline_mpd_image's (loaded with the services stopped). Then,
 # when the compose file's pins moved, every image it pins must be here.
 offline_load_images() {
-  local f base line name ref pins
+  local f base line name ref pins before
   local -a missing=()
   pins=$(compose_pin_archives)
   for f in "$OFFLINE_STAGE"/images/*.tar; do
@@ -3672,7 +3712,9 @@ offline_load_images() {
     ref=$(printf '%s' "$line" | cut -d' ' -f3)
     archive_names_only "$f" "$name" || return 1
     echo "docker load $base"
+    before=$(image_tags)
     docker load -q -i "$f" || { echo "docker load of $base failed"; return 1; }
+    undo_extra_tags "$before" "$name"
     docker image inspect "$ref" >/dev/null 2>&1 \
       || { echo "the offline kit's $base is not the image this release pins ($ref)"; return 1; }
   done
@@ -3756,7 +3798,7 @@ drop_venv_snapshot() {
 # loaded and recorded for the container guard. In the rollback, the kept
 # one goes back under MPD_TAG.
 offline_mpd_image() {
-  local id
+  local id before
   MPD_KEEP_TAG=${MPD_TAG%%:*}:before-offline-kit
   rm -f "$MPD_RECORD"
   MPD_RECORD_STATE=""
@@ -3774,7 +3816,9 @@ offline_mpd_image() {
     # house's names.
     archive_names_only "$OFFLINE_MPD_TAR" "$MPD_TAG" || return 1
     if docker image inspect "$MPD_TAG" >/dev/null 2>&1; then docker tag "$MPD_TAG" "$MPD_KEEP_TAG" || return 1; fi
+    before=$(image_tags)
     docker load -q -i "$OFFLINE_MPD_TAR" || { echo "docker load of the kit's music player image failed"; return 1; }
+    undo_extra_tags "$before" "$MPD_TAG"
     echo "the music player image from the offline kit (built by the house that made the kit)"
   fi
   id=$(docker image inspect -f '{{.Id}}' "$MPD_TAG" 2>/dev/null | tr -d '[:space:]') || id=""

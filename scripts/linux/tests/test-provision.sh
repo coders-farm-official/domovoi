@@ -401,9 +401,12 @@ c = [
               [Source("images/postgres.tar", b"postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d\n")]),
     Component("container-image", "flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949", "x", "Apache-2.0",
               [Source("images/flyway.tar", b"flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949\n")]),
-    Component("container-image", "domovoi-mpd:latest", "x", "LicenseRef-distro-archive",
-              [Source("images/domovoi-mpd_latest.tar",
-                      b"domovoi-mpd:latest\n" + (b"domovoi-tor:latest\n" if " evil-mpd " in opts else b""))]),
+    *([Component("container-image", "domovoi-wake-trainer:latest", "x", "LicenseRef-distro-archive",
+                 [Source("images/domovoi-wake-trainer_latest.tar", b"domovoi-wake-trainer:latest\n")])]
+      if " evil-mpd-name " in opts else
+      [Component("container-image", "domovoi-mpd:latest", "x", "LicenseRef-distro-archive",
+                 [Source("images/domovoi-mpd_latest.tar",
+                         b"domovoi-mpd:latest\n" + (b"domovoi-tor:latest\n" if " evil-mpd " in opts else b""))])]),
     Component("release", "Domovoi Setup", "9.9.9", "MIT",
               [Source("release/" + p.name, p) for p in sorted((work / "kit-release").iterdir())],
               pinned_by="the release's signed manifest"),
@@ -6147,6 +6150,18 @@ case_kit_music_player_with_another_name_stops() {
   end_case
 }
 
+# The stick doesn't choose the music player's name (review round 7, M2): a
+# kit whose only unpinned image is domovoi-wake-trainer:latest has no music
+# player, and the install stops before loading it.
+case_kit_music_player_named_by_the_stick_stops() {
+  kit_case kit_music_player_named_by_the_stick_stops evil-mpd-name || return 0
+  run_prov --offline-kit "$KIT" --internet never --timezone Etc/UTC
+  check "stopped" eq "$RC" 1
+  check "says there is no music player image" said "has no music player image named domovoi-mpd:latest or domovoi-mpd:<tag>"
+  check "never loaded" absent "$STATE/images/domovoi-wake-trainer_latest"
+  end_case
+}
+
 case_kit_damaged_file_stops() {
   kit_case kit_damaged_file_stops || return 0
   printf 'X' >>"$KIT/ollama/ollama-linux-amd64.tar.zst"
@@ -6440,6 +6455,7 @@ CASES=(
   case_kit_model_not_the_pinned_build_stops
   case_kit_not_signed_by_the_release_key_stops
   case_kit_music_player_with_another_name_stops
+  case_kit_music_player_named_by_the_stick_stops
   case_kit_damaged_file_stops
   case_kit_download_path_stops_loudly
   case_kit_without_the_wake_word_warns

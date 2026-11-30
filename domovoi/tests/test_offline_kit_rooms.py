@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -783,6 +784,43 @@ def test_the_pi_card_cache_takes_only_files_a_pin_in_the_release_covers(room_hom
         assert name in refused, name
     assert "no lock in this release allows it" in refused and "no pin in a Domovoi release" in refused
     assert "pi" not in doc["missing"]
+
+
+def test_the_xvf_tool_goes_in_from_a_read_only_stage(room_home, tmp_path, offline, monkeypatch):
+    """Review round 7, M3: an update's stage is root's copy, read-only to
+    the service user kit_rooms runs as. Nothing is created or moved inside
+    it (here: any attempt raises, as a read-only folder would), and the
+    pinned XVF3800 tool still goes in."""
+    import os
+
+    stage = _pi_stage(tmp_path)
+    inside = str(stage.resolve())
+    real_mkdir, real_mkdtemp, real_replace = Path.mkdir, tempfile.mkdtemp, os.replace
+
+    def guarded(path) -> None:
+        if str(Path(path).resolve()).startswith(inside):
+            raise PermissionError(13, "read-only stage", str(path))
+
+    def mkdir(self, *a, **k):
+        guarded(self)
+        return real_mkdir(self, *a, **k)
+
+    def mkdtemp(*a, **k):
+        guarded(k.get("dir") or tempfile.gettempdir())
+        return real_mkdtemp(*a, **k)
+
+    def replace(src, dst):
+        guarded(src)
+        guarded(dst)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(os, "replace", replace)
+    doc = kit_rooms.install(stage, version=VERSION, includes=["rooms"], code_dir=room_home, commit=COMMIT)
+    assert fetchers.verify_xvf_host_tree(media_cache.CACHE_ROOT / "xvf_host") is None, doc
+    assert not any(p.name.startswith(".xvf_host-check") for p in media_cache.CACHE_ROOT.iterdir())
+    assert sorted(p.name for p in (media_cache.CACHE_ROOT / "wheels" / "3.13").iterdir()) == [PI_WHL_NAME, PI_PIP_NAME]
 
 
 def test_a_tampered_xvf_host_is_refused_whole(room_home, tmp_path, offline):

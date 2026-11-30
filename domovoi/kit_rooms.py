@@ -76,6 +76,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -275,9 +276,10 @@ def _pi_cache(rep: _Report, root: Path, code_dir: Path) -> int:
     if xvf:
         # Both files, each its pin, or neither: the tool loads the map
         # beside it, so a lone or stale half is no good either.
-        tmp = root / ".xvf_host-check"
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir()
+        # Checked in a folder of this server's own cache: the stage can be
+        # root's read-only copy (an update from a kit, apply-update.sh).
+        cache.CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=".xvf_host-check-", dir=cache.CACHE_ROOT))
         try:
             for name, src in xvf.items():
                 shutil.copyfile(src, tmp / name)

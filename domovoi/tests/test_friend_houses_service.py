@@ -355,8 +355,9 @@ def test_the_guard_expects_tor_running_only_when_wanted() -> None:
 def test_a_same_tag_image_the_house_didn_t_build_is_flagged() -> None:
     """Review round 7, container guard G1: Tor and the listener pass only
     with the image ID the core built and recorded; a same-tag image with
-    another ID is tampering, and with nothing on record the tag never
-    stands in for the record (a kit stick's domovoi-tor:latest)."""
+    another ID is tampering; with nothing on record yet it is "no data"
+    (the runtime records what it runs at its next start), never passed by
+    its tag."""
     from domovoi.container_guard import detect
     from domovoi.container_guard.expected import listener_expectation
     from domovoi.container_guard.model import DockerView, Observed
@@ -368,23 +369,31 @@ def test_a_same_tag_image_the_house_didn_t_build_is_flagged() -> None:
         planted = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
                            image_id="sha256:planted")
         assert detect.image_verdict(make("sha256:built"), planted, view) == detect.FOREIGN
-        assert detect.image_verdict(make(None), planted, view) == detect.FOREIGN, "no tag fallback"
+        assert detect.image_verdict(make(None), planted, view) == detect.NO_DATA, "no tag fallback, no finding"
         built = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
                          image_id="sha256:built")
         assert detect.image_verdict(make("sha256:built"), built, view) == detect.OK
 
 
-async def test_tor_runs_only_the_image_this_house_built(monkeypatch) -> None:
-    """ensure_image reuses the image under domovoi-tor:latest only when it is
-    the one recorded for the guard; another (loaded from a kit, say) is
-    rebuilt, and the rebuild is what gets recorded."""
+@pytest.mark.parametrize("which", ["tor", "listener"])
+async def test_only_the_recorded_image_runs_and_a_house_without_a_record_adopts_once(monkeypatch, which) -> None:
+    """ensure_image (Tor and the listener): the image under the tag is
+    reused when it is the recorded one; with no record at all it is adopted
+    once (recorded, logged, never rebuilt: a rebuild pulls, which an offline
+    house can't); one that differs from a record is rebuilt, and the
+    rebuild is what gets recorded (review round 7, G1)."""
     from datetime import datetime, timezone
 
+    from domovoi.container_guard import engine as guard_engine
+    from domovoi.friend_houses import listener_runtime as lrt
+
+    mod, note_name = (rt, "note_tor_image") if which == "tor" else (lrt, "note_listener_image")
     built, noted = [], []
-    fresh = rt.ImageInfo("sha256:planted", rt.dockerfile_sha(), datetime.now(timezone.utc))
+    label = rt.dockerfile_sha() if which == "tor" else lrt.build_sha(lrt.context_tar())
+    current = mod.ImageInfo("sha256:current", label, datetime.now(timezone.utc))
 
     async def image_info():
-        return fresh
+        return current
 
     async def build_image():
         built.append(1)
@@ -393,24 +402,23 @@ async def test_tor_runs_only_the_image_this_house_built(monkeypatch) -> None:
     async def note(image_id):
         noted.append(image_id)
 
-    from domovoi.container_guard import engine as guard_engine
+    monkeypatch.setattr(mod, "image_info", image_info)
+    monkeypatch.setattr(mod, "build_image", build_image)
+    monkeypatch.setattr(guard_engine, note_name, note)
+    assert current.stale() is None
 
-    monkeypatch.setattr(rt, "image_info", image_info)
-    monkeypatch.setattr(rt, "build_image", build_image)
-    monkeypatch.setattr(guard_engine, "note_tor_image", note)
+    def recorded(value):
+        async def read():
+            return value
+        monkeypatch.setattr(mod, "_recorded", read)
 
-    async def recorded_other():
-        return "sha256:built"
-
-    monkeypatch.setattr(rt, "_recorded", recorded_other)
-    assert await rt.ensure_image() == "sha256:rebuilt" and built and noted == ["sha256:rebuilt"]
-
-    async def recorded_same():
-        return "sha256:planted"
-
-    built.clear()
-    monkeypatch.setattr(rt, "_recorded", recorded_same)
-    assert await rt.ensure_image() == "sha256:planted" and not built
+    recorded("sha256:current")
+    assert await mod.ensure_image() == "sha256:current" and not built and not noted
+    recorded(None)
+    assert await mod.ensure_image() == "sha256:current" and not built and noted == ["sha256:current"]
+    noted.clear()
+    recorded("sha256:other")
+    assert await mod.ensure_image() == "sha256:rebuilt" and built and noted == ["sha256:rebuilt"]
 
 
 @linux_only

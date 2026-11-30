@@ -5974,6 +5974,7 @@ CASES=(
   case_offline_kit_loads_only_the_pinned_images
   case_offline_kit_image_with_another_name_refuses_the_run
   case_offline_kit_needs_root_s_own_release_check
+  case_offline_kit_image_hiding_its_names_refuses_the_run
 )
 
 # An update from an offline kit (1.5.0, P5): the core uploaded the kit into
@@ -6080,7 +6081,36 @@ case_offline_kit_image_with_another_name_refuses_the_run() {
   offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16 domovoi-mpd:latest
   OFFLINE_KIT_DIR=$kit run_update
   check "status aborted" eq "$(field status)" '"aborted"'
-  check "names the other name" eq "$(field error | grep -c "would also load domovoi-mpd:latest")" 1
+  check "names the other name" eq "$(field error | grep -c "is not just postgres:16 (it names: domovoi-mpd:latest")" 1
+  check "nothing loaded" not_called "docker load"
+  check "nothing stopped" not_called "systemctl stop"
+  end_case
+}
+
+# An archive that hides a second manifest behind x/../ (or names images in
+# an old-format repositories file) is refused before docker load (review
+# round 7, M1).
+case_offline_kit_image_hiding_its_names_refuses_the_run() {
+  new_case offline_kit_image_hiding_its_names_refuses_the_run
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit with a hidden name")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  python3 -I -c 'import io, json, sys, tarfile
+def add(t, name, doc):
+    data = json.dumps(doc).encode()
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    t.addfile(info, io.BytesIO(data))
+with tarfile.open(sys.argv[1], "w") as t:
+    add(t, "manifest.json", [{"Config": "c.json", "RepoTags": ["postgres:16"], "Layers": []}])
+    add(t, "x/../manifest.json", [{"Config": "c.json", "RepoTags": ["domovoi-tor:latest"], "Layers": []}])' \
+    "$kit/files/images/postgres_16.tar"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "says it is not just the pinned image" eq "$(field error | grep -c "is not just postgres:16")" 1
   check "nothing loaded" not_called "docker load"
   check "nothing stopped" not_called "systemctl stop"
   end_case

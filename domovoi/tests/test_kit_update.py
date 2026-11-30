@@ -766,7 +766,7 @@ def test_an_update_from_a_kit_loads_only_the_images_the_compose_file_pins(tmp_pa
     log.unlink()
     _image_tar(stage / "images" / "postgres_16.tar", ["postgres:16", "domovoi-mpd:latest"])
     r = _run_bash(_load_images_body(tmp_path, stage, log), tmp_path)
-    assert "rc=1" in r.stdout and "would also load domovoi-mpd:latest" in r.stdout, r.stdout + r.stderr
+    assert "rc=1" in r.stdout and "is not just postgres:16 (it names: domovoi-mpd:latest" in r.stdout, r.stdout + r.stderr
     assert not log.exists() or "docker load" not in log.read_text(encoding="utf-8")
     # Not an archive at all: refused too.
     (stage / "images" / "postgres_16.tar").write_bytes(b"not a tar")
@@ -844,6 +844,126 @@ def test_root_checks_the_kit_s_release_signature_before_using_it():
     pub = (REPO / "windows" / "installer" / "release-signing.pub").read_text(encoding="ascii").split()
     assert key.split() == pub[:2], "the release key root holds is the repository's"
     assert 'if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]' in text, "only the harness may swap it"
+
+
+def _raw_tar(path: Path, members: dict[str, bytes]) -> None:
+    """A tar with exactly these member names (no normalising)."""
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w") as t:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+
+
+def _names_check(script: Path, tar: Path, want: str) -> tuple[int, str]:
+    """ARCHIVE_NAMES_PY of ``script`` run on ``tar`` (this Python, -I)."""
+    import sys
+
+    text = script.read_text(encoding="utf-8")
+    code = re.search(r"^ARCHIVE_NAMES_PY='(?:# domovoi:archive-names)?\n(.*?)^'\n", text, re.M | re.S).group(1)
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(tar), want], capture_output=True, text=True,
+                       timeout=60)
+    return r.returncode, r.stdout
+
+
+@pytest.mark.parametrize("script", ["apply-update.sh", "provision.sh"])
+@pytest.mark.parametrize("case", ["dotdot", "absolute", "repositories", "no-names", "nested-repositories"])
+def test_an_archive_that_hides_its_names_is_refused(tmp_path, script, case):
+    """Review round 7, M1: the name check reads every entry by its
+    normalised name. An entry that leaves the archive, an old-format
+    ``repositories`` file (it names images too) and an archive naming no
+    image at all are refused; ``x/../manifest.json`` is read as the
+    manifest it is."""
+    good = json.dumps([{"Config": "c.json", "RepoTags": ["postgres:16"], "Layers": []}]).encode()
+    evil = json.dumps([{"Config": "c.json", "RepoTags": ["domovoi-tor:latest"], "Layers": []}]).encode()
+    members = {
+        "dotdot": {"manifest.json": good, "x/../manifest.json": evil},
+        "absolute": {"manifest.json": good, "/etc/evil": b"x"},
+        "repositories": {"repositories": b'{"domovoi-tor": {"latest": "abc"}}'},
+        "no-names": {"blobs/sha256/aa": b"layer"},
+        "nested-repositories": {"manifest.json": good, "./repositories": b"{}"},
+    }[case]
+    tar = tmp_path / "postgres_16.tar"
+    _raw_tar(tar, members)
+    rc, out = _names_check(REPO / "scripts" / "linux" / script, tar, "postgres:16")
+    assert rc == 1, (rc, out)
+    _raw_tar(tar, {"manifest.json": good, "./blobs/sha256/aa": b"layer"})
+    assert _names_check(REPO / "scripts" / "linux" / script, tar, "postgres:16")[0] == 0
+
+
+def test_a_load_that_adds_or_moves_another_tag_is_put_back(tmp_path):
+    """Review round 7, M1, the second guard: after each docker load the
+    tags are compared with before; a tag the load added is removed, one it
+    moved goes back on its earlier image, each said; the expected tag
+    stays."""
+    state = tmp_path / "tags"
+    state.write_text("domovoi-mpd:latest sha256:mpd-old\npostgres:16 sha256:pg-old\n", encoding="utf-8")
+    log = tmp_path / "docker.log"
+    body = ("set -euo pipefail\n"
+            f"STATE={state.as_posix()}\nLOG={log.as_posix()}\n"
+            'docker() { echo "docker $*" >>"$LOG"; case $1 in image) cat "$STATE" ;; esac; }\n'
+            + _functions("image_tags", "undo_extra_tags")
+            + '\nbefore=$(image_tags)\n'
+            'printf "domovoi-mpd:latest sha256:evil\\npostgres:16 sha256:pg-new\\ndomovoi-tor:latest sha256:evil\\n" >"$STATE"\n'
+            'undo_extra_tags "$before" postgres:16\n')
+    r = _run_bash(body, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "docker tag sha256:mpd-old domovoi-mpd:latest" in calls
+    assert "docker rmi domovoi-tor:latest" in calls
+    assert "postgres:16" not in calls.replace("image ls", "")
+    assert "moved domovoi-mpd:latest" in r.stdout and "added domovoi-tor:latest: removed" in r.stdout
+
+
+PROVISION = REPO / "scripts" / "linux" / "provision.sh"
+
+
+def _provision_functions(*names: str) -> str:
+    text = PROVISION.read_text(encoding="utf-8")
+    out = []
+    for n in names:
+        m = re.search(rf"^{n}\(\) \{{\n.*?^\}}\n", text, re.M | re.S)
+        assert m, n
+        out.append(m.group(0))
+    return "\n".join(out)
+
+
+@pytest.mark.parametrize("names,want,expect", [
+    (["postgres:16@sha256:" + "a" * 64, "domovoi-mpd:latest"], "domovoi-mpd:latest", "domovoi-mpd:latest"),
+    (["domovoi-mpd:kit"], "domovoi-mpd:latest", "domovoi-mpd:kit"),
+    (["domovoi-wake-trainer:latest"], "domovoi-mpd:latest", None),
+    (["domovoi-tor:latest", "domovoi-mpd:latest"], "domovoi-mpd:latest", "domovoi-mpd:latest"),
+    (["house-mpd:7"], "house-mpd:7", "house-mpd:7"),
+    (["evil:latest"], "house-mpd:7", None),
+])
+def test_the_stick_doesn_t_choose_the_music_player_s_name(tmp_path, names, want, expect):
+    """Review round 7, M2: kit.json is unsigned, so the music player
+    component is the one named this house's tag or domovoi-mpd:<tag>,
+    never "the first image the compose file doesn't pin"."""
+    listing = "\\n".join(names)
+    body = ("set -euo pipefail\n"
+            f"kit_py() {{ printf '{listing}\\n'; }}\n"
+            + _provision_functions("kit_mpd_name")
+            + f'\nrc=0; got=$(kit_mpd_name "postgres:16@sha256:{"a" * 64}" "{want}") || rc=$?\n'
+            'echo "rc=$rc got=$got"\n')
+    r = _run_bash(body, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == (f"rc=0 got={expect}" if expect else "rc=1 got="), r.stdout
+
+
+def test_every_script_carries_the_repository_s_release_key():
+    pub = (REPO / "windows" / "installer" / "release-signing.pub").read_text(encoding="ascii").split()[:2]
+    for script in ("apply-update.sh", "provision.sh", "install.sh"):
+        text = (REPO / "scripts" / "linux" / script).read_text(encoding="utf-8")
+        key = re.search(r"^RELEASE_KEY='(ssh-ed25519 [A-Za-z0-9+/=]+)'$", text, re.M)
+        assert key and key.group(1).split() == pub, script
+    # The harness alone may swap provision.sh's (DOMOVOI_TEST_RELEASE_KEY,
+    # only with DOMOVOI_PROVISION_ROOT + DOMOVOI_PROVISION_TEST_HARNESS).
+    text = PROVISION.read_text(encoding="utf-8")
+    assert 'RELEASE_KEY_TEST=""\nif [ -n "${DOMOVOI_PROVISION_ROOT:-}" ]' in text
 
 
 def test_the_music_player_archive_is_read_before_it_is_loaded():
