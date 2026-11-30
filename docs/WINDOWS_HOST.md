@@ -307,7 +307,7 @@ from the internet, if the house allows it, or from a newer kit.
 | Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so). |
 | Windows Defender Firewall rule **`Domovoi-mDNS-5353`**: inbound UDP 5353 for `C:\Program Files\Domovoi\DomovoiHost.exe` only, from the local subnet, on **Private and Domain** networks (not Public), so other devices on your home network find this PC as `domovoi.local` ([The network name](#the-network-name)). Not added when the PC has no private address. | Removed with the Hyper-V rules (`Remove-NetFirewallRule -Name 'Domovoi-mDNS-5353'`); DomovoiHost's goodbye went out when the service stopped. |
 | `C:\ProgramData\Domovoi` (`distro`, `wsl`, `backups`, `logs`, `state`, `host`): SYSTEM and Administrators only, with `domovoi-svc` allowed where it needs it. Household accounts can't open it. Setup only uses this folder if it made it. | Made administrators-only again, then deleted, only if Setup made it (files still in use are deleted at the next restart). |
-| The media folder and its `Music`, `Pictures`, `Videos`, `Documents`, `Audiobooks`, `Podcasts`: made if missing; `domovoi-svc` may read and write them (an inherited rule); a root folder Setup makes also lets every user of the PC (Users) read and write. An existing folder keeps all its own rules. | Setup's rule for `domovoi-svc` comes off. A folder Setup made is removed **only if it is empty**. No file in a media folder is ever deleted. |
+| The media folder and its `Music`, `Pictures`, `Videos`, `Documents`, `Audiobooks`, `Podcasts`: made if missing; `domovoi-svc` may read and write them (an inherited rule); a root folder Setup makes also lets every user of the PC (Users) read and write everything in it, and has its own rules (nothing inherited from `C:\Users\Public`): only SYSTEM and Administrators may rename or delete the root folder itself. On the root, `domovoi-svc` may add to it but not rename or delete it. An existing folder keeps all its own other rules. | Setup's rule for `domovoi-svc` comes off. A folder Setup made is removed **only if it is empty**. No file in a media folder is ever deleted. |
 | `C:\Program Files\Domovoi` (`DomovoiHost.exe`, `DomovoiSetupHelper.exe`, `DomovoiTray.exe`, `DomovoiSatelliteSetup.exe`, `domovoi.ico`, the uninstaller) and its Apps entry. | Deleted, after everything above is gone. |
 | The tray icon's start at every account's sign-in: value `DomovoiTray` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` (`"C:\Program Files\Domovoi\DomovoiTray.exe" --autostart`), and **Domovoi** in the Start menu (opens the dashboard, and brings a hidden icon back). Setup starts the icon for the account that ran it once the install has worked. | Every account's running icon is ended first (before the uninstall's other steps, and before Setup replaces the file on a repair); then the value and the Start menu entry are removed. |
 | Written by the icon itself, per account (not by Setup): `HKCU\Software\Domovoi\Tray` (`KeepAwake`, `StartWithWindows`) and its log, `%LOCALAPPDATA%\Domovoi\tray.log`. | The uninstalling account's settings are removed; other accounts' two values and the logs stay (they hold nothing of Domovoi's data). |
@@ -323,6 +323,30 @@ keeps one session, with its own VM, per Windows user and ends only the
 caller's (WSL's source, `LxssUserSessionFactory.cpp` and
 `LxssUserSession.cpp`), so it stops that account's VM alone and your own
 WSL and Docker Desktop keep running.
+
+**Folders other accounts can change.** Setup's helper runs as an
+administrator over folders other accounts can rename or make: the media
+folder (every account may, under `C:\Users\Public`) and `C:\ProgramData`
+(every account may make folders in it). It never checks such a folder by
+its path and then opens it again by name to change it, because the folder
+could be swapped for a junction in between and the change would land on
+the junction's target (security review round 7). Each folder it changes,
+makes or removes (`windows/helper/HeldFolder.cs`) is opened once, the link
+itself if it is one, without letting anyone rename or delete it while it
+is open; it must be a real folder whose final path is the path asked for
+(no link anywhere on the way); its access rules are read and written
+through that handle; folders inside it, and missing folders on the way,
+are made relative to their parent's handle; and an empty folder is
+deleted through its own handle (Windows refuses that for a folder with
+anything in it). That covers the media step, the uninstall's removal of
+Setup's rules and of empty media folders, `C:\ProgramData\Domovoi` and its
+folders, the uninstall's `Domovoi-kept-<time>` folder (made with its
+administrators-only rules in the same step, refused if the name is taken)
+and taking a kept disk back from it, and the destination of **Save logs
+for support...** (only its last folder is made, relative to a checked
+parent that must exist). A media folder Setup made also keeps other
+accounts from renaming or deleting the folder itself, so the swap can't
+start there; they still add, change and delete what is in it.
 
 ## Uninstalling
 

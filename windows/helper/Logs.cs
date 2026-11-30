@@ -28,7 +28,9 @@
 // * "Domovoi logs" is opened with FILE_FLAG_OPEN_REPARSE_POINT and without
 //   delete sharing, checked ON THAT HANDLE (a directory, not a reparse
 //   point, the path asked for) and held open: while it is, nobody can
-//   rename, delete or replace it;
+//   rename, delete or replace it. When it is missing, only it is made,
+//   relative to its parent's handle checked the same way (round 7,
+//   R7-SUPPLY2-5); a missing parent is refused;
 // * the new folder and every file are created RELATIVE TO THE HELD HANDLE
 //   (NtCreateFile with RootDirectory), FILE_CREATE (never an existing
 //   name, never through a link), and the folder is held the same way;
@@ -307,8 +309,7 @@ namespace Domovoi.Windows.Helper
             string why = MediaPaths.Problem(root);
             if (why != null) throw new ArgumentException("--dest: " + why);
 
-            Directory.CreateDirectory(root);
-            using (SafeFileHandle rootH = OpenDir(root))
+            using (SafeFileHandle rootH = OpenOrMakeDest(root))
             {
                 string stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
                 string name = null;
@@ -381,6 +382,33 @@ namespace Domovoi.Windows.Helper
                     o.Kv("copied", Inv.S(copied));
                     if (note != null) WriteNote(o, rootH, root, note, name);
                 }
+            }
+        }
+
+        // --dest, opened (OpenDir) or, when missing, made: only its last
+        // folder, relative to its parent's checked and held handle, never
+        // by path (security review round 7, R7-SUPPLY2-5: a whole-path
+        // create followed a junction on the way as the administrator). Its
+        // parent must exist.
+        static SafeFileHandle OpenOrMakeDest(string root)
+        {
+            string full = Path.GetFullPath(root).TrimEnd('\\');
+            string parent = Path.GetDirectoryName(full);
+            if (parent == null || !Directory.Exists(parent))
+                throw new ArgumentException("--dest: " + (parent ?? full) + " doesn't exist; the copy makes only the last folder of --dest");
+            if (Directory.Exists(full)) return OpenDir(full);
+            using (SafeFileHandle parentH = OpenDir(parent))
+            {
+                SafeFileHandle h = CreateIn(parentH, Path.GetFileName(full), true);
+                if (h == null) return OpenDir(full);
+                try
+                {
+                    var i = Info(h);
+                    if ((i.FileAttributes & ATTR_REPARSE_POINT) != 0 || (i.FileAttributes & ATTR_DIRECTORY) == 0)
+                        throw new InvalidOperationException(full + " is not the folder the copy made");
+                    return h;
+                }
+                catch { h.Dispose(); throw; }
             }
         }
 

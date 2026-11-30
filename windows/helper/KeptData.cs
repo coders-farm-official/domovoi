@@ -88,7 +88,23 @@ namespace Domovoi.Windows.Helper
             if (File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException(Paths.DistroDisk + " is already there; Setup won't replace a disk");
             string src = Path.Combine(full, DiskName);
-            File.Move(src, Paths.DistroDisk);
+            // Candidates checked the folder by path, and every account may
+            // make folders in ProgramData: check it again on one held handle
+            // (no link, the path asked for, Administrators' own) and move the
+            // disk out while it is held, so it can't be swapped for a folder
+            // of someone else's in between (security review round 7). An
+            // Administrators-owned folder made by the uninstaller is closed
+            // to everyone else, so what is in it stays as checked.
+            bool created;
+            using (var kept = Folders.Open(full, HeldFolder.ReadControl | HeldFolder.Delete, false, null, null, out created))
+            {
+                if (kept == null) throw new InvalidOperationException(full + " is gone");
+                if (!Folders.OwnerTrusted(kept)) throw new InvalidOperationException(full + " is not owned by Administrators; Setup won't take a disk from it");
+                if ((File.GetAttributes(src) & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException(src + " is a link; Setup won't take it");
+                File.Move(src, Paths.DistroDisk);
+                try { HeldFolder.DeleteIfEmpty(kept); }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
             // The disk kept the rules it had in the kept folder (moves keep a
             // file's security): give it the distro folder's, which let the
             // new domovoi-svc use it.
@@ -96,7 +112,6 @@ namespace Domovoi.Windows.Helper
             fs.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
             fs.SetAccessRuleProtection(false, false);
             File.SetAccessControl(Paths.DistroDisk, fs);
-            try { Directory.Delete(full); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             o.Say("moved the kept disk from " + full + " back into " + Paths.Distro + " (DomovoiHost imports it in place)");
         }
 

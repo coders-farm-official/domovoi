@@ -4,6 +4,28 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Windows: Setup's folder changes go through one handle; the media folder can't be renamed by other accounts
+
+- **What changed.** Domovoi Setup's elevated helper (install, repair,
+  the Windows part of an update, and uninstall) no longer checks a folder
+  for links and then opens it again by name to change its access rules:
+  every folder it changes or makes is opened once, checked on that handle
+  (a real folder at the path asked for, no link on the way) and changed
+  through it, and folders are made relative to their parent's handle
+  (security review round 7, R7-HOSTKIT-1: another signed-in account could
+  swap `C:\Users\Public\Domovoi` for a junction mid-step and get the
+  household's Modify rule written onto `C:\Program Files\Domovoi` or
+  `C:\ProgramData\Domovoi`). A media folder Setup made now has its own
+  rules: every account may still add, change and delete what is in it,
+  but only administrators may rename or delete the folder itself. The log
+  copy (**Save logs for support...**) makes only the last folder of its
+  destination, relative to a checked parent (R7-SUPPLY2-5).
+- **What to know.** An installed PC gets this with the Windows part of
+  the next update (**Update Domovoi**, which runs the new Setup as a
+  silent repair) or by running the new `DomovoiSetup.exe`; its media step
+  brings a media folder an older Setup made up to the new rules. Until
+  then the installed helper is the old one. Nothing else to do.
+
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 
 - **What changed.** A spoken question no longer hears "Just a moment, I'm

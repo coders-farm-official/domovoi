@@ -1668,8 +1668,218 @@ static partial class Tests
                 True(!Domovoi.Windows.Helper.Folders.RemoveIfEmpty(full, delegate (string m) { }), "kept");
                 True(System.IO.File.Exists(System.IO.Path.Combine(full, "desktop.ini")), "file kept");
                 True(Domovoi.Windows.Helper.Folders.RemoveIfEmpty(empty, delegate (string m) { }), "empty one removed");
+                True(!System.IO.Directory.Exists(empty), "and gone");
             }
             finally { Domovoi.Windows.Helper.Folders.DeleteTree(root); }
+        });
+        HeldFolderLinks();
+    }
+
+    // -- round 7, R7-HOSTKIT-1 and R7-SUPPLY2-5: one handle, never a path twice
+
+    static string AccessSddl(string path)
+    {
+        return System.IO.Directory.GetAccessControl(path).GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access);
+    }
+
+    // The explicit and inherited rules for one SID, as (rights, inherit-only).
+    static List<KeyValuePair<System.Security.AccessControl.FileSystemRights, bool>> RulesFor(string path, string sid)
+    {
+        var list = new List<KeyValuePair<System.Security.AccessControl.FileSystemRights, bool>>();
+        foreach (System.Security.AccessControl.FileSystemAccessRule r in System.IO.Directory.GetAccessControl(path).GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)))
+            if (r.IdentityReference.Value == sid && r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow)
+                list.Add(new KeyValuePair<System.Security.AccessControl.FileSystemRights, bool>(r.FileSystemRights,
+                    (r.PropagationFlags & System.Security.AccessControl.PropagationFlags.InheritOnly) != 0));
+        return list;
+    }
+
+    static void HeldFolderLinks()
+    {
+        const System.Security.AccessControl.FileSystemRights Del = System.Security.AccessControl.FileSystemRights.Delete | System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles;
+        var svc = new System.Security.Principal.SecurityIdentifier(Sid);
+        Action<string> quiet = delegate (string m) { };
+        Run("held folders: a media root Setup makes is made with its rules; Users may add to it and change what is inside, not rename or delete it (R7-HOSTKIT-1)", delegate
+        {
+            string parent = Scratch();
+            try
+            {
+                string root = System.IO.Path.Combine(parent, "Domovoi");
+                var l = new Ledger();
+                Domovoi.Windows.Helper.Folders.EnsureMediaFolder(root, svc, true, l, delegate { }, quiet);
+                var rec = l.MediaFor(root);
+                True(rec != null && rec.Created && rec.AddedSids.Contains(Sid), "recorded as made, the account's rule noted");
+                True(System.IO.Directory.GetAccessControl(root).AreAccessRulesProtected, "nothing inherited from the folder above");
+                foreach (string who in new[] { Users, Sid })
+                {
+                    var rules = RulesFor(root, who);
+                    True(rules.Count > 0, who + " has rules");
+                    True(rules.Where(r => !r.Value).All(r => (r.Key & Del) == 0), who + " may not delete or rename the root itself");
+                    True(rules.Any(r => !r.Value && (r.Key & System.Security.AccessControl.FileSystemRights.CreateFiles) != 0
+                        && (r.Key & System.Security.AccessControl.FileSystemRights.CreateDirectories) != 0), who + " may add files and folders to it");
+                    True(rules.Any(r => r.Value && (r.Key & System.Security.AccessControl.FileSystemRights.Modify) == System.Security.AccessControl.FileSystemRights.Modify), who + " may change what is inside");
+                }
+                string music = System.IO.Path.Combine(root, "Music");
+                Domovoi.Windows.Helper.Folders.EnsureMediaFolder(music, svc, false, l, delegate { }, quiet);
+                True(l.MediaFor(music).Created, "Music made");
+                True(RulesFor(music, Users).Any(r => (r.Key & System.Security.AccessControl.FileSystemRights.Modify) == System.Security.AccessControl.FileSystemRights.Modify), "Users may change Music's contents");
+                // The household's use: this account is one of Users.
+                string f = System.IO.Path.Combine(music, "song.mp3");
+                System.IO.File.WriteAllText(f, "x");
+                System.IO.File.Move(f, f + ".old");
+                System.IO.File.Delete(f + ".old");
+                System.IO.File.WriteAllText(System.IO.Path.Combine(root, "note.txt"), "x");
+                System.IO.File.Delete(System.IO.Path.Combine(root, "note.txt"));
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(root, "Extra"));
+                System.IO.Directory.Delete(System.IO.Path.Combine(root, "Extra"));
+                // A repair: the same rules, nothing rewritten.
+                string before = AccessSddl(root);
+                Domovoi.Windows.Helper.Folders.EnsureMediaFolder(root, svc, true, l, delegate { }, quiet);
+                Eq(before, AccessSddl(root), "a repair keeps the rules");
+            }
+            finally { Domovoi.Windows.Helper.Folders.DeleteTree(parent); }
+        });
+        Run("held folders: a root an older Setup made (Users: Modify on the root itself) gets the new rules at the next repair", delegate
+        {
+            string parent = Scratch();
+            try
+            {
+                string root = System.IO.Path.Combine(parent, "Domovoi");
+                System.IO.Directory.CreateDirectory(root);
+                var s = System.IO.Directory.GetAccessControl(root, System.Security.AccessControl.AccessControlSections.Access);
+                const System.Security.AccessControl.InheritanceFlags inh = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+                s.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier(Users), System.Security.AccessControl.FileSystemRights.Modify, inh, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+                s.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(svc, System.Security.AccessControl.FileSystemRights.Modify, inh, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+                System.IO.Directory.SetAccessControl(root, s);
+                True(RulesFor(root, Users).Any(r => !r.Value && (r.Key & Del) != 0), "the old shape lets Users delete the root");
+                var l = new Ledger();
+                var rec = new MediaFolderRecord { Path = root, Created = true };
+                rec.AddedSids.Add(Sid);
+                l.Media.Add(rec);
+                Domovoi.Windows.Helper.Folders.EnsureMediaFolder(root, svc, true, l, delegate { }, quiet);
+                True(System.IO.Directory.GetAccessControl(root).AreAccessRulesProtected, "protected now");
+                True(RulesFor(root, Users).Where(r => !r.Value).All(r => (r.Key & Del) == 0), "Users may no longer delete or rename it");
+                True(RulesFor(root, Sid).Where(r => !r.Value).All(r => (r.Key & Del) == 0), "nor may the account");
+            }
+            finally { Domovoi.Windows.Helper.Folders.DeleteTree(parent); }
+        });
+        Run("held folders: a junction as the media root, or above a media folder, is refused; nothing is made or changed in its target", delegate
+        {
+            string parent = Scratch(), victim = Scratch();
+            try
+            {
+                string root = System.IO.Path.Combine(parent, "Domovoi");
+                Junction(root, victim);
+                string before = AccessSddl(victim);
+                var l = new Ledger();
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.EnsureMediaFolder(root, svc, true, l, delegate { }, quiet); }, "the root");
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.EnsureMediaFolder(System.IO.Path.Combine(root, "Music"), svc, false, l, delegate { }, quiet); }, "a folder inside it");
+                Eq(before, AccessSddl(victim), "the target's rules unchanged");
+                True(!System.IO.Directory.Exists(System.IO.Path.Combine(victim, "Music")), "nothing made in the target");
+                True(!l.Media.Any(m => m.Created), "nothing recorded as made");
+                string vm = System.IO.Path.Combine(victim, "Music");
+                System.IO.Directory.CreateDirectory(vm);
+                string vmBefore = AccessSddl(vm);
+                Domovoi.Windows.Helper.Folders.RemoveAccess(System.IO.Path.Combine(root, "Music"), new[] { Sid, Users }, quiet);
+                Eq(vmBefore, AccessSddl(vm), "RemoveAccess doesn't reach through the junction above");
+                True(!Domovoi.Windows.Helper.Folders.RemoveIfEmpty(System.IO.Path.Combine(root, "Music"), quiet), "RemoveIfEmpty refuses");
+                True(System.IO.Directory.Exists(vm), "the target's empty folder stays");
+            }
+            finally
+            {
+                Domovoi.Windows.Helper.Folders.DeleteTree(parent);
+                if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
+            }
+        });
+        Run("held folders: a junction planted between the record and the create is caught on the handle (the swap R7-HOSTKIT-1 describes)", delegate
+        {
+            string parent = Scratch(), victim = Scratch();
+            try
+            {
+                string root = System.IO.Path.Combine(parent, "Domovoi");
+                string before = AccessSddl(victim);
+                var l = new Ledger();
+                bool planted = false;
+                // save() runs after the check that the root is missing and
+                // before it is made: the window the swap needs.
+                Action save = delegate { if (!planted) { planted = true; Junction(root, victim); } };
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.EnsureMediaFolder(root, svc, true, l, save, quiet); }, "refused");
+                True(planted, "the junction went in mid-step");
+                Eq(before, AccessSddl(victim), "the target's rules unchanged");
+                True(!l.MediaFor(root).Created, "not left recorded as made");
+            }
+            finally
+            {
+                Domovoi.Windows.Helper.Folders.DeleteTree(parent);
+                if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
+            }
+        });
+        Run("held folders: while its rules change, the root is held and can't be renamed and replaced", delegate
+        {
+            string parent = Scratch();
+            try
+            {
+                string root = System.IO.Path.Combine(parent, "Domovoi");
+                System.IO.Directory.CreateDirectory(root);
+                var l = new Ledger();
+                bool tried = false, moved = false;
+                // save() for the account's rule runs with the handle open.
+                Action save = delegate
+                {
+                    if (tried) return;
+                    tried = true;
+                    try { System.IO.Directory.Move(root, root + "-moved"); moved = true; }
+                    catch (System.IO.IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                };
+                Domovoi.Windows.Helper.Folders.EnsureMediaFolder(root, svc, true, l, save, quiet);
+                True(tried, "the rename was tried mid-step");
+                True(!moved, "and refused");
+                True(RulesFor(root, Sid).Count > 0, "the rule landed on the folder checked");
+            }
+            finally { Domovoi.Windows.Helper.Folders.DeleteTree(parent); }
+        });
+        Run("held folders: CreateAdminOnly refuses a folder already there and a junction", delegate
+        {
+            string parent = Scratch(), victim = Scratch();
+            try
+            {
+                string there = System.IO.Path.Combine(parent, "Domovoi-kept-20991231-235959");
+                System.IO.Directory.CreateDirectory(there);
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.CreateAdminOnly(there); }, "already there");
+                string link = System.IO.Path.Combine(parent, "Domovoi-kept-20991231-235958");
+                Junction(link, victim);
+                string before = AccessSddl(victim);
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.CreateAdminOnly(link); }, "a junction");
+                Eq(before, AccessSddl(victim), "its target unchanged");
+            }
+            finally
+            {
+                Domovoi.Windows.Helper.Folders.DeleteTree(parent);
+                if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
+            }
+        });
+        Run("copy logs: only the last folder of --dest is made, relative to its checked parent (R7-SUPPLY2-5)", delegate
+        {
+            string root = Scratch(), victim = Scratch();
+            try
+            {
+                var o = new Domovoi.Windows.Helper.Output(null);
+                string j = System.IO.Path.Combine(root, "j");
+                Junction(j, victim);
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Logs.Copy(o, System.IO.Path.Combine(j, "a"), "install", NoSources(), NoCoreLog, null, DateTime.Now); }, "a junction as the parent");
+                Throws<ArgumentException>(delegate { Domovoi.Windows.Helper.Logs.Copy(o, System.IO.Path.Combine(j, @"a\b"), "install", NoSources(), NoCoreLog, null, DateTime.Now); }, "a missing parent behind a junction");
+                Eq(0, System.IO.Directory.GetFileSystemEntries(victim).Length, "nothing made in the junction's target");
+                Throws<ArgumentException>(delegate { Domovoi.Windows.Helper.Logs.Copy(o, System.IO.Path.Combine(root, @"missing\Domovoi logs"), "install", NoSources(), NoCoreLog, null, DateTime.Now); }, "a missing parent");
+                True(!System.IO.Directory.Exists(System.IO.Path.Combine(root, "missing")), "the parent isn't made");
+                string dest = System.IO.Path.Combine(root, "Domovoi logs");
+                Domovoi.Windows.Helper.Logs.Copy(o, dest, "install", NoSources(), NoCoreLog, null, DateTime.Now);
+                Eq(1, System.IO.Directory.GetDirectories(dest).Length, "a missing last folder is made, and the copy goes in it");
+            }
+            finally
+            {
+                Domovoi.Windows.Helper.Folders.DeleteTree(root);
+                if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
+            }
         });
     }
 
