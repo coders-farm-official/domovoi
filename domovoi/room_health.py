@@ -228,14 +228,17 @@ def satellite_health(sig: Signals) -> dict[str, Any]:
     return {"state": state, "reasons": reasons, "label": ", ".join(words), "hears": hears}
 
 
-def satellite_kind(board: str | None, sat_type: str | None) -> str:
+def satellite_kind(board: str | None, sat_type: str | None,
+                   form_factor: str | None = None) -> str:
     """Which icon a satellite gets: ``voice`` (a Pi or a spare PC),
-    ``phone`` (a phone in room mode), ``video`` (a screen: no icon yet).
-    ``tablet`` is reserved: no device says it is one today."""
+    ``phone`` (a phone in room mode), ``tablet`` (a room-mode device whose
+    hello said ``"form_factor": "tablet"``), ``video`` (a screen: no icon
+    yet). A room-mode device that never said (an older app, or one not
+    connected since the core started) is a ``phone``."""
     if (sat_type or "voice") == "video":
         return "video"
     if board in PHONE_BOARDS:
-        return "phone"
+        return "tablet" if form_factor == "tablet" else "phone"
     return "voice"
 
 
