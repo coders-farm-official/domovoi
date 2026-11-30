@@ -104,12 +104,24 @@ interface DeviceKeyBook {
     /** The device id this phone registers under at [server]. */
     fun deviceIdFor(server: String): String
 
-    /** The key for [server] is lost (`device_key_ok: false`): forget it and
-     *  start over there under a NEW device id, which is returned. The old
-     *  id's private chats stay on the server, for its admins. Other servers
-     *  keep their ids and keys. */
+    /** Forget the key for [server] and start over there under a NEW
+     *  device id, which is returned. ONLY on the person's own "Start fresh
+     *  on this phone" (after a warning), never on its own (core-0131): the
+     *  old id's private chats stay on the server, out of this phone's
+     *  reach. Other servers keep their ids and keys. */
     fun startOverAt(server: String): String
+
+    /** Whether [server] last answered `device_key_ok: false`: this phone
+     *  needs an admin to reconnect it to its chats ([RECONNECT_NEEDED]).
+     *  The id and key are kept meanwhile. */
+    fun reconnectNeededAt(server: String): Boolean
+
+    fun setReconnectNeeded(server: String, needed: Boolean)
 }
+
+/** What the app says while a server answers `device_key_ok: false`
+ *  (core-0131; the iPhone says the same). */
+const val RECONNECT_NEEDED = "This phone needs an admin to reconnect it to its chats."
 
 /** What a registration answer says about the device key. */
 sealed interface DeviceKeyAnswer {

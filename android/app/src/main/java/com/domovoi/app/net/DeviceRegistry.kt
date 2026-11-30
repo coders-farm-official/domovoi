@@ -184,10 +184,12 @@ private val registering = Mutex()
  *  * `device_key` (just minted, answered once): kept, before anything else
  *    can register.
  *  * `device_key_ok: false` (the row has a key this phone didn't present:
- *    lost to a reinstall, cleared storage, a Keystore that forgot its key):
- *    this phone starts over at [server] under a NEW device id and registers
- *    again, once. Its old private chats stay there, for the admins.
- *  * `device_key_ok: true`: nothing changes.
+ *    lost to a reinstall, cleared storage, a Keystore that forgot its key;
+ *    or a claimed row with no key and no matching claim key): the id and
+ *    the key are KEPT and the phone says it needs an admin to reconnect it
+ *    to its chats ([DeviceKeyBook.setReconnectNeeded], core-0131). Only
+ *    "Start fresh on this phone" starts over ([startFreshAt]).
+ *  * `device_key_ok: true`: nothing changes (a reconnect note goes).
  *  * Neither (a server from before 1.5.0): the phone carries on keyless.
  *
  * Throws on a failure.
@@ -200,21 +202,69 @@ suspend fun registerWith(
     name: String,
     userAgent: String,
 ): DeviceRow = registering.withLock {
-    suspend fun post(deviceId: String): JsonObject =
-        api.post("/api/devices/register", registerPayload(deviceId, name, userAgent), onlyTo = server) as? JsonObject
-            ?: throw java.io.IOException("unexpected registration answer")
-    var obj = post(keys.deviceIdFor(server))
-    if (deviceKeyAnswer(obj) == DeviceKeyAnswer.Lost) {
-        // Not this phone's row any more: start over there, once. A second
-        // "lost" (an id that, against the odds, is another phone's) leaves
-        // the phone keyless until the next start.
-        obj = post(withContext(Dispatchers.IO) { keys.startOverAt(server) })
+    suspend fun post(deviceId: String, headers: Map<String, String> = emptyMap()): JsonObject =
+        api.post("/api/devices/register", registerPayload(deviceId, name, userAgent), headers = headers, onlyTo = server)
+            as? JsonObject ?: throw java.io.IOException("unexpected registration answer")
+    // The claim key this phone holds there goes with the registration
+    // (devices.py `_device_key`, pre-merge review M1): a row that says
+    // "this is me" but has no device key yet is given its first key only
+    // on a registration that presents it. Without it the answer is
+    // `device_key_ok: false`, and the phone would start over below under a
+    // new id, leaving that row's claim and private chats behind for good.
+    val obj = post(keys.deviceIdFor(server), registrationHeaders(book.claimKeyFor(server)))
+    when (val key = deviceKeyAnswer(obj)) {
+        is DeviceKeyAnswer.Minted -> withContext(Dispatchers.IO) {
+            keys.rememberDeviceKey(server, key.reveal())
+            keys.setReconnectNeeded(server, false)
+        }
+        DeviceKeyAnswer.Ok -> keys.setReconnectNeeded(server, false)
+        // The row's key is not the one this phone presented (or it holds a
+        // claim and no matching claim key came). The id and the key are
+        // KEPT (core-0131): starting over on its own would leave this
+        // phone's private chats behind for good. The phone says it needs an
+        // admin, and only the person's "Start fresh on this phone" starts
+        // over ([startFreshAt]).
+        DeviceKeyAnswer.Lost -> keys.setReconnectNeeded(server, true)
+        DeviceKeyAnswer.None -> {}
     }
-    val key = deviceKeyAnswer(obj)
-    if (key is DeviceKeyAnswer.Minted) withContext(Dispatchers.IO) { keys.rememberDeviceKey(server, key.reveal()) }
     rememberDeviceAnswer(book, server, obj)
     obj.decode()
 }
+
+/**
+ * "Start fresh on this phone" (core-0131), the person's own choice after
+ * the warning: this phone forgets its key at [server], takes a NEW device
+ * id there and registers under it. Its private chats there stay on the
+ * server, out of its reach. The only way the app starts over at a server
+ * it keeps (forgetting the server is the other). Throws on a failure of
+ * the registration.
+ */
+suspend fun startFreshAt(
+    api: ApiClient,
+    book: ClaimBook,
+    keys: DeviceKeyBook,
+    server: String,
+    name: String,
+    userAgent: String,
+): DeviceRow {
+    registering.withLock {
+        withContext(Dispatchers.IO) { keys.startOverAt(server) }
+        keys.setReconnectNeeded(server, false)
+    }
+    return registerWith(api, book, keys, server, name, userAgent)
+}
+
+/** [startFreshAt] for the active server. */
+suspend fun startFreshOnThisPhone(app: AppContainer): DeviceRow = startFreshAt(
+    app.api, app.prefs, app.prefs, app.prefs.serverUrl.value,
+    suggestedDeviceName(), "Android ${Build.VERSION.RELEASE}; ${Build.MODEL}",
+)
+
+/** The registration's headers: the claim key held for its server, when
+ *  there is one (only what the interceptor lets through goes out: the
+ *  active server, once it proved itself). */
+fun registrationHeaders(claimKey: String?): Map<String, String> =
+    headerSafeClaimKey(claimKey)?.let { mapOf(CLAIM_KEY_HEADER to it) } ?: emptyMap()
 
 /**
  * The register body. No `owner_person_id`: left out, the server keeps the
@@ -320,3 +370,34 @@ fun apiDetail(e: ApiException): String? = runCatching {
  *  never trust that on the way out). Pure, unlike android.net.Uri. */
 internal fun encodePathSegment(s: String): String =
     java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+// ─── The house says whose a device is changed ─────────────────────────────
+
+/** The realtime event the house sends when a device's person changes (an
+ *  admin in the dashboard, another device's claim). Its body is
+ *  `{device_id}`; the exact shape may still grow. */
+const val DEVICE_OWNER_CHANGED_EVENT = "device_owner_changed"
+
+/**
+ * Whether a state-socket event says THIS phone's person changed at the
+ * active server, so the app should ask again whose it is (a registration,
+ * whose answer goes through Prefs and the identity clear,
+ * net/PersonScope.kt). [eventServer]: the server the socket that heard it
+ * was open to. Another device's id is not ours; an event with no id at all
+ * asks too (the registration is idempotent and cheap). Any other event, or
+ * a body that is not an object, is ignored.
+ */
+fun ownerChangedForThisDevice(
+    type: String,
+    payload: kotlinx.serialization.json.JsonElement?,
+    eventServer: String,
+    activeServer: String,
+    deviceId: String,
+): Boolean {
+    if (type != DEVICE_OWNER_CHANGED_EVENT) return false
+    val active = com.domovoi.app.data.ServerCredentials.normalize(activeServer)
+    if (active.isBlank() || com.domovoi.app.data.ServerCredentials.normalize(eventServer) != active) return false
+    val obj = payload as? JsonObject ?: return payload == null || payload is JsonNull
+    val id = (obj["device_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull ?: return true
+    return id == deviceId
+}

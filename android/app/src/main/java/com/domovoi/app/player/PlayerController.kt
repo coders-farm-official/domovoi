@@ -213,6 +213,18 @@ class PlayerController(
         dropServerMedia()
     }
 
+    /**
+     * This phone stopped being the person's ("not me", or someone else's
+     * now: net/PersonScope.kt): what it queued from the server as them goes
+     * from the queue, the mini player and the media session, and a cast to
+     * a room ends here, as on a switch to another server. The phone's own
+     * songs stay. Main thread.
+     */
+    fun personChanged() {
+        if (queueServer == null && _target.value !is PlayTarget.Room) return
+        dropServerMedia()
+    }
+
     private fun dropServerMedia() {
         queueServer = null
         // The session lives on the server being left.

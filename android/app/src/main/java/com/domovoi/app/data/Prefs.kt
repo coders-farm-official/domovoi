@@ -11,7 +11,9 @@ import com.domovoi.app.net.AdminSessions
 import com.domovoi.app.net.ClaimBook
 import com.domovoi.app.net.DeviceKeyBook
 import com.domovoi.app.net.DeviceOwner
+import com.domovoi.app.net.HouseholdLock
 import com.domovoi.app.net.IdentityGate
+import com.domovoi.app.net.PersonScope
 import com.domovoi.app.net.ServerIdentity
 import com.domovoi.app.net.newDeviceId
 import com.domovoi.app.net.TokenHealth
@@ -89,6 +91,11 @@ class Prefs(
     com.domovoi.app.away.AwayKeyBook {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Who this phone's requests are made as on the active server, and the
+     *  one place that says it changed (net/PersonScope.kt). Every write
+     *  below that can change it ends with [identityTouched]. */
+    val personScope = PersonScope(log = { Log.i(TAG, it) })
+
     private val kServer = stringPreferencesKey("server_url")
     private val kServers = stringPreferencesKey("known_servers")
     private val kTrusted = stringPreferencesKey("trusted_servers")
@@ -145,6 +152,10 @@ class Prefs(
     private val kAwayRecheck = stringPreferencesKey("away_recheck")
     private val kAwayNotes = stringPreferencesKey("away_notes")
     private val kAwayOffered = stringPreferencesKey("away_offered")
+    /** Servers (by normalised address) whose registration last answered
+     *  `device_key_ok: false` (core-0131): this phone needs an admin to
+     *  reconnect it to its chats there. No key in it. */
+    private val kReconnectNeeded = stringPreferencesKey("reconnect_needed")
 
     private val _serverUrl = MutableStateFlow("")
     val serverUrl: StateFlow<String> = _serverUrl
@@ -226,6 +237,11 @@ class Prefs(
 
     private val _awayOffered = MutableStateFlow<Set<String>>(emptySet())
     val awayOffered: StateFlow<Set<String>> = _awayOffered
+
+    /** Servers where this phone needs an admin to reconnect it to its chats
+     *  ([setReconnectNeeded]). */
+    private val _reconnectNeeded = MutableStateFlow<Set<String>>(emptySet())
+    val reconnectNeeded: StateFlow<Set<String>> = _reconnectNeeded
 
     /** Device ids by server, where one differs from [baseDeviceId]. */
     @Volatile
@@ -399,6 +415,7 @@ class Prefs(
             _awayRecheck.value = ServerCredentials.decodeTrusted(p[kAwayRecheck])
             _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
             _awayOffered.value = ServerCredentials.decodeTrusted(p[kAwayOffered])
+            _reconnectNeeded.value = ServerCredentials.decodeTrusted(p[kReconnectNeeded])
             deviceIds = ServerCredentials.decodeOwners(p[kDeviceIds])
             var picks = ServerCredentials.decodeOwners(p[kListenerPicks])
             val legacyPick = p[kListener]
@@ -441,6 +458,37 @@ class Prefs(
                 scope.launch { context.dataStore.edit { it[kDeviceId] = id } }
             }
         }
+        // Who the phone is at start: nothing is cached yet, nothing to clear.
+        personScope.update(identityNow())
+    }
+
+    // ── Who the requests are made as (net/PersonScope.kt) ─────────────
+
+    /** The identity on the active server as it stands now. */
+    private fun identityNow(): PersonScope.Key {
+        val server = ServerCredentials.normalize(_serverUrl.value)
+        return PersonScope.Key.of(
+            server = server,
+            deviceId = if (server.isBlank()) "" else deviceIdFor(server),
+            token = ServerCredentials.tokenFor(deviceTokens, server),
+            tokenRefused = server.isNotBlank() && isTokenRejected(server),
+            deviceKey = if (server.isBlank()) null else deviceKeyFor(server),
+            personId = if (server.isBlank()) null else deviceOwnerFor(server)?.id,
+            sharedScreen = server.isNotBlank() && sharedHere(server),
+            roomMode = HouseholdLock.roomModeActive,
+            personName = if (server.isBlank()) "" else deviceOwnerFor(server)?.name.orEmpty(),
+        )
+    }
+
+    /**
+     * Something that may change who the phone is was written: the server,
+     * its token (or the server's refusal of it), the device id or key there,
+     * whose phone the server says this is, a shared-screen answer, room
+     * mode. A real change clears every per-person cache at once, before
+     * this returns (net/PersonScope.kt); otherwise nothing happens.
+     */
+    fun identityTouched() {
+        personScope.update(identityNow())
     }
 
     /**
@@ -467,6 +515,7 @@ class Prefs(
         // Away chat's link (and Tor) belongs to the server it was opened for.
         if (switched) com.domovoi.app.away.AwayLinks.stopAll()
         _deviceToken.value = ServerCredentials.tokenFor(deviceTokens, clean)
+        identityTouched()
         recomputeListener()
         scope.launch { context.dataStore.edit { it[kServer] = clean } }
         ServerCredentials.orphanTrust(_trustedServers.value, _knownServers.value.map { it.url }, clean)
@@ -520,6 +569,7 @@ class Prefs(
         // A new token (or none) is not the one the server refused.
         clearTokenRejected(url)
         _deviceToken.value = ServerCredentials.tokenFor(next, _serverUrl.value)
+        identityTouched()
         scope.launch { vault.write(next) }
     }
 
@@ -543,6 +593,7 @@ class Prefs(
 
     private fun setRejected(next: Set<String>) {
         _rejectedTokens.value = next
+        identityTouched()
         scope.launch { context.dataStore.edit { it[kRejectedTokens] = ServerCredentials.encodeTrusted(next) } }
     }
 
@@ -662,6 +713,7 @@ class Prefs(
         AdminSessions.forgetAll()
         com.domovoi.app.away.AwayLinks.stopAll()
         _deviceToken.value = null
+        identityTouched()
         scope.launch { context.dataStore.edit { it[kServer] = "" } }
         removeKnownServer(url)
         return url
@@ -689,6 +741,7 @@ class Prefs(
         // Away chat's keys and notes: its onion is that house's.
         forgetAway(url)
         setAwayOffered(url, false)
+        setReconnectNeeded(url, false)
     }
 
     // ── Shared screen ──────────────────────────────────────────────────
@@ -706,6 +759,7 @@ class Prefs(
 
     private fun setSharedAnswers(next: Map<String, Boolean>) {
         _sharedScreens.value = next
+        identityTouched()
         recomputeListener()
         scope.launch {
             context.dataStore.edit { it[kSharedScreens] = ServerCredentials.encodeSharedAnswers(next) }
@@ -848,6 +902,7 @@ class Prefs(
             _claimKeysChanged.value += 1
             scope.launch { claimVault.write(keys) }
         }
+        identityTouched()
         recomputeListener()
     }
 
@@ -887,6 +942,7 @@ class Prefs(
         if (next == deviceKeys) return true
         deviceKeys = next
         _deviceKeysChanged.value += 1
+        identityTouched()
         return deviceKeyVault.write(next)
     }
 
@@ -900,10 +956,24 @@ class Prefs(
         val id = newDeviceId()
         if (clean.isBlank()) return id
         setDeviceIds(deviceIds + (clean to id))
-        Log.i(TAG, "device key lost at a server: registering there under a new device id")
+        setReconnectNeeded(clean, false)
+        identityTouched()
+        Log.i(TAG, "starting fresh at a server, as the person asked: registering there under a new device id")
         // A grant kept there was issued to the old id: it goes with it.
         AdminSessions.startedOver(clean)
         return id
+    }
+
+    override fun reconnectNeededAt(server: String): Boolean =
+        ServerCredentials.isTrusted(_reconnectNeeded.value, server)
+
+    override fun setReconnectNeeded(server: String, needed: Boolean) {
+        if (ServerCredentials.normalize(server).isBlank()) return
+        val next = if (needed) ServerCredentials.withTrusted(_reconnectNeeded.value, server)
+        else ServerCredentials.withoutTrusted(_reconnectNeeded.value, server)
+        if (next == _reconnectNeeded.value) return
+        _reconnectNeeded.value = next
+        scope.launch { context.dataStore.edit { it[kReconnectNeeded] = ServerCredentials.encodeTrusted(next) } }
     }
 
     @Synchronized
@@ -917,6 +987,7 @@ class Prefs(
             scope.launch { deviceKeyVault.write(snapshot) }
         }
         if (clean in deviceIds) setDeviceIds(deviceIds - clean)
+        identityTouched()
     }
 
     private fun setDeviceIds(next: Map<String, String>) {

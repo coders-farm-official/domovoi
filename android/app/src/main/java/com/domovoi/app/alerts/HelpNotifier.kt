@@ -30,6 +30,9 @@ const val EXTRA_CHAT_TITLE = "com.domovoi.app.extra.CHAT_TITLE"
 /** The notification tag deliveries post under (the id is the delivery's). */
 fun helpTag(serverKey: String): String = "help_delivery:$serverKey"
 
+/** Whether a shown notification's [tag] is a help delivery's ([helpTag]). */
+fun isHelpTag(tag: String?): Boolean = tag != null && tag.startsWith("help_delivery:")
+
 /**
  * The notification side of voice help: a "Help" channel of its own, one
  * notification per delivery. Privacy as for the other alerts: the lock
@@ -43,6 +46,18 @@ class HelpNotifier(context: Context, private val prefs: Prefs) : HelpSink {
         const val CHANNEL_NAME = "Help"
         const val CHANNEL_DESCRIPTION = "Steps Domovoi sends to your phone when you ask a room how to do something"
         const val ACTION_OPEN = "com.domovoi.app.action.OPEN_HELP"
+
+        /** Take back every help notification in the shade, for any server:
+         *  who the phone is changed, and each one names (and opens) the
+         *  previous person's chat (net/PersonScope.kt). */
+        fun withdrawAll(context: Context) {
+            try {
+                val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+                nm.activeNotifications.filter { isHelpTag(it.tag) }.forEach { nm.cancel(it.tag, it.id) }
+            } catch (e: RuntimeException) {
+                Log.i(TAG, "help notifications not withdrawn: ${e.javaClass.simpleName}")
+            }
+        }
         private const val TAG = "HelpNotifier"
 
         fun createChannel(context: Context) {

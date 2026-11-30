@@ -56,7 +56,13 @@ class DeviceRegistryTest {
         override fun startOverAt(server: String): String {
             startedOver++
             deviceKeys.remove(k(server))
+            reconnect.remove(k(server))
             return "android-new$startedOver".also { ids[k(server)] = it }
+        }
+        val reconnect = HashSet<String>()
+        override fun reconnectNeededAt(server: String) = k(server) in reconnect
+        override fun setReconnectNeeded(server: String, needed: Boolean) {
+            if (needed) reconnect += k(server) else reconnect -= k(server)
         }
     }
 

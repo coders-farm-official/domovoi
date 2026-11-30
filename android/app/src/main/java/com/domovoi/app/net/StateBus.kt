@@ -72,6 +72,14 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
         _connected.value = false
     }
 
+    /** Who the phone is changed (net/PersonScope.kt): the socket opened as
+     *  the old identity is closed and a new one opened, so no event meant
+     *  for the previous person arrives on it. Nothing while stopped. */
+    @Synchronized
+    fun identityChanged() {
+        if (started) restart()
+    }
+
     @Synchronized
     private fun restart() {
         ws?.cancel()
@@ -89,6 +97,9 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
 
     private fun connect() {
         val base = prefs.serverUrl.value
+        // The identity this socket is opened as: what it hears after a
+        // change is the old identity's, and is dropped.
+        val asIdentity = prefs.personScope.ticket()
         val url = wsUrl() ?: run { scheduleReconnect(); return }
         // The household device token rides on the upgrade request, like it
         // does on every other call (ApiClient.wsRequest).
@@ -100,6 +111,7 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!prefs.personScope.isCurrent(asIdentity)) return
                 runCatching {
                     val obj = DomovoiJson.parseToJsonElement(text).jsonObject
                     val type = obj["type"]?.jsonPrimitive?.content ?: return

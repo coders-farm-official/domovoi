@@ -130,6 +130,11 @@ class ApiClient(
      *  the interceptor puts the one the active server issued on its key
      *  routes. Absent: no key goes anywhere (the tests' default). */
     private val deviceKeyForServer: (String) -> String? = { null },
+    /** Who the requests are made as, as a generation (Prefs.personScope,
+     *  net/PersonScope.kt): a GET whose answer lands after it moved is
+     *  dropped ([IdentityChangedException]). Absent: it never moves (the
+     *  tests' default). */
+    private val identityGeneration: () -> Long = { 0L },
 ) {
     /** Production wiring: the base URL, the household device token and the
      *  device key all follow the saved preferences for the active server. */
@@ -137,6 +142,7 @@ class ApiClient(
         this(
             { prefs.serverUrl.value }, { prefs.deviceToken.value }, gate, { prefs.tokenForServer(it) }, health,
             { prefs.deviceKeyFor(it) },
+            { prefs.personScope.generation.value },
         )
 
     private val tokenFor: (String) -> String? = tokenForServer ?: { deviceTokenProvider() }
@@ -341,6 +347,11 @@ class ApiClient(
     ): String =
         withContext(Dispatchers.IO) {
             if (baseUrl.isBlank()) throw IOException("no server configured")
+            // Who this read is made as: an answer that lands after a claim,
+            // "not me", a switch or an unpair is the old identity's, and is
+            // never handed to the new one (net/PersonScope.kt). Writes keep
+            // their answer: the caller has to know a change landed.
+            val asIdentity = identityGeneration()
             if (onlyTo != null && onlyTo.trim().trimEnd('/') != baseUrl.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
@@ -372,6 +383,7 @@ class ApiClient(
                     )
                 }
                 if (trackPairing && _pairingRequired.value) _pairingRequired.value = false
+                if (method == "GET" && identityGeneration() != asIdentity) throw IdentityChangedException()
                 text
             }
         }

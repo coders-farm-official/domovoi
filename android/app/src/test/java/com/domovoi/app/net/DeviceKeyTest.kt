@@ -42,6 +42,8 @@ class DeviceKeyTest {
     private open class FakeServer(val keys: Boolean = true) : Dispatcher() {
         /** device id -> its key (null: a row without one). */
         val rows = HashMap<String, String?>()
+        /** device id -> the claim key its row holds ("this is me"). */
+        val claims = HashMap<String, String>()
         val registrations = CopyOnWriteArrayList<Triple<String, Boolean?, String?>>()
         var minted = 0
 
@@ -60,6 +62,10 @@ class DeviceKeyTest {
             if (keys) {
                 if (stored != null) {
                     ok = stored == presented
+                } else if (want == true && id in claims && request.getHeader(CLAIM_KEY_HEADER) != claims[id]) {
+                    // A claimed row's first key goes only to the holder of
+                    // its claim key (pre-merge review M1).
+                    ok = false
                 } else if (want == true) {
                     key = "dk-${++minted}-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                     rows[id] = key
@@ -131,40 +137,93 @@ class DeviceKeyTest {
         assertEquals("dk-1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", book.deviceKeyFor(base))
     }
 
-    @Test fun aLostKeyStartsOverUnderANewIdAndRegistersAgain() = runBlocking {
+    @Test fun aClaimedKeylessRowGetsItsKeyWithTheClaimKeyAndIsNeverAbandoned() = runBlocking {
+        start()
+        // A row that said "this is me" (its claim key is on this phone) but
+        // has no device key yet: without the claim key the house answers
+        // device_key_ok false, and the phone used to start over under a new
+        // id, leaving the row's claim and private chats behind.
+        fake.rows["android-1a2b"] = null
+        fake.claims["android-1a2b"] = "claim-key-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+        book.keys[base] = "claim-key-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+        register()
+        assertEquals("same id, no new device", listOf("android-1a2b"), fake.registrations.map { it.first })
+        assertEquals(0, book.startedOver)
+        assertEquals("dk-1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", book.deviceKeyFor(base))
+    }
+
+    @Test fun noClaimKeyHeldMeansNoHeader() {
+        assertEquals(emptyMap<String, String>(), registrationHeaders(null))
+        assertEquals(emptyMap<String, String>(), registrationHeaders("  "))
+        assertEquals(mapOf(CLAIM_KEY_HEADER to "abc"), registrationHeaders("abc"))
+    }
+
+    @Test fun aLostKeyKeepsTheIdAndTheKeyAndAsksForAnAdmin() = runBlocking {
         start()
         // The row has a key this phone no longer holds (a reinstall, cleared
-        // storage); another server's id and key are this phone's too.
+        // storage). Starting over on its own would leave this phone's private
+        // chats behind for good (core-0131): the id stays, and it says so.
         fake.rows["android-1a2b"] = "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
         book.deviceKeys["http://other:6369"] = "other-key"
         register()
-        assertEquals(2, fake.registrations.size)
-        assertEquals("android-1a2b", fake.registrations[0].first)
-        val fresh = fake.registrations[1].first
-        assertNotEquals("a NEW device id", "android-1a2b", fresh)
-        assertEquals(fresh, book.deviceIdFor(base))
-        assertEquals("the new row's key is kept", fake.rows[fresh], book.deviceKeyFor(base))
-        assertEquals("the old row keeps its key (its chats stay, for admins)",
-            "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", fake.rows["android-1a2b"])
+        assertEquals(listOf("android-1a2b"), fake.registrations.map { it.first })
+        assertEquals("android-1a2b", book.deviceIdFor(base))
+        assertEquals(0, book.startedOver)
+        assertTrue(book.reconnectNeededAt(base))
+        assertEquals("the row keeps its key", "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", fake.rows["android-1a2b"])
         assertEquals("another server is untouched", "other-key", book.deviceKeyFor("http://other:6369"))
-        assertEquals("android-1a2b", book.deviceIdFor("http://other:6369"))
-        // And the next start is just a repeat.
+        assertFalse(book.reconnectNeededAt("http://other:6369"))
+        // The next start asks again under the same id, and still says so.
         register()
-        assertEquals(fresh, fake.registrations[2].first)
-        assertEquals(book.deviceKeyFor(base), fake.registrations[2].third)
-        assertEquals(1, book.startedOver)
+        assertEquals(listOf("android-1a2b", "android-1a2b"), fake.registrations.map { it.first })
+        assertEquals(0, book.startedOver)
+        assertTrue(book.reconnectNeededAt(base))
     }
 
-    @Test fun aWrongHeldKeyIsALostKeyToo() = runBlocking {
+    @Test fun aWrongHeldKeyIsKeptToo() = runBlocking {
         start()
         fake.rows["android-1a2b"] = "dk-real-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
         book.deviceKeys[base] = "dk-wrong-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
         register()
-        assertEquals(1, book.startedOver)
-        assertEquals(fake.rows[book.deviceIdFor(base)], book.deviceKeyFor(base))
+        assertEquals(0, book.startedOver)
+        assertEquals("dk-wrong-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", book.deviceKeyFor(base))
+        assertEquals("android-1a2b", book.deviceIdFor(base))
+        assertTrue(book.reconnectNeededAt(base))
     }
 
-    @Test fun aSecondLostAnswerDoesNotLoop() = runBlocking {
+    @Test fun aKeyThatWorksAgainTakesTheNoteDown() = runBlocking {
+        start()
+        fake.rows["android-1a2b"] = "dk-real-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+        book.deviceKeys[base] = "dk-wrong-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+        register()
+        assertTrue(book.reconnectNeededAt(base))
+        // An admin reconnected it (here: the right key is back).
+        book.deviceKeys[base] = "dk-real-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+        register()
+        assertFalse(book.reconnectNeededAt(base))
+    }
+
+    @Test fun startFreshIsTheOnlyStartOverAndItRegistersUnderANewId() = runBlocking {
+        start()
+        fake.rows["android-1a2b"] = "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        book.deviceKeys["http://other:6369"] = "other-key"
+        register()
+        assertTrue(book.reconnectNeededAt(base))
+        // "Start fresh on this phone", confirmed.
+        startFreshAt(api, book, book, base, "Pixel 8", "Android 15; Pixel 8")
+        assertEquals(1, book.startedOver)
+        val fresh = fake.registrations.last().first
+        assertNotEquals("a NEW device id", "android-1a2b", fresh)
+        assertEquals(fresh, book.deviceIdFor(base))
+        assertEquals("the new row's key is kept", fake.rows[fresh], book.deviceKeyFor(base))
+        assertFalse(book.reconnectNeededAt(base))
+        assertEquals("the old row keeps its key (its chats stay on the server)",
+            "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", fake.rows["android-1a2b"])
+        assertEquals("another server is untouched", "other-key", book.deviceKeyFor("http://other:6369"))
+        assertEquals("android-1a2b", book.deviceIdFor("http://other:6369"))
+    }
+
+    @Test fun aLostAnswerNeverLoops() = runBlocking {
         start(object : FakeServer() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 super.dispatch(request)
@@ -172,8 +231,18 @@ class DeviceKeyTest {
             }
         })
         register()
-        assertEquals("the first try and one start-over, then keyless", 2, fake.registrations.size)
+        assertEquals("one try, no start-over", 1, fake.registrations.size)
+        assertEquals(0, book.startedOver)
         assertNull(book.deviceKeyFor(base))
+        assertTrue(book.reconnectNeededAt(base))
+    }
+
+    @Test fun theWordsAreTheIphones() {
+        assertEquals("This phone needs an admin to reconnect it to its chats.", RECONNECT_NEEDED)
+        assertEquals("Start fresh on this phone", com.domovoi.app.ui.screens.settings.START_FRESH_LABEL)
+        assertEquals("Private chats on this phone will be out of reach. Start fresh?", com.domovoi.app.ui.screens.settings.START_FRESH_WARNING)
+        assertEquals("Start fresh", com.domovoi.app.ui.screens.settings.START_FRESH_CONFIRM)
+        assertEquals("Cancel", com.domovoi.app.ui.screens.settings.START_FRESH_CANCEL)
     }
 
     @Test fun anOlderServerLeavesThePhoneKeyless() = runBlocking {

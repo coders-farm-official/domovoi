@@ -322,6 +322,10 @@ fun AppShell() {
                 }
             }
             if (coversWorkspace(mode, answeredOnce, looking, unreachable)) LookingCover(choice.title())
+            // The phone stopped being someone's: nothing can be touched or
+            // opened until every screen and cache is rebuilt (core-0133).
+            val refreshing by app.identityRefresh.collectAsState()
+            refreshing?.let { IdentityRefreshCover(it) }
             // Toasts overlay. This Column is a SIBLING of the shells, so the
             // shells' own consumption of WindowInsets.ime cannot reach it —
             // without imePadding() here a "saved" or "save failed" message
@@ -953,7 +957,9 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        // Away chat's list and threads are the person's: rebuilt from
+        // nothing when who the phone is changes (net/PersonScope.kt).
+        Box(Modifier.padding(pad).fillMaxSize()) { com.domovoi.app.net.ForgetOnIdentityChange {
             when (tabs.getOrElse(tab) { Route.Music }) {
                 Route.Videos -> com.domovoi.app.ui.screens.local.LocalVideosScreen()
                 Route.Files -> com.domovoi.app.ui.screens.files.LocalFilesScreen()
@@ -971,7 +977,7 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
                 Route.Audiobooks -> com.domovoi.app.ui.screens.audiobooks.SavedBooksScreen(offline = true)
                 else -> com.domovoi.app.ui.screens.local.LocalMusicScreen()
             }
-        }
+        } }
     }
 }
 

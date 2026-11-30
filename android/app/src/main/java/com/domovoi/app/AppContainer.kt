@@ -262,6 +262,28 @@ class AppContainer(context: Context) {
         // the notification's artwork) moves to the new picture. Only the
         // active server's events count; a switch forgets the old versions.
         scope.launch { prefs.serverUrl.collect { com.domovoi.app.player.CoverArt.serverIs(it) } }
+        // Who the phone's requests are made as changed (a claim, "not me",
+        // a server switch or forget, an unpair, a new token, room mode):
+        // every per-person cache outside the screens goes at once, before
+        // the change returns (net/PersonScope.kt; the screens drop theirs
+        // through rememberApi and ForgetOnIdentityChange).
+        prefs.personScope.onChange { old, new ->
+            clearPersonCaches(appContext)
+            // The phone stopped being someone's without a "not me" here (an
+            // admin, another device's claim, the house's event): the same
+            // blocking refresh, up before anything can draw.
+            personRefresh.onIdentityChange(old, new)
+        }
+        com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
+        // The house says whose this phone is changed (an admin, another
+        // device's claim): ask again; the answer goes through the same clear.
+        scope.launch {
+            bus.events.collect { ev ->
+                if (com.domovoi.app.net.ownerChangedForThisDevice(ev.type, ev.payload, ev.server, prefs.serverUrl.value, prefs.deviceId)) {
+                    launch { runCatching { com.domovoi.app.net.registerDevice(this@AppContainer) } }
+                }
+            }
+        }
         scope.launch {
             bus.events.collect { ev ->
                 if (ev.type != com.domovoi.app.player.CoverArt.COVER_CHANGED_EVENT) return@collect
@@ -269,6 +291,77 @@ class AppContainer(context: Context) {
                 if (moved.isNotEmpty()) player.coversChanged()
             }
         }
+    }
+
+    /**
+     * The per-person caches that live outside the screens, cleared when who
+     * the phone is changes (net/PersonScope.kt). Runs on the thread that
+     * made the change, before it returns; disk goes on a background thread.
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class) // the disk cache's clear()
+    private fun clearPersonCaches(context: Context) {
+        // Away chat: the link opened as the old identity, the pictures held
+        // from its chats, and the AI-off notice it heard (away/AwayLinks.kt).
+        com.domovoi.app.away.AwayLinks.stopAll()
+        // A chat something asked Chat to open (a help notification's tap,
+        // Files' "ask about this"): the previous person's thread.
+        pendingChatThread.value = null
+        if (pendingChat.value?.place == com.domovoi.app.ui.screens.chat.ChatPlaceKind.Server.key) pendingChat.value = null
+        // The state socket was opened as the old identity.
+        bus.identityChanged()
+        // Help notifications name (and open) the previous person's chats.
+        com.domovoi.app.alerts.HelpNotifier.withdrawAll(context)
+        // Pictures read with the old identity (a private chat's photos, a
+        // person's files) stay in Coil's memory and disk caches by URL.
+        val images = runCatching { coil.Coil.imageLoader(context) }.getOrNull()
+        runCatching { images?.memoryCache?.clear() }
+        diskClear = scope.launch(Dispatchers.IO) {
+            runCatching { images?.diskCache?.clear() }
+            com.domovoi.app.net.PersonFiles.clear(context.cacheDir)
+        }
+    }
+
+    /** The last disk clear on its way ([clearPersonCaches]). */
+    @Volatile
+    private var diskClear: kotlinx.coroutines.Job? = null
+
+    /**
+     * The blocking refresh (owner decision core-0133; net/PersonScope.kt
+     * PersonRefresh): its words while it runs, which the shell draws over
+     * everything, taking every touch and the back button, until every
+     * screen and cache is rebuilt for the new state.
+     */
+    private val personRefresh by lazy {
+        com.domovoi.app.net.PersonRefresh(prefs.personScope, launch = { block -> scope.launch { block() } }) {
+            rebuildForPerson()
+        }
+    }
+    val identityRefresh: kotlinx.coroutines.flow.StateFlow<String?> get() = personRefresh.line
+
+    /**
+     * "Not me", or claiming this phone for someone else, made on this phone
+     * ([name]: whose it was): the blocking screen goes up FIRST, [change]
+     * runs (the claim), and when it changed who the phone is, everything is
+     * rebuilt before the screen comes down. Run it in [scope]: the screens
+     * behind it are rebuilt, and a screen's own scope would be cancelled
+     * with them.
+     */
+    suspend fun <T> refreshForPerson(name: String, change: suspend () -> T): T = personRefresh.around(name, change)
+
+    /**
+     * Behind the blocking screen, after the identity clear (which already
+     * dropped every cache in memory, the screens' state, away chat, the
+     * socket and the help notifications): what the phone queued from the
+     * server as the person goes from the player and its media session, the
+     * disk caches finish going, and the rebuilt screens get time to compose
+     * and start their reads under the new state.
+     */
+    private suspend fun rebuildForPerson() {
+        kotlinx.coroutines.withContext(Dispatchers.Main) { runCatching { player.personChanged() } }
+        // The person's name the phone chat's prompt kept (data/HouseholdNames.kt).
+        runCatching { householdNames.forgetListener(prefs.serverUrl.value) }
+        diskClear?.join()
+        kotlinx.coroutines.delay(REBUILD_SETTLE_MS)
     }
 
     /**
@@ -440,6 +533,10 @@ class AppContainer(context: Context) {
      *  no redirects. Built on first use. */
     val reportUpload: ReportUpload by lazy { ReportUpload(api.http) }
 }
+
+/** How long the blocking refresh stays up after the clear, at least: the
+ *  rebuilt screens compose and start reading under it. */
+private const val REBUILD_SETTLE_MS = 800L
 
 val LocalApp = staticCompositionLocalOf<AppContainer> {
     error("AppContainer not provided")

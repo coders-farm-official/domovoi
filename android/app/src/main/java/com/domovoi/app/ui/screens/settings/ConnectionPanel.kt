@@ -83,6 +83,7 @@ internal fun ConnectionPanel() {
     val owner = deviceOwners[ServerCredentials.normalize(serverUrl)]
     val sharedHere = ServerCredentials.sharedAnswerFor(sharedAnswers, serverUrl) == true
     var claiming by remember { mutableStateOf(false) }
+    var notMeFor by remember { mutableStateOf<(() -> Unit)?>(null) }
     val connected by app.bus.connected.collectAsState()
     val deviceToken by app.prefs.deviceToken.collectAsState()
     val trusted by app.prefs.trustedServers.collectAsState()
@@ -338,6 +339,10 @@ internal fun ConnectionPanel() {
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     color = Domovoi.colors.fg,
                 )
+                // The server answered this phone's key with "not this row's"
+                // (core-0131): the id and key are kept, and it says so.
+                Spacer(Modifier.height(8.dp))
+                ReconnectNeededNotice()
             }
         }
 
@@ -369,16 +374,30 @@ internal fun ConnectionPanel() {
                         label = { it?.name ?: "nobody in particular" },
                         enabled = !claiming,
                         onSelect = { person ->
-                            claiming = true
-                            scope.launch {
-                                // The toast says the server's answer, not the pick.
-                                val out = com.domovoi.app.ui.screens.people.claimHere(app, person?.id)
-                                claiming = false
-                                toast(out.message)
+                            fun claim() {
+                                claiming = true
+                                // In the app's scope: a change of whose the phone is
+                                // rebuilds this screen behind the blocking refresh.
+                                app.scope.launch {
+                                    // The toast says the server's answer, not the pick.
+                                    val out = com.domovoi.app.ui.screens.people.claimHere(app, person?.id)
+                                    claiming = false
+                                    toast(out.message)
+                                }
                             }
+                            // "Nobody in particular" on a phone that is someone's
+                            // is "not me": warned first (core-0133).
+                            if (person == null && owner != null) notMeFor = { claim() } else claim()
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    notMeFor?.let { go ->
+                        com.domovoi.app.ui.screens.people.NotMeConfirm(
+                            owner?.name ?: selectedOwner?.name.orEmpty(),
+                            onConfirm = go,
+                            onDismiss = { notMeFor = null },
+                        )
+                    }
                 }
             }
         }
