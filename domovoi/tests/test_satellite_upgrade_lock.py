@@ -254,7 +254,7 @@ async def test_a_second_upgrade_while_one_runs_is_refused() -> None:
                                        headers=headers)
             other_room = await client.post("/v1/admin/satellite/upgrade", json={"room_id": "garage"},
                                            headers=headers)
-            snap = (await client.get("/v1/admin/snapshot")).json()
+            snap = (await client.get("/v1/admin/snapshot", headers=headers)).json()
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["requested"] is True
@@ -284,7 +284,7 @@ async def test_a_frame_that_never_went_out_leaves_nothing_running() -> None:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             failed = await client.post("/v1/admin/satellite/upgrade", json={"room_id": "kitchen"},
                                        headers=headers)
-            snap = (await client.get("/v1/admin/snapshot")).json()
+            snap = (await client.get("/v1/admin/snapshot", headers=headers)).json()
             app.state.active_sessions = {"kitchen": _fake_session("kitchen", AsyncMock())}
             retry = await client.post("/v1/admin/satellite/upgrade", json={"room_id": "kitchen"},
                                       headers=headers)
@@ -309,7 +309,7 @@ async def test_after_the_satellite_is_back_it_can_be_upgraded_again() -> None:
             import time
 
             su.on_hello(app.state.satellite_upgrades, "kitchen", "something-else", time.time())
-            snap = (await client.get("/v1/admin/snapshot")).json()
+            snap = (await client.get("/v1/admin/snapshot", headers=headers)).json()
             again = await client.post("/v1/admin/satellite/upgrade", json={"room_id": "kitchen"},
                                       headers=headers)
     assert first.status_code == 200

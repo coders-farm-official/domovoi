@@ -394,7 +394,12 @@ def test_claiming_shows_the_household_token_and_what_it_is(driven) -> None:
     assert "copy" in texts and "Want an easier one?" in texts and "Keep this one" in texts
     # The claim went in the body, never in an address.
     setup = [b for b in s["bodies"] if b["path"] == "/api/auth/setup"]
-    assert len(setup) == 1 and json.loads(setup[0]["body"]) == {"setup_code": CODE, "password": PASSWORD}
+    assert len(setup) == 1
+    claim = json.loads(setup[0]["body"])
+    # The admin session is bound to this browser's device id (auth.js
+    # signInDeviceId), which carries no secret.
+    assert claim.pop("device_id", "").startswith("browser-")
+    assert claim == {"setup_code": CODE, "password": PASSWORD}
     _no_secret_in_an_address(s, CODE, PASSWORD, TOKEN)
     # Signed in and paired by the claim (auth.js autoPair).
     assert s["paired"] == TOKEN

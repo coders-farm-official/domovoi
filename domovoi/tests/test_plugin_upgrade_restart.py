@@ -40,6 +40,13 @@ from domovoi.plugins_runtime.installer import (
 from domovoi.plugins_runtime.loader import LOADER, code_imported
 from domovoi.plugins_runtime.workers import WORKERS
 from domovoi.tests.conftest import requires_db
+from starlette.requests import Request
+
+# The plugin list and status read their request since R7-ROUTE-5 (who
+# may see error text); the test DB has no admin yet, so this plain
+# request reads them as before setup.
+_READ = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+
 
 # Postgres roles are server-wide, not per database: under `pytest -n` the
 # modules that create or drop plugin roles share one worker (conftest.py).
@@ -241,11 +248,11 @@ async def test_the_api_answers_restart_required_and_the_marker_is_reported(
     }
     assert entry["since"]
     listed = next(
-        p for p in (await core_main.list_plugins())["plugins"] if p["slug"] == SLUG
+        p for p in (await core_main.list_plugins(_READ))["plugins"] if p["slug"] == SLUG
     )
     assert listed["version"] == "1.1.0"
     assert listed["pending_restart"]["to_version"] == "1.1.0"
-    status = await core_main.plugin_status(SLUG)
+    status = await core_main.plugin_status(SLUG, _READ)
     assert status["pending_restart"]["from_version"] == "1.0.0"
     assert status["handlers"] == []
 
@@ -255,7 +262,7 @@ async def test_the_api_answers_restart_required_and_the_marker_is_reported(
     assert after["restart_required"] is False
     assert after["plugins_pending_restart"] == []
     listed = next(
-        p for p in (await core_main.list_plugins())["plugins"] if p["slug"] == SLUG
+        p for p in (await core_main.list_plugins(_READ))["plugins"] if p["slug"] == SLUG
     )
     assert listed["pending_restart"] is None
 
@@ -428,9 +435,9 @@ async def test_the_same_version_reinstalled_still_waits(monkeypatch) -> None:
     assert version["restart_required"] is True
     [entry] = version["plugins_pending_restart"]
     assert (entry["slug"], entry["from_version"], entry["to_version"]) == (SLUG, "1.0.0", "1.0.0")
-    listed = next(p for p in (await core_main.list_plugins())["plugins"] if p["slug"] == SLUG)
+    listed = next(p for p in (await core_main.list_plugins(_READ))["plugins"] if p["slug"] == SLUG)
     assert listed["pending_restart"]["to_version"] == "1.0.0"
-    assert (await core_main.plugin_status(SLUG))["handlers"] == []
+    assert (await core_main.plugin_status(SLUG, _READ))["handlers"] == []
 
     await _simulate_restart()
     assert getattr(sys.modules[f"{PKG}.core"], "REBUILT", False) is True

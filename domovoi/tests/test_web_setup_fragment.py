@@ -140,6 +140,10 @@ def test_the_code_is_posted_as_a_typed_one_and_never_in_an_address(driven) -> No
     assert len(setups) == 1
     body = setups[0]["body"]
     body = json.loads(body) if isinstance(body, str) else body
+    body = dict(body)
+    # The admin session is bound to this browser's device id (auth.js
+    # signInDeviceId), which carries no secret.
+    assert body.pop("device_id", "").startswith("browser-")
     assert body == {"setup_code": CODE, "password": PASSWORD}
     _never_in_an_address(after, CODE)
     _never_in_an_address(driven["welcome"]["before"], CODE)

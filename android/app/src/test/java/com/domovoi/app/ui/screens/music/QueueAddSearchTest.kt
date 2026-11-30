@@ -35,6 +35,11 @@ class QueueAddSearchTest {
     private val web: String = listOf("../../web/static/player.jsx", "../web/static/player.jsx")
         .map(::File).first { it.isFile }.readText()
 
+    /** components.jsx: the shared helpers (queueAddErrorText) player.jsx calls. */
+    private val webComponents: String =
+        listOf("../../web/static/components.jsx", "../web/static/components.jsx")
+            .map(::File).first { it.isFile }.readText()
+
     /** The string literals of `const <name> = [ … ];` in player.jsx. */
     private fun webList(name: String): List<String> {
         val body = Regex("""const $name = \[(.*?)\];""", RegexOption.DOT_MATCHES_ALL).find(web)?.groupValues?.get(1)
@@ -99,7 +104,7 @@ class QueueAddSearchTest {
 
         // A failed add without the house's own sentence (components.jsx
         // queueAddErrorText): never the raw error, the same as the web.
-        assertTrue("Couldn't add \${name}\${where ?" in web)
+        assertTrue("Couldn't add \${name}\${where ?" in webComponents)
         assertEquals("Couldn't add Road trip. Try again.", queueAddFailed("Road trip"))
 
         // The saved note carries the count (Up next P5): the web's line, then ours.

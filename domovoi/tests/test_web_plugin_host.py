@@ -911,7 +911,7 @@ async def test_the_installed_list_shows_each_plugins_worker_notes(fake_plugin, m
     empty list on every other (the Plugins page renders them)."""
     from web.backend.api import plugins as plugins_api
 
-    async def notes():
+    async def notes(headers=None):
         return {_SLUG: [{"worker": "poller", "note": "paused for 1 h"}]}
 
     monkeypatch.setattr(plugins_api, "_worker_notes", notes)
