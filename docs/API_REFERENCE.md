@@ -486,7 +486,7 @@ posture; the specifically dangerous ones carry the Bearer gate.
 
 | Method & path | Auth | Request | Response / purpose |
 |---|---|---|---|
-| `GET /v1/admin/snapshot` | Device read | — | Process-state snapshot for the dashboard's poll loop (device read since security review round 7, R7-ROUTE-1: it is a live occupancy feed; the web poll loop presents the household token): `{active_rooms, resumable_music, wifi_status, now_playing, active_dropins, satellite_full_duplex, satellite_sat_type, satellite_mic_enabled, satellite_supports, satellite_board, satellite_display, satellite_voice, satellite_volume, satellite_synced_sha, satellite_upgrades, satellite_health, domovoi_version, home_problems_visibility, music_alias_fetch, lyrics, lyrics_index, room_media}`. `room_media` (1.5.0) is `{room: results id}` for the rooms whose screen shows photo or video results now: never what was said, a caption, a name, a date or a path (those are device read, `GET /v1/admin/room-media/{room_id}`). `satellite_health` (2026-10-09) is a per-room DIGEST — `{received_at, seq, outage_reported_at}`, when the latest health sample and the last outage report arrived — never the sample or the report themselves, which are device read (`GET /v1/admin/satellite/{room_id}/health`) because they say whether a turn or call is open, the SSID and the gateway. `satellite_supports` / `satellite_board` (2026-10-12) list, per connected room, the abilities its `hello` declared and the board it named — only for a device that sent them, so a Pi is absent from both. `satellite_upgrades` (2026-10-13) is, per room, a satellite code upgrade under way or finished within the last 10 minutes — `{state, expected_sha, from_sha, back_sha, started_at, deadline_at, finished_at}`, `state` one of `running` \| `done` \| `rolled_back` \| `no_news` (domovoi/satellite_upgrades.py); in memory only. `home_problems_visibility` is the LIVE value of that one setting, which the web's `GET /api/config` reads from here (a config save changes only the core's copy). `music_alias_fetch` is the opt-in MusicBrainz "also called" lookup's STATUS only — `{enabled, state, last_tick_at, last_request_at, last_error, rate_limited_until, artists_total, artists_due}` (`state`: `off` \| `offline` \| `rate_limited` \| `running` \| `idle` \| `done` \| `error`; `last_error` an error type or a short code) — never an artist name or an alias; `GET /api/music/aliases/status` adds the database counts. `lyrics` is the lyrics workers' STATUS only (§3.5c) — `{scan: {state, last_tick_at, last_pass_at, tracks, unscanned, read_last_pass, last_error}, fetch: {enabled, write_lrc, state, last_tick_at, last_request_at, due, rate_limited_until, paused_until, last_error}}` (`fetch.state`: `off` \| `internet_off` \| `offline` \| `rate_limited` \| `paused` \| `running` \| `idle` \| `done` \| `error`), and `lyrics_index` the lyric-search index's — `{state, pending, indexed, last_tick_at, last_error, search_enabled}` (`search_enabled` the live "Find songs by their words" setting); never a title or a lyric. `GET /api/music/lyrics/status` adds the database counts. |
+| `GET /v1/admin/snapshot` | Device read | — | Process-state snapshot for the dashboard's poll loop (device read since security review round 7, R7-ROUTE-1: it is a live occupancy feed; the web poll loop presents the household token): `{active_rooms, resumable_music, wifi_status, now_playing, active_dropins, satellite_full_duplex, satellite_sat_type, satellite_mic_enabled, satellite_supports, satellite_board, satellite_supports_by_satellite, satellite_board_by_satellite, satellite_display, satellite_voice, satellite_volume, satellite_synced_sha, satellite_upgrades, satellite_health, domovoi_version, home_problems_visibility, music_alias_fetch, lyrics, lyrics_index, room_media}`. `room_media` (1.5.0) is `{room: results id}` for the rooms whose screen shows photo or video results now: never what was said, a caption, a name, a date or a path (those are device read, `GET /v1/admin/room-media/{room_id}`). `satellite_health` (2026-10-09) is a per-room DIGEST — `{received_at, seq, outage_reported_at}`, when the latest health sample and the last outage report arrived — never the sample or the report themselves, which are device read (`GET /v1/admin/satellite/{room_id}/health`) because they say whether a turn or call is open, the SSID and the gateway. `satellite_supports` / `satellite_board` (2026-10-12) list, per connected room, the abilities its `hello` declared and the board it named — only for a device that sent them, so a Pi is absent from both; in a room with several satellites they describe the room's speaker only. `satellite_supports_by_satellite` / `satellite_board_by_satellite` (1.5.0) are the same by SATELLITE id, for every connected satellite, `null` when its hello carried no `supports` (a Pi) or no board: a second satellite of a room reads its own here, never its speaker's. `satellite_upgrades` (2026-10-13) is, per room, a satellite code upgrade under way or finished within the last 10 minutes — `{state, expected_sha, from_sha, back_sha, started_at, deadline_at, finished_at}`, `state` one of `running` \| `done` \| `rolled_back` \| `no_news` (domovoi/satellite_upgrades.py); in memory only. `home_problems_visibility` is the LIVE value of that one setting, which the web's `GET /api/config` reads from here (a config save changes only the core's copy). `music_alias_fetch` is the opt-in MusicBrainz "also called" lookup's STATUS only — `{enabled, state, last_tick_at, last_request_at, last_error, rate_limited_until, artists_total, artists_due}` (`state`: `off` \| `offline` \| `rate_limited` \| `running` \| `idle` \| `done` \| `error`; `last_error` an error type or a short code) — never an artist name or an alias; `GET /api/music/aliases/status` adds the database counts. `lyrics` is the lyrics workers' STATUS only (§3.5c) — `{scan: {state, last_tick_at, last_pass_at, tracks, unscanned, read_last_pass, last_error}, fetch: {enabled, write_lrc, state, last_tick_at, last_request_at, due, rate_limited_until, paused_until, last_error}}` (`fetch.state`: `off` \| `internet_off` \| `offline` \| `rate_limited` \| `paused` \| `running` \| `idle` \| `done` \| `error`), and `lyrics_index` the lyric-search index's — `{state, pending, indexed, last_tick_at, last_error, search_enabled}` (`search_enabled` the live "Find songs by their words" setting); never a title or a lyric. `GET /api/music/lyrics/status` adds the database counts. |
 | `POST /v1/admin/announce` | **Device (`X-Device-Token` or Bearer)** | `{room_id?, message}` (1–500 chars) | Speak `message` on one satellite, or all when `room_id` is null. `{"announced_to": [rooms]}`; `503` if nothing is connected, `404` for an unknown room, `429` ("That's a lot of announcements in a minute, …") for a household caller past the announcement pace it shares with typed chat and the chat mic (3 a minute from one device or address, 10 house-wide; an admin's sign-in is not paced; round 7). The dashboard's per-room and announce-all routes come here. |
 | `POST /v1/admin/dropin/start` | **Admin, security tier** | `{initiator_room, target_room}` | Open a two-way drop-in between two connected, AEC-capable rooms — a live microphone bridge nobody in either room was asked about, so it takes an admin Bearer, and answers `501` before setup (no pre-setup grace for a live microphone). `400` same room, `404` room offline, `409` disabled / no AEC / already in a call. Under `DROPIN_ACCEPT_MODE=ring` it returns `{"status": "ringing"}` and opens nothing until the target room answers. |
 | `POST /v1/admin/dropin/end` | **Device (`X-Device-Token` or Bearer)** | `{room_id}` | Hang up whatever call the room is in. `404` when not in a call. |
@@ -1719,7 +1719,7 @@ ids.
         {"satellite_id": "kitchen", "name": null, "sat_type": "voice",
          "board": null, "paired": true, "connected": true, "speaks_for_room": true,
          "output_latency_us": 0, "calibrated_at": "2026-11-22T15:00:00+00:00",
-         "needs_update": false, "kind": "voice", "version": "ab12cd3",
+         "needs_update": false, "kind": "voice", "supports": null, "version": "ab12cd3",
          "last_seen_at": "2026-11-29T09:58:00+00:00",
          "health": {"state": "warn", "label": "online, needs upgrade", "hears": true,
                     "reasons": [{"code": "needs_upgrade", "label": "needs upgrade",
@@ -1727,7 +1727,7 @@ ids.
         {"satellite_id": "kitchen_2", "name": "Kitchen phone", "sat_type": "voice",
          "board": "android_room", "paired": true, "connected": false,
          "speaks_for_room": false, "output_latency_us": null, "calibrated_at": null,
-         "needs_update": false, "kind": "phone", "version": null,
+         "needs_update": false, "kind": "phone", "supports": null, "version": null,
          "last_seen_at": "2026-11-28T21:10:00+00:00",
          "health": {"state": "down", "label": "offline", "hears": false,
                     "reasons": [{"code": "offline", "label": "offline", "severity": "down"}]}}
@@ -1760,15 +1760,24 @@ speaker delay in this room (relative: the room's lowest is 0) and when; `null`
 until it is tuned, and cleared by a move. `tunable_speakers`: connected
 speakers of the room that can take part in tuning (it needs two).
 `calibration`: the last run's `Calibration`, or `null` (kept until the core
-restarts).
+restarts). `supports` (1.5.0): what THIS satellite's live hello declared
+(sorted ability names), `null` when it is not connected or declared none (a
+Pi, which does everything). A device's controls follow its own list, never
+its room speaker's: with `null` on a room-mode board (`android_room`,
+`ios_room`) offer neither Restart nor the config editor, which such a
+device refuses. `GET /api/satellites` rows carry the same per device in
+`devices[]` (`board`, `supports`); a row's top-level `board`/`supports`
+stay the room speaker's, for older readers.
 
 #### Room and satellite health (1.5.0)
 
 Health is worked out once, on the server (`domovoi/room_health.py`), and
 carried here; the dashboard and the phone apps show it and never work it
 out themselves. Each satellite adds `kind` (its icon: `voice` for a Pi or a
-spare PC, `phone` for a phone in room mode, `video` for a screen, which
-gets no icon yet; `tablet` is reserved, no device reports one today),
+spare PC, `phone` for a phone in room mode, `tablet` for a room-mode device
+whose hello said `"form_factor": "tablet"`, `video` for a screen, which
+gets no icon yet; a room-mode device that never said, an older app, is
+`phone`),
 `version` (the code it last synced, `null` when it never reported one),
 `last_seen_at` (when it was last heard from: its newest health sample, else
 its last accepted hello after its pairing; `null` when it was never heard

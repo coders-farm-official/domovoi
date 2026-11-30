@@ -1048,8 +1048,15 @@ const fmtDur = (sec) => {
  * connected device declared it can do (domovoi/satellite_abilities.py);
  * null means it sent no list — every Pi — and then everything is offered,
  * exactly as before. Shared here because the Satellites tab and the Wake
- * words tab both ask. */
-const satCan = (s, ability) => !s || !Array.isArray(s.supports) || s.supports.includes(ability);
+ * words tab both ask. A phone in room mode always sends its list, so a
+ * null list on a phone board (offline, or not known) offers nothing: a
+ * Restart or config it would refuse is a misleading control. */
+const SAT_PHONE_BOARDS = ['android_room', 'ios_room'];
+const satCan = (s, ability) => {
+  if (!s) return true;
+  if (Array.isArray(s.supports)) return s.supports.includes(ability);
+  return !SAT_PHONE_BOARDS.includes(s.board);
+};
 const SAT_BOARD_LABELS = { linux_pc: 'Linux PC', windows_pc: 'Windows PC', android_room: 'Android room' };
 /* The board badge: the spare-device kinds by name, any other board only
  * when the device declared a list. A Pi (adopted board, no list) gets

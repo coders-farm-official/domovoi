@@ -3444,6 +3444,18 @@ async def admin_snapshot() -> dict[str, Any]:
             for room, sess in app.state.active_sessions.items()
             if (declared := satellite_abilities.session_abilities(sess).declared_list()) is not None
         },
+        # The same, by SATELLITE id (1.5.0): a room may hold several, and
+        # each one's controls follow its own list, not its room speaker's.
+        # Every connected satellite is listed, null when its hello carried
+        # no `supports` (a Pi), so a reader can tell "this device declared
+        # nothing" from "not connected". The per-room map above stays for
+        # older readers. A separate key, not merged into the room map: a
+        # device from before 1.5.0 has its room's id, and in a shared room
+        # that id need not be the room's speaker.
+        "satellite_supports_by_satellite": {
+            sid: satellite_abilities.session_abilities(sess).declared_list()
+            for sid, sess in (getattr(app.state, "active_satellites", None) or {}).items()
+        },
         # Connected satellites that declared `diagnostics` (1.5.0), by
         # SATELLITE id: each device of a shared room is checked on its own
         # (the drawer's device picker). A device from before 1.5.0 has its
@@ -3472,6 +3484,13 @@ async def admin_snapshot() -> dict[str, Any]:
             room: board
             for room, sess in app.state.active_sessions.items()
             if (board := getattr(sess, "board", None))
+        },
+        # The board each connected satellite named, by SATELLITE id (null:
+        # it named none), beside the per-room map above (the room's
+        # speaker, for older readers); see satellite_supports_by_satellite.
+        "satellite_board_by_satellite": {
+            sid: getattr(sess, "board", None)
+            for sid, sess in (getattr(app.state, "active_satellites", None) or {}).items()
         },
         # Stored settings a connected satellite could not use and replaced
         # with its profile's default (from its hello); absent when none.
@@ -7300,7 +7319,16 @@ def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
         # last heard from (its pairing's last accepted hello), and its health:
         # {state: ok|warn|down|off, reasons: [{code, label, severity}],
         # label, hears}. docs/API_REFERENCE.md, "Room and satellite health".
-        "kind": room_health.satellite_kind(row.get("board"), row.get("sat_type")),
+        "kind": room_health.satellite_kind(
+            row.get("board"), row.get("sat_type"),
+            getattr(live, "form_factor", None) if live is not None
+            else (getattr(app.state, "satellite_form_factor", None) or {}).get(sid)),
+        # What THIS device declared in its hello's `supports` (live only):
+        # null when it is not connected or declared nothing (a Pi, which
+        # does everything). Its controls follow this list, never its room
+        # speaker's. A phone board with null offers no Restart or config.
+        "supports": (satellite_abilities.session_abilities(live).declared_list()
+                     if live is not None else None),
         "version": synced,
         "last_seen_at": last_seen.isoformat() if last_seen is not None else None,
         "health": health,

@@ -2481,11 +2481,23 @@ def _room_devices(room_id: str, online: bool, snapshot: dict[str, Any],
     diag = set(snapshot.get("satellite_diagnostics") or ())
     shell = set(snapshot.get("satellite_support_shell") or ())
     changed = set(snapshot.get("satellite_support_key_changed") or ())
+    # Each device's own supports and board (an older server has no
+    # by-satellite maps: then only the room speaker's, by the room id).
+    sup_by = snapshot.get("satellite_supports_by_satellite")
+    board_by = snapshot.get("satellite_board_by_satellite")
+    if not isinstance(sup_by, dict):
+        sup_by = {room_id: (snapshot.get("satellite_supports") or {}).get(room_id)}
+    if not isinstance(board_by, dict):
+        board_by = {room_id: (snapshot.get("satellite_board") or {}).get(room_id)}
     out = []
     for sid in sats:
         row = (meta or {}).get(sid) or {}
         on = sid in live
+        sup = sup_by.get(sid) if on else None
+        live_board = board_by.get(sid) if on else None
         out.append(SatelliteDevice(
+            board=(live_board if isinstance(live_board, str) else None) or row.get("board"),
+            supports=[str(x) for x in sup] if isinstance(sup, list) else None,
             satellite_id=sid,
             name=row.get("name"),
             connected=on,

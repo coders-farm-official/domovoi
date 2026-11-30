@@ -321,6 +321,41 @@ async def test_a_pi_hello_logs_the_announcement_warning_only_when_the_flag_is_mi
     assert "without the announcement fix" not in caplog.text
 
 
+def test_form_factor_is_exactly_phone_or_tablet():
+    assert sa.clean_form_factor("tablet") == "tablet"
+    assert sa.clean_form_factor("phone") == "phone"
+    for other in (None, "", "TABLET", " tablet", "watch", "tablet\n", 7, ["tablet"], {"t": 1}):
+        assert sa.clean_form_factor(other) == "phone"
+
+
+@pytest.mark.parametrize("sent, kept", [
+    ({"form_factor": "tablet"}, "tablet"),
+    ({"form_factor": "phone"}, "phone"),
+    ({"form_factor": "fridge"}, "phone"),
+    ({"form_factor": 3}, "phone"),
+    ({}, "phone"),                       # an app from before 1.5.0
+])
+async def test_a_room_mode_hello_s_form_factor_is_cleaned_and_kept(sent, kept, paired, inventory):
+    ws = FakeWS()
+    session = StreamSession(ws, "nursery")  # type: ignore[arg-type]
+    hello = {"type": "hello", "board": "android_room", "supports": ["volume"], **sent}
+    await session._on_control(hello)
+    assert session.form_factor == kept
+    assert ws.app.state.satellite_form_factor == {session.satellite_id: kept}
+
+
+async def test_only_a_room_mode_board_has_a_form_factor(paired, inventory):
+    ws = FakeWS()
+    session = StreamSession(ws, "study")  # type: ignore[arg-type]
+    ws.app.state.satellite_form_factor = {session.satellite_id: "tablet"}
+    await session._on_control({"type": "hello", "board": "linux_pc", "form_factor": "tablet"})
+    assert session.form_factor is None
+    assert ws.app.state.satellite_form_factor == {}
+    pi = StreamSession(FakeWS(), "kitchen")  # type: ignore[arg-type]
+    await pi._on_control(dict(DEVICES["pi_2mic_hat"]["hello"]))
+    assert pi.form_factor is None
+
+
 async def test_a_hello_without_board_never_writes_one_and_a_bad_board_is_dropped(paired, inventory, caplog):
     await StreamSession(FakeWS(), "den")._on_control({"type": "hello"})  # type: ignore[arg-type]
     await StreamSession(FakeWS(), "den")._on_control({"type": "hello", "board": "rm -rf /"})  # type: ignore[arg-type]
@@ -728,7 +763,7 @@ async def test_the_snapshot_lists_supports_and_board_only_for_devices_that_sent_
     for device in DEVICES:
         await _connect(core, device)
     async with core.client as c:
-        snap = (await c.get("/v1/admin/snapshot")).json()
+        snap = (await c.get("/v1/admin/snapshot", headers=ADMIN)).json()
     assert snap["satellite_supports"] == {
         DEVICES[d]["hello"]["room_id"]: DEVICES[d]["expect"]["supports_shown"] for d in SPARE_DEVICES
     }
@@ -760,7 +795,7 @@ async def test_a_pi_s_ignored_settings_reach_the_snapshot_and_the_row(core, pair
     core.app.state.active_sessions[session.room_id] = session
     await _connect(core, "pi_2mic_hat")
     async with core.client as c:
-        snap = (await c.get("/v1/admin/snapshot")).json()
+        snap = (await c.get("/v1/admin/snapshot", headers=ADMIN)).json()
     assert snap["satellite_settings_ignored"] == {hello["room_id"]: [note, "x" * 160]}
     row = {"room_id": hello["room_id"], "control_port": 6650, "http_port": 8050, "last_connected_at": None}
     sat = await web_sats._satellite_for(row, {**snap, "active_rooms": [hello["room_id"]]}, {}, {}, {})
@@ -803,6 +838,35 @@ async def test_the_dashboard_row_shows_board_and_supports(device, monkeypatch):
     assert sat.board == (board or "raspberry_pi_zero_2_w")
     offline = await web_sats._satellite_for(row, {"active_rooms": []}, {}, meta, {})
     assert offline.supports is None, "supports is what the CONNECTED device said"
+
+
+def test_each_device_of_a_shared_room_carries_its_own_supports_and_board():
+    """1.5.0: a phone in room mode beside the room's Pi gets its own list,
+    never null (which the dashboard would read as "a Pi")."""
+    from web.backend.api import satellites as web_sats
+
+    meta = {"kitchen": {"room_id": "kitchen", "board": "raspberry_pi_zero_2_w"},
+            "kitchen_2": {"room_id": "kitchen", "board": "android_room"}}
+    snapshot = {
+        "active_rooms": ["kitchen"], "active_satellites": ["kitchen", "kitchen_2"],
+        "satellite_supports": {}, "satellite_board": {},
+        "satellite_supports_by_satellite": {"kitchen": None, "kitchen_2": ["volume", "logs"]},
+        "satellite_board_by_satellite": {"kitchen": None, "kitchen_2": "android_room"},
+    }
+    devs = {d.satellite_id: d for d in web_sats._room_devices("kitchen", True, snapshot, meta)}
+    assert devs["kitchen"].supports is None and devs["kitchen"].board == "raspberry_pi_zero_2_w"
+    assert devs["kitchen_2"].supports == ["volume", "logs"]
+    assert devs["kitchen_2"].board == "android_room"
+    # Gone: no list (live only), the stored board.
+    snapshot["active_satellites"] = ["kitchen"]
+    devs = {d.satellite_id: d for d in web_sats._room_devices("kitchen", True, snapshot, meta)}
+    assert devs["kitchen_2"].supports is None and devs["kitchen_2"].board == "android_room"
+    # An older server (per-room maps only): the speaker's by the room id.
+    old = {"active_rooms": ["kitchen"], "active_satellites": ["kitchen", "kitchen_2"],
+           "satellite_supports": {"kitchen": ["volume"]}, "satellite_board": {"kitchen": "linux_pc"}}
+    devs = {d.satellite_id: d for d in web_sats._room_devices("kitchen", True, old, meta)}
+    assert devs["kitchen"].supports == ["volume"] and devs["kitchen"].board == "linux_pc"
+    assert devs["kitchen_2"].supports is None
 
 
 # ─── review follow-ups (mutants that survived) ────────────────────────────

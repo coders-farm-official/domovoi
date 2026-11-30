@@ -88,6 +88,10 @@ Client → Server
                            "android_room") names the hardware kind; kept in
                            `satellites.board` on approval and on every hello
                            that carries it. Neither bumps PROTOCOL_VERSION.
+                           `form_factor` (optional, 1.5.0, room-mode boards
+                           only): "phone" or "tablet"; anything else, or
+                           none (an older app), is "phone". The rooms API's
+                           `kind` follows it.
                            `wake_words` (optional list, 1.4.0) names every
                            word the device listens for, main word first;
                            `wake_words_max` (optional int) how many it can
@@ -2051,6 +2055,10 @@ class StreamSession:
         # below that a device may not handle.
         self.abilities: Abilities = satellite_abilities.LEGACY
         self.board: str | None = None
+        # A room-mode device's own word for what it is (the hello's top-level
+        # `form_factor`, 1.5.0): "phone" or "tablet", cleaned by
+        # satellite_abilities.clean_form_factor. None for every other board.
+        self.form_factor: str | None = None
         # Whether the hello's pairing check matched (or claimed) this room
         # with a token. False for a socket accepted with none (strict
         # pairing off, or the check could not run): such a socket announces
@@ -4302,6 +4310,21 @@ class StreamSession:
             self.support_rx_seq = 0
             raw_board = ctrl.get("board")
             self.board = satellite_abilities.clean_board(raw_board)
+            # A phone in room mode says whether it is a phone or a tablet
+            # (1.5.0); an older app says nothing and is a phone. Only a
+            # room-mode board has one: the rooms API's `kind` follows it.
+            # Kept by satellite id after a disconnect (like the wake word),
+            # so an offline tablet keeps its icon until the core restarts.
+            self.form_factor = (
+                satellite_abilities.clean_form_factor(ctrl.get("form_factor"))
+                if self.board in ROOM_PHONE_BOARDS else None)
+            factors = getattr(self.ws.app.state, "satellite_form_factor", None)
+            if factors is None:
+                factors = self.ws.app.state.satellite_form_factor = {}
+            if self.form_factor is None:
+                factors.pop(self.satellite_id, None)
+            else:
+                factors[self.satellite_id] = self.form_factor
             # Stored settings the satellite could not use (it runs on its
             # profile's default for them): shown on the dashboard's row.
             from domovoi.satellite_health import clean_notes

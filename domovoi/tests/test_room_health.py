@@ -229,6 +229,69 @@ def test_kind(board, sat_type, kind) -> None:
     assert room_health.satellite_kind(board, sat_type) == kind
 
 
+@pytest.mark.parametrize("board, sat_type, form_factor, kind", [
+    ("android_room", "voice", "tablet", "tablet"), ("ios_room", None, "tablet", "tablet"),
+    ("android_room", "voice", "phone", "phone"), ("ios_room", "voice", None, "phone"),
+    # Only a room-mode board has a form factor; a screen stays a screen.
+    ("linux_pc", "voice", "tablet", "voice"), (None, None, "tablet", "voice"),
+    ("android_room", "video", "tablet", "video"),
+])
+def test_kind_follows_a_room_mode_device_s_form_factor(board, sat_type, form_factor, kind) -> None:
+    assert room_health.satellite_kind(board, sat_type, form_factor) == kind
+
+
+@requires_db
+async def test_a_second_satellite_s_supports_board_and_kind_are_its_own(house, admin, monkeypatch) -> None:  # noqa: F811
+    """A shared room: the Pi speaks for it and declared no list; the second
+    satellite, a tablet in room mode, declared its own. Neither reads the
+    other's, in the rooms API or the snapshot (by satellite id), and the
+    per-room maps still describe the room's speaker for older readers."""
+    from domovoi.db.repositories import SatellitesRepository
+    from domovoi.db.session import session_scope
+
+    h = house
+    async with session_scope() as s:
+        await SatellitesRepository(s).upsert_board(h["b"], "android_room")
+    reg = room_devices.registry(core_app)
+    await reg.refresh()
+    pi = SimpleNamespace(satellite_id=h["a"], room_id=h["kitchen"], mic_enabled=True, board=None,
+                         abilities=Abilities(declared=False, names=frozenset()))
+    tablet = SimpleNamespace(satellite_id=h["b"], room_id=h["kitchen"], mic_enabled=True,
+                             board="android_room", form_factor="tablet",
+                             abilities=Abilities(declared=True, names=frozenset({"volume", "logs"})))
+    core_app.state.active_sessions = {h["kitchen"]: pi}
+    core_app.state.active_satellites = {h["a"]: pi, h["b"]: tablet}
+    # What the lifespan would set up, for the snapshot to read.
+    for name in ("active_dropins", "resumable_music", "wifi_status", "satellite_full_duplex",
+                 "satellite_sat_type", "satellite_mic_enabled", "satellite_display",
+                 "satellite_voice", "satellite_volume", "satellite_synced_sha"):
+        monkeypatch.setattr(core_app.state, name, {}, raising=False)
+    async with _core() as c:
+        body = (await c.get("/v1/admin/rooms", headers=admin)).json()
+        snap = (await c.get("/v1/admin/snapshot", headers=admin)).json()
+    kitchen = next(r for r in body["rooms"] if r["room_id"] == h["kitchen"])
+    sats = {s["satellite_id"]: s for s in kitchen["satellites"]}
+    a, b = sats[h["a"]], sats[h["b"]]
+    assert a["supports"] is None and a["kind"] == "voice"
+    assert b["supports"] == ["logs", "volume"] and b["board"] == "android_room"
+    assert b["kind"] == "tablet"
+    assert snap["satellite_supports_by_satellite"][h["a"]] is None
+    assert snap["satellite_supports_by_satellite"][h["b"]] == ["logs", "volume"]
+    assert snap["satellite_board_by_satellite"][h["a"]] is None
+    assert snap["satellite_board_by_satellite"][h["b"]] == "android_room"
+    # The per-room maps: the room's speaker only (a Pi: absent), as before.
+    assert h["kitchen"] not in snap["satellite_supports"]
+    assert h["kitchen"] not in snap["satellite_board"]
+    # Offline, an older app's (or a forgotten) form factor is a phone.
+    core_app.state.active_satellites = {h["a"]: pi}
+    monkeypatch.setattr(core_app.state, "satellite_form_factor", {}, raising=False)
+    async with _core() as c:
+        body = (await c.get("/v1/admin/rooms", headers=admin)).json()
+    kitchen = next(r for r in body["rooms"] if r["room_id"] == h["kitchen"])
+    b = next(s for s in kitchen["satellites"] if s["satellite_id"] == h["b"])
+    assert b["supports"] is None and b["kind"] == "phone"
+
+
 # ─── the API carries it ───────────────────────────────────────────────────
 
 
