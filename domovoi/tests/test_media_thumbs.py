@@ -434,17 +434,100 @@ def test_every_spelling_of_one_file_is_one_cache_entry(tmp_path, monkeypatch, sh
 
 
 def test_the_canonical_path_is_the_realpath_inside_the_library(tmp_path) -> None:
+    media_thumbs.KNOWN.clear()
     root = tmp_path / "lib"
     (root / "Trips").mkdir(parents=True)
     f = root / "Trips" / "a.jpg"
     f.write_bytes(b"x")
-    assert media_thumbs.canonical_rel(root.resolve(), f.resolve()) == "Trips/a.jpg"
+    fold = media_thumbs._case_insensitive_at(f)
+    assert media_thumbs.canonical_rel(root.resolve(), f.resolve()) == ("trips/a.jpg" if fold else "Trips/a.jpg")
+    media_thumbs.KNOWN.clear()
     assert media_thumbs.normal_spelling("./Trips//a.jpg") == "Trips/a.jpg"
     assert media_thumbs.normal_spelling("Trips\\.\\a.jpg") == "Trips/a.jpg"
     # Any ".." goes the slow way, through safe_join, which refuses it.
     assert media_thumbs.normal_spelling("Trips/../Trips/a.jpg") is None
     assert media_thumbs.normal_spelling("../x.jpg") is None
     assert media_thumbs.normal_spelling("") is None
+
+
+def test_case_and_unicode_spellings_are_one_key_and_one_job_without_listing_a_folder(
+        tmp_path, monkeypatch, shared_worker) -> None:
+    """R7-MEDIA-4 option 3: on a case-insensitive mount the key is the
+    resolved path, NFC-normalised and casefolded — no folder listing on the
+    request path. Linux's realpath on drvfs keeps the case it was GIVEN, so
+    the stand-in resolve below hands back each spelling as asked, as drvfs
+    would; and every os.scandir fails the test."""
+    import unicodedata
+
+    from PIL import Image
+
+    pics = tmp_path / "Pictures"
+    (pics / "Café").mkdir(parents=True)
+    real = pics / "Café" / "Été.jpg"
+    Image.new("RGB", (4, 4)).save(real)
+    real_stat = real.stat()
+
+    class AsGiven(type(tmp_path)):  # a path that answers like the one file
+        def stat(self, *a, **k):
+            return real_stat
+
+        def is_file(self, *a, **k):
+            return True
+
+    def resolve_as_given(lib, path):
+        return AsGiven(lib.root_path) / path.replace("\\", "/").strip("/")
+
+    async def build():
+        return [_lib(pics, "core:pictures")]
+
+    def no_listing(*a, **k):
+        raise AssertionError("a folder was listed on the request path")
+
+    monkeypatch.setattr(images_api, "build_libraries", build)
+    monkeypatch.setattr(images_api, "_resolve_image", resolve_as_given)
+    monkeypatch.setattr(images_api.core_settings, "image_thumbs_dir", str(tmp_path / "thumbs"))
+    monkeypatch.setattr(media_thumbs, "_case_insensitive_at", lambda target: True)
+
+    nfc = unicodedata.normalize("NFC", "Café/Été.jpg")
+    nfd = unicodedata.normalize("NFD", "Café/Été.jpg")
+    assert nfc != nfd
+    spellings = [nfc, nfd, "CAFÉ/ÉTÉ.JPG", unicodedata.normalize("NFD", "café/été.JPG"), "./Café//Été.jpg"]
+
+    async def go():
+        return [(await images_api.thumb(library_id="core:pictures", path=s, size="m", v=None,
+                                        request=_request())).status_code for s in spellings]
+
+    # Only the requests run with listing forbidden (the fixtures' own
+    # clean-up lists folders afterwards).
+    with monkeypatch.context() as m:
+        m.setattr(os, "scandir", no_listing)
+        codes = asyncio.run(go())
+        keys = {media_thumbs.canonical_rel(pics, resolve_as_given(_lib(pics, "x"), s)) for s in spellings}
+    assert codes == [204] * len(spellings)
+    assert len(shared_worker.pending_keys()) == 1, shared_worker.pending_keys()
+    assert keys == {"café/été.jpg"}
+
+
+def test_a_leading_double_slash_is_refused_like_the_route_refuses_it(tmp_path, monkeypatch, shared_worker) -> None:
+    """Item 3: "//x" is a UNC path to safe_join (400); the path cache must
+    not answer it even after the plain spelling filled it."""
+    from fastapi import HTTPException
+
+    for bad in ("//Trips/a.jpg", "\\\\host\\share\\a.jpg", "C:/Trips/a.jpg", "c:Trips/a.jpg"):
+        assert media_thumbs.normal_spelling(bad) is None, bad
+    _spelling_house(tmp_path, monkeypatch)
+
+    async def go():
+        ok = await images_api.thumb(library_id="core:pictures", path="Trips/a.jpg", size="m",
+                                    v=None, request=_request())
+        try:
+            await images_api.thumb(library_id="core:pictures", path="//Trips/a.jpg", size="m",
+                                   v=None, request=_request())
+        except HTTPException as e:
+            return ok.status_code, e.status_code
+        return ok.status_code, None
+
+    assert asyncio.run(go()) == (204, 400)
 
 
 def test_the_in_memory_caches_are_bounded(monkeypatch) -> None:
