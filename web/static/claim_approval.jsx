@@ -216,6 +216,8 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
     line = s.kind === 'new_person' || !s.personId ? 'An admin said no.' : `${who}’s device said no.`;
   } else if (s.status === 'cancelled') {
     line = 'Cancelled.';
+  } else if (s.status === 'closed') {
+    line = 'Closed: the code was typed wrong five times on the other device. Ask again, or ask an admin.';
   } else {
     line = 'No answer. Try again, or ask an admin.';
   }
@@ -409,7 +411,9 @@ const ClaimApprovalHost = () => {
       {ask && ask.kind === 'device_key' && (
         <ToastNotice text={ask.status === 'pending' ? 'Waiting for a yes for this browser…'
                             : ask.status === 'approved' ? 'Confirmed: this browser’s private chats are back.'
-                            : ask.status === 'denied' ? 'The answer was no.' : 'No answer. Try again, or ask an admin.'}
+                            : ask.status === 'denied' ? 'The answer was no.'
+                            : ask.status === 'closed' ? 'Closed: the code was typed wrong five times. Ask again, or ask an admin.'
+                            : 'No answer. Try again, or ask an admin.'}
                      detail={ask.status === 'pending' && ask.matchCode ? `The code on the yes card should be ${ask.matchCode}.` : null}
                      actions={ask.status === 'pending' ? [{ label: 'cancel', onClick: () => ClaimAsk.cancel() }]
                                                        : [{ label: 'ok', onClick: () => ClaimAsk.clear() }]}/>

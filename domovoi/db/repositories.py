@@ -617,9 +617,13 @@ class PeopleRepository:
         after this, they can no longer be found. Their faces become
         unnamed (``faces.unname_faces``), not kept as confirmed faces of
         nobody."""
+        from domovoi import admin_auth
         from domovoi.media_understanding.faces import unname_faces
 
         await unname_faces(self.s, person_id)
+        # Their phones and browsers stop being theirs: admin on them ends,
+        # as on any owner change (owner decision 2026-11-30).
+        await admin_auth.end_admin_on_person_devices(self.s, person_id)
         result = await self.s.execute(
             text("DELETE FROM people WHERE id = :id"),
             {"id": person_id},

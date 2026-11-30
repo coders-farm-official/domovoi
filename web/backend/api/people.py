@@ -503,15 +503,24 @@ async def delete_person(person_id: int, request: Request) -> None:
     """
     from domovoi.media_understanding.faces import unname_faces
 
+    from domovoi import admin_auth
+    from web.backend.api import devices as devices_api
+
     async with session_scope() as s:
         await voice_history.delete_person_history(s, person_id)
         await unname_faces(s, person_id)            # their faces become unnamed
+        # Their phones and browsers stop being theirs (the FK sets NULL):
+        # an owner change, so admin on them ends first (owner decision
+        # 2026-11-30), and each is told below.
+        released = await admin_auth.end_admin_on_person_devices(s, person_id)
         result = await s.execute(
             text("DELETE FROM people WHERE id = :id"), {"id": person_id}
         )
         if (result.rowcount or 0) == 0:
             # Nothing was theirs either (the FK); raising rolls it back.
             raise HTTPException(status_code=404, detail=f"person {person_id} not found")
+    for device_id in released:
+        await devices_api.owner_changed_event(request, device_id, None)
     # Committed: ask the core to tell plugins now (SDK 1.18,
     # core.voice_history_deleted). The forget is already recorded in the
     # transaction above (voice_history_forgets), so a core that is down

@@ -772,6 +772,36 @@ async def sessions_have_device(session: AsyncSession) -> bool:
     return _SESSIONS_HAVE_DEVICE
 
 
+async def end_admin_on_person_devices(session: AsyncSession, person_id: int) -> list[str]:
+    """A person is being deleted: their phones and browsers stop being
+    theirs (the FK's ON DELETE SET NULL), which is an owner change like any
+    other (owner decision 2026-11-30). So, before the delete: every such
+    device's phone admin grant and bound admin sessions end, and its claim
+    key goes (it would act as nobody). Returns the device ids, for the
+    caller's ``device_owner_changed`` events."""
+    try:
+        async with session.begin_nested():
+            ids = [str(r[0]) for r in (await session.execute(
+                text("SELECT device_id FROM devices WHERE owner_person_id = :p"), {"p": person_id},
+            )).all()]
+            if not ids:
+                return []
+            await session.execute(
+                text("DELETE FROM admin_phone_grants WHERE device_id = ANY(:ids)"), {"ids": ids},
+            )
+            for d in ids:
+                await revoke_device_sessions(session, d)
+            await session.execute(
+                text("UPDATE devices SET claim_key_hash = NULL, owner_claimed_at = NULL "
+                     "WHERE owner_person_id = :p"),
+                {"p": person_id},
+            )
+            return ids
+    except Exception as e:  # noqa: BLE001 — a database before V051/V074
+        log.info("person %s: devices' admin not ended (%s)", person_id, type(e).__name__)
+        return []
+
+
 async def revoke_device_sessions(session: AsyncSession, device_id: str) -> int:
     """End every admin session signed in on ``device_id`` (V090): a change
     of whose that device is ends admin on it (owner decision 2026-11-30)."""
