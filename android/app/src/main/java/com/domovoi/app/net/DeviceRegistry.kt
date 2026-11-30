@@ -135,7 +135,22 @@ fun rememberDeviceAnswer(book: ClaimBook, server: String, answer: JsonObject) {
     ownerAnswer(answer, book.deviceOwnerFor(server), book.claimKeyFor(server))?.let {
         book.rememberDeviceOwner(server, it.owner, it.claimKey)
     }
+    // A change away from a person ended the admin sign-in here (the
+    // server's `admin_ended`): the identity change already ends it on the
+    // phone, so this is the same forget, harmless twice. Its `refresh:
+    // "full"` needs nothing: the identity change runs the one blocking
+    // refresh (net/PersonScope.kt), never a second.
+    if (ownerChangeFlags(answer).adminEnded) AdminSessions.forgetAll(dropGrants = true)
 }
+
+/** A claim collected from an approved request ([answer]: its device row
+ *  with the claim key, once), stored for [server] like a claim's answer,
+ *  under the registration's lock. */
+suspend fun storeCollectedClaim(book: ClaimBook, server: String, answer: JsonObject): DeviceOwner? =
+    registering.withLock {
+        rememberDeviceAnswer(book, server, answer)
+        book.deviceOwnerFor(server)
+    }
 
 /** "Pixel 8" rather than "google/shiba" — what a person would recognise in a
  *  queue. Only a SEED; the real answer is whatever they type in Settings. */
@@ -212,6 +227,10 @@ suspend fun registerWith(
     // `device_key_ok: false`, and the phone would start over below under a
     // new id, leaving that row's claim and private chats behind for good.
     val obj = post(keys.deviceIdFor(server), registrationHeaders(book.claimKeyFor(server)))
+    // A device key that needs a yes (claim approval, 1.5.0): what the note
+    // asks for, the right ask or the admin's. Never a reason to start over.
+    val pending = keyPending(obj)
+    keys.setKeyPending(server, pending)
     when (val key = deviceKeyAnswer(obj)) {
         is DeviceKeyAnswer.Minted -> withContext(Dispatchers.IO) {
             // Only into an empty place: a key held for this server is never
@@ -219,8 +238,13 @@ suspend fun registerWith(
             // for a row without one; owner decision, the server enforces it).
             if (keys.deviceKeyFor(server) == null) keys.rememberDeviceKey(server, key.reveal())
             keys.setReconnectNeeded(server, false)
+            // A key of its own now: an inactive one from an ask is no use.
+            if (keys.pendingDeviceKeyFor(server) != null) keys.rememberPendingDeviceKey(server, null, null)
         }
-        DeviceKeyAnswer.Ok -> keys.setReconnectNeeded(server, false)
+        DeviceKeyAnswer.Ok -> withContext(Dispatchers.IO) {
+            keys.setReconnectNeeded(server, false)
+            if (keys.pendingDeviceKeyFor(server) != null) keys.rememberPendingDeviceKey(server, null, null)
+        }
         // The row's key is not the one this phone presented (or it holds a
         // claim and no matching claim key came). The id and the key are
         // KEPT (core-0131): starting over on its own would leave this
@@ -332,7 +356,7 @@ suspend fun claimThisPhone(
     val answer = try {
         api.put(path, body, headers = claimHeaders(deviceId, book.claimKeyFor(server)), onlyTo = server)
     } catch (e: ApiException) {
-        if (claimRefusal(e.status, apiDetail(e)) == ClaimRefusal.CantProve) {
+        if (claimRefusal(e.status, apiDetail(e), refusalCode(e.body)) == ClaimRefusal.CantProve) {
             book.rememberDeviceOwner(server, book.deviceOwnerFor(server), null)
         }
         throw e
@@ -345,8 +369,12 @@ suspend fun claimThisPhone(
 /** The server's refusals of a claim (the hand-off's table), by what the app
  *  does about each. */
 enum class ClaimRefusal {
-    /** Another phone or browser already has the person: an admin's yes. */
+    /** Another phone or browser already has the person: ask their devices
+     *  (claim approval) or an admin. */
     TakenByAnother,
+    /** This phone said "this is me" before claims had keys and can't prove
+     *  it yet: confirm its device key first (`claim_needs_approval`). */
+    NeedsApproval,
     /** The id in the path isn't this phone: a bug. */
     NotThisDevice,
     /** No claim key, or the wrong one: drop it, offer "this is me". */
@@ -358,8 +386,14 @@ enum class ClaimRefusal {
     Other,
 }
 
-fun claimRefusal(status: Int, detail: String?): ClaimRefusal {
+fun claimRefusal(status: Int, detail: String?, code: String? = null): ClaimRefusal {
     val d = detail.orEmpty()
+    // The house's `code` first (1.5.0); the words for an older one.
+    when (code) {
+        ClaimCodes.CLAIMED_ELSEWHERE -> return ClaimRefusal.TakenByAnother
+        ClaimCodes.NEEDS_APPROVAL -> return ClaimRefusal.NeedsApproval
+        ClaimCodes.SHARED_SCREEN -> return ClaimRefusal.SharedScreen
+    }
     return when {
         status == 409 -> ClaimRefusal.SharedScreen
         status == 404 -> ClaimRefusal.Gone
@@ -384,23 +418,21 @@ internal fun encodePathSegment(s: String): String =
 // ─── The house says whose a device is changed ─────────────────────────────
 
 /** The realtime event the house sends, to EVERY socket, when a device's
- *  person changes (an admin in the dashboard, another device's claim): its
- *  body is `{device_id, owner_person_id}` (null when released); the exact
- *  envelope is still provisional, so the reading below stays lenient. */
+ *  person changes (an admin in the dashboard, another device's claim, a
+ *  collected approval): `{type, device_id, owner_person_id}`, the fields at
+ *  the TOP level of the message (null `owner_person_id`: released). */
 const val DEVICE_OWNER_CHANGED_EVENT = "device_owner_changed"
 
 /**
- * Whether a state-socket event says THIS phone's person changed at the
- * active server, so the app should ask again whose it is (a registration,
- * whose answer goes through Prefs and the identity clear,
- * net/PersonScope.kt). [eventServer]: the server the socket that heard it
- * was open to. Another device's id is not ours; an event with no id at all
- * asks too (the registration is idempotent and cheap). Any other event, or
- * a body that is not an object, is ignored.
+ * Whether a state-socket message ([frame], the whole message) says THIS
+ * phone's person changed at the active server. [eventServer]: the server the
+ * socket that heard it was open to. Only a frame naming this phone's
+ * `device_id` counts; another device's, or one without the field, is not
+ * this phone's.
  */
 fun ownerChangedForThisDevice(
     type: String,
-    payload: kotlinx.serialization.json.JsonElement?,
+    frame: kotlinx.serialization.json.JsonElement?,
     eventServer: String,
     activeServer: String,
     deviceId: String,
@@ -408,20 +440,20 @@ fun ownerChangedForThisDevice(
     if (type != DEVICE_OWNER_CHANGED_EVENT) return false
     val active = com.domovoi.app.data.ServerCredentials.normalize(activeServer)
     if (active.isBlank() || com.domovoi.app.data.ServerCredentials.normalize(eventServer) != active) return false
-    val obj = payload as? JsonObject ?: return payload == null || payload is JsonNull
-    val id = (obj["device_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull ?: return true
+    val obj = frame as? JsonObject ?: return false
+    val id = (obj["device_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull && it.isString }?.contentOrNull ?: return false
     return id == deviceId
 }
 
 /**
  * Whether a `device_owner_changed` frame names, as `owner_person_id`, the
  * owner this phone already holds ([heldOwnerId], null for nobody): then it
- * changes nothing here and no refresh runs. A frame without the field (or
- * with something that is not a number or null) is not known to be the
- * same, so it is not this.
+ * changes nothing here and no refresh runs (what was read is read again,
+ * nothing more). A frame without the field (or with something that is not
+ * a number or null) is not known to be the same, so it is not this.
  */
-fun ownerFrameNamesHeldOwner(payload: kotlinx.serialization.json.JsonElement?, heldOwnerId: Long?): Boolean {
-    val obj = payload as? JsonObject ?: return false
+fun ownerFrameNamesHeldOwner(frame: kotlinx.serialization.json.JsonElement?, heldOwnerId: Long?): Boolean {
+    val obj = frame as? JsonObject ?: return false
     if ("owner_person_id" !in obj) return false
     val named = when (val v = obj["owner_person_id"]) {
         null, is JsonNull -> null

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -331,6 +332,12 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     }
     // A newer app on this server (update/AppUpdate.kt): one quiet card, or none.
     val appUpdate = rememberAppUpdateNotice()
+    // Claim approval (1.5.0): "Who's using this phone?" on a phone that is
+    // nobody's (WhoIsUsingCard.kt), and the device key that needs a yes
+    // (the registration's `device_key_pending`): its ask, here too.
+    val whoShown = rememberWhoCardShown()
+    val keyPendings by app.prefs.keyPending.collectAsState()
+    val keyPendingHere = paired && keyPendings[com.domovoi.app.data.ServerCredentials.normalize(serverUrl)] != null
 
     // ── actions (device tier; a refusal routes the phone to pairing) ──
     val busy = remember { mutableStateMapOf<String, Boolean>() }
@@ -537,6 +544,14 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 item(key = "firstrun") { HomeFirstRun(hintPhrase(hint.phrase)) { navigate(Route.Manual) } }
             }
             if (appUpdate != null) item(key = "app-update") { AppUpdateCard(appUpdate) }
+            if (whoShown) item(key = "who-is-using") { WhoIsUsingCard() }
+            if (keyPendingHere) {
+                item(key = "key-pending") {
+                    com.domovoi.app.ui.components.DomovoiCard(androidx.compose.ui.Modifier.fillMaxWidth()) {
+                        com.domovoi.app.ui.screens.settings.ReconnectNeededNotice()
+                    }
+                }
+            }
             if (twoCol) {
                 item(key = "cols") {
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {

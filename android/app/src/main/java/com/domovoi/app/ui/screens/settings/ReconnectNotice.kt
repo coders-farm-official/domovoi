@@ -46,12 +46,23 @@ internal fun ReconnectNeededNotice() {
     val toast = LocalToast.current
     val server by app.prefs.serverUrl.collectAsState()
     val needed by app.prefs.reconnectNeeded.collectAsState()
-    if (!ServerCredentials.isTrusted(needed, server)) return
+    val pendings by app.prefs.keyPending.collectAsState()
+    // Claim approval (1.5.0): the house says how this phone gets a key
+    // under the same id (`device_key_pending`): the right ask in place of
+    // the plain note, the admin's words where nobody else can say yes.
+    val pending = pendings[ServerCredentials.normalize(server)]
+    val lost = ServerCredentials.isTrusted(needed, server)
+    if (!lost && pending == null) return
     var ask by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(RECONNECT_NEEDED, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.err)
-        OutlinedButton(enabled = !busy, onClick = { ask = true }) { Text(START_FRESH_LABEL) }
+        if (pending != null) {
+            com.domovoi.app.ui.screens.people.KeyPendingNotice(pending)
+        } else {
+            Text(RECONNECT_NEEDED, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.err)
+        }
+        // Starting over stays the person's own choice, for a lost key only.
+        if (lost) OutlinedButton(enabled = !busy, onClick = { ask = true }) { Text(START_FRESH_LABEL) }
     }
     if (ask) {
         ConfirmDialog(

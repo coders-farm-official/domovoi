@@ -151,7 +151,7 @@ class OwnerChangeTest {
         assertFalse("released", ownerFrameNamesHeldOwner(frame(null), 7L))
         assertFalse("claimed", ownerFrameNamesHeldOwner(frame(7L), null))
         assertFalse("a string is not known to be the same", ownerFrameNamesHeldOwner(frame("7"), 7L))
-        assertFalse("no field: the provisional envelope, asked about",
+        assertFalse("no field: not known to be the same, asked about",
             ownerFrameNamesHeldOwner(buildJsonObject { put("device_id", "android-1a2b") }, 7L))
         assertFalse(ownerFrameNamesHeldOwner(null, null))
         assertFalse(ownerFrameNamesHeldOwner(JsonPrimitive(3), null))
@@ -186,7 +186,7 @@ class OwnerChangeTest {
         // Item 9 (Core's rule): the held owner named again re-reads (no cover,
         // no registration); anything else re-reads and asks again, retried.
         val invalidate = frames.indexOf("prefs.personScope.invalidate()")
-        val ask = frames.indexOf("if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.payload, held)) askWhoseAgain()")
+        val ask = frames.indexOf("if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.frame, held)) askWhoseAgain()")
         assertTrue(invalidate in 0 until ask)
         assertTrue(app.substringAfter("private fun askWhoseAgain()").contains("withRetries(com.domovoi.app.net.OWNER_ASK_RETRY_MS)"))
     }

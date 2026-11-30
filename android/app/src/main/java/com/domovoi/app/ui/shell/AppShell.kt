@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -322,6 +323,13 @@ fun AppShell() {
                 }
             }
             if (coversWorkspace(mode, answeredOnce, looking, unreachable)) LookingCover(choice.title())
+            // Claim approval (1.5.0): "A phone wants to be Sam's too. Is it
+            // yours?" on whatever screen is open, for Sam's own phone.
+            if (mode == ShellMode.Workspace) {
+                com.domovoi.app.ui.screens.people.ClaimApprovalHost(
+                    Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+                )
+            }
             // The phone stopped being someone's: nothing can be touched or
             // opened until every screen and cache is rebuilt (core-0133).
             val refreshing by app.identityRefresh.collectAsState()

@@ -61,6 +61,9 @@ object DeviceKeyRoutes {
         // Away chat's setup (1.5.0): enrol, turn off, status. The house
         // resolves the phone from its key alone.
         "/api/away",
+        // Claim approval (1.5.0): an approver's answer, proven by its key
+        // (the asker's own routes are under /api/devices).
+        "/api/claim-requests",
     )
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
@@ -74,10 +77,15 @@ object DeviceKeyRoutes {
     /** `/api/people/{id}/music-mix`. */
     private val MUSIC_MIX = Regex("^/api/people/[^/]+/music-mix/?$")
 
+    /** `/api/people/{id}/claim-requests` and `/api/people/{id}/devices`:
+     *  read by the person's own devices, proven by the key (claim approval). */
+    private val PERSON_CLAIMS = Regex("^/api/people/[^/]+/(claim-requests|devices)/?$")
+
     fun carries(path: String): Boolean {
         val p = path.substringBefore('?')
         if (p in EXACT) return true
         if (MUSIC_MIX.matches(p)) return true
+        if (PERSON_CLAIMS.matches(p)) return true
         return PREFIXES.any { p == it || p.startsWith("$it/") }
     }
 }
@@ -124,6 +132,21 @@ interface DeviceKeyBook {
      *  "Start fresh" follow from it. An implementation may try the read
      *  again here. */
     fun deviceKeysUnreadable(): Boolean = false
+
+    /** The registration's `device_key_pending` at [server] (null: none):
+     *  what the note asks for (net/ClaimApproval.kt). Not a secret. */
+    fun setKeyPending(server: String, pending: KeyPending?) {}
+
+    fun keyPendingAt(server: String): KeyPending? = null
+
+    /** The inactive key a `device_key` claim request was handed at
+     *  [server], with that request's id: never sent but on its own calls,
+     *  and the device key only after the yes. Null: none. */
+    fun pendingDeviceKeyFor(server: String): Pair<String, String>? = null
+
+    /** Keep ([key] and [requestId]) or forget (null) the inactive key. True
+     *  once it is on disk. */
+    fun rememberPendingDeviceKey(server: String, key: String?, requestId: String?): Boolean = false
 }
 
 /** What the app says while a server answers `device_key_ok: false`

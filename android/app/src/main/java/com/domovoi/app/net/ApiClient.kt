@@ -354,6 +354,11 @@ class ApiClient(
         trackPairing: Boolean = true,
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
+        /** False for a GET whose answer must reach its caller whatever
+         *  happened meanwhile: a claim request's collecting read carries a
+         *  claim key ONCE (net/ClaimApproval.kt), and the change it makes
+         *  is itself the identity change. */
+        dropIfIdentityChanged: Boolean = true,
     ): String =
         withContext(Dispatchers.IO) {
             // The server read ONCE: the onlyTo check and the URL are built from
@@ -369,6 +374,9 @@ class ApiClient(
             // The token "forget the token" just dropped, for its goodbye
             // calls only (net/DeviceAuth.kt PartingToken).
             val parting = currentCoroutineContext()[PartingToken]
+            // The inactive key of a `device_key` claim request, for that
+            // request's own calls only (net/ClaimApproval.kt).
+            val pendingKey = currentCoroutineContext()[PendingDeviceKey]
             if (onlyTo != null && onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
@@ -387,6 +395,7 @@ class ApiClient(
                 .header("X-Requested-With", "DomovoiApp")
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .apply { if (parting != null) tag(PartingToken::class.java, parting) }
+                .apply { if (pendingKey != null) tag(PendingDeviceKey::class.java, pendingKey) }
                 .method(method, body)
                 .build()
             http.newCall(req).await().use { resp ->
@@ -401,7 +410,9 @@ class ApiClient(
                     )
                 }
                 if (trackPairing && _pairingRequired.value) _pairingRequired.value = false
-                if (method == "GET" && identityGeneration() != asIdentity) throw IdentityChangedException()
+                if (method == "GET" && dropIfIdentityChanged && identityGeneration() != asIdentity) {
+                    throw IdentityChangedException()
+                }
                 text
             }
         }

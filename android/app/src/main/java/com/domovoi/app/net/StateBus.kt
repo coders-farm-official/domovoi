@@ -20,8 +20,16 @@ import okhttp3.WebSocketListener
 
 /** One pushed event. [server] is the server URL the socket was opened to,
  *  so a consumer can drop an event from a server the app has since left
- *  ("" where nobody set it). */
-data class WsEvent(val type: String, val payload: JsonElement?, val server: String = "")
+ *  ("" where nobody set it). [payload] is the message's `data`; [frame] is
+ *  the whole message, for the events whose fields sit at its top level
+ *  (`{type, device_id, owner_person_id}`: the web's realtime hub spreads
+ *  the payload into the message, web/backend/realtime.py). */
+data class WsEvent(
+    val type: String,
+    val payload: JsonElement?,
+    val server: String = "",
+    val frame: kotlinx.serialization.json.JsonObject? = null,
+)
 
 /**
  * Android analog of the web stateBus (web/static/data.js): one WebSocket to
@@ -133,7 +141,7 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
                 runCatching {
                     val obj = DomovoiJson.parseToJsonElement(text).jsonObject
                     val type = obj["type"]?.jsonPrimitive?.content ?: return
-                    _events.tryEmit(WsEvent(type, obj["data"], base))
+                    _events.tryEmit(WsEvent(type, obj["data"], base, obj))
                 }
             }
 

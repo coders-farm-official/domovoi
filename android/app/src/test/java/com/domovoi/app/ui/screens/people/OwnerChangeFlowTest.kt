@@ -130,9 +130,16 @@ class OwnerChangeFlowTest {
         val root = repoFile("android/app/src/main/java/com/domovoi/app/AppContainer.kt").parentFile!!
         val callers = root.walkTopDown().filter { it.isFile && it.extension == "kt" }
             .filter { it.readText().contains("deletePhoneChats()") }.map { it.name }.toSet()
-        assertEquals(setOf("AppContainer.kt", "ThisPhone.kt"), callers)
+        // Claim approval: the same Delete, given before the claim, goes with
+        // the ask (collected in AppContainer) or the admin's claim
+        // (ClaimApprovalUi), and lands only with the change.
+        assertEquals(setOf("AppContainer.kt", "ThisPhone.kt", "ClaimApprovalUi.kt"), callers)
         val app = src("AppContainer.kt")
-        assertEquals("defined there, never called there", 1, Regex("""deletePhoneChats\(\)""").findAll(app).count())
+        assertEquals("defined there, and called only for a collected ask", 2, Regex("""deletePhoneChats\(\)""").findAll(app).count())
+        assertTrue(app.contains("if (state.deleteChats) deletePhoneChats()"))
+        val admin = src("ui/screens/people/ClaimApprovalUi.kt").substringAfter("internal suspend fun adminClaimHere(").substringBefore("\n}\n")
+        val taken = admin.indexOf("rememberDeviceAnswer(app.prefs, server, it)")
+        assertTrue("only once the admin's claim is taken", taken in 0 until admin.indexOf("if (deleteChats) app.deletePhoneChats()"))
         val claim = src("ui/screens/people/ThisPhone.kt").substringAfter("internal suspend fun claimHere(").substringBefore("\n}\n")
         assertTrue("only once the change is taken, and only on Delete", claim.contains("if (it.ok && deleteChats) app.deletePhoneChats()"))
         assertNull("PhoneChats.deleteAll only behind deletePhoneChats",

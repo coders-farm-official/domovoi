@@ -274,10 +274,11 @@ class PersonScopeTest {
             ownerChangedForThisDevice(type, body, from, "$server/", "android-1a2b")
         assertTrue(asks(DEVICE_OWNER_CHANGED_EVENT, mine))
         assertFalse(asks(DEVICE_OWNER_CHANGED_EVENT, theirs))
-        // Shape not final: no id at all asks too (the registration is cheap).
-        assertTrue(asks(DEVICE_OWNER_CHANGED_EVENT, buildJsonObject { put("person_id", 3) }))
-        assertTrue(asks(DEVICE_OWNER_CHANGED_EVENT, null))
-        assertTrue(asks(DEVICE_OWNER_CHANGED_EVENT, JsonNull))
+        // The final shape (claim approval, 1.5.0): `device_id` at the top
+        // level of the message. No id, no frame: not this phone's.
+        assertFalse(asks(DEVICE_OWNER_CHANGED_EVENT, buildJsonObject { put("person_id", 3) }))
+        assertFalse(asks(DEVICE_OWNER_CHANGED_EVENT, null))
+        assertFalse(asks(DEVICE_OWNER_CHANGED_EVENT, JsonNull))
         // Another server's socket, another event, an odd body: harmless.
         assertFalse(asks(DEVICE_OWNER_CHANGED_EVENT, mine, from = "http://192.168.1.30:6369"))
         assertFalse(asks("chat.changed", mine))

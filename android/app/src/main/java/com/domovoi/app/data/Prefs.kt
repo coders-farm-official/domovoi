@@ -158,6 +158,10 @@ class Prefs(
      *  `device_key_ok: false` (core-0131): this phone needs an admin to
      *  reconnect it to its chats there. No key in it. */
     private val kReconnectNeeded = stringPreferencesKey("reconnect_needed")
+    /** "Who's using this phone?" → "Not now", per server: when (epoch ms).
+     *  Kept on the phone; the card shows again after 7 days, or when the
+     *  phone stops being someone's (net/ClaimApproval.kt). */
+    private val kWhoSnooze = stringPreferencesKey("who_snooze")
 
     private val _serverUrl = MutableStateFlow("")
     val serverUrl: StateFlow<String> = _serverUrl
@@ -249,6 +253,15 @@ class Prefs(
      *  ([setReconnectNeeded]). */
     private val _reconnectNeeded = MutableStateFlow<Set<String>>(emptySet())
     val reconnectNeeded: StateFlow<Set<String>> = _reconnectNeeded
+
+    /** The registration's `device_key_pending` per server (claim approval):
+     *  in memory, every registration says it again. No key in it. */
+    private val _keyPending = MutableStateFlow<Map<String, com.domovoi.app.net.KeyPending>>(emptyMap())
+    val keyPending: StateFlow<Map<String, com.domovoi.app.net.KeyPending>> = _keyPending
+
+    /** "Not now" on the who's-using card, per server (epoch ms). */
+    private val _whoSnooze = MutableStateFlow<Map<String, String>>(emptyMap())
+    val whoSnooze: StateFlow<Map<String, String>> = _whoSnooze
 
     /** Device ids by server, where one differs from [baseDeviceId]. */
     @Volatile
@@ -425,6 +438,7 @@ class Prefs(
             _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
             _awayOffered.value = ServerCredentials.decodeTrusted(p[kAwayOffered])
             _reconnectNeeded.value = ServerCredentials.decodeTrusted(p[kReconnectNeeded])
+            _whoSnooze.value = ServerCredentials.decodeOwners(p[kWhoSnooze])
             deviceIds = ServerCredentials.decodeOwners(p[kDeviceIds])
             var picks = ServerCredentials.decodeOwners(p[kListenerPicks])
             val legacyPick = p[kListener]
@@ -999,6 +1013,9 @@ class Prefs(
             rememberDeviceOwner(clean, null, null)
         }
         rememberDeviceKey(clean, null)
+        // An ask for the old id's key is the old id's.
+        rememberPendingDeviceKey(clean, null, null)
+        setKeyPending(clean, null)
         val id = newDeviceId()
         if (clean.isBlank()) return id
         setDeviceIds(deviceIds + (clean to id))
@@ -1022,10 +1039,93 @@ class Prefs(
         scope.launch { context.dataStore.edit { it[kReconnectNeeded] = ServerCredentials.encodeTrusted(next) } }
     }
 
+    // ── A device key waiting for a yes (claim approval, 1.5.0) ─────────
+
+    override fun setKeyPending(server: String, pending: com.domovoi.app.net.KeyPending?) {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return
+        val next = if (pending == null) _keyPending.value - clean else _keyPending.value + (clean to pending)
+        if (next != _keyPending.value) _keyPending.value = next
+    }
+
+    override fun keyPendingAt(server: String): com.domovoi.app.net.KeyPending? =
+        _keyPending.value[ServerCredentials.normalize(server)]
+
+    /** Kept in the device key vault beside the keys, under a slot of its
+     *  own per server: never [deviceKeyFor]'s, so never sent but by
+     *  [com.domovoi.app.net.PendingDeviceKey]. */
+    private fun pendingSlot(clean: String) = "$PENDING_KEY_SLOT$clean"
+    private fun pendingRequestSlot(clean: String) = "$PENDING_REQUEST_SLOT$clean"
+
+    override fun pendingDeviceKeyFor(server: String): Pair<String, String>? {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return null
+        val key = deviceKeys[pendingSlot(clean)]?.takeIf { it.isNotBlank() } ?: return null
+        val id = deviceKeys[pendingRequestSlot(clean)]?.takeIf { it.isNotBlank() } ?: return null
+        return key to id
+    }
+
+    @Synchronized
+    override fun rememberPendingDeviceKey(server: String, key: String?, requestId: String?): Boolean {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return false
+        deviceKeysUnreadable()
+        val keep = key != null && requestId != null
+        val next = ServerCredentials.withToken(
+            ServerCredentials.withToken(deviceKeys, pendingSlot(clean), if (keep) key else null),
+            pendingRequestSlot(clean), if (keep) requestId else null,
+        )
+        if (next == deviceKeys) return true
+        deviceKeys = next
+        return deviceKeyVault.write(next)
+    }
+
+    /**
+     * A yes to this phone's `device_key` ask at [server]: the key it was
+     * handed becomes its device key there (in place of a lost one), and the
+     * inactive copy goes. False when there was none, or it couldn't be kept.
+     */
+    @Synchronized
+    fun promotePendingDeviceKey(server: String): Boolean {
+        val (key, _) = pendingDeviceKeyFor(server) ?: return false
+        val clean = ServerCredentials.normalize(server)
+        deviceKeysUnreadable()
+        val next = ServerCredentials.withToken(
+            ServerCredentials.withToken(
+                ServerCredentials.withToken(deviceKeys, clean, key), pendingSlot(clean), null,
+            ),
+            pendingRequestSlot(clean), null,
+        )
+        deviceKeys = next
+        _deviceKeysChanged.value += 1
+        setReconnectNeeded(clean, false)
+        setKeyPending(clean, null)
+        identityTouched()
+        return deviceKeyVault.write(next)
+    }
+
+    /** Whether "Not now" still hides the who's-using card at [server]. */
+    fun whoSnoozedAt(server: String, nowMs: Long = System.currentTimeMillis()): Boolean =
+        com.domovoi.app.net.whoSnoozed(_whoSnooze.value[ServerCredentials.normalize(server)]?.toLongOrNull(), nowMs)
+
+    /** "Not now" ([atMs]) or show it again (null). */
+    fun setWhoSnooze(server: String, atMs: Long?) {
+        val next = ServerCredentials.withOwner(_whoSnooze.value, server, atMs?.toString())
+        if (next == _whoSnooze.value) return
+        _whoSnooze.value = next
+        scope.launch { context.dataStore.edit { it[kWhoSnooze] = ServerCredentials.encodeOwners(next) } }
+    }
+
     @Synchronized
     private fun forgetDeviceKey(url: String) {
         val clean = ServerCredentials.normalize(url)
         if (clean.isBlank()) return
+        if (deviceKeys.containsKey(pendingSlot(clean)) || deviceKeys.containsKey(pendingRequestSlot(clean))) {
+            deviceKeys = deviceKeys - pendingSlot(clean) - pendingRequestSlot(clean)
+            val snapshot = deviceKeys
+            scope.launch { deviceKeyVault.write(snapshot) }
+        }
+        setKeyPending(clean, null)
         if (deviceKeys.containsKey(clean)) {
             deviceKeys = deviceKeys - clean
             _deviceKeysChanged.value += 1
@@ -1225,6 +1325,10 @@ class Prefs(
         const val DEVICE_KEYS_FILE = "domovoi-device-keys"
         const val DEVICE_KEYS_ALIAS = "domovoi-device-keys"
         val DEVICE_KEYS_AAD: ByteArray = "domovoi-device-keys-v1".toByteArray(Charsets.UTF_8)
+        /** The device key vault's slots for a `device_key` ask's inactive
+         *  key and its request id: never a server address. */
+        const val PENDING_KEY_SLOT = "pending-key|"
+        const val PENDING_REQUEST_SLOT = "pending-request|"
         const val AWAY_KEYS_FILE = "domovoi-away-keys"
         const val AWAY_KEYS_ALIAS = "domovoi-away-keys"
         val AWAY_KEYS_AAD: ByteArray = "domovoi-away-keys-v1".toByteArray(Charsets.UTF_8)

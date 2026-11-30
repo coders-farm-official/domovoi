@@ -211,6 +211,118 @@ class AppContainer(context: Context) {
      *  flight (net/DeviceRegistry.kt OwnerFrames; ThisPhone's claimHere). */
     val ownerFrames = com.domovoi.app.net.OwnerFrames()
 
+    /**
+     * Claim approval (1.5.0, net/ClaimApproval.kt): this phone's own request
+     * ("Ask Sam's devices", "Someone new", confirming its device key), read
+     * every 3 s while it waits, outliving the screens.
+     */
+    val claimAsk: com.domovoi.app.net.ClaimAsker by lazy {
+        com.domovoi.app.net.ClaimAsker(ClaimAskHttp(), ClaimAskStore(), launch = { block -> scope.launch { block() } })
+    }
+
+    /** A request for some person came, went or ran out (`claim_request`):
+     *  the approval cards of that person's devices read again. */
+    val claimRequestEvents = kotlinx.coroutines.flow.MutableSharedFlow<com.domovoi.app.net.ClaimEvent.RequestChanged>(
+        extraBufferCapacity = 16,
+    )
+
+    /** "Someone asked to replace this phone's key" (request ids), heard while
+     *  this phone holds the key: it may say no. */
+    val keyReplaceAsks = MutableStateFlow<List<String>>(emptyList())
+
+    /** The asker's calls, for the server each request was made at; a
+     *  `device_key` request's own calls present the key it was handed. */
+    private inner class ClaimAskHttp : com.domovoi.app.net.ClaimAskApi {
+        private fun path(server: String, id: String? = null): String =
+            "/api/devices/${com.domovoi.app.net.encodePathSegment(prefs.deviceIdFor(server))}/claim-requests" +
+                (id?.let { "/$it" } ?: "")
+
+        private fun headers(server: String) = com.domovoi.app.net.claimHeaders(prefs.deviceIdFor(server), prefs.claimKeyFor(server))
+
+        private suspend fun <T> presenting(server: String, pendingKey: String?, block: suspend () -> T): T =
+            if (pendingKey == null) block()
+            else kotlinx.coroutines.withContext(com.domovoi.app.net.PendingDeviceKey(server, pendingKey)) { block() }
+
+        override suspend fun ask(server: String, body: kotlinx.serialization.json.JsonObject, pendingKey: String?) =
+            presenting(server, pendingKey) {
+                api.post(path(server), body, headers = headers(server), onlyTo = server)
+                    as? kotlinx.serialization.json.JsonObject ?: throw java.io.IOException("unexpected answer from the house")
+            }
+
+        override suspend fun read(server: String, requestId: String, pendingKey: String?): kotlinx.serialization.json.JsonObject {
+            require(com.domovoi.app.net.isRequestId(requestId))
+            // The house's own `device_owner_changed` for a collection goes out
+            // before this answer: it waits for it (OwnerFrames), and the
+            // answer is kept whatever changed meanwhile (its claim key comes once).
+            ownerFrames.claimStarted()
+            var collected = false
+            try {
+                val text = presenting(server, pendingKey) {
+                    api.raw("GET", path(server, requestId), headers = headers(server), onlyTo = server, dropIfIdentityChanged = false)
+                }
+                val obj = com.domovoi.app.net.DomovoiJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+                    ?: throw java.io.IOException("unexpected answer from the house")
+                collected = "claim_key" in obj
+                return obj
+            } finally {
+                if (!collected) claimEnded(refused = true)
+                // A collection ends its watch once it is stored (ClaimAskStore).
+            }
+        }
+
+        override suspend fun cancel(server: String, requestId: String, pendingKey: String?) {
+            require(com.domovoi.app.net.isRequestId(requestId))
+            presenting(server, pendingKey) { api.delete(path(server, requestId), headers = headers(server), onlyTo = server) }
+        }
+    }
+
+    /** What the asker's answers do to this phone. */
+    private inner class ClaimAskStore : com.domovoi.app.net.ClaimAskHooks {
+        override suspend fun collected(state: com.domovoi.app.net.AskState, answer: kotlinx.serialization.json.JsonObject) {
+            // The read that carried the key started a frame watch (ClaimAskHttp.read).
+            try {
+                val server = state.server
+                val row = (answer["device"] as? kotlinx.serialization.json.JsonObject) ?: kotlinx.serialization.json.buildJsonObject {
+                    answer["person_id"]?.let { put("owner_person_id", it) }
+                    answer["claim_key"]?.let { put("claim_key", it) }
+                }
+                val newId = (row["owner_person_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                val before = prefs.deviceOwnerFor(server)
+                val store: suspend () -> Unit = { com.domovoi.app.net.storeCollectedClaim(prefs, server, row) }
+                if (before != null && before.id != newId) {
+                    // Away from a person (warned before the ask): the one
+                    // blocking refresh, and the on-phone chats answer.
+                    refreshForPerson(before.name) {
+                        store()
+                        if (state.deleteChats) deletePhoneChats()
+                    }
+                } else {
+                    store()
+                }
+                if (newId != null) awayOffer.value = server
+                // No row in the answer: the registration says whose it is.
+                if (answer["device"] !is kotlinx.serialization.json.JsonObject) askWhoseAgain()
+            } finally {
+                claimEnded(refused = false)
+            }
+        }
+
+        override suspend fun holdPendingKey(server: String, key: String, requestId: String): Boolean =
+            kotlinx.coroutines.withContext(Dispatchers.IO) { prefs.rememberPendingDeviceKey(server, key, requestId) }
+
+        override fun pendingKey(server: String): Pair<String, String>? = prefs.pendingDeviceKeyFor(server)
+
+        override suspend fun promotePendingKey(server: String) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) { prefs.promotePendingDeviceKey(server) }
+            // The registration with the new key: `device_key_ok: true`.
+            askWhoseAgain()
+        }
+
+        override fun dropPendingKey(server: String) {
+            scope.launch(Dispatchers.IO) { prefs.rememberPendingDeviceKey(server, null, null) }
+        }
+    }
+
     init {
         // Away chat's Tor client-auth key in plain text, left behind when
         // the process was killed while Tor ran (R7-TOR-3): gone before any
@@ -295,6 +407,9 @@ class AppContainer(context: Context) {
             // the hour's session and the kept day grant alike.
             if (com.domovoi.app.net.PersonScope.personLeft(old, new)) {
                 com.domovoi.app.net.AdminSessions.forgetAll(dropGrants = true)
+                // "Who's using this phone?" asks the next person, whatever
+                // the last one said to it.
+                prefs.setWhoSnooze(old.server, null)
             }
             clearPersonCaches(appContext)
             // The phone stopped being someone's without a "not me" here (an
@@ -313,12 +428,44 @@ class AppContainer(context: Context) {
         // it ([ownerFrames]: asked about only if the claim is refused).
         scope.launch {
             bus.events.collect { ev ->
-                if (com.domovoi.app.net.ownerChangedForThisDevice(ev.type, ev.payload, ev.server, prefs.serverUrl.value, prefs.deviceId)) {
+                if (com.domovoi.app.net.ownerChangedForThisDevice(ev.type, ev.frame, ev.server, prefs.serverUrl.value, prefs.deviceId)) {
                     if (!ownerFrames.frame()) return@collect
                     val held = prefs.deviceOwnerFor(prefs.serverUrl.value)?.id
                     prefs.personScope.invalidate()
-                    if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.payload, held)) askWhoseAgain()
+                    if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.frame, held)) askWhoseAgain()
                 }
+            }
+        }
+        // Claim approval's frames (ids only, top level): this phone's own
+        // request was answered (read it now); a person's requests changed
+        // (their devices' cards read again); someone asked to replace this
+        // phone's key (it may say no).
+        scope.launch {
+            bus.events.collect { ev ->
+                if (ev.type !in com.domovoi.app.net.CLAIM_EVENTS) return@collect
+                if (!com.domovoi.app.net.sameServer(ev.server, prefs.serverUrl.value)) return@collect
+                when (val ce = com.domovoi.app.net.claimEvent(ev.type, ev.frame)) {
+                    is com.domovoi.app.net.ClaimEvent.Answered -> {
+                        keyReplaceAsks.value = keyReplaceAsks.value - ce.requestId
+                        if (ce.deviceId == prefs.deviceId && claimAsk.isMine(ce.requestId)) claimAsk.poll()
+                    }
+                    is com.domovoi.app.net.ClaimEvent.RequestChanged -> claimRequestEvents.tryEmit(ce)
+                    is com.domovoi.app.net.ClaimEvent.KeyReplaceRequested ->
+                        if (ce.deviceId == prefs.deviceId && !claimAsk.isMine(ce.requestId) && prefs.holdsDeviceKey(prefs.serverUrl.value) &&
+                            ce.requestId !in keyReplaceAsks.value
+                        ) {
+                            keyReplaceAsks.value = keyReplaceAsks.value + ce.requestId
+                        }
+                    null -> {}
+                }
+            }
+        }
+        // A `device_key` ask this phone still holds a key for (the app was
+        // closed while it waited): read it again, and wait on.
+        scope.launch {
+            val server = prefs.serverUrl.value
+            if (server.isNotBlank() && prefs.pendingDeviceKeyFor(server) != null) {
+                runCatching { claimAsk.resumeDeviceKey(server, prefs.keyPendingAt(server)?.personName.orEmpty()) }
             }
         }
         scope.launch {
@@ -387,7 +534,7 @@ class AppContainer(context: Context) {
 
     /** Register again to hear whose this phone is now, retried a few times
      *  ([com.domovoi.app.net.OWNER_ASK_RETRY_MS]) when it fails. */
-    private fun askWhoseAgain() {
+    fun askWhoseAgain() {
         scope.launch {
             com.domovoi.app.net.withRetries(com.domovoi.app.net.OWNER_ASK_RETRY_MS) {
                 com.domovoi.app.net.registerDevice(this@AppContainer) != null

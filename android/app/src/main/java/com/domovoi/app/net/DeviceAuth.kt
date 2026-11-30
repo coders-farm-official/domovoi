@@ -124,7 +124,10 @@ class DeviceAuthInterceptor(
         // that server issued. Like the claim key it goes only once the
         // server has proved who it is, token or not.
         val deviceKey = if (TokenScope.sameServer(base, request.url) && DeviceKeyRoutes.carries(request.url.encodedPath)) {
-            headerSafeDeviceKey(raw?.let(deviceKeyFor))
+            // A `device_key` claim request's own calls present the key it was
+            // handed (inactive until the yes) instead of the one held; for
+            // the active server alone, on those routes alone.
+            headerSafeDeviceKey(pendingDeviceKey(request, raw) ?: raw?.let(deviceKeyFor))
         } else {
             null
         }
@@ -179,6 +182,16 @@ internal fun partingToken(request: Request, raw: String?, base: okhttp3.HttpUrl?
     if (raw == null || !TokenScope.sameServer(base, request.url)) return null
     val norm = com.domovoi.app.data.ServerCredentials::normalize
     return parting.token.takeIf { norm(parting.server) == norm(raw) }
+}
+
+/** The [PendingDeviceKey] tagged on [request], when it is for the active
+ *  server [raw] and the request is one of its claim request's own calls
+ *  ([PendingKeyRoutes]). */
+internal fun pendingDeviceKey(request: Request, raw: String?): String? {
+    val pending = request.tag(PendingDeviceKey::class.java) ?: return null
+    if (raw == null || !PendingKeyRoutes.carries(request.url.encodedPath)) return null
+    val norm = com.domovoi.app.data.ServerCredentials::normalize
+    return pending.secret.takeIf { norm(pending.server) == norm(raw) }
 }
 
 /** Put the token on a request this app builds itself (the WS upgrades).

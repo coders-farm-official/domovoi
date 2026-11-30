@@ -45,6 +45,7 @@ import com.domovoi.app.listens.thisPhoneBlock
 import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.ClaimRefusal
 import com.domovoi.app.net.apiDetail
+import com.domovoi.app.net.askDevicesLabel
 import com.domovoi.app.net.claimRefusal
 import com.domovoi.app.net.claimThisPhone
 import com.domovoi.app.net.decode
@@ -64,14 +65,27 @@ import kotlinx.coroutines.launch
 
 /** What a "this is me" / "not me" press came to. [refusal] is set when the
  *  server said no; [message] is what to show either way. */
-internal data class ClaimOutcome(val ok: Boolean, val message: String, val refusal: ClaimRefusal? = null)
+internal data class ClaimOutcome(
+    val ok: Boolean,
+    val message: String,
+    val refusal: ClaimRefusal? = null,
+    /** Another device has the person: ask theirs, or an admin (claim approval). */
+    val offer: com.domovoi.app.net.ElsewhereOffer? = null,
+    /** The on-phone chats answer given before the claim, for the ask that may follow. */
+    val deleteChats: Boolean = false,
+)
 
 /**
  * "This is me" ([personId]) or "not me" (null) for this phone on the
  * active server. What it says is the SERVER's answer: whose the phone is
  * now, or the server's own sentence for a refusal.
  */
-internal suspend fun claimHere(app: AppContainer, personId: Long?, deleteChats: Boolean = false): ClaimOutcome {
+internal suspend fun claimHere(
+    app: AppContainer,
+    personId: Long?,
+    deleteChats: Boolean = false,
+    personName: String = "",
+): ClaimOutcome {
     val server = ServerCredentials.normalize(app.prefs.serverUrl.value)
     // The phone stops being someone's ("not me", or someone else's now): the
     // blocking refresh goes up first, and comes down once everything is
@@ -85,7 +99,7 @@ internal suspend fun claimHere(app: AppContainer, personId: Long?, deleteChats: 
     try {
         out = if (before != null && before.id != personId) {
             app.refreshForPerson(before.name) {
-                claimNow(app, server, personId).also {
+                claimNow(app, server, personId, personName).also {
                     // The person here answered "Delete" to the on-phone chats
                     // question: they go once the change is taken, behind the
                     // blocking screen (never when it is refused).
@@ -93,15 +107,15 @@ internal suspend fun claimHere(app: AppContainer, personId: Long?, deleteChats: 
                 }
             }
         } else {
-            claimNow(app, server, personId)
+            claimNow(app, server, personId, personName)
         }
-        return out
+        return out.copy(deleteChats = deleteChats)
     } finally {
         app.claimEnded(refused = out?.ok != true)
     }
 }
 
-private suspend fun claimNow(app: AppContainer, server: String, personId: Long?): ClaimOutcome {
+private suspend fun claimNow(app: AppContainer, server: String, personId: Long?, personName: String): ClaimOutcome {
     return try {
         val owner = claimThisPhone(app.api, app.prefs, server, app.prefs.deviceId, personId)
         // Someone claimed this phone as theirs: offer chat from away right
@@ -110,7 +124,11 @@ private suspend fun claimNow(app: AppContainer, server: String, personId: Long?)
         ClaimOutcome(true, if (owner == null) "this phone isn’t anyone’s now" else "this phone is ${owner.name}’s now")
     } catch (e: ApiException) {
         val detail = apiDetail(e)
-        ClaimOutcome(false, detail ?: failureText("claim", e), claimRefusal(e.status, detail))
+        val offer = personId?.let { com.domovoi.app.net.claimedElsewhere(e.status, e.body, it, personName) }
+        ClaimOutcome(
+            false, detail ?: failureText("claim", e),
+            claimRefusal(e.status, detail, com.domovoi.app.net.refusalCode(e.body)), offer,
+        )
     } catch (e: Exception) {
         ClaimOutcome(false, failureText("claim", e))
     }
@@ -174,7 +192,7 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
         // In the app's scope: a claim that changes whose the phone is
         // rebuilds this screen behind the blocking refresh.
         app.scope.launch {
-            val out = claimHere(app, pid, deleteChats)
+            val out = claimHere(app, pid, deleteChats, if (pid == person.id) person.name else "")
             busy = false
             if (out.ok) toast(out.message) else refused = out
             if (out.ok || out.refusal == ClaimRefusal.Gone || out.refusal == ClaimRefusal.TakenByAnother) onPeopleChanged()
@@ -213,14 +231,35 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
         }
         Text(block.small, style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted)
         ask?.let { OwnerChangeDialogs(it) { ask = null } }
+        // This phone's own ask (claim approval): the waiting line, its code,
+        // Cancel; then how it went.
+        ClaimAskLine()
         refused?.let { r ->
-            Text(r.message, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.err)
-            // An admin's yes (another phone has them, or this phone can't
-            // prove whose it is): the app never signs in as an admin.
-            if (r.refusal == ClaimRefusal.TakenByAnother || r.refusal == ClaimRefusal.CantProve) {
-                TextButton(onClick = {
-                    if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")
-                }) { Text("open the dashboard", color = Domovoi.colors.brand) }
+            val offer = r.offer
+            if (offer != null) {
+                // Another phone or browser has them: the house's own sentence,
+                // "Ask <Name>'s devices" when they can say yes, the admin
+                // route where this phone has one.
+                ClaimOfferBlock(offer, r.deleteChats) { refused = null }
+                if (!offer.available && !rememberAdminHere()) {
+                    TextButton(onClick = {
+                        if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")
+                    }) { Text("open the dashboard", color = Domovoi.colors.brand) }
+                }
+            } else {
+                Text(r.message, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.err)
+                if (r.refusal == ClaimRefusal.NeedsApproval) {
+                    // Claimed before keys, and its key needs a yes first.
+                    OutlinedButton(onClick = {
+                        refused = null
+                        val at = ServerCredentials.normalize(server)
+                        startAsk(app, toast) { app.claimAsk.askDeviceKey(at, person.name) }
+                    }) { Text(askDevicesLabel(person.name)) }
+                } else if (r.refusal == ClaimRefusal.TakenByAnother || r.refusal == ClaimRefusal.CantProve) {
+                    TextButton(onClick = {
+                        if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")
+                    }) { Text("open the dashboard", color = Domovoi.colors.brand) }
+                }
             }
         }
     }
