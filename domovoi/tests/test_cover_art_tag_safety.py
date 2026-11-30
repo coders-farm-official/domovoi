@@ -273,6 +273,28 @@ def test_the_reader_does_not_take_the_swallowing_reading(tmp_path) -> None:
     assert (f.tags.first("TIT2"), f.tags.first("TPE1"), f.tags.first("TALB")) == ("Song", "Artist", "Album")
 
 
+@pytest.mark.parametrize("size", [256, 383, 512, 639])
+def test_the_reader_reads_an_itunes_tag_without_a_high_bit_size(tmp_path, size) -> None:
+    # Plain sizes, one frame of 256-383 or 512-639 bytes, no size byte with
+    # its high bit set: the syncsafe walk stops inside that frame, the
+    # plain one walks the tag, and the reader takes it (the writer skips it).
+    from domovoi import media_tags
+
+    lyrics = b"\x03eng\x00" + b"x" * (size - 5)
+    assert len(lyrics) == size and not any(b & 0x80 for b in struct.pack(">I", size))
+    frames = [frame(b"TIT2", txt("Song"), version=4, plain=True),
+              frame(b"USLT", lyrics, version=4, plain=True),
+              frame(b"TPE1", txt("Artist"), version=4, plain=True),
+              frame(b"TALB", txt("Album"), version=4, plain=True)]
+    p = mp3(tmp_path / "a.mp3", frames, version=4)
+    f = media_tags.read(p)
+    assert (f.tags.first("TIT2"), f.tags.first("TPE1"), f.tags.first("TALB")) == ("Song", "Artist", "Album")
+    before = p.read_bytes()
+    with pytest.raises(cw.CoverWriteSkipped, match="tag is damaged"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
 def test_plain_sizes_without_proof_are_skipped(tmp_path) -> None:
     # 256 and 300 bytes as plain integers: no size byte has its high bit
     # set, so nothing proves the sizes aren't syncsafe.

@@ -62,8 +62,8 @@ a way that would otherwise get reported as a bug.
   500-pixel one. A copy left beside a music file by an interrupted write
   is removed by the next write in that folder after a day. The library's
   tag reader now steps over an old padded id (`TCP\0`, `COM `) instead of
-  stopping there, and reads an ID3v2.4 tag's sizes as plain integers only
-  with the same kind of proof, so such files' names are read in full on
+  stopping there, so such files' names (and, in an ID3v2.4 tag, the
+  frames a plain-size reading would have swallowed) are read in full on
   the next rescan. New routes: `POST` / `GET
   /api/music/library-tools/cover-art/check` (admin; start the check, see
   its progress and result).
