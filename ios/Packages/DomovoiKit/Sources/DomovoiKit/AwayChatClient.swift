@@ -81,8 +81,19 @@ public actor AwaySession {
     /// The open connection, or a new one.
     public func connection() async throws -> AwayConnection {
         if stopped { throw AwayClosed.closedHere }
-        if let current, await current.isOpen { return current }
-        if let opening { return try await opening.value }
+        if let current {
+            let open = await current.isOpen
+            // A stop that came while this asked the connection never sees a
+            // connect started now: nothing starts (Tor nobody would stop).
+            if stopped { throw AwayClosed.closedHere }
+            if open { return current }
+        }
+        if let opening {
+            let connection = try await opening.value
+            // Stopped while that connect ran: its first caller closes it.
+            if stopped { throw AwayClosed.closedHere }
+            return connection
+        }
         let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
@@ -128,16 +139,22 @@ public actor AwaySession {
     /// anything (`after`), so that late stop can never reach a newer
     /// session's Tor. The wait is short: the connect was cancelled, the
     /// transport's stop ends its open and the streams it had.
+    ///
+    /// The transport stops before the BYE (R7-TOR-5): Tor going takes the
+    /// stream with it, so the BYE never waits behind a write stuck on a slow
+    /// onion, and neither does Tor or the next session's connect.
+    /// ``AwayConnection/close()`` doesn't wait long for one either.
     public func stop() async {
         stopped = true
         let pending = opening
         pending?.cancel()
-        if let current { await current.close() }
+        let open = current
         current = nil
         await transport.stop()
+        if let open { await open.close() }
         if let pending, let late = try? await pending.value {
-            await late.close()
             await transport.stop()
+            await late.close()
         }
     }
 }

@@ -405,11 +405,24 @@ public actor AwayConnection {
 
     // MARK: - closing
 
-    /// Say goodbye and close the stream.
+    /// How long a goodbye may wait on the wire before the connection closes
+    /// without it (R7-TOR-5).
+    static let byeWaitSec: Double = 2
+
+    /// Say goodbye and close the stream. Never waits on the wire for long
+    /// (R7-TOR-5): the BYE queues behind any write still going out (a slow
+    /// onion, a picture), so one that hasn't gone within ``byeWaitSec`` is
+    /// cut short, and closing the stream ends the write that held it.
     public func close() async {
         guard closed == nil else { return }
         if transport != nil {
+            let deadline = Task { [clock, weak self] in
+                try? await clock.sleep(Self.byeWaitSec)
+                guard !Task.isCancelled else { return }
+                await self?.finish(.closedHere)
+            }
             try? await write(try AwayWire.message(.bye, req: 0))
+            deadline.cancel()
         }
         await finish(.closedHere)
     }
