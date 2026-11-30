@@ -4973,6 +4973,9 @@ with_scripts() {
   cp "$HERE"/../units/* "$REPO/scripts/linux/units/"
   SHA_A=$(commit_all "A: with scripts/linux")
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  # Following origin/main, the development channel: the verifier's release
+  # gate takes it unsigned (the verifier_stable_* cases follow stable).
+  add_upstream >/dev/null
 }
 
 # run_unit: the update the way domovoi-update.service runs it now, as root.
@@ -5453,7 +5456,6 @@ case_verifier_refuses_a_state_dir_others_can_write() {
 stable_box() {
   with_scripts
   write_root_shims "$CASE/rootbin"
-  add_upstream >/dev/null
   printf 'print("b")\n' >"$REPO/domovoi/app.py"
   SHA_B=$(commit_all "B: the release")
   g push -q origin main 2>/dev/null
@@ -5596,7 +5598,86 @@ case_verifier_main_needs_no_release_signature() {
   check "exit 0" eq "$RC" 0
   check "status ok" eq "$(field status)" '"ok"'
   check "ran the copy of B" ran_from_copy "$SHA_B"
-  check "says it is the development channel" said "not stable: no release signature is required"
+  check "says it is the development channel" said "follows origin/main, the development channel: no release signature is required"
+  end_case
+}
+
+# Fail closed: a checkout whose channel can't be told (no upstream at all)
+# is not main, so it needs a signed release.
+case_verifier_unknown_channel_needs_a_signed_release() {
+  new_case verifier_unknown_channel_needs_a_signed_release
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  g branch -q --unset-upstream
+  run_unit
+  stable_refused
+  check "says it couldn't tell" eq "$(field error | grep -c 'follows no channel it can tell, not origin/main')" 1
+  end_case
+}
+
+# Never backwards on stable: a signed release older than the commit last
+# applied is refused (the only move back is apply-update.sh's own
+# rollback, inside one run).
+case_verifier_stable_never_moves_back() {
+  new_case verifier_stable_never_moves_back
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  echo "$SHA_B" >"$UPD/applied_sha"
+  g reset -q --hard "$SHA_A"
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  run_unit
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "says it never moves back" eq "$(field error | grep -c 'never moves back')" 1
+  check "apply-update.sh never ran" not apply_ran
+  check "applied_sha still B" file_is "$UPD/applied_sha" "$SHA_B"
+  end_case
+}
+
+# Review of wf/signed-updates (Medium): the verifier and the unit are
+# installed only after a healthy run. An update that aborts or rolls back
+# keeps the verifier the running code goes with.
+verifier_kept_box() {
+  with_scripts
+  write_root_shims "$CASE/rootbin"
+  UNIT_FILE_PATH=$OSROOT/etc/systemd/system/domovoi-update.service
+  INSTALLED_VERIFIER=$OSROOT/usr/local/lib/domovoi-update/verify-update.sh
+  mkdir -p "$(dirname "$UNIT_FILE_PATH")" "$(dirname "$INSTALLED_VERIFIER")"
+  bash "$HERE/../install-update-unit.sh" --print-unit --repo "$REPO" >"$UNIT_FILE_PATH"
+  printf '#!/usr/bin/env bash\n# the verifier the running code goes with\n' >"$INSTALLED_VERIFIER"
+}
+
+case_verifier_kept_when_the_update_aborts() {
+  new_case verifier_kept_when_the_update_aborts
+  verifier_kept_box
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  commit_all "B: code" >/dev/null
+  printf 'print("local tweak")\n' >"$REPO/domovoi/app.py"
+  run_unit
+  check "status refused (a dirty tree)" eq "$(field status)" '"refused"'
+  check "the old verifier stays" grep -qF "the verifier the running code goes with" "$INSTALLED_VERIFIER"
+  check "no update-unit step" eq "$(grep -c '"update-unit"' "$RESULT")" 0
+  end_case
+}
+
+case_verifier_kept_when_the_update_rolls_back() {
+  new_case verifier_kept_when_the_update_rolls_back
+  verifier_kept_box
+  printf 'raise SystemExit("broken")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: broken")
+  echo "$sha_b" >"$STATE/curl-fail-when-head"
+  run_unit
+  check "status rolled_back" eq "$(field status)" '"rolled_back"'
+  check "the old verifier stays" grep -qF "the verifier the running code goes with" "$INSTALLED_VERIFIER"
+  check "no update-unit step" eq "$(grep -c '"update-unit"' "$RESULT")" 0
+  # A healthy run afterwards puts the commit's verifier in place.
+  rm -f "$STATE/curl-fail-when-head"
+  g reset -q --keep "$SHA_A" 2>/dev/null || true
+  run_unit
+  check "then healthy: ok" eq "$(field status)" '"ok"'
+  check "then healthy: the commit's verifier" cmp -s "$INSTALLED_VERIFIER" "$HERE/../update-verifier.sh"
+  check "then healthy: an update-unit step" step_is update-unit ok
   end_case
 }
 
@@ -6137,6 +6218,10 @@ CASES=(
   case_verifier_stable_edited_manifest_refused
   case_verifier_stable_applied_commit_restarts
   case_verifier_main_needs_no_release_signature
+  case_verifier_unknown_channel_needs_a_signed_release
+  case_verifier_stable_never_moves_back
+  case_verifier_kept_when_the_update_aborts
+  case_verifier_kept_when_the_update_rolls_back
   case_offline_kit_deps_from_the_kit_under_never
   case_offline_kit_request_for_another_commit_is_not_used
   case_offline_kit_link_refuses_the_run

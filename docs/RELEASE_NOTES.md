@@ -33,9 +33,15 @@ a way that would otherwise get reported as a bug.
   `signed_updates_required` and `dev_channel_notice`, and a refused pull
   `unsigned: true` (or `stays: true` for code off the release line). New:
   `POST /api/config/version/dev-notice/dismiss`. A release that moves
-  `stable` must carry its signed manifest: every tag pins the release key,
-  so `finish_release.py` already refuses to publish one unsigned (and warns
-  for a tag that pins none). The kit update leaves the kit's signed
+  `stable` must carry its signed manifest: `finish_release.py` stops one
+  without it before anything is published. The rule fails closed: only a
+  checkout that follows exactly `origin/main` updates unsigned (any other
+  branch, or a channel that can't be told, takes signed releases only), on
+  stable an update never moves back past the applied commit, turning
+  development updates off while a pulled update waits for its restart says
+  "restart first", and the update unit's verifier is replaced only after a
+  healthy update, never by one that aborts or rolls back. `provision.sh`
+  runs the same gate on every re-run of an installed house. The kit update leaves the kit's signed
   manifest for the verifier the same way. Root's git no longer runs in the
   service account's checkout at all (R7-OPS-1): `provision.sh` verifies
   HEAD only in root's mirror, and `install-update-unit.sh` runs its

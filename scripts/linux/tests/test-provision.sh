@@ -5434,6 +5434,64 @@ case_rerun_refuses_an_unverified_head() {
   end_case
 }
 
+# Stable = signed releases only on a re-run too (R7-SUPPLY-3, review of
+# wf/signed-updates): an installed house (its update unit recorded
+# applied_sha) whose checkout follows stable takes, from a repair or a
+# re-run, only the commit it last applied or one a signed release names;
+# main (the development channel) goes on unsigned.
+
+# installed_on CHANNEL: after a first run, the checkout follows
+# origin/CHANNEL at its HEAD, and the update unit has applied that HEAD.
+installed_on() {
+  local head; head=$(git -C "$CHECKOUT" rev-parse HEAD)
+  git -C "$CHECKOUT" update-ref "refs/remotes/origin/$1" "$head"
+  git -C "$CHECKOUT" checkout -q -B "$1"
+  git -C "$CHECKOUT" config "branch.$1.remote" origin
+  git -C "$CHECKOUT" config "branch.$1.merge" "refs/heads/$1"
+  mkdir -p "$ROOT/var/lib/domovoi-update"
+  echo "$head" >"$ROOT/var/lib/domovoi-update/applied_sha"
+}
+
+# a_new_commit: the service user moves HEAD to a commit no release names.
+a_new_commit() {
+  printf 'x\n' >"$CHECKOUT/unreleased.txt"
+  git -C "$CHECKOUT" add unreleased.txt
+  git -C "$CHECKOUT" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m unreleased
+}
+
+case_rerun_on_stable_refuses_a_head_no_signed_release_names() {
+  new_case rerun_on_stable_refuses_a_head_no_signed_release_names
+  run_prov "${wsl_args[@]}"
+  check "first run exit 0" eq "$RC" 0
+  installed_on stable
+  a_new_commit
+  rm -f "$ROOT/etc/systemd/system/domovoi-core.service"
+  run_prov "${wsl_args[@]}"
+  check "exit 1" eq "$RC" 1
+  check "the plain words" said "This update isn't signed, so Domovoi won't install it."
+  check "says no manifest came" said "came with no signed release manifest"
+  check "the final line says failed" eq "$(final_field result)" '"failed"'
+  check "nothing of it installed" test ! -e "$ROOT/etc/systemd/system/domovoi-core.service"
+  check "the channel asked of the service user" grep -q "^runuser -u domovoi -- git -C $CHECKOUT -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --symbolic-full-name @{u}" "$STATE/calls.log"
+  end_case
+}
+
+case_rerun_on_stable_takes_the_applied_commit_and_main_unsigned() {
+  new_case rerun_on_stable_takes_the_applied_commit_and_main_unsigned
+  run_prov "${wsl_args[@]}"
+  check "first run exit 0" eq "$RC" 0
+  installed_on stable
+  run_prov "${wsl_args[@]}"
+  check "the applied commit: exit 0" eq "$RC" 0
+  check "the applied commit: says so" said "the commit this box last applied, so it runs again as it is"
+  installed_on main
+  a_new_commit
+  run_prov "${wsl_args[@]}"
+  check "main, a new commit: exit 0" eq "$RC" 0
+  check "main: no signature needed" said "the development channel: no release signature is required"
+  end_case
+}
+
 case_dry_run_with_a_checkout_changes_nothing() {
   new_case dry_run_with_a_checkout_changes_nothing
   run_prov "${wsl_args[@]}"
@@ -6182,6 +6240,8 @@ case_kit_without_the_wake_word_warns() {
 CASES=(
   case_rerun_takes_nothing_from_the_working_tree
   case_rerun_refuses_an_unverified_head
+  case_rerun_on_stable_refuses_a_head_no_signed_release_names
+  case_rerun_on_stable_takes_the_applied_commit_and_main_unsigned
   case_dry_run_with_a_checkout_changes_nothing
   case_help_and_usage_errors
   case_import_check_names_no_dropped_package

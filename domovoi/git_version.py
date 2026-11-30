@@ -300,7 +300,7 @@ async def version_state() -> dict:
         # notice for a house that followed main, the development channel,
         # before that rule (dev_channel_migration), until an admin
         # dismisses it.
-        "signed_updates_required": signed_only(track["channel"]),
+        "signed_updates_required": signed_only(track["channel"], track),
         "dev_channel_notice": dev_notice,
         "restart_required": bool(
             known and running.removesuffix("-dirty") != checkout.removesuffix("-dirty")
@@ -460,7 +460,10 @@ def tracking() -> dict:
     was not possible yet (``git config domovoi.intendedChannel``:
     provision.sh writes "stable" when origin had no stable branch, the
     switch writes the channel it moves to). Never raises."""
-    out: dict = {"branch": None, "remote": None, "merge": None, "channel": None, "intended": None}
+    out: dict = {"branch": None, "remote": None, "merge": None, "channel": None, "intended": None,
+                 # True when git couldn't be asked at all (no git, a timeout):
+                 # then nothing above is known, which is not "no channel".
+                 "failed": False}
     try:
         intended = _config("domovoi.intendedChannel")
         out["intended"] = intended if intended in CHANNELS else None
@@ -479,7 +482,7 @@ def tracking() -> dict:
             name = merge.removeprefix("refs/heads/")
             out["channel"] = name if _BRANCH_RE.match(name) else None
     except Exception:  # noqa: BLE001 — no git / timeout: nothing known
-        pass
+        out["failed"] = True
     return out
 
 
@@ -510,7 +513,7 @@ def update_defaults_problem() -> str | None:
         return "unreadable"
 
 
-def _upstream_target() -> tuple[str | None, str | None]:
+def _upstream_target(track: dict | None = None) -> tuple[str | None, str | None]:
     """Blocking. ``(rev, refusal)``: what the check counts against and the
     pull merges. Without root's branch pin, the checkout's upstream
     (``@{u}``). With it, ``refs/remotes/origin/<branch>`` named outright,
@@ -520,7 +523,7 @@ def _upstream_target() -> tuple[str | None, str | None]:
     pin = channel_pin()
     if pin is None:
         return "@{u}", None
-    track = tracking()
+    track = track or tracking()
     branch = track["channel"]
     if branch is None or branch not in pin:
         if track["remote"] and track["merge"]:
@@ -580,6 +583,19 @@ def _switch_channel(channel: str, pin: list[str] | None = None) -> dict:
         _run("config", "domovoi.intendedChannel", channel)
         _chosen()
         return _channel_answer(True, None, channel)
+    # To signed releases only while pulled code waits for its restart: the
+    # restart would then need that commit to be a signed release (or the
+    # one applied), and a development commit isn't, so the house would be
+    # stuck between the two. Restart first, then switch.
+    if channel == SIGNED_CHANNEL:
+        running = boot_sha().removesuffix("-dirty")
+        full_running = _full_sha(running) if _SHORT_SHA_RE.match(running) else None
+        if full_running is not None and full_running != head:
+            return _channel_answer(
+                False,
+                f"this server has pulled {head[:12]} but still runs {full_running[:12]}: restart first "
+                "(Restart to apply changes), then switch to signed releases; nothing was changed",
+            )
     # A pull only ever fast-forwards: the channel has to hold this code, or
     # be behind it on the same line (then updates wait for its next release).
     if not (_ancestor(head, target) or _ancestor(target, head)):
@@ -728,9 +744,13 @@ _MIGRATED_KEY = "domovoi.signedUpdatesMigrated"
 _NOTICE_KEY = "domovoi.devChannelNotice"
 
 
-def signed_only(channel: str | None) -> bool:
-    """Whether updates on ``channel`` must be signed releases: stable."""
-    return channel == SIGNED_CHANNEL
+def signed_only(channel: str | None, track: dict | None = None) -> bool:
+    """Whether updates on ``channel`` must be signed releases. Fails
+    closed: everything but exactly the development channel (main), a
+    channel that couldn't be told (``track["failed"]``) included."""
+    if track is not None and track.get("failed"):
+        return True
+    return channel != DEV_CHANNEL
 
 
 def record_release_manifest(manifest: bytes, sig: bytes) -> str | None:
@@ -770,8 +790,13 @@ def dev_channel_migration(track: dict | None = None) -> bool:
     try:
         if _config(_MIGRATED_KEY) != "true":
             track = track or tracking()
+            if track.get("failed"):
+                # git couldn't say which channel this is: not done, so the
+                # next read tries again (never marked done on a guess).
+                return False
             if track["channel"] == DEV_CHANNEL:
-                _run("config", _NOTICE_KEY, "due")
+                if _run("config", _NOTICE_KEY, "due").returncode != 0:
+                    return False
                 log.warning("update channel: this house follows main, the development channel, "
                             "whose updates aren't signed; Settings → Updates says so once")
             _run("config", _MIGRATED_KEY, "true")
@@ -1628,42 +1653,82 @@ OFF_RELEASE_MESSAGE = (
 )
 
 
-async def _signed_release_gate(target: str, signature: dict | None) -> dict | None:
-    """Stable = signed releases only (R7-SUPPLY-3), before the tree moves:
-    on the stable channel ``target`` must be the commit a signed release
-    names; its manifest and signature are then left for root
-    (:func:`record_release_manifest`). None to go on, else the refusal.
-    Nothing to install (``target`` is HEAD or behind it): None, and the
-    fast-forward is a no-op. Off HEAD's line: refused with
-    :data:`OFF_RELEASE_MESSAGE`, never a move backwards. Other channels
-    (main, the development channel): None, unsigned as before."""
-    track = await asyncio.to_thread(tracking)
-    if not signed_only(track["channel"]):
+def _applied_sha() -> str | None:
+    """Blocking. The commit the update unit last applied and saw healthy
+    (its ``applied_sha``, beside last-result.json), or None (no unit, not
+    readable, not a SHA)."""
+    path = Path(settings.update_result_file).parent / "applied_sha"
+    try:
+        with open(path, "rb") as f:
+            text = f.read(200).decode("ascii", "replace").strip()
+    except OSError:
         return None
-    head = await asyncio.to_thread(_full_sha, "HEAD")
-    if head is None or head == target or await asyncio.to_thread(_ancestor, target, head):
-        return None
-    if not await asyncio.to_thread(_ancestor, head, target):
-        out = _not_pulled(OFF_RELEASE_MESSAGE, signature)
-        out["stays"] = True
-        return out
+    return text if _FULL_SHA_RE.match(text) else None
+
+
+async def _hand_signed_release_to_root(commit: str, signature: dict | None, *,
+                                       refuse: bool) -> dict | None:
+    """Find the signed release naming ``commit`` and leave its manifest for
+    root (:func:`record_release_manifest`). ``refuse``: None when it is
+    signed and left, else the refusal (``unsigned: True``). Not ``refuse``:
+    best effort, always None (the update unit decides at the restart)."""
     from domovoi import update_notice
 
-    found = await update_notice.signed_release_for(target)
+    found = await update_notice.signed_release_for(commit)
     if not found["ok"]:
         why = found.get("problem") or "not signed"
-        log.error("pull refused on the stable channel: %s is not a signed release (%s)", target[:12], why)
+        if not refuse:
+            log.warning("pull: %s, checked out and not applied yet, is not a signed release (%s); "
+                        "the update unit will refuse it at the restart", commit[:12], why)
+            return None
+        log.error("pull refused on the signed release channel: %s is not a signed release (%s)", commit[:12], why)
         out = _not_pulled(f"{UNSIGNED_UPDATE_MESSAGE} ({why})", signature)
         out["unsigned"] = True
         return out
     problem = await asyncio.to_thread(record_release_manifest, found["manifest"], found["sig"])
     if problem:
+        log.warning("pull: the signed release %s couldn't be left for the update unit: %s", found["tag"], problem)
+        if not refuse:
+            return None
         return _not_pulled(
             f"the signed release {found['tag']} couldn't be handed to the update service ({problem}); "
             "nothing was changed", signature,
         )
-    log.info("pull: %s is the signed release %s", target[:12], found["tag"])
+    log.info("pull: %s is the signed release %s", commit[:12], found["tag"])
     return None
+
+
+async def _signed_release_gate(target: str, signature: dict | None, track: dict) -> dict | None:
+    """Stable = signed releases only (R7-SUPPLY-3), before the tree moves.
+    Fails closed: only a checkout that follows exactly origin/main (the
+    development channel) pulls unsigned; any other channel, and one that
+    can't be told, needs ``target`` to be the commit a signed release names,
+    whose manifest and signature are then left for root
+    (:func:`record_release_manifest`). None to go on, else the refusal.
+    HEAD unreadable: refused. Nothing to install (``target`` is HEAD or
+    behind it): None, and the fast-forward is a no-op; when ``target`` is
+    HEAD but not the commit the update unit applied (pulled by a core from
+    before this rule, which left no manifest), the manifest is left now,
+    best effort. Off HEAD's line: refused with :data:`OFF_RELEASE_MESSAGE`,
+    never a move backwards."""
+    if not signed_only(track.get("channel"), track):
+        return None
+    head = await asyncio.to_thread(_full_sha, "HEAD")
+    if head is None:
+        return _not_pulled("git could not read this server's HEAD, so the update can't be checked; "
+                           "nothing was changed", signature)
+    if head == target:
+        applied = await asyncio.to_thread(_applied_sha)
+        if applied is not None and applied != head:
+            await _hand_signed_release_to_root(head, signature, refuse=False)
+        return None
+    if await asyncio.to_thread(_ancestor, target, head):
+        return None
+    if not await asyncio.to_thread(_ancestor, head, target):
+        out = _not_pulled(OFF_RELEASE_MESSAGE, signature)
+        out["stays"] = True
+        return out
+    return await _hand_signed_release_to_root(target, signature, refuse=True)
 
 
 async def pull() -> dict:
@@ -1726,7 +1791,10 @@ async def pull() -> dict:
         fetched, tag_warning = await asyncio.to_thread(_fetch_branches_and_tags)
         if fetched.returncode != 0:
             return _not_pulled(_fetch_failure(fetched.stderr))
-        upstream, refusal = await asyncio.to_thread(_upstream_target)
+        # The channel, read once: the target and the signed-release rule
+        # both follow it (review of wf/signed-updates).
+        track = await asyncio.to_thread(tracking)
+        upstream, refusal = await asyncio.to_thread(_upstream_target, track)
         if upstream is None:
             return _not_pulled(refusal)
         target = await asyncio.to_thread(_full_sha, upstream)
@@ -1766,7 +1834,7 @@ async def pull() -> dict:
             "next update. docs/LINUX_HOST.md, Signed updates, says how to turn them on.",
             target[:12], signature["detail"], signature["allowed_signers"],
         )
-    refused = await _signed_release_gate(target, signature)
+    refused = await _signed_release_gate(target, signature, track)
     if refused is not None:
         return refused
     try:

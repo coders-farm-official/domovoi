@@ -1908,17 +1908,17 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
     elif signing_key:
         die(f"--signing-key given, but the tag pins no release key ({RELEASE_KEY}): its Windows side couldn't "
             "check the signatures anyway")
-    # Stable = signed releases only (R7-SUPPLY-3): a house on stable installs
-    # a commit only when the release's signed manifest names it. Every tag
-    # cut from main pins RELEASE_KEY (test_signed_stable_updates holds the
-    # file in place), so the branch above has already refused a real run
-    # that would publish one without MANIFEST_ASSET and its signature.
-    if publish and moves_stable and signatures is None:
-        say(f"warning: this release moves stable without {MANIFEST_ASSET}: houses on stable install signed "
-            "releases only, so they won't take it (the tag pins no release key)")
     else:
         say(f"no Windows update signatures: the tag pins no release key ({RELEASE_KEY}), so its Windows side has "
             "no update step")
+    # Stable = signed releases only (R7-SUPPLY-3): a house on stable installs
+    # a commit only when the release's signed manifest names it, so a
+    # release that moves stable without one would be refused by every such
+    # house. Stopped here, before anything is published.
+    if publish and moves_stable and signatures is None:
+        die(f"this release moves stable, and houses on stable install signed releases only: it needs "
+            f"{MANIFEST_ASSET} and its signature, so the tag must pin {RELEASE_KEY} and the run must sign "
+            "(--signing-key or --signing-agent). Nothing was published.")
 
     # The SBOMs the release workflow made (--sbom-dir), checked to be this release's.
     sboms = (_stage_sboms(Path(args.sbom_dir), stage, version=version, app=rel, with_apks=bool(apks))

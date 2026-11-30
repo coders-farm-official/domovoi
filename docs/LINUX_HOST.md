@@ -2204,21 +2204,32 @@ verifier keeps it from root through the update, not from them. (The
 service user is also in the `docker` group, which is root-equivalent on
 its own; see [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#signed-updates-what-they-bound).)
 
-**On `stable`, signed releases only.** While the checkout follows
-`origin/stable`, `prepare` also requires that the commit is one a signed
-Domovoi release names ([Release channels](#release-channels)): it fetches
+**Signed releases only, unless the checkout follows `main`.** Unless the
+checkout follows exactly `origin/main` (the development channel), `prepare`
+also requires that the commit is the one in `applied_sha` (already running:
+a restart of a box at unreleased code still works), or one that comes after
+it, never before, and that a signed Domovoi release names
+([Release channels](#release-channels)): it fetches
 `refs/domovoi/release/*` from the checkout into the mirror (by upload-pack
 as the service user, bounded like the HEAD fetch), checks the manifest's
 signature with `ssh-keygen -Y verify` against the release key written into
-the verifier itself, and that the manifest names this very commit. Without
+the verifier itself, and that the manifest names this very commit. A
+channel it can't tell (no upstream at all) counts as not `main`. Without
 that the run is refused at a `release` step, before any copy is made:
-"This update isn't signed, so Domovoi won't install it." The commit in
-`applied_sha` (the one already running) is let through, so a restart of a
-box on `stable` at unreleased code still works. On `main` (the development
-channel) nothing more is checked. The channel is the checkout's upstream as
-the service user reads it, the same word the branch pin's check takes; what
-this bounds is the repository on GitHub moving `stable` to a commit no
-release signed.
+"This update isn't signed, so Domovoi won't install it." The only move
+backwards is `apply-update.sh`'s own rollback inside one run. The verifier
+and the unit are replaced only after a healthy run, so an update that
+aborts or rolls back keeps the verifier the running code goes with.
+`provision.sh` runs the same gate (it is in the shared verified-copy block)
+on every re-run of an installed house: a repair, a Mac package upgrade or
+`install.sh` run again. A new install stands on its installer's check:
+`install.sh` refuses a `stable` tip no signed release names before it runs
+`provision.sh`, and the Windows and Mac Setup, themselves signed, pin the
+commit they install. The channel is the checkout's upstream as the service
+user reads it, the same word the branch pin's check takes: the service
+account can choose the `main` channel, which is no new power, since it is
+root-equivalent through the `docker` group today. What this bounds is the
+repository on GitHub moving `stable` to a commit no release signed.
 
 **Existing installs** need nothing done by hand: the first **Restart to
 apply changes** after pulling this runs the old unit's `apply-update.sh`
@@ -2409,6 +2420,11 @@ holds yet (switched from `main`, or past the latest release) stays as it
 is: it restarts as before (root lets the commit it last applied run again),
 and the card offers to wait for the next signed release or to turn on
 development updates. It is never moved back without an explicit choice.
+The rule fails closed: only a checkout that follows exactly `origin/main`
+updates unsigned; any other branch, and one whose channel can't be told,
+takes signed releases only. Turning development updates off while a pulled
+update waits for its restart is refused ("restart first"), so a house is
+never left between the two.
 
 **The development channel** (`main`): turned on in Settings → Updates with
 **Development channel (unsigned)**, beside the warning "Development updates

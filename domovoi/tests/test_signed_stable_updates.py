@@ -261,6 +261,79 @@ def test_a_stable_house_ahead_of_the_release_needs_no_signature_to_stay(world):
     assert world.asked == []
 
 
+# ─── fail closed (review of wf/signed-updates) ────────────────────────────
+
+
+def test_only_exactly_main_skips_the_signature(world):
+    """A checkout on any other branch than origin/main needs a signed
+    release too: a developer's branch, here."""
+    _git(world.work, "checkout", "-q", "-b", "wf/x")
+    sha_x = _commit(world.work, "x")
+    _git(world.server, "fetch", "-q")
+    _git(world.server, "checkout", "-q", "-B", "wf/x")
+    _git(world.server, "branch", "-q", "--set-upstream-to", "origin/wf/x", "wf/x")
+    _git(world.server, "reset", "-q", "--hard", world.sha_a)
+    res = _run(git_version.pull())
+    _refused(world, res, world.sha_a)
+    assert world.head() != sha_x
+
+
+def test_a_channel_git_could_not_read_needs_a_signed_release():
+    assert git_version.signed_only("main", {"failed": True}) is True
+    assert git_version.signed_only("main", {"failed": False}) is False
+    assert git_version.signed_only(None) is True
+    assert git_version.signed_only("stable") is True and git_version.signed_only("wf/x") is True
+
+
+def test_an_unreadable_head_is_refused(world, monkeypatch):
+    real = git_version._full_sha
+    monkeypatch.setattr(git_version, "_full_sha", lambda rev: None if rev == "HEAD" else real(rev))
+    res = _run(git_version._signed_release_gate("b" * 40, None, {"channel": "stable", "failed": False}))
+    assert res is not None and res["pulled"] is False
+    assert "could not read this server's HEAD" in res["error"]
+
+
+def test_a_pulled_but_unapplied_release_gets_its_manifest_left_on_a_no_op_pull(world, monkeypatch, tmp_path):
+    """Pulled by a core from before the rule (no refs), not restarted yet:
+    the next pull, a no-op, leaves the manifest so root's verifier takes it."""
+    sha_b = _commit(world.work, "b")
+    _release(world.work, "1.0.1")
+    raw = world.publish("v1.0.1", sha_b)
+    _git(world.server, "fetch", "-q")
+    _git(world.server, "merge", "-q", "--ff-only", "origin/stable")     # the old core's pull: no refs
+    assert world.blob(git_version.RELEASE_MANIFEST_REF) is None
+    (tmp_path / "applied_sha").write_text(world.sha_a + "\n")
+    monkeypatch.setattr(settings, "update_result_file", str(tmp_path / "last-result.json"))
+    res = _run(git_version.pull())
+    assert res["pulled"] is True and world.head() == sha_b
+    assert world.blob(git_version.RELEASE_MANIFEST_REF) == raw
+    # Already applied: nothing is downloaded again.
+    (tmp_path / "applied_sha").write_text(sha_b + "\n")
+    world.asked.clear()
+    assert _run(git_version.pull())["pulled"] is True and world.asked == []
+
+
+def test_switching_to_signed_releases_waits_for_a_pending_restart(world, monkeypatch):
+    """A main house that pulled but hasn't restarted would be stuck: the
+    restart would need a signed release. Restart first."""
+    assert _run(git_version.switch_channel("main"))["ok"] is True
+    _commit(world.work, "c")
+    assert _run(git_version.pull())["pulled"] is True
+    monkeypatch.setattr(git_version, "_BOOT_SHA", world.sha_a)        # still runs A
+    res = _run(git_version.switch_channel("stable"))
+    assert res["ok"] is False and "restart first" in res["error"]
+    assert git_version.tracking()["channel"] == "main"
+    monkeypatch.setattr(git_version, "_BOOT_SHA", world.head())       # restarted
+    assert _run(git_version.switch_channel("stable"))["ok"] is True
+
+
+def test_the_migration_is_not_marked_done_when_git_could_not_say(world):
+    _git(world.server, "config", "--unset", "domovoi.signedUpdatesMigrated")
+    assert git_version.dev_channel_migration({"channel": None, "failed": True}) is False
+    assert subprocess.run(["git", "config", "--get", "domovoi.signedUpdatesMigrated"], cwd=world.server,
+                          capture_output=True).returncode != 0
+
+
 # ─── main: the development channel ────────────────────────────────────────
 
 
@@ -390,7 +463,7 @@ def test_highlights_on_the_development_channel_are_labelled(monkeypatch):
 
 
 def _key_in(path: Path) -> str:
-    m = re.search(r"^RELEASE_KEY='(ssh-ed25519 [A-Za-z0-9+/=]+)'$", path.read_text(encoding="utf-8"), re.M)
+    m = re.search(r"^(?:VX_)?RELEASE_KEY='(ssh-ed25519 [A-Za-z0-9+/=]+)'$", path.read_text(encoding="utf-8"), re.M)
     assert m, path
     return m.group(1)
 
@@ -398,8 +471,52 @@ def _key_in(path: Path) -> str:
 def test_root_checks_with_the_release_key_install_sh_and_the_core_pin():
     verifier = _key_in(REPO_ROOT / "scripts" / "linux" / "update-verifier.sh")
     assert verifier == _key_in(REPO_ROOT / "scripts" / "linux" / "install.sh") == sshsig.RELEASE_KEY
+    # provision.sh carries the same block, so the same key.
+    assert _key_in(REPO_ROOT / "scripts" / "linux" / "provision.sh") == verifier
     pub = (REPO_ROOT / "windows" / "installer" / "release-signing.pub").read_text(encoding="ascii")
     assert " ".join(pub.split()[:2]) == verifier
+
+
+def test_the_release_manifest_keeps_one_key_per_line_for_root(tmp_path):
+    """Root reads the signed manifest with vx_manifest_field (bash, sed: one
+    "key": "value" per line), so finish_release.py's manifest must stay in
+    that layout; and the real function reads it."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("finish_release_for_layout",
+                                                  REPO_ROOT / "scripts" / "release" / "finish_release.py")
+    fr = importlib.util.module_from_spec(spec)
+    # Its dataclasses look the module up by name while it loads.
+    import sys
+
+    sys.modules[spec.name] = fr
+    try:
+        spec.loader.exec_module(fr)
+    finally:
+        sys.modules.pop(spec.name, None)
+    setup = tmp_path / "DomovoiSetup.exe"
+    setup.write_bytes(b"MZ")
+    commit = "c" * 40
+    raw = fr.setup_manifest("v1.5.0", "1.5.0", commit, setup).decode("ascii")
+    lines = raw.splitlines()
+    assert lines[0] == "{" and lines[-1] == "}"
+    line_re = re.compile(r'^  "([a-z0-9_]+)": ("[^"\n]*"|[0-9]+),?\Z')
+    assert all(line_re.match(line) for line in lines[1:-1]), raw
+    keys = [line_re.match(line).group(1) for line in lines[1:-1]]
+    assert len(keys) == len(set(keys)) and {"kind", "tag", "commit"} <= set(keys)
+    from domovoi.tests.test_apply_update_script import BASH
+
+    if BASH is None:
+        return
+    verifier = (REPO_ROOT / "scripts" / "linux" / "update-verifier.sh").read_text(encoding="utf-8")
+    fn = re.search(r"^vx_manifest_field\(\) \{\n.*?\n\}$", verifier, re.M | re.S).group(0)
+    m = tmp_path / "m.json"
+    m.write_bytes(raw.encode("ascii"))
+    script = tmp_path / "read.sh"
+    script.write_bytes((fn + '\nprintf "%s|%s|%s" "$(vx_manifest_field "$1" kind)" '
+                        '"$(vx_manifest_field "$1" tag)" "$(vx_manifest_field "$1" commit)"\n').encode())
+    out = subprocess.run([BASH, str(script), m.as_posix()], capture_output=True, text=True)
+    assert out.stdout == f"domovoi-windows-setup|v1.5.0|{commit}", out.stderr
 
 
 def _code(path: Path) -> str:
@@ -430,6 +547,11 @@ def test_root_never_opens_the_service_users_checkout_with_git():
 
 def test_root_takes_the_harness_key_only_under_the_harness():
     text = (REPO_ROOT / "scripts" / "linux" / "update-verifier.sh").read_text(encoding="utf-8")
-    assert 'if [ "$HARNESS" = 1 ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi' in text
+    assert 'if [ "$HARNESS" = 1 ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then VX_RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi' in text
+    # The key is fixed in the block, never taken from the environment.
+    assert "VX_RELEASE_KEY='ssh-ed25519 " in text and "VX_RELEASE_KEY=${" not in text
+    prov = (REPO_ROOT / "scripts" / "linux" / "provision.sh").read_text(encoding="utf-8")
+    assert 'if [ -n "$ROOT" ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then VX_RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi' in prov
+    assert "  release_gate_here \"$upd\"\n" in prov
     # The gate runs before the copy is made.
-    assert 'release_gate || refuse refused release refused "$RG_DETAIL"\n  vx_export' in text
+    assert 'release_gate || refuse refused release refused "$VX_ERROR"\n  vx_export' in text

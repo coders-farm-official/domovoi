@@ -193,13 +193,31 @@ def _pyproject(version: str) -> str:
     return f'[project]\nname = "domovoi"\nversion = "{fr.pep440(version)}"\n'
 
 
+#: World's default: a throwaway release key of its own (stable = signed
+#: releases only: a release that moves stable must carry its signed manifest,
+#: R7-SUPPLY-3). release_key=None makes a tag that pins no key.
+_TEST_KEY = object()
+
+
 class World:
     """A checkout after the release commit (a later commit on top), its bare origin, and a fake release."""
 
     def __init__(self, tmp_path: Path, monkeypatch, version: str = "1.0.0-rc2", stable: str | None = None,
                  hand_notes: str | None = None, github_prerelease: bool = False, annotated: bool = False,
-                 release_key: bytes | None = None, per_abi_codes: bool = False):
+                 release_key: bytes | None | object = _TEST_KEY, per_abi_codes: bool = False):
         self.tmp = tmp_path
+        # The tag pins a throwaway key and every run signs with it, unless a
+        # test names its own key (and signs itself) or none.
+        self.signing_key: Path | None = None
+        if release_key is _TEST_KEY:
+            release_key = None
+            if SSH_KEYGEN is not None:
+                d = tmp_path / "test-release-key"
+                d.mkdir(parents=True, exist_ok=True)
+                subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "throwaway test release",
+                                "-f", str(d / "key")], check=True)
+                release_key = (d / "key.pub").read_bytes()
+                self.signing_key = d / "key"
         self.version = version
         self.tag = f"v{version}"
         self.origin = tmp_path / "origin.git"
@@ -317,8 +335,15 @@ class World:
 
         return Served
 
+    def _signed(self, extra: tuple[str, ...]) -> list[str]:
+        """``extra``, plus the world's own signing key when it made one and
+        the test names no key or agent itself."""
+        if self.signing_key is None or any(a in ("--signing-key", "--signing-agent") for a in extra):
+            return list(extra)
+        return [*extra, "--signing-key", str(self.signing_key)]
+
     def run(self, *extra: str, cls=None) -> int:
-        return fr.run(["--setup", str(self.setup), *extra], tools=self.tools(cls), repo=self.work)
+        return fr.run(["--setup", str(self.setup), *self._signed(extra)], tools=self.tools(cls), repo=self.work)
 
     def pin_build(self, src: Path, tag: str, repo: Path) -> Path:
         """What windows/build.ps1 -Pin does, in the worktree it is given:
@@ -331,7 +356,7 @@ class World:
         return src / "windows" / "build" / "DomovoiSetup.exe"
 
     def run_built(self, *extra: str, builder=None, cls=None) -> int:
-        return fr.run(list(extra), tools=self.tools(cls), repo=self.work, build_setup=builder or self.pin_build)
+        return fr.run(self._signed(extra), tools=self.tools(cls), repo=self.work, build_setup=builder or self.pin_build)
 
     def stable(self) -> str:
         return subprocess.run(["git", "--git-dir", str(self.origin), "rev-parse", "--verify", "--quiet", "refs/heads/stable"],
@@ -349,7 +374,7 @@ class World:
 
 @requires_git
 def test_a_dry_run_stages_everything_and_changes_nothing_on_github(tmp_path, monkeypatch):
-    w = World(tmp_path, monkeypatch)
+    w = World(tmp_path, monkeypatch, release_key=None)
     assert w.run("--no-publish") == 0
     assert w.calls("upload") == [] and w.calls("edit") == []
     assert w.stable() == ""
@@ -377,7 +402,7 @@ def test_a_release_candidate_is_a_full_release_but_never_moves_stable(tmp_path, 
     """Every release is a full one, release candidates included (owner
     decision 2026-10-15: the suffix says what it is); stable still moves
     only for a version without a suffix."""
-    w = World(tmp_path, monkeypatch)
+    w = World(tmp_path, monkeypatch, release_key=None)
     assert w.run() == 0
     (upload,) = w.calls("upload")
     assert "--clobber" in upload
@@ -480,9 +505,9 @@ def test_the_tray_the_build_makes_is_attached_and_summed(tmp_path, monkeypatch):
     assert w.run_built(builder=build_with_tray) == 0
     tray_sha = hashlib.sha256(b"MZ tray " + w.tag.encode()).hexdigest()
     sums = (w.stage / "SHA256SUMS").read_text(encoding="ascii").splitlines()
-    assert sums[-2].endswith("  DomovoiSetup.exe") and sums[-1] == f"{tray_sha}  DomovoiTray.exe"
+    assert sums[-5].endswith("  DomovoiSetup.exe") and sums[-1] == f"{tray_sha}  DomovoiTray.exe"
     (upload,) = w.calls("upload")
-    assert [Path(a).name for a in upload[3:6]] == ["DomovoiSetup.exe", "DomovoiTray.exe", "SHA256SUMS"]
+    assert [Path(a).name for a in upload[3:9]] == ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, "DomovoiTray.exe", "SHA256SUMS"]
     assert w.load()["files"]["DomovoiTray.exe"] == tray_sha
     notes = w.state["releases"][w.tag]["body"]
     assert "| DomovoiTray.exe |" in notes and tray_sha in notes and "from before the tray icon" in notes
@@ -821,7 +846,7 @@ def test_without_github_digests_each_file_is_downloaded_and_checked(tmp_path, mo
 
     assert w.run(cls=Downloads) == 0
     # The release's files, then the app release's APKs, each downloaded back.
-    assert sorted(fetched) == sorted([*w.apk_bytes, *w.apk_bytes, "DomovoiSetup.exe", "SHA256SUMS"])
+    assert sorted(fetched) == sorted([*w.apk_bytes, *w.apk_bytes, "DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, "SHA256SUMS"])
 
     class Tampered(Downloads):
         def download_sha256(self, url):
@@ -1220,13 +1245,37 @@ def test_a_tag_that_pins_the_key_is_refused_without_it_or_with_another(tmp_path,
 
 @requires_git
 def test_a_tag_without_the_key_is_released_without_signatures(tmp_path, monkeypatch):
-    w = World(tmp_path, monkeypatch)
+    w = World(tmp_path, monkeypatch, release_key=None)
     monkeypatch.delenv("DOMOVOI_RELEASE_SIGNING_KEY", raising=False)
     assert w.run("--no-publish") == 0
     assert not (w.stage / "DomovoiSetup.exe.sig").exists() and not (w.stage / "DomovoiSetup.manifest.json").exists()
     assert any("no Windows update signatures" in m for m in w.said)
     with pytest.raises(fr.Refused, match="the tag pins no release key"):
         w.run("--no-publish", "--signing-key", str(tmp_path / "whatever"))
+
+
+@requires_git
+def test_a_release_that_moves_stable_without_its_signed_manifest_stops(tmp_path, monkeypatch):
+    """Stable = signed releases only (R7-SUPPLY-3): houses on stable would
+    refuse it, so it is stopped before anything is published."""
+    w = World(tmp_path, monkeypatch, version="1.0.0", release_key=None)
+    monkeypatch.delenv("DOMOVOI_RELEASE_SIGNING_KEY", raising=False)
+    with pytest.raises(fr.Refused, match="houses on stable install signed releases only"):
+        w.run()
+    assert w.calls("upload") == [] and w.calls("edit") == [] and w.stable() == ""
+    assert any("no Windows update signatures" in m for m in w.said), "the else branch, once"
+
+
+@requires_git
+def test_a_signed_release_never_says_it_has_no_signatures(tmp_path, monkeypatch):
+    """The review's broken if/else: a signed run said "no Windows update
+    signatures" as well."""
+    if SSH_KEYGEN is None:
+        pytest.skip("no ssh-keygen")
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    assert w.run() == 0
+    assert not any("no Windows update signatures" in m for m in w.said)
+    assert (w.stage / "DomovoiSetup.manifest.json.sig").is_file()
 
 
 def test_the_signature_files_are_known_to_the_release_check():
@@ -1302,7 +1351,7 @@ def test_a_server_only_release_tags_head_creates_the_release_and_moves_stable(tm
                                 capture_output=True, text=True).stdout.strip()
     assert origin_tag == head and _local_tag(w, "v1.0.1") == head
     rel = w.load()["releases"]["v1.0.1"]
-    assert sorted(a["name"] for a in rel["assets"]) == ["DomovoiSetup.exe", "SHA256SUMS"]
+    assert sorted(a["name"] for a in rel["assets"]) == sorted(["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, "SHA256SUMS"])
     assert rel["name"] == "Domovoi v1.0.1" and rel["isPrerelease"] is False
     assert w.stable() == head
     assert w.load()["releases"]["v1.0.0"]["assets"][0]["name"].endswith(".apk"), "the app's release untouched"
@@ -1492,7 +1541,7 @@ def test_signing_agent_needs_an_agent_and_a_pinned_key_and_not_a_key_file(tmp_pa
         w.run("--signing-agent", "--signing-key", str(tmp_path / "k"))
     assert w.calls("upload") == []
     (tmp_path / "u").mkdir()
-    unpinned = World(tmp_path / "u", monkeypatch, version="1.0.0")
+    unpinned = World(tmp_path / "u", monkeypatch, version="1.0.0", release_key=None)
     with pytest.raises(fr.Refused, match="--signing-agent given, but the tag pins no release key"):
         unpinned.run("--signing-agent")
 
@@ -1660,7 +1709,7 @@ def test_the_sboms_are_attached_summed_and_listed(tmp_path, monkeypatch):
     sums = (w.stage / "SHA256SUMS").read_text(encoding="ascii").splitlines()
     assert sums[-3:] == [f"{sha[n]}  {n}" for n in fr.SBOM_ASSETS]
     (upload,) = w.calls("upload")
-    assert [Path(a).name for a in upload[3:8]] == ["DomovoiSetup.exe", *fr.SBOM_ASSETS, "SHA256SUMS"]
+    assert [Path(a).name for a in upload[3:11]] == ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, *fr.SBOM_ASSETS, "SHA256SUMS"]
     rel = w.load()["releases"][w.tag]
     assert set(fr.SBOM_ASSETS) <= {a["name"] for a in rel["assets"]}
     for n in fr.SBOM_ASSETS:
@@ -1697,7 +1746,7 @@ def test_a_server_only_release_takes_the_server_and_web_sboms_only(tmp_path, mon
     assert w.run("--sbom-dir", str(_sboms(tmp_path / "two", "1.0.1"))) == 0
     rel = w.load()["releases"]["v1.0.1"]
     assert sorted(a["name"] for a in rel["assets"]) == sorted(
-        ["DomovoiSetup.exe", "SHA256SUMS", fr.SERVER_SBOM_ASSET, fr.WEB_SBOM_ASSET])
+        ["DomovoiSetup.exe", *fr.SIGNATURE_ASSETS, "SHA256SUMS", fr.SERVER_SBOM_ASSET, fr.WEB_SBOM_ASSET])
 
 
 @pytest.mark.parametrize("make, why", [

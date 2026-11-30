@@ -26,10 +26,12 @@
 #            root-owned allowed-signers file exists), the commit must verify
 #            there, or the run is refused before anything of it runs
 #            (last-result.json says so, as apply-update.sh's own refusals
-#            do). While the checkout follows stable, the commit must also
-#            be one a signed Domovoi release names, checked with the release
-#            key (release_gate: stable = signed releases only), or the run
-#            is refused the same way. Then the files root runs or installs (scripts/linux: this
+#            do). Unless the checkout follows origin/main (the
+#            development channel), the commit must also be the one last
+#            applied, or come after it and be one a signed Domovoi release
+#            names, checked with the release key (release_gate /
+#            vx_release_gate: stable = signed releases only), or the run is
+#            refused the same way. Then the files root runs or installs (scripts/linux: this
 #            script, apply-update.sh, os-jobs.sh, gpu-runtime.sh,
 #            install-update-unit.sh, the units and drop-ins, the pin
 #            manifest; and docs/LINUX_HOST.md, whose Ollama pin provision.sh
@@ -350,6 +352,121 @@ vx_export() {
   VX_DIR=$parent/$VX_SHA
   vx_root_only "$VX_DIR" || return 1
 }
+
+# Stable = signed releases only (security review round 7, R7-SUPPLY-3;
+# owner decision 2026-11-30). Unless the checkout follows exactly
+# origin/main (the development channel, unsigned by choice), VX_SHA runs
+# only when it is the commit the box last applied, or a commit that comes
+# after it (never backwards) and that a signed Domovoi release names: the
+# release's manifest (DomovoiSetup.manifest.json, or the Mac package's
+# after an update from a Mac kit), signed with Domovoi's release key
+# (VX_RELEASE_KEY: the key install.sh and domovoi/offline_kit/sshsig.py
+# pin; domovoi/tests/test_signed_stable_updates.py holds them equal), must
+# name VX_SHA as its commit. The core leaves the manifest and its signature
+# as two blob refs in the checkout (refs/domovoi/release/manifest and
+# manifest-sig; git_version.pull, kit_update); they come into the mirror by
+# git upload-pack as the service user, like HEAD, and the signature is
+# checked here, against the key in this file: where the bytes came from is
+# not trusted. A channel that can't be told is not main: it needs a signed
+# release. The channel is the service user's word (its checkout's
+# upstream, read by git as that user), as the branch pin's is; that user
+# is root-equivalent through the docker group already, and what this
+# bounds is the repository on GitHub moving stable to a commit no release
+# signed. VX_RG_NOTE says what passed; VX_ERROR why not.
+VX_RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+VX_RELEASE_SIGNER=domovoi-release
+# namespace kind, one per manifest a release signs.
+VX_RELEASE_MANIFESTS=("domovoi-windows-setup-manifest domovoi-windows-setup"
+                      "domovoi-mac-setup-manifest domovoi-mac-setup")
+VX_RELEASE_REFS=refs/domovoi/release
+VX_RELEASE_MAX_BYTES=65536
+VX_UNSIGNED="This update isn't signed, so Domovoi won't install it."
+VX_RG_NOTE=""
+
+# The checkout's upstream (refs/remotes/origin/main, say), read by git as
+# the service user, from that user's own config: root's git never opens the
+# checkout (R7-OPS-1). Nothing when it has none or git can't say.
+vx_upstream() {
+  local -a pre=()
+  if [ "$VX_USER" != root ]; then pre=(runuser -u "$VX_USER" --); fi
+  # As the service user (above): its checkout, its config, its word.
+  ${pre[@]+"${pre[@]}"} git -C "$VX_REPO" -c core.fsmonitor=false -c core.hooksPath=/dev/null \
+    rev-parse --symbolic-full-name '@{u}' 2>/dev/null | head -n 1 | tr -d '\r' || true
+}
+
+# vx_manifest_field FILE KEY: the one "KEY": "value" line's value, or
+# nothing. finish_release.py writes one key per line (json.dumps indent=2;
+# test_signed_stable_updates.py holds it to that); install.sh reads it so.
+vx_manifest_field() {
+  [ "$(grep -c "\"$2\"" "$1")" = 1 ] || return 0
+  sed -n "s/^[[:space:]]*\"$2\":[[:space:]]*\"\\([^\"]*\\)\",\\{0,1\\}[[:space:]]*\$/\\1/p" "$1"
+}
+
+# vx_release_blob NAME OUT: the mirror's blob refs/domovoi/release/NAME into
+# OUT, when it is a blob and not too large.
+vx_release_blob() {
+  local ref=$VX_RELEASE_REFS/$1 size
+  [ "$(vx_git cat-file -t "$ref" 2>/dev/null)" = blob ] || return 1
+  size=$(vx_git cat-file -s "$ref" 2>/dev/null) || return 1
+  [[ $size =~ ^[0-9]+$ ]] && [ "$size" -le "$VX_RELEASE_MAX_BYTES" ] || return 1
+  vx_git cat-file blob "$ref" >"$2" 2>/dev/null
+}
+
+# vx_release_gate APPLIED: whether VX_SHA may run (above). APPLIED is the
+# commit the box last applied, or nothing.
+vx_release_gate() {
+  local applied=${1-} up up_cmd out work pair ns kind tag commit ok=0 why
+  VX_RG_NOTE="" VX_ERROR=""
+  up=$(vx_upstream)
+  if [ "$up" = refs/remotes/origin/main ]; then
+    VX_RG_NOTE="the checkout follows origin/main, the development channel: no release signature is required"
+    return 0
+  fi
+  if [ -n "$applied" ] && [ "$applied" = "$VX_SHA" ]; then
+    VX_RG_NOTE="the commit this box last applied, so it runs again as it is"
+    return 0
+  fi
+  if [ -n "$applied" ] && ! vx_git merge-base --is-ancestor "$applied" "$VX_SHA" 2>/dev/null; then
+    VX_ERROR="$VX_UNSIGNED (commit $VX_SHA does not come after $applied, the commit this box last applied: on the signed release channel an update never moves back. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+    return 1
+  fi
+  if [ "$VX_USER" = root ]; then up_cmd="git upload-pack"; else up_cmd="runuser -u $VX_USER -- git upload-pack"; fi
+  if ! out=$( (ulimit -f "$VX_FETCH_MAX_KB" && vx_git --timeout "$VX_FETCH_TIMEOUT" -c protocol.file.allow=always \
+      fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc --prune \
+      --upload-pack="$up_cmd" "$VX_REPO" "+$VX_RELEASE_REFS/*:$VX_RELEASE_REFS/*") 2>&1); then
+    VX_ERROR="$VX_UNSIGNED (the signed release manifest could not be read from $VX_REPO: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ' | cut -c1-200))"
+    return 1
+  fi
+  work=$(mktemp -d "${VX_MIRROR%/}.release-XXXXXX") || { VX_ERROR="$VX_UNSIGNED (can't write beside $VX_MIRROR)"; return 1; }
+  if ! vx_release_blob manifest "$work/m.json" || ! vx_release_blob manifest-sig "$work/m.json.sig"; then
+    rm -rf -- "$work"
+    VX_ERROR="$VX_UNSIGNED (commit $VX_SHA came with no signed release manifest, and this house follows ${up:-no channel it can tell}, not origin/main: only signed releases install there. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+    return 1
+  fi
+  why="its manifest is not signed with Domovoi's release key"
+  for pair in "${VX_RELEASE_MANIFESTS[@]}"; do
+    ns=${pair% *} kind=${pair#* }
+    printf '%s namespaces="%s" %s\n' "$VX_RELEASE_SIGNER" "$ns" "$VX_RELEASE_KEY" >"$work/allowed_signers"
+    if ssh-keygen -Y verify -f "$work/allowed_signers" -I "$VX_RELEASE_SIGNER" -n "$ns" \
+        -s "$work/m.json.sig" <"$work/m.json" >/dev/null 2>&1; then
+      tag=$(vx_manifest_field "$work/m.json" tag)
+      commit=$(vx_manifest_field "$work/m.json" commit)
+      if [ "$(vx_manifest_field "$work/m.json" kind)" != "$kind" ]; then
+        why="its signed manifest is for something else"
+      elif [ "$commit" != "$VX_SHA" ]; then
+        why="the signed release $tag is commit ${commit:0:12}, not this one"
+      else
+        ok=1
+        VX_RG_NOTE="the signed release $tag, checked against Domovoi's release key"
+      fi
+      break
+    fi
+  done
+  rm -rf -- "$work"
+  if [ "$ok" = 1 ]; then return 0; fi
+  VX_ERROR="$VX_UNSIGNED (commit $VX_SHA: $why; this house follows ${up:-no channel it can tell}, not origin/main, so only signed releases install. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+  return 1
+}
 # <<< verified-copy block <<<
 
 # ─── The result an update the verifier refuses leaves behind ─────────────
@@ -424,117 +541,16 @@ write_refusal() {
 
 # ─── Stable = signed releases only (R7-SUPPLY-3) ─────────────────────────
 #
-# Owner decision 2026-11-30. While the checkout follows origin/stable, the
-# commit root runs must be one a signed Domovoi release names: the release's
-# manifest (DomovoiSetup.manifest.json, or the Mac package's
-# DomovoiSetup-mac.manifest.json after an update from a Mac kit), signed
-# with Domovoi's release key (RELEASE_KEY: the key install.sh and
-# domovoi/offline_kit/sshsig.py pin; domovoi/tests/test_update_verifier.py
-# holds the three equal), must name VX_SHA as its commit. The core leaves
-# the manifest and its signature as two blob refs in the checkout
-# (refs/domovoi/release/manifest and manifest-sig; git_version.pull and
-# kit_update); they come into root's mirror by git upload-pack as the
-# service user, like HEAD, and the signature is checked here, by root,
-# against the key in this file. Where the bytes came from is not trusted.
-#
-# Not on stable (main, the development channel: "Development channel
-# (unsigned)" in Settings → Updates; or a developer's own branch, which the
-# installed branch pin refuses anyway): nothing more is checked, as before.
-# The channel is the service user's word (its checkout's upstream), as the
-# branch pin's check in apply-update.sh is: the service user can already
-# run anything as root through Docker; what this guards against is the
-# repository on GitHub moving stable to a commit no release signed.
-#
-# The commit root last applied (applied_sha) is let through: it already
-# runs, so a restart of a house on stable at code no release names yet (it
-# switched from main) stays possible, and nothing moves.
+# The gate is the verified-copy block's vx_release_gate (shared with
+# provision.sh, which runs it on every re-run of an installed house). Here:
+# before every run, against the commit root last applied.
 
-RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
-RELEASE_SIGNER=domovoi-release
-# namespace kind, one per manifest a release signs.
-RELEASE_MANIFESTS=("domovoi-windows-setup-manifest domovoi-windows-setup"
-                   "domovoi-mac-setup-manifest domovoi-mac-setup")
-RELEASE_REFS=refs/domovoi/release
-RELEASE_MAX_BYTES=65536
-UNSIGNED_MESSAGE="This update isn't signed, so Domovoi won't install it."
-RG_DETAIL=""
-if [ "$HARNESS" = 1 ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi
+if [ "$HARNESS" = 1 ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then VX_RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi
 
-# The checkout's upstream (refs/remotes/origin/stable, say), read by git as
-# the service user from its own config; nothing when it has none.
-svc_upstream() {
-  local -a pre=()
-  if [ "$VX_USER" != root ]; then pre=(runuser -u "$VX_USER" --); fi
-  ${pre[@]+"${pre[@]}"} git -C "$VX_REPO" -c core.fsmonitor=false -c core.hooksPath=/dev/null \
-    rev-parse --symbolic-full-name '@{u}' 2>/dev/null | head -n 1 | tr -d '\r' || true
-}
-
-# manifest_field FILE KEY: the one "KEY": "value" line's value, or nothing
-# (install.sh's, for the same manifests).
-manifest_field() {
-  [ "$(grep -c "\"$2\"" "$1")" = 1 ] || return 0
-  sed -n "s/^[[:space:]]*\"$2\":[[:space:]]*\"\\([^\"]*\\)\",\\{0,1\\}[[:space:]]*\$/\\1/p" "$1"
-}
-
-# release_blob NAME OUT: the blob refs/domovoi/release/NAME of the mirror
-# into OUT, when it is one and not too large.
-release_blob() {
-  local ref=$RELEASE_REFS/$1 size
-  [ "$(vx_git cat-file -t "$ref" 2>/dev/null)" = blob ] || return 1
-  size=$(vx_git cat-file -s "$ref" 2>/dev/null) || return 1
-  [[ $size =~ ^[0-9]+$ ]] && [ "$size" -le "$RELEASE_MAX_BYTES" ] || return 1
-  vx_git cat-file blob "$ref" >"$2" 2>/dev/null
-}
-
-# Whether VX_SHA may run; RG_DETAIL says why not (and what was checked).
+# Whether VX_SHA may run; VX_ERROR says why not.
 release_gate() {
-  local up applied out work pair ns kind ok=0 why=""
-  RG_DETAIL=""
-  up=$(svc_upstream)
-  if [ "$up" != refs/remotes/origin/stable ]; then
-    log "$VX_SHA: the checkout follows ${up:-no upstream branch}, not stable: no release signature is required (the development channel is unsigned)"
-    return 0
-  fi
-  applied=$(read_sha "$UPDATE_DIR/applied_sha")
-  if [ -n "$applied" ] && [ "$applied" = "$VX_SHA" ]; then
-    log "$VX_SHA: the commit this box last applied, so it runs again as it is (stable)"
-    return 0
-  fi
-  local up_cmd
-  if [ "$VX_USER" = root ]; then up_cmd="git upload-pack"; else up_cmd="runuser -u $VX_USER -- git upload-pack"; fi
-  if ! out=$( (ulimit -f "$VX_FETCH_MAX_KB" && vx_git --timeout "$VX_FETCH_TIMEOUT" -c protocol.file.allow=always \
-      fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc --prune \
-      --upload-pack="$up_cmd" "$VX_REPO" "+$RELEASE_REFS/*:$RELEASE_REFS/*") 2>&1); then
-    RG_DETAIL="$UNSIGNED_MESSAGE (the signed release manifest could not be read from $VX_REPO: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ' | cut -c1-200))"
-    return 1
-  fi
-  work=$(mktemp -d "$UPDATE_DIR/.release-XXXXXX") || { RG_DETAIL="$UNSIGNED_MESSAGE (can't write in $UPDATE_DIR)"; return 1; }
-  if ! release_blob manifest "$work/m.json" || ! release_blob manifest-sig "$work/m.json.sig"; then
-    rm -rf -- "$work"
-    RG_DETAIL="$UNSIGNED_MESSAGE (commit $VX_SHA came with no signed release manifest; this house follows stable, which takes signed releases only. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
-    return 1
-  fi
-  why="its manifest is not signed with Domovoi's release key"
-  for pair in "${RELEASE_MANIFESTS[@]}"; do
-    ns=${pair% *} kind=${pair#* }
-    printf '%s namespaces="%s" %s\n' "$RELEASE_SIGNER" "$ns" "$RELEASE_KEY" >"$work/allowed_signers"
-    if ssh-keygen -Y verify -f "$work/allowed_signers" -I "$RELEASE_SIGNER" -n "$ns" \
-        -s "$work/m.json.sig" <"$work/m.json" >/dev/null 2>&1; then
-      if [ "$(manifest_field "$work/m.json" kind)" != "$kind" ]; then
-        why="its signed manifest is for something else"
-      elif [ "$(manifest_field "$work/m.json" commit)" != "$VX_SHA" ]; then
-        why="the signed release $(manifest_field "$work/m.json" tag) is commit $(manifest_field "$work/m.json" commit | cut -c1-12), not this one"
-      else
-        ok=1
-        log "$VX_SHA: the signed release $(manifest_field "$work/m.json" tag), checked against Domovoi's release key"
-      fi
-      break
-    fi
-  done
-  rm -rf -- "$work"
-  if [ "$ok" = 1 ]; then return 0; fi
-  RG_DETAIL="$UNSIGNED_MESSAGE (commit $VX_SHA: $why; this house follows stable, which takes signed releases only. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
-  return 1
+  vx_release_gate "$(read_sha "$UPDATE_DIR/applied_sha")" || return 1
+  log "$VX_SHA: $VX_RG_NOTE"
 }
 
 # ─── Settings ────────────────────────────────────────────────────────────
@@ -615,7 +631,7 @@ make_copy() {
     refuse refused signature refused "$VX_SIG_DETAIL; signed updates are enforced by $SIGNERS, so nothing was changed. Pull a commit signed by a listed key, or remove that file to turn enforcement off (docs/LINUX_HOST.md, Signed updates)."
   fi
   # Stable = signed releases only, before anything of the commit is copied.
-  release_gate || refuse refused release refused "$RG_DETAIL"
+  release_gate || refuse refused release refused "$VX_ERROR"
   vx_export "$parent" || refuse failed verify failed "$VX_ERROR"
   [ -f "$VX_DIR/scripts/linux/apply-update.sh" ] \
     || refuse failed verify failed "commit $VX_SHA has no scripts/linux/apply-update.sh: there is no update to run"

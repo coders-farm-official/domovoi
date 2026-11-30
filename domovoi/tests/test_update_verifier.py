@@ -74,9 +74,13 @@ def test_root_git_reads_no_replacements_and_no_grafts():
     assert "refs/replace" not in re.sub(r"^#.*$", "", block, flags=re.M)
     # Every other git call in the block goes through vx_git.
     code = re.sub(r"^\s*#.*$", "", block, flags=re.M)
+    # vx_upstream's one git runs as the service user (runuser), in that
+    # user's checkout, to read its channel: never root's git there (R7-OPS-1).
+    as_user = '${pre[@]+"${pre[@]}"} git -C "$VX_REPO"'
     bare = [l for l in code.splitlines() if re.search(r"(^|[;|&(]\s*|\s)git\s", l) and "vx_git" not in l
-            and 'git -C "$VX_MIRROR"' not in l and "upload-pack" not in l]
+            and 'git -C "$VX_MIRROR"' not in l and "upload-pack" not in l and as_user not in l]
     assert bare == [], bare
+    assert 'if [ "$VX_USER" != root ]; then pre=(runuser -u "$VX_USER" --); fi' in block
     apply = APPLY.read_text(encoding="utf-8")
     m = re.search(r"^git_root\(\) \{\n(.*?)\n\}$", apply, re.M | re.S)
     assert m, "git_root() not found"

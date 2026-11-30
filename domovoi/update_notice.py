@@ -766,12 +766,13 @@ def signed_update(checked: dict[str, Any], upd: dict[str, Any], evaluated: bool)
     """Whether the update a check found may be installed under "stable =
     signed releases only" (R7-SUPPLY-3), for the card to say so before
     anyone presses Update: ``{required, ok, message}``. ``required`` on
-    the stable channel only; ``ok`` True when the release the pull would
+    every channel but main, the development channel (fails closed, as the
+    pull does); ``ok`` True when the release the pull would
     move to is the signed latest release, False when it is shown not to
     be (no release names it, or its manifest doesn't check out), None when
     there is nothing to install or it couldn't be told (the pull checks
     again either way, and so does root)."""
-    if checked.get("channel") != "stable":
+    if checked.get("channel") == git_version.DEV_CHANNEL:
         return {"required": False, "ok": None, "message": None}
     if not checked.get("upstream") or not checked.get("behind"):
         return {"required": True, "ok": None, "message": None}

@@ -273,8 +273,10 @@
 # drop-in and install-update-unit.sh below are the commit's own files, and
 # the signature and branch checks run in the mirror. Started any other way
 # as root (a unit from before the verifier, or by hand), this script hands
-# over to the verifier first (relaunch_verified), and that run moves the
-# unit to the verifier (reconcile_update_unit). A HEAD that moved after the
+# over to the verifier first (relaunch_verified), and that run, once it is
+# healthy, moves the unit to the verifier (reconcile_update_unit: only
+# after applied_sha is written, so an aborted or rolled-back run keeps the
+# verifier the running code goes with). A HEAD that moved after the
 # verifier's copy was made refuses the run.
 #
 # Settings come from the environment; domovoi-update.service loads
@@ -3704,6 +3706,7 @@ plain_restart() {
   if [ -z "$failed" ]; then
     write_atomic "$APPLIED_FILE" "$HEAD_SHA"$'\n'
     APPLIED_OK=1
+    reconcile_update_unit
     run_soft_step searxng reconcile_searxng
     reconcile_os_jobs
     reconcile_added_packages
@@ -3868,6 +3871,7 @@ full_update() {
     rm -f "$BAD_FILE"
     BAD_SHA=""
     APPLIED_OK=1
+    reconcile_update_unit
     drop_venv_snapshot
     run_soft_step searxng reconcile_searxng
     reconcile_os_jobs
@@ -4046,7 +4050,11 @@ main() {
   # signature ("Signed updates" above).
   if ! check_upstream; then exit 1; fi
   if ! check_signature; then exit 1; fi
-  reconcile_update_unit
+  # reconcile_update_unit (the verifier and the unit) runs only after a
+  # healthy run, in each path once applied_sha is written: a run that
+  # aborts or rolls back keeps the verifier the running code goes with
+  # (a newer verifier beside an older core that never leaves the signed
+  # release's refs would refuse every later stable update).
   reconcile_core_restart
   reconcile_short_address
   reconcile_journal
