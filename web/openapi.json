@@ -8577,7 +8577,7 @@
           "satellite-media"
         ],
         "summary": "Media Job Credentials",
-        "description": "The setup-AP and console credentials for a prepared card.\n\nShown ONCE: the first answer forgets them (:func:`_forget_shown`),\nand none is given :data:`CREDENTIALS_SHOW_SEC` after the build. 404\nthen, and once the web process has restarted (memory only). A\ncard written straight to a drive still has them, so the message says\nwhere to look; a zip never carried them (WEB-1), so it says to build\nit again, or write it with the tray, whose admin sign-in makes a new\nsetup key and console login (``POST /jobs/{id}/setup-key``); then\n``reissued`` is true and these are the new ones.",
+        "description": "The setup-AP and console credentials for a prepared card.\n\n404 once the web process has restarted \u2014 they live in memory only. A\ncard written straight to a drive still has them, so the message says\nwhere to look; a zip never carried them (WEB-1), so it says to build\nit again, or write it with the tray, whose admin sign-in makes a new\nsetup key and console login (``POST /jobs/{id}/setup-key``); then\n``reissued`` is true and these are the new ones.",
         "operationId": "media_job_credentials_api_satellites_media_jobs__job_id__credentials_get",
         "parameters": [
           {
@@ -8718,7 +8718,7 @@
           "satellite-media"
         ],
         "summary": "Media Download",
-        "description": "The built overlay, for the operator to unzip onto a flashed card.\n\nSince WEB-1 the zip no longer carries the setup-AP or console\npasswords \u2014 those are shown once in the dashboard instead (see\n``builder.build``).",
+        "description": "The built overlay, for the operator to unzip onto a flashed card.\n\nSince WEB-1 the zip no longer carries the setup-AP or console\npasswords \u2014 those are shown in the dashboard instead (see\n``builder.build``).",
         "operationId": "media_download_api_satellites_media_jobs__job_id__download_get",
         "parameters": [
           {

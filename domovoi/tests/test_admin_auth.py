@@ -447,9 +447,63 @@ def test_the_tripped_ceiling_holds_the_failing_sources_not_everyone(monkeypatch)
     assert b.retry_after("the-admins-phone") == 0.0
     # A paired caller draws nothing from the reserve.
     b.reserve("paired", trusted=True)
-    assert b._reserve_used == []
+    assert not b._reserve_used
     b.reserve("unpaired")
     assert len(b._reserve_used) == 1
+
+
+def test_the_reserve_is_counted_per_ipv6_64_not_per_address(monkeypatch) -> None:
+    """R7-ROUTE-12, review: one IPv6 host holds a whole /64 and can pick a
+    new address for every try. The reserve is one slot per /64 (per address
+    for IPv4), and a /64 with a failure in the window is not fresh."""
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 3)
+    b = admin_auth.LoginBackoff()
+    for i in range(3):
+        b.record_failure(f"spray-{i}")
+    # One try from the /64 takes one slot...
+    assert b.retry_after("2001:db8:1:2::10") == 0.0
+    b.reserve("2001:db8:1:2::10")
+    b.record_failure("2001:db8:1:2::10")
+    # ...and every other address inside it is held, not handed a new slot.
+    for host in ("2001:db8:1:2::11", "2001:db8:1:2:ffff::1"):
+        assert b.retry_after(host) > 0.0, host
+    assert len(b._reserve_used) == 1
+    # Another /64, and IPv4 addresses one by one, still get theirs.
+    assert b.retry_after("2001:db8:1:3::10") == 0.0
+    assert b.retry_after("192.168.1.41") == 0.0
+    b.reserve("192.168.1.41")
+    b.record_failure("192.168.1.41")
+    assert b.retry_after("192.168.1.42") == 0.0
+    assert b.retry_after("192.168.1.41") > 0.0
+    # An IPv4-mapped IPv6 address is its IPv4 address.
+    assert b._network("::ffff:192.168.1.41") == "192.168.1.41"
+    assert b._network("2001:db8:1:2::10") == "2001:db8:1:2::/64"
+
+
+def test_paired_callers_have_their_own_higher_ceiling(monkeypatch) -> None:
+    """R7-ROUTE-12, review: a household-token caller is not exempt from an
+    aggregate cap (A3 cycling addresses with the token); it has its own,
+    which unpaired failures never fill."""
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_PAIRED_MAX_FAILURES", 4)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 0)
+    b = admin_auth.LoginBackoff()
+    for i in range(10):
+        b.record_failure(f"spray-{i}")                   # unpaired: the global ceiling
+    assert b.retry_after("fresh") > 0.0
+    assert b.retry_after("the-admins-laptop", trusted=True) == 0.0
+    for i in range(4):
+        assert b.retry_after(f"paired-{i}", trusted=True) == 0.0
+        b.reserve(f"paired-{i}", trusted=True)
+        b.record_failure(f"paired-{i}")
+    assert len(b._paired) == 4 and len(b._global) == 10
+    assert b.retry_after("another-paired", trusted=True) > 0.0
+    # A paired success hands its reservation back to the paired count.
+    b.reset()
+    b.reserve("p", trusted=True)
+    b.record_success("p")
+    assert b._paired == [] and b._global == []
 
 
 @requires_db

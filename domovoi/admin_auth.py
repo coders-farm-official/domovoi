@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import os
 import re
@@ -187,13 +188,15 @@ CHAT_CALLBACK_HEADER = "X-Chat-Callback"
 GLOBAL_LOGIN_WINDOW_SEC = 300.0
 GLOBAL_LOGIN_MAX_FAILURES = 50
 # Security review round 7 (R7-ROUTE-12): once the ceiling trips it holds
-# back only the sources that failed inside the window, so one LAN host
-# cycling addresses can no longer lock the admin out of signing in. A
-# source with no failure of its own in the window shares this small
-# reserve of attempts per window while the ceiling is tripped; a request
+# back only the networks that failed inside the window (an IPv6 /64, an
+# IPv4 address), so one LAN host cycling addresses can no longer lock the
+# admin out of signing in. Networks with no failure in the window share
+# this small reserve while the ceiling is tripped, one slot each. A request
 # that presents the household token or a live admin cookie (a paired
-# browser) is not held by the ceiling at all, only by its own ladder.
+# browser) is held by its own ladder and by the paired callers' own,
+# higher ceiling, which unpaired failures never fill.
 GLOBAL_LOGIN_RESERVE = 10
+GLOBAL_LOGIN_PAIRED_MAX_FAILURES = 30
 
 COOKIE_NAME = "domovoi_admin"
 
@@ -2516,10 +2519,12 @@ class LoginBackoff:
     within :data:`GLOBAL_LOGIN_WINDOW_SEC` cross
     :data:`GLOBAL_LOGIN_MAX_FAILURES`, until the window drains. Since
     security review round 7 (R7-ROUTE-12) the tripped ceiling holds back
-    only the sources that failed inside the window; the rest share
-    :data:`GLOBAL_LOGIN_RESERVE` attempts per window, and a ``trusted``
-    caller (a paired browser: the household token or a live admin cookie)
-    is held by its own ladder only.
+    only the networks (an IPv6 /64, an IPv4 address) that failed inside
+    the window; the rest share :data:`GLOBAL_LOGIN_RESERVE` slots per
+    window, one per network. A ``trusted`` caller (a paired browser: the
+    household token or a live admin cookie) is counted against its own
+    ceiling, :data:`GLOBAL_LOGIN_PAIRED_MAX_FAILURES`, which unpaired
+    failures never fill.
 
     Two knobs exist for the second user of this class, the household
     device-token throttle (:data:`DEVICE_TOKEN_BACKOFF`); both default to
@@ -2537,24 +2542,49 @@ class LoginBackoff:
         self.global_ceiling = global_ceiling
         # source → (consecutive_failures, last_failure_monotonic)
         self._failures: dict[str, tuple[int, float]] = {}
-        # Monotonic timestamps of ALL recent failures (any source) for the
-        # global ceiling. Pruned to the window on read/write.
+        # Monotonic timestamps of recent failures from UNPAIRED callers
+        # (any source) for the global ceiling. Pruned to the window on
+        # read/write.
         self._global: list[float] = []
-        # source -> the global timestamp of its outstanding reservation
-        self._reserved: dict[str, float] = {}
+        # The same for PAIRED callers (the household token or a live admin
+        # cookie), against their own, higher ceiling (R7-ROUTE-12), so a
+        # LAN host spraying without a credential never holds them, and a
+        # household-token holder cycling addresses is still capped.
+        self._paired: list[float] = []
+        # source -> (the timestamp of its outstanding reservation, whether
+        # it was counted against the paired ceiling)
+        self._reserved: dict[str, tuple[float, bool]] = {}
         # source -> the last-failure time before its reservation, so a
         # released attempt leaves the wait where it was
         self._prior_last: dict[str, float] = {}
-        # When attempts drew on the reserve (R7-ROUTE-12), pruned to the
-        # window like the failures.
-        self._reserve_used: list[float] = []
+        # network -> when it drew on the reserve (R7-ROUTE-12), one slot per
+        # IPv6 /64 or IPv4 address, pruned to the window like the failures.
+        self._reserve_used: dict[str, float] = {}
+
+    @staticmethod
+    def _network(source: str) -> str:
+        """What a reserve slot and "failed in the window" are counted per:
+        an IPv6 source's /64 (one host can hold a whole /64 and pick a new
+        address for every try), an IPv4 address as itself, anything else
+        (a test's name) as itself."""
+        try:
+            ip = ipaddress.ip_address(source)
+        except ValueError:
+            return source
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                return str(ip.ipv4_mapped)
+            return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+        return str(ip)
 
     def _prune_global(self, now: float) -> None:
         cutoff = now - GLOBAL_LOGIN_WINDOW_SEC
         if self._global and self._global[0] < cutoff:
             self._global = [t for t in self._global if t >= cutoff]
-        if self._reserve_used and self._reserve_used[0] < cutoff:
-            self._reserve_used = [t for t in self._reserve_used if t >= cutoff]
+        if self._paired and self._paired[0] < cutoff:
+            self._paired = [t for t in self._paired if t >= cutoff]
+        for net in [n for n, t in self._reserve_used.items() if t < cutoff]:
+            del self._reserve_used[net]
 
     def _tripped(self, now: float) -> bool:
         if not self.global_ceiling:
@@ -2563,28 +2593,45 @@ class LoginBackoff:
         return len(self._global) >= GLOBAL_LOGIN_MAX_FAILURES
 
     def _failed_in_window(self, source: str, now: float) -> bool:
-        entry = self._failures.get(source)
-        return entry is not None and entry[1] >= now - GLOBAL_LOGIN_WINDOW_SEC
+        """Whether this source's network (``_network``) has a failure in the
+        window: a new address inside the same /64 is not a fresh source."""
+        cutoff = now - GLOBAL_LOGIN_WINDOW_SEC
+        net = self._network(source)
+        return any(
+            last >= cutoff and self._network(src) == net
+            for src, (_n, last) in self._failures.items()
+        )
 
     def _global_retry_after(self, source: str, now: float, trusted: bool) -> float:
-        if trusted or not self._tripped(now):
+        if not self.global_ceiling:
+            return 0.0
+        if trusted:
+            # The paired callers' own ceiling.
+            self._prune_global(now)
+            if len(self._paired) < GLOBAL_LOGIN_PAIRED_MAX_FAILURES:
+                return 0.0
+            return max(0.0, (self._paired[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
+        if not self._tripped(now):
             return 0.0
         if not self._failed_in_window(source, now):
-            if len(self._reserve_used) < GLOBAL_LOGIN_RESERVE:
+            net = self._network(source)
+            if net in self._reserve_used or len(self._reserve_used) < GLOBAL_LOGIN_RESERVE:
                 return 0.0
             # The reserve is spent too: until its oldest use ages out (or,
             # with no reserve at all, until the ceiling drains).
             if self._reserve_used:
-                return max(0.0, (self._reserve_used[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
+                oldest = min(self._reserve_used.values())
+                return max(0.0, (oldest + GLOBAL_LOGIN_WINDOW_SEC) - now)
         # Ceiling tripped — blocked until the oldest in-window failure ages
         # out and drops the count back under the ceiling.
         return max(0.0, (self._global[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
 
     def retry_after(self, source: str, *, trusted: bool = False) -> float:
         """Seconds the source must still wait, or 0.0 when allowed — the
-        greater of the per-source backoff and the global ceiling (which a
-        ``trusted`` caller and, within the reserve, a source with no
-        failure in the window pass)."""
+        greater of the per-source backoff and the ceiling that applies: the
+        paired callers' own for a ``trusted`` caller; for anyone else the
+        global one, which a network with no failure in the window passes
+        within the reserve."""
         now = time.monotonic()
         wait = self._global_retry_after(source, now, trusted)
         entry = self._failures.get(source)
@@ -2596,13 +2643,20 @@ class LoginBackoff:
                 wait = max(wait, (last + delay) - now)
         return max(0.0, wait)
 
-    def _count(self, source: str) -> float:
+    def _count(self, source: str, trusted: bool = False) -> float:
         now = time.monotonic()
         failures, _ = self._failures.get(source, (0, 0.0))
         self._failures[source] = (failures + 1, now)
-        self._global.append(now)
+        (self._paired if trusted else self._global).append(now)
         self._prune_global(now)
         return now
+
+    def _uncount(self, reserved: tuple[float, bool]) -> None:
+        stamp, trusted = reserved
+        try:
+            (self._paired if trusted else self._global).remove(stamp)
+        except ValueError:
+            pass
 
     def record_failure(self, source: str) -> None:
         """A confirmed failure. If the attempt was :meth:`reserve`d this
@@ -2617,14 +2671,14 @@ class LoginBackoff:
         ``await`` (the DB read + argon2), so several attempts from one
         source could all pass the check before any of them was recorded.
         Reserving up front closes that window: the attempt is a failure
-        until :meth:`record_success` says otherwise. ``trusted``: the
-        caller passed the ceiling as a paired browser, so it draws nothing
-        from the reserve."""
+        until :meth:`record_success` says otherwise. ``trusted``: a paired
+        caller, counted against the paired ceiling, drawing nothing from
+        the reserve."""
         now = time.monotonic()
         if not trusted and self._tripped(now) and not self._failed_in_window(source, now):
-            self._reserve_used.append(now)
+            self._reserve_used.setdefault(self._network(source), now)
         self._prior_last[source] = self._failures.get(source, (0, 0.0))[1]
-        self._reserved[source] = self._count(source)
+        self._reserved[source] = (self._count(source, trusted), trusted)
 
     def release(self, source: str) -> None:
         """Hand back an outstanding reservation WITHOUT a verdict: the check
@@ -2636,10 +2690,7 @@ class LoginBackoff:
         prior_last = self._prior_last.pop(source, None)
         if reserved is None:
             return
-        try:
-            self._global.remove(reserved)
-        except ValueError:
-            pass
+        self._uncount(reserved)
         entry = self._failures.get(source)
         if entry is not None:
             failures, last = entry
@@ -2660,14 +2711,12 @@ class LoginBackoff:
         self._prior_last.pop(source, None)
         reserved = self._reserved.pop(source, None)
         if reserved is not None:
-            try:
-                self._global.remove(reserved)
-            except ValueError:
-                pass
+            self._uncount(reserved)
 
     def reset(self) -> None:
         self._failures.clear()
         self._global.clear()
+        self._paired.clear()
         self._reserved.clear()
         self._prior_last.clear()
         self._reserve_used.clear()
@@ -2735,8 +2784,9 @@ def enforce_login_backoff(request: Request, *, trusted: bool = False) -> str:
     key. The caller reports the outcome with ``LOGIN_BACKOFF.record_success``
     (releases the reservation) or ``record_failure`` (confirms it).
     ``trusted``: the request comes from a paired browser
-    (:func:`login_caller_is_paired`), which the global ceiling does not
-    hold (R7-ROUTE-12); its own per-source ladder still does."""
+    (:func:`login_caller_is_paired`): it is counted against the paired
+    callers' own ceiling, never the global one unpaired hosts fill
+    (R7-ROUTE-12); its own per-source ladder still holds it."""
     source = request_source(request)
     wait = LOGIN_BACKOFF.retry_after(source, trusted=trusted)
     if wait > 0:
@@ -2752,7 +2802,8 @@ def enforce_login_backoff(request: Request, *, trusted: bool = False) -> str:
 async def login_caller_is_paired(request: Request) -> bool:
     """Whether a sign-in attempt comes from a paired browser or phone: it
     presents the household token (``X-Device-Token``) or a live admin
-    cookie. Such a caller is not held by the global failed-login ceiling
+    cookie. Such a caller is held by the paired callers' own ceiling
+    (:data:`GLOBAL_LOGIN_PAIRED_MAX_FAILURES`), not the global one
     (R7-ROUTE-12), so a LAN host spraying wrong passwords from many
     addresses can't keep the house's own devices from signing in. A check
     that can't run reads as no (the ceiling applies)."""

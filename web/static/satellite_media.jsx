@@ -97,8 +97,8 @@ const smCacheRows = (cache, dockerAvailable) => {
  * modal is the only place they appear for a zip build. Its copy says so.
  *
  * They live in the web process's memory and nowhere else, so a restart
- * loses them; and the server answers them once, within 15 minutes of the
- * build (security review round 7, R7-ROUTE-2), with the admin's Bearer.
+ * loses them. The server answers them to the admin's Bearer only, never
+ * to the dashboard cookie alone (security review round 7, R7-ROUTE-2).
  */
 const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
   const ap = creds.ap;
@@ -148,14 +148,14 @@ const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
               {creds.reissued
                 ? 'These were made again after Domovoi restarted, when the card helper signed in as admin to write the card: the ones shown before no longer apply to this card. '
                 : 'This is the only place it is shown. '}
-              The downloaded zip contains no passwords, and these are shown
-              only this once: closing this window forgets them.
+              The downloaded zip contains no passwords, and these are held in
+              memory here until the dashboard restarts.
             </>
           ) : zip ? (
             <>
-              Write these down now — this is the only place they are shown, and
-              only this once: closing this window forgets them. The downloaded
-              zip deliberately contains no passwords.
+              Write these down now — this is the only place they are shown. The
+              downloaded zip deliberately contains no passwords, and they are held
+              in memory here until the dashboard restarts.
               {ap && (
                 <> To use the setup network, create{' '}
                   <span className="mono">domovoi/ap.json</span> on the card's boot
@@ -165,8 +165,8 @@ const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
             </>
           ) : (
             <>
-              Write these down now. They are shown only this once — after that,
-              read <span className="mono">domovoi/ap.json</span> and{' '}
+              Write these down now. They are shown from memory and disappear when the
+              dashboard restarts — after that, read <span className="mono">domovoi/ap.json</span> and{' '}
               <span className="mono">domovoi/console.json</span> from the card itself.
             </>
           )}
@@ -252,12 +252,12 @@ const MediaJobRow = ({ j, onShowCredentials, onDownload, cardHelper, macHelper, 
       {j.status === 'done' && j.has_credentials === false && (
         <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6 }}>
           {j.target_kind === 'zip' && byHand
-            ? 'Setup details were cleared (they show once, for 15 minutes, and a restart forgets them), and the zip never had them: prepare the card again.'
+            ? 'Setup details were cleared when Domovoi restarted, and the zip never had them: prepare the card again.'
             : j.target_kind === 'zip' && macHelper
-            ? "Setup details were cleared (they show once, for 15 minutes, and a restart forgets them). Write this card with the menu-bar icon's Prepare an SD card... (it can sign in as admin to make a new password)."
+            ? "Setup details were cleared when Domovoi restarted. Write this card with the menu-bar icon's Prepare an SD card... (it can sign in as admin to make a new password)."
             : j.target_kind === 'zip'
-            ? 'Setup details were cleared (they show once, for 15 minutes, and a restart forgets them). Write this card with the tray icon (it can sign in as admin to make a new password).'
-            : 'Setup details were cleared (they show once, for 15 minutes, and a restart forgets them). The card has them in domovoi/ap.json and domovoi/console.json.'}
+            ? 'Setup details were cleared when Domovoi restarted. Write this card with the tray icon (it can sign in as admin to make a new password).'
+            : 'Setup details were cleared when Domovoi restarted. The card has them in domovoi/ap.json and domovoi/console.json.'}
         </div>
       )}
     </div>
@@ -274,7 +274,7 @@ function openPrepareMediaCard() {
 const PrepareMediaCard = ({ fire }) => {
   const { data: status, refresh: refreshStatus } = useApiObject('/api/satellites/media/status');
   const { items: targets, refresh: refreshTargets } = useApiList('/api/satellites/media/targets');
-  const { items: jobs, refresh: refreshJobs } = useApiList('/api/satellites/media/jobs', {
+  const { items: jobs } = useApiList('/api/satellites/media/jobs', {
     eventTypes: ['satellites.media.changed'],
   });
   const [board, setBoard] = React.useState('pi02w');
@@ -316,21 +316,17 @@ const PrepareMediaCard = ({ fire }) => {
       const c = await apiGet(`/api/satellites/media/jobs/${job.id}/credentials`);
       // A zip build's passwords exist nowhere else, so the modal says so.
       setCreds({ ...c, zip: job.target_kind === 'zip' });
-      // Shown once: the server has forgotten them now, so the row's button
-      // goes (owner rule: no misleading controls).
-      if (refreshJobs) refreshJobs();
     } catch (e) {
       // A dismissed sign-in prompt owns its own story (the read is
       // Bearer-only, R7-ROUTE-2).
       if (isAuthFailure(e) || e.authCancelled) return;
-      // 404 is the normal case once they were shown, after 15 minutes or
-      // after a dashboard restart, not a fault. A card written from here
-      // still carries the files; a zip never did.
+      // 404 is the normal case after a dashboard restart, not a fault. A
+      // card written from here still carries the files; a zip never did.
       fire(e.status !== 404
         ? `couldn't load setup details: ${e.message}`
         : job.target_kind === 'zip'
-          ? 'setup details are no longer kept (they show once, for 15 minutes), and the zip never had them — prepare the zip again'
-          : 'setup details are no longer kept (they show once, for 15 minutes) — read domovoi/ap.json from the card');
+          ? 'setup details are no longer in memory, and the zip never had them — prepare the zip again'
+          : 'setup details are no longer in memory — read domovoi/ap.json from the card');
     }
   };
 

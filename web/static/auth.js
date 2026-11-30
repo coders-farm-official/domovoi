@@ -283,7 +283,7 @@ const Auth = (() => {
   // "Failed to fetch", "NetworkError when attempting to fetch resource" —
   // which read as "your password failed". It is re-thrown as `unreachable`
   // so the login modal can say what actually happened.
-  const post = async (path, body) => {
+  const post = async (path, body, extraHeaders) => {
     if (!trusted()) {
       const err = new Error('this server has not been trusted yet — pick it in the server switcher first');
       err.status = 0;
@@ -294,7 +294,8 @@ const Auth = (() => {
     try {
       r = await fetch(`${base()}${path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest',
+                   ...(extraHeaders || {}) },
         credentials: 'include', // receive/carry the GET-state cookie
         body: JSON.stringify(body || {}),
       });
@@ -944,9 +945,14 @@ const Auth = (() => {
     },
 
     async login(password, label) {
+      // A paired browser says so (its household token, when the server
+      // still takes it): the sign-in is then held by this address's own
+      // wait only, never by the house-wide failed-login ceiling another
+      // LAN host can trip (security review round 7, R7-ROUTE-12).
+      const paired = usableDeviceToken();
       const data = await post('/api/auth/login', {
         password, label: label || 'dashboard',
-      });
+      }, paired ? { [DEVICE_TOKEN_HEADER]: paired } : null);
       // An admin login pairs the browser without a prompt (autoPair).
       await signedIn(sessionToken(data), data);
       return data;

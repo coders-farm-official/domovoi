@@ -14,9 +14,8 @@ a way that would otherwise get reported as a bug.
   - A prepared satellite card's setup details (`GET
     /api/satellites/media/jobs/{id}/credentials`) and its zip (`…/download`)
     need the admin's sign-in in that tab (Bearer), never the dashboard
-    cookie alone (`403`). The setup details are shown **once**, and only
-    in the 15 minutes after the card is prepared; then "show setup
-    details" is gone from the row. The tray's and the Mac menu-bar card
+    cookie alone (`403`); the dashboard asks for the admin sign-in when
+    a reloaded tab has none. The tray's and the Mac menu-bar card
     helpers are unchanged (their one-time pass and admin sign-in still work).
   - A person's news topics, a topic's feeds, a person's stories and
     briefing, and the audiobook "save to device" download are household
@@ -41,9 +40,10 @@ a way that would otherwise get reported as a bug.
   - `/v1/health` answers `db unreachable` without the driver's text; disk
     errors answer in words ("the disk is full"), never with a server path.
   - The failed-login ceiling no longer locks everyone out: a paired
-    browser (household token or a live admin cookie) is held by its own
-    per-address wait only, and other addresses that never failed share a
-    small reserve. Wrong admin passwords are logged (the address, never
+    browser (the dashboard's sign-in now sends its household token, or a
+    live admin cookie) counts against its own ceiling (30 a window), which
+    other hosts' failures never fill, and networks (an IPv6 /64, an IPv4
+    address) that never failed share a small reserve. Wrong admin passwords are logged (the address, never
     the password). `/v1/alive` no longer carries the core's pid.
 - **What to know.** Nothing to do; no migration. A script that read the
   core's snapshot without a credential now gets `401`.

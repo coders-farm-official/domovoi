@@ -983,19 +983,23 @@ class _ZipSink:
 _ZIP_CHUNK = 1024 * 1024
 
 
-def _zip_stream(members: list[tuple[Path, str]]) -> Iterator[bytes]:
+def _zip_stream(
+    members: list[tuple[Path, str]], compress_type: int = zipfile.ZIP_DEFLATED
+) -> Iterator[bytes]:
     """The zip, a chunk at a time: about one chunk in memory however big
     the folder (it used to be built whole before the first byte went out).
-    A sync generator, so Starlette runs it in a worker thread."""
+    A sync generator, so Starlette runs it in a worker thread.
+    ``compress_type``: ``ZIP_STORED`` for files that are compressed already
+    (an audiobook's chapters), where deflating only costs time."""
     sink = _ZipSink()
-    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(sink, "w", compress_type) as z:
         for path, arcname in members:
             try:
                 info = zipfile.ZipInfo.from_file(path, arcname)
                 src = open(path, "rb")
             except OSError:
                 continue   # gone or unreadable since the list was made
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = compress_type
             with src, z.open(info, "w", force_zip64=True) as dst:
                 while chunk := src.read(_ZIP_CHUNK):
                     dst.write(chunk)

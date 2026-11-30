@@ -17,10 +17,7 @@ out a secret, a card's setup details (``/jobs/{id}/credentials``) and the
 zip (``/jobs/{id}/download``, whose ``domovoi/claim.json`` a program on
 this PC can trade for the setup network's key), are Bearer-only
 (``require_admin_bearer_read``, security review round 7, R7-ROUTE-2):
-the dashboard cookie reaches every port of the server's host. The setup
-details are shown ONCE, and for at most :data:`CREDENTIALS_SHOW_SEC`
-after the build; then this process forgets them (see
-:func:`_forget_shown`).
+the dashboard cookie reaches every port of the server's host.
 
 One route sits outside that gate: ``POST /claim`` (:data:`claim_router`),
 where the Windows tray's card helper, on the same PC, trades a zip's
@@ -103,76 +100,13 @@ CLAIM_TTL_SEC = 24 * 3600
 _now = time.time
 
 
-# How long after a build "show setup details" can still answer (security
-# review round 7, R7-ROUTE-2): the details are shown once, and never later
-# than this. Enough to read them off the screen while the card is written.
-CREDENTIALS_SHOW_SEC = 15 * 60
-
-# When each job's credentials were remembered, for the timer above.
-_JOB_CREDENTIALS_AT: dict[int, float] = {}
-
-
 def _remember_credentials(job_id: int, creds: dict[str, Any]) -> None:
-    _expire_credentials()
     _JOB_CREDENTIALS[job_id] = creds
-    _JOB_CREDENTIALS_AT[job_id] = _now()
     # Bounded so a long-lived process can't accumulate them indefinitely.
     while len(_JOB_CREDENTIALS) > _CREDENTIAL_CAP:
         _JOB_CREDENTIALS.pop(next(iter(_JOB_CREDENTIALS)))
-    _drop_orphans()
-
-
-def _drop_orphans() -> None:
     for stale in [j for j in _JOB_CLAIMS if j not in _JOB_CREDENTIALS]:
         _JOB_CLAIMS.pop(stale, None)
-    for stale in [j for j in _JOB_CREDENTIALS_AT if j not in _JOB_CREDENTIALS]:
-        _JOB_CREDENTIALS_AT.pop(stale, None)
-
-
-def _claim_live(job_id: int) -> bool:
-    claim = _JOB_CLAIMS.get(job_id)
-    return bool(claim) and not claim["used"] and _now() < claim["expires"]
-
-
-def _forget_shown(job_id: int) -> None:
-    """Forget a card's setup details once they were shown, or once
-    :data:`CREDENTIALS_SHOW_SEC` passed. The console login goes at once.
-    The setup network's name and key stay only while the zip's one-time
-    pass is still good and unused: the card helper on this PC trades it
-    for the key (loopback only, 256 random bits, once), and that trade
-    then forgets them too. ``shown`` marks what is left, so neither
-    "show setup details" nor the jobs list offers it again."""
-    creds = _JOB_CREDENTIALS.get(job_id)
-    if creds is None:
-        return
-    if creds.get("ap") and _claim_live(job_id):
-        _JOB_CREDENTIALS[job_id] = {
-            "ap": creds["ap"], "console": None, "userconf": None,
-            "reissued": bool(creds.get("reissued")), "shown": True,
-        }
-        return
-    _JOB_CREDENTIALS.pop(job_id, None)
-    _JOB_CREDENTIALS_AT.pop(job_id, None)
-    # The pass's record (a hash, its expiry, whether it was used: nothing
-    # secret) stays, so a late try is told "used" or "expired" rather than
-    # "the server restarted". The next build drops it (_drop_orphans).
-
-
-def _expire_credentials() -> None:
-    """Apply the show timer to every remembered card."""
-    now = _now()
-    for job_id in list(_JOB_CREDENTIALS):
-        at = _JOB_CREDENTIALS_AT.get(job_id, 0.0)
-        if now - at >= CREDENTIALS_SHOW_SEC or (
-            _JOB_CREDENTIALS[job_id].get("shown") and not _claim_live(job_id)
-        ):
-            _forget_shown(job_id)
-
-
-def _can_show(job_id: Any) -> bool:
-    _expire_credentials()
-    creds = _JOB_CREDENTIALS.get(job_id)
-    return creds is not None and not creds.get("shown")
 
 
 def _new_claim(job_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -274,10 +208,9 @@ def _public(job: dict[str, Any]) -> dict[str, Any]:
     out.pop("artifact_path", None)   # server-local; download endpoint serves it
     out["has_artifact"] = bool(job.get("artifact_path"))
     # Whether "show setup details" has anything to show: they live in this
-    # process's memory only, so a restart clears them, and they are shown
-    # once and for CREDENTIALS_SHOW_SEC at most (the dashboard then says so
-    # instead of offering a button that opens nothing).
-    out["has_credentials"] = _can_show(job.get("id"))
+    # process's memory only, so a restart clears them (the dashboard then
+    # says so instead of offering a button that opens nothing).
+    out["has_credentials"] = job.get("id") in _JOB_CREDENTIALS
     return out
 
 
@@ -546,14 +479,6 @@ async def media_jobs(limit: int = 10) -> list[dict[str, Any]]:
         return [_public(dict(r)) for r in rows]
 
 
-_CREDENTIALS_GONE_DETAIL = (
-    "setup details aren't kept any more: they are shown once, for 15 "
-    "minutes after the card is prepared, and a restart of the dashboard "
-    "forgets them. A card written from here has them in domovoi/ap.json "
-    "and domovoi/console.json; a zip never did, so prepare it again."
-)
-
-
 @router.get(
     "/jobs/{job_id}/credentials",
     # Reading secrets: Bearer-only (R7-ROUTE-2), never the cookie alone.
@@ -562,26 +487,30 @@ _CREDENTIALS_GONE_DETAIL = (
 async def media_job_credentials(job_id: int) -> JSONResponse:
     """The setup-AP and console credentials for a prepared card.
 
-    Shown ONCE: the first answer forgets them (:func:`_forget_shown`),
-    and none is given :data:`CREDENTIALS_SHOW_SEC` after the build. 404
-    then, and once the web process has restarted (memory only). A
+    404 once the web process has restarted — they live in memory only. A
     card written straight to a drive still has them, so the message says
     where to look; a zip never carried them (WEB-1), so it says to build
     it again, or write it with the tray, whose admin sign-in makes a new
     setup key and console login (``POST /jobs/{id}/setup-key``); then
     ``reissued`` is true and these are the new ones."""
-    if not _can_show(job_id):
-        raise HTTPException(status_code=404, detail=_CREDENTIALS_GONE_DETAIL)
-    answer = _shown(_JOB_CREDENTIALS[job_id])
-    _forget_shown(job_id)
-    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+    creds = _JOB_CREDENTIALS.get(job_id)
+    if creds is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "credentials aren't in memory any more (the dashboard was "
+                "restarted). A card written from here has them in "
+                "domovoi/ap.json and domovoi/console.json; a zip never "
+                "did, so prepare it again."
+            ),
+        )
+    return JSONResponse(_shown(creds), headers={"Cache-Control": "no-store"})
 
 
 def _shown(creds: dict[str, Any]) -> dict[str, Any]:
     """Credentials as answered: the ``userconf`` line (a hash, for the
-    card writer only) and the ``shown`` mark stay out of the dashboard's
-    view."""
-    return {k: v for k, v in creds.items() if k not in ("userconf", "shown")}
+    card writer only) stays out of the dashboard's view."""
+    return {k: v for k, v in creds.items() if k != "userconf"}
 
 
 # What a Domovoi setup network is called (overlay.generate_ap_credentials).
@@ -626,7 +555,6 @@ async def media_job_setup_key(job_id: int, body: SetupKeyRequest) -> dict[str, A
     id: prepare the card again."""
     if not _SETUP_SSID.match(body.ssid):
         raise HTTPException(status_code=422, detail="that isn't a Domovoi setup network name")
-    _expire_credentials()
     creds = _JOB_CREDENTIALS.get(job_id)
     if creds and creds.get("ap"):
         if creds["ap"].get("ssid") != body.ssid:
@@ -716,10 +644,9 @@ async def media_claim(body: ClaimRequest, request: Request) -> JSONResponse:
     if not _from_this_pc(request):
         log.info("refused a card pass from a peer that isn't this PC's loopback")
         return _claim_refused("not_local")
-    _expire_credentials()
     claim = _JOB_CLAIMS.get(body.job_id)
     creds = _JOB_CREDENTIALS.get(body.job_id)
-    if claim is None:
+    if claim is None or creds is None or not creds.get("ap"):
         return _claim_refused("forgotten")
     given = hashlib.sha256(body.secret.encode()).hexdigest()
     if not hmac.compare_digest(given, claim["sha256"]):
@@ -728,15 +655,9 @@ async def media_claim(body: ClaimRequest, request: Request) -> JSONResponse:
         return _claim_refused("expired")
     if claim["used"]:
         return _claim_refused("used")
-    if creds is None or not creds.get("ap"):
-        return _claim_refused("forgotten")
     claim["used"] = True
-    ap = {"ssid": creds["ap"]["ssid"], "psk": creds["ap"]["psk"]}
-    if creds.get("shown"):
-        # Already shown in the dashboard: nothing else needs the key now.
-        _forget_shown(body.job_id)
     return JSONResponse(
-        {"ap": ap},
+        {"ap": {"ssid": creds["ap"]["ssid"], "psk": creds["ap"]["psk"]}},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -768,7 +689,7 @@ async def media_download(job_id: int) -> FileResponse:
     """The built overlay, for the operator to unzip onto a flashed card.
 
     Since WEB-1 the zip no longer carries the setup-AP or console
-    passwords — those are shown once in the dashboard instead (see
+    passwords — those are shown in the dashboard instead (see
     ``builder.build``)."""
     job = await _job_row(job_id)
     if job is None or not job.get("artifact_path"):

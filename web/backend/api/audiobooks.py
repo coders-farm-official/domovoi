@@ -407,10 +407,15 @@ async def download_book(book_id: int) -> Response:
     if not files:
         raise HTTPException(status_code=404, detail="book folder has no audio files")
 
+    import zipfile
+
     from web.backend.api.files import _zip_stream
 
     return StreamingResponse(
-        _zip_stream([(real, f"{title}/{name}") for name, real in files]),
+        # STORED: the chapters are compressed audio already, so deflating
+        # them only costs the server's time (as the old temp-file zip did).
+        _zip_stream([(real, f"{title}/{name}") for name, real in files],
+                    compress_type=zipfile.ZIP_STORED),
         media_type="application/zip",
         headers=attachment_headers(title + ".zip"),
     )

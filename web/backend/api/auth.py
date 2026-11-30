@@ -350,8 +350,9 @@ async def auth_setup(body: SetupRequest, request: Request) -> JSONResponse:
 
 @router.post("/login")
 async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
-    # A paired browser is held by its own ladder, never by the global
-    # ceiling another LAN host can trip (R7-ROUTE-12).
+    # A paired browser is held by its own ladder and the paired callers'
+    # own ceiling, never by the global one another LAN host can trip
+    # (R7-ROUTE-12).
     trusted = await admin_auth.login_caller_is_paired(request)
     source = admin_auth.enforce_login_backoff(request, trusted=trusted)
     async with session_scope() as s:
@@ -515,7 +516,8 @@ async def auth_change_password(
     keep = admin_auth.token_sha256(current) if current else None
     # The old-password check shares the sign-in backoff: a session holder
     # gets no faster guessing here than at the sign-in form. It holds a
-    # live Bearer, so the global ceiling doesn't (R7-ROUTE-12).
+    # live Bearer, so it counts against the paired callers' ceiling, not
+    # the global one (R7-ROUTE-12).
     source = admin_auth.enforce_login_backoff(request, trusted=True)
     async with session_scope() as s:
         password_hash = await admin_auth.get_password_hash(s)
@@ -652,7 +654,8 @@ async def auth_phone_grant_exchange(
     to another device id, or has expired (the expired row is deleted)."""
     await _require_household_token(request)
     # It presented the household token just above: a paired phone, held by
-    # its own ladder, never the global ceiling (R7-ROUTE-12).
+    # its own ladder and the paired callers' ceiling, never the global
+    # one (R7-ROUTE-12).
     source = admin_auth.enforce_login_backoff(request, trusted=True)
     if not _grant_shape_ok(body.grant) or not (
         admin_auth.PHONE_GRANT_DEVICE_ID_MIN

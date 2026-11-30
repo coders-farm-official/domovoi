@@ -28,14 +28,18 @@ from web.backend.schemas import DenylistEntry
 
 router = APIRouter(prefix="/api/denylist", tags=["denylist"])
 
-# A phone's room id in a note written before R7-VOICE-4 (phone-<device id>).
-_PHONE_ROOM_IN_NOTE = re.compile(r"phone-[^\s,;]+")
+# The whole note the voice-profile handler wrote for a phone before
+# R7-VOICE-4: "opted out from room=phone-<device id>", the id in the devices
+# tier's shape (web/backend/api/devices.py _DEVICE_ID_RE). Matched whole, so
+# a room id that merely contains "phone-" (headphone-x) is never touched.
+_PHONE_NOTE = re.compile(r"opted out from room=phone-[A-Za-z0-9][A-Za-z0-9._:-]{2,63}\Z")
+_PHONE_NOTE_SHOWN = "opted out from room=phone"
 
 
 def _without_device_ids(notes: str | None) -> str | None:
-    if not notes:
-        return notes
-    return _PHONE_ROOM_IN_NOTE.sub("phone", notes)
+    if notes and _PHONE_NOTE.match(notes):
+        return _PHONE_NOTE_SHOWN
+    return notes
 
 
 @router.get("", response_model=list[DenylistEntry], dependencies=[Depends(require_device_read)])

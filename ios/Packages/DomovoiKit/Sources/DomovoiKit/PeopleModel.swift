@@ -61,10 +61,10 @@ public final class PeopleModel {
 
     /// The opted-out voices — read for their **count** and nothing else.
     ///
-    /// `GET /api/denylist` has no auth dependency at all (`denylist.py:22`),
-    /// which is why this read is here and not gated on pairing: it answers
-    /// for a phone whose household token the house has forgotten, where the
-    /// roster beside it would 401.
+    /// `GET /api/denylist` is a household read (`require_device_read`,
+    /// security review round 7, R7-VOICE-4) like the roster beside it: a
+    /// phone whose household token the house has forgotten gets a 401 here
+    /// too, and the count is simply not shown.
     public let denylist: ApiRead<[PeopleDenylistEntry]>
 
     /// What is typed in the filter field, which is also what the list is

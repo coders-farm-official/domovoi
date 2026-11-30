@@ -41,11 +41,9 @@ def _client(peer: str = "127.0.0.1") -> TestClient:
 @pytest.fixture(autouse=True)
 def _clean_memory():
     media_api._JOB_CREDENTIALS.clear()
-    media_api._JOB_CREDENTIALS_AT.clear()
     media_api._JOB_CLAIMS.clear()
     yield
     media_api._JOB_CREDENTIALS.clear()
-    media_api._JOB_CREDENTIALS_AT.clear()
     media_api._JOB_CLAIMS.clear()
 
 
@@ -177,19 +175,13 @@ def test_the_pass_works_once_from_loopback():
 def test_the_pass_expires_after_a_day(monkeypatch):
     p = _remember()
     start = media_api._JOB_CLAIMS[7]["expires"] - media_api.CLAIM_TTL_SEC
-    # Long past the dashboard's 15 minutes, still inside the pass's day:
-    # the setup network's key is kept for the pass alone (R7-ROUTE-2).
-    monkeypatch.setattr(media_api, "_now", lambda: start + media_api.CLAIM_TTL_SEC - 60)
-    assert media_api._JOB_CREDENTIALS[7]["ap"]["psk"] == "k7tqmzr4wd"
-    q = _remember(job_id=8)
-    assert media_api._JOB_CREDENTIALS[7]["console"] is None   # forgotten at 15 minutes
-    assert _claim(_client(), p).status_code == 200
-    monkeypatch.setattr(media_api, "_now", lambda: start + 2 * media_api.CLAIM_TTL_SEC + 1)
-    r = _claim(_client(), q)
+    monkeypatch.setattr(media_api, "_now", lambda: start + media_api.CLAIM_TTL_SEC + 1)
+    r = _claim(_client(), p)
     assert r.status_code == 410
     assert r.json()["reason"] == "expired"
-    assert media_api._JOB_CLAIMS[8]["used"] is False   # an expired try spends nothing
-    assert 8 not in media_api._JOB_CREDENTIALS          # and the key is gone with the day
+    assert media_api._JOB_CLAIMS[7]["used"] is False   # an expired try spends nothing
+    monkeypatch.setattr(media_api, "_now", lambda: start + media_api.CLAIM_TTL_SEC - 60)
+    assert _claim(_client(), p).status_code == 200
 
 
 @pytest.mark.parametrize("peer", ["192.168.1.50", "10.0.0.7", "fe80::1", "testclient", "0.0.0.0"])
@@ -248,65 +240,18 @@ def test_a_pass_outlives_neither_its_credentials():
     assert _claim(_client(), p).json()["reason"] == "forgotten"
 
 
-# ─── setup details are shown once, for 15 minutes (R7-ROUTE-2) ─────────
-
-def _show(job_id: int = 7):
-    """The credentials route's handler, past its gate (the gate is pinned
-    in test_web_media_auth.py)."""
-    return asyncio.run(media_api.media_job_credentials(job_id))
-
-
-def test_setup_details_are_shown_once():
+def test_setup_details_stay_viewable_and_are_never_cached():
+    """R7-ROUTE-2 made the read Bearer-only (pinned in test_web_media_auth.py)
+    and nothing else: the details can be shown again, after the card helper
+    used the pass too (its "the dashboard shows it too" stays true), and the
+    answer is never cached."""
     p = _remember()
-    first = _show()
+    first = asyncio.run(media_api.media_job_credentials(7))
     assert first.headers["cache-control"] == "no-store"
-    body = json.loads(first.body)
-    assert body["ap"] == {"ssid": "Domovoi-Setup-3FA9", "psk": "k7tqmzr4wd"}
-    assert body["console"] == {"username": "domovoi", "password": "consolepw22"}
-    assert "shown" not in body and "userconf" not in body
-    # Forgotten: the console login at once, the key kept for the pass only.
-    with pytest.raises(media_api.HTTPException) as e:
-        _show()
-    assert e.value.status_code == 404
-    assert media_api._JOB_CREDENTIALS[7]["console"] is None
-    assert media_api._can_show(7) is False
-    # The card helper on this PC still trades its pass for the key, and
-    # then nothing of the card is left in memory.
-    got = _claim(_client(), p)
-    assert got.status_code == 200 and got.json()["ap"]["psk"] == "k7tqmzr4wd"
-    assert 7 not in media_api._JOB_CREDENTIALS
-    assert _claim(_client(), p).json()["reason"] == "used"
-
-
-def test_setup_details_are_not_shown_after_15_minutes(monkeypatch):
-    p = _remember()
-    start = media_api._JOB_CREDENTIALS_AT[7]
-    monkeypatch.setattr(media_api, "_now", lambda: start + media_api.CREDENTIALS_SHOW_SEC - 1)
-    assert media_api._can_show(7) is True
-    monkeypatch.setattr(media_api, "_now", lambda: start + media_api.CREDENTIALS_SHOW_SEC)
-    with pytest.raises(media_api.HTTPException) as e:
-        _show()
-    assert e.value.status_code == 404
-    assert media_api._JOB_CREDENTIALS[7]["console"] is None
-    assert _claim(_client(), p).status_code == 200      # the pass still works for its day
-
-
-def test_a_card_without_a_pass_forgets_everything_once_shown():
-    """A drive card (or a USB one): nothing else needs the key."""
-    media_api._remember_credentials(9, {
-        "ap": {"ssid": "Domovoi-Setup-3FA9", "psk": "k7tqmzr4wd"},
-        "console": {"username": "domovoi", "password": "consolepw22"},
-    })
-    _show(9)
-    assert 9 not in media_api._JOB_CREDENTIALS and 9 not in media_api._JOB_CREDENTIALS_AT
-
-
-def test_a_late_pass_after_showing_still_says_used_not_restarted():
-    p = _remember()
     assert _claim(_client(), p).status_code == 200
-    _show()
-    assert 7 not in media_api._JOB_CREDENTIALS
-    assert _claim(_client(), p).json()["reason"] == "used"
+    again = json.loads(asyncio.run(media_api.media_job_credentials(7)).body)
+    assert again["ap"] == {"ssid": "Domovoi-Setup-3FA9", "psk": "k7tqmzr4wd"}
+    assert again["console"] == {"username": "domovoi", "password": "consolepw22"}
 
 
 def test_the_claim_needs_the_preflight_header_like_every_write():
@@ -396,21 +341,17 @@ def test_after_a_restart_an_admin_gets_a_new_key_for_the_same_network(monkeypatc
             assert console["username"] == "domovoi" and len(console["password"]) == media_api.overlay._CONSOLE_PASSWORD_LEN
             assert hashed == [console["password"]]          # hashed the way the build does
             assert body["userconf"] == f"domovoi:{FAKE_DIGEST}\n"
+            # The dashboard's "show setup details" shows the new ones, and
+            # not the userconf line (it's for the card writer).
+            shown = client.get(f"/api/satellites/media/jobs/{job}/credentials").json()
+            assert shown["ap"] == body["ap"] and shown["console"] == console
+            assert shown["reissued"] is True and "userconf" not in shown
+            row = next(j for j in client.get("/api/satellites/media/jobs").json() if j["id"] == job)
+            assert row["has_credentials"] is True
             # Asked again: the same key, not a third one.
             again = client.post(f"/api/satellites/media/jobs/{job}/setup-key",
                                 json={"ssid": "Domovoi-Setup-3FA9"}).json()
             assert again == body                            # with its userconf line, for a second card
-            row = next(j for j in client.get("/api/satellites/media/jobs").json() if j["id"] == job)
-            assert row["has_credentials"] is True
-            # The dashboard's "show setup details" shows the new ones, and
-            # not the userconf line (it's for the card writer)...
-            shown = client.get(f"/api/satellites/media/jobs/{job}/credentials").json()
-            assert shown["ap"] == body["ap"] and shown["console"] == console
-            assert shown["reissued"] is True and "userconf" not in shown
-            # ...once (R7-ROUTE-2): then the row offers nothing more.
-            assert client.get(f"/api/satellites/media/jobs/{job}/credentials").status_code == 404
-            row = next(j for j in client.get("/api/satellites/media/jobs").json() if j["id"] == job)
-            assert row["has_credentials"] is False
 
             # Nothing to recover: no such build, a drive build, an unfinished one.
             drive = _insert_job("drive", "done")
@@ -530,9 +471,8 @@ def test_the_dashboard_row_never_offers_a_button_with_nothing_behind_it():
     has_credentials, and the cleared case reads the agreed line."""
     jsx = (Path(__file__).resolve().parents[2] / "web" / "static" / "satellite_media.jsx").read_text(encoding="utf-8")
     assert "j.has_credentials !== false" in jsx
-    assert ("Setup details were cleared (they show once, for 15 minutes, and a restart forgets "
-            "them). Write this card with the tray icon (it can sign in as admin to make a new "
-            "password).") in jsx
+    assert ("Setup details were cleared when Domovoi restarted. Write this card with the tray "
+            "icon (it can sign in as admin to make a new password).") in jsx
     # The row names its build number, which the tray shows too.
     assert "#{j.id} · {j.board} · {j.mic_profile}" in jsx
     cs = (Path(__file__).resolve().parents[2] / "windows" / "tray" / "CardZip.cs").read_text(encoding="utf-8")

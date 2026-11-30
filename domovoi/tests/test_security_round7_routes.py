@@ -410,6 +410,9 @@ async def test_a_chapter_that_resolves_out_of_the_library_is_never_zipped(tmp_pa
     assert b"hunter2" not in body
     with zipfile.ZipFile(io.BytesIO(body)) as zf:
         assert zf.namelist() == ["Dune/ch1.mp3"]
+        # Compressed audio is stored, not deflated again, and reads back whole.
+        assert [i.compress_type for i in zf.infolist()] == [zipfile.ZIP_STORED]
+        assert zf.read("Dune/ch1.mp3") == b"one"
 
 
 def test_the_folder_book_zip_is_streamed_never_built_on_disk() -> None:
@@ -605,7 +608,9 @@ def test_the_opt_out_list_never_names_a_phones_device_id(monkeypatch) -> None:
     class _Result:
         def all(self):
             return [(1, when, "opted out from room=phone-7f3a9c2e-1d44-4b8e-a1b2-c3d4e5f60718"),
-                    (2, when, "opted out from room=kitchen"), (3, when, None)]
+                    (2, when, "opted out from room=kitchen"), (3, when, None),
+                    (4, when, "opted out from room=headphone-x"),
+                    (5, when, "an admin's note: phone-abc is Sam's")]
 
     class _Session:
         async def execute(self, *_a, **_k):
@@ -618,8 +623,11 @@ def test_the_opt_out_list_never_names_a_phones_device_id(monkeypatch) -> None:
     monkeypatch.setattr(denylist_api, "session_scope", scope)
     install_fake_db(monkeypatch, admin=True, sessions={ADMIN}, device_token=DEVICE)
     rows = _web().get("/api/denylist", headers={HEADER: DEVICE}).json()
+    # Only the handler's own phone note is rewritten: a room id that merely
+    # contains "phone-" and an admin's free text are left as written.
     assert [r["notes"] for r in rows] == [
         "opted out from room=phone", "opted out from room=kitchen", None,
+        "opted out from room=headphone-x", "an admin's note: phone-abc is Sam's",
     ]
     assert "7f3a9c2e" not in str(rows)
 
@@ -632,6 +640,72 @@ def test_a_new_phone_opt_out_note_names_phone_not_the_device() -> None:
     src = inspect.getsource(voice_profile)
     assert 'notes=f"opted out from room={ctx.room_id}"' not in src
     assert "'phone' if is_phone_room(ctx.room_id) else ctx.room_id" in src
+
+
+def test_the_sign_in_route_lets_a_household_token_past_a_tripped_ceiling(monkeypatch) -> None:
+    """End to end on the web's POST /api/auth/login: with the ceiling
+    tripped by other addresses, a request without a credential is 429; the
+    same request carrying the household token reaches the password check
+    (here, an install with no password yet: 409, past the ceiling)."""
+    from web.backend.api import auth as auth_api
+
+    b = admin_auth.LoginBackoff()
+    monkeypatch.setattr(admin_auth, "LOGIN_BACKOFF", b)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 0)
+    for i in range(3):
+        b.record_failure(f"192.168.1.{100 + i}")
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN}, device_token=DEVICE)
+
+    @asynccontextmanager
+    async def scope():
+        yield object()
+
+    async def no_password(_s):
+        return None
+
+    monkeypatch.setattr(auth_api, "session_scope", scope)
+    monkeypatch.setattr(admin_auth, "get_password_hash", no_password)
+    c = _web()
+    body = {"password": "a wrong password", "label": "dashboard"}
+    assert c.post("/api/auth/login", json=body).status_code == 429
+    r = c.post("/api/auth/login", json=body, headers={HEADER: DEVICE})
+    assert r.status_code == 409, r.text
+
+
+HARNESS = "domovoi/tests/login_paired_header_harness.js"
+
+
+def _login_headers(stored: dict[str, str]) -> dict[str, str]:
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.fail("node is needed to run the shipped auth.js")
+    root = Path(__file__).resolve().parents[2]
+    out = subprocess.run([node, str(root / HARNESS), str(root), json.dumps({"stored": stored})],
+                         capture_output=True, text=True, timeout=60, check=True)
+    data = json.loads(out.stdout)
+    [post] = [p for p in data["posts"] if p["path"].endswith("/api/auth/login")]
+    return post["headers"]
+
+
+def test_the_dashboard_sign_in_sends_the_household_token() -> None:
+    """R7-ROUTE-12, review: the shipped auth.js's Auth.login() carries the
+    browser's household token, so a paired browser whose session ended is
+    not held by the ceiling another LAN host trips."""
+    token = "acorn-maple-river-thistle-harbor-quartz-willow-ember"
+    headers = _login_headers({"domovoi-device-token": token})
+    assert headers.get("X-Device-Token") == token
+    assert headers.get("X-Requested-With")
+    # No token, nothing sent; a token the server refused is not sent again.
+    assert "X-Device-Token" not in _login_headers({})
+    assert "X-Device-Token" not in _login_headers(
+        {"domovoi-device-token": token, "domovoi-device-token-refused": token}
+    )
 
 
 # ─── R7-ROUTE-16: /v1/alive ────────────────────────────────────────────
