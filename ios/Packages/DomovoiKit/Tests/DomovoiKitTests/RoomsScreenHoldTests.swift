@@ -154,7 +154,7 @@ final class RoomsScreenHoldTests: XCTestCase {
                 + "hold driven from a callback cannot"
         )
         XCTAssertTrue(
-            code.contains("RoomsScreenHold(model, roomID: open.roomID)"),
+            code.contains("RoomsScreenHold(model, roomID: open.roomID"),
             "\(Self.roomScreenPath) does not build its hold for the room it was "
                 + "pushed for. `RoomsModel.roomScreenGone(_:)` is guarded on "
                 + "that id, so a hold built for the wrong room would close "

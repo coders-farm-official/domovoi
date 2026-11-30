@@ -165,7 +165,11 @@ final class HomeModelTests: XCTestCase {
             1, every.filter { $0.hasPrefix("/api/health?challenge=") }.count,
             "the identity probe, once: \(every)"
         )
-        let asked = every.filter { !$0.hasPrefix("/api/health?challenge=") }
+        // `/api/rooms` (1.5.0): the satellites' health, read each time the
+        // rooms land, named here rather than absorbed into the count.
+        // (It follows the rooms read, so it may not have gone out yet.)
+        XCTAssertLessThanOrEqual(every.filter { $0 == "/api/rooms" }.count, 1, "the rooms' health, at most once: \(every)")
+        let asked = every.filter { !$0.hasPrefix("/api/health?challenge=") && $0 != "/api/rooms" }
         XCTAssertTrue(asked.contains("/api/config"))
         XCTAssertTrue(asked.contains("/api/health"))
         XCTAssertTrue(asked.contains("/api/satellites"), "all rooms in one call, no cap")
@@ -632,8 +636,10 @@ final class HomeModelTests: XCTestCase {
 
         XCTAssertEqual(1, model.rooms.fetches, "the mount asked a moment ago")
         XCTAssertEqual(1, model.timers.fetches, "and so did this one")
+        // `/api/rooms` (1.5.0) follows each rooms read and is not one of the
+        // seven: the satellites' health, read once the rooms land.
         let asked = StubURLProtocol.recorded.compactMap { request -> String? in
-            guard let path = request.url?.path else { return nil }
+            guard let path = request.url?.path, path != "/api/rooms" else { return nil }
             return path == "/api/health" && request.url?.query != nil ? nil : path
         }
         XCTAssertEqual(

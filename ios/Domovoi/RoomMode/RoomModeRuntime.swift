@@ -40,7 +40,9 @@ enum RoomModeRuntime {
             device: deviceFacts,
             directory: roomDirectory(),
             acquireMic: acquireMic,
-            micRefusal: micRefusal
+            micRefusal: micRefusal,
+            // `form_factor` in the hello (1.5.0): an iPad is a tablet.
+            formFactor: RoomFormFactor(isPad: UIDevice.current.userInterfaceIdiom == .pad)
         )
     }
 

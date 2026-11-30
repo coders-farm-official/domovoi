@@ -123,7 +123,9 @@ extension RoomEngine {
             approvalCode: store.approvalCode, echoCanceller: parts.echoCanceller,
             wakeWords: words, wakeWordsMax: wordsMax,
             // The room the room code asked to join (`in=`), until approved.
-            requestedRoom: store.requestedRoom
+            requestedRoom: store.requestedRoom,
+            // Phone or tablet (1.5.0): the room card's icon.
+            formFactor: parts.formFactor
         ))
         // The hello goes the moment the socket opens, whichever of "opened"
         // and "open returned" comes first.

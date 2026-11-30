@@ -355,8 +355,12 @@ struct HomeView: View {
             cancelling: { book.isCancelling($0) }
         )
 
+        // 1.5.0: a second device's own row lives inside its room
+        // (``rowIsOtherRoomsSatellite``): no row of its own on Home.
+        let houseList = home.houseRooms.data?.rooms
+        let rowIDs = rooms.map(\.roomID)
         HomeRoomsView(
-            rooms: rooms,
+            rooms: rooms.filter { !rowIsOtherRoomsSatellite($0.roomID, rooms: houseList, rowIDs: rowIDs) },
             answered: home.rooms.answered,
             hasData: home.rooms.data != nil,
             dbDown: home.dbDown,
@@ -374,7 +378,9 @@ struct HomeView: View {
             tools: model.queueTools(),
             groups: groups?.groups ?? [],
             groupsShown: groups?.access(paired: model.isPaired).showsControls ?? false,
-            onGroup: { _, choice in group(choice, in: home) }
+            onGroup: { _, choice in group(choice, in: home) },
+            houseRooms: houseList,
+            onOpenSatellite: { room, sat in model.openRoom(room, satellite: sat, satellitesTab: sat == nil) }
         )
 
         HomeAnnounceView(

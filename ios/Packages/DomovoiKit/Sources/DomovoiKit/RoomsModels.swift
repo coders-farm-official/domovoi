@@ -49,9 +49,35 @@ public struct RoomsOpenRoom: Hashable, Sendable, Identifiable, Codable {
 
     public let roomID: String
 
-    public init(_ roomID: String) { self.roomID = roomID }
+    /// The satellite to open the room on (its Satellites tab, that device
+    /// open), or nil for the room's first tab.
+    public let satelliteID: String?
 
-    public var id: String { roomID }
+    /// A satellite in no room yet (contract §7 rule 2): `roomID` is its own
+    /// row's id and the screen is about that one device.
+    public let lone: Bool
+
+    /// Open on the Satellites tab even with no satellite named (a card's
+    /// "+N").
+    public let satellitesTab: Bool
+
+    public init(_ roomID: String, satellite: String? = nil, lone: Bool = false, satellitesTab: Bool = false) {
+        self.roomID = roomID
+        self.satelliteID = satellite
+        self.lone = lone
+        self.satellitesTab = satellitesTab
+    }
+
+    /// The push for a resolved target, or nil for ``RoomsLinkTarget/none``.
+    public init?(_ target: RoomsLinkTarget) {
+        switch target {
+        case .room(let id, let sat): self.init(id, satellite: sat)
+        case .lone(let id): self.init(id, satellite: id, lone: true)
+        case .none: return nil
+        }
+    }
+
+    public var id: String { "\(roomID)|\(satelliteID ?? "")|\(lone)|\(satellitesTab)" }
 }
 
 // MARK: - the roster: GET /api/satellites
@@ -109,6 +135,23 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
     /// itself (``roomsCan(_:_:)``).
     public let supports: [String]?
 
+    /// `voice` or `video` (1.5.0 reads it for the device view).
+    public let satType: String?
+
+    /// The device's board (`android_room`, `ios_room`, or nil for a Pi).
+    public let board: String?
+
+    /// The live session's voice input; absent is on.
+    public let micEnabled: Bool
+
+    /// `pairing.paired`; nil when the server sent no pairing.
+    public let paired: Bool?
+
+    /// The satellite ids this row lists as its room's devices (1.5.0's
+    /// `devices`): before `GET /api/rooms` answers, a row another row lists
+    /// here is not drawn as a room of its own (``rowIsOtherRoomsSatellite``).
+    public let devices: [String]
+
     public var online: Bool { status == "online" }
 
     public var id: String { roomID }
@@ -128,7 +171,12 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         inCallWith: String? = nil,
         timersOwnOnly: Bool = false,
         upgrade: RoomsUpgrade? = nil,
-        supports: [String]? = nil
+        supports: [String]? = nil,
+        satType: String? = nil,
+        board: String? = nil,
+        micEnabled: Bool = true,
+        paired: Bool? = nil,
+        devices: [String] = []
     ) {
         self.roomID = roomID
         self.status = status
@@ -145,6 +193,11 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         self.timersOwnOnly = timersOwnOnly
         self.upgrade = upgrade
         self.supports = supports
+        self.satType = satType
+        self.board = board
+        self.micEnabled = micEnabled
+        self.paired = paired
+        self.devices = devices
     }
 
     enum CodingKeys: String, CodingKey {
@@ -160,6 +213,16 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         case inCallWith = "in_call_with"
         case timersOwnOnly = "timers_own_only"
         case upgrade, supports
+        case satType = "sat_type"
+        case board
+        case micEnabled = "mic_enabled"
+        case pairing, devices
+    }
+
+    private struct Pairing: Decodable { let paired: Bool? }
+    private struct Device: Decodable {
+        let satelliteID: String?
+        enum CodingKeys: String, CodingKey { case satelliteID = "satellite_id" }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -179,6 +242,12 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         timersOwnOnly = try c.decodeIfPresent(Bool.self, forKey: .timersOwnOnly) ?? false
         upgrade = try c.decodeIfPresent(RoomsUpgrade.self, forKey: .upgrade)
         supports = try? c.decodeIfPresent([String].self, forKey: .supports)
+        satType = (try? c.decodeIfPresent(String.self, forKey: .satType)) ?? nil
+        board = (try? c.decodeIfPresent(String.self, forKey: .board)) ?? nil
+        micEnabled = ((try? c.decodeIfPresent(Bool.self, forKey: .micEnabled)) ?? nil) ?? true
+        paired = ((try? c.decodeIfPresent(Pairing.self, forKey: .pairing)) ?? nil)?.paired
+        let devs = (try? c.decodeIfPresent([Lenient<Device>].self, forKey: .devices)) ?? nil
+        devices = (devs ?? []).compactMap { $0.value?.satelliteID }
     }
 }
 
