@@ -676,7 +676,8 @@ function GamesPage() {
   // The hub says another device holds this profile (its id is bound to
   // that device's key): stop connecting and ask, never start over silently.
   const [taken, setTaken] = React.useState(null);
-  const hub = useHub(editing || taken ? null : profiles.current, setTaken);
+  const heldHere = !!(taken && profiles.current && taken === profiles.current.id);
+  const hub = useHub(editing || heldHere ? null : profiles.current, setTaken);
 
   React.useEffect(() => {
     if (!hub.error && !hub.notice) return undefined;
@@ -697,7 +698,7 @@ function GamesPage() {
         <div role="alert" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8,
              background: 'var(--err-soft)', color: 'var(--err-ink)', fontSize: 13 }}>{hub.error}</div>
       )}
-      {taken && cur && !editing ? (
+      {heldHere && !editing ? (
         <div role="alert" style={{ padding: '14px 16px', borderRadius: 10, background: 'var(--bg-elev)',
              border: '1px solid var(--border)', fontSize: 14, display: 'grid', gap: 10 }}>
           <div style={{ fontWeight: 600 }}>{cur.name} is playing on another device</div>
