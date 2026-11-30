@@ -64,6 +64,13 @@ const HOME_ROOM_EVENTS = [
   'satellites.presence.changed', 'satellites.wifi.changed', 'satellites.dropins.changed',
   'satellites.display.changed', 'satellites.pending.changed', 'music.now_playing.changed', 'room_battery.changed',
 ];
+// The rooms' health (GET /api/rooms: "needs upgrade", "upgrading", a
+// device's issues) has a push of its own: a health sample, a device
+// connecting again, its code version or its upgrade moving. It re-reads
+// only that answer, which opens no MPD connection (the phone app's
+// HOME_ROOMS_DOC_EVENTS). Without it the cards kept "needs upgrade" after
+// an upgrade until a reload (2026-11-30).
+const HOME_ROOMS_DOC_EVENTS = ['satellites.health.changed'];
 const HOME_WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const HOME_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 // The first-run hint is the user manual's Start here (manual-content.json,
@@ -1474,6 +1481,14 @@ const HomePage = ({ counts, badges }) => {
     }
     if (HomeHooks.tabHidden()) { roomsDirty.current = true; return; }
     refetchRooms();
+  });
+  // A health push: the rooms' health only (a hidden tab re-reads both when
+  // it is back: the rooms read re-reads this one).
+  const refetchRoomsDoc = HomeHooks.useDebounced(() => { if (!guest) roomsDoc.refresh(); },
+                                                 HOME_ROOM_DEBOUNCE_MS);
+  useStateEvents(HOME_ROOMS_DOC_EVENTS, () => {
+    if (HomeHooks.tabHidden()) { roomsDirty.current = true; return; }
+    refetchRoomsDoc();
   });
   // Back from a real gap, re-read what the pushes would have said. Not on
   // the socket's FIRST open, a moment after the mount's own reads: what

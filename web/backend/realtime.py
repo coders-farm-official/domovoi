@@ -17,6 +17,10 @@ Channels emitted (core; enabled plugins add their own via manifest
   online (read from the admin snapshot when reachable; absent
   otherwise)
 * ``satellites.wifi`` — per-room WiFi telemetry from the admin snapshot
+* ``satellites.health`` — per satellite: when its latest health sample and
+  outage report arrived, whether it is connected, the code version it
+  reported and its upgrade's state (:func:`satellites_health_digest`);
+  never a sample's content. The room cards re-read ``GET /api/rooms`` on it
 * ``satellites.display`` — per-room screen/kiosk state video satellites
   report (display toggles, kiosk-browser death/recovery)
 * ``satellites.media`` — which rooms show photo and video results on a
@@ -500,8 +504,12 @@ class StatePollLoop:
                 # When each room's latest health sample / outage report
                 # arrived (2026-10-09; a digest, never the sample): one a
                 # minute per satellite, so the diff fires about that often.
-                # The page refetches the room's device-read /health.
-                ("satellites.health", snapshot.get("satellite_health") or {}),
+                # The page refetches the room's device-read /health, and
+                # the room cards their GET /api/rooms. Also each device's
+                # connection, code version and upgrade state, so an upgrade
+                # or a reconnect (one of several devices in a room, which
+                # `satellites.presence` doesn't see) moves the cards too.
+                ("satellites.health", satellites_health_digest(snapshot)),
                 # Live drop-in pairings (Feature 4). Normalized + sorted so
                 # the diff only fires when a call actually starts or ends;
                 # the page reacts by refetching /api/satellites (which
@@ -542,6 +550,45 @@ class StatePollLoop:
 
 
 # ─── Snapshot helpers ──────────────────────────────────────────────────────
+
+
+def satellites_health_digest(snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    """What the ``satellites.health`` push carries: per satellite, when its
+    latest health sample and outage report arrived (``received_at``,
+    ``seq``, ``outage_reported_at``: the snapshot's ``satellite_health``),
+    plus ``connected`` (a live session now), ``version`` (the code version
+    its hello reported) and ``upgrade`` (the state of an upgrade asked of
+    it: running, done, rolled_back, no_news).
+
+    Those three are what a room card's health reads ("needs upgrade",
+    "upgrading", offline) besides the sample. Without them an upgrade that
+    ended in a quick reconnect moved nothing a dashboard listens to, and
+    its cards kept "needs upgrade" until a reload (2026-11-30). Never a
+    sample's content. Keys a field has no value for are left out, so a
+    house with none of it pushes what it always did."""
+    snap = snapshot or {}
+    out: dict[str, dict[str, Any]] = {}
+    health = snap.get("satellite_health")
+    if isinstance(health, dict):
+        for sid, entry in health.items():
+            if isinstance(entry, dict):
+                out[str(sid)] = dict(entry)
+    live = snap.get("active_satellites")
+    if isinstance(live, (list, tuple)):
+        for sid in live:
+            out.setdefault(str(sid), {})["connected"] = True
+    versions = snap.get("satellite_synced_sha")
+    if isinstance(versions, dict):
+        for sid, sha in versions.items():
+            if sha is not None:
+                out.setdefault(str(sid), {})["version"] = str(sha)
+    upgrades = snap.get("satellite_upgrades")
+    if isinstance(upgrades, dict):
+        for sid, rec in upgrades.items():
+            state = rec.get("state") if isinstance(rec, dict) else None
+            if isinstance(state, str):
+                out.setdefault(str(sid), {})["upgrade"] = state
+    return out
 
 
 def room_media_digest(snapshot: dict[str, Any] | None) -> dict[str, Any]:
