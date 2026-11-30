@@ -262,7 +262,10 @@ def image_verdict(e: Expected, obs: Observed, view: DockerView) -> str:
 # differs is not started by the self-heal (it may be someone else's under
 # the room's name: engine._auto_start, mpd_provisioner.start_stopped_room).
 ROOM_PLAYER_MOUNTS = frozenset({"/var/lib/mpd", "/music", "/music/podcasts",
-                                "/music/audiobooks", "/etc/mpd.conf"})
+                                "/music/audiobooks", "/etc/mpd.conf",
+                                # The players' scratch tmpfs (read-only root,
+                                # R7-SUPPLY2-3), should Docker list it.
+                                "/tmp"})
 ROOM_PLAYER_REQUIRED_MOUNTS = frozenset({"/var/lib/mpd", "/music", "/etc/mpd.conf"})
 ROOM_PLAYER_RESTART = "unless-stopped"
 

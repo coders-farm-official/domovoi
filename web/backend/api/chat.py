@@ -957,6 +957,26 @@ def _fit_history(
     return kept
 
 
+#: What the chat model is given for a reply row that read out words from
+#: outside the house and has no stand-in of its own (R7-FH-1).
+OUTSIDE_TEXT_PLACEHOLDER = "[a message from outside the house was read out]"
+
+#: A row's words as the chat model sees them: a reply that quoted words
+#: from outside the house (a friend house's message or shared list, a
+#: friend app's text; ``stats.outside_text``, written by the core's phone
+#: turns) is given as its stand-in (``stats.history_text``, the router's
+#: Response.history_text) or :data:`OUTSIDE_TEXT_PLACEHOLDER`, never as
+#: the words themselves. The person still sees ``content``; only what goes
+#: to a model changes. Any other stand-in is honoured the same way, as the
+#: router's own session history does.
+_MODEL_CONTENT_SQL = (
+    "CASE WHEN role = 'assistant' AND jsonb_typeof(stats->'history_text') = 'string' "
+    "THEN stats->>'history_text' "
+    "WHEN role = 'assistant' AND stats->>'outside_text' = 'true' THEN CAST(:outside AS TEXT) "
+    "ELSE content END"
+)
+
+
 async def _history_for_model(
     thread_id: int, with_images: bool = True, budget: int | None = None,
     *, exclude_id: int | None = None, window: dict[str, Any] | None = None,
@@ -986,8 +1006,8 @@ async def _history_for_model(
         rows = (
             await s.execute(
                 text(
-                    """
-                    SELECT id, role, content, images FROM chat_messages
+                    f"""
+                    SELECT id, role, {_MODEL_CONTENT_SQL} AS content, images FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                        AND id <> COALESCE(CAST(:skip AS BIGINT), -1)
                        AND COALESCE(stats->>'model_role', '') <> 'heads_up'
@@ -995,7 +1015,8 @@ async def _history_for_model(
                      ORDER BY id DESC LIMIT :lim
                     """
                 ),
-                {"id": thread_id, "lim": _HISTORY_LIMIT, "skip": exclude_id},
+                {"id": thread_id, "lim": _HISTORY_LIMIT, "skip": exclude_id,
+                 "outside": OUTSIDE_TEXT_PLACEHOLDER},
             )
         ).all()
     fitted = _fit_history(
@@ -1904,6 +1925,10 @@ async def _answer(
                 proposal = lookup_answer.Proposal("search", earlier)
         if model_lookups:
             system["content"] += "\n\n" + lookup_answer.tool_prompt(internet=not egress.internet_turned_off())
+    # A lookup taken from the person's own words ("look up …", or "how
+    # about now?" repeating the earlier one) is theirs, not the model's.
+    person_proposal = proposal is not None
+    if lookups_offered:
         async with session_scope() as s:
             thread_allowed = bool((await s.execute(
                 text("SELECT internet_allowed FROM chat_threads WHERE id = :id"), {"id": thread_id},
@@ -2094,7 +2119,7 @@ async def _answer(
             async for event in _lookup_turn(
                 request, thread_id=thread_id, question=question, proposal=proposal,
                 model=model, history=history, thread_allowed=thread_allowed,
-                from_model=lookup_answer.fast_path(question) is None,
+                from_model=not person_proposal,
             ):
                 yield event
             schedule_title_job(thread_id)
@@ -2446,6 +2471,9 @@ async def _lookup_turn(
         earlier = await _previous_lookup_query(thread_id)
         if earlier:
             proposal = lookup_answer.Proposal("search", earlier)
+            # The words sent are the earlier lookup's, already sent once
+            # with the person's allow: nothing of the model's goes out.
+            from_model = False
     live_only = proposal.kind == "search" and (
         uncertainty.needs_internet(question) or uncertainty.needs_internet(proposal.query))
     if live_only and not internet_on:
@@ -2453,11 +2481,18 @@ async def _lookup_turn(
                                reason="needs_internet"):
             yield ev
         return
-    if allowed and not decided and from_model and proposal.kind == "page":
-        # A page the MODEL wants to read: a chat's (or the house's) allow
-        # covers the sites already allowed in it and the ones the person
-        # typed, not a new site a page or an answer suggested.
-        if _site_of(proposal.query) not in await _allowed_sites(thread_id):
+    if allowed and not decided and from_model:
+        # A lookup the MODEL proposes (R7-CHAT-4). A chat's (or the
+        # house's) allow covers it only while the model's view of the
+        # chat holds no words from outside the house (a friend house's
+        # message, headlines: stats.outside_text), which could steer what
+        # it asks for; with such words, every proposal shows its card. A
+        # page the model wants to read passes only when the person typed
+        # that exact address in this chat, or a card allowed it: its path
+        # and query are the model's, so matching only the site would let
+        # an earlier page's words carry the chat's words out to that site.
+        urls, outside = await _allowed_sites(thread_id)
+        if outside or (proposal.kind == "page" and _same_url(proposal.query) not in urls):
             allowed = False
     if proposal.kind == "search" and not (allowed and internet_on) and not live_only:
         try:
@@ -2569,34 +2604,73 @@ def _site_of(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
-async def _allowed_sites(thread_id: int) -> set[str]:
-    """The sites a model-proposed page may be read from without a new
-    card: those the people in this chat typed, and those a card allowed."""
+def _same_url(url: str, *, typed: bool = False) -> str:
+    """A page address as compared for a model's proposal: exactly what
+    would be fetched, with only the scheme and host lower-cased (they name
+    the same page either way). ``typed``: an address found in a person's
+    message, which loses the sentence punctuation after it, as the
+    person's own "read this page" does. The model's address is compared
+    as it will be fetched (its trailing slash and punctuation included),
+    so no difference between the two can carry anything (R7-CHAT-4)."""
+    u = (url or "").strip()
+    if typed:
+        u = u.rstrip(".,;:!?")
+    # By hand, not urlsplit/urlunsplit: those drop an empty "?" or "#",
+    # which the fetch would still send.
+    scheme, sep, rest = u.partition("://")
+    if not sep:
+        return u
+    cut = min((i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0),
+              default=len(rest))
+    return f"{scheme.lower()}://{rest[:cut].lower()}{rest[cut:]}"
+
+
+async def _allowed_sites(thread_id: int) -> tuple[set[str], bool]:
+    """What a model-proposed lookup is judged by (R7-CHAT-4): the page
+    addresses it may read without a new card (those the people in this
+    chat typed, and those a card allowed, whole, as :func:`_same_url`
+    compares them), and whether the model's view of the chat holds a reply
+    with words from outside the house (``stats.outside_text``)."""
     async with session_scope() as s:
         rows = (
             await s.execute(
                 text(
                     "SELECT role, content, stats FROM chat_messages WHERE thread_id = :t "
-                    "AND (role = 'user' OR COALESCE(stats ? 'lookup_card', false)) ORDER BY id DESC LIMIT 200"
+                    "AND (role = 'user' OR COALESCE(stats ? 'lookup_card', false) "
+                    "OR (role = 'assistant' AND (stats->>'outside_text' = 'true' "
+                    "OR COALESCE(stats ? 'lookup', false)))) "
+                    "ORDER BY id DESC LIMIT 200"
                 ),
                 {"t": thread_id},
             )
         ).all()
     out: set[str] = set()
+    outside = False
     for role, content, stats in rows:
         if role == "user":
-            out |= {_site_of(u) for u in _URL_IN_TEXT_RE.findall(content or "")}
+            out |= {_same_url(u, typed=True) for u in _URL_IN_TEXT_RE.findall(content or "")}
             continue
         if isinstance(stats, str):
             try:
                 stats = json.loads(stats)
             except ValueError:
                 continue
+        if (stats or {}).get("outside_text") is True:
+            outside = True
+            continue
+        found = (stats or {}).get("lookup")
+        if isinstance(found, dict) and found.get("sources"):
+            # An answer written from a page or search results: those words
+            # steered the model's reply, so its next proposals ask. The
+            # answer itself stays in the model's history (it is the
+            # model's own summary; the fetched text never is).
+            outside = True
+            continue
         card = (stats or {}).get("lookup_card") or {}
         if card.get("kind") == "page" and str(card.get("state", "")).startswith("allowed"):
-            out.add(_site_of(str(card.get("query") or "")))
+            out.add(_same_url(str(card.get("query") or "")))
     out.discard("")
-    return out
+    return out, outside
 
 
 async def _core_sources(request: Request | None) -> dict[str, Any]:
@@ -3073,13 +3147,13 @@ async def _write_title(thread_id: int) -> None:
         first = (
             await s.execute(
                 text(
-                    """
-                    SELECT role, content FROM chat_messages
+                    f"""
+                    SELECT role, {_MODEL_CONTENT_SQL} AS content FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                      ORDER BY id LIMIT 12
                     """
                 ),
-                {"id": thread_id},
+                {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER},
             )
         ).all()
     # The first question, and the first good answer after it.

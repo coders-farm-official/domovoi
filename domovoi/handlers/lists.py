@@ -346,8 +346,11 @@ class ListsHandler(Handler):
     # ─── plumbing ─────────────────────────────────────────────────────
     def _reply(self, ctx: Context, text_: str, *, ask: bool = False, data: dict | None = None,
                history_text: str | None = None) -> Response:
+        # A stand-in here always stands for a friend house's items: a chat
+        # thread marks the row so the chat model gets it (R7-FH-1).
         return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name,
-                        expect_followup=ask, data=data or {}, history_text=history_text)
+                        expect_followup=ask, data=data or {}, history_text=history_text,
+                        outside_text=history_text is not None)
 
     @staticmethod
     async def _write(session: AsyncSession, write: Callable[[], Awaitable[Any]]) -> Any:

@@ -69,7 +69,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from domovoi import connectivity, egress, feed_prefix, net_safety, podcast_artwork
+from domovoi import connectivity, egress, feed_prefix, media_sniff, net_safety, podcast_artwork
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.mpd_library_sync import update_rooms_for
@@ -555,6 +555,53 @@ def _read_id3_chapters(path: Path) -> list[dict[str, Any]] | None:
     return chaps or None
 
 
+class NotAudio(ValueError):
+    """An enclosure whose bytes are not audio: a playlist, a manifest, a
+    web page (R7-MEDIA-1). Often a host's passing page (a consent or
+    rate-limit page), so it is tried again a few times, further apart each
+    time (:data:`NOT_AUDIO_TRIES`), before the episode is failed."""
+
+
+#: How many times an enclosure that answered with something other than
+#: audio is fetched before its episode is failed, and the wait before the
+#: first retry (doubling after each).
+NOT_AUDIO_TRIES = 4
+NOT_AUDIO_RETRY_SEC = 15 * 60.0
+#: episode id -> (failed tries so far, monotonic time it may be tried
+#: again). In memory: a restart only brings a retry forward.
+_not_audio: dict[int, tuple[int, float]] = {}
+#: A ``.part`` left this long (a download cut off by a restart) is removed.
+STALE_PART_SEC = 3600.0
+
+
+def _sweep_stale_parts(root: Path) -> int:
+    """Remove ``*.part`` files under ``root`` (one show folder deep) that
+    no download has touched for :data:`STALE_PART_SEC`."""
+    import time as _time
+
+    gone = 0
+    cutoff = _time.time() - STALE_PART_SEC
+    try:
+        for part in root.glob("*/*.part"):
+            try:
+                if part.is_file() and not part.is_symlink() and part.stat().st_mtime < cutoff:
+                    part.unlink()
+                    gone += 1
+            except OSError:
+                continue
+    except OSError:
+        return gone
+    return gone
+
+
+def _check_enclosure(head: bytes) -> None:
+    """Raise :class:`NotAudio` unless ``head`` (the enclosure's first bytes)
+    starts like audio: a room's player would hand anything else to its
+    decoder, which opens the URLs in a manifest by itself."""
+    if media_sniff.classify(head, video=False) is None:
+        raise NotAudio("the enclosure is not audio (a playlist, a page or an unknown format)")
+
+
 def is_transient_fetch_error(e: BaseException) -> bool:
     """A failure that says nothing about the episode: internet access is
     turned off for this box, or the line itself failed (no route, a name
@@ -591,6 +638,12 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
 
     ep_id = episode["id"]
     url = episode.get("enclosure_url")
+    waiting = _not_audio.get(int(ep_id))
+    if waiting is not None:
+        import time as _time
+
+        if _time.monotonic() < waiting[1]:
+            return False  # its host answered with a page last time: later
     if not url:
         await session.execute(
             text("UPDATE podcast_episodes SET download_status='failed', error='no enclosure' WHERE id=:id"),
@@ -605,6 +658,9 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
     if ext not in (".mp3", ".m4a", ".ogg", ".opus", ".aac", ".flac"):
         ext = ".mp3"
     dest = dest_dir / f"{_slug(episode.get('title') or episode['guid'])[:80]}-{ep_id}{ext}"
+    # Written under a name the rooms' players don't index, and kept under
+    # its audio name only once its bytes say it is audio (R7-MEDIA-1).
+    part = dest.with_name(dest.name + ".part")
 
     await session.execute(
         text("UPDATE podcast_episodes SET download_status='downloading' WHERE id=:id"),
@@ -619,16 +675,26 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
             )
             try:
                 r.raise_for_status()
-                with dest.open("wb") as fh:
+                head = b""
+                sniffed = False
+                with part.open("wb") as fh:
                     async for chunk in net_safety.iter_capped(
                         r, MAX_ENCLOSURE_BYTES
                     ):
                         # Switching the box to "never" stops a download
                         # that is already running (back to pending).
                         egress.require_destination(url)
+                        if not sniffed:
+                            head += chunk
+                            if len(head) >= media_sniff.wanted_bytes(head):
+                                _check_enclosure(head)
+                                sniffed = True
                         fh.write(chunk)
+                if not sniffed:
+                    _check_enclosure(head)
             finally:
                 await r.aclose()
+        part.replace(dest)
     except Exception as e:
         transient = is_transient_fetch_error(e)
         log.warning(
@@ -638,11 +704,12 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
         )
         # A partial file from a refused or over-cap transfer must not be
         # left behind looking like an episode.
-        try:
-            if dest.exists():
-                dest.unlink()
-        except OSError:
-            pass
+        for leftover in (part, dest):
+            try:
+                if leftover.exists():
+                    leftover.unlink()
+            except OSError:
+                pass
         if transient:
             # Not a verdict on the episode: the next pass retries it.
             await session.execute(
@@ -650,6 +717,19 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
                 {"id": ep_id, "e": str(e)[:2000]},
             )
             return None
+        if isinstance(e, NotAudio):
+            tries = _not_audio.get(int(ep_id), (0, 0.0))[0] + 1
+            if tries < NOT_AUDIO_TRIES:
+                import time as _time
+
+                wait = NOT_AUDIO_RETRY_SEC * (2 ** (tries - 1))
+                _not_audio[int(ep_id)] = (tries, _time.monotonic() + wait)
+                await session.execute(
+                    text("UPDATE podcast_episodes SET download_status='pending', error=:e WHERE id=:id"),
+                    {"id": ep_id, "e": f"{e} (tried {tries} of {NOT_AUDIO_TRIES}; trying again later)"},
+                )
+                return False
+            _not_audio.pop(int(ep_id), None)
         await session.execute(
             text("UPDATE podcast_episodes SET download_status='failed', error=:e WHERE id=:id"),
             {"id": ep_id, "e": str(e)[:2000]},
@@ -675,6 +755,7 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
         ),
         {"id": ep_id, "fp": str(dest), "chapters": _json_or_none(chapters)},
     )
+    _not_audio.pop(int(ep_id), None)
     log.info("podcast download complete ep=%s -> %s", ep_id, dest)
     return True
 
@@ -713,6 +794,9 @@ async def download_pending(session, pending: list[dict[str, Any]]) -> int:
     :data:`MAX_TRANSIENT_FAILURES_IN_A_ROW` transient failures in a row."""
     downloaded = 0
     transient_run = 0
+    if pending:
+        # A download cut off by a restart left its .part behind.
+        await asyncio.to_thread(_sweep_stale_parts, Path(settings.podcasts_dir).expanduser())
     for ep in pending:
         ok = await download_episode(session, ep)
         if ok:

@@ -867,7 +867,10 @@ async def test_a_room_s_container_is_made_from_the_local_image_only(monkeypatch,
     await mpd_provisioner._create_container(
         name="domovoi-mpd-office", image="domovoi-mpd:latest", control_port=6650,
         http_port=8050, music_dir=str(tmp_path), volume_name="v")
-    (run,) = seen
+    # The data volume's one-off handover first (R7-SUPPLY2-3), then the
+    # player: both from the local image only.
+    hand, run = seen
+    assert hand[:2] == ("run", "--rm") and hand[hand.index("--pull") + 1] == "never"
     assert run[:2] == ("run", "-d") and run[run.index("--pull") + 1] == "never"
 
 

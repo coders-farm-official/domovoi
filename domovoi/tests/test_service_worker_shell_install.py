@@ -76,7 +76,9 @@ def test_the_shell_cache_name_still_matches_the_bundle_it_installs(install) -> N
     — the shell is network-first now and the mount versions its URLs —
     but it is what covers the one browser no server change can reach: the
     one still running the pre-fix, cache-first worker."""
-    assert install["shellCache"] == "domovoi-shell-v4"
+    # v5 (round 7, R7-WEB-2): the v4 cache may hold a kiosk URL with its
+    # ?device_token=; the rename drops it on the upgrade.
+    assert install["shellCache"] == "domovoi-shell-v5"
 
 
 @pytest.mark.asyncio

@@ -84,7 +84,7 @@ async def answer(q: str, request: Request | None, req: ask.Request | None = None
     shared = await shared_screen(request)
     try:
         async with session_scope() as s:
-            found = await ask.find(s, q, people=not shared)
+            found = await ask.find(s, q, people=not shared, places=not shared)
     except ask.SearchFailed as e:
         # The kind of error only: never the words (ask.py).
         log.warning("chat: a photo and video search failed: %s", e)

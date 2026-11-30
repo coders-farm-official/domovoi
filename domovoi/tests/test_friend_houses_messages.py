@@ -581,7 +581,9 @@ async def test_sending_queues_and_delivers_on_ack(house, monkeypatch) -> None:
         async def send(self, kind, body=b""):
             sent.append((kind, body))
 
-        async def recv(self, timeout=45):
+        async def recv(self, timeout=45, accept=None):
+            # The wait reads only the small fixed-size frames (R7-FH-2).
+            assert accept == fm.ACK_WAIT_ACCEPTS
             env = fe.parse(sent[-1][1], sender=house.us.house_key, recipient=house.them.house_key)
             return fs.Kind.MESSAGE_ACK, env.msg_id
 

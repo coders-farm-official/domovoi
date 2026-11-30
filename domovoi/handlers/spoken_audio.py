@@ -496,6 +496,8 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
                 matched_handler=self.name,
                 data={"item_type": item_type, "item_id": item_id, "played_on": "phone"},
                 device_actions=[{"type": "play", "items": [item], "resume": True}],
+                history_text=f"I started playing the {kind}.",
+                outside_text=True,
             )
         uri = sa.mpd_uri_for(item_type, file_path)
         # A per-chapter folder book plays as its files, in order, in the
@@ -589,6 +591,7 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
         resumed_note = ""
         if pos and pos > 0:
             resumed_note = f" Resuming at {self._fmt_dur(pos)}."
+        # A book's or episode's title is its publisher's words (R7-FH-1).
         return Response(
             text=f"Playing {title}.{resumed_note}",
             session_id=ctx.session_id,
@@ -596,6 +599,9 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
             data={"item_type": item_type, "item_id": item_id, "speed": speed},
             music_action="start",
             music_stream_url=mpd_stream_url_for(ctx.room_id),
+            history_text=f"I started playing the {'book' if item_type == sa.ITEM_AUDIOBOOK else 'episode'}."
+            + resumed_note,
+            outside_text=True,
         )
 
     async def _chapter_nav(self, ctx: Context, session: AsyncSession, direction: int) -> Response:
@@ -632,7 +638,7 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
             return self._reply(ctx, "I couldn't move chapters.")
         await self._save_position(ctx, session, now, target_sec)
         ch_title = chapters[target_idx].get("title") or f"chapter {target_idx + 1}"
-        return self._reply(ctx, f"{ch_title}.")
+        return self._outside(ctx, f"{ch_title}.", "I said the chapter's title.")
 
     async def _skip(self, ctx: Context, session: AsyncSession, delta: int, *, save_only: bool = False) -> Response:
         now = await self._current(ctx, session)
@@ -698,7 +704,8 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
         if now is None:
             return self._reply(ctx, "Nothing spoken is playing right now.")
         kind = "audiobook" if now["item_type"] == sa.ITEM_AUDIOBOOK else "podcast"
-        return self._reply(ctx, f"This is the {kind}, {now.get('title') or 'unknown'}.")
+        return self._outside(ctx, f"This is the {kind}, {now.get('title') or 'unknown'}.",
+                             f"I said which {kind} this is.")
 
     async def _subscribe(self, ctx: Context, session: AsyncSession, show: str) -> Response:
         """Resolve a show NAME to an RSS feed via iTunes Search (keyless) and
@@ -845,6 +852,12 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
 
     def _reply(self, ctx: Context, text_: str) -> Response:
         return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name)
+
+    def _outside(self, ctx: Context, text_: str, stand_in: str) -> Response:
+        """A reply that reads out a title from the file or the feed: the
+        chat model's history keeps ``stand_in`` (R7-FH-1)."""
+        return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name,
+                        history_text=stand_in, outside_text=True)
 
     @staticmethod
     def _fmt_dur(sec: int) -> str:

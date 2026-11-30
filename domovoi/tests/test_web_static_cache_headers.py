@@ -507,3 +507,16 @@ def test_an_offline_subresource_is_not_handed_a_page_of_html(sw_fetch):
     """A script tag answered with index.html fails louder and later than
     the offline it was trying to survive."""
     assert sw_fetch["offline_subresource"]["tag"] == "ERROR"
+
+
+def test_a_token_in_the_address_is_never_a_cache_key(sw_fetch):
+    """Round 7, R7-WEB-2: the kiosk address carries the household token as
+    ``?device_token=``. The request goes out with it (the page needs it),
+    but nothing the worker keeps on disk names it, so an Unpair or a
+    rotated token leaves no copy behind; the other parameters stay."""
+    case = sw_fetch["token_stripped"]
+    assert any("device_token=SECRET1" in u for u in case["fetched"]), case
+    assert case["keys"], "nothing was cached at all"
+    assert not any("SECRET" in u or "device_token" in u for u in case["keys"]), case["keys"]
+    assert "http://test/display.html?room=kitchen&theme=light" in case["keys"]
+    assert any(u.endswith("/api/music/library/7/cover") for u in case["runtime_keys"]), case

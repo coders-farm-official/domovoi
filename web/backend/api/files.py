@@ -797,18 +797,32 @@ async def browse(
 DOWNLOAD_TICKET_QUERY = "download_token"
 _TICKET_TTL_SEC = 60.0
 _TICKET_MAX = 256
-# ticket -> (expires at, on the monotonic clock; library_id; path)
-_tickets: dict[str, tuple[float, str, str]] = {}
+# Live tickets one device (and one address, whatever device ids it sends)
+# may hold. Past either, or with the table full, a mint is refused (429);
+# nothing live is ever dropped, so one device can't void another's
+# pending download (R7-MEDIA-5).
+_TICKETS_PER_DEVICE = 16
+_TICKETS_PER_ADDRESS = 32
+# ticket -> (expires at, on the monotonic clock; library_id; path;
+#            caller's address; caller's device id or "")
+_tickets: dict[str, tuple[float, str, str, str, str]] = {}
 
 
-def _mint_ticket(library_id: str, path: str) -> str:
+def _mint_ticket(library_id: str, path: str, address: str = "", device: str = "") -> str:
     now = time.monotonic()
     for key in [k for k, v in _tickets.items() if v[0] <= now]:
         _tickets.pop(key, None)
-    while len(_tickets) >= _TICKET_MAX:     # bounded: the oldest goes first
-        _tickets.pop(next(iter(_tickets)))
+    live = list(_tickets.values())
+    if len(live) >= _TICKET_MAX \
+            or sum(1 for v in live if v[3] == address) >= _TICKETS_PER_ADDRESS \
+            or sum(1 for v in live if v[3] == address and v[4] == device) >= _TICKETS_PER_DEVICE:
+        raise HTTPException(
+            status_code=429,
+            detail="too many downloads waiting to start — try again in a minute",
+            headers={"Retry-After": str(int(_TICKET_TTL_SEC))},
+        )
     ticket = secrets.token_urlsafe(32)
-    _tickets[ticket] = (now + _TICKET_TTL_SEC, library_id, path)
+    _tickets[ticket] = (now + _TICKET_TTL_SEC, library_id, path, address, device)
     return ticket
 
 
@@ -881,7 +895,11 @@ async def download_ticket(request: Request, req: DownloadTicketRequest) -> Downl
     every check the download makes, so a refusal is answered here rather
     than as an error page the browser navigates to."""
     await _download_target(req.library_id, req.path)
-    ticket = _mint_ticket(req.library_id, req.path)
+    ticket = _mint_ticket(
+        req.library_id, req.path,
+        address=request.client.host if request.client else "",
+        device=(caller_device_id(request) or "")[:128],
+    )
     return DownloadTicketResponse(
         url=f"/api/files/download?{DOWNLOAD_TICKET_QUERY}={ticket}",
         expires_in=int(_TICKET_TTL_SEC),
@@ -944,6 +962,11 @@ def _zip_members(target: Path, root: Path) -> list[tuple[Path, str]]:
         except ValueError:
             continue
         if is_sensitive_name(child.name) or private(real):
+            continue
+        # Every segment below the zipped folder, as walked and as resolved:
+        # ``.ssh/config`` is inside a withheld folder although ``config``
+        # is an ordinary name (R7-MEDIA-2, as browse and download ask).
+        if has_sensitive_segment(child.relative_to(target).as_posix(), real, root):
             continue
         if not child.is_file():
             continue
@@ -1848,7 +1871,8 @@ async def move(request: Request, req: MoveRequest) -> MoveResponse:
         )
 
     dst_dir = safe_join(target.root_path, req.target_path)
-    if not dst_dir.exists() or not dst_dir.is_dir():
+    if not dst_dir.exists() or not dst_dir.is_dir() or \
+            has_sensitive_segment(req.target_path, dst_dir, target.root_path):
         raise HTTPException(status_code=404, detail="target directory not found")
 
     moved: list[str] = []
@@ -1878,6 +1902,13 @@ async def move(request: Request, req: MoveRequest) -> MoveResponse:
         name = _safe_basename(src.name)
         if not name or name in (".", "..") or is_sensitive_name(name):
             failed.append(f"{rel}: bad name")
+            continue
+        # Every segment, as sent and as resolved: ``.aws/credentials``
+        # must not be moved into a visible folder and downloaded from there
+        # (R7-MEDIA-2). Answered as browse and download answer a path
+        # inside a withheld folder.
+        if has_sensitive_segment(rel, src, source.root_path):
+            failed.append(f"{rel}: not found")
             continue
 
         # Into Documents or Other: a file must fit that view (doc_types.py);

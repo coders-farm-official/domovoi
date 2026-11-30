@@ -131,8 +131,10 @@ async def _search(request: Request, parsed: Any, kind: str | None, start: Any, e
         home = None
         if not shared and (await switches.read(s))["places"]:
             home = geocode.home_point(await home_location.load(s))
+        # A shared screen searches without the places too, not only sees
+        # none: a town's name must not find the pictures taken there.
         page = await search.search(s, parsed, kind=kind or None, start=start, end=end, limit=limit,
-                                   offset=offset, home=home)
+                                   offset=offset, home=home, places=not shared)
         if shared:
             for h in page["items"]:
                 h["place"] = h["near_home"] = None

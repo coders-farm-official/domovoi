@@ -2144,11 +2144,14 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        # Tags and station titles are outside words (R7-FH-1).
         return Response(
             text=f"This is {_format_song(song)}.",
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={"song": song},
+            history_text=phone_play.NOW_PLAYING_STAND_IN,
+            outside_text=True,
         )
 
     # ── Volume ─────────────────────────────────────────────────────────

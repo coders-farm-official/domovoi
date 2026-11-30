@@ -226,6 +226,11 @@ class Context(BaseModel):
     # media handler that would hand the phone a play records nothing of it
     # (no listening history, no "last played"). False everywhere else.
     no_player: bool = False
+    # A phone turn from a device an admin marked as a shared screen (the
+    # kitchen tablet; chat_access.Viewer.shared_screen, from its key): no
+    # person filter and no place words in a photo search (R7-MEDIA-3).
+    # Presentational, like the mark itself. False everywhere else.
+    shared_screen: bool = False
     # The turn's words as said (or typed), before normalization: set by
     # route() from the Intent. The fast paths match the lowercased form;
     # a handler that says words back (the intercom's announcement) takes
@@ -310,6 +315,12 @@ class Response(BaseModel):
     # list items) is remembered with a stand-in, so those words never
     # become the model's own (audit R6 FH-15). None: the text itself.
     history_text: str | None = None
+    # The reply reads out words from outside the house (a friend house's
+    # message or shared list, a friend app's text). A phone or typed chat
+    # turn marks its reply row so (stats.outside_text, with history_text
+    # beside it): the person sees the words, the chat model's history gets
+    # the stand-in or a placeholder (web/backend/api/chat.py, R7-FH-1).
+    outside_text: bool = False
     # Pi-side action to trigger after the response audio drains. The
     # streaming layer copies this into the response_end frame; the
     # satellite executes the action once playback has fully drained

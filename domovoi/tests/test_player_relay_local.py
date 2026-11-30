@@ -20,7 +20,9 @@ from domovoi.player_route import PlayerRoute
 
 PLAYER = "172.17.0.5"
 ROUTE = PlayerRoute(host="172.17.0.1", peer=PLAYER)
-DATA = bytes(range(256)) * 64          # 16 KiB a byte range can be checked against
+# An Ogg start (a local file is served only when its bytes are audio,
+# R7-MEDIA-1), then 16 KiB a byte range can be checked against.
+DATA = b"OggS" + bytes(range(256)) * 64
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +144,22 @@ async def test_only_audio_types_are_served(app, tmp_path) -> None:
     page.write_text("not audio")
     r = await _get(app, _local(page))
     assert r.status_code == 415
+
+
+@pytest.mark.parametrize("body", [
+    b'<?xml version="1.0"?><MPD profiles="urn:mpeg:dash:profile:isoff-live:2011">'
+    b"<BaseURL>http://192.168.1.1/</BaseURL></MPD>",
+    b"#EXTM3U\nhttp://192.168.1.1/a.mp3\n",
+    b"<html><body>hi</body></html>",
+], ids=["dash_mpd", "m3u", "html"])
+async def test_a_manifest_named_like_audio_is_not_served(app, tmp_path, body) -> None:
+    """R7-MEDIA-1: the extension says audio, the bytes say a manifest the
+    player's decoder would follow; refused by its bytes."""
+    fake = tmp_path / "episode.m4a"
+    fake.write_bytes(body)
+    r = await _get(app, _local(fake))
+    assert r.status_code == 415
+    assert body[:6] not in r.content
 
 
 # ─── The SDK call ────────────────────────────────────────────────────────
