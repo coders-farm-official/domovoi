@@ -8,6 +8,44 @@ public protocol FileOps: AnyObject {
     /// An empty log file if there is none, owned by `owner` when given, 0644.
     func makeLogFile(_ url: URL, owner: String?) throws
     func chown(_ url: URL, owner: String) throws
+    /// Gives an open folder to `owner` (and `group`), by its descriptor
+    /// (MediaGuard: what was checked is what is changed).
+    func chown(fd: Int32, path: String, owner: String, group: String?) throws
+    /// The media access entry for `account` on an open folder (MediaACL.set).
+    func setMediaACL(fd: Int32, path: String, account: String) throws
+    /// Takes `account`'s entry off an open folder (MediaACL.remove).
+    func removeMediaACL(fd: Int32, path: String, account: String) throws
+    /// Gives a role account's folder and what is in it to `owner`, never
+    /// following a link or handing over a hard-linked file (RoleTree).
+    func giveTree(_ url: URL, owner: String, mode: Int) throws -> RoleTree.Report
+}
+
+extension FileOps {
+    public func chown(fd: Int32, path: String, owner: String, group: String?) throws {
+        guard let pw = getpwnam(owner) else { throw HelperError("no account \(owner)") }
+        let uid = pw.pointee.pw_uid
+        var gid = gid_t(UInt32.max)
+        if let group {
+            guard let gr = getgrnam(group) else { throw HelperError("no group \(group)") }
+            gid = gr.pointee.gr_gid
+        }
+        guard fchown(fd, uid, gid) == 0 else { throw HelperError("can't give \(path) to \(owner): \(String(cString: strerror(errno)))") }
+    }
+
+    public func setMediaACL(fd: Int32, path: String, account: String) throws {
+        guard let pw = getpwnam(account) else { throw HelperError("no account \(account)") }
+        do { try MediaACL.set(fd: fd, uid: pw.pointee.pw_uid) } catch { throw HelperError("the media access entry on \(path): \(error)") }
+    }
+
+    public func removeMediaACL(fd: Int32, path: String, account: String) throws {
+        guard let pw = getpwnam(account) else { throw HelperError("no account \(account)") }
+        do { try MediaACL.remove(fd: fd, uid: pw.pointee.pw_uid) } catch { throw HelperError("the media access entry on \(path): \(error)") }
+    }
+
+    public func giveTree(_ url: URL, owner: String, mode: Int) throws -> RoleTree.Report {
+        guard let pw = getpwnam(owner) else { throw HelperError("no account \(owner)") }
+        return try RoleTree.give(url.path, uid: pw.pointee.pw_uid, gid: pw.pointee.pw_gid, mode: mode_t(mode))
+    }
 }
 
 public final class LocalFileOps: FileOps {
@@ -54,6 +92,23 @@ public enum SHA256Hex {
 }
 
 public enum Digest {
+    /// SHA-256 of the plain file at `path`, opened without following a
+    /// link and without blocking (a FIFO), or nil (a file another account
+    /// may have put there: R7-SUPPLY2-2, R7-HOSTKIT-5).
+    public static func sha256(regularFileAt path: String) -> String? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { close(fd); return nil }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var hasher = SHA256()
+        do {
+            // nil or empty: the end of the file.
+            while let chunk = try h.read(upToCount: 4 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        } catch { return nil }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     /// SHA-256 of a file, read in pieces (the Ubuntu image is 600 MB).
     public static func sha256(of url: URL) throws -> String {
         guard let h = FileHandle(forReadingAtPath: url.path) else { throw HelperError("can't open \(url.path)") }

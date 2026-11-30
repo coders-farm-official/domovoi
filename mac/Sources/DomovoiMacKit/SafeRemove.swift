@@ -15,7 +15,8 @@ import Foundation
 /// - Each folder it opens is first taken over (root:wheel, 0700, flags
 ///   cleared): from then on no other account can add to it, so the walk
 ///   ends. Flags are cleared only on what it opened (an immutable file:
-///   opened with O_NOFOLLOW and checked, then fchflags).
+///   opened with O_NOFOLLOW and checked, then fchflags), and never on a
+///   file with more than one link.
 /// - Memory and depth are bounded: names are read 512 at a time, at most
 ///   `maxDepth` folders deep and `maxPasses` passes per folder; past either
 ///   it stops and says what is left.
@@ -85,7 +86,10 @@ public enum SafeRemove {
             let f = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             if f >= 0 {
                 var fst = stat()
-                if fstat(f, &fst) == 0, fst.st_dev == st.st_dev, fst.st_ino == st.st_ino { _ = fchflags(f, 0) }
+                // Never on a file with more than one link: in a folder another
+                // account can write, a hard link may name root's own file
+                // (R7-SUPPLY2-2); its name is then left, and reported.
+                if fstat(f, &fst) == 0, fst.st_dev == st.st_dev, fst.st_ino == st.st_ino, fst.st_nlink == 1 { _ = fchflags(f, 0) }
                 close(f)
             }
         }

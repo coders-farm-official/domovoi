@@ -121,6 +121,9 @@ public struct InstallRecord: Codable, Equatable {
     /// uninstall, so a reinstall gives the kept files the same owner).
     public var roleAccount: String?
     public var roleUID: Int?
+    /// The account that ran Setup, as a UID: the media folders' trusted
+    /// owner for a repair, which runs without it (MediaGuard, R7-SUPPLY2-1).
+    public var mediaOwnerUID: Int?
     /// The offline kit's folder while the VM's settings share it in
     /// (LimaTemplate kitMount), nil otherwise. A run that ends with it still
     /// set (provisioning stopped, then taking it out failed) has the next

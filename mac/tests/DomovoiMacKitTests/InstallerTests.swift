@@ -138,6 +138,58 @@ final class InstallerTests: XCTestCase {
                 return CommandResult(status: 0)
             default: return CommandResult(status: 1)
             }
+        // The role account's own file copies (sudo -u ROLE env PATH=... cp|mv|rm -f -- ...).
+        case "cp":
+            let n = a.count, src = a[n - 2], dst = a[n - 1], fm = FileManager.default
+            // As the role account (the system install): it can write only in
+            // a folder that is its own, and replace only what is its own
+            // (review delta item 2): the nearest thing on disk at or above
+            // the destination must be the role account's (given to it, or
+            // written by it). A folder root made in its tree is not.
+            func roleCanWrite(_ path: String) -> Bool {
+                guard system else { return true }
+                var p = URL(fileURLWithPath: path)
+                while !fm.fileExists(atPath: p.path) && p.path.count > 1 { p = p.deletingLastPathComponent() }
+                return fileOps.trees[p.path] == "_domovoi" || fileOps.owners[p.path] == "_domovoi"
+            }
+            func wrote(_ u: URL) { if system { fileOps.owners[u.path] = "_domovoi" } }
+            if !roleCanWrite(dst) { return CommandResult(status: 1, stderr: "cp: \(dst): Permission denied") }
+            if a.contains("-R") {
+                // BSD cp -R SRC/ DST: SRC's contents merged into DST.
+                XCTAssertTrue(src.hasSuffix("/"), "the contents, not the folder")
+                let s = URL(fileURLWithPath: src), d = URL(fileURLWithPath: dst)
+                let e = fm.enumerator(atPath: s.path)
+                if !fm.fileExists(atPath: d.path) {
+                    try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+                    wrote(d)
+                }
+                while let rel = e?.nextObject() as? String {
+                    var isDir: ObjCBool = false
+                    fm.fileExists(atPath: s.appendingPathComponent(rel).path, isDirectory: &isDir)
+                    let to = d.appendingPathComponent(rel)
+                    guard roleCanWrite(to.path) else { return CommandResult(status: 1, stderr: "cp: \(to.path): Permission denied") }
+                    if isDir.boolValue {
+                        if !fm.fileExists(atPath: to.path) { try? fm.createDirectory(at: to, withIntermediateDirectories: true); wrote(to) }
+                        continue
+                    }
+                    try? fm.removeItem(at: to)
+                    guard (try? fm.copyItem(at: s.appendingPathComponent(rel), to: to)) != nil else { return CommandResult(status: 1) }
+                    wrote(to)
+                }
+                return CommandResult(status: 0)
+            }
+            try? fm.removeItem(atPath: dst)
+            guard (try? fm.copyItem(atPath: src, toPath: dst)) != nil else { return CommandResult(status: 1) }
+            wrote(URL(fileURLWithPath: dst))
+            return CommandResult(status: 0)
+        case "mv":
+            let n = a.count
+            guard rename(a[n - 2], a[n - 1]) == 0 else { return CommandResult(status: 1) }
+            if system { fileOps.owners[a[n - 1]] = fileOps.owners.removeValue(forKey: a[n - 2]) }
+            return CommandResult(status: 0)
+        case "rm":
+            for p in a where p.hasPrefix("/") { try? FileManager.default.removeItem(atPath: p) }
+            return CommandResult(status: 0)
         case "curl":
             let out = a[a.firstIndex(of: "-o")! + 1], url = a.last!
             let key = url.contains("ggml-") ? "stt" : url.contains("lima") ? "lima" : url.contains("ollama") ? "ollama" : "ubuntu"
@@ -627,13 +679,17 @@ final class InstallerTests: XCTestCase {
         // jobs' home are given to it.
         XCTAssertFalse(runner.calls.contains { ($0.executable as NSString).lastPathComponent == "limactl" }, "never as root")
         XCTAssertTrue(runner.calls.contains { $0.executable == Lima.sudo && $0.arguments.contains("create") })
+        // (R7-SUPPLY2-2: by RoleTree's walk, never root's chown -R.)
         for tree in [l.limaHome, l.ollamaModels, l.jobHome] {
-            XCTAssertTrue(runner.calls.contains { $0.executable == "/usr/sbin/chown" && $0.arguments == ["-R", "_domovoi:_domovoi", tree.path] }, tree.path)
+            XCTAssertEqual(fileOps.trees[tree.path], "_domovoi", tree.path)
         }
-        // The media folders carry the role account's inherited entry.
-        for m in [l.defaultMediaRoot, l.defaultMediaRoot.appendingPathComponent("Music")] {
-            XCTAssertTrue(runner.calls.contains { $0.executable == MediaACL.chmod && $0.arguments == ["+a", MediaACL.entry(for: "_domovoi"), m.path] }, m.path)
+        XCTAssertFalse(runner.calls.contains { $0.executable == "/usr/sbin/chown" }, "no chown -R as root")
+        // The media folders carry the role account's inherited entry, set
+        // on the open folders (R7-SUPPLY2-1), never by a chmod on a path.
+        for m in [l.defaultMediaRoot, l.defaultMediaRoot.appendingPathComponent("Music"), l.defaultMediaRoot.appendingPathComponent("Videos")] {
+            XCTAssertEqual(fileOps.acls[m.path], "_domovoi", m.path)
         }
+        XCTAssertFalse(runner.calls.contains { $0.executable == MediaACL.chmod && $0.arguments.first == "+a" })
         // Not recorded: the folders the package made.
         XCTAssertFalse(rec.has(.dir, path: l.appSupport.path))
         XCTAssertFalse(rec.has(.dir, path: l.bin.path))
@@ -676,7 +732,8 @@ final class InstallerTests: XCTestCase {
         XCTAssertLessThan(bootout, release)
         XCTAssertNil(accounts["_domovoi"], "the account is gone")
         XCTAssertTrue(runner.calls.contains { $0.executable == "/usr/sbin/pkgutil" && $0.arguments == ["--forget", "com.domovoi.mac"] })
-        XCTAssertTrue(runner.calls.contains { $0.executable == MediaACL.chmod && $0.arguments == ["-a", MediaACL.entry(for: "_domovoi"), l.defaultMediaRoot.path] })
+        XCTAssertEqual(fileOps.aclsRemoved[l.defaultMediaRoot.path], "_domovoi", "on the opened folder (R7-HOSTKIT-6)")
+        XCTAssertFalse(runner.calls.contains { $0.executable == MediaACL.chmod })
         XCTAssertEqual(everything(), macOS, "only what macOS had: the package's files and folders are gone too")
         // The VM was deleted as the role account, before the account went.
         let order = runner.calls.map { c -> String in
@@ -951,7 +1008,7 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(launchd.bootstrapped.prefix(2), [Labels.ollama, Labels.stt], "Ollama, then speech, before the VM")
         let model = l.sttModels.appendingPathComponent("ggml-small.en.bin")
         XCTAssertEqual(try Data(contentsOf: model), blobs["stt"])
-        XCTAssertFalse(contents(l.cache).contains("ggml-small.en.bin"), "the model lives in its own folder, not the cache")
+        XCTAssertFalse(contents(l.cache).contains("ggml-small.en.bin"), "the model lives in its own folder, not the cache (the checked download there is gone once copied)")
         let plist = try String(contentsOf: l.plist(Labels.stt), encoding: .utf8)
         for want in [l.sttProgram.path, model.path, "<string>127.0.0.1</string>", "<string>6395</string>", "stt.log"] {
             XCTAssertTrue(plist.contains(want), want)

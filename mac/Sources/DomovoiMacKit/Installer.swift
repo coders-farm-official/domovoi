@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The answers and inputs of one install run.
@@ -98,15 +99,9 @@ public struct InstallOptions {
         guard mediaRoot.hasPrefix("/") else { throw HelperError("the media folder must be an absolute path") }
         if layout.mode == .system {
             guard role != nil else { throw HelperError("the system install needs its role account") }
-            let std = URL(fileURLWithPath: mediaRoot).standardizedFileURL.path
-            let app = layout.appSupport.path
-            for bad in ["/", "/System", "/Library", "/Applications", "/Users", "/usr", "/bin", "/sbin", "/private", "/var", "/etc", "/Volumes"]
-                where std == bad {
-                throw HelperError("\(std) can't be the media folder: choose a folder inside it")
-            }
-            if std == app || std.hasPrefix(app + "/") || std.hasPrefix("/System/") {
-                throw HelperError("\(std) can't be the media folder")
-            }
+            // By its path (R7-SUPPLY2-1); what is on disk is checked when
+            // the media step opens it (MediaGuard.open).
+            if let why = MediaGuard.pathProblem(mediaRoot, layout: layout) { throw HelperError(why) }
         }
         if layout.mode == .user {
             let root = layout.root.path
@@ -291,16 +286,39 @@ public final class Installer {
 
     func record(_ item: InstallRecord.Item) throws { try store.update { $0.add(item) } }
 
-    /// Gives `url` (and, for a tree, what is in it) to the role account,
-    /// with `mode` on `url` itself. Nothing in the user mode.
+    /// Gives `url` to the role account, with `mode` on `url` itself. Nothing
+    /// in the user mode. `url` is a folder in Domovoi's own root-owned
+    /// folder, so only root can replace it.
+    ///
+    /// A tree (the role account's folders) is walked only when its
+    /// ownership needs repairing (R7-SUPPLY2-2): root made it just now, or
+    /// it belongs to another UID (a reinstall onto kept data under a new
+    /// UID). Otherwise what is in it is the role account's business, and
+    /// root never walks it (root writes nothing in it: the speech model and
+    /// the kit's models are copied in by the role account). The walk itself
+    /// (RoleTree) never follows a link and never hands over a hard-linked
+    /// file.
     func giveToRole(_ url: URL, mode: Int, tree: Bool = false) throws {
         guard let role = options.role else { return }
         if tree {
-            try runner.check(Command("/usr/sbin/chown", ["-R", "\(role):\(role)", url.path], timeout: 600), "chown \(url.lastPathComponent)")
-        } else {
-            try fileOps.chown(url, owner: role)
+            var st = stat()
+            let owned = lstat(url.path, &st) == 0 && store.record.roleUID.map { st.st_uid == uid_t($0) } == true
+            if !owned {
+                let r = try fileOps.giveTree(url, owner: role, mode: mode)
+                if !r.hardLinked.isEmpty {
+                    progress.log("note: \(r.hardLinked.count) hard-linked file(s) in \(url.path) were not given to \(role) (a file with more than one link may be another's): \(r.hardLinked.prefix(5).joined(separator: ", "))")
+                }
+                return
+            }
         }
+        try fileOps.chown(url, owner: role)
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+
+    /// A command run as the role account (sudo -n: never a prompt; root
+    /// needs none), from "/", the way Lima.command runs limactl.
+    func asRole(_ role: String, _ program: String, _ args: [String], timeout: TimeInterval = 600) -> Command {
+        Command(Lima.sudo, ["-n", "-u", role, "/usr/bin/env", "PATH=\(Lima.jobPath)", program] + args, timeout: timeout, currentDirectory: "/")
     }
 
     /// Leaves Time Machine out of a big folder that a backup can't use (the
@@ -349,33 +367,64 @@ public final class Installer {
         return layout.appSupport.path
     }
 
+    /// The account that ran Setup, as a UID (MediaGuard's owner rules). A
+    /// first install: this run's --for-uid (else the one a kept record
+    /// holds). A repair: the one the record kept, whoever clicks Repair: a
+    /// second account's repair never makes that account the media folders'
+    /// trusted owner (else every later repair or update, which run without
+    /// --for-uid, would refuse the first account's folders). Its own
+    /// --for-uid only when the record has none.
+    var setupUID: uid_t? {
+        let clicked = options.mediaOwner.flatMap { getpwnam($0)?.pointee.pw_uid }
+        let kept = store.record.mediaOwnerUID.map { uid_t($0) }
+        return options.isRepair ? kept ?? clicked : clicked ?? kept
+    }
+
+    /// The media root and its kind folders, opened with no link on the way
+    /// and checked (MediaGuard, R7-SUPPLY2-1); `make`: made when missing. A
+    /// root an earlier Setup made is closed to other accounts first.
+    func openMedia(make: ((String, Bool) throws -> Void)?) throws -> MediaGuard.Opened {
+        let root = URL(fileURLWithPath: options.mediaRoot).standardized.path
+        let ours = store.record.created.contains { $0.kind == .dir && $0.path == root && $0.step == "media" }
+        return try MediaGuard.open(root: options.mediaRoot, kinds: options.media, layout: layout, setupUID: setupUID,
+                                   closeRoot: ours, log: progress.log, make: make)
+    }
+
     func stepMedia() throws -> String {
-        let root = URL(fileURLWithPath: options.mediaRoot)
-        let folders = [root] + options.media.map { URL(fileURLWithPath: $0.hostPath) }
-        for f in folders {
-            let made = !FileManager.default.fileExists(atPath: f.path)
-            try makeDir(f, keep: .data, step: "media")
-            // A folder Setup made belongs to whoever ran Setup, writable by
+        let owner = setupUID
+        let media = try openMedia { path, isMedia in
+            try self.record(.init(kind: .dir, path: path, keep: isMedia ? .data : .program, step: "media"))
+        }
+        // Recorded once the folders passed, for the repairs, which run
+        // without --for-uid (a repair keeps the one recorded: setupUID).
+        if layout.mode == .system, let uid = owner, store.record.mediaOwnerUID != Int(uid) {
+            try store.update { $0.mediaOwnerUID = Int(uid) }
+        }
+        if layout.mode == .system {
+            // A folder Setup made belongs to whoever ran Setup (on a repair,
+            // the account recorded then). The kind folders are writable by
             // the Mac's other accounts (group staff), so the household can
-            // put files in it. A folder that was there is left as it was.
-            if made, layout.mode == .system, let owner = options.mediaOwner {
-                try fileOps.chown(f, owner: owner)
-                try runner.check(Command("/usr/bin/chgrp", ["staff", f.path], timeout: 30), "chgrp staff \(f.lastPathComponent)")
-                try FileManager.default.setAttributes([.posixPermissions: 0o775], ofItemAtPath: f.path)
+            // put files in them; the root is not, so no other account can
+            // rename a kind folder away and put something else in its
+            // place. A folder that was there is left as it was.
+            if let uid = owner, let pw = getpwuid(uid) {
+                let name = String(cString: pw.pointee.pw_name)
+                for f in media.all where f.made {
+                    try fileOps.chown(fd: f.fd, path: f.path, owner: name, group: "staff")
+                    guard fchmod(f.fd, f.mount == nil ? 0o755 : 0o775) == 0 else { throw HelperError("can't set the mode of \(f.path)") }
+                }
             }
         }
         // The VM reads and writes the media as the role account: an
-        // inherited access entry gives it every file put in later.
+        // inherited access entry gives it every file put in later. Set on
+        // the open folders, never through a path.
         if let role = options.role {
-            let entry = MediaACL.entry(for: role)
-            for f in folders {
+            for f in media.all {
                 try record(.init(kind: .acl, path: f.path, label: role, keep: .program, step: "media"))
-                // Taken off first, so a repair never adds it twice.
-                _ = try runner.run(Command(MediaACL.chmod, ["-a", entry, f.path], timeout: 30))
-                try runner.check(Command(MediaACL.chmod, ["+a", entry, f.path], timeout: 30), "the media access entry on \(f.path)")
+                try fileOps.setMediaACL(fd: f.fd, path: f.path, account: role)
             }
         }
-        return options.media.map(\.name).joined(separator: ", ")
+        return media.mounts.map(\.name).joined(separator: ", ")
     }
 
     func stepLima() throws -> String {
@@ -458,12 +507,14 @@ public final class Installer {
                 try record(.init(kind: .tree, path: layout.ollamaModels.path, keep: .models, step: "ollama"))
                 try FileManager.default.createDirectory(at: layout.ollamaModels, withIntermediateDirectories: false)
             }
+            // The role account's before anything goes in: it copies the
+            // kit's models in itself (review delta item 2).
+            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
             if let kit = options.kit {
                 try copyKitModels(kit)
             } else {
                 try seedModelsIfEmpty()
             }
-            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
             excludeFromBackup(layout.ollamaModels)
             let logFile = layout.logs.appendingPathComponent("ollama.log")
             if !store.record.has(.file, path: logFile.path) && !FileManager.default.fileExists(atPath: logFile.path) {
@@ -533,15 +584,9 @@ public final class Installer {
             try record(.init(kind: .tree, path: layout.sttModels.path, keep: .models, step: "stt"))
             try FileManager.default.createDirectory(at: layout.sttModels, withIntermediateDirectories: false)
         }
-        // Into its own folder (not the cache): the job reads it from there.
-        let dl = downloader(layout.sttModels)
-        let model = try dl.ensure(sp.model).url
-        // Older model files (a pin bump) go once the new one is in place.
-        let present = (try? FileManager.default.contentsOfDirectory(atPath: layout.sttModels.path)) ?? []
-        for name in present where name != model.lastPathComponent && name.hasPrefix("ggml-") {
-            try? FileManager.default.removeItem(at: layout.sttModels.appendingPathComponent(name))
-        }
+        // The folder first, so what follows lands in the role account's own.
         try giveToRole(layout.sttModels, mode: 0o755, tree: true)
+        let model = try placeSttModel(sp.model)
         excludeFromBackup(layout.sttModels)
         let logFile = layout.logs.appendingPathComponent("stt.log")
         if !store.record.has(.file, path: logFile.path) && !FileManager.default.fileExists(atPath: logFile.path) {
@@ -568,6 +613,49 @@ public final class Installer {
         return "the speech service isn't answering yet (see \(logFile.path)): the virtual machine recognises speech itself until it does"
     }
 
+    /// The speech model into the speech service's folder, which the role
+    /// account owns (R7-SUPPLY2-2): root never writes there. It is fetched
+    /// (or taken from the seed or the kit) into the root-owned cache and
+    /// checked against its pin, as every other pinned file is; then the role
+    /// account copies it in (sudo -u, as Lima's commands run) and root
+    /// checks the copy, opened without following a link. The cache copy
+    /// then goes: the model is only needed once on disk. In the user mode
+    /// the signed-in user copies it.
+    func placeSttModel(_ pin: Pin) throws -> URL {
+        let fm = FileManager.default
+        let dest = layout.sttModels.appendingPathComponent(pin.fileName)
+        if Digest.sha256(regularFileAt: dest.path) != pin.sha256 {
+            let cached = try cacheFile(pin, downloader(layout.cache))
+            // Read by the role account's cp.
+            try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: cached.path)
+            let part = dest.path + ".part"
+            if let role = options.role {
+                try runner.check(asRole(role, "/bin/cp", ["-f", "--", cached.path, part], timeout: 1800), "copying the speech model as \(role)")
+                try runner.check(asRole(role, "/bin/mv", ["-f", "--", part, dest.path], timeout: 60), "moving the speech model into place as \(role)")
+            } else {
+                try? fm.removeItem(atPath: part)
+                try fm.copyItem(atPath: cached.path, toPath: part)
+                guard rename(part, dest.path) == 0 else { throw HelperError("can't move the speech model into place: \(String(cString: strerror(errno)))") }
+            }
+            guard Digest.sha256(regularFileAt: dest.path) == pin.sha256 else { throw HelperError("the speech model in \(layout.sttModels.path) is not the pinned file after the copy") }
+            try? fm.removeItem(at: cached)
+        }
+        // Older model files (a pin bump) go once the new one is in place:
+        // removed by the folder's owner, files only (never a folder, never
+        // root walking the role account's tree).
+        let old = ((try? fm.contentsOfDirectory(atPath: layout.sttModels.path)) ?? [])
+            .filter { $0 != pin.fileName && $0.hasPrefix("ggml-") }
+            .map { layout.sttModels.appendingPathComponent($0).path }
+        if !old.isEmpty {
+            if let role = options.role {
+                _ = try? runner.run(asRole(role, "/bin/rm", ["-f", "--"] + old, timeout: 60))
+            } else {
+                for p in old { try? fm.removeItem(atPath: p) }
+            }
+        }
+        return dest
+    }
+
     /// The offline kit's AI models (the tier's, as provision-manifest.conf
     /// pins them) into Domovoi's own Ollama folder on the Mac, each checked
     /// (KitModels). provision.sh then finds them in this Ollama at their
@@ -578,28 +666,74 @@ public final class Installer {
             return
         }
         progress.event(step: "ollama", state: "progress", message: "Copying the AI models from the offline kit")
-        let done = try KitModels.install(kit.models, from: kit, into: layout.ollamaModels, log: progress.log)
+        guard let role = options.role else {
+            // The user mode: the signed-in user's own folder.
+            let done = try KitModels.install(kit.models, from: kit, into: layout.ollamaModels, log: progress.log)
+            progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
+            return
+        }
+        // Root never writes in the role account's folder (R7-HOSTKIT-5):
+        // the models are copied off the stick and checked into a staging
+        // folder in the root-owned cache (0755, so the role account can read
+        // it), then the role account copies them in (an APFS clone: cp -c,
+        // same volume), blobs before manifests, and the staging goes.
+        let staging = layout.cache.appendingPathComponent("kit-models", isDirectory: true)
+        try SafeRemove.remove(staging.path)
+        guard mkdir(staging.path, 0o755) == 0, chmod(staging.path, 0o755) == 0 else {
+            throw HelperError("can't make \(staging.path): \(String(cString: strerror(errno)))")
+        }
+        defer { try? SafeRemove.remove(staging.path) }
+        let done = try KitModels.install(kit.models, from: kit, into: staging, existing: layout.ollamaModels, log: progress.log)
+        for sub in ["blobs", "manifests"] where FileManager.default.fileExists(atPath: staging.appendingPathComponent(sub).path) {
+            try runner.check(asRole(role, "/bin/cp", ["-c", "-R", "--", staging.appendingPathComponent(sub).path + "/",
+                                                      layout.ollamaModels.appendingPathComponent(sub).path], timeout: 3600),
+                             "copying the AI models' \(sub) in as \(role)")
+        }
         progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
     }
 
+    /// The seed folder's models (--seed-models) into an empty models
+    /// folder. The system install's folder is the role account's (R7-HOSTKIT-5):
+    /// the role account copies them in (cp -c, an APFS clone), so what lands
+    /// there is its own and Ollama can pull over or delete it; root never
+    /// writes there.
     func seedModelsIfEmpty() throws {
         guard let seed = options.seedModels else { return }
         let fm = FileManager.default
         guard (try? fm.contentsOfDirectory(atPath: layout.ollamaModels.path).isEmpty) == true else { return }
-        for name in try fm.contentsOfDirectory(atPath: seed.path) where name == "blobs" || name == "manifests" {
-            try fm.copyItem(at: seed.appendingPathComponent(name), to: layout.ollamaModels.appendingPathComponent(name))
+        for name in ["blobs", "manifests"] where fm.fileExists(atPath: seed.appendingPathComponent(name).path) {
+            let to = layout.ollamaModels.appendingPathComponent(name)
+            if let role = options.role {
+                try runner.check(asRole(role, "/bin/cp", ["-c", "-R", "--", seed.appendingPathComponent(name).path + "/", to.path], timeout: 3600),
+                                 "copying the seed models' \(name) in as \(role)")
+            } else {
+                try fm.copyItem(at: seed.appendingPathComponent(name), to: to)
+            }
         }
         progress.log("copied the models in \(seed.path) (an APFS clone)")
     }
 
+    /// The offline kit's path must still be the folder that was checked
+    /// before the VM is pointed at it (review delta item 3): a stick swapped
+    /// since (another volume mounted at the same path) is never shared in.
+    func checkKitStillThere() throws {
+        guard let k = options.kit, !k.folder.stillThere() else { return }
+        throw HelperError("The offline kit at \(k.root.path) is not the one Setup checked (the stick was taken out or swapped). Plug the same stick in and run Setup again.")
+    }
+
     func stepVMConfig() throws -> String {
+        try checkKitStillThere()
         let pins = try pins()
         let dl = downloader(layout.cache)
         let image = try cacheFile(pins.ubuntuImage, dl)
         // limactl reads it as the VM's account.
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: image.path)
+        // The mounts only from media folders that pass MediaGuard now (no
+        // link anywhere on the way, the owner rules): checked again here,
+        // not taken from the answers as written (R7-SUPPLY2-1).
+        let mounts = try openMedia(make: nil).mounts
         let yaml = try LimaTemplate.render(template: template("vm/domovoi.yaml"), size: options.size, imagePath: image.path,
-                                           imageSHA256: pins.ubuntuImage.sha256, mounts: options.media, ports: options.ports,
+                                           imageSHA256: pins.ubuntuImage.sha256, mounts: mounts, ports: options.ports,
                                            kitMount: options.kit?.root.path)
         if !store.record.has(.file, path: layout.renderedVMConfig.path) {
             try record(.init(kind: .file, path: layout.renderedVMConfig.path, keep: .data, step: "vm-config"))
@@ -617,6 +751,7 @@ public final class Installer {
     }
 
     func stepVMCreate() throws -> String {
+        try checkKitStillThere()
         if let s = try lima.status(Names.instance) { return "instance \(Names.instance) exists (\(s))" }
         try record(.init(kind: .limaInstance, label: Names.instance, keep: .data, step: "vm-create"))
         // Before the create: if it stops half-way, the next run still
@@ -668,6 +803,7 @@ public final class Installer {
         }
         // An existing VM (a repair) gets the kit's mount now; one an earlier
         // run left with a kit's mount loses it.
+        try checkKitStillThere()
         try syncKitMount(options.kit?.root.path)
         let plist = try vmPlist()
         try record(.init(kind: .launchdJob, path: layout.plist(Labels.vm).path, label: Labels.vm, domain: launchd.domain, keep: .program, step: "vm-start"))
@@ -699,13 +835,34 @@ public final class Installer {
         let files = [layout.limaHome.appendingPathComponent("\(Names.instance)/ha.stdout.log"),
                      layout.logs.appendingPathComponent("vm.log")]
         for f in files {
-            guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+            // The role account's files: read without following a link or
+            // blocking, the last 256 KB at most (review delta item 8).
+            guard let text = Self.tail(f.path, max: 256 << 10) else { continue }
             // The last status event decides (a restart writes new ones).
             if let last = text.split(separator: "\n").last(where: { $0.contains("\"status\":{") }) {
                 if last.contains("\"running\":true") && !last.contains("\"exiting\":true") { return true }
             }
         }
         return false
+    }
+
+    /// The end of the plain file at `path` (at most `max` bytes), opened
+    /// O_NOFOLLOW|O_NONBLOCK, as text; nil when it isn't a plain file.
+    static func tail(_ path: String, max: Int) -> String? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return nil }
+        if Int(st.st_size) > max { lseek(fd, off_t(Int(st.st_size) - max), SEEK_SET) }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 64 << 10)
+        while out.count < max {
+            let n = read(fd, &buf, min(buf.count, max - out.count))
+            if n <= 0 { break }
+            out.append(contentsOf: buf[0..<n])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     public func waitVM() throws -> String {

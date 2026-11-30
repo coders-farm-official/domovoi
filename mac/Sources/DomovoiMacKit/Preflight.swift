@@ -416,6 +416,13 @@ public enum KitPreflight {
     public static func report(share: URL, layout: Layout, volumes: URL = KitNames.volumes,
                               trust: (URL) -> Bool = PinnedRelease.rootOnly, memoryBytes: UInt64 = Machine.memoryBytes()) -> KitReport? {
         let build = try? BuildInfo.load(share)
+        // More than one plugged in: none is checked, and the row says why
+        // (Setup never picks between kits; R7-HOSTKIT-2).
+        if let why = OfflineKit.several(volumes: volumes) {
+            var r = KitReport(root: volumes.path, volume: nil)
+            r.problems = [why]
+            return r
+        }
         guard let root = OfflineKit.locate(given: nil, volumes: volumes, commit: build?.commit) else { return nil }
         let rec = (try? RecordStore.load(layout.installRecord)) ?? nil
         let installed = rec != nil && rec?.uninstalledAt == nil
