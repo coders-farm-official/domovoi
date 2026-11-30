@@ -529,7 +529,7 @@ const PullJob = ({ j, onCancel }) => {
         <span className="mono" style={{ fontSize: 13, fontWeight: 500, flex: 1 }}>{j.model}</span>
         <Pill tone={tone} live={active}>{j.status}</Pill>
         {j.pct != null && <span className="mono" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{j.pct}%</span>}
-        {active && <IconButton name="x" title="cancel pull" onClick={() => onCancel(j)}/>}
+        {active && <IconButton name="x" aria-label="cancel pull" title="cancel pull" onClick={() => onCancel(j)}/>}
       </div>
       {active && _bar(j.pct, 'brand')}
       <div style={{ fontSize: 11, color: j.status === 'failed' ? 'var(--err-ink)' : 'var(--fg-faint)' }}>

@@ -127,7 +127,7 @@ const SleepTimerControl = ({ p }) => {
       {active && (
         <span className="mono" style={{ fontSize: 11, color: 'var(--brand-ink)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           {p.sleepRemainingSec < 0 ? 'ends after track' : fmtDur(p.sleepRemainingSec)}
-          <IconButton name="x" onClick={p.cancelSleep}/>
+          <IconButton name="x" aria-label="cancel sleep timer" title="cancel sleep timer" onClick={p.cancelSleep}/>
         </span>
       )}
     </div>

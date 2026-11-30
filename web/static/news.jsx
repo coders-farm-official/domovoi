@@ -76,7 +76,7 @@ const TopicRow = ({ topic, onRemove, fire, internetOff = false }) => {
         <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
           {topic.feed_count} feed{topic.feed_count === 1 ? '' : 's'}
         </span>
-        <IconButton name="x" title="remove topic" onClick={() => onRemove(topic)}/>
+        <IconButton name="x" aria-label="remove topic" title="remove topic" onClick={() => onRemove(topic)}/>
       </div>
       {open && (
         <div style={{ padding: '4px 10px 10px 30px', borderTop: '1px solid var(--border-soft)' }}>
@@ -100,7 +100,7 @@ const TopicRow = ({ topic, onRemove, fire, internetOff = false }) => {
               <IconButton name="refresh-cw" disabled={internetOff}
                           title={internetOff ? NEEDS_INTERNET_TEXT : 're-check validity'}
                           onClick={() => revalidate(f.id)}/>
-              <IconButton name="x" title="remove feed" onClick={() => removeFeed(f.id)}/>
+              <IconButton name="x" aria-label="remove feed" title="remove feed" onClick={() => removeFeed(f.id)}/>
             </div>
           ))}
           <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>

@@ -160,7 +160,7 @@ const VideoOverlay = ({ video, resumeSec, startSec, onClose, onInfo }) => {
         </Button>
         <Button icon="download" title="save to this device" style={{ whiteSpace: 'nowrap' }}
                 onClick={() => deviceDownload(vidStreamUrl(video, true))}>save</Button>
-        <IconButton name="x" title="close" onClick={close}/>
+        <IconButton name="x" aria-label="close" title="close" onClick={close}/>
       </div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center',
                     justifyContent: 'center', padding: '0 16px 16px' }}>
@@ -321,7 +321,7 @@ const VideosPage = () => {
                       {' · '}{liveRelTime(r.updated_at)}
                     </div>
                   </div>
-                  <IconButton name="x" title="remove from recently played"
+                  <IconButton name="x" aria-label="remove from recently played" title="remove from recently played"
                               onClick={() => removeRecent(r)}/>
                 </div>
               </div>

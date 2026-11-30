@@ -364,7 +364,7 @@ const EpisodeDrawer = ({ sub, onClose, onPlay, onUnsub }) => {
             {sub.author && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{sub.author}</div>}
           </div>
           <IconButton name="trash-2" onClick={onUnsub} title="unsubscribe"/>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-soft)' }}>
           <div className="mono" style={{ fontSize: 10, color: 'var(--fg-muted)', marginBottom: 4 }}>
@@ -419,7 +419,7 @@ const SubscribeModal = ({ off = false, onClose, onDone }) => {
                     boxShadow: 'var(--shadow-md)', padding: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <div style={{ fontSize: 15, fontWeight: 600 }}>Subscribe to a podcast</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
           <button onClick={() => setTab('search')} style={_pill(tab === 'search')}>search</button>

@@ -5596,7 +5596,7 @@ const SetTokenDialog = ({ open, onCancel, onSave, busy, error }) => {
            aria-label="Set a custom household token" onClick={(e) => e.stopPropagation()}>
         <div className="cal-modal-head">
           <div className="ttl">Set a custom household token</div>
-          <IconButton name="x" onClick={onCancel}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onCancel}/>
         </div>
         <div className="cal-modal-body">
           <div style={{ fontSize: 12, color: 'var(--fg-muted)', lineHeight: 1.5 }}>
@@ -5878,7 +5878,7 @@ const PhoneBarCard = ({ fire }) => {
                             onClick={() => save(phoneBarEdit(bar, 'left', r))}/>
                 <IconButton name="chevron-down" title={`move ${label(r)} right`} disabled={i >= bar.length - 1}
                             onClick={() => save(phoneBarEdit(bar, 'right', r))}/>
-                <IconButton name="x" title={`take ${label(r)} off the bar`} disabled={bar.length <= PHONE_BAR_MIN}
+                <IconButton name="x" aria-label={`take ${label(r)} off the bar`} title={`take ${label(r)} off the bar`} disabled={bar.length <= PHONE_BAR_MIN}
                             onClick={() => save(phoneBarEdit(bar, 'remove', r))}/>
               </>
             )}
