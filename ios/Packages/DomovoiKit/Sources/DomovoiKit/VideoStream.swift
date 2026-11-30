@@ -104,7 +104,7 @@ public enum VideoStream {
         case .noServer:
             return (trouble.message, "")
         default:
-            return (VideoStrings.cannotPlayYet(trouble.message), "")
+            return (houseFailure(trouble, VideoStrings.cannotPlayYet), "")
         }
     }
 }

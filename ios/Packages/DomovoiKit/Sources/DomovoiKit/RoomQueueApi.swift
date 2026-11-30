@@ -163,21 +163,24 @@ struct QueueFeedbackAnswer: Decodable {
 }
 
 /// The server's reason in words (the web's `apiErrorText`,
-/// `RoomQueueApi.kt:126`): `detail` from the error body when it is a
-/// sentence, `detail.error.message` for a coded one, else the message.
+/// `RoomQueueApi.kt:126`): `detail.error.message` for a coded one, `detail`
+/// (or `detail.message`) when it is a sentence, "try again" for a refusal
+/// without one, else the transport's reason. Never a status or a raw body
+/// (core-0090).
 public func queueErrorText(_ error: DomovoiError) -> String {
     if let failure = error.failure, !failure.body.isEmpty,
        let data = failure.body.data(using: .utf8),
        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-        if let said = object["detail"] as? String { return said }
-        if let coded = object["detail"] as? [String: Any] {
-            if let message = (coded["error"] as? [String: Any])?["message"] as? String { return message }
-            if let flat = try? JSONSerialization.data(withJSONObject: coded, options: [.sortedKeys]),
-               let text = String(data: flat, encoding: .utf8) {
-                return text
-            }
+        if let coded = object["detail"] as? [String: Any],
+           let message = (coded["error"] as? [String: Any])?["message"] as? String,
+           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return message
         }
     }
+    // The house's sentence as sent; never the status or the raw body
+    // (core-0090): a refusal without one reads "try again".
+    if let said = error.houseSentence { return said }
+    if error.failure != nil { return tryAgainReason }
     let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
     return message.isEmpty ? "request failed" : message
 }

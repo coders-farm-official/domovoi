@@ -693,8 +693,8 @@ final class ImagesTests: XCTestCase {
         model.confirmDelete()
         await settleUntil { model.toast != nil }
         let said = try XCTUnwrap(model.toast)
-        XCTAssertTrue(said.hasPrefix("delete failed: "), said)
         XCTAssertTrue(said.contains("the engine is busy"), said)
+        XCTAssertFalse(said.contains("500"), said)
         XCTAssertEqual([9, 8], model.historyJobs.map(\.id), "the row is still there")
         model.stop()
     }

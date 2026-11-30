@@ -29,7 +29,13 @@ struct MiniPlayerDock: View {
     @State private var sheetOpen = false
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            // Listening along to a room (1.5.0): its own bar, over the phone's
+            // own (which stays, paused, with the phone's queue).
+            if let listen = model.listenAlong, listen.isActive {
+                ListenAlongBar(listen: listen, shell: model)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let queue, let face = face(of: queue) {
                 MiniPlayerBar(
                     face: face,
@@ -41,6 +47,11 @@ struct MiniPlayerDock: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: queue.flatMap(face(of:)) == nil)
+        .animation(.easeOut(duration: 0.2), value: model.listenAlong?.isActive == true)
+        .onChange(of: model.listenAlong?.toast) { _, text in
+            guard text != nil, let said = model.listenAlong?.takeToast() else { return }
+            model.showToast(said)
+        }
         .task(id: model.playerReady) { adopt() }
         .onChange(of: queue?.toast) { _, text in
             guard text != nil, let said = queue?.takeToast() else { return }
@@ -48,7 +59,12 @@ struct MiniPlayerDock: View {
         }
         .sheet(isPresented: $sheetOpen) {
             if let queue {
-                MiniPlayerSheet(queue: queue, covers: covers, onDone: { sheetOpen = false })
+                MiniPlayerSheet(
+                    queue: queue,
+                    covers: covers,
+                    container: model.container,
+                    onDone: { sheetOpen = false }
+                )
             }
         }
         // Nothing left to show (stopped and closed, the last song ended):
@@ -170,23 +186,31 @@ private struct MiniPlayerBar: View {
 }
 
 /// The whole player, from the bar: Music's own `player` tab in a sheet
-/// (`PlayerQueueSheet.kt` on Android). No lyrics and no cast menu here —
-/// both need Music's reads of the house (its rooms, its lyrics docs), and a
-/// sheet that started those on every open would be sending requests nobody
-/// asked for. "Play here" while casting still works; casting *to* a room is
-/// Music's, where the rooms are.
+/// (`PlayerQueueSheet.kt` on Android). No lyrics here (they need Music's
+/// lyrics docs). **"Play on…" is here** (1.5.0, core-0088: the owner opened
+/// this sheet and found no way to send his queue to a room): the sheet reads
+/// the house's rooms once while it is up (``PlayOnRooms``), and offers none
+/// while the house isn't answering.
 private struct MiniPlayerSheet: View {
 
     let queue: MusicLocalQueueModel
     let covers: MusicCoverStore?
+    let container: AppContainer
     let onDone: () -> Void
+
+    @State private var playOn: PlayOnRooms?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 Group {
                     if let covers {
-                        MusicPlayerTabView(player: queue, covers: covers, lyrics: nil, rooms: [])
+                        MusicPlayerTabView(
+                            player: queue,
+                            covers: covers,
+                            lyrics: nil,
+                            rooms: playOn?.rooms ?? []
+                        )
                     }
                 }
                 .padding(16)
@@ -201,5 +225,10 @@ private struct MiniPlayerSheet: View {
             }
         }
         .presentationDragIndicator(.visible)
+        .task {
+            if playOn == nil { playOn = PlayOnRooms(container: container) }
+            playOn?.start()
+        }
+        .onDisappear { playOn?.stop() }
     }
 }

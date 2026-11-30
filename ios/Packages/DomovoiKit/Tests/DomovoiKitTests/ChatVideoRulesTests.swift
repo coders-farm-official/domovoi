@@ -235,9 +235,9 @@ final class ChatVideoRulesTests: XCTestCase {
     /// the video refusals and carries no video code is **not** shown as if
     /// it were the house refusing the clip.
     func testARefusalWithNoSentenceAndATransportFailure() {
-        XCTAssertEqual("attach failed: 400:", ChatVideoRules.refusalText(refused(400, "")), "the message is trimmed, as failureText trims it")
+        XCTAssertEqual("attach failed. Try again.", ChatVideoRules.refusalText(refused(400, "")), "never the status (core-0090)")
         XCTAssertEqual(
-            "attach failed: 404: {\"detail\":\"not here\"}",
+            "not here",
             ChatVideoRules.refusalText(refused(404, #"{"detail":"not here"}"#))
         )
         XCTAssertEqual(

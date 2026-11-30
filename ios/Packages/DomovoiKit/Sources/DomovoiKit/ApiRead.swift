@@ -297,7 +297,8 @@ public final class ApiRead<Value: Sendable> {
 
     /// Kotlin's `e.message ?: "request failed"`.
     private func message(of error: any Error) -> String {
-        if let domovoi = error as? DomovoiError { return domovoi.message }
+        // The house's sentence, never a status or a body (core-0090).
+        if let domovoi = error as? DomovoiError { return loadErrorText(domovoi) }
         let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
         return text.isEmpty ? "request failed" : text
     }

@@ -372,6 +372,6 @@ final class QueuesRulesTests: XCTestCase {
         }
         XCTAssertEqual("name taken", queueErrorText(failure(#"{"detail":"name taken"}"#)))
         XCTAssertEqual("coded", queueErrorText(failure(#"{"detail":{"error":{"message":"coded"}}}"#)))
-        XCTAssertEqual("409: plain", queueErrorText(failure("plain")))
+        XCTAssertEqual("try again", queueErrorText(failure("plain")), "never the status or the body (core-0090)")
     }
 }

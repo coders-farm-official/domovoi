@@ -31,6 +31,9 @@ struct MusicNowPlayingStrip: View {
     /// synced yet, and for a house with no lyrics store.
     let lyrics: (NowPlayingRoom) -> MusicRoomLyricsModel?
 
+    /// Listening along (1.5.0): nil where this phone can't (no audio engine).
+    var listen: ListenAlongJoin?
+
     /// The room's queue, one tap from its card (21b5ccfb): the queue tools
     /// the screen set, and which room's sheet is up. The sheet hangs off the
     /// strip, not a card, so a card redrawn under it cannot take it down.
@@ -51,6 +54,7 @@ struct MusicNowPlayingStrip: View {
                         room: room,
                         covers: covers,
                         lyrics: lyrics(room),
+                        listen: listen,
                         tools: tools,
                         onOpenQueue: { queueRoom = RoomQueueSheetItem(room: $0) }
                     )
@@ -58,7 +62,12 @@ struct MusicNowPlayingStrip: View {
             }
             .sheet(item: $queueRoom) { item in
                 if let tools {
-                    RoomQueueSheet(room: item.room, tools: tools)
+                    RoomQueueSheet(
+                        room: item.room,
+                        tools: tools,
+                        listen: listen,
+                        card: music.rooms.first { $0.roomID == item.room }
+                    )
                 }
             }
         }
@@ -125,6 +134,9 @@ struct MusicRoomCard: View {
     /// This room's lyrics, or nil.
     let lyrics: MusicRoomLyricsModel?
 
+    /// Listening along, for the Join button; nil draws none.
+    var listen: ListenAlongJoin?
+
     /// The queue button's tools (nil: no button), and what it opens.
     var tools: QueueTools?
     var onOpenQueue: (String) -> Void = { _ in }
@@ -155,6 +167,8 @@ struct MusicRoomCard: View {
                     if let lyrics { MusicRoomLyricLine(lyrics: lyrics) }
                     progress(song)
                     transport
+                    // Who listens along, and Join / Leave (1.5.0).
+                    ListenAlongRow(room: room, listen: listen)
                 }
             } else {
                 idle

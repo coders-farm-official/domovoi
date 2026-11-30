@@ -624,7 +624,7 @@ public final class CalendarModel {
                 self.events.refresh()
             } catch let trouble {
                 guard let self, asked == self.container.store.serverURL else { return }
-                self.toast = CalendarStrings.saveFailed(trouble.message)
+                self.toast = houseFailure(trouble, CalendarStrings.saveFailed)
             }
         }
         return true
@@ -661,7 +661,7 @@ public final class CalendarModel {
                 self.events.refresh()
             } catch let trouble {
                 guard let self, asked == self.container.store.serverURL else { return }
-                self.toast = CalendarStrings.deleteFailed(trouble.message)
+                self.toast = houseFailure(trouble, CalendarStrings.deleteFailed)
             }
         }
     }

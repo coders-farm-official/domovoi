@@ -111,9 +111,14 @@ final class StationsRoomPlayTests: XCTestCase {
                        "kitchen's player said no")
     }
 
+    func testATechnicalDetailIsNeverShown() {
+        XCTAssertEqual(StationsRoomPlay.failureLine(http(502, #"{"detail":"MPD error: No such song"}"#)),
+                       "The house couldn't play it there. Try again.")
+    }
+
     func testAnythingElseIsTheOrdinaryFailureLine() {
         XCTAssertEqual(StationsRoomPlay.failureLine(.unreachable("timed out")), "play failed (offline?)")
-        XCTAssertEqual(StationsRoomPlay.failureLine(http(418, "{}")), "play failed: 418: {}")
+        XCTAssertEqual(StationsRoomPlay.failureLine(http(418, "{}")), "play failed. Try again.")
     }
 
     /// A plugin older than the route: a bare 404 or 405, or the framework's

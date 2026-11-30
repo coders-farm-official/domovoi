@@ -127,14 +127,16 @@ public enum StationsRoomPlay {
     }
 
     /// A failed room play in plain words: the missing-route sentence, else
-    /// the server's own `detail` (never the framework's two), else the
+    /// the server's own `detail` when it is a plain sentence (never the
+    /// framework's two; a technical one is ``roomPlayFallback``), else the
     /// status's sentence, else the ordinary failure line. Android's
     /// `roomPlayFailureText`.
     public static func failureLine(_ error: DomovoiError) -> String {
         if isMissingRoute(error) { return StationsStrings.roomPlayMissing }
         guard let failure = error.failure else { return failureText(StationsStrings.verbPlay, error) }
         if let detail = serverDetail(in: failure.body), !genericDetails.contains(detail) {
-            return detail
+            // A log line ("MPD error: …") is never shown (``roomPlayErrorText(_:)``).
+            return roomPlayErrorText(detail)
         }
         switch failure.status {
         case 404: return StationsStrings.roomOrStationGone

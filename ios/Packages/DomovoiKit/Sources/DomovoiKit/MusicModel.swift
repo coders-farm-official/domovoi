@@ -383,7 +383,7 @@ public final class MusicModel {
                 }
                 self.nowPlaying.refresh()
             } catch let trouble {
-                self?.toast = MusicStrings.favoriteFailed(trouble.message)
+                self?.toast = houseFailure(trouble, MusicStrings.favoriteFailed)
             }
         }
     }
@@ -421,7 +421,7 @@ public final class MusicModel {
                 self.toast = MusicStrings.queuedInRoom(label, room: room)
                 self.nowPlaying.refresh()
             } catch let trouble {
-                self?.toast = MusicStrings.playFailed(trouble.message)
+                self?.toast = MusicStrings.playFailed(trouble, room: room)
             }
         }
         return true

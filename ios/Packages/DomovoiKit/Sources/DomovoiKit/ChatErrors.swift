@@ -188,7 +188,9 @@ func serverDetail(in body: String?) -> String? {
 
 /// A refusal with no sentence in it. **iOS-only** — see
 /// ``sendFailureLine(status:refusal:body:)`` for why Android's status line
-/// cannot be ported word for word.
+/// cannot be ported word for word. Since 1.5.0 it no longer names the
+/// status (core-0090: never a status code in front of a person); the
+/// parameter stays so the call sites read the same.
 public func sendRefusedFallback(_ status: Int) -> String {
-    "the server wouldn't answer this (\(status))"
+    "the server wouldn't answer this. Try again."
 }

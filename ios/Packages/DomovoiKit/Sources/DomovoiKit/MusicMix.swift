@@ -274,7 +274,7 @@ public enum MusicMixStrings {
     /// What to say when a mix can't be read.
     public static func readProblem(_ error: DomovoiError) -> String {
         if error.failure?.status == 404 { return olderServer }
-        return "couldn’t read the music mix: \(error.message)"
+        return houseFailure(error) { "couldn’t read the music mix: \($0)" }
     }
 }
 

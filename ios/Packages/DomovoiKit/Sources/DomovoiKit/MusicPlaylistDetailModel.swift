@@ -290,8 +290,8 @@ public final class MusicPlaylistDetailModel {
                 )
             } catch let trouble {
                 self?.say(shuffle
-                    ? MusicMoreStrings.shufflePlaylistFailed(trouble.message)
-                    : MusicMoreStrings.playPlaylistFailed(trouble.message), failed: true)
+                    ? roomPlayFailure(trouble, MusicMoreStrings.shufflePlaylistFailed)
+                    : roomPlayFailure(trouble, MusicMoreStrings.playPlaylistFailed), failed: true)
             }
         }
         return true
@@ -338,7 +338,7 @@ public final class MusicPlaylistDetailModel {
             } catch let trouble {
                 guard let self else { return }
                 if self.conflicted(trouble) { return }
-                self.say(MusicMoreStrings.updateFailed(trouble.message), failed: true)
+                self.say(houseFailure(trouble, MusicMoreStrings.updateFailed), failed: true)
             }
         }
         return true
@@ -377,7 +377,7 @@ public final class MusicPlaylistDetailModel {
                 // or the one previous optimistic step.
                 self.localOrder = before
                 if self.conflicted(trouble) { return }
-                self.say(MusicMoreStrings.reorderFailed(trouble.message), failed: true)
+                self.say(houseFailure(trouble, MusicMoreStrings.reorderFailed), failed: true)
             }
         }
         return true
@@ -403,7 +403,7 @@ public final class MusicPlaylistDetailModel {
             } catch let trouble {
                 guard let self else { return }
                 if self.conflicted(trouble) { return }
-                self.say(MusicMoreStrings.removeFromPlaylistFailed(trouble.message), failed: true)
+                self.say(houseFailure(trouble, MusicMoreStrings.removeFromPlaylistFailed), failed: true)
             }
         }
         return true
@@ -429,7 +429,7 @@ public final class MusicPlaylistDetailModel {
             } catch let trouble {
                 guard let self else { return }
                 if self.conflicted(trouble) { return }
-                self.say(MusicMoreStrings.deletePlaylistFailed(trouble.message), failed: true)
+                self.say(houseFailure(trouble, MusicMoreStrings.deletePlaylistFailed), failed: true)
             }
         }
         return true
@@ -459,7 +459,7 @@ public final class MusicPlaylistDetailModel {
                 self.copied = made
             } catch let trouble {
                 guard let self, self.container.store.serverURL == server else { return }
-                self.say(MusicPlaylistReadOnly.copyFailed(trouble.message), failed: true)
+                self.say(houseFailure(trouble, MusicPlaylistReadOnly.copyFailed), failed: true)
             }
         }
         return true

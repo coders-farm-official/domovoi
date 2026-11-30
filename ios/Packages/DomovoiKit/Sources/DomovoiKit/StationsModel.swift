@@ -571,7 +571,7 @@ public final class StationsModel {
                 }
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = StationsStrings.favoriteFailed(trouble.message)
+                self.toast = houseFailure(trouble, StationsStrings.favoriteFailed)
             }
         }
     }
@@ -604,7 +604,7 @@ public final class StationsModel {
                 self.refreshLists()
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = StationsStrings.favoriteFailed(trouble.message)
+                self.toast = houseFailure(trouble, StationsStrings.favoriteFailed)
             }
         }
     }
@@ -648,7 +648,7 @@ public final class StationsModel {
                     }
                 } catch let trouble {
                     guard let self, self.stillHome(epoch) else { return }
-                    self.toast = StationsStrings.saveFailed(trouble.message)
+                    self.toast = houseFailure(trouble, StationsStrings.saveFailed)
                 }
             }
             return true
@@ -688,7 +688,7 @@ public final class StationsModel {
                     }
                 } catch let trouble {
                     guard let self, self.stillHome(epoch) else { return }
-                    self.toast = StationsStrings.saveFailed(trouble.message)
+                    self.toast = houseFailure(trouble, StationsStrings.saveFailed)
                 }
             }
             return true
@@ -718,7 +718,7 @@ public final class StationsModel {
                 self.refreshLists()
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = StationsStrings.forgetFailed(trouble.message)
+                self.toast = houseFailure(trouble, StationsStrings.forgetFailed)
             }
         }
     }
@@ -751,7 +751,7 @@ public final class StationsModel {
                 }
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = StationsStrings.resolveFailed(trouble.message)
+                self.toast = houseFailure(trouble, StationsStrings.resolveFailed)
             }
         }
     }
@@ -775,7 +775,7 @@ public final class StationsModel {
                 }
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = StationsStrings.simulcastFailed(trouble.message)
+                self.toast = houseFailure(trouble, StationsStrings.simulcastFailed)
             }
         }
     }
@@ -823,7 +823,7 @@ public final class StationsModel {
                 self.recent.refresh()
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = StationsStrings.playFailed(trouble.message)
+                self.toast = houseFailure(trouble, StationsStrings.playFailed)
             }
         }
     }

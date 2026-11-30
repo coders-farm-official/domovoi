@@ -1547,6 +1547,8 @@ public final class ShellModel {
         // that outlives the screen the tap was on. ``PlayerModel/say`` says
         // which two and why it is not every refusal.
         made.say = { [weak self] note in self?.showToast(note) }
+        // Playing on the phone, or casting, ends listening along.
+        made.willStart = { [weak self] in self?.heldListenAlong?.localPlaybackStarted() }
         // Up next on the phone itself (P9): the server the app talks to keeps
         // a session for this phone's queue. Only while paired, never in room
         // mode, and only for a shell given the preference (the app's).
@@ -1670,6 +1672,48 @@ public final class ShellModel {
     /// the next reader believes it.
     private func playerServerChanged() {
         heldPlayer?.serverChanged(to: playerScope)
+        heldListenAlong?.serverChanged(to: container.store.serverURL)
+    }
+
+    // MARK: - listening along (1.5.0)
+
+    /// Listening along to a room (``ListenAlongModel``): built on first
+    /// read, nil on a platform with no audio (the package's macOS tests) and
+    /// without a device id. One per app, because the phone listens to one
+    /// room at a time and the lock screen is one slot.
+    public var listenAlong: ListenAlongModel? {
+        if let heldListenAlong { return heldListenAlong }
+        guard let deviceID, !ServerCredentials.isBlank(deviceID),
+              let made = buildListenAlong(container, deviceID) else { return nil }
+        heldListenAlong = made
+        // The rule with the phone's own player (``ListenAlongModel``):
+        // joining pauses it, and it hands the lock screen back on leave.
+        made.pauseLocal = { [weak self] in self?.heldPlayer?.handOverForListening() }
+        made.reclaimLockScreen = { [weak self] in self?.heldPlayer?.reclaimNowPlaying() }
+        made.currentServer = { [weak self] in self?.container.store.serverURL ?? "" }
+        return made
+    }
+
+    @ObservationIgnored private var heldListenAlong: ListenAlongModel?
+
+    /// How listening along is built; a test passes its own.
+    @ObservationIgnored public var buildListenAlong: ShellListenAlongBuilder = ShellModel.systemListenAlong
+
+    /// The real one: `AVPlayer` with a short buffer, the `.playback` session
+    /// and the app's one lock-screen publisher. Nil on any platform but iOS.
+    public static func systemListenAlong(_ container: AppContainer, _ deviceID: String) -> ListenAlongModel? {
+        #if os(iOS)
+        return ListenAlongModel(
+            client: container.client,
+            deviceID: deviceID,
+            audio: AVListenAlongAudio(),
+            session: AVAudioSessionControl(),
+            lockScreen: MPNowPlayingPublisher.shared,
+            events: container
+        )
+        #else
+        return nil
+        #endif
     }
 
     /// Who the house's resume positions are saved under, on this phone.

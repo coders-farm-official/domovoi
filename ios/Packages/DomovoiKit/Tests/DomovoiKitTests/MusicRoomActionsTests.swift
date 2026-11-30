@@ -244,8 +244,7 @@ final class MusicRoomActionsTests: XCTestCase {
         await settleUntil({ model.toast != nil }, "the failed skip")
 
         let said = try XCTUnwrap(model.takeToast())
-        XCTAssertTrue(said.hasPrefix("skip failed:"), said)
-        XCTAssertTrue(said.contains("that room is not listening"), said)
+        XCTAssertEqual("that room is not listening", said, "the house's sentence alone (core-0090)")
     }
 
     // MARK: - play something
@@ -411,7 +410,7 @@ final class MusicRoomActionsTests: XCTestCase {
         await settleUntil({ model.toast != nil }, "the failed rescan")
 
         let said = try XCTUnwrap(model.takeToast())
-        XCTAssertTrue(said.hasPrefix("rescan failed:"), said)
+        XCTAssertEqual("that room is not listening", said, "the house's sentence alone (core-0090)")
         XCTAssertFalse(said.contains("started"), said)
     }
 
@@ -514,7 +513,7 @@ final class MusicRoomActionsTests: XCTestCase {
         await settleUntil({ model.toast != nil }, "the failed delete")
 
         let said = try XCTUnwrap(model.takeToast())
-        XCTAssertTrue(said.hasPrefix("delete failed:"), said)
+        XCTAssertEqual("that room is not listening", said, "the house's sentence alone (core-0090)")
         XCTAssertEqual(1, model.library.state.items.count, "the row stayed")
     }
 }
