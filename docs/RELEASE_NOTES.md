@@ -131,7 +131,7 @@ a way that would otherwise get reported as a bug.
 ## 1.5.0 (unreleased) — Play: games and cards for the household, built in
 
 - **What changed.** Domovoi now ships two Coders Farm plugins (MIT) the
-  way it ships Radio: **Games** 0.1.7, the dashboard's **Play** page
+  way it ships Radio: **Games** 0.1.9, the dashboard's **Play** page
   (device-only player profiles, a lobby, rooms with a join code), and
   **Cards** 0.2.3 (Countdown, Go Fish and Spades, played on that page).
   A new server registers both on first boot, switched on. Either can be
@@ -144,7 +144,7 @@ a way that would otherwise get reported as a bug.
   tables, profiles, saved by-mail games and on/off state carry over; only
   migrations newer than the installed ones run. The Plugins page then
   shows the bundled version with the **bundled** badge, and the log says
-  "plugin games: using the bundled 0.1.7 (was installed from a zip,
+  "plugin games: using the bundled 0.1.9 (was installed from a zip,
   0.1.5)". The old zip's files move to
   `~/.domovoi/plugins/.previous/<slug>-<version>` and can be deleted. A
   zip that is newer than the bundled copy stays as it is, and one you

@@ -2,7 +2,8 @@
 
 * ``GET  /v1/plugins/games/catalog`` — installed game types (device tier).
 * ``WS   /v1/plugins/games/live``    — the live connection (device tier:
-  the household token as ``?token=`` from a browser, or ``X-Device-Token``).
+  the household token as ``?token=`` from a browser, or ``X-Device-Token``;
+  never the pre-setup LAN grace, R7-PLG-1).
 * a ``games_clock`` long-run worker ticks timed games and sweeps idle rooms.
 
 Game types come from every enabled plugin that registers the
@@ -23,16 +24,24 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from domovoi.sdk import LongRunWorker, device_endpoint
 
 from domovoi_plugin_games import GAMES_CAPABILITY
-from domovoi_plugin_games.hub import Hub
+from domovoi_plugin_games.hub import MESSAGE_MAX, Hub
 from domovoi_plugin_games.link import contract
 from domovoi_plugin_games.link.fh import FriendHousesTransport
+from domovoi_plugin_games.link.pictures import MAX_FILLED_BYTES
 from domovoi_plugin_games.link.link import Link
 from domovoi_plugin_games.store import TableStore
 
 log = logging.getLogger(__name__)
 
 # One message may carry a finished drawing; nothing legitimate is bigger.
-MAX_MESSAGE_BYTES = 768 * 1024
+MAX_MESSAGE_BYTES = MESSAGE_MAX
+# The largest message sent to a page. A friend's table's view filled with
+# the most pictures it may hold (pictures.MAX_FILLED_BYTES) plus the view
+# itself (a friend's mail is at most 64 KiB) fits with room to spare. A
+# view of a table hosted HERE is the game's own and may gather pictures
+# from many moves, so it is not bounded by that sum; past this it is
+# replaced by an error (R7-FHMAIL-1).
+MAX_OUT_BYTES = MAX_FILLED_BYTES + 2 * 1024 * 1024
 TICK_SEC = 0.5
 FRIENDS_EVERY_SEC = 300.0     # re-read friends (and say hello) this often
 
@@ -75,6 +84,30 @@ class GamesClock(LongRunWorker):
                 pass
 
 
+async def _household_credential(ws: WebSocket) -> bool:
+    """The core's gate admits a device-tier socket on the pre-setup LAN
+    grace too; the games socket asks for the household token or an admin
+    session even then (R7-PLG-1): nothing about setting a box up needs it.
+    The gate already checked the credential itself; this only refuses the
+    grace."""
+    try:
+        from domovoi import admin_auth
+
+        return await admin_auth.check_device_websocket(ws) in ("ok", "admin")
+    except Exception:  # noqa: BLE001 — a check that can't run is a refusal
+        return False
+
+
+def _source(ws: WebSocket) -> str | None:
+    """The device's address, for the per-device table cap."""
+    try:
+        from domovoi import admin_auth
+
+        return admin_auth.request_source(ws)
+    except Exception:  # noqa: BLE001
+        return ws.client.host if ws.client else None
+
+
 def build_router(hub: Hub) -> APIRouter:
     router = APIRouter()
 
@@ -88,29 +121,38 @@ def build_router(hub: Hub) -> APIRouter:
     @router.websocket("/live")
     @device_endpoint
     async def live(ws: WebSocket) -> None:
+        if not await _household_credential(ws):
+            await ws.close(code=1008)
+            return
         await ws.accept()
-        conn = hub.connect()
+        conn = hub.connect(source=_source(ws))
 
         async def pump() -> None:
-            while True:
+            while not conn.dead:
                 msg = await conn.outbox.get()
-                await ws.send_text(json.dumps(msg, separators=(",", ":")))
+                text = json.dumps(msg, separators=(",", ":"))
+                if len(text) > MAX_OUT_BYTES:
+                    log.warning("games: a %s message too large for the page was dropped", msg.get("t"))
+                    text = json.dumps({"t": "error", "message": "that was too big to show"})
+                await ws.send_text(text)
+            # Its outbox filled: a client this far behind is cut off (R7-PLG-1).
+            await ws.close(code=1008)
 
         sender = asyncio.create_task(pump())
         try:
-            while True:
+            while not conn.dead:
                 raw = await ws.receive_text()
                 if len(raw) > MAX_MESSAGE_BYTES:
-                    conn.outbox.put_nowait({"t": "error", "message": "message too large"})
+                    conn.put({"t": "error", "message": "message too large"})
                     continue
                 try:
                     msg = json.loads(raw)
                 except ValueError:
-                    conn.outbox.put_nowait({"t": "error", "message": "not JSON"})
+                    conn.put({"t": "error", "message": "not JSON"})
                     continue
                 hub.receive(conn, msg)
-        except WebSocketDisconnect:
-            pass
+        except (WebSocketDisconnect, RuntimeError):
+            pass                       # closed (by the client, or by pump above)
         finally:
             hub.disconnect(conn)
             sender.cancel()

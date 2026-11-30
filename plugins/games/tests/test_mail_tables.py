@@ -55,7 +55,7 @@ def hub(store, seed=5, wall=None):
 
 def player(h, pid, name):
     conn = h.connect()
-    h.receive(conn, {"t": "hello", "profile": {"id": pid, "name": name}})
+    h.receive(conn, {"t": "hello", "profile": {"id": pid, "name": name}, "key": f"key-of-{pid}"})
     return conn
 
 
