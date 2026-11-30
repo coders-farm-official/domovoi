@@ -46,6 +46,7 @@ from domovoi.tests.auth_testkit import (
     bearer,
     claim_admin,
     core_client,
+    resume_key_for,
     session_cookie,
     web_client,
 )
@@ -135,7 +136,7 @@ async def status(token: str | None = None, cookie: str | None = None) -> dict:
 
 async def resume(cookie: str):
     async with browser(cookie) as c:
-        return await c.post("/api/auth/resume")
+        return await c.post("/api/auth/resume", headers=resume_key_for(cookie))
 
 
 # ═══ The constant ══════════════════════════════════════════════════════════

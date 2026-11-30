@@ -359,13 +359,18 @@ async def auth_setup(body: SetupRequest, request: Request) -> JSONResponse:
         # during the pre-setup window; a fresh one starts with the admin.
         device_token = await admin_auth.rotate_device_token(s)
         cookie = await admin_auth.issue_session_cookie(s, token)
+        resume_key = await admin_auth.issue_resume_key(s, token)
         window = reload_window_min()
         resume = await admin_auth.resume_deadline(s, cookie, window)
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
     admin_auth.delete_setup_code()
     admin_auth.write_device_token_file(device_token)
-    response = JSONResponse({"ok": True, "token": token, **_resume_fields(window, resume, idle)})
+    response = JSONResponse({
+        "ok": True, "token": token, "resume_key": resume_key,
+        **_resume_fields(window, resume, idle),
+    })
+    response.headers["Cache-Control"] = "no-store"
     _set_session_cookie(response, cookie)
     return response
 
@@ -393,11 +398,16 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
             s, label=body.label, device_id=await _signin_device(s, request, body.device_id),
         )
         cookie = await admin_auth.issue_session_cookie(s, token)
+        resume_key = await admin_auth.issue_resume_key(s, token)
         window = reload_window_min()
         resume = await admin_auth.resume_deadline(s, cookie, window)
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
-    response = JSONResponse({"ok": True, "token": token, **_resume_fields(window, resume, idle)})
+    response = JSONResponse({
+        "ok": True, "token": token, "resume_key": resume_key,
+        **_resume_fields(window, resume, idle),
+    })
+    response.headers["Cache-Control"] = "no-store"
     _set_session_cookie(response, cookie)
     return response
 
@@ -433,7 +443,12 @@ async def auth_resume(request: Request) -> JSONResponse:
       on this host, not a second dashboard through the server switcher;
     * the cookie names a live session (not idle for an hour, revoked,
       signed out, expired or past the 90-day cap) whose last admin action
-      is less than ``ADMIN_RELOAD_WINDOW_MIN`` minutes ago (0 = never).
+      is less than ``ADMIN_RELOAD_WINDOW_MIN`` minutes ago (0 = never);
+    * ``X-Domovoi-Resume-Key`` carries that session's own resume key, the
+      one its sign-in answer returned (V092, R7F-ROUTES-1). The two header
+      checks above are only headers, which a program replaying a cookie
+      another port of this host received sets at will; the key lives in
+      the dashboard origin's page storage, which no other port reads.
 
     403 for the first two, 401 for the rest. Nothing about the session
     changes, on a refusal or a success: a resume is not an admin action,
@@ -449,9 +464,12 @@ async def auth_resume(request: Request) -> JSONResponse:
     cookie = admin_auth.cookie_token(request)
     if cookie is None:
         raise HTTPException(status_code=401, detail=_RESUME_NO_COOKIE_DETAIL)
+    # The page's own resume key (V092, R7F-ROUTES-1): the cookie reaches
+    # every port of this host, the key only this origin's page storage.
+    resume_key = (request.headers.get(admin_auth.RESUME_KEY_HEADER) or "").strip() or None
     window = reload_window_min()
     async with session_scope() as s:
-        resumed = await admin_auth.resume_session(s, cookie, window)
+        resumed = await admin_auth.resume_session(s, cookie, window, resume_key)
         idle = (
             await admin_auth.session_idle_clock(s, token=resumed[0]) if resumed else None
         )

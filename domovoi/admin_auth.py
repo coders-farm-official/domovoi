@@ -998,6 +998,50 @@ async def issue_session_cookie(session: AsyncSession, token: str) -> str:
     return cookie
 
 
+# The resume key (V092, security review R7F-ROUTES-1). The cookie reaches
+# every port of this host, and the resume's same-origin check reads only
+# headers a non-browser client sets at will, so the cookie alone must never
+# be enough to take the Bearer back. Login and setup also mint this second
+# secret: it goes out in the sign-in ANSWER only, the dashboard keeps it in
+# its own page storage (scoped by the browser to this exact origin, port
+# included), and the row keeps only its sha256. :func:`resume_session`
+# needs both. A session with no key (one from before V092, a phone grant's,
+# a script's that never asked) never resumes.
+
+RESUME_KEY_HEADER = "X-Domovoi-Resume-Key"
+
+_SESSIONS_HAVE_RESUME_KEY = False
+
+
+async def sessions_have_resume_key(session: AsyncSession) -> bool:
+    """Whether V092's ``admin_sessions.resume_key_hash`` is there (cached
+    once it is)."""
+    global _SESSIONS_HAVE_RESUME_KEY
+    if not _SESSIONS_HAVE_RESUME_KEY:
+        row = (await session.execute(text(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'admin_sessions' AND column_name = 'resume_key_hash'"
+        ))).first()
+        _SESSIONS_HAVE_RESUME_KEY = row is not None
+    return _SESSIONS_HAVE_RESUME_KEY
+
+
+async def issue_resume_key(session: AsyncSession, token: str) -> str | None:
+    """Give the session ``token`` names a resume key and return it (a fresh
+    256-bit secret; the row keeps its sha256). None on a database before
+    V092: that session simply never resumes. Called by login and setup
+    right after :func:`issue_session_cookie`; the value goes into the
+    sign-in answer and nowhere else."""
+    if not await sessions_have_resume_key(session):
+        return None
+    key = secrets.token_urlsafe(32)  # 256 bits
+    await session.execute(
+        text("UPDATE admin_sessions SET resume_key_hash = :rk WHERE token_hash = :h"),
+        {"rk": _sha256(key), "h": _sha256(token)},
+    )
+    return key
+
+
 async def validate_cookie(session: AsyncSession, cookie: str | None) -> bool:
     """:func:`validate_token` for the browser cookie: True iff it names a
     live session. Read-only: the cookie authorizes no change, so nothing it
@@ -1118,7 +1162,7 @@ async def resume_deadline(
     of 0, or a window that has closed). Moves nothing — the status probe
     calls it on every page load."""
     window = clamp_reload_window(window_min)
-    if not cookie or window <= 0:
+    if not cookie or window <= 0 or not await sessions_have_resume_key(session):
         return None
     row = (
         await session.execute(
@@ -1126,7 +1170,10 @@ async def resume_deadline(
                 f"SELECT {_RESUME_DEADLINE_SQL} AS until, "
                 f"ceil(EXTRACT(EPOCH FROM ({_RESUME_DEADLINE_SQL} - now())))::int "
                 "AS remaining "
-                f"FROM admin_sessions WHERE {_RESUME_LIVE_SQL}"
+                f"FROM admin_sessions WHERE {_RESUME_LIVE_SQL} "
+                # A session with no resume key (before V092) never resumes,
+                # so the probe never says it can.
+                "AND resume_key_hash IS NOT NULL"
             ),
             {"ch": _sha256(cookie), "w": window, **_clock_params()},
         )
@@ -1137,25 +1184,33 @@ async def resume_deadline(
 
 
 async def resume_session(
-    session: AsyncSession, cookie: str | None, window_min: int
+    session: AsyncSession, cookie: str | None, window_min: int,
+    resume_key: str | None = None,
 ) -> tuple[str, ResumeWindow] | None:
     """The resume itself: find the live session the browser ``cookie``
-    names, inside its reload window, and unwrap its Bearer with the
-    cookie. Returns ``(token, window)``, or None when the session is not
-    resumable for any reason. The unwrapped token must hash to the row's
-    own ``token_hash``, or nothing is returned.
+    names, inside its reload window, check the page's ``resume_key``
+    against the one the sign-in minted for THAT session (V092,
+    R7F-ROUTES-1: the cookie reaches every port of the host, the key only
+    this origin's page storage), and unwrap its Bearer with the cookie.
+    Returns ``(token, window)``, or None when the session is not resumable
+    for any reason: no key, a wrong key, a key of another session, a
+    session that has none. The unwrapped token must hash to the row's own
+    ``token_hash``, or nothing is returned.
 
     Read-only, on purpose: a resume is not an admin action (see the
     section comment), so the idle clock does not move. A session ended
     between this read and the page's next request simply answers that
     request 401, as it would have a moment later anyway."""
     window = clamp_reload_window(window_min)
-    if not cookie or window <= 0:
+    if not cookie or not resume_key or window <= 0:
+        return None
+    if not await sessions_have_resume_key(session):
         return None
     row = (
         await session.execute(
             text(
-                f"SELECT token_hash, cookie_token, {_RESUME_DEADLINE_SQL} AS until, "
+                f"SELECT token_hash, cookie_token, resume_key_hash, "
+                f"{_RESUME_DEADLINE_SQL} AS until, "
                 f"ceil(EXTRACT(EPOCH FROM ({_RESUME_DEADLINE_SQL} - now())))::int "
                 "AS remaining "
                 f"FROM admin_sessions WHERE {_RESUME_LIVE_SQL}"
@@ -1164,6 +1219,11 @@ async def resume_session(
         )
     ).first()
     if row is None:
+        return None
+    if not row.resume_key_hash or not hmac.compare_digest(
+        _sha256(resume_key), row.resume_key_hash
+    ):
+        log.info("a session cookie matched, but without its own resume key; not resumed")
         return None
     token = unwrap_token(row.cookie_token, cookie)
     if token is None or not hmac.compare_digest(_sha256(token), row.token_hash):

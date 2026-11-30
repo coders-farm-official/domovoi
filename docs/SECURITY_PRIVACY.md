@@ -2008,11 +2008,19 @@ nothing about the session moves — only when all of these hold:
 * it carries `X-Requested-With`;
 * it is **same-origin**: `Origin` is exactly the scheme, host and port the
   request was sent to (its `Host`); a request with no `Origin` must carry
-  `Sec-Fetch-Site: same-origin`, and one with neither is refused.
+  `Sec-Fetch-Site: same-origin`, and one with neither is refused;
+* it carries the session's **resume key** (`X-Domovoi-Resume-Key`, 1.5.0,
+  V092): a second 256-bit secret the sign-in minted and returned in its
+  answer only. The dashboard keeps it in its own `localStorage`, which a
+  browser scopes to the exact origin, port included; the row keeps only
+  its sha256. A key from another session, or none, is refused. A session
+  signed in before 1.5.0 has no key and never resumes: its owner signs in
+  once more.
 
 The page puts the token back into memory and nowhere else — never
-`localStorage` or `sessionStorage` — and the cookie stays `HttpOnly;
-SameSite=Strict`. A refusal changes nothing about the session.
+`localStorage` or `sessionStorage` (the resume key is there; alone it
+unlocks nothing) — and the cookie stays `HttpOnly; SameSite=Strict`. A
+refusal changes nothing about the session.
 
 **Why this is not a CSRF hole.** A page on another site cannot use it:
 `SameSite=Strict` keeps the browser from attaching the cookie to its
@@ -2059,13 +2067,14 @@ satellite logs, the session list — while the session lives. Those reads
 move nothing: the cookie can not keep a session alive. It can **not**
 read the
 security tier: the household token and the command recordings answer
-the Bearer only, so a view-only tab says "sign in again" there. And —
-**inside the reload window only** — it can call `POST /api/auth/resume`
-itself, forging the `Origin` and `X-Requested-With` headers a browser
-would not let a page forge, and get that session's Bearer. Outside the
-window the cookie is never a Bearer. Setting the window to 0 removes
-that path entirely; not running services you don't trust on the Domovoi
-server removes the rest. An expired session's cookie, or one past the
+the Bearer only, so a view-only tab says "sign in again" there. And it
+can **not** trade the cookie for the Bearer: until 1.5.0 it could, inside
+the reload window, by calling `POST /api/auth/resume` itself with forged
+`Origin` and `X-Requested-With` headers (security review R7F-ROUTES-1).
+Now the resume also needs the resume key, which lives only in the
+dashboard origin's page storage and is never sent to another port. So
+the cookie is never a Bearer. Not running services you don't trust on
+the Domovoi server removes the rest. An expired session's cookie, or one past the
 90-day cap, renders nothing at all.
 
 **What it costs, said plainly.** Inside the window, anyone at the unlocked
