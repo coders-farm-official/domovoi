@@ -41,7 +41,7 @@
 #            job and checks them (apksigcopier included); nothing published.
 #   windows  windows/ (or a file its tests read) changed: build.ps1, the C#
 #            unit tests, and the installer when Inno Setup is on the runner.
-#   ios      ios/ (or a workflow) changed: the iPhone app's package tests on
+#   ios      ios/ or native/ (or a workflow) changed: the iPhone app's package tests on
 #            macOS and the app + UI-test target compiled for the Simulator,
 #            unsigned (the Simulator UI trains stay on the owner's Mac).
 #   mac      mac/ (or a workflow) changed: the Mac server's package
@@ -136,15 +136,20 @@ jobs:
             echo "harness=$(has '^(scripts/linux/|scripts/dev/(run-linux-harness\.sh|.*harness\.Dockerfile)$|\.github/workflows/)')"
             # The app's build and tests read beyond android/
             # (android/app/build.gradle.kts: the phonemizer, voice clips,
-            # drafts, docs/uml fixtures, the manual, satellite_media).
-            echo "android=$(has '^(android/|domovoi/|docs/uml/|web/static/manual-content\.json$|\.github/workflows/)')"
+            # drafts, docs/uml fixtures, the manual, satellite_media), and
+            # native/ is the source of both apps' native libraries (away
+            # chat's Tor, native/domovoi-tor: libdomovoi_tor.so and the
+            # iPhone's DomovoiTor.xcframework), so it counts for android,
+            # android_apk and ios alike.
+            echo "android=$(has '^(android/|native/|domovoi/|docs/uml/|web/static/manual-content\.json$|\.github/workflows/)')"
             # What the release APK is built from (android/app/build.gradle.kts:
-            # voiceAssets, manualAssets, draftAssets), the build image, the
-            # line-ending rules, and this workflow: two clean builds each.
-            echo "android_apk=$(has '^(android/|domovoi/(phonemizer|voice_clips|drafts|doc_qa)/|web/static/manual-content\.json$|\.gitattributes$|\.github/workflows/ci\.yml$)')"
+            # voiceAssets, manualAssets, draftAssets, domovoiTorLibs), the
+            # build image, the line-ending rules, and this workflow: two
+            # clean builds each.
+            echo "android_apk=$(has '^(android/|native/|domovoi/(phonemizer|voice_clips|drafts|doc_qa)/|web/static/manual-content\.json$|\.gitattributes$|\.github/workflows/ci\.yml$)')"
             # build.ps1's tests read domovoi/lan_name/vectors.json.
             echo "windows=$(has '^(windows/|domovoi/lan_name/|\.github/workflows/)')"
-            echo "ios=$(has '^(ios/|\.github/workflows/)')"
+            echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"

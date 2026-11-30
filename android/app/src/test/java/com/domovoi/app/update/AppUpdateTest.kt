@@ -14,6 +14,8 @@ import org.junit.Test
 class AppUpdateTest {
     private val releaseCert = "29" + "6b".repeat(31)
     private val joinUrl = "http://192.168.1.20:6370/join"
+    /** The server the phone asked: the dashboard, on the join page's host. */
+    private val server = "http://192.168.1.20:6369"
 
     private fun install(
         code: Long = 26101501,
@@ -33,6 +35,7 @@ class AppUpdateTest {
         join: String? = joinUrl,
     ) = AppOffer(
         joinUrl = join,
+        server = server,
         release = OfferedRelease(versionName = name, versionCode = code, certSha256 = cert),
         apks = listOf(
             OfferedApk("arm64-v8a", "domovoi-$name-arm64-v8a.apk", 80_000_000, ready64),
@@ -95,6 +98,7 @@ class AppUpdateTest {
 
     private fun perAbiOffer(base: Long, name: String, ready64: Boolean = true) = AppOffer(
         joinUrl = joinUrl,
+        server = server,
         release = OfferedRelease(versionName = name, versionCode = base * 10, certSha256 = releaseCert),
         apks = listOf(
             OfferedApk("arm64-v8a", "domovoi-$name-arm64-v8a.apk", 80_000_000, ready64, base * 10 + 2),
@@ -274,12 +278,12 @@ class AppUpdateTest {
     // ── the join page link ──────────────────────────────────────────────
 
     @Test fun theLinkIsTheServersJoinPageForThatAbi() {
-        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink(joinUrl, "arm64-v8a"))
-        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink("$joinUrl/", "arm64-v8a"))
-        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink("$joinUrl?app=missing#x", "arm64-v8a"))
+        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink(joinUrl, "arm64-v8a", server))
+        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink("$joinUrl/", "arm64-v8a", server))
+        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink("$joinUrl?app=missing#x", "arm64-v8a", server))
         assertEquals(
             "https://domovoi.example:6370/join?abi=armeabi-v7a&update=1",
-            AppUpdate.joinLink("https://domovoi.example:6370/join", "armeabi-v7a"),
+            AppUpdate.joinLink("https://domovoi.example:6370/join", "armeabi-v7a", "https://domovoi.example:6369"),
         )
     }
 
@@ -287,9 +291,29 @@ class AppUpdateTest {
         for (bad in listOf(null, "", "not a url", "ftp://192.168.1.20/join", "http://192.168.1.20:6370/",
             "http://192.168.1.20:6370/joined", "http://192.168.1.20:6370/v1/android-app/files/x.apk",
             "javascript:alert(1)")) {
-            assertNull(bad, AppUpdate.joinLink(bad, "arm64-v8a"))
+            assertNull(bad, AppUpdate.joinLink(bad, "arm64-v8a", server))
         }
-        assertNull(AppUpdate.joinLink(joinUrl, "x86_64"))
+        assertNull(AppUpdate.joinLink(joinUrl, "x86_64", server))
+    }
+
+    @Test fun aJoinPageOffTheServersHostIsNoLink() {
+        // R7-APP-4: the answer is an open read over plain HTTP; its link may
+        // only lead to the host the phone asked.
+        for (other in listOf("http://192.168.1.99:6370/join", "http://evil.example/join",
+            "http://192.168.1.20.evil.example:6370/join", "https://192.168.1.20:6370/join")) {
+            assertNull(other, AppUpdate.joinLink(other, "arm64-v8a", server))
+        }
+        assertNull("no server, no link", AppUpdate.joinLink(joinUrl, "arm64-v8a", null))
+        assertNull(AppUpdate.joinLink(joinUrl, "arm64-v8a", ""))
+        // Any port on that host is fine: the join page is the core's.
+        assertEquals("$joinUrl?abi=arm64-v8a&update=1", AppUpdate.joinLink(joinUrl, "arm64-v8a", "HTTP://192.168.1.20:6369/"))
+    }
+
+    @Test fun anOfferWhoseJoinPageIsElsewhereFallsBackToTheDashboardWords() {
+        val state = AppUpdate.decide(install(), offer(join = "http://192.168.1.99:6370/join")) as UpdateState.Available
+        assertNull(state.link)
+        assertNull(noticeFor(state, onOpen = {}, onDismiss = {})!!.onGet)
+        assertTrue(AppUpdate.noticeText(state)!!.contains("Settings → Phones & browsers"))
     }
 
     // ── dismissal ───────────────────────────────────────────────────────

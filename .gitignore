@@ -296,3 +296,9 @@ xcuserdata/
 # The editor bundles' npm sources install here only to build them
 # (scripts/vendor/editors/build.mjs); the bundles themselves are committed.
 scripts/vendor/editors/node_modules/
+
+# Away chat's Tor binaries: published on the domovoi-models release
+# (native/domovoi-tor/README.md, "Releases"), never committed.
+android/native/domovoi-tor/jniLibs/
+ios/Vendor/domovoi-tor/*.xcframework/
+ios/Vendor/domovoi-tor/*.zip

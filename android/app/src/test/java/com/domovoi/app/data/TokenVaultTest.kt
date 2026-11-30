@@ -86,6 +86,20 @@ class TokenVaultTest {
         assertTrue(log.last().contains("unknown format"))
     }
 
+    @Test fun aRecordThatCannotBeReadIsNotTheSameAsNone() {
+        // The device keys' "lost" depends on it: a vault that failed to open
+        // says null, an empty one says empty.
+        val store = MemoryStore()
+        val sealer = SoftwareSealer()
+        assertEquals(emptyMap<String, String>(), TokenVault(store, sealer).readOrNull())
+        TokenVault(store, sealer).write(tokens)
+        assertEquals(tokens, TokenVault(store, sealer).readOrNull())
+        assertEquals(null, TokenVault(store, SoftwareSealer()).readOrNull())
+        store.value = "device_tokens={...}"
+        assertEquals(null, TokenVault(store, sealer).readOrNull())
+        assertEquals("read() still says empty", emptyMap<String, String>(), TokenVault(store, sealer).read())
+    }
+
     @Test fun eachSealIsFresh() {
         val store = MemoryStore()
         val vault = TokenVault(store, SoftwareSealer())

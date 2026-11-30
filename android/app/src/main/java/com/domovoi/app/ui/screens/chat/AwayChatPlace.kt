@@ -1,0 +1,654 @@
+package com.domovoi.app.ui.screens.chat
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.domovoi.app.AppContainer
+import com.domovoi.app.LocalApp
+import com.domovoi.app.LocalToast
+import com.domovoi.app.away.AwayDropped
+import com.domovoi.app.away.AwayLink
+import com.domovoi.app.away.AwayPicture
+import com.domovoi.app.away.AwayRefused
+import com.domovoi.app.away.AwaySession
+import com.domovoi.app.away.AwayText
+import com.domovoi.app.away.SendUpdate
+import com.domovoi.app.net.DomovoiJson
+import com.domovoi.app.ui.components.Pill
+import com.domovoi.app.ui.components.Tone
+import com.domovoi.app.ui.theme.Domovoi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+
+/*
+ * Chat from away (1.5.0, away/): the home server's chats over the house's
+ * away onion, while the phone is off the home network. The same list and
+ * the same conversation view as at home, with a small "away" marker in the
+ * header and one plain line when something is in the way. The requests
+ * are the wire's five (AWAY-CHAT-WIRE §4): the list, a chat's history, a
+ * send with its streamed reply, picking a reply up again, and stopping one.
+ * Away there is no rename, archive, delete, search, voice or documents, and
+ * pictures in a chat's history show as a placeholder unless this phone
+ * still holds them (they aren't downloadable away in v1).
+ *
+ * Tor runs only while this is on screen (AwaySession: acquired on start,
+ * let go on stop or when Chat closes, stopped shortly after).
+ */
+
+/** The header's marker. */
+const val AWAY_MARKER = "away"
+
+/** What a picture the phone doesn't hold says in its place. */
+const val AWAY_PICTURE_PLACEHOLDER = "picture"
+
+/** The list's line while away chat works: nothing to say. Otherwise what is in the way. */
+internal fun awayListLine(link: AwayLink, note: String?): String? = when (link) {
+    is AwayLink.Failed -> link.line
+    is AwayLink.Connecting -> link.line
+    else -> note
+}
+
+/** Seconds until [readyAt] (the house's `seconds_left`, AwaySession.readyAt),
+ *  counting down on screen each second and never below 0; null when the
+ *  house didn't say. */
+@Composable
+internal fun awaySecondsLeft(readyAt: Long?): Long? {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(readyAt) {
+        now = System.currentTimeMillis()
+        while (readyAt != null && now < readyAt) {
+            val part = (readyAt - now) % 1000
+            kotlinx.coroutines.delay(if (part == 0L) 1000 else part)
+            now = System.currentTimeMillis()
+        }
+    }
+    return AwayText.secondsLeft(readyAt, now)
+}
+
+/** A thread row from `chat.list` as a row of Chat's list: away there is no
+ *  rename, archive or delete (the request set has none). */
+internal fun awayRow(t: ThreadRow): ChatRow = t.toChatRow().copy(canWrite = false, canDelete = false)
+
+/** How many pictures a message from `chat.history` had (`images: [{"kind": "picture"}]`). */
+internal fun awayPictures(message: JsonObject): Int = (message["images"] as? JsonArray)?.size ?: 0
+
+/** A message row from the house, as the home chat reads one (pictures apart). */
+internal fun awayMessageRow(o: JsonObject): MessageRow =
+    DomovoiJson.decodeFromJsonElement(MessageRow.serializer(), JsonObject(o - "images"))
+
+/** Holds the away session while this is composed and the app is on screen. */
+@Composable
+internal fun HoldAwaySession(session: AwaySession) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, session) {
+        var held = false
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_START -> if (!held) { session.acquire(); held = true }
+                Lifecycle.Event.ON_STOP -> if (held) { session.release(); held = false }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose {
+            lifecycle.removeObserver(obs)
+            if (held) session.release()
+        }
+    }
+}
+
+@Composable
+internal fun rememberAwayChatPlace(): ChatPlace {
+    val app = LocalApp.current
+    val session = app.away
+    HoldAwaySession(session)
+    var reads by remember { mutableIntStateOf(0) }
+    var threads by remember { mutableStateOf<List<ThreadRow>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    val awayTick by app.prefs.awayChanged.collectAsState()
+    val server by app.prefs.serverUrl.collectAsState()
+    val enrolled = remember(server, awayTick) { app.prefs.holdsAway(server) }
+    LaunchedEffect(reads, enrolled) {
+        // Not set up (any more): nothing to ask; the list says why.
+        if (!enrolled) {
+            threads = emptyList()
+            loaded = true
+            return@LaunchedEffect
+        }
+        try {
+            val open = session.client.listAll(archived = false)
+            val archived = session.client.listAll(archived = true)
+            threads = (open + archived).mapNotNull { runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), it) }.getOrNull() }
+            loaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Not read: the line under the list says why (the session's
+            // link), and Chat doesn't open a new chat as if there were none.
+        }
+    }
+    return AwayChatPlace(app, session, threads, loaded) { reads++ }
+}
+
+private class AwayChatPlace(
+    private val app: AppContainer,
+    private val session: AwaySession,
+    private val threads: List<ThreadRow>,
+    override val loaded: Boolean,
+    private val reread: () -> Unit,
+) : ChatPlace {
+    override val kind = ChatPlaceKind.Server
+    override val chats: List<ChatRow> = threads.map(::awayRow)
+    override val ready: Boolean? = true
+    override fun refresh() = reread()
+    override fun deleteText(row: ChatRow): String = ""
+    override fun delete(row: ChatRow) {}
+
+    override suspend fun shareText(row: ChatRow): String? = runCatching {
+        val id = row.id.toLong()
+        val h = session.client.history(id)
+        val messages = (h["messages"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::awayMessageRow) }
+        serverChatText(row.title, messages)
+    }.getOrNull()
+
+    @Composable
+    override fun Conversation(row: ChatRow?, frame: ChatFrame) {
+        val thread = row?.let { r -> threads.firstOrNull { it.id.toString() == r.id } ?: r.id.toLongOrNull()?.let { ThreadRow(id = it, title = r.title) } }
+        AwayConversation(session, thread, frame, onCreated = reread)
+    }
+}
+
+/** A line of an away conversation: the home chat's message, and its pictures
+ *  ([held]: the one this phone sent, still in memory). A message this phone
+ *  sent keeps what a retry needs: its [clientId] (a resend after a drop
+ *  passes the same one, so nothing posts twice: §8 item 3), its [text] and
+ *  [picture]. */
+private class AwayEntry(
+    val m: LiveMessage,
+    val pictures: Int = 0,
+    val held: ByteArray? = null,
+    val clientId: String? = null,
+    val text: String = "",
+    val picture: ByteArray? = null,
+) {
+    /** Not sent: why (core-0098), shown under it with "Not sent. Tap to retry". */
+    var failed by mutableStateOf<String?>(null)
+
+    /** Whether a retry could work (a message too long never will). */
+    var retryable by mutableStateOf(true)
+
+    /** A line under this message (a reply cut off by a drop). */
+    var note by mutableStateOf<String?>(null)
+}
+
+/** What a refused send says under its message, by the house's code
+ *  (core-0094; the code is logged by the away client, never the words). */
+internal fun awaySendRefusalLine(code: String, detail: String): String = AwayText.forErr(code, detail)
+
+/** Whether a send refused with [code] could go through if tried again as it is. */
+internal fun awayRetryable(code: String): Boolean = code !in setOf("too_long", "too_large", "picture_too_large", "unsupported_picture", "forbidden", "ai_off")
+
+/** The top line of an away conversation: the link while it connects or
+ *  can't ([link]), else a chat-wide [line] (a history that couldn't be
+ *  read). A failure that belongs to a message is said under that message
+ *  instead ([failedUnderMessage]: the newest message carries it). */
+internal fun awayTopLine(link: AwayLink, line: String?, failedUnderMessage: Boolean): String? = when (link) {
+    is AwayLink.Connecting -> link.line
+    is AwayLink.Failed -> if (failedUnderMessage) null else link.line
+    else -> null
+} ?: line
+
+@Composable
+private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: ChatFrame, onCreated: () -> Unit) {
+    val app = LocalApp.current
+    val toast = LocalToast.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val link by session.link.collectAsState()
+    var chatId by remember { mutableStateOf(thread?.id) }
+    var title by remember { mutableStateOf(thread?.title ?: NEW_CHAT) }
+    var writable by remember { mutableStateOf(thread?.can_write != false) }
+    val entries = remember { mutableStateListOf<AwayEntry>() }
+    var more by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var picture by remember { mutableStateOf<ByteArray?>(null) }
+    var preparing by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    var line by remember { mutableStateOf<String?>(null) }
+    // AI is off on the house: the list's or history's ai_off (core-0107),
+    // an ai_off refusal, or a reply marked as the first with AI off.
+    val aiOff by session.aiOff.collectAsState()
+    val aiOffNotice by session.aiOffNotice.collectAsState()
+    // The house's countdown while its away link is still coming up.
+    val readyAt by session.readyAt.collectAsState()
+    val secondsLeft = awaySecondsLeft(readyAt)
+    // The house asked for a pause (ERR rate's retry_after): sending waits.
+    var waitUntil by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(waitUntil) {
+        while (System.currentTimeMillis() < waitUntil) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(500)
+        }
+        now = System.currentTimeMillis()
+    }
+    val waiting = now < waitUntil
+
+    /** [marked]: a reply marked as the first with AI off says AI is off;
+     *  only when the answer itself didn't say (an older house), since an
+     *  old marker in the history isn't the house's state now. */
+    fun entryOf(o: JsonObject, marked: Boolean = true): AwayEntry {
+        val r = awayMessageRow(o)
+        val m = LiveMessage(
+            r.role, r.content, emptyList(), r.model, r.error,
+            id = r.id.takeIf { it > 0 }, createdAt = r.created_at, stats = r.stats, errorCode = r.stats?.error_code,
+            device = if (r.device_id != null && r.device_id == app.prefs.deviceId) "this phone" else r.device_name ?: r.device_id,
+            source = r.source, speakerPersonId = r.speaker_person_id, speakerName = r.speaker_name,
+            speakerConfident = r.speaker_confident, documents = r.documents.orEmpty(), doc = r.doc,
+        )
+        if (marked && r.stats?.ai_off_notice == true) session.noteAiOff(true)
+        return AwayEntry(m, awayPictures(o), r.id.takeIf { it > 0 }?.let { session.heldPicture(it) })
+    }
+
+    suspend fun loadHistory(id: Long, before: Long? = null): Boolean = try {
+        val h = session.client.history(id, before)
+        (h["thread"] as? JsonObject)?.let { t ->
+            runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), t) }.getOrNull()?.let {
+                title = it.title ?: title
+                writable = it.can_write != false
+            }
+        }
+        val told = com.domovoi.app.away.AwayAiOff.of(h) != null
+        val page = (h["messages"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> entryOf(o, marked = !told) } }
+        more = (h["more"] as? JsonPrimitive)?.booleanOrNull == true
+        if (before == null) {
+            // Messages this phone couldn't send stay, after what the house has.
+            val unsent = entries.filter { it.failed != null }
+            entries.clear()
+            entries.addAll(page)
+            entries.addAll(unsent)
+        } else {
+            entries.addAll(0, page)
+        }
+        line = null
+        true
+    } catch (e: AwayRefused) {
+        if (e.code == "not_found") {
+            toast(CHAT_GONE_LINE)
+            frame.onBack()
+        } else {
+            line = e.line
+        }
+        false
+    } catch (e: AwayDropped) {
+        line = AwayText.forBye(e.byeCode)
+        false
+    }
+
+    /** Follow a reply into [reply]'s bubble: a send's, or one picked up again. */
+    suspend fun follow(updates: kotlinx.coroutines.flow.Flow<SendUpdate>, reply: () -> LiveMessage?, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
+        var last: SendUpdate? = null
+        updates.collect { u ->
+            last = u
+            when (u) {
+                is SendUpdate.Stored -> onStored(u)
+                is SendUpdate.Delta -> reply()?.appendStreamed(u.text)
+                is SendUpdate.Done -> reply()?.let { r ->
+                    r.pending = false
+                    r.doneAtMs = System.currentTimeMillis()
+                    u.message?.takeIf { !u.tooLarge }?.let { r.finishWith(awayMessageRow(it)) }
+                    if (r.stats?.ai_off_notice == true) session.noteAiOff(true)
+                }
+                is SendUpdate.Failed -> reply()?.let { r ->
+                    r.pending = false
+                    if (u.code == "ai_off") {
+                        // The house's own sentence, as the reply (nothing stored).
+                        session.noteAiOff(true)
+                        r.content = u.detail.ifBlank { AwayText.AI_OFF }
+                    } else {
+                        r.error = u.detail.ifBlank { AwayText.WRONG }
+                        r.errorCode = u.code
+                        u.message?.takeIf { !u.tooLarge }?.let { r.finishWith(awayMessageRow(it)) }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return last
+    }
+
+    /** Pick up this phone's reply still being written in this chat. */
+    suspend fun resume(id: Long): SendUpdate? {
+        var bubble: LiveMessage? = entries.lastOrNull()?.m?.takeIf { it.role != "user" && it.pending }
+        val last = follow(session.client.stream(id), { bubble }) {
+            if (bubble == null) {
+                bubble = LiveMessage("assistant", "", pending = true).also { entries.add(AwayEntry(it)) }
+            }
+            // The stream's first delta is everything so far.
+            bubble?.content = ""
+        }
+        when (last) {
+            is SendUpdate.Done -> if (last.tooLarge) loadHistory(id)
+            is SendUpdate.Failed -> if (last.tooLarge || last.detail.isBlank()) loadHistory(id)
+            is SendUpdate.Dropped -> entries.lastOrNull { it.m === bubble }?.note = AwayText.forBye(last.byeCode)
+            else -> Unit
+        }
+        bubble?.pending = false
+        return last
+    }
+
+    // A chat opened from the list: its newest page, then any reply still running.
+    LaunchedEffect(thread?.id) {
+        val id = thread?.id ?: return@LaunchedEffect
+        if (loadHistory(id)) resume(id)
+    }
+    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) listState.animateScrollToItem(entries.lastIndex) }
+
+    /**
+     * Send [text] (and [pic]); [again]: a message that wasn't sent, tried
+     * again in its place with its own client_id. A failure is said under the
+     * message ("Not sent. Tap to retry" and why), never at the top, and the
+     * message box is left as it is (core-0098; the iPhone does the same).
+     */
+    fun send(text: String, pic: ByteArray?, again: AwayEntry? = null) {
+        if (sending || waiting || (text.isBlank() && pic == null)) return
+        sending = true
+        line = null
+        val entry = again ?: AwayEntry(
+            LiveMessage("user", text, device = "this phone"), if (pic != null) 1 else 0, pic,
+            clientId = com.domovoi.app.away.AwayWire.newClientId(), text = text, picture = pic,
+        ).also { entries.add(it) }
+        entry.failed = null
+        entry.retryable = true
+        // A retry goes back to the end, where its reply will be.
+        if (again != null && entries.lastOrNull() !== again) {
+            entries.remove(again)
+            entries.add(again)
+        }
+        val user = entry.m
+        val reply = LiveMessage("assistant", "", pending = true).also { it.sentAtMs = System.currentTimeMillis() }
+        val replyEntry = AwayEntry(reply).also { entries.add(it) }
+        frame.onSent()
+        scope.launch {
+            var stored = false
+            var last = follow(session.client.send(chatId, text, pic, entry.clientId!!), { reply }) { s ->
+                stored = true
+                if (chatId == null && s.chatId != null) {
+                    chatId = s.chatId
+                    onCreated()
+                }
+                s.messageId?.let { id ->
+                    user.id = id
+                    pic?.let { session.holdPicture(id, it) }
+                }
+            }
+            // Dropped mid-reply: the house goes on; reconnect once and pick it up.
+            // (Only once the house had stored the message: one that never got
+            // there is marked "Not sent" below.)
+            if (last is SendUpdate.Dropped && stored && chatId != null && last.byeCode == null) {
+                last = runCatching { resume(chatId!!) }.getOrNull() ?: last
+                if (last !is SendUpdate.Dropped) last = null
+            }
+            when (val l = last) {
+                is SendUpdate.Refused -> {
+                    entries.remove(replyEntry)
+                    when (l.code) {
+                        "not_found" -> {
+                            entries.remove(entry)
+                            toast(CHAT_GONE_LINE)
+                            frame.onBack()
+                        }
+                        // AI off: the house's sentence is the reply, and the
+                        // message stays as said (nothing is stored there).
+                        "ai_off" -> {
+                            session.noteAiOff(true)
+                            reply.pending = false
+                            reply.content = l.detail.ifBlank { AwayText.AI_OFF }
+                            entries.add(replyEntry)
+                        }
+                        else -> {
+                            entry.failed = awaySendRefusalLine(l.code, l.detail)
+                            entry.retryable = awayRetryable(l.code)
+                            // A message too long can't go as it is: back in the box to shorten.
+                            if (l.code == "too_long" && draft.isEmpty()) draft = text
+                            l.retryAfter?.takeIf { it > 0 }?.let { waitUntil = System.currentTimeMillis() + it * 1000 }
+                        }
+                    }
+                }
+                is SendUpdate.Dropped -> {
+                    reply.pending = false
+                    if (!stored) {
+                        // It may not have reached the house: a retry sends it
+                        // again with the same client_id, so it can't post twice.
+                        entries.remove(replyEntry)
+                        entry.failed = AwayText.forBye(l.byeCode)
+                        entry.retryable = l.byeCode == null
+                    } else {
+                        if (reply.content.isEmpty()) entries.remove(replyEntry)
+                        (if (reply.content.isEmpty()) entry else replyEntry).note = AwayText.forBye(l.byeCode)
+                    }
+                }
+                is SendUpdate.Done -> chatId?.let { if (l.tooLarge || again != null) loadHistory(it) }
+                // An error whose row didn't fit (too_large): history has it.
+                is SendUpdate.Failed -> chatId?.let { if (l.tooLarge || l.detail.isBlank()) loadHistory(it) }
+                else -> Unit
+            }
+            reply.pending = false
+            sending = false
+        }
+    }
+
+    // A new chat from the list's "Message Domovoi…" box: sent as it opens.
+    LaunchedEffect(Unit) { frame.firstMessage?.let { send(it, null) } }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        preparing = true
+        scope.launch {
+            val made = withContext(Dispatchers.IO) {
+                runCatching {
+                    val size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }?.takeIf { it >= 0 }
+                    if (pickedTooBig(size)) null
+                    else context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let(AwayPicture::prepare)
+                }.getOrNull()
+            }
+            preparing = false
+            if (made == null) toast(AwayText.PICTURE) else picture = made
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = { Pill(AWAY_MARKER, Tone.Brand) })
+        com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
+        val failedLast = entries.lastOrNull()?.let { it.failed != null || it.note != null } == true
+        AwayText.withCountdown(awayTopLine(link, line, failedLast), secondsLeft)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = Domovoi.colors.fgMuted,
+                modifier = Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (more) item {
+                    TextButton(onClick = {
+                        val id = chatId ?: return@TextButton
+                        val first = entries.firstOrNull()?.m?.id ?: return@TextButton
+                        scope.launch { loadHistory(id, first) }
+                    }) { Text("earlier messages") }
+                }
+                itemsIndexed(entries) { i, e ->
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (e.m.role == "user") Alignment.End else Alignment.Start) {
+                        if (e.pictures > 0) AwayPictures(e.pictures, e.held)
+                        val card = e.m.stats?.lookup_card
+                        if (card != null && e.m.role != "user") {
+                            // Its answers can't go over the away link (core-0099).
+                            com.domovoi.app.ui.screens.assistant.LookupCardView(card, enabled = false, unanswerable = AwayText.LOOKUP_AT_HOME) {}
+                        } else if (e.m.content.isNotEmpty() || e.m.pending || e.m.error != null || e.pictures == 0) {
+                            MessageBubble(e.m, chatId ?: 0L)
+                        }
+                        e.failed?.let { why ->
+                            NotSentMarker(why, e.retryable && writable) { send(e.text, e.picture, again = e) }
+                        }
+                        e.note?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 3.dp))
+                        }
+                        if (writable && showsYesNo(e.m.role, e.m.stats, e.m.pending, newest = i == entries.lastIndex)) {
+                            YesNoButtons(enabled = !sending && !waiting) { answer -> send(answer, null) }
+                        }
+                    }
+                }
+            }
+        }
+        if (thread == null && entries.isEmpty() && !sending) frame.picker?.invoke()
+        picture?.let { p ->
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                AwayPictures(1, p)
+                Text(
+                    "picture · ${p.size / 1024} KB",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Domovoi.colors.fgMuted,
+                    modifier = Modifier.padding(start = 8.dp).weight(1f),
+                )
+                IconButton(onClick = { picture = null }) {
+                    Icon(Icons.Outlined.Close, contentDescription = "remove the picture", tint = Domovoi.colors.fgMuted)
+                }
+            }
+        }
+        if (writable) Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // A picture needs the house's AI: no attach while it is off.
+            if (!aiOff) {
+                IconButton(onClick = { picker.launch("image/*") }, enabled = !sending && !preparing && picture == null) {
+                    Icon(Icons.Outlined.AttachFile, contentDescription = "attach a picture", tint = Domovoi.colors.fgMuted)
+                }
+            }
+            OutlinedTextField(
+                value = draft, onValueChange = { draft = it },
+                placeholder = { Text(COMPOSER_HINT) },
+                modifier = Modifier.weight(1f),
+                maxLines = 4,
+            )
+            if (sending && chatId != null) {
+                IconButton(onClick = {
+                    val id = chatId ?: return@IconButton
+                    scope.launch { runCatching { session.client.cancel(id) } }
+                }) {
+                    Icon(Icons.Outlined.Stop, contentDescription = "stop the reply", tint = Domovoi.colors.brand)
+                }
+            } else {
+                val canSend = (draft.isNotBlank() || picture != null) && !sending && !preparing && !waiting
+                IconButton(onClick = {
+                    val text = draft.trim()
+                    val pic = picture
+                    draft = ""
+                    picture = null
+                    send(text, pic)
+                }, enabled = canSend) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send, contentDescription = "send",
+                        tint = if (canSend) Domovoi.colors.brand else Domovoi.colors.fgFaint,
+                    )
+                }
+            }
+        }
+        ChatPaneGutterSpace()
+    }
+}
+
+/** A message's pictures: the one this phone holds, or a placeholder for each. */
+@Composable
+private fun AwayPictures(count: Int, held: ByteArray?) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+        val bmp = remember(held) { held?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() } }
+        if (bmp != null) {
+            Image(
+                bmp.asImageBitmap(), contentDescription = "a picture sent from this phone",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(84.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Domovoi.colors.border, RoundedCornerShape(8.dp)),
+            )
+        } else {
+            repeat(count.coerceAtMost(MAX_CHAT_IMAGES)) {
+                Box(
+                    Modifier.size(84.dp).clip(RoundedCornerShape(8.dp)).background(Domovoi.colors.sunken)
+                        .border(1.dp, Domovoi.colors.border, RoundedCornerShape(8.dp))
+                        .semantics { contentDescription = "a picture, shown when you're home" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Outlined.Image, contentDescription = null, tint = Domovoi.colors.fgMuted)
+                        Text(AWAY_PICTURE_PLACEHOLDER, style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatPaneGutterSpace() {
+    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+}

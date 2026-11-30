@@ -101,7 +101,7 @@ internal fun EpisodeOverlay(
 
     fun saveToDevice(ep: PodcastEpisode) {
         val name = DeviceDownloads.safeName(ep.title ?: "episode-${ep.id}", fallback = "episode") +
-            (ep.file_ext ?: ".mp3")
+            DeviceDownloads.safeExt(ep.file_ext, ".mp3")
         val err = DeviceDownloads.enqueue(
             context,
             app.api,

@@ -183,6 +183,66 @@ beside Lists with the inbox's unread count as its badge
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
 
+## Away chat
+
+Chat with your house when the phone is away from home (1.5.0), over Tor to
+the house's own away onion, with the same chats and answers as at home
+(`Away*.swift` in DomovoiKit, `Domovoi/Chat/AwayChatView.swift`). The wire is
+Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
+
+- **Set up at home only**: when someone claims their profile on the phone
+  ("this is me", "this phone belongs to") and right after pairing, the app
+  offers it ("Chat with your house when you're away? You can turn this off
+  any time.", Yes / Not now), but only at home and only when
+  `GET /api/away/status` says the house has it on; Settings → Chat & AI →
+  Chat has it for everyone else. Turning it off away from home (this phone's
+  own settings) sends `away.leave` over the Noise channel and wipes the keys
+  once the house has removed the phone. Two X25519
+  keys (Tor client authorization, Noise static) are made on the phone; the
+  private halves stay in the Keychain, `WhenUnlockedThisDeviceOnly`, never
+  synchronised, and are wiped when it is turned off, the server is forgotten
+  or switched, the phone starts over under a new device id, or the house says
+  it isn't enrolled any more.
+- **Tor runs only while the chat screen is open and the phone is away** (the
+  shell's out-of-reach screen), never in the background, and stops shortly
+  after the chat closes (``AwayChatController``). At home chat is today's
+  path. Start, open and stop of the engine are serialised, and a new session
+  opens nothing until the previous one's stop has finished. Any onion state
+  but `ready` ("starting", "publishing", or one this build doesn't know) is
+  "Your house is getting ready. This can take a minute or two.", and the
+  chat keeps connecting. Tor's folders are never in a backup (the cache is
+  under Caches) and the client-authorization file never outlives a launch.
+- **What the chat says**: one sentence per refusal code, shared with
+  Android (busy, rate, unavailable, internal, ai_off); a send the house never
+  answered is marked "Not sent. Tap to retry" under the message, and the
+  retry reuses its `client_id`. `retry_after` and HOUSE_HELLO's
+  `max_picture` are honoured. With the house's AI off, chat keeps its box
+  and says so at the top; Yes / No buttons go under a reply that asks
+  (`stats.yes_no`).
+- **The engine** is Arti 2.8.0, from the shared Rust crate
+  `native/domovoi-tor` (Android's too), linked in as
+  `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;
+  about 4.8 MB of the arm64 binary). Not in git: the local package
+  `Vendor/domovoi-tor` downloads it from the domovoi-models release and
+  checks its SHA-256 (`Vendor/README.md`; `DOMOVOI_TOR_XCFRAMEWORK` builds
+  against a local build instead). ``DomovoiTorEngine`` is its
+  three C calls and ``EngineAwayTransport`` runs it; that is what
+  ``AwayTransports/forApp()`` returns. A DEBUG build launched with
+  `-domovoi-away-direct 127.0.0.1:PORT` talks plain TCP to a loopback house
+  instead.
+- **Noise** is `Noise_IK_25519_ChaChaPoly_SHA256` on CryptoKit, checked
+  against cacophony's vector and bytes the house's own `noise.py` wrote
+  (`scripts/make-away-noise-fixture.py`).
+- **End to end against a real house**: `scripts/away_loopback_house.py` serves
+  the dashboard API and the real away listener on loopback (it says how), and
+  `AwayLoopbackE2ETests` enrols ("publishing", then ready), chats, sends a
+  picture, resends a send cut off before its answer, meets ERR busy, ERR
+  rate and AI off, answers a yes/no question, is cut off by a turn-off and
+  leaves from away, over the direct transport. `AwayTorE2ETests` does it over real
+  Tor on a Simulator (`xcodebuild test` with
+  `TEST_RUNNER_AWAY_TOR_E2E_HOUSE`), against a maintainer's house behind a C
+  tor onion with client authorization; it says what it needs.
+
 ## Building and testing
 
 The maintainers' Mac only builds and tests; the code is written and committed

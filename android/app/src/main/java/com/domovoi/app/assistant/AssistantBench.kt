@@ -448,6 +448,7 @@ class AssistantBench(
         val engine = LiteRtLlmEngine(File(app.cacheDir, "litertlm"), audioInput = audio)
         val started = System.nanoTime()
         try {
+            withContext(Dispatchers.IO) { store.requireVerified(ModelCatalog.gemma4E2b) }
             engine.load(store.fileFor(ModelCatalog.gemma4E2b, ModelCatalog.gemma4E2b.files.single()), backend)
         } catch (e: Throwable) {
             runCatching { engine.close() }
@@ -475,6 +476,7 @@ class AssistantBench(
     private suspend fun ensureStt(model: CatalogModel): SpeechToText = withContext(Dispatchers.IO) {
         stt?.let { if (sttId == model.id) return@withContext it }
         stt?.close()
+        store.requireVerified(model)
         SherpaSpeechToText.from(store, model).also {
             stt = it
             sttId = model.id
@@ -482,7 +484,10 @@ class AssistantBench(
     }
 
     private suspend fun ensureVad(): SherpaSpeechDetector = withContext(Dispatchers.IO) {
-        vad ?: SherpaSpeechDetector.from(store).also { vad = it }
+        vad ?: run {
+            store.requireVerified(ModelCatalog.sileroVad)
+            SherpaSpeechDetector.from(store)
+        }.also { vad = it }
     }
 
     /**

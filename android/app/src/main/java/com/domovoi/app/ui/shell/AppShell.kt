@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -332,6 +333,17 @@ fun AppShell() {
                 }
             }
             if (coversWorkspace(mode, answeredOnce, looking, unreachable)) LookingCover(choice.title())
+            // Claim approval (1.5.0): "A phone wants to be Sam's too. Is it
+            // yours?" on whatever screen is open, for Sam's own phone.
+            if (mode == ShellMode.Workspace) {
+                com.domovoi.app.ui.screens.people.ClaimApprovalHost(
+                    Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+                )
+            }
+            // The phone stopped being someone's: nothing can be touched or
+            // opened until every screen and cache is rebuilt (core-0133).
+            val refreshing by app.identityRefresh.collectAsState()
+            refreshing?.let { IdentityRefreshCover(it) }
             // Toasts overlay. This Column is a SIBLING of the shells, so the
             // shells' own consumption of WindowInsets.ime cannot reach it —
             // without imePadding() here a "saved" or "save failed" message
@@ -561,6 +573,10 @@ private fun ShellContent(
             WindowWidthSizeClass.MEDIUM -> RailShell(route, navigate, counts)
             else -> DrawerShell(route, navigate, counts)
         }
+        // Chat from away (1.5.0): the offer right after pairing, and the
+        // status re-check when home again after the away link went quiet.
+        // The workspace shows only while the server answers here: home.
+        com.domovoi.app.ui.screens.settings.AwayHomeHost(atHome = true)
     }
 }
 
@@ -733,7 +749,21 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
             runCatching { app.books.list().isNotEmpty() }.getOrDefault(false)
         }
     }
-    val tabs = remember(shared, savedBooks) { localTabs(shared = shared, savedBooks = savedBooks) }
+    // Chat from away (1.5.0, away/): the saved server's chats over its away
+    // onion, when it is set up for it and this phone is off the home
+    // network (nothing answered there, or something else did). Not while it
+    // is still being looked for (it may answer: Tor never starts at home),
+    // not when the web answers without its core (that is home), nor when the
+    // person chose this phone's media with the server right there.
+    val awayTick by app.prefs.awayChanged.collectAsState()
+    val awayNotes by app.prefs.awayNotes.collectAsState()
+    val offHome = choice.offHome
+    // Set up, or set up until the house said it no longer is (its line,
+    // "needs setting up again at home", shows in Chat).
+    val awayChat = offHome && !shared && savedServer.isNotBlank() &&
+        (remember(savedServer, awayTick) { app.prefs.holdsAway(savedServer) } ||
+            awayNotes[ServerCredentials.normalize(savedServer)] == com.domovoi.app.away.AwayText.SET_UP_AGAIN)
+    val tabs = remember(shared, savedBooks, awayChat) { localTabs(shared = shared, savedBooks = savedBooks, awayChat = awayChat) }
     // The tab is kept by route, not by place in the bar: the bar is one
     // shorter for a moment after the app is rebuilt (the saved-book check is
     // still out), and a kept index was reset to Music by that, or showed a
@@ -750,15 +780,20 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     val askedRoute by app.pendingRoute.collectAsState()
     LaunchedEffect(askedRoute, tabs, choice) {
         when (askedRoute) {
-            CHAT_ROUTE -> {
-                if (Route.Chat in tabs) {
+            CHAT_ROUTE -> when {
+                Route.Chat in tabs -> {
                     tabName = Route.Chat.name
-                } else {
+                    app.pendingRoute.value = null
+                }
+                // Still looking: away chat's tab comes only once the server
+                // is out of reach (or the workspace, once it answers).
+                choice is ServerChoice.Looking -> Unit
+                else -> {
                     // No Chat here: a help thread from the server has nowhere
                     // to open, and must not pop up on some later visit.
                     app.pendingChatThread.value = null
+                    app.pendingRoute.value = null
                 }
-                app.pendingRoute.value = null
             }
             "home", CONTAINERS_ROUTE, FRIEND_HOUSES_ROUTE ->
                 if (choice !is ServerChoice.Looking) app.pendingRoute.value = null
@@ -946,7 +981,9 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        // Away chat's list and threads are the person's: rebuilt from
+        // nothing when who the phone is changes (net/PersonScope.kt).
+        Box(Modifier.padding(pad).fillMaxSize()) { com.domovoi.app.net.ForgetOnIdentityChange {
             when (tabs.getOrElse(tab) { Route.Music }) {
                 Route.Videos -> com.domovoi.app.ui.screens.local.LocalVideosScreen()
                 Route.Files -> com.domovoi.app.ui.screens.files.LocalFilesScreen()
@@ -954,6 +991,7 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
                 // listed again once it is in reach (ChatPlace.kt).
                 Route.Chat -> com.domovoi.app.ui.screens.chat.ChatScreen(
                     away = true,
+                    awayChat = awayChat,
                     awayLine = when {
                         serverName == null -> null
                         outOfReach != null -> com.domovoi.app.ui.screens.chat.AWAY_LINE
@@ -963,7 +1001,7 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
                 Route.Audiobooks -> com.domovoi.app.ui.screens.audiobooks.SavedBooksScreen(offline = true)
                 else -> com.domovoi.app.ui.screens.local.LocalMusicScreen()
             }
-        }
+        } }
     }
 }
 

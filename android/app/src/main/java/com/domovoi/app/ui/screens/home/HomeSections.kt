@@ -76,6 +76,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.domovoi.app.alerts.TimerAlertHint
 import com.domovoi.app.ui.components.DomovoiCard
+import com.domovoi.app.ui.screens.satellites.RoomInfo
+import com.domovoi.app.ui.screens.satellites.SatelliteHealthIcons
+import com.domovoi.app.ui.screens.satellites.cardTitle
+import com.domovoi.app.ui.screens.satellites.roomAccentEdge
+import com.domovoi.app.ui.screens.satellites.roomForRow
 import com.domovoi.app.ui.components.EmptyState
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.RoomChip
@@ -668,6 +673,13 @@ internal fun HomeRooms(
      *  (an unpaired phone, not the household's view, an older server). */
     musicGroups: List<MusicGroup>? = null,
     onGroup: (String, GroupChoice) -> Unit = { _, _ -> },
+    /** The rooms (GET /api/rooms, 1.5.0): each card's satellite icons and
+     *  health. Null while unknown, and while the core is down. */
+    roomInfo: List<RoomInfo>? = null,
+    /** A satellite icon: the room on its Satellites tab, that satellite open. */
+    onOpenSatellite: (room: String, satellite: String) -> Unit = { _, _ -> },
+    /** "+N": the room on its Satellites tab. */
+    onOpenSatellites: (room: String) -> Unit = {},
 ) {
     val playing = if (stale) emptyList() else rooms.filter { roomRank(it) == 0 }.map { it.room_id }
     Column(Modifier.fillMaxWidth()) {
@@ -718,6 +730,9 @@ internal fun HomeRooms(
                                 homeGroupChoices(r, rooms, musicGroups)
                             } else emptyList(),
                             onGroup = { onGroup(r.room_id, it) },
+                            room = if (stale) null else roomForRow(r.room_id, roomInfo),
+                            onSatellite = { room, sat -> onOpenSatellite(room, sat) },
+                            onSatellites = onOpenSatellites,
                         )
                     }
                     if (compact) {
@@ -809,6 +824,10 @@ private fun HomeRoomRow(
     onQueue: () -> Unit,
     groupChoices: List<GroupChoice> = emptyList(),
     onGroup: (GroupChoice) -> Unit = {},
+    /** The room this row stands for (GET /api/rooms), when known. */
+    room: RoomInfo? = null,
+    onSatellite: (String, String) -> Unit = { _, _ -> },
+    onSatellites: (String) -> Unit = {},
 ) {
     val online = r.online
     val np = r.now_playing
@@ -839,7 +858,7 @@ private fun HomeRoomRow(
                         live = online && !stale,
                     )
                     Text(
-                        r.room_id,
+                        cardTitle(r.room_id, room),
                         style = MaterialTheme.typography.titleMedium,
                         color = Domovoi.colors.fg,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -924,16 +943,32 @@ private fun HomeRoomRow(
         }
     }
 
-    val dim = Modifier.alpha(if (online && !stale) 1f else 0.6f)
+    // The room's satellites (1.5.0): one icon each, bottom right, each
+    // opening the room on it; the room's health as a thin edge and words.
+    // Not while the core is down: the last known health would be a guess.
+    val content: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            body()
+            if (room != null) {
+                SatelliteHealthIcons(
+                    room,
+                    onSatellite = { onSatellite(room.room_id, it) },
+                    onMore = { onSatellites(room.room_id) },
+                    modifier = Modifier.padding(start = 16.dp, end = 4.dp, bottom = 4.dp),
+                )
+            }
+        }
+    }
+    val dim = Modifier.alpha(if (online && !stale) 1f else 0.6f).roomAccentEdge(room?.health?.state)
     if (tile) {
         Surface(
             modifier = Modifier.fillMaxWidth().then(dim),
             shape = RoundedCornerShape(10.dp),
             color = Domovoi.colors.card,
             border = BorderStroke(1.dp, Domovoi.colors.border),
-        ) { body() }
+        ) { content() }
     } else {
-        Box(Modifier.fillMaxWidth().then(dim)) { body() }
+        Box(Modifier.fillMaxWidth().then(dim)) { content() }
     }
 }
 

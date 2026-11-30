@@ -47,16 +47,20 @@ class SatAdminTest {
     }
 
     @Test fun theConfirmsAreTheDashboards() {
+        // 1.5.0: each satellite's own (satellites.jsx SatMaintenance), by its name.
+        assertEquals("Restart satellite", RoomAdminWords.RESTART)
+        assertEquals("Upgrade satellite", RoomAdminWords.UPGRADE)
         assertEquals(
-            "Restart the kitchen room? It'll drop offline for a few seconds while the service bounces.",
-            RoomAdminWords.restartConfirm("kitchen"),
+            "Restart Kitchen Pi? It'll drop offline for a few seconds while the service bounces.",
+            RoomAdminWords.restartConfirm("Kitchen Pi"),
         )
-        assertTrue(RoomAdminWords.upgradeConfirm("kitchen", "abc1234").startsWith("Upgrade the kitchen room to abc1234?\n\n"))
-        assertTrue(RoomAdminWords.upgradeConfirm("kitchen", null).startsWith("Upgrade the kitchen room to the latest domovoi code?"))
+        assertTrue(RoomAdminWords.upgradeConfirm("Kitchen Pi", "abc1234").startsWith("Upgrade Kitchen Pi to abc1234?\n\n"))
+        assertTrue(RoomAdminWords.upgradeConfirm("kitchen", null).startsWith("Upgrade kitchen to the latest domovoi code?"))
         assertTrue(RoomAdminWords.upgradeConfirm("kitchen", null).contains("If the new code won't start, it rolls back automatically."))
+        // A satellite's settings, named as the satellite (core-0190), never "the <id> room".
         assertEquals(
-            "Save and restart the kitchen room? It'll drop offline for a few seconds while it applies the change.",
-            RoomAdminWords.saveConfirm("kitchen"),
+            "Save and restart Kitchen phone? It'll drop offline for a few seconds while it applies the change.",
+            RoomAdminWords.saveConfirm("Kitchen phone"),
         )
     }
 

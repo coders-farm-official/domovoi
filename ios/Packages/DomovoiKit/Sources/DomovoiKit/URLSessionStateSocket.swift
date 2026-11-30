@@ -212,7 +212,13 @@ public final class URLSessionStateSocketTransport: StateSocketTransport {
 
         private func ping() async {
             let ok: Bool = await withCheckedContinuation { continuation in
-                task.sendPing { error in continuation.resume(returning: error == nil) }
+                // URLSession can call the pong handler more than once (a
+                // cancel after the pong, seen on the Simulator 2026-11-29 as
+                // a CheckedContinuation trap): resume once.
+                let once = PongOnce()
+                task.sendPing { error in
+                    if once.take() { continuation.resume(returning: error == nil) }
+                }
             }
             if state.withLock(\.finished) { return }
             if ok {
@@ -340,5 +346,20 @@ final class SocketRedirectRefusal: NSObject, URLSessionTaskDelegate, @unchecked 
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         completionHandler(nil)
+    }
+}
+
+/// A pong handler's one resume (``URLSessionStateSocketTransport``).
+private final class PongOnce: @unchecked Sendable {
+    // @unchecked: `taken` is behind `lock`.
+    private let lock = NSLock()
+    private var taken = false
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if taken { return false }
+        taken = true
+        return true
     }
 }

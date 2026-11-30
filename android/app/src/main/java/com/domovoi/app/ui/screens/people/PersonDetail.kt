@@ -247,6 +247,9 @@ private fun ProfileTab(
         // Whose this phone is, and their listening history (2026-11-12).
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         ThisPhoneSection(person, onPeopleChanged)
+        // Their phones and browsers and how each was linked (claim
+        // approval): for the person's own devices and admins only.
+        PersonDevicesSection(person)
         ListeningHistorySection(person)
         // Their own music mix (1.3.0): theirs to change from their phone.
         com.domovoi.app.ui.screens.settings.PersonMusicMixSection(person.id, person.name)

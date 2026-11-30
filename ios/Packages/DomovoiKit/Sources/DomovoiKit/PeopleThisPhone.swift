@@ -43,6 +43,11 @@ public func claimHere(_ shell: ShellModel, personID: Int?) async -> ClaimOutcome
             deviceID: deviceID, personID: personID
         )
         shell.ownersChanged()
+        // "This is me": the moment to offer chat from away (core-0092).
+        if owner != nil {
+            let away = shell.away
+            Task { await away.offer(after: .profileClaimed) }
+        }
         return ClaimOutcome(
             ok: true,
             message: owner.map { ShellStrings.thisPhoneIsNow($0.name) } ?? ShellStrings.thisPhoneIsNobodysNow

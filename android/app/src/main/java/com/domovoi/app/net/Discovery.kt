@@ -82,6 +82,14 @@ object Discovery {
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
 
+    /** The most of an untrusted host's answer a probe reads (R7-APP3-3): a
+     *  health or config answer is a few hundred bytes; anything longer is
+     *  cut there, and a cut JSON answer is simply not a hit. */
+    const val MAX_PROBE_BODY = 64 * 1024L
+
+    /** [resp]'s body, at most [MAX_PROBE_BODY] bytes of it. */
+    fun boundedBody(resp: okhttp3.Response): String = resp.peekBody(MAX_PROBE_BODY).string()
+
     /** Probe one base URL; returns the hit (with bot name) or null. */
     suspend fun probe(http: OkHttpClient, base: String, timeoutMs: Long = 1000): FoundDomovoi? =
         withContext(Dispatchers.IO) {
@@ -91,13 +99,13 @@ object Discovery {
                 val identity = client.newCall(Request.Builder().url("$clean/api/health").build())
                     .execute().use { resp ->
                         if (!resp.isSuccessful) return@withContext null
-                        advertisedIdentity(resp.body?.string())
+                        advertisedIdentity(boundedBody(resp))
                     }
                 val name = runCatching {
                     client.newCall(Request.Builder().url("$clean/api/config").build())
                         .execute().use { resp ->
                             if (!resp.isSuccessful) return@runCatching null
-                            DomovoiJson.parseToJsonElement(resp.body?.string().orEmpty())
+                            DomovoiJson.parseToJsonElement(boundedBody(resp))
                                 .jsonObject["bot_name"]?.jsonPrimitive?.contentOrNull
                         }
                 }.getOrNull()

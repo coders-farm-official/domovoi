@@ -323,7 +323,8 @@ class PhoneVoice(
      *  the phone already has (the pick, the cached server voice and list). */
     suspend fun openOnPhone(): PhoneSpeech? {
         val voice = PhoneVoiceChoice.effective(prefs.voiceChoice.value, cachedInfo()?.server_voice)
-        if (!withContext(Dispatchers.IO) { store.isInstalled(voice) }) return null
+        // Hashed against its pin before the first load (ModelStore.verify).
+        if (!withContext(Dispatchers.IO) { store.verify(voice) }) return null
         val p = phonemizer()
         val model = voiceModel(voice)
         // A voice on a phoneme set the converter doesn't write can't speak
@@ -340,7 +341,7 @@ class PhoneVoice(
             runCatching {
                 phonemizer()
                 val voice = PhoneVoiceChoice.effective(prefs.voiceChoice.value, cachedInfo()?.server_voice)
-                if (withContext(Dispatchers.IO) { store.isInstalled(voice) }) voiceModel(voice)
+                if (withContext(Dispatchers.IO) { store.verify(voice) }) voiceModel(voice)
             }.onFailure { Log.w(TAG, "prepare: ${it.message}") }
         }
     }

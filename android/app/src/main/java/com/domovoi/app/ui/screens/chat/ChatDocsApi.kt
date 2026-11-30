@@ -295,6 +295,10 @@ internal suspend fun serverDocumentFile(app: AppContainer, cacheDir: File, token
     if (!Regex("^[0-9a-f]{32}$").matches(token)) return@withContext null
     val out = File(cacheDir, "chat-docs/$token.pdf")
     if (out.isFile && out.length() > 0) return@withContext out
+    // Who the phone is when the download starts: a file that lands after a
+    // change of person is the old one's, and is deleted, not kept
+    // (net/PersonScope.kt).
+    val ticket = app.prefs.personScope.ticket()
     runCatching {
         val req = Request.Builder().url(app.api.absolute("/api/chat/documents/$token/file"))
             .header("X-Requested-With", "DomovoiApp").get().build()
@@ -303,7 +307,16 @@ internal suspend fun serverDocumentFile(app: AppContainer, cacheDir: File, token
             out.parentFile?.mkdirs()
             val tmp = File(out.parentFile, "$token.part")
             resp.body?.byteStream()?.use { input -> tmp.outputStream().use { input.copyTo(it) } } ?: return@runCatching null
+            if (!app.prefs.personScope.isCurrent(ticket)) {
+                tmp.delete()
+                return@runCatching null
+            }
             tmp.renameTo(out)
+            // The change may land between the check and the rename.
+            if (!app.prefs.personScope.isCurrent(ticket)) {
+                out.delete()
+                return@runCatching null
+            }
             out
         }
     }.getOrNull()

@@ -76,15 +76,13 @@ class ManualContentTest {
         assertNull(manualRouteScreen(doc.routes["plugins"]!!))
     }
 
-    /** The manual's link to Chat reads as plain text while the server's AI
-     *  features are off (no link that bounces back to Home); on, or on an
-     *  older server that has no switch, it is a link. */
-    @Test fun aLinkToChatIsPlainTextWithTheServersAiOff() {
+    /** The manual's link to Chat is a link whatever the server's AI switch
+     *  says: with AI off its chat still runs house commands (core-0100). */
+    @Test fun aLinkToChatStaysALinkWithTheServersAiOff() {
         val chat = doc.routes["chat"]!!
         val aiOff = Capabilities(features = mapOf(FEATURE_AI to false))
-        // No on-device assistant here (after One Chat, Chat stays for it).
         onDeviceAssistant = { false }
-        assertFalse(manualRouteOpens(chat, aiOff))
+        assertTrue(manualRouteOpens(chat, aiOff))
         assertTrue(manualRouteOpens(chat, Capabilities.EMPTY))
         assertTrue(manualRouteOpens(chat, Capabilities(features = mapOf(FEATURE_AI to true))))
         assertTrue(manualRouteOpens(doc.routes["music"]!!, aiOff))

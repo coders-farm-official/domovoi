@@ -4,6 +4,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- "Keep admin today" seals the day's grant under the phone's strong
+         biometrics (data/BiometricGrantLocker.kt). Without it the framework's
+         BiometricManager.canAuthenticate throws a SecurityException and
+         Settings → Admin on this phone crashes the app (API 30+). A normal
+         permission: granted at install, no prompt. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Save-to-device downloads land in shared Downloads via DownloadManager;
          only API 26–28 still need this to write there. -->
     <uses-permission

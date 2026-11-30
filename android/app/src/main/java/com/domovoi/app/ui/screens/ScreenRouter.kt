@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.net.CAP_IMAGEGEN
 import com.domovoi.app.net.CAP_STATIONS
+import com.domovoi.app.net.ForgetOnIdentityChange
 import com.domovoi.app.net.LocalCapabilities
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.components.EmptyState
@@ -54,6 +55,17 @@ fun ScreenRouter(route: Route, navigate: (Route) -> Unit, counts: SidebarCounts 
         }
         return
     }
+    // Every screen is rebuilt from nothing on a change of who the phone is,
+    // so nothing read for the previous identity can be drawn
+    // (net/PersonScope.kt). Settings, where a server, a token or a claim
+    // changes, is rebuilt only when the phone stops being a person's (behind
+    // the blocking refresh), so a switch or a pairing leaves it where it is;
+    // its reads drop the old identity's answers themselves (rememberApi).
+    ForgetOnIdentityChange(personOnly = route == Route.Settings) { RouteContent(route, navigate, counts) }
+}
+
+@Composable
+private fun RouteContent(route: Route, navigate: (Route) -> Unit, counts: SidebarCounts) {
     when (route) {
         Route.Home -> HomeScreen(navigate, counts)
         Route.Chat -> ChatScreen()

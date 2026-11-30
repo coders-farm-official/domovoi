@@ -57,6 +57,7 @@ import java.util.concurrent.TimeUnit
 
 /** Process-wide singletons. Deliberately no DI framework — one small graph. */
 class AppContainer(context: Context) {
+    private val appContext: Context = context.applicationContext
     val prefs = Prefs(context)
 
     private val settingsContext: Context = context.applicationContext
@@ -240,7 +241,140 @@ class AppContainer(context: Context) {
      *  [books] changes (audiobooks/SavedShelf.kt). */
     val savedShelf = SavedShelf(books, scope)
 
+    /** `device_owner_changed` frames heard while a claim made here is in
+     *  flight (net/DeviceRegistry.kt OwnerFrames; ThisPhone's claimHere). */
+    val ownerFrames = com.domovoi.app.net.OwnerFrames()
+
+    /**
+     * Claim approval (1.5.0, net/ClaimApproval.kt): this phone's own request
+     * ("Ask Sam's devices", "Someone new", confirming its device key), read
+     * every 3 s while it waits, outliving the screens.
+     */
+    val claimAsk: com.domovoi.app.net.ClaimAsker by lazy {
+        com.domovoi.app.net.ClaimAsker(ClaimAskHttp(), ClaimAskStore(), launch = { block -> scope.launch { block() } })
+    }
+
+    /** A request for some person came, went or ran out (`claim_request`):
+     *  the approval cards of that person's devices read again. */
+    val claimRequestEvents = kotlinx.coroutines.flow.MutableSharedFlow<com.domovoi.app.net.ClaimEvent.RequestChanged>(
+        extraBufferCapacity = 16,
+    )
+
+    /** "Someone asked to replace this phone's key" (request ids), heard while
+     *  this phone holds the key: it may say no. */
+    val keyReplaceAsks = MutableStateFlow<List<String>>(emptyList())
+
+    /** The asker's calls, for the server each request was made at; a
+     *  `device_key` request's own calls present the key it was handed. */
+    private inner class ClaimAskHttp : com.domovoi.app.net.ClaimAskApi {
+        private fun path(server: String, id: String? = null): String =
+            "/api/devices/${com.domovoi.app.net.encodePathSegment(prefs.deviceIdFor(server))}/claim-requests" +
+                (id?.let { "/$it" } ?: "")
+
+        private fun headers(server: String) = com.domovoi.app.net.claimHeaders(prefs.deviceIdFor(server), prefs.claimKeyFor(server))
+
+        private suspend fun <T> presenting(server: String, pendingKey: String?, block: suspend () -> T): T =
+            if (pendingKey == null) block()
+            else kotlinx.coroutines.withContext(com.domovoi.app.net.PendingDeviceKey(server, pendingKey)) { block() }
+
+        override suspend fun ask(server: String, body: kotlinx.serialization.json.JsonObject, pendingKey: String?) =
+            presenting(server, pendingKey) {
+                api.post(path(server), body, headers = headers(server), onlyTo = server)
+                    as? kotlinx.serialization.json.JsonObject ?: throw java.io.IOException("unexpected answer from the house")
+            }
+
+        override suspend fun read(server: String, requestId: String, pendingKey: String?): kotlinx.serialization.json.JsonObject {
+            require(com.domovoi.app.net.isRequestId(requestId))
+            // The house's own `device_owner_changed` for a collection goes out
+            // before this answer: it waits for it (OwnerFrames), and the
+            // answer is kept whatever changed meanwhile (its claim key comes once).
+            ownerFrames.claimStarted()
+            var collected = false
+            try {
+                val text = presenting(server, pendingKey) {
+                    api.raw("GET", path(server, requestId), headers = headers(server), onlyTo = server, dropIfIdentityChanged = false)
+                }
+                val obj = com.domovoi.app.net.DomovoiJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+                    ?: throw java.io.IOException("unexpected answer from the house")
+                collected = "claim_key" in obj
+                return obj
+            } finally {
+                if (!collected) claimEnded(refused = true)
+                // A collection ends its watch once it is stored (ClaimAskStore).
+            }
+        }
+
+        override suspend fun cancel(server: String, requestId: String, pendingKey: String?) {
+            require(com.domovoi.app.net.isRequestId(requestId))
+            presenting(server, pendingKey) { api.delete(path(server, requestId), headers = headers(server), onlyTo = server) }
+        }
+    }
+
+    /** What the asker's answers do to this phone. */
+    private inner class ClaimAskStore : com.domovoi.app.net.ClaimAskHooks {
+        override suspend fun collected(state: com.domovoi.app.net.AskState, answer: kotlinx.serialization.json.JsonObject) {
+            // The read that carried the key started a frame watch (ClaimAskHttp.read).
+            try {
+                val server = state.server
+                val row = (answer["device"] as? kotlinx.serialization.json.JsonObject) ?: kotlinx.serialization.json.buildJsonObject {
+                    answer["person_id"]?.let { put("owner_person_id", it) }
+                    answer["claim_key"]?.let { put("claim_key", it) }
+                }
+                val newId = (row["owner_person_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                val before = prefs.deviceOwnerFor(server)
+                val store: suspend () -> Unit = { com.domovoi.app.net.storeCollectedClaim(prefs, server, row) }
+                if (before != null && before.id != newId) {
+                    // Away from a person (warned before the ask): the one
+                    // blocking refresh, and the on-phone chats answer.
+                    refreshForPerson(before.name) {
+                        store()
+                        if (state.deleteChats) deletePhoneChats()
+                    }
+                } else {
+                    store()
+                }
+                if (newId != null) offerAwayAfterClaim(server)
+                // No row in the answer: the registration says whose it is.
+                if (answer["device"] !is kotlinx.serialization.json.JsonObject) askWhoseAgain()
+            } finally {
+                claimEnded(refused = false)
+            }
+        }
+
+        override suspend fun holdPendingKey(server: String, key: String, requestId: String): Boolean =
+            kotlinx.coroutines.withContext(Dispatchers.IO) { prefs.rememberPendingDeviceKey(server, key, requestId) }
+
+        override fun pendingKey(server: String): Pair<String, String>? = prefs.pendingDeviceKeyFor(server)
+
+        override suspend fun promotePendingKey(server: String) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) { prefs.promotePendingDeviceKey(server) }
+            // The registration with the new key: `device_key_ok: true`.
+            askWhoseAgain()
+        }
+
+        override fun dropPendingKey(server: String) {
+            scope.launch(Dispatchers.IO) { prefs.rememberPendingDeviceKey(server, null, null) }
+        }
+    }
+
     init {
+        // Away chat's Tor client-auth key in plain text, left behind when
+        // the process was killed while Tor ran (R7-TOR-3): gone before any
+        // away session can exist. With no enrolment left, Tor's state and
+        // cache go too (away/AwayTorFiles.kt).
+        runCatching { com.domovoi.app.away.AwayTorFiles.clearAuth(appContext.filesDir) }
+        if (!prefs.holdsAnyAway()) {
+            scope.launch(Dispatchers.IO) {
+                if (!prefs.holdsAnyAway()) runCatching { com.domovoi.app.away.AwayTorFiles.clearAll(appContext.filesDir) }
+            }
+        }
+        // The person files in the cache (chat documents, shared drafts and
+        // documents, server files opened elsewhere) are transient: whoever
+        // the phone was when the process ended, they go at start.
+        scope.launch(Dispatchers.IO) { com.domovoi.app.net.PersonFiles.clear(appContext.cacheDir) }
+        // A forgotten server's listens still waiting in the outbox go with
+        // it (R7-APP-6), as on the iPhone.
+        prefs.onServerForgotten { server -> listens.forgetServer(server) }
         player.bookPositions = bookPositions
         // Up next on the phone itself (player/PhoneUpNext.kt): the server
         // the app talks to keeps a session for this phone's queue. Only
@@ -306,6 +440,86 @@ class AppContainer(context: Context) {
         // the notification's artwork) moves to the new picture. Only the
         // active server's events count; a switch forgets the old versions.
         scope.launch { prefs.serverUrl.collect { com.domovoi.app.player.CoverArt.serverIs(it) } }
+        // Who the phone's requests are made as changed (a claim, "not me",
+        // a server switch or forget, an unpair, a new token, room mode):
+        // every per-person cache outside the screens goes at once, before
+        // the change returns (net/PersonScope.kt; the screens drop theirs
+        // through rememberApi and ForgetOnIdentityChange).
+        prefs.personScope.onChange { old, new ->
+            // Owner decision: any change of owner (not me, claiming someone
+            // else, the house moving or releasing the phone; not a first
+            // claim on a phone that was nobody's) ends the admin sign-in,
+            // the hour's session and the kept day grant alike.
+            if (com.domovoi.app.net.PersonScope.personLeft(old, new)) {
+                com.domovoi.app.net.AdminSessions.ownerChanged()
+                // "Who's using this phone?" asks the next person, whatever
+                // the last one said to it.
+                prefs.setWhoSnooze(old.server, null)
+            }
+            clearPersonCaches(appContext)
+            // A finished ask's line ("This phone is Alex's now") is over.
+            claimAsk.ownerChanged()
+            // The phone stopped being someone's without a "not me" here (an
+            // admin, another device's claim, the house's event): the same
+            // blocking refresh, up before anything can draw.
+            personRefresh.onIdentityChange(old, new)
+        }
+        com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
+        // The house says whose this phone is changed (an admin, another
+        // device's claim): `{type, device_id, owner_person_id}`, the fields
+        // at the frame's top level (ev.payload, StateBus). A frame naming
+        // the owner this phone already holds changes nothing and is ignored
+        // BEFORE anything is read again (claim approval, section 11): the
+        // phone's own claim echo does nothing. Any other frame for this
+        // phone reads what was read for the person again at once
+        // (PersonScope.invalidate: no blocking screen) and asks again whose
+        // the phone is, retried a few times; that answer goes through the
+        // identity clear (the full refresh if the owner moved). One heard
+        // while a claim made here is in flight waits for it ([ownerFrames]:
+        // asked about only if the claim is refused).
+        scope.launch {
+            bus.events.collect { ev ->
+                if (ev.type != com.domovoi.app.net.DEVICE_OWNER_CHANGED_EVENT) return@collect
+                val active = prefs.serverUrl.value
+                val held = prefs.deviceOwnerFor(active)?.id
+                if (!com.domovoi.app.net.ownerFrameNeedsAsk(ev.type, ev.payload, ev.server, active, prefs.deviceId, held)) return@collect
+                if (!ownerFrames.frame()) return@collect
+                prefs.personScope.invalidate()
+                askWhoseAgain()
+            }
+        }
+        // Claim approval's frames (ids only, top level): this phone's own
+        // request was answered (read it now); a person's requests changed
+        // (their devices' cards read again); someone asked to replace this
+        // phone's key (it may say no).
+        scope.launch {
+            bus.events.collect { ev ->
+                if (ev.type !in com.domovoi.app.net.CLAIM_EVENTS) return@collect
+                if (!com.domovoi.app.net.sameServer(ev.server, prefs.serverUrl.value)) return@collect
+                when (val ce = com.domovoi.app.net.claimEvent(ev.type, ev.frame)) {
+                    is com.domovoi.app.net.ClaimEvent.Answered -> {
+                        keyReplaceAsks.value = keyReplaceAsks.value - ce.requestId
+                        if (ce.deviceId == prefs.deviceId && claimAsk.isMine(ce.requestId)) claimAsk.poll()
+                    }
+                    is com.domovoi.app.net.ClaimEvent.RequestChanged -> claimRequestEvents.tryEmit(ce)
+                    is com.domovoi.app.net.ClaimEvent.KeyReplaceRequested ->
+                        if (ce.deviceId == prefs.deviceId && !claimAsk.isMine(ce.requestId) && prefs.holdsDeviceKey(prefs.serverUrl.value) &&
+                            ce.requestId !in keyReplaceAsks.value
+                        ) {
+                            keyReplaceAsks.value = keyReplaceAsks.value + ce.requestId
+                        }
+                    null -> {}
+                }
+            }
+        }
+        // A `device_key` ask this phone still holds a key for (the app was
+        // closed while it waited): read it again, and wait on.
+        scope.launch {
+            val server = prefs.serverUrl.value
+            if (server.isNotBlank() && prefs.pendingDeviceKeyFor(server) != null) {
+                runCatching { claimAsk.resumeDeviceKey(server, prefs.keyPendingAt(server)?.personName.orEmpty()) }
+            }
+        }
         scope.launch {
             bus.events.collect { ev ->
                 if (ev.type != com.domovoi.app.player.CoverArt.COVER_CHANGED_EVENT) return@collect
@@ -313,6 +527,165 @@ class AppContainer(context: Context) {
                 if (moved.isNotEmpty()) player.coversChanged()
             }
         }
+    }
+
+    /**
+     * The per-person caches that live outside the screens, cleared when who
+     * the phone is changes (net/PersonScope.kt). Runs on the thread that
+     * made the change, before it returns; disk goes on a background thread.
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class) // the disk cache's clear()
+    private fun clearPersonCaches(context: Context) {
+        // Away chat: the link opened as the old identity, the pictures held
+        // from its chats, and the AI-off notice it heard (away/AwayLinks.kt).
+        com.domovoi.app.away.AwayLinks.stopAll()
+        // A chat something asked Chat to open (a help notification's tap,
+        // Files' "ask about this"): the previous person's thread.
+        pendingChatThread.value = null
+        if (pendingChat.value?.place == com.domovoi.app.ui.screens.chat.ChatPlaceKind.Server.key) pendingChat.value = null
+        // The state socket was opened as the old identity.
+        bus.identityChanged()
+        // Help notifications name (and open) the previous person's chats.
+        com.domovoi.app.alerts.HelpNotifier.withdrawAll(context)
+        // Pictures read with the old identity (a private chat's photos, a
+        // person's files) stay in Coil's memory and disk caches by URL.
+        val images = runCatching { coil.Coil.imageLoader(context) }.getOrNull()
+        runCatching { images?.memoryCache?.clear() }
+        diskClear = scope.launch(Dispatchers.IO) {
+            runCatching { images?.diskCache?.clear() }
+            com.domovoi.app.net.PersonFiles.clear(context.cacheDir)
+        }
+    }
+
+    /** Whether the phone holds on-phone chats (assistant/PhoneChats.kt):
+     *  the question a person changing whose this phone is gets asked. */
+    suspend fun phoneChatsHeld(): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { com.domovoi.app.assistant.PhoneChats.held(appContext.filesDir) }.getOrDefault(false) }
+
+    /**
+     * Delete every on-phone chat for good: ONLY when a person at the phone
+     * changed whose it is and answered "Delete" (ThisPhone's claimHere).
+     * Never on a change nobody here made (an admin, the house's event).
+     */
+    suspend fun deletePhoneChats() {
+        // The assistant's own clear, when it is up, so what it shows goes too.
+        if (assistantLazy.isInitialized()) runCatching { assistant.clearAll() }
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { com.domovoi.app.assistant.PhoneChats.deleteAll(appContext.filesDir) }
+        }
+    }
+
+    /** A claim made here ended: when it was refused and the house said
+     *  meanwhile that whose this phone is changed, ask now. */
+    fun claimEnded(refused: Boolean) {
+        if (ownerFrames.claimEnded(refused)) {
+            prefs.personScope.invalidate()
+            askWhoseAgain()
+        }
+    }
+
+    /** Register again to hear whose this phone is now, retried a few times
+     *  ([com.domovoi.app.net.OWNER_ASK_RETRY_MS]) when it fails. */
+    fun askWhoseAgain() {
+        scope.launch {
+            com.domovoi.app.net.withRetries(com.domovoi.app.net.OWNER_ASK_RETRY_MS) {
+                com.domovoi.app.net.registerDevice(this@AppContainer) != null
+            }
+        }
+    }
+
+    /** The last disk clear on its way ([clearPersonCaches]). */
+    @Volatile
+    private var diskClear: kotlinx.coroutines.Job? = null
+
+    /**
+     * The blocking refresh (owner decision core-0133; net/PersonScope.kt
+     * PersonRefresh): its words while it runs, which the shell draws over
+     * everything, taking every touch and the back button, until every
+     * screen and cache is rebuilt for the new state.
+     */
+    private val personRefresh by lazy {
+        com.domovoi.app.net.PersonRefresh(
+            prefs.personScope,
+            launch = { block -> scope.launch { block() } },
+            settle = { player.settleForPersonChange() },
+        ) {
+            rebuildForPerson()
+        }
+    }
+    val identityRefresh: kotlinx.coroutines.flow.StateFlow<String?> get() = personRefresh.line
+
+    /**
+     * "Not me", or claiming this phone for someone else, made on this phone
+     * ([name]: whose it was): the blocking screen goes up FIRST, [change]
+     * runs (the claim), and when it changed who the phone is, everything is
+     * rebuilt before the screen comes down. Run it in [scope]: the screens
+     * behind it are rebuilt, and a screen's own scope would be cancelled
+     * with them.
+     */
+    suspend fun <T> refreshForPerson(name: String, change: suspend () -> T): T = personRefresh.around(name, change)
+
+    /**
+     * Behind the blocking screen, after the identity clear (which already
+     * dropped every cache in memory, the screens' state, away chat, the
+     * socket and the help notifications): what the phone queued from the
+     * server as the person goes from the player and its media session, the
+     * disk caches finish going, and the rebuilt screens get time to compose
+     * and start their reads under the new state.
+     */
+    private suspend fun rebuildForPerson() {
+        kotlinx.coroutines.withContext(Dispatchers.Main) { runCatching { player.personChanged() } }
+        // The person's name the phone chat's prompt kept (data/HouseholdNames.kt).
+        runCatching { householdNames.forgetListener(prefs.serverUrl.value) }
+        // Bounded: a slow disk must not hold the blocking screen up for good.
+        kotlinx.coroutines.withTimeoutOrNull(DISK_CLEAR_WAIT_MS) { diskClear?.join() }
+        kotlinx.coroutines.delay(REBUILD_SETTLE_MS)
+    }
+
+    /**
+     * Chat from away (1.5.0, away/): the house's chats over its away onion
+     * while the phone is off the home network. Tor (Arti: ArtiTransport) runs only
+     * while the chat screen holds this, and stops shortly after
+     * (AwaySession). A connect that met silence, or a house that said
+     * revoked / away_off, asks `GET /api/away/status` the next time the
+     * phone is home (AWAY-CHAT-WIRE §8 item 8).
+     */
+    val away: com.domovoi.app.away.AwaySession by lazy {
+        com.domovoi.app.away.AwaySession(
+            transport = com.domovoi.app.away.ArtiTransport(appContext),
+            enrolment = { prefs.awayEnrolmentFor(prefs.serverUrl.value) },
+            version = BuildConfig.VERSION_NAME,
+            scope = scope,
+            onSilence = { code ->
+                val server = prefs.serverUrl.value
+                prefs.setAwayRecheck(server, true)
+                when (code) {
+                    "revoked" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.NOT_SET_UP)
+                    "away_off" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.AWAY_OFF)
+                }
+            },
+            onReady = { prefs.setAwayState(prefs.serverUrl.value, "ready") },
+        )
+    }
+
+    /** Away chat's setup calls for the active server (away/AwayEnroll.kt). */
+    fun awayHttp(): com.domovoi.app.away.AwayHttp =
+        com.domovoi.app.away.ApiAwayHttp(api, prefs.serverUrl.value, prefs.deviceId)
+
+    /** What [server]'s signed away answers are checked against (R7-TOR-1):
+     *  this phone's device id there and the server identity it pinned. */
+    fun awayTrust(server: String = prefs.serverUrl.value): com.domovoi.app.away.AwayTrust =
+        com.domovoi.app.away.AwayTrust(prefs.deviceIdFor(server), prefs.pinForServer(server)?.public_key)
+
+    /** A server just paired on this phone, or someone just claimed it as
+     *  theirs ("this is me", core-0092): the shell offers away chat once for
+     *  it (ui/screens/settings/AwayChatCard.kt). Carries the server's address. */
+    val awayOffer = MutableStateFlow<String?>(null)
+
+    /** Someone claimed this phone at [server]: offer chat from away, unless
+     *  it is set up there already (awayOfferOnClaim). */
+    fun offerAwayAfterClaim(server: String) {
+        if (com.domovoi.app.ui.screens.settings.awayOfferOnClaim(prefs.holdsAway(server))) awayOffer.value = server
     }
 
     /** Developer options (data/DeveloperOptions.kt): the benchmark and the
@@ -449,6 +822,13 @@ class AppContainer(context: Context) {
      *  no redirects. Built on first use. */
     val reportUpload: ReportUpload by lazy { ReportUpload(api.http) }
 }
+
+/** How long the blocking refresh stays up after the clear, at least: the
+ *  rebuilt screens compose and start reading under it. */
+private const val REBUILD_SETTLE_MS = 800L
+
+/** The longest the blocking refresh waits for the disk caches to go. */
+private const val DISK_CLEAR_WAIT_MS = 5_000L
 
 val LocalApp = staticCompositionLocalOf<AppContainer> {
     error("AppContainer not provided")

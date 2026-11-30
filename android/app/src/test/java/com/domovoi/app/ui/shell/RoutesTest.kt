@@ -361,11 +361,10 @@ class RoutesTest {
     }
 
     /**
-     * Chat needs one place to chat in. A server whose AI is off
-     * (`features.ai` false, the AI-optional switch) offers no server chat;
-     * with the engine on the phone Chat stays, for the phone's chats, and
-     * without it Chat is on no launcher. A server that says nothing about AI
-     * (older) counts as on.
+     * Chat needs one place to chat in, and the home server is always one:
+     * with its AI off (`features.ai` false, the AI-optional switch) its chat
+     * still runs house commands and says AI is off at the top (core-0100 /
+     * core-0103). A server that says nothing about AI (older) counts as on.
      */
     @Test fun chatStaysWhileOnePlaceWorks() {
         val aiOff = Capabilities(features = mapOf(FEATURE_AI to false))
@@ -374,7 +373,7 @@ class RoutesTest {
         assertTrue(aiOn.aiEnabled)
         assertFalse(aiOff.aiEnabled)
         assertTrue(chatAvailable(aiOff, phoneCanChat = true))
-        assertFalse(chatAvailable(aiOff, phoneCanChat = false))
+        assertTrue(chatAvailable(aiOff, phoneCanChat = false))
         assertTrue(chatAvailable(aiOn, phoneCanChat = false))
 
         onDeviceAssistant = { true }
@@ -384,9 +383,9 @@ class RoutesTest {
         onDeviceAssistant = { false }
         assertTrue(Route.Chat.visibleWith(Capabilities.EMPTY))
         assertTrue(Route.Chat.visibleWith(aiOn))
-        assertFalse(Route.Chat.visibleWith(aiOff))
-        assertFalse(Route.Chat in everythingTiles(aiOff, shared = false, bar = listOf(Route.Home)))
-        assertEquals(listOf(Route.Home, Route.Music, Route.Videos), PhoneBar.routes(null, aiOff, shared = false))
+        assertTrue(Route.Chat.visibleWith(aiOff))
+        assertTrue(Route.Chat in everythingTiles(aiOff, shared = false, bar = listOf(Route.Home)))
+        assertEquals(PhoneBar.routes(null, aiOn, shared = false), PhoneBar.routes(null, aiOff, shared = false))
     }
 
     /** Books saved on the phone play with no server: the local shell gets
@@ -411,8 +410,8 @@ class RoutesTest {
     }
 
     /** Review round 1: a 64-bit phone under the memory floor can't chat on
-     *  itself, so it adds no Chat of its own: none in the local shell, and
-     *  none in the workspace while the server's AI is off. */
+     *  itself, so it adds no Chat of its own in the local shell. The
+     *  workspace keeps the house's Chat even with its AI off (core-0100). */
     @Test fun aPhoneThatCannotRunTheModelAddsNoChat() {
         val small = com.domovoi.app.assistant.PhoneMemory(6L shl 30, lowRamDevice = false)
         val big = com.domovoi.app.assistant.PhoneMemory(8L shl 30, lowRamDevice = false)
@@ -423,7 +422,7 @@ class RoutesTest {
         // The hook is that whole answer (engine and memory): false here.
         onDeviceAssistant = { false }
         assertEquals(listOf(Route.Music, Route.Videos, Route.Files), localTabs())
-        assertFalse(Route.Chat.visibleWith(Capabilities(features = mapOf(FEATURE_AI to false))))
+        assertTrue(Route.Chat.visibleWith(Capabilities(features = mapOf(FEATURE_AI to false))))
         assertTrue(Route.Chat.visibleWith(Capabilities.EMPTY))
     }
 }

@@ -62,11 +62,17 @@ class PhoneVoiceKit(
         private set
 
     override suspend fun detector(): SpeechDetector = lock.withLock {
-        vad ?: withContext(Dispatchers.IO) { SherpaSpeechDetector.from(store) }.also { vad = it }
+        vad ?: withContext(Dispatchers.IO) {
+            store.requireVerified(ModelCatalog.sileroVad)
+            SherpaSpeechDetector.from(store)
+        }.also { vad = it }
     }
 
     override suspend fun recognizer(): SpeechToText = lock.withLock {
-        recognizerOpen ?: withContext(Dispatchers.IO) { SherpaSpeechToText.from(store, stt) }.also { recognizerOpen = it }
+        recognizerOpen ?: withContext(Dispatchers.IO) {
+            store.requireVerified(stt)
+            SherpaSpeechToText.from(store, stt)
+        }.also { recognizerOpen = it }
     }
 
     override suspend fun speech(): SpeechOut = lock.withLock {

@@ -722,12 +722,20 @@ final class HomeModelTests: XCTestCase {
     /// Local midnight rolls the window with nothing watching for it: the
     /// window is the read's key and the tick advances at least every 30 s, so
     /// the day turning is noticed by a clock that is already running.
+    ///
+    /// Independent of the machine's zone and speed: the rig gives the model
+    /// UTC (`timeZone:`), and every instant here is a UTC one. The socket is
+    /// **live**, so the poll loop never starts: its wait is also 30 s, so with
+    /// 30 s waits passed through it applied `.pollTick` in a tight loop, and
+    /// `appliedTriggers` (the last 64) lost `.dayRolledOver` before the
+    /// assertion below on a machine that ran it fast enough. Only the tick
+    /// loop passes through now; the health loop's 60 s wait parks.
     func testTheCalendarWindowRollsOverWhenTheDayTurns() async {
         answerEveryPath()
         let wall = Shared<Int64>(isoMs("2026-10-29T23:59:00Z")!)
         let waits = Waits()
-        waits.passThrough.set([30_000])
-        let (model, _, _, _) = rig(waits: waits, wall: wall)
+        waits.passThrough.set([HomeClock.tickPeriodMs(counting: false)])
+        let (model, _, _, _) = rig(waits: waits, wall: wall, liveNow: Shared(true))
         let before = model.calendarWindowStart
         XCTAssertEqual(isoMs("2026-10-29T00:00:00Z"), before)
 

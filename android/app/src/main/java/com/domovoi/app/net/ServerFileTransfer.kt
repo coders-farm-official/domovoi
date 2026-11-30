@@ -173,10 +173,25 @@ internal object ServerFileTransfer {
             // One file at a time is ever being looked at: the last ones go.
             root.listFiles()?.forEach { it.deleteRecursively() }
             val dir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
-            val out = File(dir, fileName)
+            val out = cacheTarget(dir, fileName)
             get(app, path) { input -> out.outputStream().use { input.copyTo(it) } }
             out
         }
+
+    /**
+     * Where an opened file named [fileName] is written inside [dir]: the name
+     * scrubbed to a plain file name ([saveName]), and refused unless the file
+     * lands directly in [dir]. The name may be the server's (a picture's name
+     * from the house): `../../files/datastore/…` must never reach the app's
+     * own data (R7-APP3-1). Pure but for resolving the paths.
+     */
+    internal fun cacheTarget(dir: File, fileName: String): File {
+        val out = File(dir, saveName(fileName, isDir = false))
+        if (out.canonicalFile.parentFile != dir.canonicalFile) {
+            throw IOException("refused a file name that leaves its folder")
+        }
+        return out
+    }
 
     private fun uniqueFile(dir: File, name: String): File {
         var f = File(dir, name)

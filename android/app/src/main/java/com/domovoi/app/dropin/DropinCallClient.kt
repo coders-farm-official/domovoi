@@ -144,12 +144,10 @@ class DropinCallClient(
     }
 
     private suspend fun resolveWsUrl(roomId: String): String {
+        val server = prefs.serverUrl.value
         val info = api.get("/api/satellites/${encComponent(roomId)}/dropin/phone-info").jsonObject
-        val webHost = URI(prefs.serverUrl.value).host ?: "localhost"
-        val host = info["domovoi_host"]?.jsonPrimitive?.contentOrNull ?: webHost
-        val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
-        val scheme = if (prefs.serverUrl.value.startsWith("https")) "wss" else "ws"
-        return "$scheme://$host:$port/v1/dropin/${encComponent(roomId)}?phone_id=${encComponent(prefs.deviceId)}"
+        return dropinSocketUrl(server, info, roomId, prefs.deviceId)
+            ?: throw java.io.IOException("the server named another address for the call")
     }
 
     private fun startPlayback() {
@@ -253,4 +251,20 @@ class DropinCallClient(
         "disabled" -> "drop-in is turned off in settings"
         else -> "refused: $code"
     }
+}
+
+/**
+ * The drop-in socket's address from the house's `phone-info` answer [info]:
+ * the core's port on the saved server's OWN host, always. The answer's
+ * `domovoi_host` is never followed (R7-APP3-5: the call, the phone's id and
+ * its audio never go wherever an answer points), and never a reason to
+ * refuse either: a house whose DOMOVOI_URL names its LAN address while the
+ * phone saved its host name is the same house (core-0191 Low).
+ */
+internal fun dropinSocketUrl(serverUrl: String, info: kotlinx.serialization.json.JsonObject, roomId: String, deviceId: String): String? {
+    val savedHost = runCatching { URI(serverUrl.trim()).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
+    if (port !in 1..65535) return null
+    val scheme = if (serverUrl.trim().startsWith("https", ignoreCase = true)) "wss" else "ws"
+    return "$scheme://$savedHost:$port/v1/dropin/${encComponent(roomId)}?phone_id=${encComponent(deviceId)}"
 }

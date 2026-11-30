@@ -545,9 +545,9 @@ final class ManualRulesTests: XCTestCase {
         )
         let chat = ManualRoute(dashboard: "#chat", app: ManualAppRoute(screen: "Chat"))
         XCTAssertTrue(manualRouteOpens(chat, visible))
-        XCTAssertFalse(
+        XCTAssertTrue(
             manualRouteOpens(chat, aiOff),
-            "with the house's AI off and no engine on this phone, a Chat link would land on Home"
+            "with the house's AI off Chat stays (1.5.0): typed chat still runs house commands"
         )
         let stations = ManualRoute(app: ManualAppRoute(screen: "Stations"))
         XCTAssertFalse(

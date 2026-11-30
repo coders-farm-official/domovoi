@@ -27,4 +27,12 @@ class HouseholdNamesTest {
         names.recordListener(home, "3", null)
         assertEquals("Alex Morgan", names.listenerName(home, "3"))
     }
+
+    @Test fun notMeForgetsTheKeptNameOnThatServerOnly() {
+        names.recordListener(home, "3", "Alex Morgan")
+        names.recordListener("http://192.168.1.30:6369", "4", "Sam")
+        names.forgetListener(home)
+        assertEquals(null, names.listenerName(home, "3"))
+        assertEquals("Sam", names.listenerName("http://192.168.1.30:6369", "4"))
+    }
 }

@@ -26,6 +26,7 @@ fun ConfirmDialog(
     destructive: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    dismissLabel: String = "cancel",
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -38,7 +39,7 @@ fun ConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("cancel", color = Domovoi.colors.fgMuted) }
+            TextButton(onClick = onDismiss) { Text(dismissLabel, color = Domovoi.colors.fgMuted) }
         },
     )
 }

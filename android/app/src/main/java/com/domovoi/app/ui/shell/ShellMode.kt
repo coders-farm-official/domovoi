@@ -143,6 +143,17 @@ internal sealed interface ServerChoice {
 
 internal val ServerChoice.enabled: Boolean get() = this is ServerChoice.Available
 
+/**
+ * Whether the phone is off the home network, for chat from away: nothing
+ * answered at the saved address, or something else did. Not while the
+ * server is still being looked for (R7-TOR-10): it may answer in a moment,
+ * and Tor must not start at home meanwhile (the iPhone, too, counts only
+ * "out of reach" as away). Not when the web answers without its core
+ * either: that is home.
+ */
+internal val ServerChoice.offHome: Boolean
+    get() = this is ServerChoice.Unreachable || this is ServerChoice.NotOurs
+
 internal fun serverChoice(
     serverUrl: String,
     label: String,
