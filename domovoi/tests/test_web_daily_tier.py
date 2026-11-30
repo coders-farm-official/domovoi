@@ -166,6 +166,11 @@ ADMIN_TIER = [
     ("POST", "/api/music/library-tools/review/{track_id}/apply"),
     ("POST", "/api/music/library-tools/review/{track_id}/skip"),
     ("POST", "/api/music/library-tools/cover-art/{track_id}/undo"),
+    # the one-off names repair from the cover check: it writes into files.
+    ("POST", "/api/music/library-tools/cover-art/names/preview"),
+    ("POST", "/api/music/library-tools/cover-art/names"),
+    ("POST", "/api/music/library-tools/cover-art/names/undo-run"),
+    ("POST", "/api/music/library-tools/cover-art/names/{track_id}/undo"),
     ("POST", "/api/satellites/{room_id}/restart"),
     ("POST", "/api/satellites/{room_id}/display"),
     ("POST", "/api/satellites/{room_id}/voice"),

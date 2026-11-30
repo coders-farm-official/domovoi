@@ -1,8 +1,10 @@
 """Putting a front cover into a music file, and taking it out again (V058).
 
 The one place Domovoi changes a music file. Used by the Cover Art Archive
-worker (``domovoi/workers/library_cover_art.py``) to write a cover, and by
-the dashboard's **Undo** to put a file back as it was. Domovoi's tag
+worker (``domovoi/workers/library_cover_art.py``) to write a cover, by
+the dashboard's **Undo** to put a file back as it was, and by the one-off
+names repair (``domovoi/cover_art_names.py``), which goes through the same
+verified copy and rename. Domovoi's tag
 library only reads (``domovoi.media_tags``; mutagen is GPL and not used),
 so this writes the two formats whose structure lets a picture be swapped
 without touching anything else, from the format specifications:
@@ -657,10 +659,14 @@ def _put_back(path: Path, raw: bytes, written_len: int, audio_hash: str) -> None
 
 
 def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before: tuple[int, int],
-                  expect_cover: bytes | None, *, head: bytes | None = None) -> tuple[int, int]:
+                  expect_cover: bytes | None, *, head: bytes | None = None,
+                  expect_names: tuple[str | None, str | None, str | None] | None = None,
+                  ) -> tuple[int, int]:
     """Write ``frames`` as the file's tag / metadata (or, with ``head``,
     exactly those bytes: Undo's whole original tag) through a verified copy
-    and an atomic rename; returns the new (size, mtime_ns)."""
+    and an atomic rename; returns the new (size, mtime_ns). The library's
+    reader must find the same title, artist and album after as before, or
+    ``expect_names`` when given (the names repair, ``cover_art_names``)."""
     from domovoi import media_tags
 
     exact = head is not None
@@ -696,8 +702,9 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
             except CoverWriteSkipped as e:
                 raise CoverWriteSkipped(f"{e}; the file was left as it was") from e
             # A second opinion: the library's own reader must find the same
-            # title, artist and album in the copy as in the file.
-            if _names(before) != _names(after):
+            # title, artist and album in the copy as in the file (or the
+            # names a repair means to write).
+            if (expect_names if expect_names is not None else _names(before)) != _names(after):
                 raise CoverWriteSkipped("the written copy's names read differently; "
                                         "the file was left as it was")
         if expect_cover is not None and current_cover(tmp, parsed.kind) != expect_cover:
@@ -721,7 +728,7 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
                 raise
             except Exception as e:  # noqa: BLE001
                 raise CoverWriteSkipped("the written file's tags don't read") from e
-            if _names(before) != _names(now):
+            if (expect_names if expect_names is not None else _names(before)) != _names(now):
                 raise CoverWriteSkipped("the written file's names read differently")
         except CoverWriteSkipped as e:
             _put_back(path, parsed.raw, len(head), audio_hash)

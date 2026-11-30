@@ -34,21 +34,29 @@ wrote).
 * ``POST /api/music/library-tools/cover-art/check``, ``GET .../cover-art/check``
   — the read-only check of the files Domovoi wrote a cover into, as one
   background job (``domovoi/cover_art_check.py``); it changes nothing.
+* ``POST /api/music/library-tools/cover-art/names/preview``, ``POST
+  .../cover-art/names``, ``GET .../cover-art/names``, ``POST
+  .../cover-art/names/{track_id}/undo``, ``POST .../cover-art/names/undo-run``
+  — a one-off repair from the check's list: the library's title, artist and
+  album appended into the ticked MP3 files that lack them
+  (``domovoi/cover_art_names.py``), as one paced job, with Undo per file
+  and per run. No setting writes names into files in general.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
-from domovoi import cover_art_check, cover_art_writer, library_cover_version, library_trash
+from domovoi import cover_art_check, cover_art_names, cover_art_writer, library_cover_version, library_trash
 from domovoi import library_duplicates as dups
 from domovoi import library_file_ids as _library_file_ids  # noqa: F401 — the indexer's lazy import (restore)
 from domovoi import library_playlists_import as _playlists_import  # noqa: F401 — preloaded for the guard
@@ -545,6 +553,222 @@ async def cover_art_check_status() -> dict[str, Any]:
     """The cover-art check job: ``{state, done, total, started_at,
     finished_at, result, error}`` (``result`` once ``done``)."""
     return _check_job.view()
+
+
+# ─── Names back into files: the one-off repair (cover_art_names) ─────────
+
+
+class NamesBody(BaseModel):
+    track_ids: list[int] = Field(..., min_length=1, max_length=cover_art_names.MAX_FILES)
+
+
+_RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
+
+
+class NamesUndoRunBody(BaseModel):
+    run_id: str = Field(..., min_length=32, max_length=32)
+
+    @field_validator("run_id")
+    @classmethod
+    def _run_id(cls, v: str) -> str:
+        if not _RUN_ID.match(v):
+            raise ValueError("not a run id")
+        return v
+
+
+class _NamesJob:
+    """The one names job of this process: a repair run (``write``) or the
+    undo of a whole run (``undo``). A second ``POST`` while one runs
+    answers with the running one."""
+
+    def __init__(self) -> None:
+        self.state = "idle"            # idle | running | done | failed
+        self.kind: str | None = None   # write | undo
+        self.run_id: str | None = None
+        self.done = 0
+        self.total = 0
+        self.started_at: float | None = None
+        self.finished_at: float | None = None
+        self.results: list[dict[str, Any]] = []
+        self.error: str | None = None
+        self.task: Any = None
+
+    def view(self) -> dict[str, Any]:
+        counts: dict[str, int] = {}
+        for r in self.results:
+            counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
+        return {"state": self.state, "kind": self.kind, "run_id": self.run_id,
+                "done": self.done, "total": self.total,
+                "started_at": self.started_at, "finished_at": self.finished_at,
+                "counts": counts, "results": self.results, "error": self.error}
+
+
+_names_job = _NamesJob()
+
+
+async def _names_pause() -> None:
+    """The pause between two files of a run."""
+    await anyio.sleep(cover_art_names.PACE_SEC)
+
+
+async def _names_one(f: dict[str, Any], row: Any, run_id: str) -> dict[str, Any]:
+    out = {"track_id": f["track_id"], "path": f["path"], "fields": []}
+    if row is None:
+        return {**out, "outcome": "skipped", "reason": "the song isn't in the library any more"}
+    library = {"title": row.title, "artist": row.artist, "album": row.album}
+    if any(cover_art_names.clean_value(library[n]) != v for n, v in f["names"].items()):
+        return {**out, "outcome": "skipped", "reason": "the library's names changed since the check"}
+    snap = cover_art_names.names_snapshot_path(f["track_id"], row.file_path)
+    try:
+        res = await anyio.to_thread.run_sync(lambda: cover_art_names.put_names(
+            Path(row.file_path), f["names"], snapshot_path=snap, run_id=run_id,
+            track_id=f["track_id"]))
+    except cover_art_writer.CoverWriteSkipped as e:
+        return {**out, "outcome": "skipped", "reason": str(e)}
+    except OSError as e:
+        return {**out, "outcome": "failed", "reason": f"couldn't change the file: {e.strerror or e}"}
+    return {**out, "outcome": "written", "fields": res.fields}
+
+
+async def _run_names(job: _NamesJob, files: list[dict[str, Any]]) -> None:
+    import time
+
+    try:
+        ids = [f["track_id"] for f in files]
+        async with session_scope() as s:
+            rows = {int(r.id): r for r in (await s.execute(text(
+                "SELECT id, file_path, title, artist, album FROM library_tracks WHERE id = ANY(:ids)"
+            ), {"ids": ids})).all()}
+        for i, f in enumerate(files):
+            if i:
+                await _names_pause()
+            job.results.append(await _names_one(f, rows.get(f["track_id"]), job.run_id or ""))
+            job.done = i + 1
+        job.state = "done"
+    except Exception as e:  # noqa: BLE001 — reported on the job, never raised into the loop
+        log.warning("cover-art names run failed: %s", type(e).__name__)
+        job.error = "the run couldn't finish; see the web log"
+        job.state = "failed"
+    finally:
+        job.finished_at = time.time()
+
+
+async def _run_names_undo(job: _NamesJob, snaps: list[tuple[Path, dict[str, Any]]]) -> None:
+    import time
+
+    try:
+        for i, (p, snap) in enumerate(snaps):
+            if i:
+                await _names_pause()
+            tid = int(snap.get("track_id") or 0)
+            out = {"track_id": tid, "path": _rel(str(snap.get("file_path"))), "fields": []}
+            try:
+                fields = await anyio.to_thread.run_sync(
+                    cover_art_names.undo_names, Path(str(snap.get("file_path"))), p)
+                out.update(outcome="undone", fields=fields)
+            except cover_art_writer.CoverWriteSkipped as e:
+                out.update(outcome="skipped", reason=str(e))
+            except OSError as e:
+                out.update(outcome="failed", reason=f"couldn't change the file: {e.strerror or e}")
+            job.results.append(out)
+            job.done = i + 1
+        job.state = "done"
+    except Exception as e:  # noqa: BLE001
+        log.warning("cover-art names undo failed: %s", type(e).__name__)
+        job.error = "the undo couldn't finish; see the web log"
+        job.state = "failed"
+    finally:
+        job.finished_at = time.time()
+
+
+def _start_names_job(kind: str, run_id: str, total: int, coro_fn: Any) -> dict[str, Any]:
+    import asyncio
+    import time
+
+    job = _names_job
+    job.state, job.kind, job.run_id = "running", kind, run_id
+    job.done, job.total, job.results, job.error = 0, total, [], None
+    job.started_at, job.finished_at = time.time(), None
+    job.task = asyncio.create_task(coro_fn(job), name=f"cover-art-names-{kind}")
+    return job.view()
+
+
+def _checked_result() -> dict[str, Any]:
+    if _check_job.state != "done" or not _check_job.result:
+        raise HTTPException(status_code=409, detail="run Check files first; names are put back "
+                                                    "only from its list")
+    return _check_job.result
+
+
+@router.post("/cover-art/names/preview", dependencies=ADMIN)
+async def preview_cover_art_names(body: NamesBody) -> dict[str, Any]:
+    """What putting names back into the ticked files would write, from the
+    check's list (``domovoi/cover_art_names.py``, ``plan``): every file and
+    its names, counts per folder, per group and in total, and the files
+    left out with a reason. Changes nothing."""
+    return cover_art_names.plan(_checked_result(), body.track_ids)
+
+
+@router.post("/cover-art/names", dependencies=ADMIN)
+async def start_cover_art_names(body: NamesBody) -> dict[str, Any]:
+    """Put the library's title, artist and album back into the ticked MP3
+    files the check listed (a one-off repair; ``domovoi/cover_art_names.py``):
+    appended, never replacing a frame, verified, with Undo. One paced job
+    at a time: while one runs, this answers with it."""
+    import uuid
+
+    if _names_job.state == "running":
+        return _names_job.view()
+    p = cover_art_names.plan(_checked_result(), body.track_ids)
+    if not p["files"]:
+        raise HTTPException(status_code=400, detail="none of those files has a name to put back")
+    files = p["files"]
+    return _start_names_job("write", uuid.uuid4().hex, len(files),
+                            lambda job: _run_names(job, files))
+
+
+@router.get("/cover-art/names", dependencies=READ)
+async def cover_art_names_status() -> dict[str, Any]:
+    """The names job (``{state, kind, run_id, done, total, counts,
+    results, ...}``) and every run so far (``runs``: ``{run_id, at, files,
+    undone}``, newest first)."""
+    runs = await anyio.to_thread.run_sync(cover_art_names.list_runs)
+    return {"job": _names_job.view(), "runs": runs}
+
+
+@router.post("/cover-art/names/undo-run", dependencies=ADMIN)
+async def undo_cover_art_names_run(body: NamesUndoRunBody) -> dict[str, Any]:
+    """Take the names one run added out of its files again, as one paced
+    job (each file as :func:`undo_cover_art_names` does it)."""
+    if _names_job.state == "running":
+        return _names_job.view()
+    snaps = [x for x in await anyio.to_thread.run_sync(cover_art_names.run_snapshots, body.run_id)
+             if not x[1].get("undone")]
+    if not snaps:
+        raise HTTPException(status_code=404, detail="nothing from that run is left to undo")
+    return _start_names_job("undo", body.run_id, len(snaps),
+                            lambda job: _run_names_undo(job, snaps))
+
+
+@router.post("/cover-art/names/{track_id}/undo", dependencies=ADMIN)
+async def undo_cover_art_names(track_id: int) -> dict[str, Any]:
+    """Take the names the repair added out of one file: its tag as it was
+    before, when nobody changed it since; else only the added frames."""
+    async with session_scope() as s:
+        r = (await s.execute(text("SELECT file_path FROM library_tracks WHERE id = :id"),
+                             {"id": track_id})).first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="that song isn't in the library")
+    snap = cover_art_names.names_snapshot_path(track_id, r.file_path)
+    if not snap.is_file():
+        raise HTTPException(status_code=404, detail="Domovoi put no names into that file")
+    try:
+        fields = await anyio.to_thread.run_sync(cover_art_names.undo_names, Path(r.file_path), snap)
+    except cover_art_writer.CoverWriteSkipped as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except OSError as e:
+        raise HTTPException(status_code=409, detail=f"couldn't change the file: {e.strerror or e}") from e
+    return {"undone": True, "track_id": track_id, "fields": fields}
 
 
 @router.post("/cover-art/{track_id}/undo", dependencies=ADMIN)

@@ -36,9 +36,28 @@ a way that would otherwise get reported as a bug.
   Lost lyrics, ReplayGain, chapters, comments or track numbers from a
   write before this version can't be detected: Domovoi never kept them,
   so only a backup shows whether a file had them. Domovoi's old snapshots
-  hold only the pictures it replaced, so it can't put lost frames back
-  itself: restore those files from a backup, or type the listed names
-  back in with a tag editor.
+  hold only the pictures it replaced, so it can't put those frames back.
+- **Lost, or never there.** The library keeps no record of where a title,
+  artist or album came from (the tag, the file name or song recognition),
+  so the list is split by what Domovoi can prove: **Lost from the tag**,
+  **Never in the tag** (the file had no tag before Domovoi's write, or the
+  kept original tag lacked the name) and **Can't tell**, each with a count
+  and grouped by folder (folders open on demand). One line says which
+  snapshots exist instead of a line per file.
+- **Put names back (a one-off repair).** Tick files in the list (**Select
+  all**, a folder's box, or single rows) and press **Put names back**: one
+  confirmation lists every name per file, with counts per folder, per
+  group and in total, and says plainly when some names were never (or
+  maybe never) in the file's tag. It runs on the server as one paced job
+  with progress, appending only the missing title, artist and album
+  (nothing in a tag is replaced; a tag that doesn't read cleanly is
+  skipped; every write is verified and rolled back on any difference).
+  **Undo** per file and **Undo all from this run**. This is a repair from
+  the check only; Domovoi still keeps names in its database and has no
+  setting that writes tags. New routes: `POST
+  /api/music/library-tools/cover-art/names/preview`, `POST` / `GET
+  .../cover-art/names`, `POST .../cover-art/names/{track_id}/undo`, `POST
+  .../cover-art/names/undo-run` (admin).
 - **What is guaranteed now.** A file is written only when every byte of
   its tag reads one way only: four-character frame ids, every frame inside
   the tag, nothing but zero bytes after the last one, a tag size with no
