@@ -387,3 +387,22 @@ def test_a_bad_key_is_refused() -> None:
     h.receive(conn, {"t": "hello", "profile": {"id": "p-alex-0001", "name": "Alex"}, "key": "short"})
     assert "player key" in errors(conn)[-1]["message"] and conn.player is None
 
+
+
+def test_a_friend_joining_restarts_the_unstarted_table_timer() -> None:
+    """A friend who accepts an invite late joins a table that stays: their
+    join counts as a change, as a local join does, so the one-day sweep of
+    unstarted by-mail tables counts from the join."""
+    wall = Clock(1_700_000_000.0)
+    store = FakeStore()
+    h = make_hub(store, wall)
+    a = player(h, "p-alex-0001")
+    h.receive(a, {"t": "create", "game": "gofish", "mode": "mail"})
+    code = next(iter(h.rooms))
+    h.disconnect(a)
+    wall.t += hubmod.MAIL_LOBBY_SEC - 60
+    h.remote_join(code, "f0f0f0f0|p-sam-00001", "Sam", "#3d7fd9")
+    assert h.rooms[code].last_change_wall == wall.t
+    wall.t += 120
+    h.tick()
+    assert code in h.rooms

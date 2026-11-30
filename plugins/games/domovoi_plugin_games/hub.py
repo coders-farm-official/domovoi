@@ -819,6 +819,10 @@ class Hub:
         profile.id = rid
         self.profiles[rid] = profile
         room.seats.append(rid)
+        # A friend joining counts as a change, as a local join does: the
+        # one-day sweep of unstarted by-mail tables starts again from now.
+        room.last_change_wall = self.wall()
+        self._persist(room)
         self._push_room(room)
         self._broadcast_rooms()
 

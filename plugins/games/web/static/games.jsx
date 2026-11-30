@@ -233,7 +233,7 @@ function useHub(profile, onTaken) {
     };
     open();
     return () => { closed = true; clearTimeout(timer); if (wsRef.current) wsRef.current.close(); };
-  }, [profile && profile.id, profile && profile.name, profile && profile.color, token]);
+  }, [profile && profile.id, profile && profile.key, profile && profile.name, profile && profile.color, token]);
 
   const send = React.useCallback((msg) => {
     const ws = wsRef.current;
@@ -673,7 +673,10 @@ function RoomView({ hub }) {
 function GamesPage() {
   const profiles = useProfiles();
   const [editing, setEditing] = React.useState(!profiles.current);
-  const hub = useHub(editing ? null : profiles.current, profiles.reissue);
+  // The hub says another device holds this profile (its id is bound to
+  // that device's key): stop connecting and ask, never start over silently.
+  const [taken, setTaken] = React.useState(null);
+  const hub = useHub(editing || taken ? null : profiles.current, setTaken);
 
   React.useEffect(() => {
     if (!hub.error && !hub.notice) return undefined;
@@ -694,7 +697,18 @@ function GamesPage() {
         <div role="alert" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8,
              background: 'var(--err-soft)', color: 'var(--err-ink)', fontSize: 13 }}>{hub.error}</div>
       )}
-      {editing || !cur ? (
+      {taken && cur && !editing ? (
+        <div role="alert" style={{ padding: '14px 16px', borderRadius: 10, background: 'var(--bg-elev)',
+             border: '1px solid var(--border)', fontSize: 14, display: 'grid', gap: 10 }}>
+          <div style={{ fontWeight: 600 }}>{cur.name} is playing on another device</div>
+          <div>To play as the same player here, open Play on that device, choose profile, download it, then upload
+            it here. Or start fresh on this device: you keep the name and look, but not your seats at tables.</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button onClick={() => setTaken(null)}>try again</Button>
+            <Button onClick={() => { profiles.reissue(taken); setTaken(null); }}>start fresh here</Button>
+          </div>
+        </div>
+      ) : editing || !cur ? (
         <ProfileEditor profiles={profiles} onDone={() => setEditing(false)} />
       ) : hub.status === 'refused' ? (
         <Empty title="can't reach the games server"
