@@ -56,7 +56,7 @@ class PhoneDocJobTest {
 
     private val llm = CatalogModel(
         "test-llm", "Test LLM", ModelKind.LLM,
-        listOf(ModelFile("model.litertlm", "https://example.org/model.litertlm", 100, "0".repeat(64))),
+        listOf(ModelFile("model.litertlm", "https://example.org/model.litertlm", 100, zerosSha256(100))),
         "Apache-2.0", "https://example.org/license",
     )
 

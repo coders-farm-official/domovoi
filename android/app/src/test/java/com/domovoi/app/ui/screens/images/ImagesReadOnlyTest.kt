@@ -167,7 +167,7 @@ class ImagesReadOnlyTest {
         assertFalse(code.contains("ConfirmDialog"))
         assertFalse(code.contains("confirmDelete"))
         // The pictures still open, which is the whole point of the card.
-        assertTrue(code.contains("onOpen = { name ->"))
+        assertTrue(code.contains("onOpen = { name, path ->"))
         assertTrue(code.contains("ServerFileTransfer.open("))
     }
 

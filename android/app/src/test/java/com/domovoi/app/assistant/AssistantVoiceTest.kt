@@ -42,7 +42,7 @@ class AssistantVoiceTest {
     private val engines = CopyOnWriteArrayList<ScriptedEngine>()
 
     private fun model(id: String, kind: ModelKind) = CatalogModel(
-        id, id, kind, listOf(ModelFile("$id.bin", "https://example.org/$id.bin", 10, "0".repeat(64))),
+        id, id, kind, listOf(ModelFile("$id.bin", "https://example.org/$id.bin", 10, zerosSha256(10))),
         "MIT", "https://example.org/license",
     )
 

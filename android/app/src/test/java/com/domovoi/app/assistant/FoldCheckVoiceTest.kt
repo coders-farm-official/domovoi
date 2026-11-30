@@ -43,7 +43,7 @@ class FoldCheckVoiceTest {
     private val nowMs = ZonedDateTime.of(2026, 10, 21, 15, 42, 0, 0, la).toInstant().toEpochMilli()
 
     private fun model(id: String, kind: ModelKind) = CatalogModel(
-        id, id, kind, listOf(ModelFile("$id.bin", "https://example.org/$id.bin", 10, "0".repeat(64))),
+        id, id, kind, listOf(ModelFile("$id.bin", "https://example.org/$id.bin", 10, zerosSha256(10))),
         "MIT", "https://example.org/license",
     )
 
