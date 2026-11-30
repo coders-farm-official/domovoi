@@ -98,9 +98,15 @@ const loadStore = () => {
 const saveStore = (s) => {
   try { window.localStorage.setItem(GAMES_STORE, JSON.stringify(s)); } catch (_) { /* not kept */ }
 };
+// The player id and its secret key come from the browser's secure random
+// source only: a key made any other way could be guessed, so without one
+// no profile is made (every supported browser has it).
 const randomHex = (n) => {
+  if (!(window.crypto && window.crypto.getRandomValues)) {
+    throw new Error("This browser can't make a safe player key.");
+  }
   const a = new Uint8Array(n);
-  (window.crypto || {}).getRandomValues ? window.crypto.getRandomValues(a) : a.forEach((_, i) => { a[i] = Math.random() * 256; });
+  window.crypto.getRandomValues(a);
   return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
 };
 const newId = () => 'p-' + randomHex(12);
