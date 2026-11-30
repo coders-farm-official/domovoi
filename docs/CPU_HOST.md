@@ -768,8 +768,11 @@ story being written. Three things keep voice first:
   requests also wait while a spoken turn is under way (at most 30 and
   60 s), so the turn's answer doesn't queue behind them after its routing
   call; a phone's typed turn is never held up by its own turn. With two
-  or more, background work leaves one slot free for voice; typed chat may
-  use any free one.
+  or more, one slot is always kept for voice (typed and background hold
+  the rest together, so Ollama is never sent more than it answers at
+  once); with three or more, background leaves one of those to typed
+  chat too, and with two, a typed message waiting behind background work
+  goes ahead after 10 s.
 - **The core makes room.** A background model call is also stopped
   before its first word when a voice turn starts, and sent again after the
   turn; a chat reply already on screen is never stopped.
@@ -805,8 +808,9 @@ root helper to write the number into Ollama's unit and restart Ollama
 only while nothing holds a slot and only when systemd says the helper is
 watching, and loads the voice models again after. Ollama is restarted at
 most once an hour; memory running low, or the setting changed by hand,
-restarts it at once. Typed and background requests wait out the restart;
-voice never does. The core never lets more through than the number Ollama
+restarts it at once, and a core restart doesn't reset that hour. Typed and
+background requests wait out the restart; a spoken question asked during
+it waits up to 45 s for the models to come back instead of failing. The core never lets more through than the number Ollama
 runs with.
 
 **Settings → Models → Answers at once** shows the line ("Running 2

@@ -26,9 +26,15 @@ reply, at most :data:`VOICE_GATE_MAX_SEC`), so the turn's second call (the
 answer after the router) doesn't queue behind it; a request the turn's own
 code makes (a phone's typed turn) is never held by that gate and goes
 ahead of other typed ones. With two or more, one slot is always kept for
-voice: background holds at most ``slots - 1``; typed may take any free
-slot. Voice counts only the core's own holders: no hold another process
-opens (the web's) ever keeps a voice turn waiting in this queue.
+voice: typed and background together hold at most ``slots - 1``, and
+background alone at most ``slots - 2`` from three slots, so typed always
+has one beside it; with two, a typed request waiting behind background
+goes ahead after :data:`TYPED_PAST_BACKGROUND_SEC`. Voice then counts
+every holder, so Ollama is never sent more than it answers at once. With
+one slot, voice counts only the core's own holders: no hold another
+process opens (the web's) keeps a voice turn waiting in this queue.
+While the AI models restart for a new number, a voice request waits up to
+:data:`VOICE_RESTART_WAIT_SEC` for Ollama to come back rather than fail.
 
 **Where it lives.** The core owns the one queue (:data:`SCHEDULER`). The
 dashboard is another process: its chat replies, titles and document jobs
@@ -135,6 +141,12 @@ POLL_SEC = 0.1
 #: turn under way before it goes ahead anyway (a turn left open by a bug,
 #: or a room that heard its wake word and nobody spoke).
 VOICE_GATE_MAX_SEC = {TYPED: 30.0, BACKGROUND: 60.0}
+#: With 2 slots, a typed request waiting behind a background one (which
+#: holds the one non-voice slot) goes ahead after this long.
+TYPED_PAST_BACKGROUND_SEC = 10.0
+#: While the AI models restart for a new number, a voice request waits at
+#: most this long for Ollama to come back, instead of failing at once.
+VOICE_RESTART_WAIT_SEC = 45.0
 #: A slot held longer than this no longer counts (a request left open by a
 #: bug; nothing real takes this long, a document is read part by part).
 MAX_HOLD_SEC = 900.0
@@ -322,17 +334,30 @@ class Scheduler:
 
     def _grantable(self, w: _Waiter, live: list[_Holder], now: float, paused: bool) -> bool:
         if w.priority == VOICE:
-            # Voice never waits behind another process's hold (the web's,
-            # however many it opens): only the core's own requests count.
+            if self.capacity >= 2:
+                # Everything else holds at most slots - 1, so a slot is
+                # there for voice; counting every holder keeps Ollama from
+                # being sent more than it answers at once.
+                return len(live) < self.capacity
+            # One slot: never wait behind another process's hold (the
+            # web's) in this queue; Ollama orders the two itself.
             return sum(1 for h in live if not h.remote) < self.capacity
         if paused or len(live) >= self.capacity:
             return False
         if self.capacity >= 2:
-            # One slot is always there for voice: background holds at most
-            # slots - 1 between typed and itself; typed takes any free one.
+            # One slot is always kept for voice: typed and background
+            # together hold at most slots - 1, and background alone at most
+            # slots - 2 from 3 slots (so typed always has one beside it).
+            # With 2, a typed request waiting behind background goes ahead
+            # after TYPED_PAST_BACKGROUND_SEC.
+            others = sum(1 for h in live if h.priority != VOICE)
             if w.priority == BACKGROUND:
-                return sum(1 for h in live if h.priority != VOICE) < self.capacity - 1
-            return True
+                bg_limit = self.capacity - 2 if self.capacity >= 3 else self.capacity - 1
+                return others < self.capacity - 1 and sum(1 for h in live if h.priority == BACKGROUND) < bg_limit
+            if others < self.capacity - 1:
+                return True
+            return (any(h.priority == BACKGROUND for h in live)
+                    and now - w.t0 >= TYPED_PAST_BACKGROUND_SEC)
         # One slot: not while a voice turn is under way (its next call is
         # coming), for at most VOICE_GATE_MAX_SEC; the turn's own code is
         # never held up behind itself.
@@ -437,13 +462,27 @@ def slot_secret() -> str:
 
 
 def publish_secret() -> Path | None:
-    """Write :func:`slot_secret` where the web reads it (core boot). Never
-    fatal: without it the web's requests go ahead without a slot."""
-    from domovoi import admin_auth
-
+    """Write :func:`slot_secret` where the web reads it (core boot): a
+    temporary file beside it, created 0600, then renamed over it, so the
+    web never reads a half-written secret. Never fatal: without it the
+    web's requests go ahead without a slot."""
+    path = secret_path()
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        return admin_auth.write_private_file(secret_path(), slot_secret() + "\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            os.write(fd, (slot_secret() + "\n").encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        return path
     except OSError as e:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
         log.warning("model slots: the web's secret couldn't be written (%s)", type(e).__name__)
         return None
 
@@ -502,6 +541,8 @@ async def slot(priority: str | None = None, label: str = "") -> AsyncIterator[st
             async with _remote_gate(p, label):
                 yield p
         else:
+            if p == VOICE and HEADROOM.restarting:
+                await _wait_for_restart()
             async with SCHEDULER.hold(p, label):
                 yield p
     finally:
@@ -511,6 +552,15 @@ async def slot(priority: str | None = None, label: str = "") -> AsyncIterator[st
                 _holding[task] = left
             else:
                 _holding.pop(task, None)
+
+
+async def _wait_for_restart(poll_sec: float = 0.2) -> None:
+    """A voice request while the AI models restart for a new number: wait
+    for Ollama to come back (at most :data:`VOICE_RESTART_WAIT_SEC`), so the
+    turn is answered late rather than failed. Nothing is said meanwhile."""
+    deadline = time.monotonic() + VOICE_RESTART_WAIT_SEC
+    while HEADROOM.restarting and time.monotonic() < deadline:
+        await asyncio.sleep(poll_sec)
 
 
 def _generates(request: httpx.Request) -> bool:
@@ -908,6 +958,8 @@ class Headroom:
         self.pending: int | None = None
         self._pending_count = 0
         self.applying = False
+        #: From the request to the helper until Ollama answers again.
+        self.restarting = False
         self.error: str | None = None
         self.checked_at: str | None = None
         self.applied_at: str | None = None
@@ -957,6 +1009,8 @@ class Headroom:
             # Start from what Ollama runs with now: a different number
             # still needs CONFIRM_CHECKS checks (boot readings are noisy).
             self.target = known
+        if first:
+            self._seed_last_apply()
 
         # Confirm a new number over CONFIRM_CHECKS checks; a changed setting
         # or model, or the setting's own number, needs no second look.
@@ -984,6 +1038,24 @@ class Headroom:
             self._apply_task = asyncio.get_running_loop().create_task(
                 self.apply(self.target), name="model-slots-apply")
         return d
+
+    def _seed_last_apply(self) -> None:
+        """After a core restart: the last restart the helper did (its
+        state's ``at``) still counts for MIN_APPLY_INTERVAL_SEC, so
+        restarting the core doesn't reset the hourly spacing."""
+        if self._last_apply is not None:
+            return
+        state = helper_state() or {}
+        at = state.get("at")
+        if not state.get("requested") or not isinstance(at, str):
+            return
+        try:
+            when = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return
+        age = (datetime.now(timezone.utc) - when).total_seconds()
+        if 0 <= age < MIN_APPLY_INTERVAL_SEC:
+            self._last_apply = time.monotonic() - age
 
     def _sync_capacity(self) -> None:
         """The queue's limit: never above what Ollama runs with."""
@@ -1034,6 +1106,9 @@ class Headroom:
             before = helper_state() or {}
             log.info("model slots: restarting the AI models for %s", _plural(n))
             self._last_apply = time.monotonic()
+            # From the request until Ollama answers again, a voice request
+            # waits for it (_wait_for_restart) instead of failing.
+            self.restarting = True
             await asyncio.to_thread(self._write_request, n)
             deadline = time.monotonic() + HELPER_WAIT_SEC
             state: dict[str, Any] | None = None
@@ -1054,6 +1129,7 @@ class Headroom:
                 ok = await self._wait_ollama(OLLAMA_BACK_SEC)
                 if not ok:
                     self.error = "the AI models didn't come back after the restart"
+            self.restarting = False
             self.server_slots = await asyncio.to_thread(unit_slots)
             if ok:
                 self.error = None
@@ -1068,6 +1144,7 @@ class Headroom:
             log.warning("model slots: %s", self.error)
         finally:
             self.applying = False
+            self.restarting = False
             self._sync_capacity()
             self.scheduler.resume()
         if ok:

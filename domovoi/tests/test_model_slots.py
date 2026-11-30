@@ -80,19 +80,52 @@ async def test_background_does_not_start_while_others_wait():
     await asyncio.wait_for(bg, 1.0)
 
 
-async def test_two_slots_typed_takes_any_free_one_background_keeps_one_for_voice():
-    """Review M6: with 2 slots, typed no longer waits behind background."""
+async def test_two_slots_typed_goes_past_background_after_a_short_wait(monkeypatch):
+    """Review M6 / N1: with 2 slots everything but voice holds at most 1;
+    a typed request behind background goes ahead after a short limit."""
+    monkeypatch.setattr(model_slots, "TYPED_PAST_BACKGROUND_SEC", 0.2)
     s = Scheduler(2)
+    b1 = await s.acquire(BACKGROUND)
+    typed = asyncio.create_task(s.acquire(TYPED))
+    await _settle(2)
+    assert not typed.done()  # the other slot is voice's...
+    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)
+    s.release(v)
+    t = await asyncio.wait_for(typed, 1.0)  # ...until the typed request has waited long enough
+    s.release(t)
+    s.release(b1)
+
+
+async def test_three_slots_typed_always_has_one_beside_background():
+    s = Scheduler(3)
     b1 = await s.acquire(BACKGROUND)
     bg2 = asyncio.create_task(s.acquire(BACKGROUND))
     await _settle(2)
-    assert not bg2.done()  # background holds at most slots - 1
-    typed = await asyncio.wait_for(s.acquire(TYPED), 1.0)  # the free slot is typed's to take
-    s.release(typed)
-    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)  # and voice's
-    s.release(v)
-    s.release(b1)
+    assert not bg2.done()  # background alone: at most slots - 2
+    t = await asyncio.wait_for(s.acquire(TYPED), 1.0)
+    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)  # and still one for voice
+    for k in (t, v, b1):
+        s.release(k)
     s.release(await asyncio.wait_for(bg2, 1.0))
+
+
+async def test_two_typed_web_holds_and_voice_never_exceed_the_slots():
+    """Review N1: Ollama is never sent more than it answers at once."""
+    s = Scheduler(2)
+    peak = 0
+
+    async def hold(p: str, remote: bool, sec: float) -> None:
+        nonlocal peak
+        key = await s.acquire(p, p, remote=remote)
+        peak = max(peak, s.holding())
+        await asyncio.sleep(sec)
+        s.release(key)
+
+    tasks = [asyncio.create_task(hold(TYPED, True, 0.1)), asyncio.create_task(hold(TYPED, True, 0.1))]
+    await _settle(1)
+    tasks += [asyncio.create_task(hold(VOICE, False, 0.05)), asyncio.create_task(hold(VOICE, False, 0.05))]
+    await asyncio.wait_for(asyncio.gather(*tasks), 3.0)
+    assert peak == 2
 
 
 async def test_voice_never_waits_behind_the_webs_holds():
@@ -410,6 +443,81 @@ async def test_no_apply_while_the_path_unit_isnt_watching(helper, monkeypatch):
     assert await h.apply(2) is False
     assert "isn't running" in h.error and not model_slots.SCHEDULER.paused()
     assert not Path(model_slots.REQUEST_FILE).exists()
+
+
+async def test_voice_waits_for_ollama_while_it_restarts(monkeypatch):
+    """Review N2: a voice request during the restart waits for Ollama to
+    come back (at most VOICE_RESTART_WAIT_SEC), rather than failing."""
+    model_slots.enable(True)
+    model_slots.SCHEDULER.set_capacity(1)
+    h = model_slots.HEADROOM
+    h.restarting = True
+    asked = asyncio.create_task(model_slots.held(lambda: asyncio.sleep(0, "answered"), VOICE))
+    await asyncio.sleep(0.5)
+    assert not asked.done()
+    h.restarting = False
+    assert await asyncio.wait_for(asked, 1.0) == "answered"
+    # Never longer than the limit; typed doesn't wait for it here (the
+    # apply's pause holds typed and background).
+    monkeypatch.setattr(model_slots, "VOICE_RESTART_WAIT_SEC", 0.3)
+    h.restarting = True
+    t0 = model_slots.time.monotonic()
+    assert await asyncio.wait_for(model_slots.held(lambda: asyncio.sleep(0, "late"), VOICE), 2.0) == "late"
+    assert model_slots.time.monotonic() - t0 >= 0.3
+    assert await asyncio.wait_for(model_slots.held(lambda: asyncio.sleep(0, "t"), TYPED), 1.0) == "t"
+    h.restarting = False
+
+
+async def test_a_core_restart_keeps_the_hourly_spacing(helper, monkeypatch):
+    """The helper's last restart (applied.json's ``at``) still counts
+    after the core restarts."""
+    import time as _t
+
+    applied: list[int] = []
+
+    async def fake_apply(self, n):
+        applied.append(n)
+        return True
+
+    monkeypatch.setattr(model_slots.Headroom, "apply", fake_apply)
+    state = Path(model_slots.STATE_FILE)
+    recent = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() - 600))
+    state.write_text(json.dumps({"requested": 1, "applied": 1, "restarted": True, "at": recent, "error": None}),
+                     encoding="utf-8")
+    h = model_slots.HEADROOM
+    await h.check(_m(server_slots=1))
+    await h.check(_m(server_slots=1))
+    await _settle(1)
+    assert h.target == 2 and applied == []  # 10 minutes ago: not yet
+    # A fresh core whose helper restarted two hours ago may go.
+    model_slots._reset_for_tests()
+    monkeypatch.setattr(model_slots.Headroom, "apply", fake_apply)
+    old = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() - 7200))
+    state.write_text(json.dumps({"requested": 1, "applied": 1, "restarted": True, "at": old, "error": None}),
+                     encoding="utf-8")
+    h = model_slots.HEADROOM
+    await h.check(_m(server_slots=1))
+    await h.check(_m(server_slots=1))
+    await _settle(1)
+    assert applied == [2]
+
+
+def test_the_secret_is_written_by_rename(tmp_path, monkeypatch):
+    from domovoi import admin_auth
+
+    monkeypatch.setattr(admin_auth, "CONFIG_DIR", tmp_path)
+    renames: list[tuple[str, str]] = []
+    real = model_slots.os.replace
+
+    def spy(a, b):
+        renames.append((Path(a).name, Path(b).name))
+        return real(a, b)
+
+    monkeypatch.setattr(model_slots.os, "replace", spy)
+    path = model_slots.publish_secret()
+    assert renames and renames[0][1] == model_slots.SECRET_FILE_NAME and renames[0][0].endswith(".tmp")
+    assert path.read_text(encoding="ascii") == model_slots.slot_secret() + "\n"
+    assert [p.name for p in tmp_path.iterdir()] == [model_slots.SECRET_FILE_NAME]
 
 
 async def test_the_pause_covers_every_wait_of_an_apply():
