@@ -60,6 +60,7 @@ ROOMS_MAX = 200                  # tables the hub holds in all (R7-PLG-1)
 MAIL_TABLES_PER_PLAYER = 8       # by-mail tables one player may host
 MAIL_TABLES_PER_SOURCE = 16      # ... and one device (its address) may open
 CODE_TRIES = 64                  # room codes tried before giving up
+TICK_FAILS_MAX = 5               # a table whose tick fails this many times in a row is closed
 OUTBOX_MAX = 1024                # messages waiting for one slow connection before it is closed
 KEY_MIN, KEY_MAX = 16, 128       # a player key's length
 KEY_RE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
@@ -195,6 +196,7 @@ class Room:
     resigned: set = field(default_factory=set)    # by mail: players who got up (a computer plays their seat)
     last_change_wall: float = 0.0                 # wall clock, for by-mail timers
     source: str | None = None                     # the device that opened it (per-device caps)
+    tick_fails: int = 0                           # ticks failed in a row (TICK_FAILS_MAX closes it)
 
     @property
     def state(self) -> str:
@@ -960,9 +962,35 @@ class Hub:
         for room in list(self.rooms.values()):
             try:
                 self._tick_room(room, now)
+                room.tick_fails = 0
             except Exception:  # noqa: BLE001
-                log.exception("games: a table (%s) failed its tick", room.code)
+                self._tick_failed(room)
         self._forget_keys()
+
+    def _tick_failed(self, room: Room) -> None:
+        """A table's tick raised. The first failure in a row is logged in
+        full; after TICK_FAILS_MAX in a row the table is closed and its
+        players told, so a table that can never tick again (a game's bug,
+        or a view a friend's move broke) doesn't fill the log for its life."""
+        room.tick_fails += 1
+        if room.tick_fails == 1:
+            log.exception("games: a table (%s) failed its tick", room.code)
+        if room.tick_fails < TICK_FAILS_MAX or room.code not in self.rooms:
+            return
+        log.warning("games: closing table %s: its tick failed %d times in a row", room.code, room.tick_fails)
+        here = [s for s in room.seats if not _is_remote(s)]
+        focused = [s for s in here if self.seat_of.get(s) == room.code]
+        try:
+            self._close_room(room)
+        except Exception:  # noqa: BLE001
+            log.exception("games: closing table %s failed", room.code)
+            self.rooms.pop(room.code, None)
+        for pid in here:
+            self.send_local(pid, {"t": "error", "message": f"the {room.game.name} table stopped working and was closed"})
+        for pid in focused:
+            self.send_local(pid, {"t": "left"})
+        self.push_tables(here)
+        self._broadcast_rooms()
 
     def _tick_room(self, room: Room, now: float) -> None:
         if room.code not in self.rooms:

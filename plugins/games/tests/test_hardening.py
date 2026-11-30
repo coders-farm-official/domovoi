@@ -137,3 +137,60 @@ def test_a_stored_table_keeps_its_game_and_drops_info_for_another() -> None:
     assert GuestTable.from_store(HOUSE, "BCDF", d).info is None
     old = {"mode": "mail", "players": ["p-alex-0001"], "info": _info("spades", "cards")}     # saved before 0.1.10
     assert GuestTable.from_store(HOUSE, "BCDF", old).game == "spades"
+
+
+def test_a_table_that_fails_every_tick_is_closed_and_its_players_told(caplog) -> None:
+    from domovoi_plugin_games import hub as hubmod
+
+    h = make_hub()
+    conn = h.connect()
+    h.receive(conn, {"t": "hello", "profile": {"id": "p-alex-0001", "name": "Alex"}, "key": "key-of-p-alex-0001"})
+    room = Room("BBBB", h.game_types()["spades"], "p-alex-0001", ["p-alex-0001"], {}, mode="mail")
+    room.session = Ticking(True)
+    room.last_change_wall = h.wall()
+    h.rooms["BBBB"] = room
+    h.seat_of["p-alex-0001"] = "BBBB"
+    while not conn.outbox.empty():
+        conn.outbox.get_nowait()
+    for _ in range(hubmod.TICK_FAILS_MAX - 1):
+        h.tick()
+    assert "BBBB" in h.rooms
+    tracebacks = [r for r in caplog.records if r.exc_info]
+    assert len(tracebacks) == 1                          # logged in full once, not every tick
+    h.tick()
+    assert "BBBB" not in h.rooms
+    out = []
+    while not conn.outbox.empty():
+        out.append(conn.outbox.get_nowait())
+    assert any(m["t"] == "error" and "stopped working" in m["message"] for m in out)
+    assert any(m["t"] == "left" for m in out)
+
+
+def test_a_table_that_recovers_is_not_closed() -> None:
+    from domovoi_plugin_games import hub as hubmod
+
+    h = make_hub()
+    room = Room("BBBB", h.game_types()["spades"], "p-alex-0001", ["p-alex-0001"], {}, mode="mail")
+    room.session = s = Ticking(True)
+    room.last_change_wall = h.wall()
+    h.rooms["BBBB"] = room
+    for _ in range(hubmod.TICK_FAILS_MAX - 1):
+        h.tick()
+    s.boom = False
+    h.tick()
+    s.boom = True
+    for _ in range(hubmod.TICK_FAILS_MAX - 1):
+        h.tick()
+    assert "BBBB" in h.rooms
+
+
+def test_a_restored_friend_table_goes_through_the_same_game_check() -> None:
+    h, link = _guest()
+    link.restore_guest(HOUSE, "BCDF", {"mode": "mail", "players": ["p-alex-0001"], "info": _info("brawl", "brawl")})
+    t = link.guest[(HOUSE, "BCDF")]
+    assert t.info is None and t.game is None             # saved before 0.1.10 naming a non-online game
+    link._dispatch(HOUSE, {"t": "room", "room": "BCDF", "n": 1, "info": _info("spades", "cards")})
+    assert t.game == "spades" and t.info is not None      # it heals with the next good room info
+    link.restore_guest(HOUSE, "GHJK", {"mode": "mail", "players": ["p-alex-0001"], "info": _info("spades", "brawl")})
+    t2 = link.guest[(HOUSE, "GHJK")]
+    assert t2.game == "spades" and t2.info["game"]["plugin"] == h.game_types()["spades"].plugin

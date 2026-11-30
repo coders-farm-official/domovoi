@@ -633,6 +633,18 @@ class Link:
 
     def restore_guest(self, house: str, code: str, data: dict) -> None:
         t = GuestTable.from_store(house, code, data)
+        if t.info is not None:
+            # The same rule as a room mail: one of our online games, the one
+            # it was pinned to, rendered with our copy (a row saved before
+            # 0.1.10 never went through that check).
+            game = self._online_game(t.info["game"].get("id"))
+            if game is None or (t.game is not None and game.id != t.game):
+                t.info = None
+                if not isinstance(data.get("game"), str):
+                    t.game = None          # it came from that info: pin to the next good one instead
+            else:
+                t.game = game.id
+                t.info = {**t.info, "game": {**t.info["game"], "plugin": game.plugin}}
         self.guest[(house, code)] = t
         keys = data.get("keys")
         if isinstance(keys, dict):
@@ -871,6 +883,8 @@ class Link:
             game = self._online_game(m["info"]["game"].get("id"))
             if game is None or (table.game is not None and game.id != table.game):
                 return
+            if table.game is None:
+                table.game = game.id
             if m["info"].get("state") == "lobby":
                 table.first.clear()                       # a new game at this table
             table.info = {**m["info"], "game": {**m["info"]["game"], "plugin": game.plugin}}
