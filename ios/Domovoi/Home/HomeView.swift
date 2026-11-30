@@ -508,14 +508,16 @@ struct HomeView: View {
     /// `cancelled pasta timer` and tell a person the opposite of what
     /// happened. If it answers false, nothing at all is sent.
     private func cancel(_ timer: HomeTimer, in home: HomeModel) {
+        // Only to the house the timer was read from (R7-APP2-1), read at the
+        // tap: a row with no house behind it sends nothing.
+        guard let readFrom = home.timers.dataBase else { return }
         guard book.beginCancel(timer.id) else { return }
         Task { @MainActor in
             let outcome = await HomeApi.cancelTimer(
                 model.container.client,
                 timer: timer,
                 shared: shared,
-                // Only to the house the timer was read from (R7-APP2-1).
-                onlyTo: home.timers.dataBase
+                onlyTo: readFrom
             )
             // The optimistic mark survives **only** a confirmation, so a timer
             // that in fact fired can still show its `done ·` line.
@@ -543,13 +545,13 @@ struct HomeView: View {
             return
         }
         disarm = nil
-        guard !rooms.isEmpty else { return }
+        guard !rooms.isEmpty, let readFrom = home.rooms.dataBase else { return }
         stoppingAll = true
         // Every room of the batch is busy for the whole batch, so no single
         // room's transport can be tapped underneath it.
         busyRooms.formUnion(rooms)
         Task { @MainActor in
-            let outcome = await HomeApi.stopRooms(model.container.client, rooms: rooms, onlyTo: home.rooms.dataBase)
+            let outcome = await HomeApi.stopRooms(model.container.client, rooms: rooms, onlyTo: readFrom)
             model.showToast(stopAllToast(total: rooms.count, outcome: outcome))
             busyRooms.subtract(rooms)
             stoppingAll = false
@@ -566,7 +568,7 @@ struct HomeView: View {
     /// is in `I1D3B-REPORT.md` as a thing to ask about rather than quietly
     /// evened out on one platform.
     private func transport(_ room: HomeRoom, verb: String, in home: HomeModel) {
-        guard !busyRooms.contains(room.roomID) else { return }
+        guard !busyRooms.contains(room.roomID), let readFrom = home.rooms.dataBase else { return }
         busyRooms.insert(room.roomID)
         Task { @MainActor in
             // The verb on the wire is the API's: `resume` is a route of its
@@ -575,7 +577,7 @@ struct HomeView: View {
                 model.container.client,
                 room: room.roomID,
                 verb: verb,
-                onlyTo: home.rooms.dataBase
+                onlyTo: readFrom
             )
             busyRooms.remove(room.roomID)
             // A stop in a room of a group ends its shared queue

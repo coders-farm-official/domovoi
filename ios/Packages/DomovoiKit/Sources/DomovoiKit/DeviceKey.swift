@@ -188,6 +188,15 @@ public protocol DeviceKeyBook: AnyObject, Sendable {
     func setKeyLost(_ lost: Bool, at server: String)
     /// Whether the house last said this phone's key at `server` is lost.
     func keyLost(at server: String) -> Bool
+    /// What the phone can say about its key at `server`: one held, none, or
+    /// ``DeviceKeyVault/Read/failed`` when the Keychain couldn't be read
+    /// right now (a locked phone), which is not "none".
+    func keyHolding(at server: String) -> DeviceKeyVault.Read
+    /// Keep a key the house just minted at `server` **only when this phone
+    /// holds none there**: a held key is never replaced from a registration
+    /// answer (the house enforces the same), and a Keychain that can't be
+    /// read is not "none". True once it is stored.
+    @discardableResult func rememberMintedKey(_ key: String, for server: String) -> Bool
 }
 
 /// The app's ``DeviceKeyBook``: keys in the Keychain (``DeviceKeyVault``),
@@ -258,6 +267,27 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
     }
 
     public func holdsDeviceKey(for server: String) -> Bool { deviceKey(for: server) != nil }
+
+    public func keyHolding(at server: String) -> DeviceKeyVault.Read {
+        let key = Self.k(server)
+        guard !key.isEmpty else { return .none }
+        return state.withLock { s in
+            if let cached = s.keys[key] { return cached.map(DeviceKeyVault.Read.key) ?? .none }
+            let read = vault.read(for: key)
+            switch read {
+            case .key(let found): s.keys[key] = .some(found)
+            case .none: s.keys[key] = .some(nil)
+            case .failed: break
+            }
+            return read
+        }
+    }
+
+    @discardableResult
+    public func rememberMintedKey(_ key: String, for server: String) -> Bool {
+        guard case .none = keyHolding(at: server) else { return false }
+        return rememberDeviceKey(key, for: server)
+    }
 
     @discardableResult
     public func rememberDeviceKey(_ key: String?, for server: String) -> Bool {

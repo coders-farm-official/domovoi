@@ -43,7 +43,7 @@ struct PersonThisPhoneSection: View {
                 // The warning before a change of owner (core-0133), on its
                 // own view: the clear dialog below has the section's.
                 .alert(
-                    warned?.text ?? "",
+                    ShellStrings.ownerChangeTitle(claim: warned?.claim ?? false),
                     isPresented: Binding(get: { warned != nil }, set: { if !$0 { warned = nil } }),
                     presenting: warned
                 ) { pending in
@@ -51,6 +51,8 @@ struct PersonThisPhoneSection: View {
                         model.press(person, claim: pending.claim, onPeopleChanged: onPeopleChanged)
                     }
                     Button(ShellStrings.ownerChangeCancel, role: .cancel) {}
+                } message: { pending in
+                    Text(pending.text)
                 }
             listening
         }

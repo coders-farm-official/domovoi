@@ -173,9 +173,45 @@ public final class AwayKeyStore: @unchecked Sendable {
         self.flags = flags
     }
 
-    /// The app's: the real Keychain, and `UserDefaults` for the flags.
-    public static func forApp() -> AwayKeyStore {
-        AwayKeyStore(items: AwayKeychain(), flags: UserDefaultsSavedState(key: "domovoi.away.flags"))
+    /// The app's: the real Keychain, and `UserDefaults` for the flags. On the
+    /// first launch of an install, keys left in the Keychain by an earlier
+    /// install are wiped before anything reads them
+    /// (``wipeIfFreshInstall(mark:)``).
+    public static func forApp(
+        installMark: any SavedState = UserDefaultsSavedState(key: AwayKeyStore.installMarkKey)
+    ) -> AwayKeyStore {
+        let store = AwayKeyStore(items: AwayKeychain(), flags: UserDefaultsSavedState(key: "domovoi.away.flags"))
+        store.wipeIfFreshInstall(mark: installMark)
+        return store
+    }
+
+    /// The `UserDefaults` key that says this install has launched before.
+    public static let installMarkKey = "domovoi.away.installed"
+
+    /// Deleting the app removes its `UserDefaults` but **not** its Keychain
+    /// items, so a reinstall that added the same address again would find
+    /// away chat's keys and come back enrolled. With no mark (a fresh
+    /// install, or one whose data was cleared), the keys go and the mark is
+    /// written. A Keychain that refused the removal (locked) leaves the mark
+    /// unwritten, so the next launch tries again. Only away chat's keys: the
+    /// device key, the claim keys and the household token are left as they
+    /// are (the token vault keeps its token across a reinstall on purpose).
+    public func wipeIfFreshInstall(mark: any SavedState) {
+        guard mark.read() == nil else { return }
+        lock.lock()
+        let removed: Bool
+        do {
+            try items.remove(account: Self.account)
+            cached = .some(nil)
+            removed = true
+        } catch {
+            cached = nil
+            removed = false
+        }
+        lock.unlock()
+        guard removed else { return }
+        setFlags(Flags())
+        mark.write(Data("1".utf8))
     }
 
     /// The enrolment, whichever server it is for.
@@ -432,11 +468,19 @@ public struct AwayEnrolApi: Sendable {
     /// identifies the phone by its key alone; this says which id it means.
     public static let deviceIDHeader = "X-Domovoi-Device-Id"
 
+    /// A call held to one server, with its own timeout: the app's client
+    /// with `onlyTo` (nothing is sent once the active server is another) —
+    /// what a parting DELETE uses, so it goes to the house it was meant for
+    /// and gives up quickly.
+    public typealias ScopedCall = @Sendable (_ method: String, _ path: String, _ headers: [String: String], _ onlyTo: String, _ timeout: Double) async throws(DomovoiError) -> Data
+
     private let call: Call
+    private let scoped: ScopedCall?
     private let deviceID: @Sendable () -> String
 
-    public init(deviceID: @Sendable @escaping () -> String, call: @escaping Call) {
+    public init(deviceID: @Sendable @escaping () -> String, call: @escaping Call, scoped: ScopedCall? = nil) {
         self.call = call
+        self.scoped = scoped
         self.deviceID = deviceID
     }
 
@@ -491,6 +535,19 @@ public struct AwayEnrolApi: Sendable {
         guard s.hasSuffix(".onion") else { return false }
         let name = s.dropLast(6)
         return name.count == 56 && name.allSatisfy { ("a"..."z").contains($0) || ("2"..."7").contains($0) }
+    }
+
+    /// Turn it off for this phone at `server` only, giving up after
+    /// `timeout` seconds: the parting DELETE (forgetting the server or the
+    /// token). Over the scoped call when the app gave one, else the plain
+    /// one.
+    public func unenroll(onlyTo server: String, timeout: Double) async throws(AwayEnrolRefusal) {
+        guard let scoped else { return try await unenroll() }
+        do {
+            _ = try await scoped("DELETE", Self.enrollPath, headers, server, timeout)
+        } catch {
+            throw AwayEnrolRefusal.of(error)
+        }
     }
 
     /// Turn it off for this phone. Always `{"ok": true}` at the house.

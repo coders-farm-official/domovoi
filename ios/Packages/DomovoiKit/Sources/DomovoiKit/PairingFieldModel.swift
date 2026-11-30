@@ -24,11 +24,13 @@ import Observation
 @Observable
 public final class PairingFieldModel {
 
-    /// The network call. Production is
-    /// ``DomovoiClient/checkDeviceToken(_:)``, which refuses before sending
-    /// when the identity gate does not admit the server — so a rogue's 401
-    /// cannot turn a paste into a token on the wire (A6-03).
-    public typealias Check = (String) async -> TokenCheck
+    /// The network call: the candidate, and the server it must be checked
+    /// against. Production is ``DomovoiClient/checkDeviceToken(_:onlyTo:)``,
+    /// which refuses before sending when the identity gate does not admit the
+    /// server — so a rogue's 401 cannot turn a paste into a token on the wire
+    /// (A6-03) — and answers ``TokenCheck/unavailable`` without sending when
+    /// its active server is no longer that target (R7-APP2-4).
+    public typealias Check = (_ candidate: String, _ target: String) async -> TokenCheck
 
     private let check: Check
     private let store: any ShellStore
@@ -110,7 +112,7 @@ public final class PairingFieldModel {
         self.init(
             store: container.store,
             label: label,
-            check: { await client.checkDeviceToken($0) },
+            check: { await client.checkDeviceToken($0, onlyTo: $1) },
             clearPairingRequired: { client.clearPairingRequired() },
             onSaved: onSaved
         )
@@ -177,9 +179,15 @@ public final class PairingFieldModel {
         // store on A and a check that switched it to B before answering
         // `.accepted`, A's household token was written under B's key and went
         // out with B's next request.
+        //
+        // And the check is told it (R7-APP2-4): the client reads its own
+        // active server, and a switch landing between this read and that one
+        // would have had house B accept the token and this branch file it
+        // under A. The client now refuses to send unless its server is
+        // `target`, so an `.accepted` here is always `target`'s answer.
         let target = store.serverURL
         checking = true
-        let answer = await check(candidate)
+        let answer = await check(candidate, target)
         checking = false
         result = answer
         switch answer {

@@ -165,7 +165,7 @@ public enum IdentityDisplay: Equatable, Sendable {
 /// proved itself.** The refusal that raises the pairing screen is already
 /// filtered by the gate — ``AppContainer/shellInputs()`` reads
 /// `pairingRequired`, which the client sets only for the active origin — and
-/// ``DomovoiClient/checkDeviceToken(_:)`` refuses to send a candidate the
+/// ``DomovoiClient/checkDeviceToken(_:onlyTo:)`` refuses to send a candidate the
 /// gate does not admit. This is the third place, the screen's own: a verdict
 /// that does not admit the token does not get a field either, so the person
 /// is never asked to paste a household token for a server that has not shown
@@ -212,7 +212,7 @@ public func pairingOffersTheField(verdict: IdentityVerdict?) -> Bool {
 ///
 ///  - `.unproven` and `.unavailable` → ``TokenPasteField/message(_:)``'s
 ///    `.unavailable` sentence, which is **the answer the field itself would
-///    have given**: ``DomovoiClient/checkDeviceToken(_:)`` returns
+///    have given**: ``DomovoiClient/checkDeviceToken(_:onlyTo:)`` returns
 ///    `.unavailable` for every verdict the gate refuses, and that string's own
 ///    doc says it covers "a 503, no answer, **or a server that did not prove
 ///    itself**. NOT 'that token is wrong'". No forget advice, no claim about

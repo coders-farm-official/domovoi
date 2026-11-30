@@ -215,6 +215,14 @@ public enum DeviceRegistry {
                     deviceID: server.flatMap { keys?.startedOverID(for: $0) } ?? deviceID,
                     name: name, userAgent: userAgent
                 ) else { return nil }
+                // Whether the Keychain could say what key goes with this
+                // registration: one that couldn't be read sends none, and the
+                // house's "that isn't this row's key" is then about the read,
+                // not about the key.
+                let unreadable: Bool = {
+                    guard let keys, let server, case .failed = keys.keyHolding(at: server) else { return false }
+                    return true
+                }()
                 guard let data = try? await client.raw(
                     method: "POST", path: "/api/devices/register", body: body,
                     timeout: timeout, headers: headers, onlyTo: server
@@ -223,7 +231,12 @@ public enum DeviceRegistry {
                     switch DeviceKeyAnswer.of(data) {
                     case .lost:
                         // Not starting over (core-0131): the id and the key
-                        // stay, and the phone says it needs an admin.
+                        // stay, and the phone says it needs an admin. Not
+                        // when the Keychain couldn't be read (before or now):
+                        // nothing was presented, and the key may well be
+                        // there; the next registration asks again.
+                        if unreadable { break }
+                        if case .failed = keys.keyHolding(at: server) { break }
                         keys.setKeyLost(true, at: server)
                     case .ok, .minted:
                         keys.setKeyLost(false, at: server)
@@ -233,10 +246,12 @@ public enum DeviceRegistry {
                 }
                 // A minted key is kept even past the deadline: it is answered
                 // once, and dropping it would cost this phone its chats at the
-                // next start. Not for a server forgotten while it was out.
+                // next start. Not for a server forgotten while it was out, and
+                // never in place of a key the phone already holds there
+                // (``DeviceKeyBook/rememberMintedKey(_:for:)``).
                 if let keys, let server, case .minted(let key) = DeviceKeyAnswer.of(data),
                    (book?.forgetCount(for: server) ?? 0) == (forgets ?? 0) {
-                    keys.rememberDeviceKey(key, for: server)
+                    keys.rememberMintedKey(key, for: server)
                 }
                 guard stillInTime() else { return nil }
                 if let book, let server, (try? DomovoiClient.decode(data, as: DeviceRow.self)) != nil {

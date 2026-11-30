@@ -160,7 +160,7 @@ struct PhonesAndBrowsersPanel: View {
         .accessibilityLabel(ShellStrings.phoneBelongsToCard)
         .accessibilityValue(chosen.label)
         .alert(
-            warnedPick.flatMap { model.ownerChangeWarning(to: $0.personID.flatMap(Int.init)) } ?? "",
+            ShellStrings.ownerChangeTitle(claim: warnedPick?.personID != nil),
             isPresented: Binding(get: { warnedPick != nil }, set: { if !$0 { warnedPick = nil } }),
             presenting: warnedPick
         ) { option in
@@ -168,6 +168,8 @@ struct PhonesAndBrowsersPanel: View {
                 listeners.pickOwner(option, shell: model)
             }
             Button(ShellStrings.ownerChangeCancel, role: .cancel) {}
+        } message: { option in
+            Text(model.ownerChangeWarning(to: option.personID.flatMap(Int.init)) ?? "")
         }
     }
 
@@ -495,14 +497,16 @@ struct PhonesAndBrowsersPanel: View {
             })
             .id(paired)
             if paired {
-                Button(ShellStrings.forgetTheToken) {
+                Button(model.forgettingToken ? ShellStrings.forgettingTheToken : ShellStrings.forgetTheToken) {
                     // **Only the token.** Not the trust, not the pin, not the
                     // server — which is the difference between this button
-                    // and the forget X two cards down. Away chat is turned
-                    // off at the house first, while the token still works
-                    // (R7-TOR-2); ``ShellModel/forgetTheTokenAfterParting()``.
+                    // and the forget X two cards down. Away chat's keys go
+                    // first, then the house is told briefly, while the token
+                    // still works (R7-TOR-2); busy until the token is gone
+                    // (``ShellModel/forgetTheTokenAfterParting()``).
                     Task { await model.forgetTheTokenAfterParting() }
                 }
+                .disabled(model.forgettingToken)
                 // Android's filled `Button` (`ConnectionPanel.kt:229`), for
                 // the pin button's reason above (unit mx-ink).
                 .buttonStyle(BrandFillButtonStyle())

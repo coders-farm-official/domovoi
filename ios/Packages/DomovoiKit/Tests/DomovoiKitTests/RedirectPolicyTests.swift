@@ -74,6 +74,30 @@ final class RedirectPolicyTests: XCTestCase {
         )
     }
 
+    /// R7-APP-5: the calendar key, and with it every `X-Domovoi-*` header
+    /// (any case, any name, a future one included), never rides a hop, on
+    /// the same connection or off it. Other headers stay.
+    func testNoHouseHeaderRidesAlongOnAnyHop() throws {
+        let req = request("http://10.0.0.9:6369/api/calendar/phones/p1") {
+            $0.setValue("cal-key-1", forHTTPHeaderField: CalendarKeyVault.header)
+            $0.setValue("claim-1", forHTTPHeaderField: claimKeyHeader)
+            $0.setValue("dk-1", forHTTPHeaderField: deviceKeyHeader)
+            $0.setValue("dev-1", forHTTPHeaderField: AwayEnrolApi.deviceIDHeader)
+            $0.setValue("later", forHTTPHeaderField: "x-domovoi-some-future-header")
+            $0.setValue("LATER", forHTTPHeaderField: "X-DOMOVOI-SHOUTED")
+            $0.setValue("DomovoiApp", forHTTPHeaderField: "X-Requested-With")
+            $0.setValue("p1", forHTTPHeaderField: deviceIDHeader)
+        }
+        for location in ["/api/calendar/phones/p2", "http://10.0.0.10:6369/x", "https://10.0.0.9:6369/x"] {
+            let next = try XCTUnwrap(RedirectPolicy.followUp(req, status: 302, location: location, isWebSocketUpgrade: false))
+            let names = (next.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() }
+            XCTAssertFalse(names.contains { $0.hasPrefix("x-domovoi-") }, "\(location): \(names)")
+            XCTAssertNil(next.value(forHTTPHeaderField: CalendarKeyVault.header), location)
+            XCTAssertEqual(next.value(forHTTPHeaderField: "X-Requested-With"), "DomovoiApp", location)
+            XCTAssertEqual(next.value(forHTTPHeaderField: deviceIDHeader), "p1", "not a house header: \(location)")
+        }
+    }
+
     func testAnHttpsToHttpDowngradeIsNotFollowed() {
         let secure = request("https://domovoi.example/api/x")
         XCTAssertNil(RedirectPolicy.followUp(secure, status: 302, location: "http://domovoi.example/api/x", isWebSocketUpgrade: false))

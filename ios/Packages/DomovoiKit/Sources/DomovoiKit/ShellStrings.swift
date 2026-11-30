@@ -407,6 +407,8 @@ public enum ShellStrings {
     /// It forgets **only** the token — not the trust, not the pin, not the
     /// server.
     public static let forgetTheToken = "forget the token"
+    /// The same button while it runs.
+    public static let forgettingTheToken = "forgetting the token…"
 
     public static let identityLabel = "identity"
     public static let pinThisIdentity = "pin this identity"
@@ -438,6 +440,10 @@ public enum ShellStrings {
         "This phone will stop being \(name)'s. \(name)'s private chats and other personal things will be hidden "
             + "on it until \(name) claims it again. Continue?"
     }
+    /// The warning's title: "This is not me" for giving the phone up, as
+    /// Android's unclaim dialog says; "This is me" for claiming it for
+    /// someone else, the button that was pressed. The warning is the body.
+    public static func ownerChangeTitle(claim: Bool) -> String { claim ? "This is me" : "This is not me" }
     public static let ownerChangeContinue = "Continue"
     public static let ownerChangeCancel = "Cancel"
     public static func clearingThings(_ name: String?) -> String {

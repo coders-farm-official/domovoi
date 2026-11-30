@@ -82,6 +82,9 @@ final class HouseholdRoot {
         model.onOwnerRefresh = {
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         }
+        // And what the phone keeps of them by server rather than by person:
+        // their chat pins and the phone's audiobook places there.
+        model.leftovers = .app()
         // **Subscribed before the socket is opened**, in this order and not
         // in a view's `.task`, which runs later: a connect that landed in
         // between would be a connect whose capability refresh and device

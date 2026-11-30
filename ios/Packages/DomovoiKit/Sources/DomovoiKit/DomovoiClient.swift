@@ -847,9 +847,19 @@ public final class DomovoiClient: Sendable {
     /// here retries. The candidate goes only to the active server, after the
     /// identity gate admits it, and not at all while the server makes this
     /// address wait.
-    public func checkDeviceToken(_ candidate: String) async -> TokenCheck {
+    ///
+    /// `onlyTo` (R7-APP2-4): the server the caller will file an accepted
+    /// token under. The active server is read once, here, and the candidate
+    /// goes only to that address; when it is not `target` (a switch landed
+    /// between the caller's read and this one), nothing is sent and the
+    /// answer is ``TokenCheck/unavailable`` — never another house's
+    /// `.accepted` for the caller to save under the wrong key.
+    public func checkDeviceToken(_ candidate: String, onlyTo target: String? = nil) async -> TokenCheck {
         if lock.roomModeActive { return .unavailable }
         let raw = baseURL
+        if let target, ServerCredentials.normalize(raw) != ServerCredentials.normalize(target) {
+            return .unavailable
+        }
         guard let base = TokenScope.baseOf(raw) else { return .unavailable }
         guard let token = headerSafeToken(candidate) else { return .refused }
         if let health {

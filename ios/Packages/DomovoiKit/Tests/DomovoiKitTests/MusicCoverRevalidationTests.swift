@@ -228,12 +228,29 @@ final class MusicCoverRevalidationTests: XCTestCase {
 
     /// The defect: the lock screen's fetch went through `URLSession.shared`,
     /// whose cache obeys `max-age=86400`, so a changed cover kept its old
-    /// sleeve on the lock screen for a day.
-    func testTheLockScreenAlwaysRevalidates() throws {
-        let url = try XCTUnwrap(URL(string: "http://10.0.0.42:6369/api/music/library/7/cover"))
-        let request = PlayerArtwork.request(url)
-        XCTAssertEqual(.reloadRevalidatingCacheData, request.cachePolicy)
-        XCTAssertEqual("no-cache", request.value(forHTTPHeaderField: "Cache-Control"))
-        XCTAssertEqual(url, request.url)
+    /// sleeve on the lock screen for a day. It now goes through the app's
+    /// client (R7-APP2-5), which keeps no cache and no cookies, so every
+    /// attach asks the house afresh.
+    func testTheLockScreenAlwaysAsksAfresh() async throws {
+        XCTAssertNil(DomovoiClient.defaultConfiguration().urlCache)
+        XCTAssertNil(DomovoiClient.defaultConfiguration().httpCookieStorage)
+        StubURLProtocol.enqueue(
+            StubURLProtocol.Answer(status: 200, headers: ["Cache-Control": "public, max-age=86400"], body: Self.first),
+            StubURLProtocol.Answer(status: 200, headers: ["Cache-Control": "public, max-age=86400"], body: Self.second)
+        )
+        let client = DomovoiClient(
+            book: .fixed(server: server, token: "household-saved"),
+            gate: AdmitsAnyServer(),
+            lock: HouseholdLock(),
+            configuration: StubURLProtocol.session(timeout: 2)
+        )
+        let fetcher = PlayerArtwork.Fetcher(client: client)
+        let first = await fetcher.fetch("/api/music/library/7/cover")
+        let second = await fetcher.fetch("/api/music/library/7/cover")
+        let one = try XCTUnwrap(first)
+        let two = try XCTUnwrap(second)
+        XCTAssertEqual(Self.first, one.data)
+        XCTAssertEqual(Self.second, two.data, "asked again, not a kept copy")
+        XCTAssertEqual(2, StubURLProtocol.requestCount)
     }
 }

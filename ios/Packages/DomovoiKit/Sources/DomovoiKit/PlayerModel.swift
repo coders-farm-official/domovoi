@@ -115,7 +115,7 @@ extension ShellModel {
             deviceID: deviceID,
             engine: AVQueueAudioEngine(spokenAudio: true),
             session: AVAudioSessionControl(),
-            nowPlaying: MPNowPlayingPublisher()
+            nowPlaying: MPNowPlayingPublisher(fetcher: PlayerArtwork.Fetcher(client: container.client))
         )
         #else
         return nil

@@ -534,12 +534,31 @@ public final class AwayModel {
 
     /// The forget-this-server parting: off at the house while the token still
     /// works, then the keys go (the store's forget signal wipes them too).
+    /// The DELETE goes only to `forgotten`, the server captured when the
+    /// person asked, never to one switched to meanwhile.
     public func parting(_ forgotten: String) async {
         guard keys.enrolment(for: forgotten) != nil else { return }
-        try? await api.unenroll()
+        try? await api.unenroll(onlyTo: forgotten, timeout: Self.partingTimeout)
         keys.wipe(server: forgotten)
         keysMoved()
     }
+
+    /// "Forget the token": the keys for `server` go **first**, at once, so
+    /// nothing of away chat is left on the phone while the house is asked;
+    /// then the house is told, briefly (`timeout`), and only `server`. The
+    /// house answering late or not at all changes nothing here.
+    public func forgetKeysThenPart(_ server: String, timeout: Double = AwayModel.quickPartingTimeout) async {
+        let held = keys.enrolment(for: server) != nil
+        keys.wipe(server: server)
+        keysMoved()
+        guard held else { return }
+        try? await api.unenroll(onlyTo: server, timeout: timeout)
+    }
+
+    /// How long the forget-the-server parting waits for the house.
+    public static let partingTimeout: Double = 20
+    /// How long "forget the token" waits for the house, the keys already gone.
+    public static let quickPartingTimeout: Double = 5
 
     // MARK: the house's word
 

@@ -95,6 +95,73 @@ final class PlayerItemTests: XCTestCase {
 
     // MARK: - the artwork rules
 
+    /// R7-APP2-5: the lock screen fetches only the house's own paths.
+    func testTheLockScreenTakesOnlyTheHousesOwnPaths() {
+        XCTAssertEqual("/api/music/library/12/cover?v=2", PlayerArtwork.lockScreenPath("/api/music/library/12/cover?v=2"))
+        XCTAssertEqual("/api/podcasts/3/artwork", PlayerArtwork.lockScreenPath("/api/podcasts/3/artwork"))
+        for foreign in [
+            nil, "", "  ", "https://elsewhere.example/a.png", "http://10.0.0.77/a.png",
+            "//elsewhere.example/a.png", "file:///var/music/art.jpg", "api/relative.png",
+            "/\\elsewhere/a.png", "/api/a\n.png", "/api/a\u{7F}.png",
+        ] {
+            XCTAssertNil(PlayerArtwork.lockScreenPath(foreign), String(describing: foreign))
+        }
+    }
+
+    /// A cover value that is not the house's own path never reaches the
+    /// network; one that is goes to the call as the path, for the client to
+    /// resolve against the active server.
+    func testTheFetcherSendsNothingForAForeignCover() async {
+        let asked = Shared<[String]>([])
+        let fetcher = PlayerArtwork.Fetcher { path throws(DomovoiError) in
+            asked.mutate { $0.append(path) }
+            let response = HTTPURLResponse(url: URL(string: "http://10.0.0.42:6369" + path)!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (Data([1, 2, 3]), response)
+        }
+        for foreign in ["https://elsewhere.example/a.png", "//elsewhere.example/a.png", "file:///x.jpg"] {
+            let fetched = await fetcher.fetch(foreign)
+            XCTAssertNil(fetched, foreign)
+        }
+        XCTAssertEqual([], asked.current)
+        let own = await fetcher.fetch("/api/music/library/12/cover")
+        XCTAssertEqual(PlayerArtwork.Fetched(data: Data([1, 2, 3]), status: 200), own)
+        XCTAssertEqual(["/api/music/library/12/cover"], asked.current)
+    }
+
+    /// Through the real client: the path goes to the active server, a 404 is
+    /// an answer (remembered as a miss), and a redirect elsewhere never
+    /// carries the household token (``RedirectPolicy``), where
+    /// `URLSession.shared` would have followed the platform's proposal.
+    func testTheFetcherGoesThroughTheAppsClient() async throws {
+        StubURLProtocol.reset()
+        defer { StubURLProtocol.reset() }
+        let client = DomovoiClient(
+            book: .fixed(server: "http://10.0.0.42:6369", token: "household-saved"),
+            gate: AdmitsAnyServer(),
+            lock: HouseholdLock(),
+            configuration: StubURLProtocol.session(timeout: 2)
+        )
+        let fetcher = PlayerArtwork.Fetcher(client: client)
+
+        StubURLProtocol.enqueue(.json(#"{"detail":"no cover"}"#, status: 404))
+        let missing = await fetcher.fetch("/api/music/library/9/cover")
+        XCTAssertEqual(404, missing?.status)
+        XCTAssertEqual("10.0.0.42", StubURLProtocol.recorded.first?.url?.host)
+
+        StubURLProtocol.reset()
+        StubURLProtocol.enqueue(
+            .moved(302, to: "http://10.0.0.77:6369/elsewhere.png"),
+            StubURLProtocol.Answer(status: 200, body: Data([9]))
+        )
+        _ = await fetcher.fetch("/api/music/library/9/cover")
+        let recorded = StubURLProtocol.recorded
+        XCTAssertFalse(recorded.isEmpty)
+        XCTAssertEqual("10.0.0.42", recorded.first?.url?.host)
+        for request in recorded where request.url?.host != "10.0.0.42" {
+            XCTAssertNil(request.value(forHTTPHeaderField: deviceTokenHeader), "no token off the house")
+        }
+    }
+
     func testACoverPathResolvesButAPhoneURIDoesNot() {
         let absolute: (String) -> String = { "http://10.0.0.42:6369" + $0 }
         XCTAssertEqual(

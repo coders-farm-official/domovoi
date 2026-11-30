@@ -123,6 +123,24 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   shared screen, admin grant), and person-scoped answers when whose phone it
   is moves (a claim from any screen, or the house's `device_owner_changed`).
   A request started under the old identity is dropped when it lands.
+- **A change of owner leaves nothing of the previous owner on the phone**
+  (``PersonLeftovers``). Behind the blocking screen, at that server: the
+  "listening as" pick they made goes (the listener follows the new owner),
+  so do the chats they pinned and the phone's audiobook places (one place
+  per book, not per listener, so it would show their listening and be sent
+  into the next listener's row; their places on the house stay there).
+  The admin sign-in ends too, the hour's session and the day's grant (owner
+  decision), unless the phone was nobody's. The same blocking refresh runs
+  however the owner moves: a claim or "not me", the house's
+  `device_owner_changed` naming another owner, a registration answering
+  another owner or a shared screen, or "Start fresh on this phone".
+  Kept: the listening-history outbox (each row names its listener and is
+  only sent, never shown), and the phone's own on-device assistant chats,
+  which are the phone's and tied to no person.
+- **A reinstall starts away chat over.** Deleting the app leaves its
+  Keychain items, so the first launch of an install (no mark in
+  `UserDefaults`) wipes away chat's keys before anything reads them. The
+  device key, the claim keys and the household token are left as they are.
 - **Tor runs only while the chat screen is open and the phone is away** (the
   shell's out-of-reach screen), never in the background, and stops shortly
   after the chat closes (``AwayChatController``). At home chat is today's

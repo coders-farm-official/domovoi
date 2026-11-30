@@ -128,6 +128,9 @@ public final class PeopleThisPhoneModel {
 
     /// The answers worked out for the previous owner, dropped.
     func ownerMoved() {
+        // A claim or a clear still on its way was asked by the previous
+        // owner: its answer is dropped when it lands, as for another person.
+        generation += 1
         refused = nil
         ask = nil
         clearRefused = nil

@@ -161,6 +161,60 @@ final class DeviceKeyTests: XCTestCase {
         XCTAssertFalse(keys.keyLost(at: server))
     }
 
+    /// A registration answer never replaces a key the phone holds (decided by
+    /// Main; the house enforces it too): a minted key is kept only where the
+    /// phone holds none, and not where the Keychain could not say.
+    func testAMintedKeyNeverReplacesAHeldOne() {
+        let keys = DeviceKeyStore()
+        keys.rememberDeviceKey("dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", for: server)
+        XCTAssertFalse(keys.rememberMintedKey("dk-new-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", for: server))
+        XCTAssertEqual(keys.deviceKey(for: server), "dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+        XCTAssertTrue(keys.rememberMintedKey("dk-new-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", for: "http://10.0.0.20:6369"))
+        XCTAssertEqual(keys.deviceKey(for: "http://10.0.0.20:6369"), "dk-new-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD")
+
+        let locked = DeviceKeyStore(vault: DeviceKeyVault(items: LockedKeychain(lockedReads: 1)))
+        XCTAssertFalse(locked.rememberMintedKey("dk-new-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", for: server),
+                       "a Keychain that could not be read is not \"none\"")
+        XCTAssertEqual(locked.keyHolding(at: server), .none, "and the next read answers")
+    }
+
+    /// Through a registration: a house answering a key for a phone that
+    /// holds one (its row lost, re-minted) does not overwrite it.
+    func testARegistrationAnswerDoesNotOverwriteTheHeldKey() async {
+        StubURLProtocol.dispatch { request in
+            guard request.url?.path == "/api/devices/register" else { return .json("{}") }
+            return .json(#"{"device_id":"ios-1a2b3c4d5e6f7a8b","name":"iPhone","owner_person_id":null,"device_key":"dk-new-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD","device_key_ok":true}"#)
+        }
+        let keys = DeviceKeyStore()
+        keys.rememberDeviceKey("dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", for: server)
+        _ = await register(client(keys: keys), keys, book: owners())
+        XCTAssertEqual(keys.deviceKey(for: server), "dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+    }
+
+    /// A Keychain that could not be read sent no key, so the house's
+    /// "that isn't this row's key" is about the read: no admin line, no
+    /// Start fresh. The next registration, with the key read, is believed.
+    func testALostAnswerAfterAFailedReadIsNotALostKey() async {
+        StubURLProtocol.dispatch { request in
+            guard request.url?.path == "/api/devices/register" else { return .json("{}") }
+            let presented = request.value(forHTTPHeaderField: deviceKeyHeader)
+            let ok = presented == "dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+            return .json(#"{"device_id":"ios-1a2b3c4d5e6f7a8b","name":"iPhone","owner_person_id":null,"device_key":null,"device_key_ok":\#(ok)}"#)
+        }
+        // Locked for every read this registration makes.
+        let locked = LockedKeychain(lockedReads: 100)
+        try? locked.inner.set(Data("dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC".utf8), account: server)
+        let keys = DeviceKeyStore(vault: DeviceKeyVault(items: locked))
+        _ = await register(client(keys: keys), keys, book: owners())
+        XCTAssertFalse(keys.keyLost(at: server), "a locked Keychain was taken for a lost key")
+
+        // A store whose Keychain answers "none" and a house that says lost:
+        // that is believed.
+        let empty = DeviceKeyStore()
+        _ = await register(client(keys: empty), empty, book: owners())
+        XCTAssertTrue(empty.keyLost(at: server))
+    }
+
     /// Only the person's own "Start fresh on this phone" starts over: a new
     /// id at that server, no key, and the lost state gone.
     func testStartingFreshIsAnExplicitStartOver() async {

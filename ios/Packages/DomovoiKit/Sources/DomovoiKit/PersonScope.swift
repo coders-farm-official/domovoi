@@ -190,3 +190,47 @@ public final class PersonScope {
         sinks.removeAll { !$0.alive() }
     }
 }
+
+/// What of the phone's owner is kept on disk keyed by server rather than by
+/// person, and so goes when whose the phone is changes there (core-0133:
+/// after "This is not me", nothing of the person may stay visible or cached
+/// on the phone). Run by ``ShellModel/finishOwnerChange(changed:)``, behind
+/// the blocking screen, after the claim has landed.
+///
+/// - The chats they pinned (``ChatPinBook``): a pin is that person's choice,
+///   and a pinned shared chat would show it to the next person.
+/// - The phone's places in audiobooks (``BookPositionStore``): one place per
+///   book, not per listener, so it would show their listening to the next
+///   person and be pushed into the next listener's server row.
+///
+/// Kept, and why (also in `ios/README.md`): the
+/// listening-history outbox (``ListenOutbox``: each row names its listener
+/// and is only ever sent, never shown), the phone's own on-device assistant
+/// chats (``AssistantConversationStore``: the phone's, tied to no person),
+/// and the house's own per-device answers.
+public struct PersonLeftovers: Sendable {
+
+    let pins: ChatPinBook?
+    let books: BookPositionStore?
+
+    public init(pins: ChatPinBook?, books: BookPositionStore?) {
+        self.pins = pins
+        self.books = books
+    }
+
+    /// The app's: the pins in `UserDefaults`, the places in Application
+    /// Support (the same file ``AudiobooksModel`` uses).
+    public static func app() -> PersonLeftovers {
+        PersonLeftovers(
+            pins: ChatPinBook(),
+            books: BookPositionFile.inApplicationSupport().map { BookPositionStore(place: $0) }
+        )
+    }
+
+    /// Forget what was kept for `server` (`books`: the same server as the
+    /// audiobook places key it).
+    public func forget(server: String, books bookServer: BookServerKey) {
+        pins?.forget(server: server)
+        books?.forget(server: bookServer)
+    }
+}
