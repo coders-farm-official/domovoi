@@ -104,6 +104,14 @@ def test_a_challenge_is_carried_only_when_given() -> None:
     assert si.away_doc(si.AWAY_ENROLL_KIND, challenge="abc", **fields)["challenge"] == "abc"
 
 
+def test_the_seed_never_shows_in_a_repr() -> None:
+    seed = bytes.fromhex(_vector()["seed_hex"])
+    ident = si.ServerIdentity(seed=seed, public=si.public_key_for(seed))
+    text = repr(ident) + str(ident)
+    assert repr(seed) not in text and seed.hex() not in text and "seed" not in text
+    assert repr(ident.public) in text                                   # the public half still shows
+
+
 def test_the_web_never_creates_an_identity(tmp_path) -> None:
     path = tmp_path / "server-identity.json"
     assert si.load_existing(path) is None and not path.exists()

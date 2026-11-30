@@ -55,7 +55,7 @@ import secrets
 import socket
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -534,7 +534,9 @@ def dialed_address_is_ours(addr: str, *, can_bind=None, vouched=None,
 
 @dataclass(frozen=True)
 class ServerIdentity:
-    seed: bytes
+    # The private half: never in a repr, so never in a log line or a
+    # traceback that prints the object.
+    seed: bytes = field(repr=False)
     public: bytes
     # Where the key was read from; the manifest serial store sits beside
     # it. None means "the install's own" (:func:`identity_path`).

@@ -486,7 +486,11 @@ async def _reconcile() -> None:
         action = "none"
     if w.away_onion and _AWAY["state"] != "ready":
         _AWAY["state"] = "starting"
-    folder.set_applied(None)  # until the action below has worked
+    # Nothing counts as applied until the action below has worked: a
+    # failure (even one Tor half took) never lets a later reconcile with
+    # this same config skip the reload it needs.
+    folder.set_applied(None)
+    _STATE["applied_digest"] = None
     with holds.holding(GUARD_HOLD, "Friend Houses is starting its connection", settle_sec=120):
         if action == "start":
             await rt.start(data=folder.data, run=folder.run)
@@ -565,12 +569,15 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer]) -> None:
 
 def _sync_phone_files(folder: tc.TorFolder, phones: list[Any]) -> None:
     """Make ``hs-away/authorized_clients`` say exactly which phones are
-    enrolled (one ``<phone>.auth`` each; :class:`domovoi.away.store.Phone`)."""
+    enrolled (one ``<phone>.auth`` each; :class:`domovoi.away.store.Phone`).
+    The new keys first, then the old ones go: replacing the only phone
+    never leaves the folder empty, even for a moment or after a write
+    that fails (an onion with no clients is open, S1)."""
     wanted_ids = {p.file_id for p in phones}
-    for stale in folder.phones_authorized() - wanted_ids:
-        folder.deauthorize_phone(stale)
     for p in phones:
         folder.authorize_phone(p.file_id, p.tor_auth_pub)
+    for stale in folder.phones_authorized() - wanted_ids:
+        folder.deauthorize_phone(stale)
 
 
 def _ensure_away_keys(folder: tc.TorFolder) -> None:

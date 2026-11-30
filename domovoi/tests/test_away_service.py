@@ -504,3 +504,67 @@ async def test_the_applied_record_lives_outside_what_tor_mounts(away) -> None:
     away.away["on"] = False
     await svc.reconcile()                                            # Tor stops: nothing is applied
     assert folder.applied_digest() is None
+
+
+async def test_a_failed_reload_never_lets_the_same_config_skip_the_next(away, monkeypatch) -> None:
+    """The reload for phone 2 fails (Tor may have half taken it); phone 2
+    then goes, so the files say exactly what was applied before. That
+    reconcile still reloads: nothing counts as applied after a failure."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    monkeypatch.setattr(svc, "_retry_reconcile_later", lambda: None)
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    good = svc._STATE["applied_digest"]
+    assert good is not None
+    real_reload = rt.reload
+
+    async def broken():
+        away.docker.calls.append("reload-failed")
+        raise RuntimeError("docker: no answer")
+
+    monkeypatch.setattr(rt, "reload", broken)
+    away.phones.append(_phone(2))
+    await svc.reconcile()
+    assert svc._STATE["status"] == "error" and svc._STATE["applied_digest"] is None
+    assert tc.TorFolder(_tor(away).parent).applied_digest() is None
+    monkeypatch.setattr(rt, "reload", real_reload)
+    away.phones.pop()
+    await svc.reconcile()
+    assert tc.TorFolder(_tor(away).parent).config_digest() == good
+    assert away.docker.calls == ["start", "reload-failed", "reload"]
+    assert svc._STATE["applied_digest"] == good
+
+
+async def test_replacing_the_only_phone_writes_the_new_key_before_removing_the_old(away, monkeypatch) -> None:
+    """One phone removed and another enrolled in the same reconcile: the
+    client folder is never empty, not even when writing the new key fails."""
+    monkeypatch.setattr(svc, "_retry_reconcile_later", lambda: None)
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    folder = tc.TorFolder(_tor(away).parent)
+    seen: list[set[str]] = []
+    real_deauthorize = tc.TorFolder.deauthorize_phone
+
+    def watched(self, phone_id):
+        real_deauthorize(self, phone_id)
+        seen.append(self.phones_authorized())
+
+    monkeypatch.setattr(tc.TorFolder, "deauthorize_phone", watched)
+    away.phones[:] = [_phone(2)]
+    await svc.reconcile()
+    assert seen == [{_phone(2).file_id}]                             # the old went with the new already there
+    assert folder.phones_authorized() == {_phone(2).file_id}
+    # And a new key that can't be written leaves the old one in place.
+    real_authorize = tc.TorFolder.authorize_phone
+
+    def full_disk(self, phone_id, key):
+        if phone_id == _phone(3).file_id:
+            raise OSError("no space left on device")
+        real_authorize(self, phone_id, key)
+
+    monkeypatch.setattr(tc.TorFolder, "authorize_phone", full_disk)
+    away.phones[:] = [_phone(3)]
+    await svc.reconcile()
+    assert svc._STATE["status"] == "error"
+    assert folder.phones_authorized() == {_phone(2).file_id}

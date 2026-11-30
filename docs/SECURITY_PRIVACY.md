@@ -3481,7 +3481,11 @@ admin's Remove). The household token and the device key are bearer
 secrets over plain HTTP, so the same person can already act as that phone
 while on the network; what the signature, the status re-check and the
 admin line close is the step from there to lasting access from the
-internet. Encrypting the setup itself to a house key the phone already
+internet. To sign, the dashboard's process now reads the house
+identity's private key (`~/.domovoi/server-identity.json`) on each
+enrolment and status call, read-only and never making one; it runs as
+the same account and reads the same folder as the away keys it already
+reads, so no boundary moves. Encrypting the setup itself to a house key the phone already
 trusts is on the list after 1.5.0.
 
 **Who can find the house, and who gets in.** The away onion (`hs-away`)
