@@ -133,6 +133,7 @@ def build_router(hub: Hub) -> APIRouter:
                 text = json.dumps(msg, separators=(",", ":"))
                 if len(text) > MAX_OUT_BYTES:
                     log.warning("games: a %s message too large for the page was dropped", msg.get("t"))
+                    hub.not_delivered(conn, msg)
                     text = json.dumps({"t": "error", "message": "that was too big to show"})
                 await ws.send_text(text)
             # Its outbox filled: a client this far behind is cut off (R7-PLG-1).

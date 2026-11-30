@@ -276,6 +276,9 @@ class Hub:
         self.keys: dict[str, str] = {}         # our player id → hash of their key (R7-PLG-4)
         self._pic_ids: "OrderedDict[str, str]" = OrderedDict()   # picture data URL → its id (newest last)
         self._pic_next = itertools.count(1)
+        # Picture ids are "<this start>-<n>": a page that outlived a server
+        # restart can't match an id from before it to a different picture.
+        self._pic_epoch = secrets_token()[:8]
         # By-mail tables put aside after failing (their saved rows are kept):
         # code → {"host", "source"}; they still count toward the table limits
         # and their codes aren't handed out again until a restart reloads them.
@@ -355,10 +358,18 @@ class Hub:
                 msg["pics"] = pics
         conn.put(msg)
 
+    @staticmethod
+    def not_delivered(conn: Conn, msg: dict) -> None:
+        """A queued message never reached the page (the socket dropped it
+        as too big): the pictures it carried aren't there, so the next view
+        that needs them sends them again."""
+        for pid in msg.get("pics") or {}:
+            conn.sent_pics.pop(pid, None)
+
     def _pic_id(self, url: str) -> str:
         pid = self._pic_ids.get(url)
         if pid is None:
-            pid = f"p{next(self._pic_next)}"            # never reused, so a page's copy is never wrong
+            pid = f"{self._pic_epoch}-{next(self._pic_next)}"   # never reused, so a page's copy is never wrong
             self._pic_ids[url] = pid
             while len(self._pic_ids) > PIC_IDS_MAX:
                 self._pic_ids.popitem(last=False)

@@ -188,13 +188,14 @@ function fillPictures(cache, pics, view) {
     Object.keys(pics).forEach((id) => {
       if (typeof pics[id] === 'string') { cache.delete(id); cache.set(id, pics[id]); }
     });
-    while (cache.size > PICS_KEEP) cache.delete(cache.keys().next().value);
   }
+  const used = new Set();
   const fill = (v, depth) => {
     if (depth > 12 || v === null || typeof v !== 'object') return v;
     if (Array.isArray(v)) return v.map((x) => fill(x, depth + 1));
     const keys = Object.keys(v);
     if (keys.length === 1 && keys[0] === '$pic' && typeof v.$pic === 'string') {
+      used.add(v.$pic);
       const url = cache.get(v.$pic);
       if (url !== undefined) { cache.delete(v.$pic); cache.set(v.$pic, url); }
       return url || '';
@@ -203,7 +204,13 @@ function fillPictures(cache, pics, view) {
     keys.forEach((k) => { out[k] = fill(v[k], depth + 1); });
     return out;
   };
-  return fill(view, 0);
+  const filled = fill(view, 0);
+  // Trim only after filling, and never a picture this view shows.
+  for (const id of Array.from(cache.keys())) {
+    if (cache.size <= PICS_KEEP) break;
+    if (!used.has(id)) cache.delete(id);
+  }
+  return filled;
 }
 
 function useHub(profile, onTaken) {
