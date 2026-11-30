@@ -116,7 +116,8 @@ def test_a_model_of_another_shape_keeps_the_library_s_method():
 
 
 def test_the_loader_applies_it():
-    src = inspect.getsource(client.Satellite._load_wake_model)
+    # The load itself (the wrapper around it only falls back, R7F-SAT-1).
+    src = inspect.getsource(client.Satellite._load_wake_words_model)
     assert "_lighten_wake_streaming(oww)" in src
 
 

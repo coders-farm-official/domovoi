@@ -626,6 +626,9 @@ async def _names_pause() -> None:
 
 async def _names_one(f: dict[str, Any], run_id: str) -> dict[str, Any]:
     out = {"track_id": f["track_id"], "path": f["path"], "fields": []}
+    if not f.get("file_key"):
+        # Nothing binds it to the file the check listed (R7F-MEDIA-1).
+        return {**out, "outcome": "skipped", "reason": PLAN_CHANGED}
     # The row as it is now (a run is paced: minutes can pass between files).
     async with session_scope() as s:
         row = (await s.execute(text(
@@ -744,6 +747,11 @@ async def start_cover_art_names(body: NamesStartBody) -> dict[str, Any]:
     if not p["files"]:
         raise HTTPException(status_code=400, detail="none of those files has a name to put back")
     if p["digest"] != body.digest:
+        raise HTTPException(status_code=409, detail=PLAN_CHANGED)
+    if any(not f.get("file_key") for f in p["files"]):
+        # A check from before files were fingerprinted, or a file it couldn't
+        # fingerprint: nothing binds the names to the file that was listed
+        # (R7F-MEDIA-1). Check the files again.
         raise HTTPException(status_code=409, detail=PLAN_CHANGED)
     files = p["files"]
     return _start_names_job("write", uuid.uuid4().hex, len(files),

@@ -619,17 +619,50 @@ def _safe_wake_slug(raw: object) -> str | None:
     return None
 
 
+def _oww_models_dir() -> Path | None:
+    """Where openWakeWord keeps its own words' models
+    (``<package>/resources/models``, where the installers put them:
+    satellite/pc_install.py, win_install.py, install-pc.sh), found without
+    importing it. None when it isn't installed."""
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec("openwakeword")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.origin:
+        return None
+    return Path(spec.origin).parent / "resources" / "models"
+
+
+def _stock_wake_model_present(slug: str) -> bool:
+    """Whether openWakeWord's own model for the stock word ``slug`` is on
+    this device (``<slug>_v0.1.onnx`` or any version of it). A device
+    carries only the stock words its installer fetched: a spare PC has
+    hey_jarvis alone (pc_install.OWW_MODELS)."""
+    if slug not in _STOCK_WAKE_WORDS:
+        return False
+    models = _oww_models_dir()
+    if models is None:
+        return False
+    try:
+        return any(p.is_file() for p in models.glob(f"{slug}_v*.onnx")) \
+            or (models / f"{slug}.onnx").is_file()
+    except OSError:
+        return False
+
+
 def _wake_slug_loadable(slug: str) -> bool:
     """Whether this device can load ``slug``: its ``<slug>.onnx`` is in the
-    cache, or it is one of openWakeWord's own words (loaded by name).
-    Anything else fails the model load, and with it every start
-    (security review R7F-SAT-1)."""
+    cache, or it is one of openWakeWord's own words AND that word's model
+    is on this device. Anything else fails the model load, and with it
+    every start (security review R7F-SAT-1)."""
     try:
         if (WAKE_MODELS_DIR / f"{slug}.onnx").is_file():
             return True
     except (OSError, ValueError):
         pass
-    return slug in _STOCK_WAKE_WORDS
+    return _stock_wake_model_present(slug)
 
 
 # Sidecar slugs already reported as unloadable: one warning each per run,
@@ -750,7 +783,7 @@ def _effective_wake_words(cfg: "Config") -> list[dict[str, Any]]:
         model = WAKE_MODELS_DIR / f"{extra['slug']}.onnx"
         if model.is_file():
             path: str | None = str(model)
-        elif extra["slug"] in _STOCK_WAKE_WORDS:
+        elif _stock_wake_model_present(extra["slug"]):
             path = None
         else:
             log.warning("wake words: no model for %r in %s yet; not listening for it",
@@ -6586,6 +6619,28 @@ class Satellite(pc_engine.SpareDeviceEngine):
     # ── Wake / capture / barge state machine ──────────────────────────
 
     def _load_wake_model(self):  # -> openwakeword.model.Model
+        """The wake model for this room's words. When a word pushed from the
+        dashboard (the sidecar) fails to load, for any reason, the push is
+        dropped and the configured word is loaded instead, once, with a
+        warning: a pushed word must never stop the room at every start
+        (R7F-SAT-1). A configured word that fails still fails."""
+        try:
+            return self._load_wake_words_model()
+        except Exception as e:  # noqa: BLE001 - any load failure of a pushed word
+            pushed = _sidecar_wake_slug()
+            if not pushed or pushed == self.cfg.wake_word:
+                raise
+            log.warning("wake word %r pushed to this room failed to load (%s); dropping it "
+                        "and listening for the configured wake word %r", pushed, e,
+                        self.cfg.wake_word)
+            for side in (WAKE_SIDECAR, WAKE_WORDS_SIDECAR):
+                try:
+                    side.unlink(missing_ok=True)
+                except OSError as err:
+                    log.warning("wake word: couldn't remove %s: %s", side, err)
+            return self._load_wake_words_model()
+
+    def _load_wake_words_model(self):  # -> openwakeword.model.Model
         from openwakeword.model import Model as WakeWordModel
 
         # Resolve the EFFECTIVE wake words + models, honoring the runtime

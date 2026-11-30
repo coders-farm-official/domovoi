@@ -670,3 +670,35 @@ def test_the_plan_digest_binds_the_file_that_was_listed() -> None:
     pa, pb = cn.plan(a, [1, 2]), cn.plan(b, [1, 2])
     assert pa["files"] and pa["files"][0]["file_key"] == "k1"
     assert pa["digest"] != pb["digest"]
+
+
+def test_a_plan_entry_without_a_file_key_is_never_applied(monkeypatch) -> None:
+    """R7F-MEDIA-1: a check from before files were fingerprinted, or a file
+    the check couldn't fingerprint, binds nothing: the run is refused as a
+    changed list, and a run that holds one anyway skips it."""
+    import asyncio
+
+    from domovoi import admin_auth
+    from web.backend.api import library_tools
+    from web.backend.main import app
+
+    job = library_tools._CheckJob()
+    job.state, job.result = "done", _result()          # no file_key anywhere
+    monkeypatch.setattr(library_tools, "_check_job", job)
+    monkeypatch.setattr(library_tools, "_names_job", library_tools._NamesJob())
+    base = "/api/music/library-tools/cover-art"
+    app.dependency_overrides[admin_auth.require_admin_read] = lambda: None
+    app.dependency_overrides[admin_auth.require_admin_mutation] = lambda: None
+    try:
+        with _client() as c:
+            prev = c.post(f"{base}/names/preview", json={"track_ids": [1, 2]}).json()
+            assert prev["files"]
+            r = c.post(f"{base}/names", json={"track_ids": [1, 2], "digest": prev["digest"]})
+            assert r.status_code == 409
+            assert r.json()["detail"] == library_tools.PLAN_CHANGED
+            assert library_tools._names_job.state != "running"
+    finally:
+        app.dependency_overrides.pop(admin_auth.require_admin_read, None)
+        app.dependency_overrides.pop(admin_auth.require_admin_mutation, None)
+    one = asyncio.run(library_tools._names_one(dict(prev["files"][0]), "r" * 32))
+    assert one["outcome"] == "skipped" and one["reason"] == library_tools.PLAN_CHANGED
