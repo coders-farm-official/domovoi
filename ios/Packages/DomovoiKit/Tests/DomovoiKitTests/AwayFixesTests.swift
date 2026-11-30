@@ -1164,9 +1164,13 @@ final class AwayStopRaceTests: XCTestCase {
         earlierStop.open()
         await gated.entered.wait()
         // Now this session is stopped: the transport has nothing to stop.
-        await session.stop()
+        // (The session's stop then waits for the connect, so it runs on.)
+        let stopping = Task { await session.stop() }
+        let reached = await awayEventuallyOff { gated.stops == 1 }
+        XCTAssertTrue(reached)
         XCTAssertEqual(engine.log, [], "the stop found nothing running")
         gated.gate.open()
+        await stopping.value
         do {
             _ = try await connecting.value
             XCTFail("a stopped session connected")
@@ -1182,17 +1186,107 @@ final class AwayStopRaceTests: XCTestCase {
         let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: gated, version: "1.5.0")
         let connecting = Task { try await session.connection() }
         await gated.entered.wait()
-        await session.stop()
-        XCTAssertEqual(gated.stops, 1)
+        let stopping = Task { await session.stop() }
+        let reached = await awayEventuallyOff { gated.stops == 1 }
+        XCTAssertTrue(reached)
         gated.gate.open()
+        await stopping.value
+        XCTAssertEqual(gated.stops, 2, "the session's stop waited for the late open and stopped the transport again")
         do {
             _ = try await connecting.value
             XCTFail("a stopped session handed back a connection")
         } catch {
             XCTAssertEqual(error as? AwayClosed, .closedHere)
         }
-        XCTAssertEqual(gated.stops, 2, "the transport is stopped again once the late open landed")
     }
+
+    /// The old session's open lands late, after the next session was made:
+    /// the late stop comes before the new session's open, so the new
+    /// session's Tor keeps running (the coordinator's R7-TOR-4 follow-up).
+    func testALateOpenOfTheOldSessionNeverStopsTheNewSessionsTor() async throws {
+        let house = FakeAwayHouse()
+        let transport = LateFirstOpenTransport(house: house)
+        let enrolment = await fakeEnrolment(house: house)
+        let old = AwaySession(enrolment: enrolment, transport: transport, version: "1.5.0")
+        let oldConnect = Task { try await old.connection() }
+        await transport.firstEntered.wait()
+        // The controller's hard stop: the old session's stop, and a new
+        // session that waits for it.
+        let oldStop = Task { await old.stop() }
+        let new = AwaySession(enrolment: enrolment, transport: transport, version: "1.5.0", after: oldStop)
+        let newConnect = Task { try await new.connection() }
+        let firstStop = await awayEventuallyOff { transport.log == ["open", "stop"] }
+        XCTAssertTrue(firstStop, "\(transport.log)")
+        // The old open lands now.
+        transport.firstGate.open()
+        let connection = try await newConnect.value
+        let isOpen = await connection.isOpen
+        XCTAssertTrue(isOpen, "the new session connected")
+        XCTAssertEqual(transport.log, ["open", "stop", "stop", "open"],
+                       "the old session's late stop came before the new session's open")
+        XCTAssertTrue(transport.running, "the new session's Tor is still running")
+        do {
+            _ = try await oldConnect.value
+            XCTFail("the old session connected")
+        } catch {}
+        await new.stop()
+        XCTAssertFalse(transport.running)
+    }
+}
+
+/// Polls off the main actor until `condition` holds or a few seconds pass.
+private func awayEventuallyOff(_ timeout: Double = 3, _ condition: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(timeout)
+    while Date() < end {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+/// A stand-in Tor that is "running" from an open until a stop. Its first
+/// open waits at a gate (an old session's open that lands late); later ones
+/// go straight through. Every stream goes to a fake house.
+private final class LateFirstOpenTransport: AwayTransport, @unchecked Sendable {
+    let house: FakeAwayHouse
+    let firstGate = AwayTestGate()
+    let firstEntered = AwayTestGate()
+    private let lock = NSLock()
+    private var _log: [String] = []
+    private var _running = false
+    private var opens = 0
+
+    init(house: FakeAwayHouse) { self.house = house }
+
+    var log: [String] { lock.lock(); defer { lock.unlock() }; return _log }
+    var running: Bool { lock.lock(); defer { lock.unlock() }; return _running }
+    var available: Bool { true }
+
+    private func begin() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        opens += 1
+        _log.append("open")
+        return opens == 1
+    }
+
+    private func set(running: Bool, note: String?) {
+        lock.lock(); defer { lock.unlock() }
+        _running = running
+        if let note { _log.append(note) }
+    }
+
+    func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
+        if begin() {
+            firstEntered.open()
+            await firstGate.wait()
+        }
+        set(running: true, note: nil)
+        let (phone, houseEnd) = AwayPipeEnd.pair()
+        await house.serve(houseEnd)
+        return phone
+    }
+
+    func stop() async { set(running: false, note: "stop") }
 }
 
 /// The Android delta pass's question for the iPhone: a hard stop (a server

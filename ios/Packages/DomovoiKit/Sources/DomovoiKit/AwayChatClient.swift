@@ -97,11 +97,9 @@ public actor AwaySession {
         defer { opening = nil }
         let connection = try await task.value
         if stopped {
-            // Stopped while this connect ran (R7-TOR-4): close what it opened
-            // and stop the transport too, so a Tor it started is never left
-            // running with the chat closed. Stopping twice is harmless.
+            // Stopped while this connect ran: ``stop()`` waits for this
+            // connect and stops the transport after it (R7-TOR-4).
             await connection.close()
-            await transport.stop()
             throw AwayClosed.closedHere
         }
         current = connection
@@ -122,12 +120,25 @@ public actor AwaySession {
 
     /// Close the connection and stop the engine. The session opens nothing
     /// after this.
+    ///
+    /// A connect already under way may still land after the transport's
+    /// stop (R7-TOR-4): this waits for it and, when it opened something,
+    /// closes that and stops the transport again, all before this stop
+    /// counts as done. The next session waits for this stop before it opens
+    /// anything (`after`), so that late stop can never reach a newer
+    /// session's Tor. The wait is short: the connect was cancelled, the
+    /// transport's stop ends its open and the streams it had.
     public func stop() async {
         stopped = true
-        opening?.cancel()
+        let pending = opening
+        pending?.cancel()
         if let current { await current.close() }
         current = nil
         await transport.stop()
+        if let pending, let late = try? await pending.value {
+            await late.close()
+            await transport.stop()
+        }
     }
 }
 
