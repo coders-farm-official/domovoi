@@ -441,6 +441,8 @@ public enum ClaimStrings {
     public static let replaceAsked = "Someone asked to replace this phone's key."
     public static let replaceDetail = "If that wasn't you, say no: a yes would sign this phone out of its private chats."
     public static let noKeepMine = "No, keep mine"
+    /// "No, keep mine" didn't reach the house.
+    public static let noNotSent = "Couldn't send your no. Try again."
     public static let dismiss = "Dismiss"
 
     // A device key that needs a yes (`device_key_pending`).
@@ -622,15 +624,33 @@ public final class ClaimModel {
     /// What the last answer came to, when it needs saying (a 409, a wrong code).
     public private(set) var answerNote: String?
 
-    /// "Someone asked to replace this phone's key" (request ids).
-    public private(set) var replaceAsks: [String] = []
+    /// "Someone asked to replace this phone's key" (request ids), at the
+    /// ACTIVE house only: they are tied to the house that sent them and
+    /// never shown (or answered) at another.
+    public var replaceAsks: [String] {
+        guard let shell, let replaceServer,
+              replaceServer == ServerCredentials.normalize(shell.container.store.serverURL) else { return [] }
+        return replaceIDs
+    }
+    private var replaceIDs: [String] = []
+    /// The house ``replaceIDs`` came from.
+    private var replaceServer: String?
 
     /// The device-key notice was dismissed (until the next registration says
     /// it again).
     public var keyNoticeDismissed = false
 
     // "Who's using this phone?"
-    public private(set) var people: [Person]?
+    /// The household of the ACTIVE house, for the card's buttons; nil while
+    /// unread, or when what was read is another house's (``peopleServer``).
+    public var people: [Person]? {
+        guard let shell, let peopleServer,
+              peopleServer == ServerCredentials.normalize(shell.container.store.serverURL) else { return nil }
+        return roster
+    }
+    private var roster: [Person]?
+    /// The house ``roster`` was read from.
+    private var peopleServer: String?
     public private(set) var cardOffer: ClaimOffer?
     public private(set) var cardDuplicate: ClaimDuplicate?
     public private(set) var cardMessage: String?
@@ -838,7 +858,15 @@ public final class ClaimModel {
         polling = true
         defer { polling = false }
         let before = shell.owners.deviceOwner(for: current.server)
-        switch await call(method: "GET", path: path, kind: current.kind, at: current.server, deviceID: deviceID) {
+        let answer = await call(method: "GET", path: path, kind: current.kind, at: current.server, deviceID: deviceID)
+        // Still the house it was asked of? A read that lands after a switch
+        // is not applied here (its device row, if any, was stored for that
+        // house only, in the claim line).
+        guard ServerCredentials.normalize(shell.container.store.serverURL) == current.server else {
+            stopPolling()
+            return
+        }
+        switch answer {
         case .success(let object):
             await apply(object, before: before)
         case .failure(let error):
@@ -900,14 +928,21 @@ public final class ClaimModel {
     /// Whether a `device_owner_changed` naming `owner` for this phone is the
     /// echo of this phone's own ask being collected (read it; no blocking
     /// refresh for it).
+    ///
+    /// Only while the ask is still WAITING and was made of the active house:
+    /// an answered ask on screen (it stays until OK) or one made of another
+    /// house never claims the house's word as its own, so an admin's change
+    /// of owner runs its full refresh. A new person's id is known once the
+    /// house says; until then any person is read, and the read decides.
     func expects(owner: Int??) -> Bool {
-        guard let ask, ask.pending || ask.status == "approved" else { return false }
+        guard let ask, ask.pending, let shell,
+              ask.server == ServerCredentials.normalize(shell.container.store.serverURL) else { return false }
         switch ask.kind {
         case .claim:
             if case .some(.some(let id)) = owner { return id == ask.personID }
             return false
         case .newPerson:
-            if case .some(.some) = owner { return true }
+            if case .some(.some(let id)) = owner { return ask.personID == nil || id == ask.personID }
             return false
         case .deviceKey:
             return false
@@ -1040,18 +1075,33 @@ public final class ClaimModel {
     public func dismissAnswerNote() { answerNote = nil }
 
     /// The device holding this phone's key may refuse a replacement ask.
+    /// The card stays until the house has the no: a failure keeps it and
+    /// says so plainly; a 409 (already answered or closed) takes it away.
+    /// Sent only to the house that asked.
     public func refuseReplace(_ requestID: String) async {
-        replaceAsks.removeAll { $0 == requestID }
-        guard let shell else { return }
+        guard let shell, let at = replaceServer, replaceAsks.contains(requestID), answering == nil else { return }
+        answering = requestID
+        defer { answering = nil }
+        answerNote = nil
         let body = Data(#"{"answer":"no"}"#.utf8)
-        _ = try? await shell.container.client.raw(
-            method: "POST", path: "/api/claim-requests/\(DeviceRegistry.pathEscaped(requestID))/answer",
-            body: body, onlyTo: shell.container.store.serverURL
-        )
+        do {
+            _ = try await shell.container.client.raw(
+                method: "POST", path: "/api/claim-requests/\(DeviceRegistry.pathEscaped(requestID))/answer",
+                body: body, onlyTo: at
+            )
+            replaceIDs.removeAll { $0 == requestID }
+        } catch {
+            if (error as? DomovoiError)?.failure?.status == 409 {
+                replaceIDs.removeAll { $0 == requestID }
+                answerNote = ClaimStrings.alreadyAnswered
+            } else {
+                answerNote = ClaimStrings.noNotSent
+            }
+        }
     }
 
     public func dismissReplace(_ requestID: String) {
-        replaceAsks.removeAll { $0 == requestID }
+        replaceIDs.removeAll { $0 == requestID }
     }
 
     func ownerMoved() {
@@ -1062,7 +1112,8 @@ public final class ClaimModel {
         cardOffer = nil
         cardDuplicate = nil
         cardMessage = nil
-        people = nil
+        roster = nil
+        peopleServer = nil
         Task { @MainActor [weak self] in
             await self?.refreshApprovals()
             // The names are read again here, not only by the card's `.task`:
@@ -1092,13 +1143,18 @@ public final class ClaimModel {
         case ClaimEvents.answered:
             guard let device = object["device_id"] as? String, device == deviceID,
                   let request = object["request_id"] as? String else { return }
-            replaceAsks.removeAll { $0 == request }
+            replaceIDs.removeAll { $0 == request }
             if ask?.id == request { Task { @MainActor [weak self] in await self?.poll() } }
         case ClaimEvents.replaceRequested:
             guard let device = object["device_id"] as? String, device == deviceID,
                   let request = object["request_id"] as? String, ask?.id != request,
                   !replaceAsks.contains(request) else { return }
-            replaceAsks.append(request)
+            let here = ServerCredentials.normalize(shell.container.store.serverURL)
+            if replaceServer != here {
+                replaceIDs = []
+                replaceServer = here
+            }
+            replaceIDs.append(request)
         default:
             break
         }
@@ -1127,7 +1183,17 @@ public final class ClaimModel {
     public func askForKey() async -> ClaimAskResult {
         let pending = shell.flatMap { $0.container.deviceKeys.keyPending(at: $0.container.store.serverURL) }
         let out = await submit(.deviceKey, personID: pending?.personID, personName: pending?.personName ?? "")
-        if case .refused = out { keyNoticeDismissed = true }
+        switch out {
+        case .refused(let said):
+            // The house's own sentence (a 429, a 409 claim_request_pending,
+            // a block), said where the notice was.
+            keyNoticeDismissed = true
+            answerNote = said
+        case .personExists(let dup):
+            answerNote = dup.detail
+        case .asked:
+            break
+        }
         return out
     }
 
@@ -1168,21 +1234,29 @@ public final class ClaimModel {
     }
 
     /// The household, for the card's buttons.
+    /// Keyed to the house it was read from, and checked against the active
+    /// one after the await: a roster that lands after a switch is dropped.
     public func loadPeople() async {
         guard let shell, people == nil else { return }
-        let at = shell.container.store.serverURL
+        let at = ServerCredentials.normalize(shell.container.store.serverURL)
+        let read: [Person]
         do throws(DomovoiError) {
             let data = try await shell.container.client.raw(method: "GET", path: PeoplePath.roster, onlyTo: at)
-            people = (try? DomovoiClient.decode(data, as: [Person].self)) ?? []
+            read = (try? DomovoiClient.decode(data, as: [Person].self)) ?? []
         } catch {
-            people = []
+            read = []
         }
+        guard ServerCredentials.normalize(shell.container.store.serverURL) == at else { return }
+        roster = read
+        peopleServer = at
     }
 
     /// A name pressed: "This is me" for them; a person another device holds
     /// comes back as the offer.
     public func pick(_ person: Person) async {
-        guard let shell, !cardBusy else { return }
+        // Only a person of the ACTIVE house's roster: never house A's id
+        // claimed at house B.
+        guard let shell, !cardBusy, people?.contains(where: { $0.id == person.id }) == true else { return }
         cardBusy = true
         cardDuplicate = nil
         cardOffer = nil

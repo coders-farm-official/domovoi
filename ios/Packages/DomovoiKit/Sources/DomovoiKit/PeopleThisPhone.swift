@@ -284,7 +284,24 @@ public final class PeopleThisPhoneModel {
     /// Whether the refusal under the block offers the dashboard: an admin's
     /// yes (another phone has them, or this phone can't prove whose it is).
     public var refusalOffersDashboard: Bool {
-        refused?.refusal == .takenByAnother || refused?.refusal == .cantProve
+        refused?.refusal == .takenByAnother || refused?.refusal == .cantProve || refused?.refusal == .needsAdmin
+    }
+
+    /// `claim_needs_approval`: this phone's key needs a yes first, so the
+    /// refusal offers "Ask <Name>'s devices" (a device-key ask), as Android.
+    public var refusalOffersKeyAsk: Bool { refused?.refusal == .needsApproval }
+
+    /// "Ask <Name>'s devices" for a phone whose key needs a yes: the
+    /// device-key ask, under the person's name; its line is ``claims``'.
+    public func askForKey(_ person: Person) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let out = await self.shell.claims.submit(.deviceKey, personID: person.id, personName: person.name)
+            self.busy = false
+            if case .refused(let said) = out { self.shell.showToast(said) } else { self.refused = nil }
+        }
     }
 
     /// Claim approval (1.5.0): a person another device holds comes back as

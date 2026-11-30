@@ -373,6 +373,11 @@ final class PersonScopeTests: XCTestCase {
             .appendingPathComponent("slot", isDirectory: true)
         try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
         try Data("c".utf8).write(to: saved.appendingPathComponent("song.mp3"))
+        let docs = root.appendingPathComponent(SharedTempFiles.docsShare, isDirectory: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try Data("e".utf8).write(to: docs.appendingPathComponent("contract.pdf"))
+        let turn = root.appendingPathComponent("chatmore-turn-\(UUID().uuidString).wav")
+        try Data("f".utf8).write(to: turn)
         let unrelated = root.appendingPathComponent("other.txt")
         try Data("d".utf8).write(to: unrelated)
 
@@ -381,6 +386,7 @@ final class PersonScopeTests: XCTestCase {
         for folder in SharedTempFiles.folders(in: root) {
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "\(folder.lastPathComponent) survived")
         }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: turn.path), "a stray voice turn survived")
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path), "only the share and save folders go")
     }
 
