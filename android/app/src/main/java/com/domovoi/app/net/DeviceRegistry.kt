@@ -1,6 +1,8 @@
 package com.domovoi.app.net
 
+import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import com.domovoi.app.AppContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -26,8 +28,8 @@ import kotlinx.serialization.json.put
  * its room-queue entries, and an admin block on it covers both features.
  *
  * [registerDevice] is idempotent and safe on every launch — the server seeds
- * `name` only when the row is new, so sending the hardware default can't stomp
- * a name someone chose.
+ * `name` only when the row is new, so sending the phone's own name
+ * ([phoneName]) can't stomp a name someone chose.
  *
  * **Whose phone this is** ("this is me", 2026-11-12; web/backend/api/
  * devices.py `claim_decision`). The server decides, and every device answer
@@ -137,20 +139,28 @@ fun rememberDeviceAnswer(book: ClaimBook, server: String, answer: JsonObject) {
     }
 }
 
-/** "Pixel 8" rather than "google/shiba" — what a person would recognise in a
- *  queue. Only a SEED; the real answer is whatever they type in Settings. */
-fun suggestedDeviceName(): String {
-    val model = (Build.MODEL ?: "").trim()
-    val brand = (Build.MANUFACTURER ?: "").trim()
-    return when {
-        model.isEmpty() && brand.isEmpty() -> "Android phone"
-        model.isEmpty() -> brand.replaceFirstChar { it.uppercase() }
-        // Most vendors already prefix the model with the brand ("Pixel 8" on a
-        // google device, "SM-S911B" on samsung) — don't say it twice.
-        brand.isEmpty() || model.lowercase().startsWith(brand.lowercase()) -> model
-        else -> "${brand.replaceFirstChar { it.uppercase() }} $model"
-    }
-}
+/** What this phone is called when the OS gives no name of its own. Never
+ *  its model (Build.MODEL and the like): a model is not what anyone calls
+ *  their phone, and the listener line in rooms shows this name. */
+const val PHONE_NAME_FALLBACK = "Android phone"
+
+/**
+ * The name this phone goes by at the house (its queue tag, the "Listen
+ * along" listener line on room cards): the name its owner set on the phone
+ * ([userSet], Settings > About phone > Device name), trimmed, else
+ * [fallback]. Only a SEED: the server keeps a name someone chose, and the
+ * real answer is whatever they type in the Connection panel.
+ */
+fun listenerName(userSet: String?, fallback: String): String =
+    userSet?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+
+/** Settings.Global.DEVICE_NAME, the phone's user-set name; null when the
+ *  OS has none or won't say. */
+fun userSetDeviceName(context: Context): String? =
+    runCatching { Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
+
+/** This phone's name as sent to the house ([listenerName]). */
+fun phoneName(context: Context): String = listenerName(userSetDeviceName(context), PHONE_NAME_FALLBACK)
 
 /** Upsert this device's row and refresh last_seen_at. Returns null on any
  *  failure — the app works unnamed, queue entries just carry no tag. The
@@ -160,7 +170,7 @@ fun suggestedDeviceName(): String {
 suspend fun registerDevice(app: AppContainer): DeviceRow? = runCatching {
     val row = registerWith(
         app.api, app.prefs, app.prefs, app.prefs.serverUrl.value,
-        suggestedDeviceName(), "Android ${Build.VERSION.RELEASE}; ${Build.MODEL}",
+        app.phoneName(), "Android ${Build.VERSION.RELEASE}; ${Build.MODEL}",
     )
     // The server answered: a good moment to send the songs waiting in the
     // listening-history outbox (listens/ListenLog.kt).

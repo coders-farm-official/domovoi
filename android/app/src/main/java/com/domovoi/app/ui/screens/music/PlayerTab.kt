@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -372,10 +371,6 @@ private fun SeekRow(current: PlayItem?, isRemote: Boolean) {
 @Composable
 private fun TransportRow(isRemote: Boolean, effPlaying: Boolean, rooms: List<String>) {
     val app = LocalApp.current
-    val toast = LocalToast.current
-    // The app's scope: this row is a lazy item that scrolls away, and a cast
-    // already started must finish (ServerAction.kt says why).
-    val scope = app.scope
     // Greyed when it would do nothing (a book's last chapter, ChapterSkip);
     // the flow moves only when that answer does, never on a position tick.
     val canNext by remember(app.player) { app.player.canNext }.collectAsState(initial = app.player.canNextNow())
@@ -407,73 +402,10 @@ private fun TransportRow(isRemote: Boolean, effPlaying: Boolean, rooms: List<Str
         val remote = app.player.remote.collectAsState()
         val stopGroup by remember(target) { derivedStateOf { castStopGroup(target, remote.value) } }
         SmallIconButton(Icons.Filled.Stop, groupStopLabel(stopGroup, "stop")) { app.player.stop() }
-        Spacer(Modifier.weight(1f))
-        Box {
-            var castOpen by remember { mutableStateOf(false) }
-            SmallIconButton(
-                Icons.Filled.Cast, "cast",
-                tint = if (isRemote) Domovoi.colors.brand else Domovoi.colors.fgMuted,
-            ) { castOpen = true }
-            DropdownMenu(expanded = castOpen, onDismissRequest = { castOpen = false }) {
-                // What a cast would send, worked out as the menu opens (its
-                // content leaves composition when it closes). A queue with
-                // nothing a room can play (songs saved on this phone) gets
-                // its rooms greyed out and the reason, instead of a "casting"
-                // label over a silent room.
-                val refusal = remember { CastPlanner.refusal(app.player.castPlan()) }
-                DropdownMenuItem(
-                    text = { Text("this device") },
-                    onClick = {
-                        castOpen = false
-                        // The toast is what happened: "playing" only when
-                        // the phone took over from a room that was
-                        // playing and was paused (CastOutcome.Here).
-                        scope.launchAction(
-                            action = { app.player.castTo(null) },
-                            onSuccess = { toast(it.note) },
-                            onFailure = { toast(castFailure(it, null)) },
-                        )
-                    },
-                )
-                if (rooms.isEmpty()) {
-                    // Only rooms that answered now-playing are listed; with
-                    // none, say so rather than offer a room that isn't there.
-                    Text(
-                        "no rooms online — set up a room",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Domovoi.colors.fgMuted,
-                        modifier = Modifier
-                            .widthIn(max = 260.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-                if (refusal != null && rooms.isNotEmpty()) {
-                    Text(
-                        refusal,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Domovoi.colors.fgMuted,
-                        modifier = Modifier
-                            .widthIn(max = 260.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-                rooms.forEach { r ->
-                    DropdownMenuItem(
-                        text = { Text(r) },
-                        enabled = refusal == null,
-                        onClick = {
-                            castOpen = false
-                            scope.launchAction(
-                                action = { app.player.castTo(r) },
-                                onSuccess = { toast(it.note) },
-                                onFailure = { toast(castFailure(it, r)) },
-                            )
-                        },
-                    )
-                }
-            }
-        }
     }
+    // "Play on…" (core-0087/0088): labelled, under the transport, where the
+    // owner looks for it. It was an unlabelled cast icon at the row's far end.
+    PlayOnButton(rooms)
 }
 
 /** Speed (local only). */

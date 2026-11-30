@@ -230,7 +230,8 @@ class ChatPhotoPlanTest {
         )
         assertEquals("upload failed (offline?)", photoFailureText(IOException("reset"), sdk = 34))
         assertEquals(
-            "upload failed: 500 Internal Server Error: boom",
+            // core-0090: never the status or the raw body.
+            "upload failed. Try again.",
             photoFailureText(ApiException(500, "500 Internal Server Error: boom", body = "boom"), sdk = 34),
         )
     }

@@ -1,5 +1,9 @@
 package com.domovoi.app.ui.screens.music
 
+import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.houseDetail
+import com.domovoi.app.net.isAdminRefusal
+import com.domovoi.app.net.plainHouseDetail
 import com.domovoi.app.player.PlayTarget
 import java.net.URLEncoder
 import kotlin.random.Random
@@ -139,6 +143,23 @@ internal fun queueNothingMatches(term: String) = "Nothing matches \"$term\". Try
 internal fun queueSearchFailed(err: String) = "Couldn't search the library: $err"
 internal fun queueNothingToAdd(label: String) = "Nothing to add from $label."
 internal fun queueAddFailed(label: String, err: String) = "Couldn't add $label: $err"
+
+/**
+ * A failed add to a queue: the house's own sentence alone, with no
+ * "Couldn't add X:" in front of it (through [plainHouseDetail]: a technical
+ * detail reads [com.domovoi.app.net.HOUSE_PLAY_FALLBACK]). With no sentence
+ * from the house (an admin-only refusal, a transport failure, a bare
+ * status), the plain line it had before ([queueAddFailed]).
+ */
+internal fun queueAddFailedText(label: String, e: Throwable): String =
+    houseQueueDetail(e) ?: queueAddFailed(label, apiErrorText(e))
+
+/** The house's sentence for a refused queue change, through
+ *  [plainHouseDetail]; null when it gave none (or only an admin-only
+ *  refusal, which the caller's own line says). */
+internal fun houseQueueDetail(e: Throwable): String? =
+    (e as? ApiException)?.takeUnless { isAdminRefusal(it.status, it.body) }
+        ?.let(::houseDetail)?.let(::plainHouseDetail)
 
 /** "Playing next: X" / "Added: X", with "(n songs)" for more than one;
  *  "… in <room>: X" for a room's queue (the web's Room queue tab and cast add). */

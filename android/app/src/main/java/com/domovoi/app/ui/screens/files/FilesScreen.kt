@@ -382,7 +382,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     toast(parts.toString())
                     pager.reload()
                 }
-                .onFailure { toast("${if (source.onPhone) "copy" else "upload"} failed: ${it.message}") }
+                .onFailure { toast(failureText(if (source.onPhone) "copy" else "upload", it)) }
             busy = null
         }
     }
@@ -487,7 +487,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     r.firstFailure?.let { toast(it.take(120)) }
                     pager.reload()
                 }
-                .onFailure { toast("move failed: ${it.message}") }
+                .onFailure { toast(failureText("move", it)) }
             busy = null
         }
     }
@@ -504,7 +504,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     if (r.reindexTriggered) parts.append(" · indexing…")
                     toast(parts.toString())
                 }
-                .onFailure { toast("import failed: ${it.message}") }
+                .onFailure { toast(failureText("import", it)) }
             busy = null
         }
     }

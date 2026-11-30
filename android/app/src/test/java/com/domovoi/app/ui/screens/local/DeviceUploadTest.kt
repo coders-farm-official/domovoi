@@ -159,7 +159,7 @@ class DeviceUploadTest {
             uploadFailureText("clip.mp4", FileNotFoundException("can't read \"clip.mp4\" on this phone")),
         )
         val validation = ApiException(422, "422 Unprocessable Entity: [..]", body = "{\"detail\":[{\"loc\":[\"body\"]}]}")
-        assertTrue(uploadFailureText("a", validation).startsWith("upload failed: 422"))
+        assertEquals("upload failed. Try again.", uploadFailureText("a", validation))
     }
 
     @Test fun aFinishedUploadSaysWhereItWent() {

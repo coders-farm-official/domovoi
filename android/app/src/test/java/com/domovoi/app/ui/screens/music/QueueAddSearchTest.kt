@@ -325,7 +325,23 @@ class QueueAddSearchTest {
         answers["/api/music/queue/office/add"] = MockResponse().setResponseCode(403)
             .setBody("""{"detail":"office's queue is blocked for this device"}""")
         val status = adder(r).addFind(QueueTarget.Room("office"), QueueFind.Song(lantern), next = false)
-        assertEquals("Couldn't add Lantern: office's queue is blocked for this device", status)
+        // The house's sentence alone, no "Couldn't add Lantern:" in front.
+        assertEquals("office's queue is blocked for this device", status)
+    }
+
+    @Test fun aTechnicalRefusalIsNotShown() = runBlocking {
+        val r = CastRig().also { rig = it }
+        answers["/api/music/queue/office/add"] = MockResponse().setResponseCode(502)
+            .setBody("""{"detail":"MPD error: No such song"}""")
+        val status = adder(r).addFind(QueueTarget.Room("office"), QueueFind.Song(lantern), next = false)
+        assertEquals("The house couldn't play it there. Try again.", status)
+    }
+
+    @Test fun aRefusalWithNoSentenceKeepsThePlainLine() = runBlocking {
+        val r = CastRig().also { rig = it }
+        answers["/api/music/queue/office/add"] = MockResponse().setResponseCode(500).setBody("oops")
+        val status = adder(r).addFind(QueueTarget.Room("office"), QueueFind.Song(lantern), next = false)
+        assertEquals("Couldn't add Lantern: That didn't work. Try again.", status)
     }
 
     // ── a room's queue routes ────────────────────────────────────────────

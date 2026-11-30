@@ -96,7 +96,7 @@ internal class QueueAdder(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            queueAddFailed(label, apiErrorText(e))
+            queueAddFailedText(label, e)
         }
     }
 

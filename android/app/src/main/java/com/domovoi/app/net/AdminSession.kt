@@ -521,7 +521,7 @@ class AdminSession(
                 401 -> "wrong admin password"
                 409 -> "this Domovoi has no admin yet; finish setting it up on the dashboard"
                 429 -> detail ?: e.retryAfterSec?.let { "too many tries; try again in $it s" } ?: "too many tries; try again later"
-                else -> detail ?: "sign-in failed (HTTP ${e.status})"
+                else -> detail ?: "sign-in failed. Try again."
             }
         }
 

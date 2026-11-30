@@ -249,6 +249,19 @@ class PlayerController(
     }
 
     /**
+     * Listening along starts (listenalong/ListenAlong.kt): the phone's own
+     * music stops here. Its player pauses (the queue stays), and a cast is
+     * let go of like [serverOutOfReach] does: the room plays on, and is sent
+     * nothing (it may be the very room the phone is joining). The media
+     * service is started, so the stream plays on in the background.
+     */
+    fun handOverForListening() {
+        serverOutOfReach()
+        if (exoPlayer.playWhenReady) exoPlayer.pause()
+        ensureService()
+    }
+
+    /**
      * Something in the queue could not be played (most often a song from
      * home, with the phone away from it): one line for a toast. The shell
      * shows it; the engine stops on that song as it always did.
@@ -1123,7 +1136,10 @@ class PlayerController(
      * room again.
      */
     private suspend fun sendCast(roomId: String, plan: CastPlan, startPaused: Boolean, gen: Int): Boolean {
-        api.post("/api/music/play-tracks", buildJsonObject {
+        // The room is this server's: the cast and its watching are pinned to
+        // it ([startRemotePoll]).
+        val server = api.baseUrl
+        api.post("/api/music/play-tracks", onlyTo = server, body = buildJsonObject {
             put("room_id", roomId)
             put("track_ids", kotlinx.serialization.json.buildJsonArray {
                 plan.trackIds.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -1155,13 +1171,13 @@ class PlayerController(
         // A reading of the room being left says nothing about this one.
         if (_remote.value?.roomId != roomId) _remote.value = null
         _target.value = PlayTarget.Room(roomId)
-        startRemotePoll(roomId)
+        startRemotePoll(roomId, server)
         return true
     }
 
     /** [roomId]'s now-playing row, read now; null when it can't be read. */
-    private suspend fun readRoom(roomId: String): RemoteNowPlaying? = runCatching {
-        api.get("/api/music/now-playing").jsonArray
+    private suspend fun readRoom(roomId: String, onlyTo: String? = null): RemoteNowPlaying? = runCatching {
+        api.get("/api/music/now-playing", onlyTo = onlyTo).jsonArray
             .map { it.jsonObject }
             .firstOrNull { it["room_id"]?.jsonPrimitive?.contentOrNull == roomId }
             ?.let { remoteFrom(roomId, it) }
@@ -1184,11 +1200,19 @@ class PlayerController(
         )
     }
 
-    private fun startRemotePoll(roomId: String) {
+    /**
+     * Watches [roomId] on [server], the server the cast went to, and only
+     * there. The poll starts on another thread a moment after the cast, and
+     * the app may have moved to another server by then (its address changes
+     * a moment before [serverChanged] cancels this): unpinned, that first
+     * read went to the NEW server, asking it about the old one's room
+     * (core-0101, PlayerServerSwitchTest's flake).
+     */
+    private fun startRemotePoll(roomId: String, server: String) {
         remotePollJob?.cancel()
         remotePollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                readRoom(roomId)?.let { reading ->
+                readRoom(roomId, onlyTo = server)?.let { reading ->
                     // A poll that lands after the cast moved on is dropped.
                     if ((_target.value as? PlayTarget.Room)?.roomId == roomId) _remote.value = reading
                 }

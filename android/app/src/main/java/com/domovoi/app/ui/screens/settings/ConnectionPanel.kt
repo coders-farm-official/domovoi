@@ -50,7 +50,6 @@ import com.domovoi.app.net.decode
 import com.domovoi.app.net.registerDevice
 import com.domovoi.app.net.rememberApi
 import com.domovoi.app.net.renameDevice
-import com.domovoi.app.net.suggestedDeviceName
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.components.StatusDot
@@ -61,6 +60,7 @@ import com.domovoi.app.ui.shell.provenFingerprint
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
+import com.domovoi.app.net.failureText
 
 /**
  * Connection tab — Android-only. The browser gets the server URL for free
@@ -299,7 +299,7 @@ internal fun ConnectionPanel() {
                         onValueChange = { deviceNameDraft = it.take(60) },
                         singleLine = true,
                         placeholder = {
-                            Text(suggestedDeviceName(), color = Domovoi.colors.fgSubtle)
+                            Text(app.phoneName(), color = Domovoi.colors.fgSubtle)
                         },
                         textStyle = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f),
@@ -317,7 +317,7 @@ internal fun ConnectionPanel() {
                                             deviceNameDraft = it.name
                                             toast("this device is now \"${it.name}\"")
                                         }
-                                        .onFailure { toast("rename failed: ${it.message}") }
+                                        .onFailure { toast(failureText("rename", it)) }
                                 }
                             }
                         },

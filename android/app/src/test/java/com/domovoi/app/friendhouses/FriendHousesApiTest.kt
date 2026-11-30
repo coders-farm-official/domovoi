@@ -286,7 +286,7 @@ class FriendHousesApiTest {
             api.send("fa1b2c3d4e5f6", "hello")
             fail("400 should throw")
         } catch (e: Exception) {
-            assertEquals("send failed (400)", fhProblem("send", e))
+            assertEquals("send failed. Try again.", fhProblem("send", e))  // never the status (core-0090)
         }
     }
 

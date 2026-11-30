@@ -66,7 +66,7 @@ class SatTimerScopeTest {
             fail("a 404 must throw")
         } catch (e: ApiException) {
             assertEquals(404, e.status)
-            assertTrue(failureText("change timer announcements", e).startsWith("change timer announcements failed: 404"))
+            assertEquals("change timer announcements failed. Try again.", failureText("change timer announcements", e))
         }
     }
 

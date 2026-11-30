@@ -47,10 +47,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 class PlayerServerSwitchTest {
     private val logA = CopyOnWriteArrayList<String>()
     private val logB = CopyOnWriteArrayList<String>()
-    private val serverA = recordingServer(logA)
-    private val serverB = recordingServer(logB)
+    private val serverA: MockWebServer = recordingServer(logA)
+    private val serverB: MockWebServer = recordingServer(logB)
 
     @Volatile private var connectedTo: MockWebServer = serverA
+
+    /** The app's address moves to server B while A is taking a cast. */
+    @Volatile private var moveDuringCast = false
 
     private val exoLog = CopyOnWriteArrayList<String>()
     private val exo = StatefulExoPlayer(exoLog)
@@ -66,10 +69,11 @@ class PlayerServerSwitchTest {
     private val beelink get() = scopeOf(serverA, "SHA256:beelink")
     private val fresh get() = scopeOf(serverB, "SHA256:fresh")
 
-    private fun recordingServer(log: MutableList<String>) = MockWebServer().apply {
+    private fun recordingServer(log: MutableList<String>): MockWebServer = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 log += "${request.method} ${request.path}"
+                if (moveDuringCast && request.path == "/api/music/play-tracks") connectedTo = serverB
                 if (request.path == "/api/music/now-playing") {
                     return MockResponse().setBody(
                         """[{"room_id":"office","state":"play","elapsed_sec":3.0,"song":{"title":"Zora (Interlude)","artist":"Outkast","duration_sec":16.0}}]""",
@@ -157,6 +161,24 @@ class PlayerServerSwitchTest {
         assertNull(player.remote.value)
         assertTrue(player.queue.value.isEmpty())
         Thread.sleep(2_500)  // longer than the room poll's 2 s
+        assertEquals("the new server heard about the old one's room", emptyList<String>(), logB.toList())
+    }
+
+    /** core-0101, the cause of the flake above: the room poll starts on
+     *  another thread a moment after the cast, and the app's address can
+     *  change before [PlayerController.serverChanged] cancels it. Here the
+     *  address moves while the old server is still taking the cast, so the
+     *  poll's first read always comes after the move: it must not go to the
+     *  new server. */
+    @Test fun theRoomPollNeverAsksTheNewServerEvenWhenTheAddressMovesFirst() {
+        playingFromTheBeelink()
+        moveDuringCast = true
+        runBlocking { player.castTo("office") }
+        Thread.sleep(500)   // the poll's first read has had time to go
+        player.serverChanged(fresh)
+
+        assertEquals(PlayTarget.Local, player.target.value)
+        Thread.sleep(2_500)
         assertEquals("the new server heard about the old one's room", emptyList<String>(), logB.toList())
     }
 

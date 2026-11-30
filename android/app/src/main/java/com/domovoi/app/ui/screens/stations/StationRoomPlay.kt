@@ -26,6 +26,10 @@ import com.domovoi.app.net.Capabilities
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.decode
 import com.domovoi.app.net.failureText
+import com.domovoi.app.net.houseDetail
+import com.domovoi.app.net.housePlayErrorText
+import com.domovoi.app.net.plainHouseDetail
+import com.domovoi.app.net.playFailedText
 import com.domovoi.app.ui.components.launchAction
 import com.domovoi.app.ui.screens.music.RoomPickRow
 import com.domovoi.app.ui.theme.Domovoi
@@ -113,13 +117,6 @@ internal fun roomPlaySuccessText(result: RoomPlayResult, stationName: String, ro
  *  for; not a word from the plugin. */
 private val GENERIC_DETAILS = setOf("Not Found", "Method Not Allowed")
 
-/** The plain `detail` string of a JSON error body; null when the body is
- *  empty, not JSON, or has no string detail. */
-private fun jsonDetail(body: String): String? = runCatching {
-    ((DomovoiJson.parseToJsonElement(body) as? JsonObject)?.get("detail") as? JsonPrimitive)
-        ?.takeIf { it.isString }?.content?.trim()
-}.getOrNull()?.takeIf { it.isNotEmpty() }
-
 /**
  * The server has no room-play route: a Radio older than 1.5.0 that says
  * otherwise. Its 404 (or the 405 the dashboard's page mount gives a POST
@@ -140,17 +137,18 @@ internal fun isMissingRoute(e: Throwable): Boolean {
 internal const val ROOM_PLAY_MISSING = "This server's Radio can't play in a room yet."
 
 /** A failed room play in plain words: the server's own `detail` when it
- *  gave one, else a sentence for the status. */
-internal fun roomPlayFailureText(e: Throwable): String {
+ *  gave one and it is a plain sentence ([plainHouseDetail]), else a sentence for the status, else
+ *  [playFailedText] naming [room]. Never the status code or the body. */
+internal fun roomPlayFailureText(e: Throwable, room: String? = null): String {
     if (isMissingRoute(e)) return ROOM_PLAY_MISSING
-    val api = e as? ApiException ?: return failureText("play", e)
-    jsonDetail(api.body)?.takeIf { it !in GENERIC_DETAILS }?.let { return it }
+    val api = e as? ApiException ?: return if (e is java.io.IOException) failureText("play", e) else playFailedText(room)
+    houseDetail(api)?.let { return plainHouseDetail(it) }
     return when (api.status) {
         404 -> "That room or station is gone."
         409 -> "That station can't play right now."
         502 -> "The room's player didn't take it."
         503 -> "Couldn't reach the room. Try again."
-        else -> failureText("play", e)
+        else -> housePlayErrorText(e, room)
     }
 }
 
@@ -199,7 +197,7 @@ internal fun RoomPlayDialog(
             },
             onFailure = {
                 if (isMissingRoute(it)) RoomPlayRoute.markMissing(server)
-                toast(roomPlayFailureText(it))
+                toast(roomPlayFailureText(it, r))
             },
         )
     }

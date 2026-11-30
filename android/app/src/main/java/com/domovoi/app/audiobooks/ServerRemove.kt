@@ -105,7 +105,7 @@ class ServerRemove(private val api: ApiClient, private val admit: (HttpUrl) -> U
                             when (e.status) {
                                 401 -> "wrong admin password"
                                 429 -> waitText(e)
-                                else -> detailOf(e.body) ?: "sign-in failed (HTTP ${e.status})"
+                                else -> detailOf(e.body) ?: "sign-in failed. Try again."
                             },
                         )
                     }
@@ -119,7 +119,7 @@ class ServerRemove(private val api: ApiClient, private val admit: (HttpUrl) -> U
                     when (e.status) {
                         401, 403 -> "only an admin can remove books from the server"
                         429 -> waitText(e)
-                        else -> detailOf(e.body) ?: "remove failed (HTTP ${e.status})"
+                        else -> detailOf(e.body) ?: "remove failed. Try again."
                     },
                 )
             } catch (e: IOException) {

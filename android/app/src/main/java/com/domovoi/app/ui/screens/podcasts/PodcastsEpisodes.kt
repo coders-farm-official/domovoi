@@ -76,6 +76,7 @@ import com.domovoi.app.ui.components.LoadingState
 import com.domovoi.app.ui.components.launchAction
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.MonoFamily
+import com.domovoi.app.net.failureText
 
 /**
  * Episode list for one subscription (web EpisodeDrawer). Full-screen on
@@ -235,7 +236,7 @@ internal fun EpisodeOverlay(
                         toast("Unsubscribed")
                         onUnsubscribed()
                     },
-                    onFailure = { toast("failed: ${it.message}") },
+                    onFailure = { toast(failureText("unsubscribe", it)) },
                 )
             },
             onDismiss = { confirmUnsub = false },

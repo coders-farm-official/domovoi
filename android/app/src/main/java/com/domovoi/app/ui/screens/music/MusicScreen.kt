@@ -68,6 +68,8 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import com.domovoi.app.net.housePlayErrorText
+import com.domovoi.app.net.failureText
 
 /**
  * The rooms the cast menu and the "play in room" pickers offer: the ones the
@@ -181,7 +183,7 @@ fun MusicScreen() {
         scope.launchAction(
             action = { app.api.post(roomActionPath(action, room)) },
             onSuccess = { nowPlaying.refresh() },
-            onFailure = { toast("$failLabel failed: ${it.message}") },
+            onFailure = { toast(failureText(failLabel, it)) },
         )
     }
 
@@ -195,7 +197,7 @@ fun MusicScreen() {
                 })
             },
             onSuccess = { nowPlaying.refresh() },
-            onFailure = { toast("play failed: ${it.message}") },
+            onFailure = { toast(housePlayErrorText(it, room)) },
         )
     }
 
@@ -219,7 +221,7 @@ fun MusicScreen() {
                 if (r.kind == "library" && !r.alreadyFavorited) libPager.reload()
                 nowPlaying.refresh()
             },
-            onFailure = { toast("favorite failed: ${it.message}") },
+            onFailure = { toast(failureText("favorite", it)) },
         )
     }
 
@@ -239,7 +241,7 @@ fun MusicScreen() {
                 else libPager.update(t.id) { it.copy(favorited = !t.favorited) }
                 nowPlaying.refresh()
             },
-            onFailure = { toast("favorite failed: ${it.message}") },
+            onFailure = { toast(failureText("favorite", it)) },
         )
     }
 
@@ -259,7 +261,7 @@ fun MusicScreen() {
                         // The playlist refuses every add (made from the music
                         // files): no point asking for the rest.
                         is BulkAddFailure.Refused -> refused = f.text
-                        is BulkAddFailure.Other -> toast("add failed: ${e.message ?: ""}")
+                        is BulkAddFailure.Other -> toast(failureText("add", e))
                     }
                 }
                 if (refused != null) break
@@ -314,7 +316,7 @@ fun MusicScreen() {
                         parts.add(if (reindex) "indexing…" else "server offline — will index on next boot")
                         parts.joinToString(" · ")
                     }.onSuccess { toast(it) }
-                        .onFailure { toast("upload failed: ${it.message}") }
+                        .onFailure { toast(failureText("upload", it)) }
                 } finally {
                     ui.uploading = false
                 }
@@ -331,7 +333,7 @@ fun MusicScreen() {
             // The whole playlist becomes the room's queue, Up next armed after it.
             action = { playPlaylistInRoom(app, room, p.id, shuffle = false) },
             onSuccess = { nowPlaying.refresh() },
-            onFailure = { toast("play failed: ${it.message}") },
+            onFailure = { toast(housePlayErrorText(it, room)) },
         )
     }
 
@@ -417,6 +419,7 @@ fun MusicScreen() {
                         transport = RoomTransport { action, room -> roomCtl(action, room, action) },
                         onFavorite = onFavoriteNp,
                         onOpenQueue = { queueRoom = it },
+                        listenAlong = { ListenAlongRow(it) },
                     )
                 }
             }

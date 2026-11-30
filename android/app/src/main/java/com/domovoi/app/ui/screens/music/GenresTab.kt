@@ -75,6 +75,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.net.URLEncoder
+import com.domovoi.app.net.housePlayErrorText
+import com.domovoi.app.net.failureText
 
 /*
  * Music → Genres (owner, 2026-11-12): the library by genre. The web twin is
@@ -373,7 +375,7 @@ internal fun GenreDrawer(
                 })
             },
             onSuccess = { refreshNP() },
-            onFailure = { toast((if (shuffle) "shuffle" else "play") + " failed: ${it.message}") },
+            onFailure = { toast(housePlayErrorText(it, r)) },
         )
         onClose()
     }
@@ -397,7 +399,7 @@ internal fun GenreDrawer(
                 toast("added ${send.size} song" + (if (send.size == 1) "" else "s") + " · ${genre.name} to $r's queue")
                 refreshNP()
             },
-            onFailure = { toast("add failed: ${it.message}") },
+            onFailure = { toast(houseQueueDetail(it) ?: failureText("add", it)) },
         )
     }
 

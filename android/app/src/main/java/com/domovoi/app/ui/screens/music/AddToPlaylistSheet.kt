@@ -45,6 +45,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import com.domovoi.app.net.failureText
 
 /** "Add to playlist" drawer for one track — memberships highlighted, tap
  *  toggles add/remove (Favorites routes through the library favorited
@@ -111,7 +112,7 @@ internal fun AddToPlaylistSheet(
             onFailure = {
                 // A 409 in plain words: the playlist turned out to be one the
                 // files own (this sheet's list was older than the server's).
-                toast(playlistConflictText(it) ?: "failed: ${it.message}")
+                toast(playlistConflictText(it) ?: failureText("add to playlist", it))
                 memberships.refresh()
                 all.refresh()
             },
@@ -135,7 +136,7 @@ internal fun AddToPlaylistSheet(
                 onMutated()
                 if (open()) onClose()
             },
-            onFailure = { toast("create failed: ${it.message}") },
+            onFailure = { toast(failureText("create", it)) },
         )
     }
 

@@ -340,7 +340,8 @@ internal val Fetched<*>.errorOrNull: String? get() = (this as? Fetched.Failed)?.
 
 /** Error-card text for a failed fetch — the rememberApi convention (ApiHooks.kt). */
 internal fun fetchErrorText(e: Throwable): String =
-    e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "request failed"
+    if (e is com.domovoi.app.net.ApiException) com.domovoi.app.net.loadErrorText(e)
+    else e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "request failed"
 
 private suspend fun <T> fetched(block: suspend () -> T): Fetched<T> =
     try {

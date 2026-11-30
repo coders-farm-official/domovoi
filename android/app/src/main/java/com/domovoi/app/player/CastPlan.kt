@@ -195,9 +195,10 @@ object CastPlanner {
                 "couldn't cast to $room: this phone needs pairing with the domovoi again"
             e is ApiException && e.status == 404 ->
                 "couldn't cast to $room: none of these songs are in the library now (try a library rescan)"
-            e is ApiException && e.status in 500..599 ->
-                "couldn't cast to $room: the domovoi couldn't start it (it said ${e.status})"
-            e is ApiException -> "couldn't cast to $room (the domovoi said ${e.status})"
+            // core-0090: the house's own plain sentence, else a plain line;
+            // never the status (this read "(it said 502)") or a technical
+            // detail ("MPD error: …": HOUSE_PLAY_FALLBACK).
+            e is ApiException -> com.domovoi.app.net.housePlayErrorText(e, room)
             e is IOException -> "couldn't cast to $room: the domovoi can't be reached (offline?)"
             else -> "couldn't cast to $room"
         }

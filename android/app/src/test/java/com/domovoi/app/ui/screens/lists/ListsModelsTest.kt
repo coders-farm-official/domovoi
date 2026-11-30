@@ -118,7 +118,7 @@ class ListsModelsTest {
 
     @Test fun otherFailuresUseTheAppsUsualLine() {
         assertEquals("add failed (offline?)", listsFailure("add", IOException("reset")).message)
-        assertTrue(listsFailure("add", http(500, "oops")).message!!.startsWith("add failed: 500"))
+        assertEquals("add failed. Try again.", listsFailure("add", http(500, "oops")).message)
         assertTrue(listsRefused(http(401, "{}")))
         assertTrue(listsRefused(http(403, "{}")))
         assertFalse(listsRefused(http(404, "{}")))
