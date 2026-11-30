@@ -344,9 +344,27 @@ folders, the uninstall's `Domovoi-kept-<time>` folder (made with its
 administrators-only rules in the same step, refused if the name is taken)
 and taking a kept disk back from it, and the destination of **Save logs
 for support...** (only its last folder is made, relative to a checked
-parent that must exist). A media folder Setup made also keeps other
-accounts from renaming or deleting the folder itself, so the swap can't
-start there; they still add, change and delete what is in it.
+parent that must exist; never inside ProgramData or a folder named like
+the kept data). Under `C:\ProgramData` the check starts at ProgramData's
+own real location, so a ProgramData an administrator moved behind a
+junction still works; a link at or below `C:\ProgramData\Domovoi` is
+refused. A kept disk is taken back only from a folder owned by
+Administrators whose rules are its own and let in nobody but SYSTEM and
+Administrators, and the disk itself (one name, not a link) is moved
+relative to the held folders.
+
+These handle checks are the defence. On top of them, a media folder Setup
+made keeps other accounts from renaming or deleting the folder itself;
+they still add, change and delete what is in it. Because every account may
+write to the root and the six folders, another account can still turn an
+EMPTY one into a junction in place; Setup then finds the junction on its
+handle and stops with "is a link" instead of following it. The first repair with
+this Setup changes a root an older Setup made: it drops the rules the
+root inherited from `C:\Users\Public` (every signed-in account could
+rename or delete it) and gives it its own, as above; what is inside keeps
+working the same for everyone. After an uninstall, a root that still has
+files in it stays with those rules: only an administrator can rename or
+delete the folder itself.
 
 ## Uninstalling
 

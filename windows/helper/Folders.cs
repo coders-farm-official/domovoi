@@ -69,6 +69,30 @@ namespace Domovoi.Windows.Helper
             return HeldFolder.Open(path, access, make, atCreation != null ? atCreation.GetSecurityDescriptorBinaryForm() : null, beforeCreate, out created);
         }
 
+        // The same for C:\ProgramData\Domovoi, its folders and the kept
+        // folders: held to ProgramData's own final path, so an
+        // administrator's junction at or above C:\ProgramData is followed,
+        // and anything at or below it is not.
+        public static SafeFileHandle OpenAdmin(string path, uint access, bool make, DirectorySecurity atCreation, out bool created)
+        {
+            return HeldFolder.OpenUnder(HeldFolder.ProgramDataBase, path, access, make, atCreation != null ? atCreation.GetSecurityDescriptorBinaryForm() : null, null, out created);
+        }
+
+        // Rules only an administrator's folder has: protected (nothing
+        // inherited from ProgramData, where every account may write), and
+        // nobody but SYSTEM and Administrators allowed in.
+        public static bool AdminOnly(DirectorySecurity s)
+        {
+            if (!s.AreAccessRulesProtected) return false;
+            foreach (FileSystemAccessRule r in s.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (r.AccessControlType != AccessControlType.Allow) continue;
+                var who = r.IdentityReference as SecurityIdentifier;
+                if (who == null || !(who.Equals(SystemSid) || who.Equals(AdminsSid))) return false;
+            }
+            return true;
+        }
+
         public static bool OwnerTrusted(SafeFileHandle h)
         {
             SecurityIdentifier owner = HeldFolder.Owner(h);
@@ -93,7 +117,7 @@ namespace Domovoi.Windows.Helper
         {
             string root = Paths.ProgramData;
             bool created;
-            SafeFileHandle h = Open(root, AclOwner, ours, RootSecurity(), null, out created);
+            SafeFileHandle h = OpenAdmin(root, AclOwner, ours, RootSecurity(), out created);
             if (h == null) throw new InvalidOperationException("internal: the install record must note " + root + " before Setup makes it");
             using (h)
             {
@@ -130,7 +154,7 @@ namespace Domovoi.Windows.Helper
         static void Sub(string path, SecurityIdentifier svc, FileSystemRights rights)
         {
             bool created;
-            SafeFileHandle h = Open(path, AclOwner, true, null, null, out created);
+            SafeFileHandle h = OpenAdmin(path, AclOwner, true, null, out created);
             if (h == null) throw new IOException(path + " could not be made");
             using (h)
             {
@@ -150,7 +174,7 @@ namespace Domovoi.Windows.Helper
         {
             string root = Paths.ProgramData;
             bool created;
-            using (SafeFileHandle h = Open(root, AclOwner, false, null, null, out created))
+            using (SafeFileHandle h = OpenAdmin(root, AclOwner, false, null, out created))
             {
                 if (h == null) return;
                 HeldFolder.WriteSecurity(h, RootSecurity(), true);
@@ -160,7 +184,7 @@ namespace Domovoi.Windows.Helper
             foreach (string d in new[] { Paths.Distro, Paths.Wsl, Paths.Backups, Paths.Logs, Paths.State, Paths.HostDir, Paths.HostIn, Paths.HostOut })
             {
                 SafeFileHandle h;
-                try { h = Open(d, Acl, false, null, null, out created); }
+                try { h = OpenAdmin(d, Acl, false, null, out created); }
                 catch (LinkFoundException) { continue; }
                 if (h == null) continue;
                 using (h)
@@ -177,10 +201,13 @@ namespace Domovoi.Windows.Helper
         // distro disk), made with those rules in one step (C:\ProgramData
         // lets every account make folders: one already there, or a link, is
         // refused).
-        public static void CreateAdminOnly(string path)
+        public static void CreateAdminOnly(string path) { CreateAdminOnlyUnder(HeldFolder.ProgramDataBase, path); }
+
+        // The same under another trusted base (the tests' own folders).
+        public static void CreateAdminOnlyUnder(string trustedBase, string path)
         {
             bool created;
-            SafeFileHandle h = Open(path, HeldFolder.ReadControl, true, RootSecurity(), null, out created);
+            SafeFileHandle h = HeldFolder.OpenUnder(trustedBase, path, HeldFolder.ReadControl, true, RootSecurity().GetSecurityDescriptorBinaryForm(), null, out created);
             if (h == null) throw new IOException(path + " could not be made");
             using (h)
             {

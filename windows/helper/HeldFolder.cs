@@ -169,14 +169,87 @@ namespace Domovoi.Windows.Helper
 
         // The checks on a held folder: a folder, not a link, at path (its
         // final path, so nothing above it is a link either).
-        public static void Check(SafeFileHandle h, string path)
+        public static void Check(SafeFileHandle h, string path) { CheckAt(h, path, LongPath(path)); }
+
+        // The same, against the final path the folder must have (want).
+        static void CheckAt(SafeFileHandle h, string path, string want)
         {
             uint a = Attributes(h);
             if ((a & ATTR_REPARSE_POINT) != 0) throw new LinkFoundException(path + " is a link (junction or symbolic link), not a folder; Setup won't work through it");
             if ((a & ATTR_DIRECTORY) == 0) throw new InvalidOperationException(path + " is not a folder");
             string real = FinalPath(h);
-            if (!string.Equals(real, LongPath(path), StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(real, want, StringComparison.OrdinalIgnoreCase))
                 throw new LinkFoundException(path + " leads to " + real + " (a link on the way); Setup won't work through it");
+        }
+
+        // A trusted base folder (one only an administrator can move or link,
+        // such as C:\ProgramData), opened THROUGH any link it is or is under,
+        // and held; its final path is what the folders below it are held to.
+        static SafeFileHandle OpenBase(string path, out string final)
+        {
+            SafeFileHandle h = CreateFileW(path, DirBase, SHARE_READ | SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+            if (h.IsInvalid)
+            {
+                int err = Marshal.GetLastWin32Error();
+                h.Dispose();
+                throw new Win32Exception(err, "can't open " + path);
+            }
+            try
+            {
+                if ((Attributes(h) & ATTR_DIRECTORY) == 0) throw new InvalidOperationException(path + " is not a folder");
+                final = FinalPath(h).TrimEnd('\\');
+                return h;
+            }
+            catch { h.Dispose(); throw; }
+        }
+
+        // The administrators' base for C:\ProgramData\Domovoi and the kept
+        // folders: ProgramData itself (an administrator may have moved it
+        // behind a junction; nobody else can).
+        public static string ProgramDataBase { get { return Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData); } }
+
+        // Open (below) for a folder under the trusted base: links at or above
+        // the base are followed (only an administrator can make them), every
+        // folder below it is opened relative to the held base and must be a
+        // real folder at base's final path plus its own names.
+        public static SafeFileHandle OpenUnder(string trustedBase, string path, uint extra, bool make, byte[] sd, Action beforeCreate, out bool created)
+        {
+            created = false;
+            string full = Full(path), bas = Full(trustedBase);
+            if (!full.StartsWith(bas + "\\", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("internal: " + full + " is not under " + bas);
+            string[] parts = full.Substring(bas.Length + 1).Split('\\');
+            string final;
+            SafeFileHandle cur = OpenBase(bas, out final);
+            try
+            {
+                string at = bas, want = final;
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    bool last = i == parts.Length - 1;
+                    at = Path.Combine(at, parts[i]);
+                    want = want + "\\" + parts[i];
+                    uint access = last ? extra : 0;
+                    SafeFileHandle next = OpenIn(cur, parts[i], access);
+                    if (next == null)
+                    {
+                        if (!make) return null;
+                        if (last && beforeCreate != null) beforeCreate();
+                        next = CreateIn(cur, parts[i], access, last ? sd : null);
+                        if (next != null && last) created = true;
+                        if (next == null) next = OpenIn(cur, parts[i], access);
+                        if (next == null) throw new IOException(at + " could not be made");
+                    }
+                    try { CheckAt(next, at, want); }
+                    catch { next.Dispose(); throw; }
+                    cur.Dispose();
+                    cur = next;
+                }
+                SafeFileHandle result = cur;
+                cur = null;
+                return result;
+            }
+            finally { if (cur != null) cur.Dispose(); }
         }
 
         // -- opening ----------------------------------------------------
@@ -362,6 +435,60 @@ namespace Domovoi.Windows.Helper
             {
                 dp.Free();
                 if (op.IsAllocated) op.Free();
+            }
+        }
+
+        // -- one file in a held folder -------------------------------------
+
+        [DllImport("ntdll.dll")]
+        static extern int NtSetInformationFile(SafeFileHandle h, out IO_STATUS_BLOCK io, IntPtr info, uint length, int infoClass);
+
+        const int FileRenameInformation = 10;
+
+        // NAME in the folder DIR is open on, opened so it can be renamed
+        // (Delete), the link itself if it is one, and checked: a plain file
+        // with one name. Null when it isn't there.
+        public static SafeFileHandle OpenFileIn(SafeFileHandle dir, string name)
+        {
+            SafeFileHandle h = Nt(dir, name, Delete, false, null);
+            if (h == null) return null;
+            try
+            {
+                BY_HANDLE_FILE_INFORMATION i;
+                if (!GetFileInformationByHandle(h, out i)) throw new Win32Exception(Marshal.GetLastWin32Error(), "GetFileInformationByHandle");
+                if ((i.FileAttributes & (ATTR_REPARSE_POINT | ATTR_DIRECTORY)) != 0) throw new LinkFoundException(name + " is a link or a folder, not a plain file");
+                if (i.NumberOfLinks != 1) throw new InvalidOperationException(name + " has " + i.NumberOfLinks.ToString(System.Globalization.CultureInfo.InvariantCulture) + " names (hard links)");
+                return h;
+            }
+            catch { h.Dispose(); throw; }
+        }
+
+        // Renames the open file to NAME inside the folder DEST is open on
+        // (FILE_RENAME_INFORMATION with that folder as RootDirectory: no
+        // path is looked up again). Never replaces: a name already there is
+        // an error.
+        public static void MoveInto(SafeFileHandle file, SafeFileHandle dest, string name)
+        {
+            if (name.Length == 0 || name.IndexOfAny(new[] { '\\', '/', ':' }) >= 0 || name == "." || name == "..") throw new ArgumentException("not a plain name: " + name);
+            int rootOff = IntPtr.Size, lenOff = rootOff + IntPtr.Size, nameOff = lenOff + 4;
+            int size = nameOff + name.Length * 2 + 2;
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            bool added = false;
+            try
+            {
+                for (int k = 0; k < size; k++) Marshal.WriteByte(buf, k, 0);
+                dest.DangerousAddRef(ref added);
+                Marshal.WriteIntPtr(buf, rootOff, dest.DangerousGetHandle());
+                Marshal.WriteInt32(buf, lenOff, name.Length * 2);
+                Marshal.Copy(name.ToCharArray(), 0, IntPtr.Add(buf, nameOff), name.Length);
+                IO_STATUS_BLOCK io;
+                int st = NtSetInformationFile(file, out io, buf, (uint)size, FileRenameInformation);
+                if (st < 0) throw new Win32Exception(RtlNtStatusToDosError(st), "can't move the file to " + name);
+            }
+            finally
+            {
+                if (added) dest.DangerousRelease();
+                Marshal.FreeHGlobal(buf);
             }
         }
 

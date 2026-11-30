@@ -15,16 +15,27 @@ a way that would otherwise get reported as a bug.
   (security review round 7, R7-HOSTKIT-1: another signed-in account could
   swap `C:\Users\Public\Domovoi` for a junction mid-step and get the
   household's Modify rule written onto `C:\Program Files\Domovoi` or
-  `C:\ProgramData\Domovoi`). A media folder Setup made now has its own
-  rules: every account may still add, change and delete what is in it,
-  but only administrators may rename or delete the folder itself. The log
-  copy (**Save logs for support...**) makes only the last folder of its
-  destination, relative to a checked parent (R7-SUPPLY2-5).
+  `C:\ProgramData\Domovoi`). Under ProgramData the check starts at
+  ProgramData's own real location, so an administrator's junction there
+  still works. A kept disk is taken back only from an administrators-only
+  folder, and moved relative to the held folders. The log copy (**Save
+  logs for support...**) makes only the last folder of its destination,
+  relative to a checked parent, and never in ProgramData or a folder named
+  like the kept data (R7-SUPPLY2-5). As an extra layer, a media folder
+  Setup made now has its own rules: every account may still add, change
+  and delete what is in it, but only administrators may rename or delete
+  the folder itself. Another account can still swap an empty folder for a
+  junction in place; the handle checks make Setup stop on it, not follow
+  it.
 - **What to know.** An installed PC gets this with the Windows part of
   the next update (**Update Domovoi**, which runs the new Setup as a
-  silent repair) or by running the new `DomovoiSetup.exe`; its media step
-  brings a media folder an older Setup made up to the new rules. Until
-  then the installed helper is the old one. Nothing else to do.
+  silent repair) or by running the new `DomovoiSetup.exe`. That first
+  repair's media step changes a media folder an older Setup made: it drops
+  the rules the folder inherited from `C:\Users\Public` and gives it its
+  own; what is inside works as before. Until then the installed helper is
+  the old one. After an uninstall, a media folder that still has files in
+  it keeps those rules (only an administrator can rename or delete the
+  folder itself). Nothing else to do.
 
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 

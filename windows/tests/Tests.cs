@@ -1845,11 +1845,11 @@ static partial class Tests
             {
                 string there = System.IO.Path.Combine(parent, "Domovoi-kept-20991231-235959");
                 System.IO.Directory.CreateDirectory(there);
-                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.CreateAdminOnly(there); }, "already there");
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.CreateAdminOnlyUnder(parent, there); }, "already there");
                 string link = System.IO.Path.Combine(parent, "Domovoi-kept-20991231-235958");
                 Junction(link, victim);
                 string before = AccessSddl(victim);
-                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.CreateAdminOnly(link); }, "a junction");
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.Folders.CreateAdminOnlyUnder(parent, link); }, "a junction");
                 Eq(before, AccessSddl(victim), "its target unchanged");
             }
             finally
@@ -1857,6 +1857,111 @@ static partial class Tests
                 Domovoi.Windows.Helper.Folders.DeleteTree(parent);
                 if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
             }
+        });
+        Run("held folders: an administrator's junction at or above ProgramData is followed; links below it are not (review fix round)", delegate
+        {
+            string outer = Scratch(), real = Scratch(), victim = Scratch();
+            try
+            {
+                string pd = System.IO.Path.Combine(outer, "ProgramData");
+                Junction(pd, real);
+                bool created;
+                using (var h = Domovoi.Windows.Helper.HeldFolder.OpenUnder(pd, System.IO.Path.Combine(pd, @"Domovoi\distro"), 0, true, null, null, out created))
+                    True(h != null && created, "made through the base's junction");
+                True(System.IO.Directory.Exists(System.IO.Path.Combine(real, @"Domovoi\distro")), "in the base's real folder");
+                using (var h = Domovoi.Windows.Helper.HeldFolder.OpenUnder(pd, System.IO.Path.Combine(pd, "Domovoi"), 0, false, null, null, out created))
+                    True(h != null && !created, "an existing one opens");
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.HeldFolder.Open(System.IO.Path.Combine(pd, "Domovoi"), 0, false, null, null, out created); }, "without the trusted base, the junction is refused");
+                Junction(System.IO.Path.Combine(real, "Domovoi-kept-20991231-235959"), victim);
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.HeldFolder.OpenUnder(pd, System.IO.Path.Combine(pd, "Domovoi-kept-20991231-235959"), 0, false, null, null, out created); }, "a junction below the base");
+                Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.HeldFolder.OpenUnder(pd, System.IO.Path.Combine(pd, @"Domovoi-kept-20991231-235959\x"), 0, true, null, null, out created); }, "and nothing made through it");
+                Eq(0, System.IO.Directory.GetFileSystemEntries(victim).Length, "its target untouched");
+            }
+            finally
+            {
+                Domovoi.Windows.Helper.Folders.DeleteTree(outer);
+                Domovoi.Windows.Helper.Folders.DeleteTree(real);
+                if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
+            }
+        });
+        Run("kept data: only an administrators-only folder (protected, SYSTEM and Administrators alone) is trusted", delegate
+        {
+            const System.Security.AccessControl.InheritanceFlags inh = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+            Func<string, System.Security.AccessControl.FileSystemAccessRule> full = delegate (string sid)
+            {
+                return new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier(sid), System.Security.AccessControl.FileSystemRights.FullControl, inh,
+                    System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow);
+            };
+            var s = new System.Security.AccessControl.DirectorySecurity();
+            s.SetAccessRuleProtection(true, false);
+            s.AddAccessRule(full("S-1-5-18")); s.AddAccessRule(full("S-1-5-32-544"));
+            True(Domovoi.Windows.Helper.Folders.AdminOnly(s), "the uninstaller's rules");
+            s.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier(Users), System.Security.AccessControl.FileSystemRights.Write, System.Security.AccessControl.AccessControlType.Deny));
+            True(Domovoi.Windows.Helper.Folders.AdminOnly(s), "a deny rule doesn't matter");
+            s.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier(Users), System.Security.AccessControl.FileSystemRights.CreateFiles, System.Security.AccessControl.AccessControlType.Allow));
+            True(!Domovoi.Windows.Helper.Folders.AdminOnly(s), "Users may add files");
+            var u = new System.Security.AccessControl.DirectorySecurity();
+            u.SetAccessRuleProtection(false, false);
+            u.AddAccessRule(full("S-1-5-18")); u.AddAccessRule(full("S-1-5-32-544"));
+            True(!Domovoi.Windows.Helper.Folders.AdminOnly(u), "not protected (inherits ProgramData's rules)");
+        });
+        Run("kept data: the disk is opened and moved relative to held folders; a link or a second name is refused", delegate
+        {
+            string kept = Scratch(), distro = Scratch(), victim = Scratch();
+            try
+            {
+                string disk = System.IO.Path.Combine(kept, "ext4.vhdx");
+                System.IO.File.WriteAllText(disk, "disk");
+                using (var k = Domovoi.Windows.Helper.HeldFolder.TryOpen(kept, 0))
+                using (var d = Domovoi.Windows.Helper.HeldFolder.TryOpen(distro, 0))
+                    Domovoi.Windows.Helper.KeptData.MoveDisk(k, d, kept);
+                True(!System.IO.File.Exists(disk), "gone from the kept folder");
+                Eq("disk", System.IO.File.ReadAllText(System.IO.Path.Combine(distro, "ext4.vhdx")), "in the distro folder");
+
+                System.IO.File.WriteAllText(disk, "second");
+                using (var k = Domovoi.Windows.Helper.HeldFolder.TryOpen(kept, 0))
+                using (var d = Domovoi.Windows.Helper.HeldFolder.TryOpen(distro, 0))
+                    Throws<System.ComponentModel.Win32Exception>(delegate { Domovoi.Windows.Helper.KeptData.MoveDisk(k, d, kept); }, "never replaces a disk");
+                Eq("disk", System.IO.File.ReadAllText(System.IO.Path.Combine(distro, "ext4.vhdx")), "the one there stays");
+                True(System.IO.File.Exists(disk), "and the source stays");
+
+                var psi = new System.Diagnostics.ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                    "/c mklink /H " + CommandLine.Quote(System.IO.Path.Combine(victim, "other.vhdx")) + " " + CommandLine.Quote(disk));
+                psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
+                using (var p = System.Diagnostics.Process.Start(psi)) { p.StandardOutput.ReadToEnd(); p.WaitForExit(); }
+                System.IO.File.Delete(System.IO.Path.Combine(distro, "ext4.vhdx"));
+                using (var k = Domovoi.Windows.Helper.HeldFolder.TryOpen(kept, 0))
+                using (var d = Domovoi.Windows.Helper.HeldFolder.TryOpen(distro, 0))
+                    Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.KeptData.MoveDisk(k, d, kept); }, "a disk with a second name");
+                System.IO.File.Delete(System.IO.Path.Combine(victim, "other.vhdx"));
+                System.IO.File.Delete(disk);
+                Junction(disk, victim);
+                using (var k = Domovoi.Windows.Helper.HeldFolder.TryOpen(kept, 0))
+                using (var d = Domovoi.Windows.Helper.HeldFolder.TryOpen(distro, 0))
+                    Throws<InvalidOperationException>(delegate { Domovoi.Windows.Helper.KeptData.MoveDisk(k, d, kept); }, "a link named like the disk");
+                True(!System.IO.File.Exists(System.IO.Path.Combine(distro, "ext4.vhdx")), "nothing moved");
+            }
+            finally
+            {
+                Domovoi.Windows.Helper.Folders.DeleteTree(kept);
+                Domovoi.Windows.Helper.Folders.DeleteTree(distro);
+                if (System.IO.Directory.Exists(victim)) System.IO.Directory.Delete(victim, true);
+            }
+        });
+        Run("copy logs: never into ProgramData or a folder named like the kept data (review fix round)", delegate
+        {
+            string root = Scratch();
+            try
+            {
+                string pd = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                True(Domovoi.Windows.Helper.Logs.DestProblem(System.IO.Path.Combine(pd, "Domovoi logs")) != null, "inside ProgramData");
+                True(Domovoi.Windows.Helper.Logs.DestProblem(System.IO.Path.Combine(root, "Domovoi logs")) == null, "a folder of the user's");
+                string kept = System.IO.Path.Combine(root, "domovoi-KEPT-20991231-235959");
+                Throws<ArgumentException>(delegate { Domovoi.Windows.Helper.Logs.Copy(new Domovoi.Windows.Helper.Output(null), kept, "install", NoSources(), NoCoreLog, null, DateTime.Now); }, "a kept-data name");
+                True(!System.IO.Directory.Exists(kept), "not made");
+                True(Domovoi.Windows.Helper.Logs.DestProblem(System.IO.Path.Combine(kept, "logs")) != null, "nor anything inside one");
+            }
+            finally { Domovoi.Windows.Helper.Folders.DeleteTree(root); }
         });
         Run("copy logs: only the last folder of --dest is made, relative to its checked parent (R7-SUPPLY2-5)", delegate
         {
