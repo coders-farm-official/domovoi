@@ -50,7 +50,7 @@ final class RoomAdminTests: XCTestCase {
             coreSha: "bbbb222", restarting: false, asking: false
         )
         XCTAssertTrue(behind.restartEnabled && behind.upgradeEnabled && behind.upgradePrimary)
-        XCTAssertEqual("Upgrade room", behind.upgradeLabel)
+        XCTAssertEqual("Upgrade satellite", behind.upgradeLabel)
         XCTAssertNil(behind.notOffered)
 
         let current = RoomMaintenanceButtons(
@@ -95,12 +95,13 @@ final class RoomAdminTests: XCTestCase {
     }
 
     func testTheConfirmsAreTheDashboards() {
+        // 1.5.0: one satellite, by its name (the dashboard's SatMaintenance).
         XCTAssertEqual(
-            "Restart the kitchen room? It'll drop offline for a few seconds while the service bounces.",
-            RoomAdminWords.restartConfirm("kitchen")
+            "Restart Kitchen Pi? It'll drop offline for a few seconds while the service bounces.",
+            RoomAdminWords.restartConfirm("Kitchen Pi")
         )
-        XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: "abc1234").hasPrefix("Upgrade the kitchen room to abc1234?\n\n"))
-        XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: nil).hasPrefix("Upgrade the kitchen room to the latest domovoi code?"))
+        XCTAssertTrue(RoomAdminWords.upgradeConfirm("Kitchen Pi", coreSha: "abc1234").hasPrefix("Upgrade Kitchen Pi to abc1234?\n\n"))
+        XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: nil).hasPrefix("Upgrade kitchen to the latest domovoi code?"))
         XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: nil).contains("If the new code won't start, it rolls back automatically."))
         XCTAssertEqual(
             "Save and restart the kitchen room? It'll drop offline for a few seconds while it applies the change.",
@@ -129,7 +130,11 @@ final class RoomAdminTests: XCTestCase {
             .replacingOccurrences(of: "\" +\n        \"", with: "")
         for words in [
             RoomAdminWords.maintenanceOrPhone, RoomAdminWords.configOrPhone, RoomAdminWords.configEdit,
-            RoomAdminWords.advancedOnDashboard, RoomAdminWords.restart, RoomAdminWords.upgrade,
+            // Not `restart` and `upgrade`: 1.5.0 takes the dashboard's
+            // "Restart satellite" / "Upgrade satellite" (satellites.jsx
+            // SatMaintenance), which the Android port adopts on its own
+            // branch; RoomSatellitesTests pins them.
+            RoomAdminWords.advancedOnDashboard,
             RoomAdminWords.save, RoomAdminWords.undo,
         ] {
             XCTAssertTrue(flat.contains("\"\(words)\""), words)

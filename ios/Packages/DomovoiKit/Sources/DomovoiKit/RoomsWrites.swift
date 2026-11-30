@@ -39,6 +39,10 @@ public enum RoomsApi {
     /// `GET` — device read, the core's own SHA (`config.py:258`).
     public static let version = "/api/config/version"
 
+    /// `GET` — device read: the rooms, each with its satellites and their
+    /// health (1.5.0, domovoi/room_health.py).
+    public static let houseRooms = "/api/rooms"
+
     /// `GET` — open (``Capabilities/fetch(using:)``).
     public static let capabilities = "/api/capabilities"
 

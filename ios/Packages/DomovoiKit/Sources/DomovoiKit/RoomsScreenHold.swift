@@ -75,9 +75,10 @@ public final class RoomsScreenHold {
     /// finds the hold already made does nothing at all — the view's whole
     /// guard is `hold == nil`.
     @MainActor
-    public init(_ model: RoomsModel, roomID: String) {
+    public init(_ model: RoomsModel, roomID: String, satellite: String? = nil, satellitesTab: Bool = false) {
         self.roomID = roomID
-        model.open(roomID)
+        model.open(roomID, satellite: satellite, satellitesTab: satellitesTab)
+        if let satellite { model.openSatellite(satellite) }
         model.hold()
         letGo = { Task { @MainActor in model.roomScreenGone(roomID) } }
     }

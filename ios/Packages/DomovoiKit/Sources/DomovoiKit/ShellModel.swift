@@ -779,6 +779,29 @@ public final class ShellModel {
         navigation.openSettingsTab(tab)
     }
 
+    /// A room the Rooms screen is to open once it can (1.5.0: Home's
+    /// satellite icons): that room on its Satellites tab, with a satellite
+    /// open when one is named. The Rooms screen takes it, resolves it by
+    /// contract §7's rule and clears it.
+    public var roomsLink: RoomsLinkRequest?
+
+    /// Open Settings → Rooms on a room (and a satellite in it).
+    public func openRoom(_ roomID: String?, satellite: String?, satellitesTab: Bool = false) {
+        roomsLinkSerial += 1
+        roomsLink = RoomsLinkRequest(
+            roomID: roomID, satelliteID: satellite, satellitesTab: satellitesTab, serial: roomsLinkSerial
+        )
+        navigate(.satellites)
+    }
+
+    /// The Rooms screen took the link.
+    public func takeRoomsLink() -> RoomsLinkRequest? {
+        defer { roomsLink = nil }
+        return roomsLink
+    }
+
+    private var roomsLinkSerial = 0
+
     /// Settings takes the section a link asked for, which clears it.
     public func takeSettingsTab() -> String? {
         navigation.takeSettingsTab()
