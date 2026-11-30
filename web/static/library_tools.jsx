@@ -303,50 +303,68 @@ const LT_COVER_STATE = {
   written: 'written into the file', cached: 'shown from Domovoi’s copy', skipped: 'not written',
 };
 
-/* Read-only: files Domovoi wrote a cover into whose tag now lacks a name
- * the library still has (the writer's fault before 1.5.0). It reads the
- * files when asked and changes nothing, so it has no confirmation. */
-const LT_FIELD = { title: 'title', artist: 'artist', album: 'album' };
+/* Read-only: files Domovoi wrote a cover into that lost tag frames it can
+ * detect (the writer's fault before 1.5.0). The check runs on the server
+ * as one job (a second press shows the running one), reads the files and
+ * changes nothing, so it has no confirmation. */
+const LT_FIELD = { title: 'title', artist: 'artist', album: 'album', year: 'year', genre: 'genre' };
+const LT_CHECK = '/api/music/library-tools/cover-art/check';
 
 const LtCoverCheck = () => {
-  const [state, setState] = React.useState({ busy: false, data: null, error: null });
-  const run = async () => {
-    setState({ busy: true, data: null, error: null });
-    try { setState({ busy: false, data: await apiGet('/api/music/library-tools/cover-art/check'), error: null }); }
-    catch (e) { setState({ busy: false, data: null, error: e }); }
+  const [job, setJob] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const running = job && job.state === 'running';
+  React.useEffect(() => {
+    let live = true;
+    apiGet(LT_CHECK).then(j => { if (live) setJob(j); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  React.useEffect(() => {
+    if (!running) return undefined;
+    const t = setTimeout(async () => {
+      try { setJob(await apiGet(LT_CHECK)); setError(null); }
+      catch (e) { setError(e); }
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [job, running]);
+  const start = async () => {
+    setError(null);
+    try { setJob(await apiPost(LT_CHECK)); }
+    catch (e) { setError(e); }
   };
-  const d = state.data;
+  const d = job && job.state === 'done' ? job.result : null;
   return (
     <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border-soft)', fontSize: 12 }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Button icon="search" disabled={state.busy} onClick={run}>
-          {state.busy ? 'Checking…' : 'Check files'}
+        <Button icon="search" disabled={running} onClick={start}>
+          {running ? `Checking… ${job.done} of ${job.total || '?'}` : 'Check files'}
         </Button>
         <span style={{ color: 'var(--fg-muted)', flex: '1 1 240px' }}>
-          Before 1.5.0, writing a cover could drop the names from some MP3 files. This lists the
-          files Domovoi wrote into whose tag lacks a title, artist or album the library still has.
-          It only reads; nothing is changed.
+          Before 1.5.0, writing a cover could drop tag frames from some MP3 files. This lists the
+          files Domovoi wrote into whose tag lacks a title, artist, album, year or genre the library
+          still has. Lost lyrics, ReplayGain or chapters from before 1.5.0 can't be detected: only a
+          backup shows those. It only reads; nothing is changed.
         </span>
       </div>
-      {state.error && <div style={{ marginTop: 8, color: 'var(--err-ink)' }}>
-        The check didn't finish: {String(state.error.message || state.error)}</div>}
+      {(error || (job && job.state === 'failed')) && <div style={{ marginTop: 8, color: 'var(--err-ink)' }}>
+        The check didn't finish: {error ? String(error.message || error) : job.error}</div>}
       {d && (
         <div style={{ marginTop: 10 }}>
           <div className="mono">
-            {d.checked} checked · {d.suspects} missing a name
+            {d.checked} checked · {d.suspects} with a loss
             {d.missing_files ? ` · ${d.missing_files} not found` : ''}
             {d.unreadable ? ` · ${d.unreadable} with a tag that doesn't read` : ''}
           </div>
           {d.suspects === 0
-            ? <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>No file Domovoi wrote is missing a name.</div>
+            ? <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>No file Domovoi wrote shows a loss it can detect.</div>
             : (
               <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ color: 'var(--fg-muted)' }}>
-                  The names below are what the library still has. Domovoi kept only the pictures it
-                  replaced, not the rest of the tag, so it can't put these names back into the files
-                  itself. Restore the files from a backup, or type the names back in with a tag
-                  editor. A file whose tag never held a name (it came from the file name) shows here
-                  too.
+                  The names below are what the library still has. For files written before 1.5.0
+                  Domovoi kept only the pictures it replaced, not the rest of the tag, so it can't put
+                  these back into the files itself. Restore the files from a backup, or type the names
+                  back in with a tag editor. A file whose tag never held a name (it came from the file
+                  name or song recognition) shows here too.
                 </div>
                 <div>
                   <strong>By folder</strong>
@@ -360,8 +378,13 @@ const LtCoverCheck = () => {
                   <div key={it.track_id} style={{ borderTop: '1px solid var(--border-soft)', paddingTop: 6 }}>
                     <div className="mono" style={{ overflowWrap: 'anywhere' }}>{it.path}</div>
                     <div style={{ color: 'var(--fg-muted)', overflowWrap: 'anywhere' }}>
-                      Missing {it.missing.map(n => LT_FIELD[n] || n).join(', ')}. The library has{' '}
-                      {it.missing.map(n => `${LT_FIELD[n] || n} “${it.library[n]}”`).join(', ')}.{' '}
+                      {it.missing.length > 0 && <span>
+                        Missing {it.missing.map(n => LT_FIELD[n] || n).join(', ')}. The library has{' '}
+                        {it.missing.map(n => `${LT_FIELD[n] || n} “${it.library[n]}”`).join(', ')}.{' '}
+                      </span>}
+                      {it.lost_frames.length > 0 && <span>
+                        No longer in the file, from its kept original tag: {it.lost_frames.join(', ')}.{' '}
+                      </span>}
                       {it.original_tag ? 'Domovoi kept the whole original tag.'
                         : it.picture_snapshot ? 'Domovoi kept the original pictures only.'
                         : 'Domovoi kept no copy of this file’s pictures.'}

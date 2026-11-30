@@ -3649,9 +3649,9 @@
         "tags": [
           "music"
         ],
-        "summary": "Check Cover Art Files",
-        "description": "Read-only: the files Domovoi wrote a cover into whose tag now lacks a\ntitle, artist or album the library still has (the writer's fault before\n1.5.0, R7-MEDIA2-3; ``domovoi/cover_art_check.py``). Reads the files'\ntags; changes nothing.",
-        "operationId": "check_cover_art_files_api_music_library_tools_cover_art_check_get",
+        "summary": "Cover Art Check Status",
+        "description": "The cover-art check job: ``{state, done, total, started_at,\nfinished_at, result, error}`` (``result`` once ``done``).",
+        "operationId": "cover_art_check_status_api_music_library_tools_cover_art_check_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3660,7 +3660,29 @@
                 "schema": {
                   "additionalProperties": true,
                   "type": "object",
-                  "title": "Response Check Cover Art Files Api Music Library Tools Cover Art Check Get"
+                  "title": "Response Cover Art Check Status Api Music Library Tools Cover Art Check Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Start Cover Art Check",
+        "description": "Start the read-only check of the files Domovoi wrote a cover into\n(``domovoi/cover_art_check.py``: a title, artist, album, year or genre\nthe library still has that the tag lacks; any frame of a kept original\ntag the file no longer has). One at a time: while one runs, this\nanswers with it. It reads the files' tags; it changes nothing.",
+        "operationId": "start_cover_art_check_api_music_library_tools_cover_art_check_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Start Cover Art Check Api Music Library Tools Cover Art Check Post"
                 }
               }
             }

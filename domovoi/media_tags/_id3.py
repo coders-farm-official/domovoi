@@ -407,6 +407,11 @@ def _parse_frame(fid: str, body: bytes, major: int, bpi: int, depth: int = 0,
 
 _ID4 = re.compile(rb"[A-Z0-9]{4}\Z")
 _ID3 = re.compile(rb"[A-Z0-9]{3}\Z")
+#: An ID3v2.2 id padded to four bytes with a NUL or a space, as older
+#: iTunes versions and other taggers wrote inside v2.3/2.4 tags ("TCP\0",
+#: "COM "): stepped over by its size, never read, so the frames after it
+#: still are.
+_PADDED_V22 = re.compile(rb"[A-Z0-9]{3}[\x00 ]\Z")
 
 
 def _deunsync(data: bytes) -> bytes:
@@ -429,7 +434,8 @@ def _headers(data: bytes, major: int, bpi: int, start: int = 0, end: int | None 
         if data[pos] == 0:
             return
         fid = data[pos:pos + size_len]
-        if not valid.match(fid):
+        padded = major != 2 and not valid.match(fid) and _PADDED_V22.match(fid)
+        if not valid.match(fid) and not padded:
             yield None
             return
         if major == 2:
@@ -443,6 +449,10 @@ def _headers(data: bytes, major: int, bpi: int, start: int = 0, end: int | None 
         if body + size > end:
             yield None
             return
+        if padded:
+            seen += 1
+            pos = body + size
+            continue
         yield fid.decode("ascii"), flags, body, size
         seen += 1
         pos = body + size
@@ -457,15 +467,58 @@ def _clean_walk(data: bytes, major: int, bpi: int, start: int = 0, end: int | No
 
 def _frame_bits(data: bytes, major: int, start: int = 0, end: int | None = None) -> int:
     """How this tag writes frame sizes: v2.4 says syncsafe (7 bits a byte),
-    but some writers used plain 32-bit sizes. Syncsafe unless only the plain
-    reading walks the tag cleanly."""
+    but some writers used plain 32-bit sizes. Syncsafe unless the syncsafe
+    reading doesn't walk the tag cleanly and the plain one does, and either
+    a size byte on the plain walk has its high bit set (which syncsafe
+    never has) or the syncsafe walk broke on a frame running past the tag
+    (what syncsafe sizes read from a plain tag do: a short step lands in a
+    frame's body and reads nonsense there). Plain integers read from a
+    syncsafe tag step past any frame of 128 bytes or more and can land in
+    the padding "cleanly", having swallowed the frames between; a syncsafe
+    walk that broke on an id it doesn't know is not overruled for that
+    (R7-MEDIA2-3's review, 2026-11-30)."""
     if major != 4:
         return 8
     if _clean_walk(data, major, 7, start, end):
         return 7
-    if _clean_walk(data, major, 8, start, end):
+    if _clean_walk(data, major, 8, start, end) and (
+            _plain_proved(data, major, start, end) or _overran(data, major, 7, start, end)):
         return 8
     return 7
+
+
+def _overran(data: bytes, major: int, bpi: int, start: int = 0, end: int | None = None) -> bool:
+    """Whether the walk with ``bpi`` broke on a frame whose size runs past
+    the tag (rather than on an id it doesn't know). Same steps as
+    :func:`_headers` (v2.3/2.4 only)."""
+    end = len(data) if end is None else min(end, len(data))
+    pos = start
+    seen = 0
+    while pos + 10 <= end and seen < MAX_ITEMS:
+        if data[pos] == 0:
+            return False
+        fid = data[pos:pos + 4]
+        if not (_ID4.match(fid) or _PADDED_V22.match(fid)):
+            return False
+        raw = data[pos + 4:pos + 8]
+        size = syncsafe(raw) if bpi == 7 else u32be(raw)
+        if pos + 10 + size > end:
+            return True
+        seen += 1
+        pos += 10 + size
+    return False
+
+
+def _plain_proved(data: bytes, major: int, start: int = 0, end: int | None = None) -> bool:
+    """A frame size field, on the plain-integer walk, with a byte whose high
+    bit is set: proof the sizes aren't syncsafe."""
+    for item in _headers(data, major, 8, start, end):
+        if item is None:
+            return False
+        at = item[2]
+        if any(b & 0x80 for b in data[at - 6:at - 2]):
+            return True
+    return False
 
 
 class _TagState:

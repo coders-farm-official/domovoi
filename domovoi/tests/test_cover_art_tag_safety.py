@@ -235,6 +235,101 @@ def test_a_v24_tag_that_reads_neither_way_is_skipped(tmp_path) -> None:
     assert p.read_bytes() == before
 
 
+def _swallow_tag(swallower: bytes) -> bytes:
+    """The review's reproduction (2026-11-30): a syncsafe v2.4 tag with a
+    frame of 128 bytes or more, an old "TCP\\0" id, the names after it and
+    4 KB of padding. Read with plain sizes, the big frame's step lands in
+    the padding, "cleanly", having swallowed every frame between."""
+    return tag([frame(b"TIT2", txt("Song"), version=4), swallower,
+                frame(b"TCP\x00", txt("1"), version=4), frame(b"TPE1", txt("Artist"), version=4),
+                frame(b"TALB", txt("Album"), version=4), frame(b"TRCK", txt("3"), version=4)],
+               version=4, padding=4096)
+
+
+@pytest.mark.parametrize("swallower", [
+    frame(b"USLT", b"\x03eng\x00" + b"la la la\n" * 166, version=4),       # 1.5 KB of lyrics
+    frame(b"APIC", apic(b"\xff\xd8\xff" + b"\x11" * 200, 4), version=4),   # a small picture
+], ids=["lyrics", "small-picture"])
+def test_a_syncsafe_tag_the_plain_reading_would_swallow_is_skipped(tmp_path, swallower) -> None:
+    data = _swallow_tag(swallower)
+    end = len(data)
+    assert cw._walk_strict(data, 8, 10, end) is not None          # plain sizes walk it "cleanly"
+    assert len(cw._walk_strict(data, 8, 10, end)) == 2            # ... as two frames
+    p = tmp_path / "a.mp3"
+    p.write_bytes(data + mw.silent_mp3())
+    before = p.read_bytes()
+    with pytest.raises(cw.CoverWriteSkipped, match="tag is damaged"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
+def test_the_reader_does_not_take_the_swallowing_reading(tmp_path) -> None:
+    from domovoi import media_tags
+
+    p = tmp_path / "a.mp3"
+    p.write_bytes(_swallow_tag(frame(b"USLT", b"\x03eng\x00" + b"la la la\n" * 166, version=4))
+                  + mw.silent_mp3())
+    f = media_tags.read(p)
+    assert (f.tags.first("TIT2"), f.tags.first("TPE1"), f.tags.first("TALB")) == ("Song", "Artist", "Album")
+
+
+def test_plain_sizes_without_proof_are_skipped(tmp_path) -> None:
+    # 256 and 300 bytes as plain integers: no size byte has its high bit
+    # set, so nothing proves the sizes aren't syncsafe.
+    frames = [frame(b"TIT2", txt("Song"), version=4, plain=True),
+              frame(b"USLT", b"\x03eng\x00" + b"x" * 251, version=4, plain=True),
+              frame(b"COMM", b"\x03eng\x00" + b"y" * 295, version=4, plain=True),
+              frame(b"TPE1", txt("Artist"), version=4, plain=True)]
+    p = mp3(tmp_path / "a.mp3", frames, version=4)
+    before = p.read_bytes()
+    with pytest.raises(cw.CoverWriteSkipped, match="tag is damaged"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
+def test_a_plain_tag_syncsafe_would_cut_short_is_skipped(tmp_path) -> None:
+    # The last frame (PRIV, 332 bytes as a plain integer) ends in 128+
+    # zero bytes: read as syncsafe it is 204 bytes and the rest looks like
+    # padding. Both readings walk the tag, differently: skipped.
+    priv = b"owner\x00" + b"\x01" * 198 + b"\x00" * 128
+    assert len(priv) == 332
+    frames = [frame(b"TIT2", txt("Song"), version=4, plain=True),
+              frame(b"PRIV", priv, version=4, plain=True)]
+    data = tag(frames, version=4, padding=0)
+    assert cw._walk_strict(data, 7, 10, len(data)) is not None
+    assert cw._walk_strict(data, 8, 10, len(data)) is not None
+    p = tmp_path / "a.mp3"
+    p.write_bytes(data + mw.silent_mp3())
+    before = p.read_bytes()
+    with pytest.raises(cw.CoverWriteSkipped, match="tag is damaged"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
+def test_a_tag_size_with_a_high_bit_is_skipped(tmp_path) -> None:
+    p = tmp_path / "a.mp3"
+    data = frame(b"TIT2", txt("Song")) + b"\x00" * 16
+    p.write_bytes(b"ID3\x03\x00\x00" + bytes((0, 0, 0x80, len(data))) + data + mw.silent_mp3())
+    before = p.read_bytes()
+    with pytest.raises(cw.CoverWriteSkipped, match="tag is damaged"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
+@pytest.mark.parametrize("cover", [jpeg(), jpeg(1200, 1200, "white")], ids=["2kb", "solid-1200"])
+def test_domovois_own_v24_tag_reads_one_way_only(tmp_path, cover) -> None:
+    # A small cover's plain reading could land in Domovoi's padding: the
+    # padding is chosen so it doesn't.
+    p = mp3(tmp_path / "a.mp3", [frame(b"TIT2", txt("Song"), version=4),
+                                 frame(b"TPE1", txt("Artist"), version=4)], version=4)
+    cw.write_front_cover(p, cover, snapshot_path=snap_path(tmp_path))
+    data = p.read_bytes()
+    end = 10 + cw._syncsafe(data[6:10])
+    safe = cw._walk_strict(data, 7, 10, end)
+    plain = cw._walk_strict(data, 8, 10, end)
+    assert safe is not None and (plain is None or cw._keys(plain) == cw._keys(safe))
+
+
 # ─── 3. The read-back ────────────────────────────────────────────────────
 
 
@@ -507,15 +602,23 @@ async def test_the_check_lists_a_file_whose_title_was_stripped(db_session, tmp_p
                    [frame(b"APIC", apic(NEW)), frame(b"TPE1", txt("Artist"))])
     intact = mp3(music / "Artist" / "Album" / "02.mp3",
                  [frame(b"APIC", apic(NEW)), frame(b"TIT2", txt("Two")), frame(b"TPE1", txt("Artist")),
-                  frame(b"TALB", txt("Album"))])
+                  frame(b"TALB", txt("Album")), frame(b"TDRC", txt("1999")), frame(b"TCON", txt("Rock"))])
     by_snapshot = mp3(music / "Other" / "03.mp3", [frame(b"APIC", apic(NEW))])
     untouched = mp3(music / "Other" / "04.mp3", [frame(b"TPE1", txt("X"))])
+    no_year = mp3(music / "Other" / "05.mp3", [frame(b"APIC", apic(NEW)), frame(b"TIT2", txt("Five")),
+                                               frame(b"TPE1", txt("Artist"))])
     ids = []
-    for p, title, album in ((stripped, "One", "Album"), (intact, "Two", "Album"),
-                            (by_snapshot, "Three", None), (untouched, "Four", None)):
+    for p, title, album, year, ysrc in (
+            (stripped, "One", "Album", None, None), (intact, "Two", "Album", 1999, "tag"),
+            (by_snapshot, "Three", None, None, None), (untouched, "Four", None, None, None),
+            (no_year, "Five", None, 2001, "tag")):
         ids.append(int((await db_session.execute(text(
-            "INSERT INTO library_tracks (file_path, title, artist, album) VALUES (:p, :t, 'Artist', :al) "
-            "RETURNING id"), {"p": str(p), "t": title, "al": album})).scalar()))
+            "INSERT INTO library_tracks (file_path, title, artist, album, year, year_source) "
+            "VALUES (:p, :t, 'Artist', :al, :y, :ys) RETURNING id"),
+            {"p": str(p), "t": title, "al": album, "y": year, "ys": ysrc})).scalar()))
+    # A year song recognition found (not the file's) is never expected in the tag.
+    await db_session.execute(text(
+        "UPDATE library_tracks SET year = 1980, year_source = 'musicbrainz' WHERE id = :i"), {"i": ids[0]})
     originals = tmp_path / "cover_art" / "originals"
     originals.mkdir(parents=True)
     snap1 = originals / f"{ids[0]}-{_path_hash(str(stripped))}.json"
@@ -523,58 +626,114 @@ async def test_the_check_lists_a_file_whose_title_was_stripped(db_session, tmp_p
     (originals / f"{ids[2]}-{_path_hash(str(by_snapshot))}.json").write_text("{}")
     await db_session.execute(text(
         "INSERT INTO library_cover_art (track_id, state, snapshot_path, written_at) VALUES "
-        "(:a, 'written', :s, now()), (:b, 'written', NULL, now())"),
-        {"a": ids[0], "s": str(snap1), "b": ids[1]})
+        "(:a, 'written', :s, now()), (:b, 'written', NULL, now()), (:e, 'written', NULL, now())"),
+        {"a": ids[0], "s": str(snap1), "b": ids[1], "e": ids[4]})
     await db_session.commit()
-    before = {p: p.read_bytes() for p in (stripped, intact, by_snapshot, untouched)}
+    before = {p: p.read_bytes() for p in (stripped, intact, by_snapshot, untouched, no_year)}
 
     rows = await cover_art_check.load_rows(db_session)
-    assert sorted(r.track_id for r in rows) == sorted([ids[0], ids[1], ids[2]])
+    assert sorted(r.track_id for r in rows) == sorted([ids[0], ids[1], ids[2], ids[4]])
     doc = cover_art_check.check(rows, music_root=music.resolve())
-    assert doc["checked"] == 3 and doc["suspects"] == 2
+    assert doc["checked"] == 4 and doc["suspects"] == 3
     got = {it["path"]: it for it in doc["items"]}
     one = got["Artist/Album/01.mp3"]
-    assert one["missing"] == ["title", "album"] and one["library"]["title"] == "One"
-    assert one["picture_snapshot"] is True and one["original_tag"] is False
+    assert one["missing"] == ["title", "album"] and one["library"] == {"title": "One", "album": "Album"}
+    assert one["picture_snapshot"] is True and one["original_tag"] is False and one["lost_frames"] == []
     three = got["Other/03.mp3"]
     assert three["missing"] == ["title", "artist"]           # the library has no album for it
-    assert {f["folder"]: f["count"] for f in doc["folders"]} == {"Artist/Album": 1, "Other": 1}
+    assert got["Other/05.mp3"]["missing"] == ["year"]          # read from the tag once, gone now
+    assert {f["folder"]: f["count"] for f in doc["folders"]} == {"Other": 2, "Artist/Album": 1}
     # It changed nothing.
     assert {p: p.read_bytes() for p in before} == before
 
 
-@requires_db
-def test_the_dashboard_check_route(tmp_path, monkeypatch) -> None:
+def test_the_check_finds_frames_lost_since_a_kept_original_tag(tmp_path, monkeypatch) -> None:
+    from domovoi import cover_art_check
+
+    p = mp3(tmp_path / "music" / "a.mp3", rich_frames(3))
+    snap = snap_path(tmp_path)
+    cw.write_front_cover(p, NEW, snapshot_path=snap)
+    row = cover_art_check.Row(1, str(p), "Song", "Artist", "Album", "written", str(snap))
+    assert cover_art_check.check([row])["suspects"] == 0
+    # Something else later drops the lyrics and the ReplayGain frame.
+    parsed = cw._parse(p, "id3")
+    kept = [f for f in parsed.frames if f.fid not in ("USLT", "TXXX")]
+    audio = p.read_bytes()[parsed.head_len:]
+    p.write_bytes(cw._id3_bytes(parsed, kept) + audio)
+    doc = cover_art_check.check([row])
+    assert doc["suspects"] == 1
+    it = doc["items"][0]
+    assert it["missing"] == [] and sorted(it["lost_frames"]) == ["TXXX", "USLT"]
+    assert it["original_tag"] is True
+
+
+def _client():
     from fastapi.testclient import TestClient
 
+    from web.backend.main import app
+
+    return TestClient(app, headers={"X-Requested-With": "domovoi-tests"})
+
+
+@requires_db
+def test_the_dashboard_check_runs_as_one_background_job(tmp_path, monkeypatch) -> None:
+    import time
+
     from domovoi import admin_auth
+    from web.backend.api import library_tools
     from web.backend.main import app
 
     monkeypatch.setattr(settings, "music_dir", str(tmp_path / "music"))
     monkeypatch.setattr(settings, "cover_art_dir", str(tmp_path / "cover_art"))
+    monkeypatch.setattr(library_tools, "_check_job", library_tools._CheckJob())
     run("TRUNCATE library_tracks RESTART IDENTITY CASCADE")
     p = mp3(tmp_path / "music" / "A" / "a.mp3", [frame(b"APIC", apic(NEW)), frame(b"TALB", txt("Al"))])
     t = int(run("INSERT INTO library_tracks (file_path, title, artist, album) "
                 "VALUES (:p, 'Song', 'Band', 'Al') RETURNING id", {"p": str(p)})[0][0])
     run("INSERT INTO library_cover_art (track_id, state, written_at) VALUES (:t, 'written', now())", {"t": t})
+    gate = __import__("threading").Event()
+    real = library_tools.cover_art_check.check
+
+    def slow_check(rows, **kw):
+        gate.wait(10)
+        return real(rows, **kw)
+
+    monkeypatch.setattr(library_tools.cover_art_check, "check", slow_check)
     app.dependency_overrides[admin_auth.require_admin_read] = lambda: None
+    app.dependency_overrides[admin_auth.require_admin_mutation] = lambda: None
     try:
-        with TestClient(app, headers={"X-Requested-With": "domovoi-tests"}) as c:
-            d = c.get("/api/music/library-tools/cover-art/check").json()
+        with _client() as c:
+            assert c.get("/api/music/library-tools/cover-art/check").json()["state"] == "idle"
+            first = c.post("/api/music/library-tools/cover-art/check").json()
+            assert first["state"] == "running"
+            second = c.post("/api/music/library-tools/cover-art/check").json()
+            assert second["state"] == "running" and second["started_at"] == first["started_at"]
+            gate.set()
+            for _ in range(100):
+                d = c.get("/api/music/library-tools/cover-art/check").json()
+                if d["state"] != "running":
+                    break
+                time.sleep(0.05)
     finally:
+        gate.set()
         app.dependency_overrides.pop(admin_auth.require_admin_read, None)
-    assert d["suspects"] == 1 and d["items"][0]["path"] == "A/a.mp3"
-    assert d["items"][0]["missing"] == ["title", "artist"]
-    assert d["items"][0]["library"] == {"title": "Song", "artist": "Band", "album": "Al"}
+        app.dependency_overrides.pop(admin_auth.require_admin_mutation, None)
+    assert d["state"] == "done" and d["done"] == d["total"] == 1
+    r = d["result"]
+    assert r["suspects"] == 1 and r["items"][0]["path"] == "A/a.mp3"
+    assert r["items"][0]["missing"] == ["title", "artist"]
+    assert r["items"][0]["library"] == {"title": "Song", "artist": "Band"}
 
 
-def test_the_check_route_is_admin_only() -> None:
+def test_the_check_routes_are_admin_only() -> None:
     from web.backend.api import library_tools
-    from domovoi.admin_auth import require_admin_read
+    from domovoi.admin_auth import require_admin_mutation, require_admin_read
 
-    route = next(r for r in library_tools.router.routes if r.path.endswith("/cover-art/check"))
-    assert route.methods == {"GET"}
-    assert any(d.call is require_admin_read for d in route.dependant.dependencies)
+    routes = {next(iter(r.methods)): r for r in library_tools.router.routes
+              if r.path.endswith("/cover-art/check")}
+    assert set(routes) == {"GET", "POST"}
+    assert any(d.call is require_admin_read for d in routes["GET"].dependant.dependencies)
+    assert any(d.call is require_admin_mutation for d in routes["POST"].dependant.dependencies)
 
 
 def test_the_cli_prints_the_suspects(monkeypatch, capsys) -> None:
@@ -583,8 +742,8 @@ def test_the_cli_prints_the_suspects(monkeypatch, capsys) -> None:
     doc = {"checked": 2, "suspects": 1, "missing_files": 0, "unreadable": 0,
            "folders": [{"folder": "A", "count": 1}], "truncated": False,
            "items": [{"track_id": 1, "path": "/home/alex/Music/A/a.mp3", "folder": "A",
-                      "missing": ["title"], "problem": None,
-                      "library": {"title": "Song", "artist": "Band", "album": None},
+                      "missing": ["title"], "lost_frames": ["USLT"], "problem": None,
+                      "library": {"title": "Song"},
                       "state": "written", "picture_snapshot": True, "original_tag": False}]}
 
     async def fake(**kw):
@@ -593,7 +752,45 @@ def test_the_cli_prints_the_suspects(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cover_art_check, "run_check", fake)
     assert cover_art_check._main([]) == 0
     out = capsys.readouterr().out
-    assert "1 lack a name" in out and "/home/alex/Music/A/a.mp3" in out and "'Song'" in out
-    assert "picture snapshot only" in out
+    assert "1 show a loss" in out and "/home/alex/Music/A/a.mp3" in out and "'Song'" in out
+    assert "picture snapshot only" in out and "USLT" in out and "can't be detected" in out
     assert cover_art_check._main(["--json"]) == 0
     assert json.loads(capsys.readouterr().out)["suspects"] == 1
+
+
+# ─── 8. Housekeeping ─────────────────────────────────────────────────────
+
+
+def test_a_stale_copy_beside_a_file_is_swept_by_the_next_write(tmp_path) -> None:
+    import os
+    import time
+
+    p = mp3(tmp_path / "a.mp3", [frame(b"TIT2", txt("Song"))])
+    old = tmp_path / ".a.mp3.x1y2.domovoi-tmp"
+    fresh = tmp_path / ".b.mp3.z3.domovoi-tmp"
+    other = tmp_path / "keep.domovoi-tmp"          # not one of Domovoi's names
+    for f in (old, fresh, other):
+        f.write_bytes(b"partial")
+    day_ago = time.time() - 2 * 24 * 3600
+    os.utime(old, (day_ago, day_ago))
+    os.utime(other, (day_ago, day_ago))
+    cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert not old.exists() and fresh.exists() and other.exists()
+
+
+def test_the_picture_is_recorded_as_written_only_after_the_write(tmp_path, monkeypatch) -> None:
+    p = mp3(tmp_path / "a.mp3", [frame(b"TIT2", txt("Song"))])
+    snap = snap_path(tmp_path)
+
+    def refuse(*a, **k):
+        raise cw.CoverWriteSkipped("the written copy's audio differs; the file was left as it was")
+
+    monkeypatch.setattr(cw, "_replace_head", refuse)
+    with pytest.raises(cw.CoverWriteSkipped):
+        cw.write_front_cover(p, NEW, snapshot_path=snap)
+    data = json.loads(snap.read_text())
+    assert "written_sha256" not in data and data["pending_sha256"] == hashlib.sha256(NEW).hexdigest()
+    monkeypatch.undo()
+    cw.write_front_cover(p, NEW, snapshot_path=snap)
+    data = json.loads(snap.read_text())
+    assert data["written_sha256"] == hashlib.sha256(NEW).hexdigest() and "pending_sha256" not in data

@@ -182,33 +182,45 @@ which one **speaks for the room**.
 ### Song names missing from files Domovoi added a cover to
 
 From 1.3.0 until 1.5.0, writing a Cover Art Archive cover into an MP3
-could drop the file's own names. When the file's tag held a frame the
-writer didn't know (old iTunes and other taggers wrote such frames), the
-writer kept only the frames in front of it: the title, artist, album,
-lyrics, ReplayGain and chapters behind it were gone from the file. The
-library kept its own copy of the names, so Domovoi kept showing them;
-other players and phones reading the file did not. FLAC files and files in
-other formats were never affected, and nothing was affected unless "Cover
-art from the Cover Art Archive" was on (it is on by default when the
-internet answer is Yes or Sometimes). 1.5.0 skips such files instead and
+could drop part of the file's tag. When the tag held a frame the writer
+didn't know (old iTunes and other taggers wrote such frames), or an
+ID3v2.4 tag whose frame sizes it read the wrong way, the writer kept only
+the frames it had read: the title, artist, album, lyrics, ReplayGain,
+chapters or anything else behind that point were gone from the file.
+Domovoi's library usually still shows the names it read before the write
+(a rescan of a changed file can have replaced them with names from the
+file name); other players and phones read what is left in the file. FLAC
+files and files in other formats were never affected, and nothing was
+affected unless "Cover art from the Cover Art Archive" was on (it is on by
+default when the internet answer is Yes or Sometimes). 1.5.0 writes a
+file only when its whole tag reads one way only, skips the rest, and
 checks every write frame by frame.
 
 **Check your library.** Signed in as admin on the dashboard, open Music →
-Tools → Cover art and press **Check files**. It reads the files Domovoi
-wrote a cover into and lists the ones whose tag now lacks a title, artist
-or album the library still has, with a count per folder and the names the
-library has for each. It changes nothing. On the server you can run the
-same check: `python -m domovoi.cover_art_check` (add `--json` for
-everything; inside the WSL distro on Windows).
+Tools → Cover art and press **Check files**. The check runs on the server
+(one at a time; you can leave the page and come back) and lists the files
+Domovoi wrote a cover into whose tag now lacks a title, artist or album
+the library still has, or a year or genre the library once read from that
+file, with a count per folder and the names the library has for each. It
+changes nothing. On the server you can run the same check:
+`python -m domovoi.cover_art_check` (add `--json` for everything; inside
+the WSL distro on Windows).
 
-**What can be restored.** Domovoi kept only the pictures it replaced
-(**Undo** still puts those back), not the rest of the tag, so it can't put
-the lost names back into the files itself. Restore the listed files from a
-backup, or type the names back in with a tag editor, using the names the
-check lists. A file whose tag never held a name (its title came from the
-file name or from song recognition) shows up too, so compare before you
-change anything. From 1.5.0 Domovoi keeps each written file's whole
-original tag, and Undo puts it back when nobody changed the tag since.
+**What it can't see.** Lost lyrics, ReplayGain, chapters, comments or
+track numbers from a write before 1.5.0: Domovoi never kept those, so only
+a backup shows whether a file had them. If you have a backup from before
+Domovoi's cover writes, compare the files the check lists against it, and
+the rest of the folders it names.
+
+**What can be restored.** For writes before 1.5.0 Domovoi kept only the
+pictures it replaced (**Undo** still puts those back), not the rest of the
+tag, so it can't put lost frames back into the files itself. Restore the
+listed files from a backup, or type the names back in with a tag editor,
+using the names the check lists. A file whose tag never held a name (its
+title came from the file name or from song recognition) shows up too, so
+compare before you change anything. From 1.5.0 Domovoi keeps each written
+file's whole original tag: Undo puts it back when nobody changed the tag
+since, and the check lists any frame of it the file no longer has.
 
 ### Acquisitions / downloads stuck
 
