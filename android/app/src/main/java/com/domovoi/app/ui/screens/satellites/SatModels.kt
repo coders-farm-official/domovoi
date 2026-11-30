@@ -139,9 +139,22 @@ data class Satellite(
     // What the device declared (S0): null from a Pi, which sends no list
     // (it can do everything a Pi does), and from an older server.
     val supports: List<String>? = null,
+    // 1.5.0, satellites inside their room: what kind of device it is, its
+    // pairing, and (a room's row) the devices it holds. All optional.
+    val sat_type: String? = null,
+    val board: String? = null,
+    val pairing: SatPairing? = null,
+    val devices: List<SatDeviceRef>? = null,
 ) {
     val online: Boolean get() = status == "online"
 }
+
+@Serializable
+data class SatPairing(val paired: Boolean = false, val paired_at: String? = null, val last_seen_at: String? = null)
+
+/** One device a room's row lists (only its id is read). */
+@Serializable
+data class SatDeviceRef(val satellite_id: String? = null, val connected: Boolean? = null)
 
 @Serializable
 data class SatSession(

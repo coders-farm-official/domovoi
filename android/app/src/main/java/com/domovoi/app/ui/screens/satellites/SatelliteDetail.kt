@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.CellTower
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
@@ -56,32 +57,58 @@ import com.domovoi.app.ui.shell.keyboardCrowdsTheWindow
 import com.domovoi.app.ui.theme.Domovoi
 
 /**
- * Drill-in detail for one satellite room — the web SatDrawer analog.
- * Icon-only tabs (the 7 labels overflow narrow widths, same reason as web).
+ * The room screen (web satellites.jsx RoomDrawer, 1.5.0: satellites live
+ * inside their room). The room-wide tabs as they were, and the Satellites
+ * tab: every satellite of the room, each opening its own controls inside
+ * the tab. There is no separate satellite screen. Icon-only tabs (the
+ * labels overflow narrow widths, same reason as web). Overview and Settings
+ * need the room's own GET /api/satellites row: a room with none (its
+ * satellites all still waiting to connect) offers the others.
  */
-private enum class SatTab(val label: String, val icon: ImageVector) {
-    Overview("overview", Icons.Outlined.Info),
+private enum class SatTab(val label: String, val icon: ImageVector, val needsRow: Boolean = false) {
+    Overview("overview", Icons.Outlined.Info, needsRow = true),
+    Satellites("satellites", Icons.Outlined.CellTower),
     Sessions("sessions", Icons.Outlined.Schedule),
     Conversations("conversations", Icons.Outlined.Forum),
     Recently("recently played", Icons.Outlined.MusicNote),
     Notes("notes", Icons.Outlined.StickyNote2),
     Timers("timers", Icons.Outlined.Timer),
-    Settings("settings", Icons.Outlined.Settings),
+    Settings("settings", Icons.Outlined.Settings, needsRow = true),
 }
 
+/**
+ * [target] what to open (the resolution rule, RoomSatellites.kt); [room]
+ * the room from GET /api/rooms (null for a satellite in no room yet, or
+ * while the rooms can't be read: then [row] stands for the room, as
+ * before); [row] the room's GET /api/satellites row, if it has one.
+ */
 @Composable
 fun SatelliteDetail(
-    s: Satellite,
+    target: RoomTarget,
+    room: RoomInfo?,
+    row: Satellite?,
     sats: List<Satellite>,
+    roomsKnown: Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
 ) {
-    var tab by remember(s.room_id) { mutableStateOf(SatTab.Overview) }
+    val roomId = room?.room_id ?: row?.room_id ?: return
+    // Rooms unknown (an older server, or one this phone may not read): the
+    // row is the room and its only satellite, as before.
+    val shownRoom = room ?: if (!roomsKnown && row != null) {
+        RoomInfo(room_id = row.room_id, satellites = listOf(satFromRow(row)))
+    } else null
+    val orphan = if (shownRoom == null) row else null
+    val tabs = SatTab.entries.filter { !it.needsRow || row != null }
+    val first = if (target.satId != null || target.satellitesTab || row == null) SatTab.Satellites else SatTab.Overview
+    var tab by remember(target) { mutableStateOf(first) }
+    var openSat by remember(target) { mutableStateOf(target.satId) }
+    val shown = if (orphan == null && tab in tabs) tab else SatTab.Satellites
     // Out here, not in the header: the header leaves while a keyboard
     // crowds the window, and the sheet's search box raises one.
-    var queueOpen by remember(s.room_id) { mutableStateOf(false) }
-    if (queueOpen) RoomQueueSheet(s.room_id) { queueOpen = false }
+    var queueOpen by remember(roomId) { mutableStateOf(false) }
+    if (queueOpen && row != null) RoomQueueSheet(row.room_id) { queueOpen = false }
 
     Surface(
         modifier = modifier,
@@ -90,8 +117,9 @@ fun SatelliteDetail(
         border = BorderStroke(1.dp, Domovoi.colors.border),
     ) {
         Column(Modifier.fillMaxSize()) {
-            CardHeader(s, onClose) { queueOpen = true }
-            CardTabStrip(tab) { tab = it }
+            CardHeader(shownRoom, row, roomId, onClose) { queueOpen = true }
+            // A satellite in no room yet: its controls only (contract §7).
+            if (orphan == null) CardTabStrip(tabs, shown) { tab = it; if (it != SatTab.Satellites) openSat = null }
 
             Column(
                 Modifier
@@ -99,14 +127,15 @@ fun SatelliteDetail(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                when (tab) {
-                    SatTab.Overview -> SatOverviewTab(s, sats, onRefresh)
-                    SatTab.Sessions -> SatSessionsTab(s.room_id)
-                    SatTab.Conversations -> SatConversationsTab(s.room_id)
-                    SatTab.Recently -> SatRecentlyPlayedTab(s.room_id)
-                    SatTab.Notes -> SatNotesTab(s.room_id)
-                    SatTab.Timers -> SatTimersTab(s.room_id)
-                    SatTab.Settings -> SatSettingsTab(s.room_id)
+                when (shown) {
+                    SatTab.Overview -> row?.let { SatOverviewTab(it, sats, onRefresh) }
+                    SatTab.Satellites -> RoomSatellitesTab(shownRoom, orphan, sats, openSat, { openSat = it }, onRefresh)
+                    SatTab.Sessions -> SatSessionsTab(roomId)
+                    SatTab.Conversations -> SatConversationsTab(roomId)
+                    SatTab.Recently -> SatRecentlyPlayedTab(roomId)
+                    SatTab.Notes -> SatNotesTab(roomId)
+                    SatTab.Timers -> SatTimersTab(roomId)
+                    SatTab.Settings -> SatSettingsTab(roomId)
                 }
             }
         }
@@ -133,34 +162,52 @@ fun SatelliteDetail(
  * on every frame of the IME animation — cannot invalidate the card body.
  */
 @Composable
-private fun CardHeader(s: Satellite, onClose: () -> Unit, onQueue: () -> Unit) {
+private fun CardHeader(room: RoomInfo?, row: Satellite?, roomId: String, onClose: () -> Unit, onQueue: () -> Unit) {
     if (keyboardCrowdsTheWindow()) return
+    val online = row?.online == true
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        StatusDot(if (s.online) Tone.Ok else Tone.Idle, live = s.online)
-        Text(
-            s.room_id,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = Domovoi.colors.fg,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Pill(s.status ?: "offline", if (s.online) Tone.Brand else Tone.Idle, live = s.online)
-        // The room's queue, one tap from the room (batch 2 §2).
-        RoomQueueButton(s.room_id, onQueue)
+        StatusDot(if (online) Tone.Ok else Tone.Idle, live = online)
+        Column(Modifier.weight(1f)) {
+            Text(
+                room?.title ?: roomId,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Domovoi.colors.fg,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            val n = room?.satellites?.size
+            Text(
+                when (n) {
+                    null -> "not in a room yet"
+                    1 -> "1 satellite"
+                    else -> "$n satellites"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = Domovoi.colors.fgMuted,
+            )
+        }
+        if (row != null) {
+            Pill(row.status ?: "offline", if (online) Tone.Brand else Tone.Idle, live = online)
+            // The room's queue, one tap from the room (batch 2 §2).
+            RoomQueueButton(row.room_id, onQueue)
+        }
         IconButton(onClick = onClose) {
             Icon(Icons.Filled.Close, contentDescription = "close", tint = Domovoi.colors.fgMuted)
         }
+    }
+    // The room's health in words with its shape (nothing for empty).
+    if (room != null && roomHealthShown(room.health)) {
+        RoomHealthLabel(room, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
     }
     HorizontalDivider(color = Domovoi.colors.borderSoft)
 }
 
 /**
- * The seven icon tabs — and nothing at all in a crowded window. See
+ * The icon tabs — and nothing at all in a crowded window. See
  * [CardHeader] for the measurement; this row is the other 126px.
  *
  * Switching tab is not something anyone does mid-word: you are typing into
@@ -168,10 +215,10 @@ private fun CardHeader(s: Satellite, onClose: () -> Unit, onQueue: () -> Unit) {
  * it. Dropping it is what buys the field its pixels.
  */
 @Composable
-private fun CardTabStrip(tab: SatTab, onTab: (SatTab) -> Unit) {
+private fun CardTabStrip(tabs: List<SatTab>, tab: SatTab, onTab: (SatTab) -> Unit) {
     if (keyboardCrowdsTheWindow()) return
     Row(Modifier.fillMaxWidth()) {
-        SatTab.entries.forEach { t ->
+        tabs.forEach { t ->
             val selected = t == tab
             Column(
                 modifier = Modifier

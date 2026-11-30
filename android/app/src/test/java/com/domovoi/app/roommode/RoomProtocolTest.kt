@@ -291,6 +291,25 @@ class RoomProtocolTest {
         echoCanceller = true, requestedRoom = requestedRoom,
     )
 
+    /** 1.5.0: the hello says whether this is a phone or a tablet
+     *  (`form_factor`, additive), by the platform's smallest-width rule. */
+    @Test
+    fun theHelloSaysPhoneOrTablet() {
+        assertEquals("phone", RoomProtocol.formFactor(360))
+        assertEquals("phone", RoomProtocol.formFactor(599))
+        assertEquals("tablet", RoomProtocol.formFactor(600))
+        assertEquals("tablet", RoomProtocol.formFactor(800))
+        fun h(ff: String?) = RoomProtocol.hello(
+            roomId = "kitchen_2", wakeWord = "hey_jarvis", pairingToken = "t", approvalCode = null,
+            echoCanceller = true, formFactor = ff,
+        )
+        assertEquals("phone", h("phone")["form_factor"]!!.jsonPrimitive.content)
+        assertEquals("tablet", h(RoomProtocol.formFactor(720))["form_factor"]!!.jsonPrimitive.content)
+        // Not given, or not one of the two: no key (the fixture's hello has none).
+        assertFalse("form_factor" in h(null))
+        assertFalse("form_factor" in h("watch"))
+    }
+
     /** The hello names the phone (`satellite_id`, the path's id: the core
      *  refuses any other) and, while it waits to be approved, the room its
      *  room code's `in=` asked for. */
