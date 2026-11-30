@@ -1168,7 +1168,7 @@ class IntercomHandler(Handler):
             return await self._ask_what(room_phrase, ctx, session)
         if _pointer(message) is not None:
             return await self._announce(room_phrase, message, ctx, session)
-        if ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+        if getattr(ctx, "trigger", None) == "typed" and session is not None and ctx.session_id is not None:
             cleaned = _clean_message(message, getattr(ctx, "said", None), addressed=addressed)
             if cleaned:
                 return await self._read_back(room_phrase, cleaned, ctx, session)
@@ -1189,7 +1189,7 @@ class IntercomHandler(Handler):
             return await self._ask_what(room, ctx, session)
         if room is not None:
             return await self._to_room(room, line, ctx, session)
-        if ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+        if getattr(ctx, "trigger", None) == "typed" and session is not None and ctx.session_id is not None:
             return await self._read_back(None, line, ctx, session)
         response = self._build_response(None, line, ctx)
         await _remember_announcement(response, None, ctx, session)
@@ -1369,7 +1369,7 @@ class IntercomHandler(Handler):
             return await self._room_offline(room_id, message, ctx, session)
         if message is None:
             return await self._ask_what(room_id, ctx, session)
-        if ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+        if getattr(ctx, "trigger", None) == "typed" and session is not None and ctx.session_id is not None:
             return await self._read_back(room_id, message, ctx, session)
         response = self._build_response(room_id, message, ctx)
         await _remember_announcement(response, room_id, ctx, session)
@@ -1435,7 +1435,7 @@ class IntercomHandler(Handler):
                 return await self._person_offline(person, message, ctx, session)
             if message is None:
                 return await self._ask_what(room, ctx, session, person=person)
-            if ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+            if getattr(ctx, "trigger", None) == "typed" and session is not None and ctx.session_id is not None:
                 return await self._read_back(room, message, ctx, session, person=person)
             return self._to_person_now(room, message, person, ctx)
         unknown = f"I don't know which room {person} is in."
@@ -1481,7 +1481,7 @@ class IntercomHandler(Handler):
             room_phrase = (pointer.group("room") or "").strip() or room_phrase or last.get("room")
         else:
             message = _clean_message(message, getattr(ctx, "said", None), addressed=addressed)
-        if message and ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+        if message and getattr(ctx, "trigger", None) == "typed" and session is not None and ctx.session_id is not None:
             # Typed (the dashboard, the phone's chat, away chat): every
             # announcement is read back first, "announce …" too (owner,
             # 2026-11-29: "can you announce that im omw home please?" from
@@ -1632,7 +1632,7 @@ class IntercomHandler(Handler):
         offline = await self._offline_offer(room, person, message, ctx, session)
         if offline is not None:
             return offline
-        if ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+        if getattr(ctx, "trigger", None) == "typed" and session is not None and ctx.session_id is not None:
             return await self._read_back(room, message, ctx, session, person=person)
         if person:
             return self._to_person_now(room, message, person, ctx)
