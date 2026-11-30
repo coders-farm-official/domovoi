@@ -889,6 +889,14 @@ async def test_a_core_that_is_down_is_a_plain_502(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_the_web_hop_refuses_more_than_the_longest_turn(monkeypatch) -> None:
     install_fake_db(monkeypatch, admin=False)
+    # The route checks the thread before the size: let the thread pass, so
+    # this test doesn't depend on an earlier test having made thread 1.
+    from domovoi import chat_access
+
+    async def thread_ok(*_a, **_kw):
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(chat_access, "thread_for", thread_ok)
     async with _web() as web:
         r = await web.post(
             "/api/chat/threads/1/voice",
