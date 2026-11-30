@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import OrderedDict
 import hmac
 import itertools
 import logging
@@ -61,6 +62,9 @@ MAIL_TABLES_PER_PLAYER = 8       # by-mail tables one player may host
 MAIL_TABLES_PER_SOURCE = 16      # ... and one device (its address) may open
 CODE_TRIES = 64                  # room codes tried before giving up
 TICK_FAILS_MAX = 5               # a table whose tick fails this many times in a row is closed
+PIC_REF_MIN = 8 * 1024           # a picture (data URL) this long or longer goes to a page once, then by reference
+PIC_IDS_MAX = 512                # pictures the hub remembers an id for
+CONN_PICS_MAX = 64               # pictures a page is assumed to still hold (the page keeps 128)
 OUTBOX_MAX = 1024                # messages waiting for one slow connection before it is closed
 KEY_MIN, KEY_MAX = 16, 128       # a player key's length
 KEY_RE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
@@ -151,6 +155,7 @@ class Conn:
     player: str | None = None
     source: str | None = None                     # the device's address (per-device caps)
     dead: bool = False                            # its outbox filled: the socket is closed
+    sent_pics: "OrderedDict[str, None]" = field(default_factory=lambda: OrderedDict())  # picture ids this page holds
 
     def put(self, msg: dict) -> None:
         """Queue a message; a client too slow to take them is cut off
@@ -197,6 +202,7 @@ class Room:
     last_change_wall: float = 0.0                 # wall clock, for by-mail timers
     source: str | None = None                     # the device that opened it (per-device caps)
     tick_fails: int = 0                           # ticks failed in a row (TICK_FAILS_MAX closes it)
+    pushed_state: str = "lobby"                   # the state the views were last pushed in
 
     @property
     def state(self) -> str:
@@ -268,6 +274,11 @@ class Hub:
         self.rooms: dict[str, Room] = {}
         self.seat_of: dict[str, str] = {}      # player id → room code ("@house|code": a friend's table)
         self.keys: dict[str, str] = {}         # our player id → hash of their key (R7-PLG-4)
+        self._pic_ids: "OrderedDict[str, str]" = OrderedDict()   # picture data URL → its id (newest last)
+        self._pic_next = itertools.count(1)
+        # Picture ids are "<this start>-<n>": a page that outlived a server
+        # restart can't match an id from before it to a different picture.
+        self._pic_epoch = secrets_token()[:8]
         # By-mail tables put aside after failing (their saved rows are kept):
         # code → {"host", "source"}; they still count toward the table limits
         # and their codes aren't handed out again until a restart reloads them.
@@ -331,7 +342,61 @@ class Hub:
     def send_local(self, player: str, msg: dict) -> None:
         for c in self.conns.values():
             if c.player == player:
-                c.put(msg)
+                self._out(c, msg)
+
+    def _out(self, conn: Conn, msg: dict) -> None:
+        """Queue a message for one page. A view's pictures (big data URLs,
+        a drawing game's) go to each page ONCE: after that the view carries
+        ``{"$pic": id}`` in their place and the page fills it in from what it
+        kept (games.jsx). A move that changes one thing no longer re-sends
+        every picture to every seat."""
+        if msg.get("t") == "view":
+            pics: dict[str, str] = {}
+            view = self._pic_refs(conn, msg.get("view"), pics, 0)
+            msg = {**msg, "view": view}
+            if pics:
+                msg["pics"] = pics
+        conn.put(msg)
+
+    @staticmethod
+    def not_delivered(conn: Conn, msg: dict) -> None:
+        """A queued message never reached the page (the socket dropped it
+        as too big): the pictures it carried aren't there, so the next view
+        that needs them sends them again."""
+        for pid in msg.get("pics") or {}:
+            conn.sent_pics.pop(pid, None)
+
+    def _pic_id(self, url: str) -> str:
+        pid = self._pic_ids.get(url)
+        if pid is None:
+            pid = f"{self._pic_epoch}-{next(self._pic_next)}"   # never reused, so a page's copy is never wrong
+            self._pic_ids[url] = pid
+            while len(self._pic_ids) > PIC_IDS_MAX:
+                self._pic_ids.popitem(last=False)
+        else:
+            self._pic_ids.move_to_end(url)
+        return pid
+
+    def _pic_refs(self, conn: Conn, value: Any, pics: dict, depth: int) -> Any:
+        if depth > 12:
+            return value
+        if isinstance(value, str):
+            if len(value) < PIC_REF_MIN or not value.startswith("data:image/"):
+                return value
+            pid = self._pic_id(value)
+            if pid in conn.sent_pics:
+                conn.sent_pics.move_to_end(pid)
+            else:
+                pics[pid] = value
+                conn.sent_pics[pid] = None
+                while len(conn.sent_pics) > CONN_PICS_MAX:
+                    conn.sent_pics.popitem(last=False)
+            return {"$pic": pid}
+        if isinstance(value, dict):
+            return {k: self._pic_refs(conn, v, pics, depth + 1) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._pic_refs(conn, v, pics, depth + 1) for v in value]
+        return value
 
     def _broadcast(self, msg: dict) -> None:
         for c in self.conns.values():
@@ -435,6 +500,10 @@ class Hub:
         profile = clean_profile(msg.get("profile"))
         if conn.player and conn.player != profile.id:
             raise GameError("this connection already has a player")
+        if conn.player:
+            # A page says hello once per connection; a second one would only
+            # make the hub send the room and every view again.
+            raise GameError("you've already said hello on this connection")
         key = clean_key(msg.get("key"))
         minted = None
         bound = self.keys.get(profile.id)
@@ -469,7 +538,7 @@ class Hub:
             room.idle_since = None
             self._push_room(room)
             if room.session is not None:
-                self._reply(conn, {"t": "view", "view": room.session.view(profile.id)})
+                self._out(conn, {"t": "view", "view": room.session.view(profile.id)})
 
     def _holds_key(self, pid: str) -> bool:
         """Is anyone still this player: connected, or sitting at a table
@@ -950,6 +1019,7 @@ class Hub:
             return
         room.last_change = self.clock()
         room.last_change_wall = self.wall()
+        room.pushed_state = room.state
         for s in room.seats:
             self._send(s, {"t": "view", "view": room.session.view(s)}, room)
 
@@ -1023,6 +1093,11 @@ class Hub:
         tick = getattr(room.session, "tick", None)
         if tick and room.state == "playing" and tick(now):
             self._log(room, ["tick"])
+            self._push_views(room)
+            self._after_move(room)
+        elif room.state == "finished" and room.pushed_state == "playing":
+            # The game finished itself between ticks (its own thread, say):
+            # the hub stopped ticking it, so push the final views once here.
             self._push_views(room)
             self._after_move(room)
         self._turn_timer(room, now)

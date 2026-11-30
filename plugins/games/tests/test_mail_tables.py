@@ -184,6 +184,8 @@ def test_a_finished_mail_table_goes_after_a_few_days():
     h.receive(a, {"t": "start"})
     room = h.rooms[code]
     room.session.engine.finished = True
+    h.tick()                         # the tick after it ends sends the final views (0.1.11)
+    assert code in h.rooms
     wall.t += 4 * 86_400
     h.tick()
     assert code not in h.rooms and code not in store.tables
