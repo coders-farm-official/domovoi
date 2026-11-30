@@ -143,7 +143,7 @@ _TRACK_COLUMN_NAMES = (
     "id", "file_path", "title", "artist", "album", "duration_sec",
     "source", "source_id", "musicbrainz_recording_id",
     "added_at", "added_via", "enriched_at", "favorited",
-    "artist_credits", "cover_rev",
+    "artist_credits", "cover_rev", "genre", "year",
 )
 
 
@@ -2329,6 +2329,10 @@ def credited_artists(credits: Any, artist: str | None) -> list[str]:
 
 def _row_to_track(r: Any) -> Track:
     cover_v = int(r[14] or 0)
+    # genre and year (columns 15 and 16) came last; a row read without them
+    # (an older caller's own SELECT) leaves them null.
+    genre = r[15] if len(r) > 16 else None
+    year = r[16] if len(r) > 16 else None
     return Track(
         id=int(r[0]),
         file_path=public_track_path(r[1]),
@@ -2346,6 +2350,8 @@ def _row_to_track(r: Any) -> Track:
         artists=credited_artists(r[13], r[3]),
         cover_v=cover_v,
         cover_url=cover_url(int(r[0]), cover_v),
+        genre=genre or None,
+        year=int(year) if year is not None else None,
     )
 
 

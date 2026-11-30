@@ -144,3 +144,15 @@ def test_playlist_tracks_use_the_same_rule(monkeypatch):
     monkeypatch.setattr(settings, "music_dir", "/home/alex/Music", raising=False)
     t = playlists_api._row_to_track(_row(9, "/home/alex/Music/A/c.mp3"))
     assert t.file_path == "A/c.mp3"
+
+
+def test_a_track_carries_its_genre_and_year(monkeypatch):
+    """MUS-23: the track drawer shows genre and year, so every Track answer
+    carries them (null when the library has neither)."""
+    monkeypatch.setattr(settings, "music_dir", "/home/alex/Music", raising=False)
+    assert music_api._TRACK_COLUMN_NAMES[15:17] == ("genre", "year")
+    row = _row(9, "/home/alex/Music/A/c.mp3") + ("Soul; Jazz", 1971)
+    t = music_api._row_to_track(row)
+    assert (t.genre, t.year) == ("Soul; Jazz", 1971)
+    bare = music_api._row_to_track(_row(9, "/home/alex/Music/A/c.mp3") + (None, None))
+    assert (bare.genre, bare.year) == (None, None)
