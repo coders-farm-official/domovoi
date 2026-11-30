@@ -64,6 +64,7 @@ CODE_TRIES = 64                  # room codes tried before giving up
 TICK_FAILS_MAX = 5               # a table whose tick fails this many times in a row is closed
 PIC_REF_MIN = 8 * 1024           # a picture (data URL) this long or longer goes to a page once, then by reference
 PIC_IDS_MAX = 512                # pictures the hub remembers an id for
+PIC_IDS_BYTES = 32 * 1024 * 1024  # ... and at most this much of them in all (the oldest go first)
 CONN_PICS_MAX = 64               # pictures a page is assumed to still hold (the page keeps 128)
 OUTBOX_MAX = 1024                # messages waiting for one slow connection before it is closed
 KEY_MIN, KEY_MAX = 16, 128       # a player key's length
@@ -275,6 +276,7 @@ class Hub:
         self.seat_of: dict[str, str] = {}      # player id → room code ("@house|code": a friend's table)
         self.keys: dict[str, str] = {}         # our player id → hash of their key (R7-PLG-4)
         self._pic_ids: "OrderedDict[str, str]" = OrderedDict()   # picture data URL → its id (newest last)
+        self._pic_bytes = 0                                      # total length of the URLs held there
         self._pic_next = itertools.count(1)
         # Picture ids are "<this start>-<n>": a page that outlived a server
         # restart can't match an id from before it to a different picture.
@@ -371,8 +373,10 @@ class Hub:
         if pid is None:
             pid = f"{self._pic_epoch}-{next(self._pic_next)}"   # never reused, so a page's copy is never wrong
             self._pic_ids[url] = pid
-            while len(self._pic_ids) > PIC_IDS_MAX:
-                self._pic_ids.popitem(last=False)
+            self._pic_bytes += len(url)
+            while len(self._pic_ids) > 1 and (len(self._pic_ids) > PIC_IDS_MAX or self._pic_bytes > PIC_IDS_BYTES):
+                old, _ = self._pic_ids.popitem(last=False)
+                self._pic_bytes -= len(old)
         else:
             self._pic_ids.move_to_end(url)
         return pid
