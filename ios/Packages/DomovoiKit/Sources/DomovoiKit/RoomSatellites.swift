@@ -350,16 +350,16 @@ public enum RoomHealthState: Equatable, Sendable {
 }
 
 /// The SF Symbol for a satellite's `kind` (the dashboard's Lucide
-/// audio-lines, smartphone, tablet). `video` has none yet: no icon. A kind
-/// this app does not know yet gets a neutral one, so its health is still
-/// shown (the contract's "show it, keep going").
+/// audio-lines, smartphone, tablet). `video` has none yet, and neither has a
+/// kind this app does not know: no icon on a room card, as on the web
+/// (`SAT_KIND_ICON`). The Satellites list still draws such a satellite, with
+/// its state's shape in place of the icon and its label in words.
 public func satKindSymbol(_ kind: String?) -> String? {
     switch kind ?? "voice" {
     case "voice": return "waveform"
     case "phone": return "iphone"
     case "tablet": return "ipad"
-    case "video": return nil
-    default: return "dot.radiowaves.left.and.right"
+    default: return nil
     }
 }
 

@@ -61,20 +61,27 @@ struct SatTriangle: Shape {
 }
 
 /// One satellite's glyph, coloured by its state, with the shape mark in its
-/// corner. Decorative: whoever draws it gives the words.
+/// corner. Decorative: whoever draws it gives the words. A kind with no icon
+/// (a screen, or one this app does not know) draws its state's shape alone,
+/// as the dashboard's list draws a status dot; room cards leave it out
+/// (``RoomSatIcons``).
 struct SatHealthGlyph: View {
 
     let sat: HouseSatellite
 
     var body: some View {
         let state = sat.state
-        Image(systemName: satKindSymbol(sat.kind) ?? "dot.radiowaves.left.and.right")
-            .font(.subheadline)
-            .foregroundStyle(state.tone.inkColour)
-            .padding(.trailing, 3)
-            .padding(.bottom, 2)
-            .overlay(alignment: .bottomTrailing) { SatShapeMark(state: state) }
-            .accessibilityHidden(true)
+        if let symbol = satKindSymbol(sat.kind) {
+            Image(systemName: symbol)
+                .font(.subheadline)
+                .foregroundStyle(state.tone.inkColour)
+                .padding(.trailing, 3)
+                .padding(.bottom, 2)
+                .overlay(alignment: .bottomTrailing) { SatShapeMark(state: state) }
+                .accessibilityHidden(true)
+        } else {
+            SatShapeMark(state: state)
+        }
     }
 }
 

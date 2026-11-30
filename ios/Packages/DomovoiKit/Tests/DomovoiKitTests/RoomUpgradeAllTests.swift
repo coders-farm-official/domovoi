@@ -98,8 +98,8 @@ final class RoomUpgradeAllTests: XCTestCase {
 
         XCTAssertEqual([.rolledBack, .oldCode], run.results.map(\.outcome))
         XCTAssertEqual(
-            "Upgraded 0 of 2 · Kitchen Pi came back on its old code (its Logs say why)"
-                + " · Kitchen phone is still on its old code (its Logs say why)",
+            "Upgraded 0 of 2 · Kitchen Pi came back on its old code (its logs on the dashboard say why)"
+                + " · Kitchen phone is still on its old code (its logs on the dashboard say why)",
             said
         )
     }

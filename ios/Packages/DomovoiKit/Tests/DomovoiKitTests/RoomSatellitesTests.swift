@@ -81,7 +81,10 @@ final class RoomSatellitesTests: XCTestCase {
         XCTAssertEqual(.ring, sat.state.shape)
         XCTAssertEqual("online, dreaming", sat.health?.label)
         XCTAssertEqual(.ring, sat.health?.reasons.first?.mark.shape, "an unknown severity is grey too")
-        XCTAssertNotNil(satKindSymbol("hologram"), "an unknown kind still gets an icon, so its health is shown")
+        XCTAssertNil(satKindSymbol("hologram"), "an unknown kind draws no icon on a card, as on the web")
+        XCTAssertEqual(0, RoomSatIcons(room).shown.count)
+        XCTAssertEqual(0, RoomSatIcons(room).more, "and isn't counted in +N")
+        XCTAssertTrue(RoomSatIcons.drawn(room), "the room's label is still said")
         XCTAssertEqual("Satellite for the Attic, online, dreaming", satelliteAccessibilityName(sat, roomName: room.name))
 
         let state = try XCTUnwrap(room.health?.roomState)

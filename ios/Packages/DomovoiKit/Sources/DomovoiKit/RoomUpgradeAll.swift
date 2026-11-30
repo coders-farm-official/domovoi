@@ -61,12 +61,14 @@ public enum RoomUpgradeOutcome: String, Equatable, Sendable {
         }
     }
 
-    /// `ROOM_UPGRADE_SAID`, word for word: "<name> <this>".
+    /// `ROOM_UPGRADE_SAID`: "<name> <this>". Word for word but for where the
+    /// logs are: the dashboard has a Logs tab and the app has none, so the
+    /// two rolled-back lines say "its logs on the dashboard" (as Android).
     public var said: String {
         switch self {
         case .done: return "upgraded"
-        case .rolledBack: return "came back on its old code (its Logs say why)"
-        case .oldCode: return "is still on its old code (its Logs say why)"
+        case .rolledBack: return "came back on its old code (its logs on the dashboard say why)"
+        case .oldCode: return "is still on its old code (its logs on the dashboard say why)"
         case .notBack: return "didn’t come back yet"
         case .timeout: return "no word within 6 minutes"
         case .already: return "was already upgrading"
