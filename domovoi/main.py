@@ -1365,6 +1365,9 @@ async def post_intent(intent: Intent):
         session_id=intent.session_id,
         online=probe.online,
         bot_name=settings.bot_name,
+        # Room and session are the body's word, not a proven room (round 7
+        # R7-VOICE-2): no answer to a room's voice or microphone question.
+        caller_named_session=True,
     )
     # A voice turn in progress for its routing (voice_activity.py): a
     # home-server document job waits between its parts while it runs.
@@ -1428,6 +1431,7 @@ async def phone_voice_turn(
     # audio is rendered for it. Default true, as before.
     speak: bool = Form(True),
     viewer: Any = chat_access.VIEWER,
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """One push-to-talk turn from the app's chat mic: speech-to-text, voice
     identification, the router satellites use, text-to-speech (unless
@@ -1446,6 +1450,8 @@ async def phone_voice_turn(
             player=phone_voice.parse_player(player),
             speak=speak,
             viewer=viewer,
+            # What a keyless caller's announcements count against.
+            caller_addr=admin_auth_mod.request_source(request) if request is not None else None,
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
@@ -1469,11 +1475,9 @@ class _PhoneTextBody(BaseModel):
     # for the mic. False (the web): media for a phone's player isn't
     # played, and the reply says so.
     plays_here: bool = False
-    # True (the web's typed chat): only the router's fast tiers (a parked
-    # question, a core or plugin fast path), never a model and never the
-    # chat's own handlers; a turn none takes is not answered here
-    # (handled: false, nothing written) and the client's model answers it.
-    fast_paths_only: bool = False
+    # No "fast_paths_only" field (round 7 R7-CHAT-2/3): every typed turn is
+    # fast paths only, never the client's choice. One sent anyway (an older
+    # web) is ignored, as any unknown field is.
 
 
 @app.post(
@@ -1485,8 +1489,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
     """One TYPED turn from a chat, answered as the chat mic answers a
     spoken one (``/v1/phone/voice``) without speech-to-text or
     text-to-speech: the same router, the phone's session for this thread,
-    confirmations, guests and private chats. The web's typed send hands
-    house commands here (web/backend/api/chat.py). See
+    confirmations, guests and private chats. Fast paths only, always: no
+    model and none of the chat's own handlers ("forget me" among them).
+    The web's typed send hands house commands here (web/backend/api/chat.py). See
     ``domovoi/phone_voice.py`` ``run_phone_text_turn``."""
     from domovoi import phone_voice
 
@@ -1504,7 +1509,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             viewer=viewer,
             user_message_id=body.user_message_id,
             plays_here=body.plays_here,
-            fast_paths_only=body.fast_paths_only,
+            # The web forwards the client's address (X-Forwarded-For): a
+            # keyless caller's announcements count against it.
+            caller_addr=admin_auth_mod.request_source(request),
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
@@ -3552,8 +3559,14 @@ async def admin_snapshot() -> dict[str, Any]:
     # Device tier: this speaks on every satellite in the house.
     dependencies=[Depends(require_device)],
 )
-async def admin_announce(body: _AdminAnnounceBody) -> dict[str, Any]:
+async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
     """Speak `message` on one or all connected satellites.
+
+    Paced for a household caller (round 7 R7-CHAT-6): the dashboard's
+    per-room and announce-all routes come here, and share typed chat's and
+    the chat mic's limit (``phone_voice.announce_pace_allowed``: per
+    device, then house-wide). 429 with a plain sentence when over it. An
+    admin's sign-in, and server code calling this directly, are not paced.
 
     `room_id=None` broadcasts to every active session. Reuses
     `StreamSession.announce` — the same path IntercomHandler uses for
@@ -3577,6 +3590,11 @@ async def admin_announce(body: _AdminAnnounceBody) -> dict[str, Any]:
                 detail=f"room {body.room_id!r} not connected",
             )
         targets = [target]
+    if request is not None and not await admin_auth_mod.request_is_proven_admin(request):
+        from domovoi import phone_voice
+
+        if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
+            raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
     announced: list[str] = []
     for sess in targets:

@@ -10,7 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import ai_features, asking, interim, loud_room, registered_values
+from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
 from domovoi.config import settings
@@ -480,6 +480,21 @@ def dispatchable_choice(pending: Any) -> tuple[Handler, str] | None:
     if target is None or target[1] not in target[0].choice_kinds:
         return None
     return target
+
+
+#: Handlers whose parked questions are about who is speaking or a room's
+#: microphone ("forget me"'s yes, "Is that you?", an introduction, a
+#: drop-in invitation): answered only from a proven room session, never by
+#: a turn whose room and session the caller named (Context.caller_named_session,
+#: POST /v1/intent; round 7 R7-VOICE-2).
+VOICE_BOUND_HANDLERS = frozenset({"voice_profile", "dropin"})
+
+
+def voice_bound_refused(handler: Handler, ctx: Context) -> bool:
+    """A parked question of ``handler`` that this turn must not answer: the
+    turn's session is only the caller's word (:data:`VOICE_BOUND_HANDLERS`).
+    The question stays parked for the room itself."""
+    return bool(getattr(ctx, "caller_named_session", False)) and handler.name in VOICE_BOUND_HANDLERS
 
 
 def phone_refusal(handler: Handler, ctx: Context) -> Response | None:
@@ -1060,6 +1075,10 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
     raises ``asyncio.CancelledError``, a ``BaseException``, and goes on
     being a cancellation, never a spoken failure."""
     t0 = time.monotonic()
+    if ctx.trigger == "typed" and not ctx.fast_paths_only:
+        # A typed turn is fast paths only whoever routes it (round 7
+        # R7-CHAT-2/3): never a model, never the chat's own handlers.
+        ctx.fast_paths_only = True
     try:
         return await _route_turn(intent, ctx, session)
     except Exception:
@@ -1409,6 +1428,13 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         ctx_data = await session_repo.get_context(session_id) or {}
         pending = ctx_data.get(PENDING_CONFIRMATION_KEY)
         choice = dispatchable_choice(pending)
+        if choice is not None and voice_bound_refused(choice[0], ctx):
+            # Not this caller's to answer (R7-VOICE-2): left parked, and
+            # still known as parked, for the room's own next turn.
+            from domovoi.confirmations import _note_choice
+
+            _note_choice(session_id, True)
+            choice = None
         if choice is not None and not await _dropped_in_call(choice[0]):
             response = await _answer_choice(choice[0], choice[1], pending)
             if response is not None:
@@ -1451,6 +1477,13 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 return response
             pending = None
         target = dispatchable_confirmation(pending, warn=True)
+        if target is not None and voice_bound_refused(target[0], ctx):
+            # The yes to "forget me" (or an introduction, a drop-in) from a
+            # turn that only NAMED the room's session (R7-VOICE-2): not an
+            # answer. The question stays for the room; the turn routes on.
+            log.info("room=%s: %s's parked question not answered from a caller-named session",
+                     ctx.room_id, target[0].name)
+            target = None
         if target is not None and await _dropped_in_call(target[0]):
             target = None
         if target is not None and target[1] in target[0].choice_kinds:
@@ -1561,6 +1594,10 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     hit = first_fast_path(transcript)
     if hit is not None and hit[0].name in ctx.skip_handlers:
         hit = None  # not this turn's to take (a typed turn: Context.skip_handlers)
+    if hit is not None and ctx.trigger == "typed" and typed_chat.chat_own(hit[0].name, hit[1]):
+        # The chat's own handlers never run on a typed turn, whatever the
+        # caller's skip list says (round 7 R7-CHAT-2: "forget me" typed).
+        hit = None
     # A weather plugin's handler failed this turn: core weather may step in
     # at the Q&A step below (domovoi/weather.py).
     weather_plugin_failed = False

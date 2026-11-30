@@ -475,8 +475,9 @@ def store(monkeypatch) -> _Store:
             st.asked.append(model)
             return st.profiles if model == _TAG else st.old
 
-        async def all_for_model(self, model):
-            return list(self._rows(model))
+        async def all_for_model(self, model, *, with_claims=False):
+            # No name claims here: every row is the person's own.
+            return [row + (False,) if with_claims else row for row in self._rows(model)]
 
         async def phone_matching_rows(self, model):
             return [(i, p, e, r, "satellite") for i, p, e, r, _s in self._rows(model)]

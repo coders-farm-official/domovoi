@@ -142,6 +142,7 @@ from domovoi.voice_identifier import (
     claims_by_this_voice,
     is_good_sample,
     is_own_voice,
+    learned_through_claim,
     scores_in_room,
     unheard_text,
 )
@@ -213,7 +214,11 @@ def _answered_where_asked(data: dict, ctx: Context) -> bool:
     phone's chat mic for a phone question (a /v1/intent "yes" carrying the
     phone's session id would otherwise file a phone clip as a satellite
     sample), and anything but a chat mic for the rest. A question parked
-    before this rule says nothing and is a satellite's."""
+    before this rule says nothing and is a satellite's. Never from a turn
+    whose room and session the caller only named (POST /v1/intent,
+    ``Context.caller_named_session``; round 7 R7-VOICE-2)."""
+    if getattr(ctx, "caller_named_session", False):
+        return False
     if _asked_on_the_phone(data):
         return phone_chat_mic(ctx) and data.get(_ORIGIN_ROOM_KEY) == ctx.room_id
     return not phone_chat_mic(ctx)
@@ -364,6 +369,27 @@ def _forget_name(raw: object) -> str:
 def _forget_ask(name: str) -> str:
     return _FORGET_ASK.format(name=name) if name else _FORGET_ASK_BODY
 
+
+#: "forget me" with no voice on the turn (typed chat): nothing is deleted.
+_FORGET_NEEDS_VOICE_TEXT = (
+    "I only forget someone who asks in their own voice. Say forget me to a room "
+    "or to the app's chat mic, or ask an admin to open your profile in Settings, "
+    "Household, People, and choose forget person."
+)
+
+
+def _forget_has_voice(ctx: Context) -> bool:
+    """Whether "forget me" may go ahead on this turn (round 7 R7-CHAT-2): a
+    voice was heard (a satellite's turn, the phone's chat mic). A typed turn
+    never: its person is the device's owner, not a voice, so a household
+    device could otherwise delete the person it is linked to. An admin
+    forgets a person on the People page (``DELETE /api/people/{id}``), not
+    by a turn."""
+    if getattr(ctx, "trigger", None) == "typed":
+        return False
+    raw = ctx.embedding_bytes
+    return raw is not None and len(raw) == EMBEDDING_DIM * 4
+
 # Persistent opt-out. Distinct from `_FORGET_RE` —
 # forget DELETES existing data, denylist ADDS the current voice to a
 # persistent suppression list so future utterances from this voice
@@ -465,6 +491,15 @@ def _claimed_by(data: dict) -> int | None:
         return None if value is None else int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _replaces_own_samples(data: dict, person_id: int) -> bool:
+    """Whether a room-learning collection may REPLACE ``person_id``'s short
+    samples in the room (round 7 R7-VOICE-1): it came from that person's
+    own recognized voice (``claimed_by`` is them), or from a "was that
+    you?" check it passed (:data:`_CHECK_SCORE_KEY`). A name claim never
+    deletes anything of the person's."""
+    return _claimed_by(data) == int(person_id) or data.get(_CHECK_SCORE_KEY) is not None
 
 
 def _intro_expired(data: dict) -> bool:
@@ -2111,12 +2146,10 @@ class VoiceProfileHandler(Handler):
         """The answer to "I already know someone called X. Is that you?"
         (owner decision 2026-10-15). Yes: it is that person — the clip from
         the question's turn goes into X's SATELLITE samples, tagged with the
-        room it was asked in. When X already has samples there, all of them
-        short (under :data:`ROOM_SAMPLE_GOOD_SEC`), the yes instead starts
-        the room-learning collection a recognized X gets
-        (:meth:`_offer_learn_here`): its longer recording replaces X's
-        samples in that room, and only if it holds more speech than they
-        did. No: a different X — a new person with the
+        room it was asked in, marked as a claim, beside whatever X has there
+        (round 7 R7-VOICE-1: a claim never replaces X's samples, short ones
+        included; only X's own recognized voice learns a room that way,
+        :meth:`_offer_learn_here`). No: a different X — a new person with the
         name, enrolled from the same clip right away, and the People page
         flags the pair (``namesakes``). Only from a satellite: a chat mic
         never writes a satellite sample."""
@@ -2143,19 +2176,10 @@ class VoiceProfileHandler(Handler):
                 sample_seconds=_speech_of(clips) if clips is not None else None,
             )
             return await self._go_on(response, saved, clips, ctx, session, keep_text=True)
-        # X already has short samples here (a one-second clip, say): learn
-        # the room as X's own recognized voice would (_offer_learn_here), so
-        # the longer recording REPLACES them instead of sitting beside them.
-        here = await self._short_room_samples(person_id, room_id, ctx, session, clips)
-        if here:
-            if await self._is_denylisted(embedding, session):
-                return self._say("I wasn't able to save that voice profile.", ctx)
-            learn = await self._start_room_learning(
-                person_id, name, room_id, here, clips, ctx, session,
-                claimed_by=_claimed_by(data), lead=f"Thanks, {name}.",
-            )
-            if learn is not None:
-                return learn
+        # Always BESIDE X's samples, never in place of them (round 7
+        # R7-VOICE-1): a name claim is not proof, so it can't delete any of
+        # X's samples, even short ones. Only X's own recognized voice (or a
+        # "was that you, X?" it passed) learns a room by replacing them.
         response = await self._add_room_sample(
             person_id, name, embedding, room_id, ctx, session, claimed_by=_claimed_by(data),
             saved=saved, sample_seconds=_speech_of(clips) if clips is not None else None,
@@ -2563,6 +2587,20 @@ class VoiceProfileHandler(Handler):
         repo = VoiceProfilesRepository(session)
         try:
             replace = [int(i) for i in data.get("replace_ids") or []]
+            # Whose voice the collection is, held against the person's OWN
+            # satellite samples alone (round 7 R7-VOICE-1): a voice that
+            # matches them only through name claims (recognized as X, or
+            # passing "was that you, X?", because of its own claims) is
+            # learned as part of that claim, beside X's samples, and never
+            # holds X to the room.
+            claim_of = learned_through_claim(
+                together, await repo.person_samples(person_id, repo.EMBEDDING_MODEL_TAG),
+            )
+            if replace and (claim_of is not None or not _replaces_own_samples(data, person_id)):
+                # Not X's own voice: the new sample goes beside X's, never
+                # in their place.
+                log.info("learning a room: person_id=%d's samples kept (not their own voice)", person_id)
+                replace = []
             if replace:
                 await repo.delete_samples(person_id, replace)
             sample_id = await repo.add(
@@ -2571,9 +2609,10 @@ class VoiceProfileHandler(Handler):
                 model=repo.EMBEDDING_MODEL_TAG,
                 room_id=room,
                 sample_seconds=_speech_of(clips),
-                claimed=True,
+                claimed=claim_of is None,
                 claim_room=room,
-                claimed_by=_claimed_by(data),
+                claimed_by=_claimed_by(data) if claim_of is None else None,
+                claim_of=claim_of,
             )
         except Exception as e:
             log.warning("learning a room: saving the sample failed: %s", e)
@@ -2998,7 +3037,9 @@ class VoiceProfileHandler(Handler):
                 log.info("room check: person_id=%d confirmed in room=%s, learning it", person_id, room_id)
                 learn = await self._start_room_learning(
                     person_id, name, room_id, short, clips, ctx, session,
-                    claimed_by=None, lead=f"Thanks, {name}.", check_score=_score_of(data),
+                    # The check proved X's voice: X's own, so it holds X to
+                    # the room like any own sample (round 7 R7-VOICE-1).
+                    claimed_by=person_id, lead=f"Thanks, {name}.", check_score=_score_of(data),
                 )
             else:
                 learn = await self._offer_room_learning(
@@ -3158,7 +3199,7 @@ class VoiceProfileHandler(Handler):
         log.info("room check: person_id=%d said yes to learning room=%s", person_id, room_id)
         learn = await self._start_room_learning(
             person_id, name, room_id, short, clips, ctx, session,
-            claimed_by=None, lead="Great.", check_score=_score_of(data),
+            claimed_by=person_id, lead="Great.", check_score=_score_of(data),  # X's own (R7-VOICE-1)
         )
         if learn is None:
             await self._keep_offer_seed(data, ctx, session)
@@ -3577,6 +3618,11 @@ class VoiceProfileHandler(Handler):
             return False
 
     async def _forget(self, ctx: Context, session: AsyncSession) -> Response:
+        if ctx.person_id is not None and getattr(ctx, "trigger", None) == "typed":
+            # A typed "forget me" (the device's person, not a voice) never
+            # deletes anybody (round 7 R7-CHAT-2). A spoken one with no
+            # voiceprint is "unheard" (:meth:`_forget_scope`).
+            return Response(text=_FORGET_NEEDS_VOICE_TEXT, session_id=ctx.session_id, matched_handler=self.name)
         if ctx.person_id is None:
             if await self._candidate_names(ctx, session):
                 # Somebody known, but not one person: never guess whose
@@ -3622,7 +3668,10 @@ class VoiceProfileHandler(Handler):
         a turn here): nothing is deleted yet (review 2026-10-17, N-V4). The
         question is parked as a choice — the very next turn in the same
         room or on the same phone, within :data:`FORGET_CONFIRM_TTL_SEC`,
-        says yes, or nothing happens."""
+        says yes, or nothing happens. Never from a typed turn (round 7
+        R7-CHAT-2; a spoken one with no voice is "unheard" before this)."""
+        if getattr(ctx, "trigger", None) == "typed":
+            return Response(text=_FORGET_NEEDS_VOICE_TEXT, session_id=ctx.session_id, matched_handler=self.name)
         data = {
             **_origin(ctx),
             "person_id": int(person_id),
@@ -3679,8 +3728,13 @@ class VoiceProfileHandler(Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        if ctx.trigger == "typed":
+            # The yes is said, never typed (round 7 R7-CHAT-2): a typed
+            # turn is the device's person, not a voice.
+            return Response(text=_FORGET_NEEDS_VOICE_TEXT, session_id=ctx.session_id, matched_handler=self.name)
         same_place = (
-            data.get(_ORIGIN_ROOM_KEY) == ctx.room_id
+            not getattr(ctx, "caller_named_session", False)  # R7-VOICE-2: a proven room only
+            and data.get(_ORIGIN_ROOM_KEY) == ctx.room_id
             and _asked_on_the_phone(data) == phone_chat_mic(ctx)
         )
         if not same_place:
@@ -3771,9 +3825,14 @@ class VoiceProfileHandler(Handler):
           learned through them.
         * ``("unverified", [])`` — nothing: the voice is not the person's own
           and claimed nothing of theirs that it matches.
-        * ``("unheard", [])`` — nothing: the person has claimed samples and
-          this turn has no voice to hold against them.
+        * ``("unheard", [])`` — nothing: this turn has no voice to hold
+          against the person (round 7 R7-CHAT-2), whatever their samples
+          are.
         """
+        if not _forget_has_voice(ctx):
+            # No voice on the turn: nothing to hold against
+            # the person, whatever their samples are (round 7 R7-CHAT-2).
+            return "unheard", []
         repo = VoiceProfilesRepository(session)
         samples = await repo.person_samples(ctx.person_id, repo.EMBEDDING_MODEL_TAG)
         heard = ctx.embedding_bytes

@@ -63,11 +63,16 @@ the web's (``user_message_id``), and the reply is written only while
 that row has none, so nothing is written twice. A satellite's own setting
 and a play for a player the client doesn't have get fixed lines
 (:data:`CHAT_ROOM_SETTING_TEXT`, :data:`CHAT_NO_PLAYER_TEXT`).
-``fast_paths_only`` (the web's typed chat, domovoi/typed_chat.py): only
-the router's fast tiers, never a model, never the chat's own handlers; a
-turn none takes comes back ``handled: false`` with nothing written, and
-the web's own chat model answers it (``Context.fast_paths_only``).
-A keyless caller may not name a phone that holds a device key.
+Every typed turn is fast paths only (domovoi/typed_chat.py; round 7
+R7-CHAT-2/3): only the router's fast tiers, never a model, never the
+chat's own handlers ("forget me" among them), whatever the caller asks;
+the router enforces it for any ``trigger == "typed"`` turn. A turn none
+takes comes back ``handled: false`` with nothing written, and the web's
+own chat model answers it (``Context.fast_paths_only``). A keyless
+caller, typed or by voice, speaks only in its thread's own session
+(``chat-<thread_id>``; a typed one must name it so), never a named
+phone's. Announcements to other rooms are paced per device and
+house-wide (:data:`TYPED_ANNOUNCE_LIMITER`).
 
 AUTHENTICATION. The device tier with no pre-setup grace
 (``admin_auth.require_device_after_setup``), as the drop-in socket: the
@@ -96,6 +101,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from domovoi import chat_access, typed_chat
+from domovoi.admin_auth import SlidingWindowLimiter
 from domovoi.chat_titles import first_words_title
 from domovoi.clients.tts import get_tts_client
 from domovoi.clients.whisper import (
@@ -356,6 +362,8 @@ def remember_session(room: str, thread_id: int, session_id: UUID | None) -> None
 def reset_for_tests() -> None:
     _SESSIONS.clear()
     _BUSY.clear()
+    TYPED_ANNOUNCE_LIMITER.reset()
+    TYPED_ANNOUNCE_HOUSE_LIMITER.reset()
 
 
 # ─── Who spoke ────────────────────────────────────────────────────────────
@@ -467,6 +475,83 @@ async def _synthesize(response: Response) -> bytes | None:
 
 
 # ─── After the reply: what reaches other rooms ────────────────────────────
+
+
+#: Announcements a household credential can send into every room (round 7
+#: R7-CHAT-6): typed chat, the chat mic and the dashboard's announce
+#: (``POST /v1/admin/announce``, which the web's per-room and announce-all
+#: routes use). At most this many a minute from one device (a keyless
+#: caller: its address), checked with the house's before either counts, and this
+#: many a minute in the whole house, so a lost phone or a script with the
+#: household token can't loop announcements into every room, and one
+#: device can't spend the whole house's share. A person announcing dinner
+#: never comes near either. Satellites' own spoken intercom is not counted.
+TYPED_ANNOUNCE_PER_DEVICE = 3
+TYPED_ANNOUNCE_PER_HOUSE = 10
+TYPED_ANNOUNCE_WINDOW_SEC = 60.0
+TYPED_ANNOUNCE_LIMITER = SlidingWindowLimiter(
+    max_per_window=TYPED_ANNOUNCE_PER_DEVICE, window_sec=TYPED_ANNOUNCE_WINDOW_SEC,
+)
+TYPED_ANNOUNCE_HOUSE_LIMITER = SlidingWindowLimiter(
+    max_per_window=TYPED_ANNOUNCE_PER_HOUSE, window_sec=TYPED_ANNOUNCE_WINDOW_SEC,
+)
+#: The reply to an announcement over the pace: nothing was sent.
+CHAT_ANNOUNCE_PACE_TEXT = (
+    "That's a lot of announcements in a minute, so I didn't send this one. "
+    "Try again in a minute."
+)
+
+
+def _announces(response: Response) -> bool:
+    """The turn would play an announcement in other rooms (:func:`_fan_out`)."""
+    return bool(getattr(response, "announce_to_rooms", None) and getattr(response, "announce_text", None))
+
+
+def announce_pace_allowed(source: str) -> bool:
+    """One more announcement from ``source`` fits the pace: the device's own
+    share and the house's. Both are checked before either is counted, so a
+    refusal by one spends nothing of the other; counted when it fits."""
+    if not (TYPED_ANNOUNCE_LIMITER.has_room(source) and TYPED_ANNOUNCE_HOUSE_LIMITER.has_room("house")):
+        return False
+    TYPED_ANNOUNCE_LIMITER.allow(source)
+    TYPED_ANNOUNCE_HOUSE_LIMITER.allow("house")
+    return True
+
+
+def _pace_source(device_id: str | None, room: str, caller_addr: str | None = None) -> str:
+    """A phone turn's announcement source: its device (as an HTTP caller's
+    key names it, :func:`announce_source`), else the caller's address (a
+    keyless caller could otherwise get a fresh share per chat it opens),
+    else its routing room."""
+    if device_id:
+        return f"device:{device_id}"
+    if caller_addr:
+        return f"addr:{caller_addr}"
+    return f"room:{room}"
+
+
+def _over_announce_pace(
+    response: Response | None, device_id: str | None, room: str, caller_addr: str | None = None,
+) -> bool:
+    """The turn would announce into other rooms and is over the pace."""
+    return response is not None and _announces(response) and not announce_pace_allowed(
+        _pace_source(device_id, room, caller_addr))
+
+
+async def announce_source(request: Any) -> str:
+    """Who an HTTP announcement counts against: the device its key proves,
+    else the caller's address (``admin_auth.request_source``, which takes
+    the web's forwarded address for a dashboard hop)."""
+    from domovoi.admin_auth import request_source
+
+    try:
+        async with session_scope() as s:
+            found = await chat_access.device_for_key(s, chat_access.presented_device_key(request))
+    except Exception:  # noqa: BLE001 — the address still counts
+        found = None
+    if found is not None:
+        return f"device:{found[0]}"
+    return f"addr:{request_source(request)}"
 
 
 def _fan_out(app: Any, response: Response, room: str) -> None:
@@ -761,29 +846,29 @@ def _check_thread_id(thread_id: int) -> None:
         raise PhoneTurnRefused(404, "thread not found", "thread_not_found")
 
 
-async def _check_caller(thread_id: int, phone_id: str, viewer: chat_access.Viewer) -> None:
+#: The one refusal for a phone_id the caller may not use (round 7
+#: R7-CHAT-3): the same whatever the id is, so it says nothing about
+#: which ids hold a device key.
+NOT_THIS_PHONE_DETAIL = "phone_id isn't this caller's"
+
+
+async def _check_caller(
+    thread_id: int, phone_id: str, viewer: chat_access.Viewer, *, typed: bool = False,
+) -> None:
     """The caller may write into the thread, and a phone with a key speaks
-    as itself only (``phone_id`` names the routing session, phone-<id>)."""
+    as itself only (``phone_id`` names the routing session, phone-<id>).
+    A keyless caller has no device to speak as (round 7 R7-CHAT-3): its
+    session is its chat's own, ``chat-<thread_id>``, never a named phone's,
+    keyed or not. A typed one must name it so (what the web sends); a voice
+    one (a 1.4.x app sends its own id) is routed there whatever it names
+    (:func:`run_phone_turn`). One refusal, :data:`NOT_THIS_PHONE_DETAIL`."""
     await _check_thread(thread_id, viewer)
-    if viewer.device_id is not None and phone_id != viewer.device_id:
-        raise PhoneTurnRefused(403, "phone_id isn't this phone's device id", "not_this_phone")
-    if viewer.device_id is None and await _keyed_device(phone_id):
-        # A keyless caller naming a phone that holds a device key would
-        # speak in that phone's routing session (its parked questions): a
-        # keyed phone presents its key.
-        raise PhoneTurnRefused(403, "phone_id is another phone's device id", "not_this_phone")
-
-
-async def _keyed_device(phone_id: str) -> bool:
-    """Whether ``phone_id`` is a device that holds a device key (V086)."""
-    async with session_scope() as s:
-        if not await chat_access.has_device_keys(s):
-            return False
-        row = (await s.execute(
-            text("SELECT 1 FROM devices WHERE device_id = :d AND device_key_hash IS NOT NULL"),
-            {"d": phone_id},
-        )).first()
-    return row is not None
+    if viewer.device_id is not None:
+        if phone_id != viewer.device_id:
+            raise PhoneTurnRefused(403, NOT_THIS_PHONE_DETAIL, "not_this_phone")
+        return
+    if typed and phone_id != f"{KEYLESS_PHONE_PREFIX}{int(thread_id)}":
+        raise PhoneTurnRefused(403, NOT_THIS_PHONE_DETAIL, "not_this_phone")
 
 
 async def _route_phone_turn(
@@ -929,10 +1014,13 @@ async def run_phone_turn(
     player: dict[str, Any] | None = None,
     speak: bool = True,
     viewer: chat_access.Viewer | None = None,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     """Answer one push-to-talk turn. Raises :class:`PhoneTurnRefused` for
     a turn refused before anything was written. ``speak=False``: the phone
     speaks the reply itself, so none is synthesized (``audio`` is null).
+    ``caller_addr``: the caller's address, what a keyless caller's
+    announcements count against (:func:`_pace_source`).
     Otherwise returns::
 
         {
@@ -960,6 +1048,11 @@ async def run_phone_turn(
     # a keyless household caller.
     viewer = viewer or chat_access.Viewer()
     await _check_caller(thread_id, phone_id, viewer)
+    if viewer.device_id is None:
+        # A keyless caller proves no phone, so it speaks in its chat's own
+        # session, as a keyless typed turn does (round 7 R7-CHAT-3): never a
+        # named phone's, so it can't answer that phone's parked questions.
+        room = phone_room(f"{KEYLESS_PHONE_PREFIX}{int(thread_id)}")
     if len(pcm) < MIN_CLIP_SEC * BYTES_PER_SEC:
         return _not_heard("too_short", room)
     if room in _BUSY:
@@ -975,7 +1068,7 @@ async def run_phone_turn(
         async with voice_activity.turn("phone"):
             return await _answer(app, room=room, phone_id=phone_id, thread_id=thread_id,
                                  pcm=pcm, player=player or {}, speak=speak, device_id=viewer.device_id,
-                                 shared_screen=viewer.shared_screen)
+                                 shared_screen=viewer.shared_screen, caller_addr=caller_addr)
     finally:
         _BUSY.discard(room)
 
@@ -991,6 +1084,7 @@ async def _answer(
     speak: bool = True,
     device_id: str | None = None,
     shared_screen: bool = False,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     from domovoi.streaming import run_voice_profile_hooks
 
@@ -1027,6 +1121,14 @@ async def _answer(
             "voice_outcome": getattr(ident, "outcome", None) if ident is not None else OUTCOME_ERROR,
         },
     )
+    if _over_announce_pace(response, device_id, room, caller_addr):
+        # Over the announcement pace (R7-CHAT-6), as typed: nothing reaches
+        # the rooms, and the reply says so instead of "Announced".
+        log.info("phone voice: %s announcement over the pace; not sent", room)
+        response.text = CHAT_ANNOUNCE_PACE_TEXT
+        response.announce_to_rooms = []
+        response.announce_text = None
+        response.expect_followup = False
     reply = response.text if response is not None else ""
 
     t0 = time.perf_counter()
@@ -1176,7 +1278,7 @@ async def run_phone_text_turn(
     viewer: chat_access.Viewer | None = None,
     user_message_id: int | None = None,
     plays_here: bool = False,
-    fast_paths_only: bool = False,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     """Answer one TYPED turn as the chat mic answers a spoken one, without
     speech-to-text or text-to-speech: the same router, phone session per
@@ -1190,11 +1292,14 @@ async def run_phone_text_turn(
     ``plays_here``: the client plays ``actions`` itself (as the app does
     for the mic); otherwise a play for the phone's player is not played,
     not recorded, and the reply says so (:func:`_typed_reply`).
-    ``fast_paths_only`` (the web's typed chat): only the router's fast
-    tiers, a parked question or a fast path (core or plugin), never a
-    model, and never the chat's own handlers (domovoi/typed_chat.py); a
-    turn none takes is not answered or written (``handled: false``) and
-    the caller's own model answers it.
+    Always fast paths only, whatever the caller would like (round 7
+    R7-CHAT-2/3; the router enforces it again for ``trigger == "typed"``):
+    only the router's fast tiers, a parked question or a fast path (core
+    or plugin), never a model, and never the chat's own handlers
+    (domovoi/typed_chat.py: help, memory, voice enrolment and "forget me",
+    …); a turn none takes is not answered or written (``handled: false``)
+    and the caller's own model answers it. A keyless caller's ``phone_id``
+    is ``chat-<thread_id>`` (:func:`_check_caller`).
 
     Returns :func:`run_phone_turn`'s answer without ``audio``, plus
     ``handled``. Raises :class:`PhoneTurnRefused` for a refused turn."""
@@ -1205,10 +1310,10 @@ async def run_phone_text_turn(
     if len(said_text) > MAX_TEXT_CHARS:
         raise PhoneTurnRefused(413, f"a typed turn is at most {MAX_TEXT_CHARS} characters", "text_too_long")
     viewer = viewer or chat_access.Viewer()
-    await _check_caller(thread_id, phone_id, viewer)
+    await _check_caller(thread_id, phone_id, viewer, typed=True)
     if not any(ch.isalnum() for ch in said_text):
         return _not_handled(room, said_text, reason="blank")
-    if fast_paths_only and not typed_chat.eligible(said_text):
+    if not typed_chat.eligible(said_text):
         return _not_handled(room, said_text)
     if user_message_id is not None:
         await _check_user_row(thread_id, user_message_id, said_text)
@@ -1225,7 +1330,7 @@ async def run_phone_text_turn(
                 return await _answer_text(
                     app, room=room, thread_id=thread_id, said_text=said_text, player=player or {},
                     device_id=viewer.device_id, person_id=await _device_person(viewer),
-                    user_message_id=user_message_id, plays_here=plays_here, fast_paths_only=fast_paths_only,
+                    user_message_id=user_message_id, plays_here=plays_here, caller_addr=caller_addr,
                     shared_screen=viewer.shared_screen,
                 )
     finally:
@@ -1252,8 +1357,8 @@ async def _answer_text(
     person_id: int | None,
     user_message_id: int | None,
     plays_here: bool,
-    fast_paths_only: bool,
     shared_screen: bool = False,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     from domovoi.router import plan_route
 
@@ -1261,10 +1366,10 @@ async def _answer_text(
     stages: dict[str, int] = {}
     # The chat's own handlers, and a prose-prone one asked a question ("tell
     # everyone ... is what I'd say, right?"), are never this turn's to run.
-    skip = typed_chat.skip_handlers(plan_route(said_text), said_text) if fast_paths_only else ()
+    skip = typed_chat.skip_handlers(plan_route(said_text), said_text)
     response, error = await _route_phone_turn(
         app, room=room, thread_id=thread_id, request=said_text, player=player,
-        person_id=person_id, trigger="typed", stages=stages, fast_paths_only=fast_paths_only,
+        person_id=person_id, trigger="typed", stages=stages, fast_paths_only=True,
         skip_handlers=skip, no_player=not plays_here, shared_screen=shared_screen,
     )
     session_id = str(response.session_id) if response is not None and response.session_id else None
@@ -1278,7 +1383,13 @@ async def _answer_text(
 
     reply, actions, notes = shaped
     expect_followup = bool(response is not None and response.expect_followup)
-    if response is not None:
+    if _over_announce_pace(response, device_id, room, caller_addr):
+        # Over the typed announcement pace (R7-CHAT-6): nothing reaches the
+        # rooms, and the reply says so instead of "Announced".
+        log.info("phone text: %s announcement over the pace; not sent", room)
+        reply, actions, notes = CHAT_ANNOUNCE_PACE_TEXT, [], {"fixed_reply": "announce_pace"}
+        expect_followup = False
+    elif response is not None:
         _fan_out(app, response, room)
     stats = {**_turn_stats(stages, started, "action", response, error), **notes}
     messages = await _write_turn(

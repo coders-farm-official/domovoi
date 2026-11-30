@@ -360,7 +360,12 @@ installs code and plugin payloads from a manifest that server signed.
 Leave it out and the satellite records the first server it meets and holds
 itself to that one from then on — fine for a hand-built unit on a network
 you trust, but a card prepared from the dashboard gets the fingerprint
-baked in and is better. See
+baked in and is better. A unit that holds no fingerprint at all (no
+server has proved its identity to it yet) refuses the server's "upgrade"
+request: with nothing pinned, the new code would come from whoever answers
+at the server's address. It upgrades again once it has recorded the server
+(at the next connect to a server that proves itself) or once you write
+`server_fingerprint` here. See
 [SECURITY_PRIVACY.md](../docs/SECURITY_PRIVACY.md) § Server identity.
 
 A prepared card carries the public half at

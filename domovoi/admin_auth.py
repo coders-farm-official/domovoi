@@ -2696,6 +2696,14 @@ class SlidingWindowLimiter:
         self.window_sec = window_sec
         self._hits: dict[str, list[float]] = {}
 
+    def has_room(self, source: str) -> bool:
+        """Whether one more request from ``source`` would be allowed now,
+        without counting it (for a check made against two limits, so a
+        refusal by one spends nothing of the other)."""
+        now = time.monotonic()
+        hits = [t for t in self._hits.get(source, []) if now - t < self.window_sec]
+        return len(hits) < self.max_per_window
+
     def allow(self, source: str) -> bool:
         now = time.monotonic()
         hits = [t for t in self._hits.get(source, []) if now - t < self.window_sec]
