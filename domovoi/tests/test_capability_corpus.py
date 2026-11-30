@@ -511,7 +511,10 @@ def _mic_twin(case):
 # typed answer to "What should I announce?" is read back before it goes out
 # (25.11, then 25.12's yes), and
 # a play that finds nothing with no player here is the chat model's (25.14).
-TYPED_ONLY = ("25.11", "25.12", "25.14")
+# Owner 2026-11-29 (N23): every typed or away announcement is read back
+# first, "announce …" too, where the mic announces at once (25.1-25.3,
+# 25.8, 25.9, 25.13).
+TYPED_ONLY = ("25.1", "25.2", "25.3", "25.8", "25.9", "25.11", "25.12", "25.13", "25.14")
 
 
 def _typed_only(case) -> bool:

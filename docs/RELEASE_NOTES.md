@@ -4,6 +4,44 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Every typed announcement is read back; "announce in the office" is the office
+
+- **What changed.** A typed or away-chat announcement is now always read
+  back first, "announce …" and "broadcast …" too: "can you announce that
+  I'm on my way?" answers "Here's the announcement: I'm on my way. Should
+  I send it to every room?", and only a yes announces it. Before, only
+  "tell everyone …" and similar were read back; "announce …" went out at
+  once. By voice, nothing changes: announced at once.
+- **The room said is where it goes.** "announce in office its working",
+  "broadcast to the kitchen dinner is ready", "can you announce in the
+  office that it's working", "broadcast a message to the kitchen saying
+  …" announce in that room only, and the room isn't part of what is said
+  ("its working", never "in office its working"). Rooms match as the
+  house names them: "office" is the room called "The Office". Typed, the
+  read-back names the room ("… Should I send it to the office?"). A room
+  the house doesn't have is said so ("I don't know a room called garage,
+  so I didn't announce anything."), never every room instead.
+  "announce to Sam that …" is "tell Sam that …".
+- **"Nice!" before a command.** A word of approval with its own
+  punctuation in front of a command ("Nice!", "Great,", "Perfect.",
+  "Cool,", "Awesome!") is filler, as "please" and "hey" are: "Nice! can
+  you broadcast in the office that its working" is the announcement, not
+  a chat with the model.
+- **The chat's backstop.** A chat-model reply that pretends a house action
+  happened is replaced with "I didn't do that. …" when no house action ran
+  that turn. It now also catches claims with no "I" ("Office informed: …",
+  "Announcement sent.", "Timer set for 10 minutes", "Broadcasting to the
+  house."), and any model reply to a message that asks for a house action
+  (starts with announce, broadcast, tell everyone or a room, set a timer,
+  remind me, add … to the list, play music, turn the lights on or off,
+  send a message). A question about one ("can you announce things?",
+  "how do timers work?") keeps the model's answer.
+- **What to know.** The replaced reply's `stats` carry `claim_reason`:
+  `"claim"` or `"action_request"`, beside `claim_replaced` and
+  `claimed_text`. A script that typed "announce …" and expected
+  "Broadcasting to the house." now gets the read-back first and needs a
+  "yes".
+
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 
 - **What changed.** A spoken question no longer hears "Just a moment, I'm

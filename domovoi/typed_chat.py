@@ -206,16 +206,97 @@ _OBJECT_WORDS = 8
 _TOPIC_RE = re.compile(r"\b(?:about|regarding|on how|how|explaining|of how|like)\b", re.I)
 
 
+#: Claims with no "I" (owner, 2026-11-29, from away: "Office informed: the
+#: announcement system is online." passed the backstop): a house thing,
+#: said done in a headline ("Office informed:", "Announcement sent.",
+#: "Timer set for 10 minutes", "Everyone notified"), in the passive ("The
+#: kitchen has been told", "Your reminder was set"), or under way
+#: ("Broadcasting to the house.", "Announcing in the office now").
+_ROOM_WORDS = (
+    r"kitchen|living room|bedroom|garage|office|basement|den|hallway|nursery|dining room|bathroom|attic"
+    r"|porch|study|family room|playroom|lounge|upstairs|downstairs"
+)
+#: What a headline or passive claim is about: a room (bare: "Office"), the
+#: house, everyone, or a house thing said as one ("your announcement", "the
+#: timer"; a bare plural is a statement about them: "Messages sent between
+#: houses are encrypted").
+_CLAIM_SUBJECT = (
+    rf"(?:(?:the|your|my|our|all|every)\s+)?(?:{_ROOM_WORDS})(?:\s+(?:satellite|speaker|room))?"
+    r"|everyone|everybody|the (?:whole )?house|every room|all (?:the )?rooms"
+    r"|(?:(?:the|your|my|a|an|one)\s+)(?:announcement|broadcast|message|text|reminder|timer|alarm|light|lights"
+    r"|lamp|music|song|playlist|track|item|note)"
+    r"|announcement|broadcast|message|reminder|timer|alarm|lights|music"
+)
+_DONE = (
+    r"informed|notified|alerted|told|updated|announced|broadcast(?:ed)?|sent|delivered|passed on|set|added"
+    r"|scheduled|queued|started|paused|stopped|played|turned (?:on|off|up|down)|switched (?:on|off)|dimmed"
+)
+#: A headline's verbs: never one that also tells a story ("Music played in
+#: the sixties was …", "Kitchen updated in 2010").
+_HEADLINE_DONE = (
+    r"informed|notified|alerted|told|announced|broadcast(?:ed)?|sent|delivered|passed on|set|added|scheduled"
+    r"|queued|paused|stopped|turned (?:on|off|up|down)|switched (?:on|off)|dimmed"
+)
+#: What may follow a headline's verb: the end, a stop, a colon, or where.
+_HEADLINE_RE = re.compile(
+    rf"^(?:done[,.!:]?\s+)?(?P<subj>{_CLAIM_SUBJECT})(?:\s+(?:successfully|now|just))?\s+(?:{_HEADLINE_DONE})"
+    r"(?:\s+(?:successfully|now))?(?=\s*(?:[.!:,;—-]|\Z)|\s+(?:to|in|for|across|throughout|everywhere)\b)",
+    re.I,
+)
+#: In the passive, "everyone" is history as often as a claim ("Everyone
+#: was told to leave in 1906"): only "has been" / "is now" counts for it.
+_PASSIVE_RE = re.compile(
+    rf"^(?:done[,.!:]?\s+)?(?:(?P<subj>{_CLAIM_SUBJECT})(?<!everyone)(?<!everybody)\s+(?:has|have|was|were|is now"
+    r"|are now)|(?:everyone|everybody)\s+(?:has|is now))\s+(?:been\s+)?"
+    rf"(?:(?:just|now|successfully|already)\s+)?(?:{_DONE})\b(?!\s+(?:by|that|of|about|when|if)\b)",
+    re.I,
+)
+_UNDER_WAY_RE = re.compile(
+    r"^(?:now\s+)?(?:broadcasting|announcing|sending (?:it|that|this|the message|your message|the announcement)"
+    r"|notifying|informing|alerting|letting (?:everyone|everybody|the house|them|\w+) know)\b"
+    r"(?:\s+(?:it|that|this|now|the message|your message|the announcement))?"
+    rf"(?:\s+(?:to|in|throughout)\s+(?:{_CLAIM_SUBJECT}|\w+(?: \w+)?))?\s*(?:now)?[.!…]*\Z",
+    re.I,
+)
+#: A sentence that is a rule or a condition, never a claim: "Once the timer
+#: has been set, …".
+_CONDITION_RE = re.compile(
+    r"\b(?:when|whenever|once|after|before|until|unless|if|because|since|due to|as a result)\b", re.I)
+#: A headline is short: its words before any colon.
+_HEADLINE_MAX_WORDS = 10
+
+
+def _claims_without_i(s: str, extra: list[str]) -> bool:
+    """A headline, passive or under-way claim (above) in sentence ``s``;
+    ``extra``: the house's own names, which count as a room."""
+    if _CONDITION_RE.search(s):
+        return False
+    short = len(s.split(":", 1)[0].split()) <= _HEADLINE_MAX_WORDS
+    if (short and _HEADLINE_RE.match(s)) or _PASSIVE_RE.match(s) or _UNDER_WAY_RE.match(s):
+        return True
+    low = s.lower()
+    for n in extra:
+        # "Bassett House notified.", "Guest Room informed: …".
+        if low.startswith(n) and re.match(
+                rf"{re.escape(n)}(?:\s+(?:has|have|was|were)\s+(?:been\s+)?)?\s+(?:{_DONE})(?=\s*(?:[.!:,;]|\Z))",
+                low):
+            return True
+    return False
+
+
 def claims_house_action(reply: str, names: Iterable[str] = ()) -> bool:
-    """Whether the chat model's ``reply`` says, in the first person, that a
-    house action was done or will be (see above). ``names``: the house's
-    rooms and friend houses, which count as house words too."""
+    """Whether the chat model's ``reply`` says that a house action was done
+    or will be (see above): in the first person, or with no "I" ("Office
+    informed: …", "Announcement sent."). ``names``: the house's rooms and
+    friend houses, which count as house words too."""
     text_ = (reply or "").replace("’", "'").replace("‘", "'")
     extra = [n.lower() for n in names if n and len(n) > 2]
     for sentence in _SENTENCE_RE.split(text_):
-        s = sentence.strip()
+        s = sentence.strip().lstrip("\"'“*_ ").strip()
         if not s or s.endswith("?") or _NOT_A_CLAIM_RE.search(s):
             continue
+        if _claims_without_i(s, extra):
+            return True
         for m in _CLAIM_RE.finditer(s):
             after = " ".join(s[m.end():].split()[:_OBJECT_WORDS])
             topic = _TOPIC_RE.search(after)
@@ -226,3 +307,70 @@ def claims_house_action(reply: str, names: Iterable[str] = ()) -> bool:
                     re.search(rf"\b{re.escape(n)}\b", low) for n in extra):
                 return True
     return False
+
+
+# ─── The backstop by intent (Core, 2026-11-29) ────────────────────────────
+#
+# The model's pretend announcements aren't always claims ("Voice
+# announcement: 'Hello, everyone…'", "Office is now active and online."),
+# so wording alone misses some. When the person's own message is shaped as
+# a house action (announce or broadcast, tell a room or everyone, a timer,
+# a reminder, a list item, music, the lights, a message) and no house
+# action ran that turn, whatever the model wrote is replaced too. Narrow on
+# purpose: the message must START as that request (after the polite opener
+# voice drops); a question about one ("can you announce things?", "how do
+# timers work?") is the chat's, and so is everything else.
+
+_ACTION_SHAPED_RE = re.compile(
+    r"^(?:"
+    r"(?:announce|broadcast)\s+\S"
+    r"|make an announcement\b"
+    rf"|tell (?:everyone|everybody|the house|the whole house|them|all rooms|every room|all the rooms"
+    rf"|(?:the )?(?:{_ROOM_WORDS}))\b"
+    r"|let (?:everyone|everybody|the house|the whole house|them) know\b"
+    r"|set (?:a |an |the |my |another )?(?:[\w-]+ )?(?:minute |hour |second )?(?:timer|alarm|reminder)\b"
+    r"|start (?:a |the )?timer\b"
+    r"|remind (?:me|us|everyone|everybody)\b"
+    r"|(?:add|put) .+ (?:to|on) (?:my |the |our )?(?:[\w-]+ )?list\b"
+    r"|play (?:some |the |my |a )?(?:music|songs?|playlist|album|radio|podcast)\b"
+    r"|turn (?:on|off|up|down) (?:the )?(?:lights?|lamps?|music|volume|heat|heating)\b"
+    r"|turn (?:the )?(?:lights?|lamps?|music|volume|heat|heating) (?:on|off|up|down)\b"
+    r"|(?:stop|pause|resume|skip) (?:the )?(?:music|song|track|playlist)\b"
+    r"|send (?:a |an )?(?:message|text|note|announcement)\b"
+    r")",
+)
+
+
+def action_shaped(text: str) -> bool:
+    """Whether the person's typed ``text`` starts as a house action (see
+    above), read as voice reads it; a question about one is not."""
+    raw = (text or "").strip()
+    if not raw or "\n" in raw or len(raw) > COMMAND_MAX_CHARS:
+        return False
+    from domovoi.house_facts import GENERIC_OBJECT
+    from domovoi.router import normalize_transcript, strip_leading_filler
+
+    said = normalize_transcript(raw)
+    request = strip_leading_filler(said)
+    if raw.endswith("?") and not _PLEASE_RE.search(raw):
+        # "announce dinner is ready?", "Can you play music in other
+        # rooms?": by the time the model has it, no fast path took it, so a
+        # question is about the ability, never the request.
+        return False
+    if re.match(rf"^(?:announce|broadcast|tell everyone|tell everybody) (?:{GENERIC_OBJECT})\b", request):
+        return False   # "can you announce things?": the ability
+    return bool(_ACTION_SHAPED_RE.match(request))
+
+
+def backstop_reason(reply: str, request: str, names: Iterable[str] = ()) -> str | None:
+    """Why the chat model's ``reply`` to ``request`` is replaced with
+    :data:`NO_CLAIM_TEXT` when no house action ran: ``"claim"`` (it says one
+    was done, :func:`claims_house_action`), ``"action_request"`` (the person
+    asked for one, :func:`action_shaped`), or None (it stands)."""
+    if not (reply or "").strip():
+        return None
+    if claims_house_action(reply, names):
+        return "claim"
+    if action_shaped(request):
+        return "action_request"
+    return None

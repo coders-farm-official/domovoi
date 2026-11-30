@@ -1919,30 +1919,35 @@ async def _chat_turn(
     note = STATE.pop("hop_note", "")
     stats: dict[str, Any] = {"model_role": "chat"}
     claims = _backstop()
-    if claims is not None and content and claims(content):
+    reason = claims(content, utterance) if claims is not None and content else None
+    if reason:
         # chat._answer's backstop: the model said a house action was done
-        # (or will be) and none ran this turn.
+        # (or will be), or the person asked for one, and none ran this turn.
         from domovoi import typed_chat
 
-        stats.update(claim_replaced=True, claimed_text=content)
-        note = (note + "; " if note else "") + "claim replaced: " + content[:200]
+        stats.update(claim_replaced=True, claimed_text=content, claim_reason=reason)
+        note = (note + "; " if note else "") + f"claim replaced ({reason}): " + content[:200]
         content = typed_chat.NO_CLAIM_TEXT
     _chat_row(thread, "assistant", stats)
     return Turn("reply", content, None, "chat", note)
 
 
 def _backstop():
-    """typed_chat.claims_house_action with the house's names, where this
-    checkout has it (wf/tell-targets); else None."""
+    """chat._answer's backstop with the house's names, as ``(reply,
+    request) -> reason or None``: typed_chat.backstop_reason where this
+    checkout has it, else claims_house_action (wf/tell-targets); else None."""
     try:
         from domovoi import typed_chat
         from domovoi.handlers.shared import house_names
     except ImportError:
         return None
+    reason = getattr(typed_chat, "backstop_reason", None)
+    if reason is not None:
+        return lambda reply, request: reason(reply, request, house_names.known_names())
     check = getattr(typed_chat, "claims_house_action", None)
     if check is None:
         return None
-    return lambda reply: check(reply, house_names.known_names())
+    return lambda reply, request: "claim" if check(reply, house_names.known_names()) else None
 
 
 async def run_playbox_turn(utterance: str, house: dict) -> Turn:

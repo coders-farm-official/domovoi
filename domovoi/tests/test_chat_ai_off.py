@@ -100,19 +100,27 @@ async def test_the_line_is_the_owners() -> None:
     assert chat_api.CHAT_AI_OFF_TEXT == OFF
 
 
-async def test_a_typed_announcement_is_broadcast(db_session, web, rooms, ai_off) -> None:
+READ_BACK = "Here's the announcement: dinner is ready. Should I send it to every room?"
+
+
+async def test_a_typed_announcement_is_read_back_then_broadcast(db_session, web, rooms, ai_off) -> None:
     tid = await _thread()
     async with _web() as c:
-        done = await _send(c, tid, "announce dinner is ready")
+        asked = await _send(c, tid, "announce dinner is ready")
+        await _fanned_out()
+        assert rooms["kitchen"].said == []   # typed: read back first (owner, 2026-11-29)
+        done = await _send(c, tid, "yes")
     await _fanned_out()
-    assert done["content"] == _first("Broadcasting to the house.")
-    assert done["stats"]["model_role"] == "action" and done["source"] == "typed"
-    assert done["stats"]["ai_off_notice"] is True
+    assert asked["content"] == _first(READ_BACK)
+    assert asked["stats"]["model_role"] == "action" and asked["source"] == "typed"
+    assert asked["stats"]["ai_off_notice"] is True
+    assert done["content"] == "Broadcasting to the house." and "ai_off_notice" not in done["stats"]
     assert rooms["kitchen"].said == rooms["office"].said == ["dinner is ready"]
     assert web.model_calls == 0
     rows = await _rows(tid)
     assert [(r["role"], r["content"]) for r in rows] == [
-        ("user", "announce dinner is ready"), ("assistant", _first("Broadcasting to the house."))]
+        ("user", "announce dinner is ready"), ("assistant", _first(READ_BACK)),
+        ("user", "yes"), ("assistant", "Broadcasting to the house.")]
 
 
 async def test_a_typed_timer_is_set(db_session, web, ai_off) -> None:
@@ -365,11 +373,13 @@ async def test_away_a_timer_is_set(away_house, web, ai_off) -> None:
     assert web.model_calls == 0
 
 
-async def test_away_an_announcement_is_broadcast(away_house, web, rooms, ai_off) -> None:
+async def test_away_an_announcement_is_read_back(away_house, web, rooms, ai_off) -> None:
+    # Away is typed: read back first (owner, 2026-11-29); the yes is
+    # test_a_typed_announcement_is_read_back_then_broadcast's.
     out, _device = await _away_send(away_house, "announce dinner is ready")
     assert out[-1]["b"]["type"] == "done"
-    assert out[-1]["b"]["message"]["content"] == _first("Broadcasting to the house.")
-    assert rooms["kitchen"].said == ["dinner is ready"]
+    assert out[-1]["b"]["message"]["content"] == _first(READ_BACK)
+    assert rooms["kitchen"].said == []
 
 
 async def test_away_a_model_turn_is_ai_off_and_no_chat_is_made(away_house, web, ai_off, core_up) -> None:

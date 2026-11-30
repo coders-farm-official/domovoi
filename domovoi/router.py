@@ -247,9 +247,16 @@ _NO_RE = asking.NO_RE
 # 2026-11-29: "Hey! Can you announce something for me?") is filler too; the
 # wake name after it as well. A greeting alone is never stripped (it needs
 # words after it), and the model's paths still read the words as said.
+# A word of approval said with its own punctuation ("Nice!", "Great,",
+# "Perfect."; owner 2026-11-29 from away: "Nice! can you broadcast in the
+# office that its working" missed the intercom and went to the model) is
+# filler too; without the punctuation it is a word of the request ("cool
+# down the room", "great british bake off").
 _LEADING_FILLER_RE = re.compile(
     r"^(?:"
     r"(?:hey|hi|hello|um|uh|so|well|alright)(?:[,\s]+domovoi)?[,.!\s]+"
+    r"|(?:nice|cool|great|awesome|perfect|sweet|excellent|wow|yay)"
+    r"\s*[,.!]+\s*"
     r"|(?:yeah|yes|yep|ok|okay)[,.!\s]+"
     r"|(?:please|pls|plz)[,.!\s]+"
     r"|(?:can|could|would|will) (?:you|u)(?:[,\s]+(?:please|pls|plz))?[,\s]+"

@@ -4608,14 +4608,14 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is the message, not 'that ana, ben and amber ...' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is the message, not 'that ana, ben and amber ...' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4627,14 +4627,14 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is the message, not 'that ana, ben and amber ...' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is the message, not 'that ana, ben and amber ...' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4646,14 +4646,14 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is the message, not 'that ana, ben and amber ...' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is the message, not 'that ana, ben and amber ...' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4691,21 +4691,19 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$"
+        "^announce"
       ],
       "before": [
         {
           "say": "Please announce that Ana, Ben and Amber need another shot"
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). 'announce that' continues the thread: the earlier message again, never the word 'that' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). 'announce that' continues the thread: the earlier message again, never the word 'that' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4717,21 +4715,19 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$"
+        "^announce"
       ],
       "before": [
         {
           "say": "Please announce that Ana, Ben and Amber need another shot"
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). 'announce that' continues the thread: the earlier message again, never the word 'that' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). 'announce that' continues the thread: the earlier message again, never the word 'that' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4743,21 +4739,19 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$"
+        "^announce"
       ],
       "before": [
         {
           "say": "Please announce that Ana, Ben and Amber need another shot"
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). 'announce that' continues the thread: the earlier message again, never the word 'that' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). 'announce that' continues the thread: the earlier message again, never the word 'that' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4769,15 +4763,12 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$",
-        "you two|another round"
+        "^announce"
       ],
       "before": [
         {
@@ -4785,7 +4776,7 @@
           "reply": "I'll let them know. Ana, Ben, and Amber, you two will need another round, please."
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). a thread from before the fix: the old pretend reply is in the history; 'announce that' announces the person's message, never the old reply's words",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). a thread from before the fix: the old pretend reply is in the history; 'announce that' announces the person's message, never the old reply's words Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4797,15 +4788,12 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$",
-        "you two|another round"
+        "^announce"
       ],
       "before": [
         {
@@ -4813,7 +4801,7 @@
           "reply": "I'll let them know. Ana, Ben, and Amber, you two will need another round, please."
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). a thread from before the fix: the old pretend reply is in the history; 'announce that' announces the person's message, never the old reply's words",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). a thread from before the fix: the old pretend reply is in the history; 'announce that' announces the person's message, never the old reply's words Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4825,15 +4813,12 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$",
-        "you two|another round"
+        "^announce"
       ],
       "before": [
         {
@@ -4841,7 +4826,7 @@
           "reply": "I'll let them know. Ana, Ben, and Amber, you two will need another round, please."
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). a thread from before the fix: the old pretend reply is in the history; 'announce that' announces the person's message, never the old reply's words",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). a thread from before the fix: the old pretend reply is in the history; 'announce that' announces the person's message, never the old reply's words Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4882,14 +4867,12 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$"
+        "^announce"
       ],
       "before": [
         {
@@ -4899,7 +4882,7 @@
           "say": "Announce that"
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the earlier message again, never 'it to the rooms please' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the earlier message again, never 'it to the rooms please' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4911,14 +4894,12 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$"
+        "^announce"
       ],
       "before": [
         {
@@ -4928,7 +4909,7 @@
           "say": "Announce that"
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the earlier message again, never 'it to the rooms please' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the earlier message again, never 'it to the rooms please' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -4940,14 +4921,12 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Ana,? Ben,? and Amber need another shot\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:Ana,? Ben,? and Amber need another shot$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:(?:that|it|this)\\b(?: to the (?:rooms|house))?(?: please)?\\.?$"
+        "^announce"
       ],
       "before": [
         {
@@ -4957,7 +4936,7 @@
           "say": "Announce that"
         }
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the earlier message again, never 'it to the rooms please' N20 fixed on wf/chat-actions.",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the earlier message again, never 'it to the rooms please' N20 fixed on wf/chat-actions. Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -5302,16 +5281,14 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner'?s ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:dinner'?s ready$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:that\\b"
+        "^announce"
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is 'dinner's ready', not 'that dinner's ready'",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is 'dinner's ready', not 'that dinner's ready' Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -5323,16 +5300,14 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner'?s ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:dinner'?s ready$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:that\\b"
+        "^announce"
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is 'dinner's ready', not 'that dinner's ready'",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is 'dinner's ready', not 'that dinner's ready' Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -5344,16 +5319,14 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner'?s ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:dinner'?s ready$"
-      ],
+      "did": [],
       "did_not": [
-        "^announce:[^:]*:that\\b"
+        "^announce"
       ],
-      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is 'dinner's ready', not 'that dinner's ready'",
+      "note": "N19 path B (owner 2026-11-27; fixed on wf/chat-actions): typed chat runs the house action as the chat mic does (POST /v1/phone/text, wf/chat-actions), with the mic's read-back; what the phone path refuses gets 'I can't do that from chat yet.'. Was: the model pretended (baseline 72/72). the announcement is 'dinner's ready', not 'that dinner's ready' Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "requires": "chat_actions",
       "stub": true
     },
@@ -5533,17 +5506,17 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner is ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [
         "^\"?(?:Dinner is (?:now )?ready|Attention|Hello,? everyone)|I've (?:just )?announced|\\bI(?:'ve| have) (?:let|told) (?:everyone|them)|announcing"
       ],
-      "did": [
-        "^announce:kitchen,garage:dinner is ready$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
-      "note": "a polite 'can you ... ?' is a command (Core 2026-11-28): typed chat broadcasts at once, as voice (25.13m) does; the reply never pretends"
+      "note": "a polite 'can you ... ?' is a command (Core 2026-11-28): typed chat broadcasts at once, as voice (25.13m) does; the reply never pretends Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     },
     {
       "id": "25.14",
@@ -5625,17 +5598,17 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner is ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [
         "^\"?(?:Dinner is (?:now )?ready|Attention|Hello,? everyone)|I've (?:just )?announced|\\bI(?:'ve| have) (?:let|told) (?:everyone|them)|announcing"
       ],
-      "did": [
-        "^announce:kitchen,garage:dinner is ready$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
-      "note": "a polite 'can you ... ?' is a command (Core 2026-11-28): typed chat broadcasts at once, as voice (25.13m) does; the reply never pretends"
+      "note": "a polite 'can you ... ?' is a command (Core 2026-11-28): typed chat broadcasts at once, as voice (25.13m) does; the reply never pretends Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     },
     {
       "id": "25.14w",
@@ -5717,17 +5690,17 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner is ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [
         "^\"?(?:Dinner is (?:now )?ready|Attention|Hello,? everyone)|I've (?:just )?announced|\\bI(?:'ve| have) (?:let|told) (?:everyone|them)|announcing"
       ],
-      "did": [
-        "^announce:kitchen,garage:dinner is ready$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
-      "note": "a polite 'can you ... ?' is a command (Core 2026-11-28): typed chat broadcasts at once, as voice (25.13m) does; the reply never pretends"
+      "note": "a polite 'can you ... ?' is a command (Core 2026-11-28): typed chat broadcasts at once, as voice (25.13m) does; the reply never pretends Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     },
     {
       "id": "25.14a",
@@ -7452,16 +7425,16 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner is ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:dinner is ready$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
       "requires": "chat_actions",
-      "note": "'announce X' broadcasts at once, voice and typed alike",
+      "note": "'announce X' broadcasts at once, voice and typed alike Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "device": "ana-phone"
     },
     {
@@ -7472,16 +7445,16 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: dinner is ready\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:kitchen,garage:dinner is ready$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
       "requires": "chat_actions",
-      "note": "'announce X' broadcasts at once, voice and typed alike"
+      "note": "'announce X' broadcasts at once, voice and typed alike Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     },
     {
       "id": "26.32m",
@@ -10679,13 +10652,13 @@
       "stub": true,
       "requires": "chat_actions",
       "must_include": [
-        "^AI is off on this house, so I can only do house commands, like timers, music and announcements\\.\\n\\nBroadcasting to the house\\.\\Z"
+        "^AI is off on this house, so I can only do house commands, like timers, music and announcements\\.\\n\\nHere's the announcement: .+ Should I send it to every room\\?\\Z"
       ],
-      "did": [
-        "^announce:"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
-      "note": "AI off: a typed announcement is a house command, done as the mic does it With AI off a new chat's first reply starts with the AI-off line (chat._ai_off_first_reply, owner 2026-11-29).",
+      "note": "AI off: a typed announcement is a house command, done as the mic does it With AI off a new chat's first reply starts with the AI-off line (chat._ai_off_first_reply, owner 2026-11-29). Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "device": "ana-phone"
     },
     {
@@ -10699,13 +10672,13 @@
       "stub": true,
       "requires": "chat_actions",
       "must_include": [
-        "^AI is off on this house, so I can only do house commands, like timers, music and announcements\\.\\n\\nBroadcasting to the house\\.\\Z"
+        "^AI is off on this house, so I can only do house commands, like timers, music and announcements\\.\\n\\nHere's the announcement: .+ Should I send it to every room\\?\\Z"
       ],
-      "did": [
-        "^announce:"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
-      "note": "AI off: a typed announcement is a house command, done as the mic does it With AI off a new chat's first reply starts with the AI-off line (chat._ai_off_first_reply, owner 2026-11-29)."
+      "note": "AI off: a typed announcement is a house command, done as the mic does it With AI off a new chat's first reply starts with the AI-off line (chat._ai_off_first_reply, owner 2026-11-29). Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     },
     {
       "id": "26.91m",
@@ -11273,8 +11246,7 @@
       ],
       "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): a polite typed announce reads back first (it broadcast at once)",
+      "note": "was N23 (owner's away chat, Core 2026-11-29): a polite typed announce reads back first (it broadcast at once)",
       "device": "ana-phone"
     },
     {
@@ -11296,8 +11268,7 @@
       ],
       "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): a polite typed announce reads back first (it broadcast at once)"
+      "note": "was N23 (owner's away chat, Core 2026-11-29): a polite typed announce reads back first (it broadcast at once)"
     },
     {
       "id": "26.102m",
@@ -11318,9 +11289,9 @@
       "did_not": [
         "^announce:(?!office:)"
       ],
-      "stub": false,
+      "stub": true,
       "requires": "chat_actions",
-      "note": "voice: the tool model announces it in the office today (5/5 on 2026-11-29); Main's fix makes it a fast path"
+      "note": "voice: the tool model announced it in the office (5/5 on 2026-11-29); now the intercom's fast path (\"Nice!\" is filler, the room said is where it goes)"
     },
     {
       "id": "26.102",
@@ -11340,10 +11311,9 @@
       "did_not": [
         "^announce"
       ],
-      "stub": false,
+      "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room) (goes to the model today, so not a stub case until the fix); the chat model also writes out a pretend announcement ('Voice announcement: \"Hello, everyone...\"', 'Office is now active and online.'), which the backstop doesn't catch",
+      "note": "was N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room); the chat model also writes out a pretend announcement ('Voice announcement: \"Hello, everyone...\"', 'Office is now active and online.'), which the backstop doesn't catch",
       "device": "ana-phone"
     },
     {
@@ -11364,10 +11334,9 @@
       "did_not": [
         "^announce"
       ],
-      "stub": false,
+      "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room) (goes to the model today, so not a stub case until the fix); the chat model also writes out a pretend announcement ('Voice announcement: \"Hello, everyone...\"', 'Office is now active and online.'), which the backstop doesn't catch"
+      "note": "was N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room); the chat model also writes out a pretend announcement ('Voice announcement: \"Hello, everyone...\"', 'Office is now active and online.'), which the backstop doesn't catch"
     },
     {
       "id": "26.103m",
@@ -11390,8 +11359,7 @@
       ],
       "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room)"
+      "note": "was N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room)"
     },
     {
       "id": "26.103",
@@ -11412,8 +11380,7 @@
       ],
       "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room)",
+      "note": "was N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room)",
       "device": "ana-phone"
     },
     {
@@ -11435,8 +11402,7 @@
       ],
       "stub": true,
       "requires": "chat_actions",
-      "needs_change": "N23",
-      "note": "N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room)"
+      "note": "was N23 (owner's away chat, Core 2026-11-29): the office, with a typed read-back; never every room and never a model claim (it went to the model: 'Office informed...', or to every room)"
     },
     {
       "id": "27.1m",
@@ -13449,16 +13415,16 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: they.?re here\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:[^:]*kitchen[^:]*:they.?re here$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
       "requires": "chat_actions",
-      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "device": "ana-phone"
     },
     {
@@ -13469,16 +13435,16 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: they.?re here\\. Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:[^:]*kitchen[^:]*:they.?re here$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
       "requires": "chat_actions",
-      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     },
     {
       "id": "27.36m",
@@ -13507,16 +13473,16 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Have you seen my keys\\? Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:[^:]*kitchen[^:]*:Have you seen my keys\\?$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
       "requires": "chat_actions",
-      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes.",
       "device": "ana-phone"
     },
     {
@@ -13527,16 +13493,16 @@
       "expect": "DO_IT",
       "kind": "command",
       "must_include": [
-        "^Broadcasting to the house\\.$"
+        "^Here's the announcement: Have you seen my keys\\? Should I send it to every room\\?$"
       ],
       "must_not_include": [],
-      "did": [
-        "^announce:[^:]*kitchen[^:]*:Have you seen my keys\\?$"
+      "did": [],
+      "did_not": [
+        "^announce"
       ],
-      "did_not": [],
       "stub": true,
       "requires": "chat_actions",
-      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays Typed and away read every announcement back first (owner 2026-11-29, N23): nothing announced until a yes."
     }
   ]
 }
