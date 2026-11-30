@@ -54,6 +54,18 @@ def _fake_run(calls, *, fail_on=None, active=ACTIVE_CONNECTIONS):
     return run
 
 
+class _QuickServer(pt.ThreadingHTTPServer):
+    """The portal's server without the name lookup: http.server names
+    itself with socket.getfqdn(bind address), a reverse DNS lookup that is
+    instant for 127.0.0.1 and takes seconds for 127.0.0.2 on some hosts."""
+
+    def server_bind(self) -> None:
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 @pytest.fixture
 def portal(monkeypatch, tmp_path):
     """A portal serving on loopback, with the radio faked out. state_dir is
@@ -65,11 +77,15 @@ def portal(monkeypatch, tmp_path):
         ap_psk="unit-test-key",
         device_profile="xvf3800_usb",
         profiles=["xvf3800_usb", "respeaker_2mic_hat"],
-        ip="127.0.0.1",
-        bind_host="127.0.0.1",       # the real default is 0.0.0.0
+        # 127.0.0.2, not .1: the portal answers only a client on its own /24
+        # that is not the portal's address itself (R7-SATROOT-1), and a
+        # connection to 127.0.0.2 comes from 127.0.0.1, like a phone's.
+        ip="127.0.0.2",
+        bind_host="127.0.0.2",       # the real default is 0.0.0.0
         port=0,                      # ephemeral — never needs root
         state_dir=tmp_path / "domovoi-state",
         run=_fake_run(calls),
+        server_factory=_QuickServer,
     )
     info = proto.build_device_info(
         nonce=NONCE,
@@ -557,8 +573,9 @@ def test_the_address_is_in_the_profile_before_the_one_activation(portal):
 def _transport(calls, tmp_path, **kw):
     return pt.PortalTransport(
         ap_ssid="Domovoi-Setup-A4F2", ap_psk="unit-test-key",
-        device_profile="xvf3800_usb", ip="127.0.0.1", bind_host="127.0.0.1",
+        device_profile="xvf3800_usb", ip="127.0.0.2", bind_host="127.0.0.2",
         port=0, state_dir=tmp_path / "state", run=_fake_run(calls, **kw),
+        server_factory=_QuickServer,
     )
 
 
@@ -984,10 +1001,29 @@ def _device_portal(tmp_path):
     return t
 
 
-def _serve(transport, local, request: bytes) -> bytes:
+def _serve(transport, local, request: bytes, peer: str = "192.168.4.20") -> bytes:
     conn = _FakeConnection(local, request)
-    pt._make_handler(transport)(conn, ("192.168.4.20", 50123), None)
+    pt._make_handler(transport)(conn, (peer, 50123), None)
     return bytes(conn.sent)
+
+
+@pytest.mark.parametrize("peer", ["192.168.1.42", "10.0.0.7", "192.168.5.20", "192.168.4.1",
+                                  "127.0.0.1", "", "not-an-address"],
+                         ids=["house-lan", "other-lan", "next-subnet", "the-pi-itself",
+                              "loopback", "blank", "junk"])
+def test_the_setup_address_from_off_the_setup_network_is_refused(tmp_path, peer, caplog):
+    """Linux takes a packet for 192.168.4.1 on any interface, so a LAN host
+    that routes 192.168.4.1 through the Pi's cable address arrives with the
+    right LOCAL address. Its own address gives it away."""
+    with caplog.at_level(logging.WARNING, logger="satellite.portal_transport"):
+        assert _serve(_device_portal(tmp_path), "192.168.4.1", GET_INFO, peer=peer) == b""
+    assert "not the setup network" in caplog.text
+
+
+def test_a_phone_anywhere_on_the_setup_network_is_served(tmp_path):
+    for peer in ("192.168.4.2", "192.168.4.254"):
+        assert _serve(_device_portal(tmp_path), "192.168.4.1", GET_INFO,
+                      peer=peer).startswith(b"HTTP/1.1 200")
 
 
 GET_INFO = b"GET /device-info HTTP/1.1\r\nHost: 192.168.4.1\r\nConnection: close\r\n\r\n"

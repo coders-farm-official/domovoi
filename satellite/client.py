@@ -11309,10 +11309,14 @@ def _names_a_pc_profile(config_path: Path) -> bool:
 # unsigned set_config frame with an unknown log level did exactly that
 # (R7-SATROOT-2), and a file written before the frame checks existed is
 # still on disk. The client keeps a copy of the last config that loaded
-# cleanly (config.toml.good, beside it) and falls back to it, or, with no
-# copy, to the defaults of the settings that broke it. config.toml itself
-# is left as it is: the log says what was replaced, and a dashboard save
-# of the broken setting writes a good value over it.
+# cleanly (config.toml.good, beside it). When a dashboard setting is broken
+# (refused or ignored by the loader), ONLY that setting is replaced, by the
+# copy's value or else its default; every other setting stays as
+# config.toml has it, so a later dashboard change is never undone, and the
+# repaired config becomes the new copy. The copy is used whole only when
+# that doesn't load. config.toml itself is left as it is: the log says
+# what was replaced, and a dashboard save of the broken setting writes a
+# good value over it.
 
 def _last_good_path(config_path: Path) -> Path:
     return Path(config_path).with_name(Path(config_path).name + ".good")
@@ -11324,24 +11328,6 @@ def _read_toml(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
-
-
-def _with_settings_from(doc: dict[str, Any], good: dict[str, Any] | None,
-                        keys: list[str]) -> dict[str, Any]:
-    """``doc`` with each ``section.key`` in ``keys`` taken from ``good``,
-    or removed (its default) where ``good`` has none."""
-    out = {name: dict(sec) if isinstance(sec, dict) else sec for name, sec in doc.items()}
-    for dotted in keys:
-        section, _, key = dotted.partition(".")
-        sec = out.get(section)
-        if not isinstance(sec, dict):
-            continue
-        gsec = good.get(section) if isinstance(good, dict) else None
-        if isinstance(gsec, dict) and key in gsec:
-            sec[key] = gsec[key]
-        else:
-            sec.pop(key, None)
-    return out
 
 
 def _settings_present(doc: dict[str, Any]) -> list[str]:
@@ -11359,93 +11345,166 @@ def _value_of(doc: dict[str, Any] | None, dotted: str) -> Any:
     return sec.get(key, _MISSING) if isinstance(sec, dict) else _MISSING
 
 
-def _loads_alone(doc: dict[str, Any], dotted: str) -> bool:
+def _setting_ok(doc: dict[str, Any], dotted: str) -> bool:
     """Whether the setting ``dotted`` of ``doc`` loads on its own, on this
-    board's profile: one the loader refuses (an unknown ack mode) is one
-    to put back to its default."""
+    board's profile, and is used as it is: one the loader refuses (an
+    unknown ack mode) or ignores (a mixer card it can't use, an unknown
+    log level) is a broken setting."""
     section, _, key = dotted.partition(".")
     device = doc.get("device") if isinstance(doc.get("device"), dict) else {}
     alone: dict[str, Any] = {"device": dict(device)}
     alone.setdefault(section, {})[key] = _value_of(doc, dotted)
     try:
-        Config.from_toml(alone)
-    except Exception:  # noqa: BLE001 - any refusal makes it a bad setting
+        return not Config.from_toml(alone).settings_ignored
+    except Exception:  # noqa: BLE001 - any refusal makes it a broken setting
         return False
-    return True
 
 
-def _repairs(doc: dict[str, Any] | None,
-             good: dict[str, Any] | None) -> list[tuple[str, dict[str, Any], list[str]]]:
-    """The configs to try instead of ``doc``, in order: (what, config,
-    the settings replaced)."""
-    out: list[tuple[str, dict[str, Any], list[str]]] = []
-    if doc is not None:
-        present = _settings_present(doc)
-        if good is not None:
-            changed = [k for k in present if _value_of(doc, k) != _value_of(good, k)]
-            if changed:
-                out.append(("the last good config's value", _with_settings_from(doc, good, changed),
-                            changed))
-        bad = [k for k in present if not remote_config.value_ok(k, _value_of(doc, k))
-               or not _loads_alone(doc, k)]
-        if bad:
-            out.append(("the last good config's value or the default" if good is not None
-                        else "the default", _with_settings_from(doc, good, bad), bad))
-    if good is not None:
-        out.append(("the last good config, whole", good, []))
+def _broken_settings(doc: dict[str, Any]) -> list[str]:
+    """The dashboard settings in ``doc`` that are broken on their own."""
+    return [k for k in _settings_present(doc) if not _setting_ok(doc, k)]
+
+
+def _replacements(good: dict[str, Any] | None, keys: list[str]) -> dict[str, Any]:
+    """For each broken setting, the last good copy's value when it has a
+    usable one, else ``_MISSING`` (the default)."""
+    out: dict[str, Any] = {}
+    for key in keys:
+        value = _value_of(good, key)
+        usable = (value is not _MISSING and isinstance(value, (bool, int, float, str))
+                  and _setting_ok(good, key))
+        out[key] = value if usable else _MISSING
     return out
 
 
+def _with_replacements(doc: dict[str, Any], repl: dict[str, Any]) -> dict[str, Any]:
+    """``doc`` with each setting in ``repl`` set to its value, or removed
+    (its default) for ``_MISSING``. Every other setting is kept as it is."""
+    out = {name: dict(sec) if isinstance(sec, dict) else sec for name, sec in doc.items()}
+    for dotted, value in repl.items():
+        section, _, key = dotted.partition(".")
+        sec = out.get(section)
+        if not isinstance(sec, dict):
+            continue
+        if value is _MISSING:
+            sec.pop(key, None)
+        else:
+            sec[key] = value
+    return out
+
+
+_SECTION_LINE = re.compile(r"^\s*\[([^\]]+)\]\s*\Z")
+
+
+def _text_with_replacements(text: str, repl: dict[str, Any]) -> str:
+    """``text`` (a config.toml) with the same replacements as
+    :func:`_with_replacements`, comments and every other line kept: a value
+    is rewritten in place (config_writer), a default is the key's line
+    left out."""
+    from satellite import config_writer
+
+    values = {k: v for k, v in repl.items() if v is not _MISSING}
+    if values:
+        text = config_writer.apply_changes(text, values)
+    drop = {tuple(k.partition(".")[::2]) for k, v in repl.items() if v is _MISSING}
+    if not drop:
+        return text
+    kept: list[str] = []
+    section = None
+    for line in text.split("\n"):
+        m = _SECTION_LINE.match(line)
+        if m:
+            section = m.group(1).strip()
+        elif section is not None and any(
+                s == section and re.match(rf"\s*{re.escape(k)}\s*=", line) for s, k in drop):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _repaired(config_path: Path, doc: dict[str, Any], good: dict[str, Any] | None,
+              broken: list[str]) -> "tuple[Config, dict[str, Any]] | None":
+    """``doc`` with only its broken settings replaced (from the last good
+    copy, else their defaults), loaded; every other setting stays as
+    config.toml has it. When that loads with nothing ignored, it becomes
+    the last good copy. None when it doesn't load."""
+    repl = _replacements(good, broken)
+    try:
+        cfg = Config.from_toml(_with_replacements(doc, repl))
+    except Exception:  # noqa: BLE001 - not repairable this way
+        return None
+    if not cfg.settings_ignored:
+        try:
+            text = _text_with_replacements(Path(config_path).read_text(encoding="utf-8"), repl)
+            if not Config.from_toml(tomllib.loads(text)).settings_ignored:
+                _save_last_good(config_path, text.encode("utf-8"))
+        except Exception as e:  # noqa: BLE001 - the copy is best-effort
+            log.debug("could not keep the repaired config as the last good one: %s", e)
+    return cfg, repl
+
+
+def _describe_repair(repl: dict[str, Any]) -> str:
+    return ", ".join(f"{k} ({'the default' if v is _MISSING else 'the last good value'})"
+                     for k, v in sorted(repl.items()))
+
+
 def _survive_bad_config(config_path: Path, error: Exception) -> "Config":
-    """The config a Pi runs on when ``config_path`` doesn't load: its
-    settings taken from the last good copy or their defaults, or the last
-    good copy whole. Raises ``error`` when nothing loads."""
+    """The config a Pi runs on when ``config_path`` doesn't load: first
+    only its broken settings replaced (from the last good copy, else their
+    defaults), every other setting as the file has it; failing that, the
+    last good copy whole. Raises ``error`` when nothing loads."""
     doc = _read_toml(config_path)
     good = _read_toml(_last_good_path(config_path))
-    for what, candidate, keys in _repairs(doc, good):
+    if doc is not None:
+        broken = _broken_settings(doc)
+        fixed = _repaired(config_path, doc, good, broken) if broken else None
+        if fixed is not None:
+            log.error("config: %s doesn't load (%s); running on it with %s, and leaving the "
+                      "file as it is", config_path, error, _describe_repair(fixed[1]))
+            return fixed[0]
+    if good is not None:
         try:
-            cfg = Config.from_toml(candidate)
-        except Exception:  # noqa: BLE001 - not this one; try the next
-            continue
-        log.error("config: %s doesn't load (%s); running on %s%s, and leaving the file as it is",
-                  config_path, error, what, f" for {', '.join(keys)}" if keys else "")
+            cfg = Config.from_toml(good)
+        except Exception:  # noqa: BLE001 - nothing left to run on
+            raise error from None
+        log.error("config: %s doesn't load (%s); running on the last good config, and leaving "
+                  "the file as it is", config_path, error)
         return cfg
     raise error
 
 
 def _prefer_last_good(config_path: Path, cfg: "Config") -> "Config":
-    """A Pi config that loaded: kept as the last good copy when nothing in
-    it was ignored; when something was (a value it can't use, on its
-    default now), the settings the last good copy holds otherwise are taken
-    from it, if that makes it whole."""
+    """A Pi config that loaded. Nothing ignored: it is the last good copy
+    now. A setting ignored (a value it can't use): only the broken
+    settings are replaced, from the last good copy, else their defaults;
+    every other setting, a dashboard change since the copy included, stays
+    as config.toml has it."""
     if not cfg.settings_ignored:
         _save_last_good(config_path)
         return cfg
     doc = _read_toml(config_path)
-    good = _read_toml(_last_good_path(config_path))
-    if doc is None or good is None:
+    if doc is None:
         return cfg
-    changed = [k for k in _settings_present(doc) if _value_of(doc, k) != _value_of(good, k)]
-    if not changed:
+    broken = _broken_settings(doc)
+    if not broken:
         return cfg
-    try:
-        repaired = Config.from_toml(_with_settings_from(doc, good, changed))
-    except Exception:  # noqa: BLE001 - the config as it loaded, then
+    fixed = _repaired(config_path, doc, _read_toml(_last_good_path(config_path)), broken)
+    if fixed is None:
         return cfg
-    if repaired.settings_ignored:
-        return cfg
-    log.error("config: %s holds settings this room can't use (%s); running on the last good "
-              "config's value for %s", config_path, "; ".join(cfg.settings_ignored), ", ".join(changed))
-    return repaired
+    log.error("config: %s holds settings this room can't use (%s); running with %s",
+              config_path, "; ".join(cfg.settings_ignored), _describe_repair(fixed[1]))
+    return fixed[0]
 
 
-def _save_last_good(config_path: Path) -> None:
-    """Copy ``config_path`` to the last good copy beside it, when they
-    differ. Best-effort: the room runs either way."""
+def _save_last_good(config_path: Path, data: bytes | None = None) -> None:
+    """Keep ``data`` (default: the file at ``config_path``) as the last good
+    copy beside it, when they differ. Best-effort: the room runs either
+    way."""
     path = Path(config_path)
     good = _last_good_path(path)
     try:
-        data = path.read_bytes()
+        if data is None:
+            data = path.read_bytes()
         try:
             if good.read_bytes() == data:
                 return

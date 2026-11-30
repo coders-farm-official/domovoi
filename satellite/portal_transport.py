@@ -52,8 +52,9 @@ PORTAL_PORT = 80
 # needed, and loopback reaches it from code on the device itself (security
 # review round 7, R7-SATROOT-1). So the handler answers only a request that
 # arrived on the setup network's own address (the transport's ``ip``,
-# PORTAL_IP on a device) and closes every other connection unanswered:
-# see :func:`_arrived_on_setup_network`.
+# PORTAL_IP on a device) from another device on that network's /24, and
+# closes every other connection unanswered: see
+# :func:`_arrived_on_setup_network`.
 BIND_HOST = "0.0.0.0"
 AP_CONNECTION = "domovoi-setup"
 
@@ -872,17 +873,39 @@ class PortalTransport:
         self._queue.put(payload)
 
 
-def _arrived_on_setup_network(connection: Any, ip: str) -> bool:
-    """Whether a connection reached the portal on the setup network's own
-    address ``ip``: its LOCAL (server-side) address, not the peer's, which
-    is what tells the hotspot apart from a network cable or loopback on a
-    socket bound to every interface. Anything that can't be read is no."""
+def _arrived_on_setup_network(connection: Any, ip: str, peer: Any = None) -> bool:
+    """Whether a connection came over the setup network: it reached the
+    portal on the setup network's own address ``ip`` (the LOCAL,
+    server-side address), AND it came from another device on that
+    network's /24 (``peer``, the client's address).
+
+    Both, because Linux takes a packet for 192.168.4.1 on any interface:
+    a host on the house LAN that routes 192.168.4.1 through the Pi's cable
+    address arrives with that local address too. Its own address is not
+    in 192.168.4.0/24, though, and a host whose address is could not get
+    the replies back over the cable (the Pi sends them over the hotspot),
+    so the peer rule closes that. Code on the device itself, which reaches
+    192.168.4.1 from 192.168.4.1 or from loopback, is refused as well:
+    nothing on the device posts the form. Anything that can't be read is
+    no (security review round 7, R7-SATROOT-1)."""
+    import ipaddress
+
     try:
         local = connection.getsockname()
     except (OSError, AttributeError):
         return False
     host = local[0] if isinstance(local, tuple) and local else local
-    return isinstance(host, str) and host == ip
+    if not isinstance(host, str) or host != ip:
+        return False
+    other = peer[0] if isinstance(peer, tuple) and peer else peer
+    if not isinstance(other, str):
+        return False
+    try:
+        address = ipaddress.ip_address(other)
+        network = ipaddress.ip_network(f"{ip}/24", strict=False)
+    except ValueError:
+        return False
+    return address in network and address != ipaddress.ip_address(ip)
 
 
 def _make_handler(transport: PortalTransport):
@@ -912,7 +935,7 @@ def _make_handler(transport: PortalTransport):
             # cable (the house LAN, no setup key needed) or loopback gets
             # no form, no approval code and no answer at all. Checked
             # before a byte of the request is read.
-            if not _arrived_on_setup_network(self.connection, transport.ip):
+            if not _arrived_on_setup_network(self.connection, transport.ip, self.client_address):
                 self.close_connection = True
                 try:
                     local = self.connection.getsockname()[0]

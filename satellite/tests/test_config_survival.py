@@ -113,7 +113,11 @@ def test_with_no_good_copy_the_broken_settings_go_back_to_their_defaults(tmp_pat
     assert cfg.wake_ack_mode in client.ACK_MODES and cfg.log_level == "INFO"
     assert cfg.wake_threshold == 0.6                 # the good settings are kept
     assert cfg.room_id == "kitchen"
-    assert not (tmp_path / "config.toml.good").exists()
+    # The repaired config is the good copy now: the broken lines left out,
+    # everything else as the file has it.
+    good = (tmp_path / "config.toml.good").read_text(encoding="utf-8")
+    assert "threshold = 0.6" in good and "fanfare" not in good and 'level = "x"' not in good
+    assert path.read_text(encoding="utf-8").count("fanfare") == 1     # the file is untouched
 
 
 def test_a_clean_start_keeps_a_good_copy_and_a_broken_file_runs_on_it(tmp_path, started):
@@ -134,6 +138,30 @@ def test_an_invalid_value_that_loads_takes_the_good_copy_s_value(tmp_path, start
     path.write_text(PI + '[log]\nlevel = "x"\n', encoding="utf-8")
     cfg = started(path)
     assert cfg.log_level == "WARNING" and cfg.settings_ignored == ()
+
+
+def test_only_the_broken_setting_comes_from_the_good_copy(tmp_path, started):
+    """Review of the first cut: every setting that differed from the copy
+    was taken back, and the copy never refreshed while anything stayed
+    ignored, so each later dashboard change reverted at every restart."""
+    # "Speaker", not this board's default "Array": the card must visibly
+    # come from the copy.
+    path = _write(tmp_path, '[wake]\nthreshold = 0.5\n[audio]\noutput_mixer_card = "Speaker"\n')
+    started(path)
+    good = tmp_path / "config.toml.good"
+    assert "threshold = 0.5" in good.read_text(encoding="utf-8")
+    # A dashboard change since (0.8), and a mixer card the room can't use.
+    path.write_text(PI + '[wake]\nthreshold = 0.8\n[audio]\noutput_mixer_card = "0 -D file"\n',
+                    encoding="utf-8")
+    assert client.Config.load(path).settings_ignored        # loads, the card ignored
+    cfg = started(path)
+    assert cfg.wake_threshold == 0.8                        # the change stays
+    assert cfg.output_mixer_card == "Speaker"               # the card from the copy
+    assert cfg.settings_ignored == ()
+    # The copy is refreshed from what runs, so the next restart keeps 0.8.
+    text = good.read_text(encoding="utf-8")
+    assert "threshold = 0.8" in text and 'output_mixer_card = "Speaker"' in text
+    assert started(path).wake_threshold == 0.8
 
 
 def test_a_file_that_is_not_toml_runs_on_the_good_copy(tmp_path, started):
