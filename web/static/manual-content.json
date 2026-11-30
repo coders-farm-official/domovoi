@@ -1257,7 +1257,7 @@
        "text": "\"I'm set up for home commands\" or \"I can't look that up with AI turned off\": AI chat and questions are off for your home. Commands still work. See [When AI is off](node:ai-off)."
       },
       {
-       "text": "\"My question-answering model isn't installed yet\": AI is on but its model hasn't been downloaded. An admin can download it in [Settings → Chat & AI → Models](route:settings/models)."
+       "text": "\"The AI for answering questions isn't installed yet\": AI is on but its model hasn't been downloaded. An admin can download it in [Settings → Chat & AI → Models](route:settings/models)."
       },
       {
        "text": "\"My search helper isn't running\": ask whoever set up Domovoi."
@@ -3543,11 +3543,11 @@
        "only": "app"
       },
       {
-       "text": "[Photos](route:photos) shows every photo and video, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". A video found by a moment opens there. A description reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos); until it has looked at some, Photos says so.",
+       "text": "[Photos](route:photos) shows every photo and video, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". A video found by a moment opens there. A description reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos). Photos lists them all straight away; a tile it hasn't looked at yet says so, and descriptions, places and people fill in as it goes.",
        "only": "dashboard"
       },
       {
-       "text": "Tap a photo, or a video's **Info** button (on its tile or in the player), for everything Domovoi knows about it: the file's name, folder and size, when it was taken, the place (with **Use photo locations** on), the people in it (with **Recognize faces** on, not on a shared screen), whether it has been looked at yet and with which model, and for a video what its frames might show, what is said in it and a summary. Tap a time to play the video from there.",
+       "text": "Tap a photo, or a video's **Info** button (on its tile in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's name, folder and size, when it was taken, the place (with **Use photo locations** on), the people in it (with **Recognize faces** on, not on a shared screen), whether it has been looked at yet and with which model, and for a video what its frames might show, what is said in it and a summary. Tap a time to play the video from there.",
        "only": "dashboard"
       },
       {
@@ -6148,7 +6148,7 @@
        "text": "**Every satellite is offline**: see [Restarting](node:restart)."
       },
       {
-       "text": "**\"Just a moment, I'm waking up my language model\"**: normal once after a restart."
+       "text": "**\"One moment\" or \"Just a moment, I'm getting ready\"**: the answer is taking a few seconds to start. Normal now and then, and once after a restart."
       },
       {
        "text": "**\"I'm set up for home commands\"**: AI chat and questions are off. See [When AI is off](node:ai-off)."

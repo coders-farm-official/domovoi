@@ -53,9 +53,8 @@ log = logging.getLogger(__name__)
 # drop-in") match, and the start regex requires the explicit "drop in on" /
 # "connect me to" lead-in so it can't poach "play X" / "call mom".
 # "Drop into the dining room" is how Whisper often writes "drop in to": it
-# used to miss this path and wait on the tool model (a cold one said "I'm
-# waking up my language model" first), for an answer this handler gives
-# deterministically.
+# used to miss this path and wait on the tool model (a cold one said an
+# interim line first), for an answer this handler gives deterministically.
 _START_RE = re.compile(
     r"^(?:drop[- ]?in (?:on|to)|drop[- ]?into|connect me (?:to|with)) (?P<room>.+)$"
 )

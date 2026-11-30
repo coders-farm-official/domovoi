@@ -133,16 +133,20 @@ class Context(BaseModel):
     # another. None everywhere else. Typed Any and shared across the
     # router's shallow copies, like `timings`.
     history_entry: Any = None
-    # ``async (text) -> None`` that speaks a short line on the satellite
+    # ``async (text) -> bool`` that speaks a short line on the satellite
     # right away, as the start of this turn's reply, while a slow stage is
-    # still running — the router uses it to say the language model is
-    # waking up before a cold model load. Said at most once per turn; the
-    # reply's own audio follows in the same response. The streaming layer
-    # stamps it on a voice turn; None everywhere else (the line is simply
-    # not said).
+    # still running ("One moment." while a model is slow to answer). Said
+    # at most once per turn; the reply's own audio follows in the same
+    # response. The streaming layer stamps it on a voice turn; None
+    # everywhere else (the line is simply not said). Called through
+    # domovoi/interim.py, which holds the rules every such line follows.
     speak_interim: Any = None
+    # When routing of this voice turn began (time.monotonic()): no interim
+    # line is said before the turn is interim.INTERIM_AFTER_SEC old. None
+    # when unknown; the wait is then counted from where it starts.
+    turn_started: float | None = None
     # What ``speak_interim`` actually said this turn, in order (the
-    # cold-start notice). The room's history lists everything a room says,
+    # interim line). The room's history lists everything a room says,
     # so the turn's conversation_log row carries these before the reply
     # (router.heard_text; S2-16). Shared across the router's shallow copies.
     interim_said: list[str] = Field(default_factory=list)

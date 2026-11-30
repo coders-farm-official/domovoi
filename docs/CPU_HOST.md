@@ -677,14 +677,22 @@ warm one. The router prompt is read again at every boot and after a plugin
 is installed, enabled, disabled or removed even when the models are
 already loaded: a deploy that changed a tool's schema would otherwise leave
 the whole ~3.4k-token prompt (~45 s here) to the next routed question. When a question does find a model unloaded anyway (Ollama
-restarted, or another model pushed it out of memory), the satellite says
-"Just a moment, I'm waking up my language model." (`ollama_cold_start_notice`)
-and that call gets `ollama_load_timeout_sec` (300 s) instead of the ordinary
+restarted, or another model pushed it out of memory; Ollama's `/api/ps`
+doesn't list it), that call gets `ollama_load_timeout_sec` (300 s) instead of the ordinary
 `ollama_timeout_sec`, so a slow load never ends in "my language model isn't
 answering". A model that isn't installed at all (Ollama's `/api/tags` doesn't
 list it: never downloaded, or deleted) is never "woken": the router model is
-skipped, and a question hears "My question-answering model isn't installed
+skipped, and a question hears "The AI for answering questions isn't installed
 yet — an admin can add it in Settings, Models."
+
+A spoken question that has waited about 3 seconds from the start of
+routing with no word of the answer yet hears one short line, once per
+question (`ollama_cold_start_notice`, on by default; `domovoi/interim.py`):
+"Just a moment, I'm getting ready." when `/api/ps` showed the model wasn't
+loaded, "One moment." when it was (a long prefill, a busy CPU) or when
+Ollama couldn't be asked. An answer that starts sooner hears nothing first.
+Commands answered on a fast path (timers, music, announcements) never wait
+on a model and never hear it; typed and away chat show nothing for it.
 
 The lightest box of all runs no language model: **AI chat and questions**
 off (Settings → Chat & AI → Models, `AI_FEATURES=false`, or No at the installers'

@@ -224,7 +224,7 @@ const SttEngineCard = ({ stt, onSet, hostKind }) => {
   else if (!useHost) line = 'Off: this Mac’s processor hears every turn (a little slower).';
   else if (e.active === 'host') line = 'On: turns are heard on this Mac’s graphics chip.'
     + (e.shares_gpu && e.local_standby
-      ? ' While the language model is answering, a request is heard on the processor instead, so it doesn’t wait.' : '')
+      ? ' While the AI is answering, a request is heard on the processor instead, so it doesn’t wait.' : '')
     + (e.local_standby ? '' : ' The processor’s backup didn’t load, so there is no fallback.');
   else line = 'On, but the speech service isn’t answering: this Mac’s processor hears the turns until it does.';
   const run = async (v) => { setBusy(true); try { await onSet(v); } finally { setBusy(false); } };
@@ -529,7 +529,7 @@ const PullJob = ({ j, onCancel }) => {
         <span className="mono" style={{ fontSize: 13, fontWeight: 500, flex: 1 }}>{j.model}</span>
         <Pill tone={tone} live={active}>{j.status}</Pill>
         {j.pct != null && <span className="mono" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{j.pct}%</span>}
-        {active && <IconButton name="x" title="cancel pull" onClick={() => onCancel(j)}/>}
+        {active && <IconButton name="x" aria-label="cancel pull" title="cancel pull" onClick={() => onCancel(j)}/>}
       </div>
       {active && _bar(j.pct, 'brand')}
       <div style={{ fontSize: 11, color: j.status === 'failed' ? 'var(--err-ink)' : 'var(--fg-faint)' }}>

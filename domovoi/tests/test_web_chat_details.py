@@ -58,7 +58,7 @@ CASES = {
         "role": "assistant", "error": "whatever the server said", "model": "qwen2.5vl:7b",
         "stats": {"model_role": "vision", "error_code": "vision_model_missing"}}]},
     "err_live": {"call": "errorView", "args": [{
-        "role": "assistant", "error": "Domovoi couldn't reach its language model.",
+        "role": "assistant", "error": "Domovoi couldn't reach its AI.",
         "error_code": "model_unreachable"}]},
     "err_missing": {"call": "errorView", "args": [{
         "role": "assistant", "error": "The model m isn't installed.", "stats": {"error_code": "model_missing"}}]},
@@ -231,7 +231,7 @@ def test_coded_errors_read_plainly(out) -> None:
         "code": "vision_model_missing", "models": True,
     }
     assert out["err_live"] == {
-        "text": "Domovoi couldn't reach its language model.", "code": "model_unreachable", "models": False,
+        "text": "Domovoi couldn't reach its AI.", "code": "model_unreachable", "models": False,
     }
     assert out["err_missing"]["models"] is True
     assert out["err_uncoded"] == {"text": "Failed to fetch", "code": None, "models": False}

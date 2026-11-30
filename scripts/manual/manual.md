@@ -273,7 +273,7 @@ household allows the internet.
 - "I'm set up for home commands" or "I can't look that up with AI turned
   off": AI chat and questions are off for your home. Commands still work.
   See [When AI is off](#node:ai-off).
-- "My question-answering model isn't installed yet": AI is on but its
+- "The AI for answering questions isn't installed yet": AI is on but its
   model hasn't been downloaded. An admin can download it in [Settings →
   Chat & AI → Models](#settings/models).
 - "My search helper isn't running": ask whoever set up Domovoi.
@@ -1379,10 +1379,11 @@ Podcasts, Audiobooks, and plugged-in drives.
   there. A description reads "Might show: …": it's a computer's guess,
   sometimes wrong. Domovoi looks at your photos on this server, at night,
   once **Understand photos and videos** is on in
-  [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos);
-  until it has looked at some, Photos says so.
+  [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos).
+  Photos lists them all straight away; a tile it hasn't looked at yet
+  says so, and descriptions, places and people fill in as it goes.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
-  or in the player), for everything Domovoi knows about it: the file's
+  in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo
   locations** on), the people in it (with **Recognize faces** on, not on
   a shared screen), whether it has been looked at yet and with which
@@ -2610,8 +2611,9 @@ off](#node:ai-off).
 - **Something needs attention on Home**: it opens [Health](#node:health).
 - **A room doesn't answer**: see [Your rooms](#node:rooms).
 - **Every satellite is offline**: see [Restarting](#node:restart).
-- **"Just a moment, I'm waking up my language model"**: normal once after
-  a restart.
+- **"One moment" or "Just a moment, I'm getting ready"**: the answer is
+  taking a few seconds to start. Normal now and then, and once after a
+  restart.
 - **"I'm set up for home commands"**: AI chat and questions are off. See
   [When AI is off](#node:ai-off).
 - **The dashboard looks old after an update**: reload the page once.

@@ -2728,7 +2728,7 @@ const SatDrawer = ({ s, sats, onClose, fire, refresh }) => {
           {s.status !== 'online' && s.battery && s.battery.probably_out && (
             <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>probably out of battery</span>
           )}
-          <div style={{ marginLeft: 'auto' }}><IconButton name="x" onClick={onClose}/></div>
+          <div style={{ marginLeft: 'auto' }}><IconButton name="x" aria-label="close" title="close" onClick={onClose}/></div>
         </div>
         <Tabs tabs={tabs} value={tab} onChange={setTab} padX={16}/>
         {/* Its own scroller: a table header sticks to this edge, not to .main's padding. */}
@@ -4474,7 +4474,7 @@ const RoomHearLinks = ({ room, rooms, admin, fire, refresh }) => {
         : linked.map(other => (
           <div key={other} className="room-hear-link" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32 }}>
             <span style={{ flex: 1 }}>{nameOf(other)}</span>
-            {admin && <IconButton name="x" title={`Remove the ${nameOf(other)}`} onClick={() => remove(other)}/>}
+            {admin && <IconButton name="x" aria-label={`Remove the ${nameOf(other)}`} title={`Remove the ${nameOf(other)}`} onClick={() => remove(other)}/>}
           </div>
         ))}
       {admin && adding && (
@@ -4567,7 +4567,7 @@ const RoomDrawer = ({ room, rooms, sats, admin, onClose, onOpenSatellite, onAddS
               </span>
               {admin && <IconButton name="pencil" title="Rename room"
                                     onClick={() => { setName(room.name); setRenaming(true); }}/>}
-              <div style={{ marginLeft: 'auto' }}><IconButton name="x" onClick={onClose}/></div>
+              <div style={{ marginLeft: 'auto' }}><IconButton name="x" aria-label="close" title="close" onClick={onClose}/></div>
             </>
           )}
         </div>

@@ -552,7 +552,7 @@ const Drawer = ({ track, rooms, onClose, onDelete, onEdit, onPlayInRoom, onQueue
                       display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
         <div style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)' }}>
           <div className="eyebrow">track · #{track.id}</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div style={{ padding: 16, display: 'flex', gap: 14, alignItems: 'center', borderBottom: '1px solid var(--border-soft)' }}>
           <CoverArt src={libraryCoverUrl(track.id, track.cover_v, 72)} size={72}/>
@@ -986,7 +986,7 @@ const ArtistDrawer = ({ artist, rooms, onClose, onPlayTracks, onQueueTracksInRoo
                       display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)' }}>
           <div className="eyebrow">artist</div>
-          <IconButton name="x" onClick={onClose} title="close"/>
+          <IconButton name="x" aria-label="close" onClick={onClose} title="close"/>
         </div>
         <div style={{ padding: 16, display: 'flex', gap: 14, alignItems: 'center', borderBottom: '1px solid var(--border-soft)' }}>
           <CoverArt src={artist.cover_track_id != null ? libraryCoverUrl(artist.cover_track_id, undefined, 56) : null} size={56}/>
@@ -1261,7 +1261,7 @@ const GenreDrawer = ({ genre, rooms, onClose, onPlayTracks, onQueueTracksInRoom,
                       display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)' }}>
           <div className="eyebrow">genre</div>
-          <IconButton name="x" onClick={onClose} title="close"/>
+          <IconButton name="x" aria-label="close" onClick={onClose} title="close"/>
         </div>
         <div style={{ padding: 16, borderBottom: '1px solid var(--border-soft)' }}>
           <div style={{ fontSize: 16, fontWeight: 600 }}>{genre.name}</div>
@@ -1989,7 +1989,7 @@ const QueueTab = ({ rooms, nowPlaying, npError, npLoading = false, fire, room: p
                                 onClick={() => banGuest(item)}/>
                   )}
                   {canRemove && (
-                    <IconButton name="x" title="remove from queue" disabled={busy}
+                    <IconButton name="x" aria-label="remove from queue" title="remove from queue" disabled={busy}
                                 onClick={() => removeItem(item)}/>
                   )}
                 </span>
@@ -2246,7 +2246,7 @@ const PlaylistDrawer = ({ playlist, rooms, onClose, onPlay, onShuffle, onBrowser
                       display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border)' }}>
           <div className="eyebrow">{playlist.is_virtual ? 'virtual' : playlist.imported ? 'from your music files' : 'playlist'} · #{playlist.id}</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div style={{ padding: 16, display: 'flex', gap: 14, alignItems: 'center', borderBottom: '1px solid var(--border-soft)' }}>
           <PlaylistCover playlist={playlist} size={56}/>
@@ -2335,7 +2335,7 @@ const PlaylistDrawer = ({ playlist, rooms, onClose, onPlay, onShuffle, onBrowser
                   )}
                   <MusicSongMenu track={t} fire={fire}/>
                   {!playlist.imported ? (
-                    <IconButton name="x"
+                    <IconButton name="x" aria-label="remove from playlist"
                                 onClick={() => onRemoveTrack(playlist, t).then(refresh)}
                                 title="remove from playlist"/>
                   ) : <span/>}
@@ -2433,7 +2433,7 @@ const LibraryAddDrawer = ({ track, onClose, fire, onMutated }) => {
             <div style={{ fontSize: 13, fontWeight: 500, marginTop: 2 }}>{track.title || 'track'}</div>
             <div className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{track.artist || ''}</div>
           </div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>

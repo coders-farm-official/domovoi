@@ -666,16 +666,16 @@ def _plain(code: str, model: str, role: str) -> tuple[str, str]:
             f"in {_SETTINGS_MODELS}."
         ),
         ERR_UNREACHABLE: (
-            "Domovoi couldn't reach its language model. It may be restarting; "
+            "Domovoi couldn't reach its AI. It may be restarting; "
             "try again in a minute."
         ),
         ERR_TIMEOUT: (
-            "The language model took too long to respond. It may still be loading; "
+            "The AI took too long to answer. It may still be starting up; "
             "try again in a minute."
         ),
         ERR_EMPTY: "The model returned an empty answer. Try again, or ask it another way.",
     }.get(code, (
-        "The language model couldn't answer this message. Try again; if it keeps "
+        "The AI couldn't answer this message. Try again; if it keeps "
         "happening, an admin can find the reason in the server log."
     ))
 

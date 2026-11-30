@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import functools
 import logging
 import re
@@ -11,7 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import ai_features, asking, loud_room, registered_values
+from domovoi import ai_features, asking, interim, loud_room, registered_values
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
 from domovoi.config import settings
@@ -72,7 +71,7 @@ _VOLATILE_SUBJECT_FALLBACK = {
 # what's broken, then what still works, so the user can tell a dead
 # language model from a dead satellite.
 _LLM_UNREACHABLE_TEXT = (
-    "My language model isn't answering right now — timers, music and "
+    "The AI isn't answering right now — timers, music and "
     "the clock still work."
 )
 
@@ -92,47 +91,52 @@ _ONLINE_CHECK_OFFER = "Should I check that online?"
 #: handler or plugin name and no exception text, which go to the log.
 TURN_FAILED_TEXT = "Sorry, that didn't work."
 
-# Said the moment a voice turn needs a model Ollama hasn't loaded, so the
-# room isn't silent through the load (~54 s on an all-CPU host).
-_COLD_START_TEXT = "Just a moment, I'm waking up my language model."
+# Said when a voice turn has waited interim.INTERIM_AFTER_SEC for a model's
+# answer: "getting ready" only when the model wasn't loaded (a load is ~54 s
+# on an all-CPU host), "one moment" when it was or that couldn't be told.
+_COLD_START_TEXT = interim.COLD_TEXT
+_SLOW_ANSWER_TEXT = interim.SLOW_TEXT
 
 # Said when the question-answering model isn't installed at all (never
 # downloaded — an install that said no to AI and was switched on later
-# without the download — or deleted in Settings). Not "waking up", which
+# without the download — or deleted in Settings). Not "getting ready", which
 # would be untrue, and not the outage line: Ollama is fine, the model isn't
 # there, and the words say where to get it.
 _QA_MODEL_MISSING_TEXT = (
-    "My question-answering model isn't installed yet — an admin can add it "
+    "The AI for answering questions isn't installed yet — an admin can add it "
     "in Settings, Models. Timers, music and the clock still work."
 )
 
 
-async def _ready_for(client, ctx: Context, role: str):
+async def _ready_for(client, ctx: Context, role: str) -> tuple[Any, str]:
     """The Ollama client to use for the ``role`` ("tool" or "qa") model on
-    this turn, or None when that model isn't installed at all.
+    this turn — None when that model isn't installed at all — and whether
+    it was loaded when asked: ``interim.COLD``, ``interim.WARM`` or
+    ``interim.UNKNOWN`` (Ollama couldn't be asked, or the client can't
+    tell). Nothing is said here: the line, if any, comes only once the
+    call has kept the room waiting (:func:`_waiting_for_model`), and its
+    words follow this answer.
 
-    When the model isn't loaded, this is a cold start, not an outage: say
-    so in the room (``ctx.speak_interim``, once per turn, if
-    ``ollama_cold_start_notice``), and hand back the client's cold-start
-    twin, whose read timeout covers a model load — the ordinary timeout
-    could otherwise end a slow load in "my language model isn't
-    answering". Before saying so it asks whether the model is there at all
+    A model that isn't loaded is a cold start, not an outage: the client's
+    cold-start twin comes back, whose read timeout covers a model load —
+    the ordinary timeout could otherwise end a slow load in the outage
+    line. Before that it asks whether the model is there at all
     (``missing_models``, Ollama's ``/api/tags``): a model that was never
-    downloaded can't be woken, so nothing is said and None comes back — the
-    caller skips the call, or says that the model isn't installed. Clients
-    without the cold-start API (the stub, test fakes) are returned as they
-    are; so is every client when Ollama can't be asked what's loaded, which
-    is not a cold start."""
+    downloaded can't be loaded, so None comes back — the caller skips the
+    call, or says that the model isn't installed. Clients without the
+    cold-start API (the stub, test fakes) are returned as they are."""
     check = getattr(client, "cold_models", None)
     if check is None:
-        return client
+        return client, interim.UNKNOWN
     try:
         cold = await check(role)
     except Exception as e:  # noqa: BLE001 — never let the probe fail a turn
         log.debug("cold-model check failed: %s", e)
-        return client
+        return client, interim.UNKNOWN
+    if cold is None:
+        return client, interim.UNKNOWN
     if not cold:
-        return client
+        return client, interim.WARM
     missing_check = getattr(client, "missing_models", None)
     if missing_check is not None:
         try:
@@ -143,65 +147,36 @@ async def _ready_for(client, ctx: Context, role: str):
         if missing:
             log.warning(
                 "room=%s: the %s model %s isn't installed in Ollama — not "
-                "waking it (Settings → Chat & AI → Models installs it)",
+                "loading it (Settings → Chat & AI → Models installs it)",
                 ctx.room_id, role, ", ".join(missing),
             )
-            return None
+            return None, interim.UNKNOWN
     log.info(
         "cold start in room=%s: %s not loaded in Ollama — loading it for this turn",
         ctx.room_id, ", ".join(cold),
     )
-    speak = getattr(ctx, "speak_interim", None)
-    if speak is not None and settings.ollama_cold_start_notice:
-        if await _still_cold_after_grace(check, role):
-            try:
-                spoke = await speak(_COLD_START_TEXT)
-            except Exception as e:  # noqa: BLE001
-                log.warning("cold-start notice failed: %s", e)
-                spoke = False
-            # Said in the room, so listed in its history (S2-16).
-            if spoke is True and isinstance(getattr(ctx, "interim_said", None), list):
-                ctx.interim_said.append(_COLD_START_TEXT)
-        else:
-            log.info("room=%s: the model came up within %.1f s; no cold-start notice",
-                     ctx.room_id, COLD_NOTICE_GRACE_SEC)
     twin = getattr(client, "for_cold_start", None)
-    return twin() if callable(twin) else client
+    return (twin() if callable(twin) else client), interim.COLD
 
 
-#: How long a model reported not loaded may take to come up before the
-#: room says it is waking it (S2-16): the warm-up after a restart is often
-#: seconds from done when the first question comes, and the notice (about
-#: three seconds of speech) then only delays an answer that was nearly
-#: there. Looked at every COLD_NOTICE_POLL_SEC within it.
-COLD_NOTICE_GRACE_SEC = 1.5
-COLD_NOTICE_POLL_SEC = 0.5
+def _model_wait_line(warmth: str) -> str:
+    """What a voice turn says once it has waited interim.INTERIM_AFTER_SEC
+    for a model's answer ("" when ``ollama_cold_start_notice`` is off)."""
+    if not settings.ollama_cold_start_notice:
+        return ""
+    return interim.line_for(warmth)
 
 
-async def _still_cold_after_grace(check, role: str) -> bool:
-    """True when ``role``'s model is still not loaded after
-    :data:`COLD_NOTICE_GRACE_SEC` (or Ollama stops answering the question:
-    then the notice is said, as before)."""
-    loop = asyncio.get_running_loop()
-    end = loop.time() + COLD_NOTICE_GRACE_SEC
-    while True:
-        left = end - loop.time()
-        if left <= 0:
-            return True
-        await asyncio.sleep(min(COLD_NOTICE_POLL_SEC, left))
-        try:
-            cold = await check(role)
-        except Exception:  # noqa: BLE001
-            return True
-        if cold is None:
-            return True
-        if not cold:
-            return False
+async def _waiting_for_model(ctx: Context, warmth: str, call: Any) -> Any:
+    """Await a model ``call`` on this turn; when the room has waited
+    interim.INTERIM_AFTER_SEC with no answer, say the line for ``warmth``
+    first (once per turn, voice turns only: domovoi/interim.py)."""
+    return await interim.while_waiting(ctx, call, _model_wait_line(warmth))
 
 
 def heard_text(ctx: Any, text: str) -> str:
-    """What the room said this turn: the interim lines it spoke first (the
-    cold-start notice), then the reply — what the room's history lists
+    """What the room said this turn: the interim line it spoke first
+    (domovoi/interim.py), then the reply — what the room's history lists
     (S2-16). Just the reply when nothing came before it."""
     said = [s for s in (getattr(ctx, "interim_said", None) or []) if isinstance(s, str) and s]
     if not said:
@@ -1753,12 +1728,14 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # whatever the TV said after it. (A long one that ended on a pause does.)
     if not answers_without_tools(transcript) and not ctx.capped_capture and not weather_plugin_failed:
         tool_schemas = offered_tool_schemas(transcript)
-        tool_client = await _ready_for(ollama_client, ctx, "tool")
+        tool_client, warmth = await _ready_for(ollama_client, ctx, "tool")
         # None: the router model isn't installed — the Q&A model below
-        # answers instead, with no "waking up" first.
+        # answers instead.
         if tool_client is not None:
             ollama_client = tool_client
-            tool_call = await ollama_client.route(intent.transcript, tool_schemas)
+            tool_call = await _waiting_for_model(
+                ctx, warmth, ollama_client.route(intent.transcript, tool_schemas),
+            )
     if tool_call is not None:
         handler = HANDLER_BY_NAME.get(tool_call.get("handler", ""))
         if handler is not None and not any(
@@ -1918,15 +1895,15 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # (domovoi/overheard.py), so it answers as a plain question below.
     if category is not None and category in VOLATILE_CATEGORIES and not ctx.long_capture:
         if ctx.online:
-            qa_client = await _ready_for(ollama_client, ctx, "qa")
+            qa_client, warmth = await _ready_for(ollama_client, ctx, "qa")
             if qa_client is None:
                 # No model to name the subject: the category's own phrase.
                 subj = SearchSubject(subject="", refined_query=intent.transcript)
             else:
                 ollama_client = qa_client
-                subj = await ollama_client.extract_search_subject(
+                subj = await _waiting_for_model(ctx, warmth, ollama_client.extract_search_subject(
                     intent.transcript, history=history,
-                )
+                ))
             phrase = (subj.subject or "").strip() or _VOLATILE_SUBJECT_FALLBACK.get(
                 category, "that"
             )
@@ -2057,7 +2034,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # asked — the client's own flag or an answer that says in so many
     # words that it may be out of date. Suppressed offline because we
     # can't actually run the search.
-    qa_client = await _ready_for(ollama_client, ctx, "qa")
+    qa_client, warmth = await _ready_for(ollama_client, ctx, "qa")
     if qa_client is None:
         response = Response(
             text=_QA_MODEL_MISSING_TEXT,
@@ -2113,14 +2090,16 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             matched_handler=None,
             matched_path="qa",
             online=ctx.online,
-            qa_stream=StreamedQA(answer=spoken, finish=finish),
+            # The streaming layer waits for the first word and says this
+            # if the room has waited too long for it (domovoi/interim.py).
+            qa_stream=StreamedQA(answer=spoken, finish=finish, wait_line=_model_wait_line(warmth)),
         )
 
-    qa = await ollama_client.qa_with_uncertainty(
+    qa = await _waiting_for_model(ctx, warmth, ollama_client.qa_with_uncertainty(
         intent.transcript,
         history=history,
         profile_prefix=profile_prefix or None,
-    )
+    ))
     response, _rest = await finish_qa(session, qa=qa, latency_ms=_elapsed_ms, spoken="")
     return response
 

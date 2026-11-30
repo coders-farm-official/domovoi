@@ -8,6 +8,10 @@ MEDIA-UNDERSTANDING §6, §8, §9).
   most :data:`FRAMES_MAX` per page, :data:`FRAMES_DEFAULT` by default) and
   ``segments_from`` / ``segments_limit`` (its transcript, at most
   :data:`SEGMENTS_MAX` per page, :data:`SEGMENTS_DEFAULT` by default).
+* ``GET /api/media/items/details?library_id=&path=`` (same tier and
+  query): the same answer found by the file's library and path, for Media
+  ▸ Videos' Info button (its list names files, not catalogue rows); 404
+  when the catalogue hasn't got the file.
 
   Answers::
 
@@ -114,6 +118,28 @@ def _page(offset: int, limit: int, total: int) -> dict[str, Any]:
             "next": offset + limit if more else None}
 
 
+@router.get("/api/media/items/details", dependencies=[Depends(require_device_read)])
+async def media_item_details_by_path(
+    request: Request,
+    library_id: str = Query(..., min_length=1, max_length=200),
+    path: str = Query(..., min_length=1, max_length=4096),
+    frames_from: int = Query(0, ge=0, le=1_000_000),
+    frames_limit: int = Query(FRAMES_DEFAULT, ge=1, le=FRAMES_MAX),
+    segments_from: int = Query(0, ge=0, le=1_000_000),
+    segments_limit: int = Query(SEGMENTS_DEFAULT, ge=1, le=SEGMENTS_MAX),
+) -> dict[str, Any]:
+    """The same answer, found by the file's library and path (Media ▸
+    Videos, whose list names files, not catalogue rows). 404 when the
+    catalogue hasn't got it (understanding off, or not walked yet)."""
+    async with session_scope() as s:
+        item_id = (await s.execute(text(
+            "SELECT id FROM media_items WHERE library_id = :l AND rel_path = :p"),
+            {"l": library_id, "p": path.replace("\\", "/")})).scalar()
+    if item_id is None:
+        raise HTTPException(status_code=404, detail="not catalogued yet")
+    return await _details(int(item_id), request, frames_from, frames_limit, segments_from, segments_limit)
+
+
 @router.get("/api/media/items/{item_id}/details", dependencies=[Depends(require_device_read)])
 async def media_item_details(
     item_id: int,
@@ -123,6 +149,11 @@ async def media_item_details(
     segments_from: int = Query(0, ge=0, le=1_000_000),
     segments_limit: int = Query(SEGMENTS_DEFAULT, ge=1, le=SEGMENTS_MAX),
 ) -> dict[str, Any]:
+    return await _details(item_id, request, frames_from, frames_limit, segments_from, segments_limit)
+
+
+async def _details(item_id: int, request: Request, frames_from: int, frames_limit: int,
+                   segments_from: int, segments_limit: int) -> dict[str, Any]:
     async with session_scope() as s:
         m = (await s.execute(text(
             "SELECT id, library_id, rel_path, kind, size_bytes, mtime, taken_at, to_timestamp(mtime) AS file_time, "

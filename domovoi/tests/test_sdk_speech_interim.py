@@ -1,7 +1,7 @@
 """``sdk.speech.interim`` (SDK 1.20): a plugin's short line said in the room
-as the opening of the turn's reply, through the hook the core's cold-start
-notice uses (``Context.speak_interim``), and the music handler's "Still
-looking…" during a slow online search. No database."""
+as the opening of the turn's reply, through the one function the core's
+own "One moment." uses (domovoi/interim.py), and the music handler's
+"Still looking…" during a slow online search. No database."""
 
 from __future__ import annotations
 
@@ -184,10 +184,10 @@ async def test_a_plugin_with_several_handlers_is_labelled_by_its_slug(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_cold_start_default_is_unchanged(tts) -> None:
+async def test_the_core_line_is_labelled_interim(tts) -> None:
     ctx, sess = _voice_turn()
-    await ctx.speak_interim("Just a moment.")
-    assert sess.frames[0]["matched_handler"] == "cold_start"
+    await ctx.speak_interim("One moment.")
+    assert sess.frames[0]["matched_handler"] == "interim"
     assert sess.frames[0]["matched_path"] == "system"
 
 
@@ -226,11 +226,11 @@ class _SlowProvider:
 
 
 async def _play_through(monkeypatch, provider, ctx):
+    from domovoi import interim
     from domovoi.capabilities import CAPABILITIES, STREAMING_SEARCH_PROVIDER
-    from domovoi.handlers import music
     from domovoi.handlers.music import MusicHandler
 
-    monkeypatch.setattr(music, "STILL_LOOKING_AFTER_SEC", 0.05)
+    monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.05)
 
     async def _no_stamp(*a, **kw):
         return None

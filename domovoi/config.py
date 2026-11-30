@@ -501,12 +501,14 @@ class Settings(BaseSettings):
     # Read timeout (seconds) for a call to a model Ollama doesn't have
     # loaded yet: the load and the prompt prefill come before the first
     # byte, so the ordinary ollama_timeout_sec could cut a slow load off
-    # and turn it into "my language model isn't answering". Only used when
+    # and turn it into "the AI isn't answering". Only used when
     # /api/ps shows the model isn't loaded.
     ollama_load_timeout_sec: float = 300.0
-    # Say "Just a moment, I'm waking up my language model." on the
-    # satellite when a voice turn needs a model that isn't loaded, rather
-    # than leaving the room silent through the load.
+    # When a spoken question has waited about 3 s (interim.INTERIM_AFTER_SEC)
+    # with no word of the answer, say a short line on the satellite rather
+    # than leaving the room silent: "Just a moment, I'm getting ready." when
+    # the model wasn't loaded (Ollama's /api/ps), "One moment." otherwise.
+    # Once per turn. The name is kept from when it was only the cold line.
     ollama_cold_start_notice: bool = True
     # 1.5.0, noisy rooms (owner answer Q8): the XVF3800 DSP preset a
     # satellite is put on when it reports the array's own settings
@@ -776,7 +778,7 @@ class Settings(BaseSettings):
     # first sentence — so a slow but working model always answers, or fails
     # with its own error and fallback, first. Either is only the backstop
     # for a stage that never returns. The first reply frame (the reply, or
-    # the "waking up my language model" line) ends the limit; chat mode is
+    # the interim "One moment." line) ends the limit; chat mode is
     # outside it (Letta has its own timeout).
     voice_reply_timeout_sec: float = 150.0
     # A speech worker busy on one call for this long is stuck: no decode or

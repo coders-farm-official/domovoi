@@ -110,7 +110,7 @@ def test_drop_into_is_the_start_fast_path() -> None:
 
 def test_drop_into_never_reaches_the_tool_model() -> None:
     """Routed on the fast path: no tool model is asked, so a cold one can
-    never say "I'm waking up my language model" before the answer."""
+    never keep the room waiting for a line before the answer."""
     from domovoi.router import goes_to_the_tool_model, plan_route
 
     for said in ("Drop into the kitchen.", "Drop into the dining room."):

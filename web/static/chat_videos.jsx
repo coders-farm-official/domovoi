@@ -109,7 +109,7 @@ const ChatVideos = (() => {
       <div className="chat-doc-chip-row">
         <Icon name="film" size={14}/>
         <span className="chat-doc-name" title={item.name}>{item.name}</span>
-        {onRemove && <IconButton name="x" title={`remove ${item.name}`} onClick={onRemove}/>}
+        {onRemove && <IconButton name="x" aria-label={`remove ${item.name}`} title={`remove ${item.name}`} onClick={onRemove}/>}
       </div>
       {item.uploading ? (
         <React.Fragment>

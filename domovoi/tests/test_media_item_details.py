@@ -241,3 +241,43 @@ async def test_an_unanalysed_and_a_failed_item(dh) -> None:
     async with web_client() as c:
         d = (await _get(c, new)).json()
         assert d["understanding"]["on"] is False and d["name"] == "IMG_0001.jpg"
+
+
+@requires_db
+async def test_the_details_by_the_files_path(dh) -> None:
+    """Media ▸ Videos' Info button: its list names files, so the same
+    answer is found by library and path; 404 when not catalogued."""
+    from domovoi.tests.auth_testkit import HEADER, web_client
+
+    vid = await _item("clips/party night.mp4", kind="video", state="pending")
+    await _sw()
+    q = {"library_id": "core:pictures", "path": "clips/party night.mp4"}
+    async with web_client() as c:
+        h = {**c.headers, HEADER: "household"}
+        r = await c.get("/api/media/items/details", headers=h, params=q)
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["id"] == vid and d["kind"] == "video" and d["name"] == "party night.mp4"
+        assert d["analysis"]["state"] == "pending" and d["frames"] == []
+        # the same answer as by its id
+        assert d == (await _get(c, vid)).json()
+        r = await c.get("/api/media/items/details", headers=h,
+                        params={"library_id": "core:pictures", "path": "clips/nope.mp4"})
+        assert r.status_code == 404 and r.json()["detail"] == "not catalogued yet"
+        assert (await c.get("/api/media/items/details", headers=c.headers, params=q)).status_code == 401
+
+
+@requires_db
+async def test_a_search_hit_says_its_state(dh) -> None:
+    """The Photos grid's "not looked at yet" on a tile reads it."""
+    from domovoi.media_understanding import search
+
+    await _item("first/a.jpg", state="pending")
+    await _item("first/b.jpg", state="failed", error_code="MU-PHOTO-3")
+    await _item("first/c.jpg", state="done")
+    async with session_scope() as s:
+        page = await search.search(s, search.parse_query(""))
+    by_name = {h["name"]: h for h in page["items"]}
+    assert by_name["a.jpg"]["state"] == "pending" and by_name["a.jpg"]["analysed"] is False
+    assert by_name["b.jpg"]["state"] == "failed" and by_name["c.jpg"]["state"] == "done"
+    assert by_name["c.jpg"]["analysed"] is True

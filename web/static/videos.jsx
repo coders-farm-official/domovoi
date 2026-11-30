@@ -9,6 +9,9 @@
  *   * GET  /api/videos/recent      — newest resume rows for this device
  *   * GET/POST/DELETE /api/videos/position — the resume store
  *   * /ws/state · video_positions.changed — refetch the recent strip
+ *   * GET  /api/media/items/details?library_id=&path= — a tile's (and the
+ *                                    player's) Info sheet, photos.jsx
+ *                                    PhotosDetails, only when pressed
  *
  * Identity rides the same per-client id + "listening as" person the spoken
  * audio store uses (player.jsx SpokenAudio) so podcasts/audiobooks/videos
@@ -160,7 +163,7 @@ const VideoOverlay = ({ video, resumeSec, startSec, onClose, onInfo }) => {
         </Button>
         <Button icon="download" title="save to this device" style={{ whiteSpace: 'nowrap' }}
                 onClick={() => deviceDownload(vidStreamUrl(video, true))}>save</Button>
-        <IconButton name="x" title="close" onClick={close}/>
+        <IconButton name="x" aria-label="close" title="close" onClick={close}/>
       </div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center',
                     justifyContent: 'center', padding: '0 16px 16px' }}>
@@ -211,7 +214,19 @@ const VideosPage = () => {
   const [filter, setFilter] = React.useState('');
   const debFilter = useDebouncedValue(filter, 200);
   const [sort, setSort] = React.useState('library');
-  const [playing, setPlaying] = React.useState(null); // { video, resumeSec }
+  const [playing, setPlaying] = React.useState(null); // { video, resumeSec, startSec? }
+  // The Info sheet (photos.jsx PhotosDetails, the one Media ▸ Photos opens),
+  // found by the file's library and path: this list names files, not
+  // catalogue rows. Nothing is fetched until Info is pressed.
+  const [info, setInfo] = React.useState(null);
+  const canInfo = typeof PhotosDetails === 'function';
+  const asInfoItem = (v) => ({
+    key: `${v.library_id}:${v.rel}`, id: null, byPath: true, library_id: v.library_id, path: v.rel,
+    name: v.name || String(v.rel || '').split('/').pop(), kind: 'video',
+    taken_at: v.mtime ? new Date(v.mtime * 1000).toISOString() : null, date_from: 'file',
+    might_show: null, tags: [], text: null, analysed: false, at_s: null, video: v,
+  });
+  const showInfo = (v) => { setPlaying(null); setInfo(asInfoItem(v)); };
 
   // The search and the sort are the server's, over every video in every
   // library; the grid holds only the pages scrolled to.
@@ -321,7 +336,7 @@ const VideosPage = () => {
                       {' · '}{liveRelTime(r.updated_at)}
                     </div>
                   </div>
-                  <IconButton name="x" title="remove from recently played"
+                  <IconButton name="x" aria-label="remove from recently played" title="remove from recently played"
                               onClick={() => removeRecent(r)}/>
                 </div>
               </div>
@@ -358,6 +373,12 @@ const VideosPage = () => {
                   <div className="mono" style={{ fontSize: 10, color: 'var(--fg-faint)' }}>
                     {vidFmtBytes(v.size)} · {liveRelTime(new Date(v.mtime * 1000).toISOString())}
                   </div>
+                  {canInfo && (
+                    <button type="button" className="vid-tile-info" title="Info"
+                            aria-label={`info about ${v.name}`} onClick={() => showInfo(v)}>
+                      <Icon name="info" size={14}/><span>Info</span>
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -375,8 +396,17 @@ const VideosPage = () => {
       )}
 
       {playing && (
-        <VideoOverlay video={playing.video} resumeSec={playing.resumeSec}
+        <VideoOverlay video={playing.video} resumeSec={playing.resumeSec} startSec={playing.startSec}
+                      onInfo={canInfo ? () => showInfo(playing.video) : null}
                       onClose={() => { setPlaying(null); refreshRecent(); }}/>
+      )}
+      {info && canInfo && (
+        <PhotosDetails item={info} onClose={() => setInfo(null)}
+                       onPlayAt={(at) => {
+                         const v = info.video;
+                         setInfo(null);
+                         setPlaying({ video: v, resumeSec: 0, startSec: Math.max(0, Number(at) || 0) });
+                       }}/>
       )}
     </>
   );

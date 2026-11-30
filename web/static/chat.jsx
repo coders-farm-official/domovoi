@@ -174,7 +174,7 @@ const ChatPictureNote = ({ model, admin, onClose }) => (
         <div className="chat-note-sub">{ChatDetails.ACCEPTS}</div>
         {admin && <ChatModelsLink/>}
       </div>
-      <IconButton name="x" title="close" onClick={onClose}/>
+      <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
     </div>
   </div>
 );
@@ -355,7 +355,7 @@ const ChatDetailsDialog = ({ m, threadId, onCopy, onClose }) => {
         <div className="chat-details-head">
           <Icon name="info" size={16}/><strong>message details</strong>
           <span style={{ flex: 1 }}/>
-          <IconButton name="x" title="close" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <dl className="chat-details-rows">
           {rows.map(([label, value]) => (
@@ -1404,7 +1404,7 @@ const ChatPageMain = ({ ai = true }) => {
                   <img src={chatUploadUrl(a.token)} alt={a.name}
                        style={{ width: 44, height: 44, objectFit: 'cover',
                                 borderRadius: 'var(--r-sm)', border: '1px solid var(--border)' }}/>
-                  <IconButton name="x" title={`remove ${a.name}`}
+                  <IconButton name="x" aria-label={`remove ${a.name}`} title={`remove ${a.name}`}
                               onClick={() => setAttachments((cur) => cur.filter((x) => x.token !== a.token))}/>
                 </span>
               ))}

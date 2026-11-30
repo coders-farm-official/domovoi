@@ -26,16 +26,67 @@
  * (no misleading controls); Media ▸ Photos (photos.jsx) is the full page.
  */
 
-const MU_PHASES = {
-  off: 'Off.',
-  paused: 'Paused.',
-  idle: 'Up to date.',
-  working: 'Working on it.',
-  waiting_for_window: 'Waiting for the night (new photos and videos are done during the day when the house is quiet).',
-  waiting_for_memory: 'Waiting for enough free memory, so voice answers stay quick.',
+const muCount = (n) => (typeof n === 'number' ? n.toLocaleString() : '0');
+
+/* The Progress card's line, from what is true: how many are waiting
+ * (not the runner's phase alone). "Up to date" only when nothing is left;
+ * the runner reports "idle" in the daytime too, while the first backlog
+ * waits for the night (runner.py: the daytime trickle takes only new
+ * arrivals). Run now sets a switch the runner reads at its next look
+ * (every few seconds), so until it is working the line says "Starting
+ * soon". */
+const muStatusLine = (data, admin) => {
+  const s = (data && data.settings) || {};
+  const p = (data && data.progress) || {};
+  const est = (data && data.estimate) || {};
+  const kinds = [p.photos || {}, p.videos || {}];
+  const sum = (k) => kinds.reduce((n, x) => n + ((x && x[k]) || 0), 0);
+  const left = sum('left');
+  const total = sum('total');
+  const failed = sum('failed');
+  const waiting = `${muCount(left)} waiting.`;
+  const nights = est.nights > 0
+    ? ` About ${est.nights === 1 ? 'one night' : `${est.nights} nights`} of work (an estimate${p.benchmark ? ' from this server’s measured speed' : ''}).`
+    : '';
+  if (!s.enabled) return 'Off.';
+  if (s.paused) return left > 0 ? `Paused. ${waiting}` : 'Paused.';
+  if (p.waiting_for_voice) return `Paused for a voice answer.${left > 0 ? ` ${waiting}` : ''}`;
+  if (total === 0) {
+    return p.rescan_requested
+      ? 'Looking for photos and videos (within a minute).'
+      : 'No photos or videos found yet. Put them in Pictures or Videos.';
+  }
+  if (left === 0) {
+    return `Up to date.${failed > 0 ? ` ${muCount(failed)} couldn’t be read.` : ''}`;
+  }
+  if (p.phase === 'working') {
+    return `Working on it: ${muCount(left)} left.${s.run_now ? ' Running now, day and night, until they are done (still pausing for voice).' : ''}${nights}`;
+  }
+  if (p.phase === 'waiting_for_memory') {
+    return `${waiting} Waiting for enough free memory, so voice answers stay quick.${nights}`;
+  }
+  if (s.run_now) {
+    return `${waiting} Starting soon: Run now begins within a few seconds (still pausing whenever someone talks to Domovoi).`;
+  }
+  return `${waiting} Domovoi looks at them at night, and at new ones when the house is quiet.`
+    + (admin ? ' Press Run now to start now.' : '') + nights;
 };
 
-const muCount = (n) => (typeof n === 'number' ? n.toLocaleString() : '0');
+/* "Pictures (photos and videos), Videos, Music (videos only)": the
+ * libraries the catalogue walks (GET /api/media-understanding `libraries`,
+ * catalog.libraries), the ones here now, each with what it is looked at
+ * for. Empty when there are none. */
+const muScope = (libs) => (libs || [])
+  .filter((l) => l && l.present !== false && Array.isArray(l.kinds) && l.kinds.length)
+  .map((l) => {
+    const photos = l.kinds.includes('image');
+    const videos = l.kinds.includes('video');
+    let what = ' (photos only)';
+    if (photos && videos) what = ' (photos and videos)';
+    else if (videos) what = l.id === 'core:videos' ? '' : ' (videos only)';
+    return `${l.label || l.id}${what}`;
+  })
+  .join(', ');
 
 const MuProgressRow = ({ label, p }) => {
   const total = (p && p.total) || 0;
@@ -186,7 +237,6 @@ const MediaUnderstandingPanel = () => {
   if (!data) return <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>loading…</div>;
   const s = data.settings || {};
   const p = data.progress || {};
-  const est = data.estimate || {};
   const libs = data.libraries || [];
   const libLabel = (id) => ((libs.find((l) => l.id === id) || {}).label || id);
   const libOption = (l) => `${l.label}${l.present === false ? ' (not here now)' : ''}`;
@@ -260,14 +310,7 @@ const MediaUnderstandingPanel = () => {
 
       <Card title="Progress">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div role="status" style={{ fontSize: 13 }}>
-            {p.waiting_for_voice ? 'Paused for a voice answer.' : (MU_PHASES[p.phase] || MU_PHASES.idle)}
-            {s.enabled && left > 0 && est.nights > 0 && (
-              <span style={{ color: 'var(--fg-muted)' }}>
-                {' '}About {est.nights === 1 ? 'one night' : `${est.nights} nights`} left (an estimate{p.benchmark ? ' from this server’s measured speed' : ''}).
-              </span>
-            )}
-          </div>
+          <div role="status" style={{ fontSize: 13, lineHeight: 1.5 }}>{muStatusLine(data, admin)}</div>
           <MuProgressRow label="Photos" p={p.photos}/>
           <MuProgressRow label="Videos" p={p.videos}/>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -278,7 +321,10 @@ const MediaUnderstandingPanel = () => {
                         onClick={() => call(() => apiPost('/api/media-understanding/pause', { paused: true }), 'paused')}>Pause</button>)}
             {admin && s.enabled && !s.paused && !s.run_now && left > 0 && (
               <button type="button" className="btn" disabled={busy}
-                      onClick={() => call(() => apiPost('/api/media-understanding/run-now', {}), 'running now, until the backlog is done')}>Run now</button>
+                      onClick={() => call(() => apiPost('/api/media-understanding/run-now', {}), 'starting soon, then running until the backlog is done')}>Run now</button>
+            )}
+            {admin && s.enabled && !s.paused && s.run_now && left > 0 && p.phase !== 'working' && (
+              <button type="button" className="btn" disabled>Starting soon</button>
             )}
             {admin && s.enabled && (
               <button type="button" className="btn" disabled={busy || p.rescan_requested}
@@ -287,7 +333,16 @@ const MediaUnderstandingPanel = () => {
               </button>
             )}
           </div>
-          {s.run_now && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Running now, day and night, until the backlog is done (still pausing for voice).</div>}
+        </div>
+      </Card>
+
+      <Card title="Where it looks" sub="Domovoi looks at these folders; Files shows the same ones.">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13, lineHeight: 1.5 }}>
+          <div>Looks in: {muScope(libs) || 'no folders found yet'}.</div>
+          <div style={{ color: 'var(--fg-muted)', fontSize: 12 }}>
+            Where these folders are kept: <a className="home-link" href="#settings/media-folders">Settings → Household → Media folders</a>.
+            {' '}To leave one out, use Excluded folders below.
+          </div>
         </div>
       </Card>
 
