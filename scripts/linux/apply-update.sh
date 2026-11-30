@@ -3662,30 +3662,41 @@ archive_names_only() {
 }
 
 # image_tags: every REPO:TAG Docker holds and its image ID, one "TAG ID" a
-# line (nothing when Docker can't say).
+# line. Status 1 when Docker can't list them: an empty list is never taken
+# for "no images" (the undo below would then remove every tag).
 image_tags() {
-  docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null \
-    | grep -v '^<none>' | sort || true
+  local out
+  out=$(docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null) || return 1
+  printf '%s\n' "$out" | grep -v '^<none>' | sort || true
 }
 
 # undo_extra_tags BEFORE WANT: after a docker load, any tag the load added
 # or moved other than WANT (REPO:TAG) is put back (removed when new, back
 # on its earlier image when moved), each named: the second guard behind
 # archive_names_only, whatever the archive's layout hid (review round 7, M1).
+# Status 1 when the images can't be listed after the load (nothing is
+# undone then, and the caller stops).
 undo_extra_tags() {
-  local before=$1 want=${2#docker.io/library/} tag id old
+  local before=$1 want=${2#docker.io/library/} after tag id old err
+  after=$(image_tags) || { echo "Docker can't list its images after the load, so its tags weren't checked"; return 1; }
   while read -r tag id; do
     [ -n "$tag" ] && [ "${tag#docker.io/library/}" != "$want" ] || continue
     old=$(printf '%s\n' "$before" | awk -v t="$tag" '$1 == t { print $2; exit }')
     [ "$old" != "$id" ] || continue
     if [ -n "$old" ]; then
-      docker tag "$old" "$tag" >/dev/null 2>&1 || true
-      echo "the offline kit's archive moved $tag: put back on ${old:0:19}"
+      if err=$(docker tag "$old" "$tag" 2>&1); then
+        echo "the offline kit's archive moved $tag: put back on ${old:0:19}"
+      else
+        echo "the offline kit's archive moved $tag, and putting it back on ${old:0:19} failed: ${err:0:200}"
+      fi
     else
-      docker rmi "$tag" >/dev/null 2>&1 || true
-      echo "the offline kit's archive added $tag: removed"
+      if err=$(docker rmi "$tag" 2>&1); then
+        echo "the offline kit's archive added $tag: removed"
+      else
+        echo "the offline kit's archive added $tag, and removing it failed: ${err:0:200}"
+      fi
     fi
-  done < <(image_tags)
+  done <<<"$after"
 }
 
 # offline_load_images: docker load of the image archives the kit sent that
@@ -3712,9 +3723,9 @@ offline_load_images() {
     ref=$(printf '%s' "$line" | cut -d' ' -f3)
     archive_names_only "$f" "$name" || return 1
     echo "docker load $base"
-    before=$(image_tags)
+    before=$(image_tags) || { echo "Docker can't list its images, so $base wasn't loaded"; return 1; }
     docker load -q -i "$f" || { echo "docker load of $base failed"; return 1; }
-    undo_extra_tags "$before" "$name"
+    undo_extra_tags "$before" "$name" || return 1
     docker image inspect "$ref" >/dev/null 2>&1 \
       || { echo "the offline kit's $base is not the image this release pins ($ref)"; return 1; }
   done
@@ -3816,9 +3827,9 @@ offline_mpd_image() {
     # house's names.
     archive_names_only "$OFFLINE_MPD_TAR" "$MPD_TAG" || return 1
     if docker image inspect "$MPD_TAG" >/dev/null 2>&1; then docker tag "$MPD_TAG" "$MPD_KEEP_TAG" || return 1; fi
-    before=$(image_tags)
+    before=$(image_tags) || { echo "Docker can't list its images, so the kit's music player image wasn't loaded"; return 1; }
     docker load -q -i "$OFFLINE_MPD_TAR" || { echo "docker load of the kit's music player image failed"; return 1; }
-    undo_extra_tags "$before" "$MPD_TAG"
+    undo_extra_tags "$before" "$MPD_TAG" || return 1
     echo "the music player image from the offline kit (built by the house that made the kit)"
   fi
   id=$(docker image inspect -f '{{.Id}}' "$MPD_TAG" 2>/dev/null | tr -d '[:space:]') || id=""

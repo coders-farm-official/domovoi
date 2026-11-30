@@ -740,7 +740,7 @@ def _load_images_body(tmp_path: Path, stage: Path, log: Path) -> str:
             f"docker() {{ echo \"docker $*\" >>{shlex.quote(log.as_posix())}; }}\n"
             + names_py.group(0)
             + _functions("kit_archive_name", "compose_pins", "compose_pin_archives", "archive_names_only",
-                         "offline_load_images")
+                         "image_tags", "undo_extra_tags", "offline_load_images")
             + '\nrc=0; offline_load_images || rc=$?\necho "rc=$rc"\n')
 
 
@@ -892,6 +892,41 @@ def test_an_archive_that_hides_its_names_is_refused(tmp_path, script, case):
     assert rc == 1, (rc, out)
     _raw_tar(tar, {"manifest.json": good, "./blobs/sha256/aa": b"layer"})
     assert _names_check(REPO / "scripts" / "linux" / script, tar, "postgres:16")[0] == 0
+
+
+def test_a_failed_listing_never_strips_tags(tmp_path):
+    """Review round 7: Docker that can't list its images before a load
+    refuses the load (an empty "before" would have the undo remove every
+    tag the house has); one that can't after stops too; a failed rmi is
+    said, never silent."""
+    stage = tmp_path / "offline-kit"
+    (stage / "images").mkdir(parents=True)
+    _image_tar(stage / "images" / "postgres_16.tar", ["postgres:16"])
+    log = tmp_path / "docker.log"
+    body = _load_images_body(tmp_path, stage, log).replace(
+        'docker() { echo "docker $*" >>',
+        'docker() { [ "$1 $2" != "image ls" ] || return 1; echo "docker $*" >>')
+    r = _run_bash(body, tmp_path)
+    assert "rc=1" in r.stdout and "Docker can't list its images, so postgres_16.tar wasn't loaded" in r.stdout
+    assert not log.exists() or "docker load" not in log.read_text(encoding="utf-8")
+    # After the load: stops, nothing removed.
+    state = tmp_path / "tags"
+    state.write_text("domovoi-mpd:latest sha256:mpd\n", encoding="utf-8")
+    body = ("set -euo pipefail\n"
+            f"STATE={state.as_posix()}\n"
+            'docker() { case "$1 $2" in "image ls") return 1 ;; "rmi "*) echo "Error: in use" >&2; return 1 ;; esac; }\n'
+            + _functions("image_tags", "undo_extra_tags")
+            + '\nrc=0; undo_extra_tags "domovoi-mpd:latest sha256:mpd" postgres:16 || rc=$?\necho "rc=$rc"\n')
+    r = _run_bash(body, tmp_path)
+    assert "rc=1" in r.stdout and "tags weren't checked" in r.stdout
+    # A failed rmi is said.
+    body = ("set -euo pipefail\n"
+            f"STATE={state.as_posix()}\n"
+            'docker() { case "$1 $2" in "image ls") cat "$STATE" ;; "rmi "*) echo "Error: in use" >&2; return 1 ;; esac; }\n'
+            + _functions("image_tags", "undo_extra_tags")
+            + '\nrc=0; undo_extra_tags "" postgres:16 || rc=$?\necho "rc=$rc"\n')
+    r = _run_bash(body, tmp_path)
+    assert "rc=0" in r.stdout and "added domovoi-mpd:latest, and removing it failed: Error: in use" in r.stdout
 
 
 def test_a_load_that_adds_or_moves_another_tag_is_put_back(tmp_path):

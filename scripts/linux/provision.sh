@@ -5788,24 +5788,34 @@ sys.exit(1 if bad or not names else 0)
 # moved other than WANT is put back (removed, or back on its earlier image)
 # and logged: the second guard behind ARCHIVE_NAMES_PY (review round 7, M1;
 # scripts/linux/apply-update.sh has the same two).
+# Status 1 from kit_image_tags when Docker can't list them: an empty list
+# is never taken for "no images" (the undo would remove every tag).
 kit_image_tags() {
-  as_svc docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null \
-    | grep -v '^<none>' | sort || true
+  local out
+  out=$(as_svc docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null) || return 1
+  printf '%s\n' "$out" | grep -v '^<none>' | sort || true
 }
 kit_undo_extra_tags() {
-  local before=$1 want=${2#docker.io/library/} tag id old
+  local before=$1 want=${2#docker.io/library/} after tag id old err
+  after=$(kit_image_tags) || die "Docker can't list its images after loading the offline kit's ${2}, so its tags weren't checked"
   while read -r tag id; do
     [ -n "$tag" ] && [ "${tag#docker.io/library/}" != "$want" ] || continue
     old=$(printf '%s\n' "$before" | awk -v t="$tag" '$1 == t { print $2; exit }')
     [ "$old" != "$id" ] || continue
     if [ -n "$old" ]; then
-      as_svc docker tag "$old" "$tag" >/dev/null 2>&1 || true
-      warn "the offline kit's image archive moved $tag: put back on ${old:0:19}"
+      if err=$(as_svc docker tag "$old" "$tag" 2>&1); then
+        warn "the offline kit's image archive moved $tag: put back on ${old:0:19}"
+      else
+        warn "the offline kit's image archive moved $tag, and putting it back on ${old:0:19} failed: ${err:0:200}"
+      fi
     else
-      as_svc docker rmi "$tag" >/dev/null 2>&1 || true
-      warn "the offline kit's image archive added $tag: removed"
+      if err=$(as_svc docker rmi "$tag" 2>&1); then
+        warn "the offline kit's image archive added $tag: removed"
+      else
+        warn "the offline kit's image archive added $tag, and removing it failed: ${err:0:200}"
+      fi
     fi
-  done < <(kit_image_tags)
+  done <<<"$after"
 }
 kit_load_image() {
   local name=$1 p f out before
@@ -5814,7 +5824,7 @@ kit_load_image() {
     f=$(kit_stage "$p")
     out=$("$KIT_PY" -I -c "$ARCHIVE_NAMES_PY" "$f" "${name%@*}" 2>/dev/null) \
       || die "The offline kit's $p is not just ${name%@*}${out:+ (it names: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200))}, or can't be read, so nothing was loaded: the stick was changed or damaged; make the kit again"
-    before=$(kit_image_tags)
+    before=$(kit_image_tags) || die "Docker can't list its images, so the offline kit's $p wasn't loaded"
     out=$(as_svc docker load -i "$f" 2>&1) || die "docker load of the offline kit's $p failed: $(printf '%s' "$out" | tail -n 1)"
     log "docker load $p: $(printf '%s' "$out" | tr '\n' ' ')"
     kit_undo_extra_tags "$before" "${name%@*}"

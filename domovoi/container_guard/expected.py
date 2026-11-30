@@ -115,7 +115,13 @@ class ExpectedSet:
         return (self.mpd_prefix,) if self.mpd_prefix else ()
 
     def image_refs(self) -> tuple[str, ...]:
-        return (self.mpd_tag_ref,) if self.mpd_tag_ref else ()
+        """The tags whose image IDs each look reads: the music player's,
+        and those of the recorded-only containers with no record yet
+        (detect.image_verdict)."""
+        refs = [self.mpd_tag_ref] if self.mpd_tag_ref else []
+        refs += sorted({e.image_ref for e in self.containers.values()
+                        if e.recorded_only and not e.image_id and e.image_ref})
+        return tuple(refs)
 
     def anything_expected(self) -> bool:
         return any(e.state in (RUNNING, ONESHOT) for e in self.containers.values())

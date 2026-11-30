@@ -169,15 +169,21 @@ async def build_image() -> str:
     return info.image_id
 
 
+class RecordUnreadable(Exception):
+    """The container guard's record of an image couldn't be read (a
+    database or guard hiccup): not the same as "nothing on record"."""
+
+
 async def _recorded() -> str | None:
-    """The Tor image ID the container guard has on record, or None."""
+    """The Tor image ID the container guard has on record, or None when
+    there is none. A record that can't be read raises
+    :class:`RecordUnreadable`: that is not "no record"."""
     try:
         from domovoi.container_guard.engine import tor_image_record
 
         return await tor_image_record()
-    except Exception as e:  # noqa: BLE001 — no record: the image is rebuilt
-        log.warning("the container guard's record of the Tor image can't be read: %s", e)
-        return None
+    except Exception as e:  # noqa: BLE001 — told apart from "no record"
+        raise RecordUnreadable(str(e) or type(e).__name__) from e
 
 
 async def _adopt(image_id: str) -> None:
@@ -199,7 +205,15 @@ async def ensure_image() -> str:
         # Reused when it is the image this house built (recorded for
         # the container guard): one that arrived under the tag some other
         # way, from a kit stick say, is never run (review round 7, G1).
-        recorded = await _recorded()
+        try:
+            recorded = await _recorded()
+        except RecordUnreadable as e:
+            # Never adopt, rebuild or overwrite on a read error: nothing is
+            # started or replaced, the current container stays as it is.
+            log.warning("the container guard's record of the Tor image can't be read (%s): "
+                        "the Tor container is left as it is", e)
+            raise DockerFailed("the record of the Friend Houses Tor image can't be read, so nothing "
+                               "was started or replaced; it is tried again later") from None
         if recorded == info.image_id:
             return info.image_id
         if recorded is None:

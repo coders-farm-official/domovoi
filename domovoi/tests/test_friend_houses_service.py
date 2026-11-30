@@ -356,23 +356,35 @@ def test_a_same_tag_image_the_house_didn_t_build_is_flagged() -> None:
     """Review round 7, container guard G1: Tor and the listener pass only
     with the image ID the core built and recorded; a same-tag image with
     another ID is tampering; with nothing on record yet it is "no data"
-    (the runtime records what it runs at its next start), never passed by
-    its tag."""
+    only while the container runs the image its tag names now (the runtime
+    adopts and records that one at its next start), else foreign; never
+    passed by its tag name."""
     from domovoi.container_guard import detect
     from domovoi.container_guard.expected import listener_expectation
     from domovoi.container_guard.model import DockerView, Observed
 
-    view = DockerView(ok=True)
+    view = DockerView(ok=True, tag_ids={"domovoi-tor:latest": "sha256:planted",
+                                        "domovoi-fh-listener:latest": "sha256:planted"})
     for make, tag, name in ((lambda i: tor_expectation(running=True, image_id=i), "domovoi-tor:latest", "domovoi-tor"),
                             (lambda i: listener_expectation(image_id=i), "domovoi-fh-listener:latest",
                              "domovoi-fh-listener")):
         planted = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
                            image_id="sha256:planted")
         assert detect.image_verdict(make("sha256:built"), planted, view) == detect.FOREIGN
-        assert detect.image_verdict(make(None), planted, view) == detect.NO_DATA, "no tag fallback, no finding"
+        assert detect.image_verdict(make(None), planted, view) == detect.NO_DATA, "the tag's own image, not yet recorded"
+        other = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
+                         image_id="sha256:elsewhere")
+        assert detect.image_verdict(make(None), other, view) == detect.FOREIGN, "not the tag's image: foreign"
+        assert detect.image_verdict(make(None), planted, DockerView(ok=True)) == detect.FOREIGN, "tag unread"
         built = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
                          image_id="sha256:built")
         assert detect.image_verdict(make("sha256:built"), built, view) == detect.OK
+    # The looks read those tags while nothing is on record (and only then).
+    from domovoi.container_guard.expected import ExpectedSet
+
+    exp = ExpectedSet()
+    exp.add([tor_expectation(running=True, image_id=None), listener_expectation(image_id="sha256:built")])
+    assert exp.image_refs() == ("domovoi-tor:latest",)
 
 
 @pytest.mark.parametrize("which", ["tor", "listener"])
@@ -419,6 +431,34 @@ async def test_only_the_recorded_image_runs_and_a_house_without_a_record_adopts_
     noted.clear()
     recorded("sha256:other")
     assert await mod.ensure_image() == "sha256:rebuilt" and built and noted == ["sha256:rebuilt"]
+    # A record that can't be read is not "no record": nothing is adopted,
+    # rebuilt or started (the current container stays as it is).
+    built.clear()
+    noted.clear()
+
+    async def unreadable():
+        raise rt.RecordUnreadable("the database didn't answer")
+
+    monkeypatch.setattr(mod, "_recorded", unreadable)
+    with pytest.raises(rt.DockerFailed):
+        await mod.ensure_image()
+    assert not built and not noted
+
+    async def guard_down():
+        raise ConnectionError("no database")
+
+    from domovoi.container_guard import engine as guard_engine2
+
+    monkeypatch.undo()
+    monkeypatch.setattr(mod, "image_info", image_info)
+    monkeypatch.setattr(mod, "build_image", build_image)
+    monkeypatch.setattr(guard_engine2, note_name, note)
+    monkeypatch.setattr(guard_engine2, "tor_image_record" if which == "tor" else "listener_image_record", guard_down)
+    with pytest.raises(rt.RecordUnreadable):
+        await mod._recorded()
+    with pytest.raises(rt.DockerFailed):
+        await mod.ensure_image()
+    assert not built and not noted
 
 
 @linux_only

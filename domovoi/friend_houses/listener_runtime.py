@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from domovoi.friend_houses.tor_runtime import DockerFailed, _docker, _parse_created
+from domovoi.friend_houses.tor_runtime import DockerFailed, RecordUnreadable, _docker, _parse_created
 
 log = logging.getLogger(__name__)
 
@@ -159,14 +159,15 @@ async def build_image() -> str:
 
 
 async def _recorded() -> str | None:
-    """The listener image ID the container guard has on record, or None."""
+    """The listener image ID the container guard has on record, or None when
+    there is none. A record that can't be read raises
+    :class:`RecordUnreadable`: that is not "no record"."""
     try:
         from domovoi.container_guard.engine import listener_image_record
 
         return await listener_image_record()
-    except Exception as e:  # noqa: BLE001 — no record: the image is rebuilt
-        log.warning("the container guard's record of the listener image can't be read: %s", e)
-        return None
+    except Exception as e:  # noqa: BLE001 — told apart from "no record"
+        raise RecordUnreadable(str(e) or type(e).__name__) from e
 
 
 async def _adopt(image_id: str) -> None:
@@ -188,7 +189,15 @@ async def ensure_image() -> str:
         # Reused when it is the image this house built (recorded for
         # the container guard), never one that came under the tag another
         # way (review round 7, G1).
-        recorded = await _recorded()
+        try:
+            recorded = await _recorded()
+        except RecordUnreadable as e:
+            # Never adopt, rebuild or overwrite on a read error: nothing is
+            # started or replaced, the current container stays as it is.
+            log.warning("the container guard's record of the listener image can't be read (%s): "
+                        "the listener container is left as it is", e)
+            raise DockerFailed("the record of the Friend Houses listener image can't be read, so nothing "
+                               "was started or replaced; it is tried again later") from None
         if recorded == info.image_id:
             return info.image_id
         if recorded is None:

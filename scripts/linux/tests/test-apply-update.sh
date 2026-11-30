@@ -279,6 +279,13 @@ case "${1-}" in
     exit 0
     ;;
   image)
+    # image ls: the tags in image-tags ("TAG ID" a line); image-ls-fail:
+    # Docker can't list them.
+    if [ "${2-}" = ls ]; then
+      [ ! -f "$SHIM_STATE/image-ls-fail" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+      cat "$SHIM_STATE/image-tags" 2>/dev/null
+      exit 0
+    fi
     # image inspect [-f FORMAT] NAME: an image a build above left (image-<tag>,
     # its ID), or the trainer image, named in trainer-image, with the label
     # in trainer-label (none: no file).
@@ -5975,6 +5982,7 @@ CASES=(
   case_offline_kit_image_with_another_name_refuses_the_run
   case_offline_kit_needs_root_s_own_release_check
   case_offline_kit_image_hiding_its_names_refuses_the_run
+  case_offline_kit_unlisted_tags_refuse_the_load
 )
 
 # An update from an offline kit (1.5.0, P5): the core uploaded the kit into
@@ -6113,6 +6121,27 @@ with tarfile.open(sys.argv[1], "w") as t:
   check "says it is not just the pinned image" eq "$(field error | grep -c "is not just postgres:16")" 1
   check "nothing loaded" not_called "docker load"
   check "nothing stopped" not_called "systemctl stop"
+  end_case
+}
+
+# Docker can't list its images before a load: nothing is loaded (an empty
+# "before" would have the undo remove every tag the house has).
+case_offline_kit_unlisted_tags_refuse_the_load() {
+  new_case offline_kit_unlisted_tags_refuse_the_load
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit, Docker can't list")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16
+  : >"$STATE/image-ls-fail"
+  printf 'domovoi-wake-trainer:latest sha256:trainer\n' >"$STATE/image-tags"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "says why" eq "$(field error | grep -c "Docker can't list its images, so postgres_16.tar wasn't loaded")" 1
+  check "nothing loaded" not_called "docker load"
+  check "no tag removed" not_called "docker rmi"
   end_case
 }
 
