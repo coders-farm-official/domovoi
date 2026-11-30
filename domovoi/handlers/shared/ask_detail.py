@@ -52,7 +52,7 @@ async def ask(
 ) -> Response:
     """Ask ``question`` and park it: the reply is completed with each of
     ``prefixes`` in turn ("timer for " + "five minutes") and run through
-    ``handler``'s fast paths. ``cue`` ("Say how long.") follows the
+    ``handler``'s fast paths. ``cue`` ("Say a time, like ten minutes.") follows the
     question on a voice turn (domovoi/asking.py)."""
     from domovoi import asking
     from domovoi.confirmations import request_confirmation
