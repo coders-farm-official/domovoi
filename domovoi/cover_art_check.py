@@ -35,11 +35,48 @@ the path>.json``; the hash must match the track's path today).
   frame lost by a write before 1.5.0. Domovoi never kept those, so only a
   backup shows whether a file had them.
 
+**Lost, or never there** (:func:`provenance`). A name the tag lacks now
+may have been lost, or may never have been in the tag: the library also
+names songs from the file name and from song recognition, and it keeps no
+"where did this name come from" for title, artist or album. Each missing
+name is put in one of three groups, only on evidence:
+
+* ``lost``: the ID3v2 tag had it. Proof is the kept original tag holding
+  it; a year or genre the library read from this file's tag
+  (``year_source`` / ``genre_source`` ``tag``); or, on a row nothing but
+  the indexer ever named (no song recognition outcome that can rename:
+  ``matched``, ``reviewed``, ``manual``, ``disagreed``, ``recheck``; no
+  ``library_tag_changes`` history; not a plugin's song), an album (the
+  indexer reads albums only from tags; any MusicBrainz recording or
+  release id on the row rules this out, as the cover-art worker, the year
+  fetch and the re-match fill an empty album from MusicBrainz), or a
+  title or artist that the file name doesn't contain. A name the file's
+  old ID3v1 tag (the 128 bytes at its end, which the library's reader
+  falls back to) also holds is never put here: the library may have read
+  it from there.
+* ``never``: the ID3v2 tag didn't have it. Proof is the kept original tag
+  lacking it, or the snapshot saying the file had no ID3v2 tag at all
+  before Domovoi's first write (``created_tag``). The library got the name
+  from somewhere else: the file name, song recognition, a person, or an
+  ID3v1 tag.
+* ``unknown``: no proof either way, with the reason: the name is in the
+  file name too (the indexer may have read it from either), in the file's
+  ID3v1 tag, song recognition or a person may have set it (an outcome
+  above, or a ``library_tag_changes`` row: whatever the tag said before is
+  not kept), the album with a MusicBrainz id on the row, a plugin added
+  the song with its own names, or the tag doesn't read now.
+
+A file is in ``lost`` when any of its names (or a frame of its kept
+original tag) was lost, in ``never`` when every missing name was never
+there, else in ``unknown``.
+
 **What can be restored.** The snapshots written before 1.5.0 hold only the
 pictures Domovoi took out, not the rest of the tag, so a lost frame can't
 be brought back from them; restore those files from a backup. The list
 says whether a picture snapshot exists (Undo can still put the pictures
-back) and whether the whole original tag was kept.
+back) and whether the whole original tag was kept. The title, artist and
+album the library has can be written back into the listed MP3 files, as a
+one-off repair (``domovoi/cover_art_names.py``).
 
 Run on the server (it reads the music folder and the database)::
 
@@ -58,6 +95,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +111,17 @@ FIELDS: dict[str, tuple[str, ...]] = {
 }
 #: Most suspects returned in full (the counts cover them all).
 MAX_ITEMS = 1000
+#: The three groups, in the order the list shows them.
+GROUPS = ("lost", "never", "unknown")
+#: Library sources whose names the indexer read (from the tag, else the file
+#: name); anything else is a plugin's (registered_values ``library_source``).
+_INDEXED_SOURCES = (None, "", "manual", "indexed", "upload")
+#: Outcomes after which song recognition or a person may have set the names.
+_RENAMED_OUTCOMES = ("matched", "reviewed", "manual", "disagreed", "recheck")
+#: The ID3v1 fields (offset, length in the 128-byte block) the reader falls back to.
+#: The frame each name the repair writes goes into (cover_art_names.WRITTEN).
+_ONE_FRAME = {"title": "TIT2", "artist": "TPE1", "album": "TALB"}
+_V1_FIELDS = {"title": (3, 30), "artist": (33, 30), "album": (63, 30)}
 
 _SNAPSHOT_NAME = re.compile(r"(\d{1,10})-([0-9a-f]{16})\.json\Z")
 
@@ -88,6 +137,11 @@ class Row:
     snapshot_path: str | None
     year: str | None = None     # only when the library read it from the file's tag
     genre: str | None = None    # the same
+    enrich_outcome: str | None = None
+    source: str | None = None
+    added_via: str | None = None
+    has_mbid: bool = False       # a MusicBrainz recording or release id on the row
+    tag_changes: bool = False    # library_tag_changes has a row for it
 
     def library(self) -> dict[str, str | None]:
         return {"title": self.title, "artist": self.artist, "album": self.album,
@@ -123,6 +177,10 @@ _ROWS_SQL = """
     SELECT t.id, t.file_path, t.title, t.artist, t.album,
            CASE WHEN t.year_source = 'tag' THEN t.year END AS year,
            CASE WHEN t.genre_source = 'tag' THEN t.genre END AS genre,
+           t.enrich_outcome, t.source, t.added_via,
+           (t.musicbrainz_recording_id IS NOT NULL OR t.musicbrainz_release_id IS NOT NULL
+            OR t.musicbrainz_release_group_id IS NOT NULL) AS has_mbid,
+           EXISTS (SELECT 1 FROM library_tag_changes h WHERE h.track_id = t.id) AS tag_changes,
            c.state, c.snapshot_path, c.written_at
     FROM library_tracks t
     LEFT JOIN library_cover_art c ON c.track_id = t.id
@@ -147,7 +205,9 @@ async def load_rows(session: Any, folder: Path | None = None) -> list[Row]:
         if not written and named.get(tid) != _path_hash(str(r.file_path)):
             continue     # a snapshot left from a file that has moved since
         out.append(Row(tid, str(r.file_path), r.title, r.artist, r.album, r.state, r.snapshot_path,
-                       None if r.year is None else str(r.year), r.genre))
+                       None if r.year is None else str(r.year), r.genre,
+                       r.enrich_outcome, r.source, r.added_via,
+                       bool(r.has_mbid), bool(r.tag_changes)))
     return out
 
 
@@ -212,6 +272,109 @@ def lost_frames(snapshot_path: str | None, frames: list[Any] | None) -> list[str
     return lost
 
 
+def _fold(s: str | None) -> str:
+    """Letters and digits only, case folded: how a name is compared with
+    the file name (the indexer's file-name reading drops separators,
+    "(Official Video)" and the like, and may change case)."""
+    return "".join(c for c in unicodedata.normalize("NFKC", s or "").casefold() if c.isalnum())
+
+
+def _in_file_name(value: str | None, path: Path) -> bool:
+    """Whether ``value`` could have come from the file's name: its letters
+    and digits appear, in order and together, in the name's (or it has
+    none to compare)."""
+    v = _fold(value)
+    return not v or v in _fold(path.stem)
+
+
+def id3v1_names(path: Path) -> dict[str, str]:
+    """The title, artist and album of the file's ID3v1 tag (the 128-byte
+    ``TAG`` block at its end), as the library's reader reads them; empty
+    when it has none. Blocking."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            if f.tell() < 128:
+                return {}
+            f.seek(-128, 2)
+            block = f.read(128)
+    except OSError:
+        return {}
+    if block[:3] != b"TAG":
+        return {}
+    out = {}
+    for name, (at, n) in _V1_FIELDS.items():
+        text = block[at:at + n].split(b"\x00", 1)[0].decode("latin-1").strip()
+        if text:
+            out[name] = text
+    return out
+
+
+def provenance(row: Row, name: str, path: Path, *, readable: bool,
+               original: set[str] | None, created_tag: bool,
+               v1: dict[str, str] | None = None) -> tuple[str, str]:
+    """``(group, reason)`` for one name the file's tag lacks (module
+    docstring, "Lost, or never there"). ``original``: the names the kept
+    original tag holds (None: no kept tag); ``created_tag``: the snapshot
+    says the file had no ID3 tag before Domovoi's first write.
+
+    ``v1``: the file's ID3v1 names (:func:`id3v1_names`).
+
+    Reasons: ``original_tag``, ``no_tag``, ``read_from_tag`` (year, genre,
+    album), ``not_file_name`` (title, artist); for ``unknown``:
+    ``unreadable``, ``plugin``, ``renamed``, ``musicbrainz`` (album),
+    ``id3v1``, ``file_name``."""
+    if not readable:
+        return "unknown", "unreadable"
+    if original is not None:
+        return ("lost" if name in original else "never"), "original_tag"
+    if created_tag:
+        return "never", "no_tag"
+    if name in ("year", "genre"):
+        # Checked only when the row says it read them from this file's tag.
+        return "lost", "read_from_tag"
+    if row.source not in _INDEXED_SOURCES or row.added_via == "voice":
+        return "unknown", "plugin"
+    if row.enrich_outcome in _RENAMED_OUTCOMES or row.tag_changes:
+        return "unknown", "renamed"
+    if name in (v1 or {}):
+        return "unknown", "id3v1"
+    if name == "album":
+        if row.has_mbid:
+            return "unknown", "musicbrainz"
+        return "lost", "read_from_tag"
+    value = row.title if name == "title" else row.artist
+    if _in_file_name(value, path):
+        return "unknown", "file_name"
+    return "lost", "not_file_name"
+
+
+def _original_names(snapshot_path: str | None) -> tuple[set[str] | None, bool]:
+    """(names the kept original tag holds, or None; whether the snapshot
+    says the file had no ID3 tag before Domovoi's first write)."""
+    from domovoi import cover_art_writer as cw
+
+    snap = cw.read_snapshot(snapshot_path)
+    created = bool(snap and snap.get("created_tag") is True and snap.get("format") == "id3")
+    raw = cw.original_tag(snapshot_path, even_if_stale=True) if snap else None
+    if raw is None:
+        return None, created
+    try:
+        frames = cw._id3_frames(raw) if raw else []
+    except cw.CoverWriteSkipped:
+        return None, created
+    return {name for name, ids in FIELDS.items() if _has_text(frames, ids)}, created
+
+
+def _file_group(names: dict[str, dict[str, str]], lost: list[str]) -> str:
+    groups = {v["group"] for v in names.values()}
+    if lost or "lost" in groups:
+        return "lost"
+    if groups == {"never"}:
+        return "never"
+    return "unknown"
+
+
 def check(rows: list[Row], *, music_root: Path | None = None,
           progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
     """The suspects among ``rows``, read from the files. Blocking: a stat
@@ -221,6 +384,10 @@ def check(rows: list[Row], *, music_root: Path | None = None,
 
     items: list[dict[str, Any]] = []
     folders: Counter[str] = Counter()
+    group_folders: Counter[tuple[str, str]] = Counter()
+    groups: Counter[str] = Counter()
+    reasons: Counter[str] = Counter()
+    kept: Counter[str] = Counter()
     missing_files = unreadable = 0
     total = len(rows)
     for i, row in enumerate(rows):
@@ -240,23 +407,50 @@ def check(rows: list[Row], *, music_root: Path | None = None,
         lost = lost_frames(row.snapshot_path, frames)
         if not lacking and not lost:
             continue
+        original, created = _original_names(row.snapshot_path)
+        v1 = id3v1_names(path) if frames is not None else {}
+        names = {}
+        for n in lacking:
+            g, why = provenance(row, n, path, readable=present is not None,
+                                original=original, created_tag=created, v1=v1)
+            names[n] = {"group": g, "reason": why}
+            reasons[f"{g}:{why}"] += 1
+        group = _file_group(names, lost or [])
+        groups[group] += 1
         rel = _relative(path, music_root)
         folder = rel.rsplit("/", 1)[0] if "/" in rel else "."
         folders[folder] += 1
+        group_folders[(group, folder)] += 1
         snap = row.snapshot_path
+        has_tag = bool(snap) and cw.original_tag(snap, even_if_stale=True) is not None
+        has_pictures = bool(snap) and Path(snap).is_file()
+        kept["original_tag" if has_tag else "pictures" if has_pictures else "none"] += 1
         items.append({
-            "track_id": row.track_id, "path": rel, "folder": folder, "missing": lacking,
+            "track_id": row.track_id, "path": rel, "folder": folder, "group": group,
+            "missing": lacking, "names": names,
+            # Names whose frame is there but empty: the repair never
+            # replaces a frame, so it can't fill these.
+            "empty_frames": [n for n in lacking if n in _ONE_FRAME and frames is not None
+                             and any(fr.fid == _ONE_FRAME[n] for fr in frames)],
             "lost_frames": lost or [], "problem": problem,
             "library": {n: db[n] for n in lacking}, "state": row.state,
-            "picture_snapshot": bool(snap) and Path(snap).is_file(),
-            "original_tag": bool(snap) and cw.original_tag(snap, even_if_stale=True) is not None,
+            "picture_snapshot": has_pictures, "original_tag": has_tag,
         })
     if progress is not None:
         progress(total, total)
+    # Group, then folder, then path: a cut at MAX_ITEMS drops whole tails,
+    # never rows from the middle of a folder that is shown.
+    order = {g: i for i, g in enumerate(GROUPS)}
+    items.sort(key=lambda it: (order[it["group"]], it["folder"], it["path"]))
     return {
         "checked": total, "suspects": len(items), "missing_files": missing_files,
         "unreadable": unreadable,
+        "groups": {g: groups.get(g, 0) for g in GROUPS},
+        "reasons": dict(sorted(reasons.items())),
+        "kept": {k: kept.get(k, 0) for k in ("original_tag", "pictures", "none")},
         "folders": [{"folder": f, "count": n} for f, n in sorted(folders.items(), key=lambda x: (-x[1], x[0]))],
+        "group_folders": [{"group": g, "folder": f, "count": n} for (g, f), n in sorted(
+            group_folders.items(), key=lambda x: (order[x[0][0]], x[0][1]))],
         "items": items[:MAX_ITEMS], "truncated": len(items) > MAX_ITEMS,
     }
 
@@ -283,6 +477,9 @@ async def run_check(*, relative: bool = False) -> dict[str, Any]:
     return await asyncio.to_thread(check, rows, music_root=root)
 
 
+_GROUP_WORDS = {"lost": "lost from the tag", "never": "never in the tag", "unknown": "can't tell"}
+
+
 def _print_table(doc: dict[str, Any]) -> None:
     print(f"checked {doc['checked']} files Domovoi wrote a cover into; "
           f"{doc['suspects']} show a loss"
@@ -292,6 +489,9 @@ def _print_table(doc: dict[str, Any]) -> None:
           "compare with a backup)")
     if not doc["items"]:
         return
+    g = doc.get("groups") or {}
+    print(f"lost from the tag: {g.get('lost', 0)}; never in the tag: {g.get('never', 0)}; "
+          f"can't tell: {g.get('unknown', 0)}")
     print()
     print("by folder:")
     for f in doc["folders"]:
@@ -301,7 +501,7 @@ def _print_table(doc: dict[str, Any]) -> None:
         lib = it["library"]
         snap = ("whole original tag kept" if it["original_tag"]
                 else "picture snapshot only" if it["picture_snapshot"] else "no snapshot")
-        print(f"{it['path']}")
+        print(f"{it['path']}" + (f"  [{_GROUP_WORDS.get(it['group'], it['group'])}]" if it.get("group") else ""))
         if it["missing"]:
             names = ", ".join(f"{n}: {lib[n]!r}" for n in it["missing"])
             print(f"    missing {', '.join(it['missing'])} (the library has {names})")

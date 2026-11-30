@@ -3690,6 +3690,205 @@
         }
       }
     },
+    "/api/music/library-tools/cover-art/names/preview": {
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Preview Cover Art Names",
+        "description": "What putting names back into the ticked files would write, from the\ncheck's list (``domovoi/cover_art_names.py``, ``plan``): every file and\nits names, counts per folder, per group and in total, and the files\nleft out with a reason. Changes nothing.",
+        "operationId": "preview_cover_art_names_api_music_library_tools_cover_art_names_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Preview Cover Art Names Api Music Library Tools Cover Art Names Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/music/library-tools/cover-art/names": {
+      "get": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Cover Art Names Status",
+        "description": "The names job (``{state, kind, run_id, done, total, counts,\nresults, ...}``) and every run so far (``runs``: ``{run_id, at, files,\nundone}``, newest first).",
+        "operationId": "cover_art_names_status_api_music_library_tools_cover_art_names_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Cover Art Names Status Api Music Library Tools Cover Art Names Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Start Cover Art Names",
+        "description": "Put the library's title, artist and album back into the ticked MP3\nfiles the check listed (a one-off repair; ``domovoi/cover_art_names.py``):\nappended, never replacing a frame, verified, with Undo. ``digest`` is\nthe preview's: when the plan rebuilt now differs from the one confirmed\n(a new check, other names), ``409``. One paced job at a time: while one\nruns, this answers with it.",
+        "operationId": "start_cover_art_names_api_music_library_tools_cover_art_names_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamesStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Start Cover Art Names Api Music Library Tools Cover Art Names Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/music/library-tools/cover-art/names/undo-run": {
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Undo Cover Art Names Run",
+        "description": "Take the names one run added out of its files again, as one paced\njob (each file as :func:`undo_cover_art_names` does it).",
+        "operationId": "undo_cover_art_names_run_api_music_library_tools_cover_art_names_undo_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamesUndoRunBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Undo Cover Art Names Run Api Music Library Tools Cover Art Names Undo Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/music/library-tools/cover-art/names/{track_id}/undo": {
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Undo Cover Art Names",
+        "description": "Take the names the repair added out of one file: its tag as it was\nbefore, when nobody changed it since; else only the added frames.\n``409`` while a run or an undo job is going.",
+        "operationId": "undo_cover_art_names_api_music_library_tools_cover_art_names__track_id__undo_post",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Track Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Undo Cover Art Names Api Music Library Tools Cover Art Names  Track Id  Undo Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/music/library-tools/cover-art/{track_id}/undo": {
       "post": {
         "tags": [
@@ -33900,6 +34099,64 @@
           "http"
         ],
         "title": "MpdPorts"
+      },
+      "NamesBody": {
+        "properties": {
+          "track_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Track Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "track_ids"
+        ],
+        "title": "NamesBody"
+      },
+      "NamesStartBody": {
+        "properties": {
+          "track_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Track Ids"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Digest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "track_ids",
+          "digest"
+        ],
+        "title": "NamesStartBody"
+      },
+      "NamesUndoRunBody": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32,
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "NamesUndoRunBody"
       },
       "NewsBriefing": {
         "properties": {

@@ -202,7 +202,18 @@ Tools → Cover art and press **Check files**. The check runs on the server
 Domovoi wrote a cover into whose tag now lacks a title, artist or album
 the library still has, or a year or genre the library once read from that
 file, with a count per folder and the names the library has for each. It
-changes nothing. On the server you can run the same check:
+changes nothing. The list is split by what Domovoi can prove: **Lost from
+the tag** (the kept original tag had the name, the library read it from
+that file's tag, or nothing but the file's own tag can have given it: not
+the file name, not song recognition, MusicBrainz or an edit),
+**Never in the tag** (the file had no ID3v2 tag before Domovoi's write, or
+the kept original tag lacked the name; the library got the name from the
+file name, song recognition, an edit or an old ID3v1 tag at the end of the
+file), and **Can't tell** (the name is also in the file name or in the
+file's ID3v1 tag, or song recognition, MusicBrainz, an edit or a plugin
+may have set it: Domovoi never recorded where a title, artist or album
+came from). Each group is listed by folder; open a folder to see its
+files. On the server you can run the same check:
 `python -m domovoi.cover_art_check` (add `--json` for everything; inside
 the WSL distro on Windows).
 
@@ -214,11 +225,16 @@ the rest of the folders it names.
 
 **What can be restored.** For writes before 1.5.0 Domovoi kept only the
 pictures it replaced (**Undo** still puts those back), not the rest of the
-tag, so it can't put lost frames back into the files itself. Restore the
-listed files from a backup, or type the names back in with a tag editor,
-using the names the check lists. A file whose tag never held a name (its
-title came from the file name or from song recognition) shows up too, so
-compare before you change anything. From 1.5.0 Domovoi keeps each written
+tag, so it can't bring back lost lyrics, ReplayGain or other frames:
+restore those from a backup. The title, artist and album the library has
+can be put back: tick files in the list (or **Select all**, or a folder's
+box) and press **Put names back**. One confirmation lists every name per
+file, with counts per folder and per group, and says when some of the
+names were never (or maybe never) in the file's tag. It runs on the server
+one file at a time, with progress; only the missing title, artist and
+album are added, nothing in the tag is replaced, and a file whose tag
+doesn't read cleanly is skipped untouched. **Undo** takes the names out of
+one file, and **Undo all from this run** out of every file of a run. From 1.5.0 Domovoi keeps each written
 file's whole original tag: Undo puts it back when nobody changed the tag
 since, and the check lists any frame of it the file no longer has.
 

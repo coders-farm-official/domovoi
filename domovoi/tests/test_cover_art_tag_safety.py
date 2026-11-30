@@ -309,6 +309,83 @@ def test_plain_sizes_without_proof_are_skipped(tmp_path) -> None:
     assert p.read_bytes() == before
 
 
+def test_a_plain_tag_with_chapters_is_skipped(tmp_path) -> None:
+    # Plain sizes with proof (a 200-byte frame: 00 00 00 C8) would be
+    # rewritten as syncsafe, but a chapter's inner frames keep their plain
+    # sizes, so a reader would read them wrongly: skipped instead.
+    inner = frame(b"TIT2", txt("Chapter one " + "c" * 190), version=4, plain=True)
+    chap = b"ch1\x00" + struct.pack(">IIII", 0, 1000, 0xFFFFFFFF, 0xFFFFFFFF) + inner
+    frames = [frame(b"TIT2", txt("Song " + "s" * 195), version=4, plain=True),
+              frame(b"CHAP", chap, version=4, plain=True),
+              frame(b"TPE1", txt("Artist"), version=4, plain=True)]
+    p = mp3(tmp_path / "a.mp3", frames, version=4)
+    data = p.read_bytes()
+    end = 10 + cw._syncsafe(data[6:10])
+    plain = cw._walk_strict(data, 8, 10, end)
+    assert plain is not None and cw._high_bit_size(data, 10, plain)
+    with pytest.raises(cw.CoverWriteSkipped, match="tag is damaged"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == data
+    # Without the chapter the same tag is written.
+    q = mp3(tmp_path / "b.mp3", [frames[0], frames[2]], version=4)
+    cw.write_front_cover(q, NEW, snapshot_path=snap_path(tmp_path, "8-0123456789abcdef.json"))
+    assert cw.current_cover(q) == NEW
+
+
+def test_names_that_read_differently_after_the_write_refuse_it(tmp_path, monkeypatch) -> None:
+    p = mp3(tmp_path / "a.mp3", rich_frames(3))
+    before = p.read_bytes()
+    real = cw._names
+    calls = []
+
+    def second_differs(f):
+        calls.append(f)
+        got = real(f)
+        return got if len(calls) == 1 else (got[0], None, got[2])   # the copy "lost" its artist
+
+    monkeypatch.setattr(cw, "_names", second_differs)
+    with pytest.raises(cw.CoverWriteSkipped, match="names read differently"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
+def test_names_that_differ_in_place_put_the_original_back(tmp_path, monkeypatch) -> None:
+    p = mp3(tmp_path / "a.mp3", rich_frames(3))
+    before = p.read_bytes()
+    real = cw._names
+    calls = []
+
+    def fourth_differs(f):          # before, copy | before, in place
+        calls.append(f)
+        got = real(f)
+        return got if len(calls) < 4 else ("other", got[1], got[2])
+
+    monkeypatch.setattr(cw, "_names", fourth_differs)
+    with pytest.raises(cw.CoverWriteSkipped, match="original tag was put back"):
+        cw.write_front_cover(p, NEW, snapshot_path=snap_path(tmp_path))
+    assert p.read_bytes() == before
+
+
+def test_a_check_in_place_that_cannot_read_still_counts_the_write(tmp_path, monkeypatch) -> None:
+    from domovoi.workers import library_cover_art as w
+
+    monkeypatch.setattr(settings, "cover_art_dir", str(tmp_path / "cover_art"))
+    monkeypatch.setattr(settings, "library_cover_art_mode", "replace")
+    p = mp3(tmp_path / "music" / "a.mp3", rich_frames(3))
+    real = cw._check_frames
+    calls = []
+
+    def second_cannot_read(target, kind, frames):
+        calls.append(target)
+        if len(calls) == 2:
+            raise PermissionError(13, "the file is locked")
+        return real(target, kind, frames)
+
+    monkeypatch.setattr(cw, "_check_frames", second_cannot_read)
+    out = w.apply_cover(1, str(p), NEW, "image/jpeg")
+    assert out["state"] == "written" and cw.current_cover(p) == NEW
+
+
 def test_a_plain_tag_syncsafe_would_cut_short_is_skipped(tmp_path) -> None:
     # The last frame (PRIV, 332 bytes as a plain integer) ends in 128+
     # zero bytes: read as syncsafe it is 204 bytes and the rest looks like

@@ -3028,6 +3028,48 @@ span.photos-moment { cursor: default; }
 .lt-edit { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .lt-edit-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--fg-muted); min-width: 0; }
 .lt-edit-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+/* Cover art → Check files (library_tools.jsx LtCoverCheck): groups, then
+   folders that open on demand, then rows; the names repair's job. */
+.cc { padding: 10px 16px; border-top: 1px solid var(--border-soft); font-size: 12px; }
+.cc-aside { color: var(--fg-muted); }
+.cc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.cc-all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cc-group { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.cc-group-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg); }
+.cc-count { font-family: var(--ff-mono); font-size: 11px; color: var(--fg-muted);
+            background: var(--sunken); border-radius: var(--r-full); padding: 1px 8px; }
+.cc-folder { border-top: 1px solid var(--border-soft); }
+.cc-folder-head { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.cc-tick { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
+.cc-disclose { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; padding: 4px 6px;
+               background: none; border: 0; border-radius: var(--r-sm); color: var(--fg); font: inherit;
+               text-align: left; cursor: pointer; }
+.cc-disclose:hover { background: var(--brand-soft); }
+.cc-disclose:focus-visible { outline: 2px solid var(--brand-ring); outline-offset: 1px; }
+.cc-folder-name { overflow-wrap: anywhere; min-width: 0; }
+.cc-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 6px; align-items: start;
+          padding: 4px 0 4px 6px; }
+.cc-row-acts { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.cc-path { overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cc-kept { display: inline-flex; color: var(--fg-muted); }
+.cc-names { color: var(--fg-muted); overflow-wrap: anywhere; }
+.cc-more { padding: 4px 0 6px 30px; }
+.cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cc-job { display: flex; flex-direction: column; gap: 6px; }
+.cc-job:empty { display: none; }
+.cc-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cc-plan { max-height: 40vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-sm);
+           background: var(--sunken); padding: 6px 10px; color: var(--fg); font-size: 12px; }
+.cc-plan:focus-visible { outline: 2px solid var(--brand-ring); }
+.cc-plan-folder + .cc-plan-folder { margin-top: 8px; }
+.cc-plan-head { color: var(--fg-muted); font-size: 11px; padding-bottom: 2px; border-bottom: 1px solid var(--border-soft); }
+.cc-plan-file { overflow-wrap: anywhere; padding: 2px 0; }
+@media (max-width: 760px) {
+  .cc-tick, .cc-folder-head { min-height: 44px; min-width: 44px; }
+  .cc-disclose, .cc-all, .cc .btn { min-height: 44px; }
+  .cc-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .cc-more { padding-left: 50px; }
+}
 @media (max-width: 760px) {
   .sn-head { display: none; }
   .sn-row { grid-template-columns: 44px minmax(0, 1fr); padding-left: 4px; }
