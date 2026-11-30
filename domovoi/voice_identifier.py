@@ -528,7 +528,9 @@ def claims_by_this_voice(embedding: np.ndarray, samples: list[Any]) -> list[int]
             continue
         if _cosine(embedding, _deserialize_embedding(s.embedding)) >= threshold:
             roots.add(root)
-    claimed_ids = {s.id for s in samples if s.claimed}
+    # A claim by someone else; a room learned from the person's own voice
+    # carries a claim mark naming them, and is theirs (VoiceSample.own).
+    claimed_ids = {s.id for s in samples if s.claim_root == s.id}
     return sorted(r for r in roots if r in claimed_ids)
 
 

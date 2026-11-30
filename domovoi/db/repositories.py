@@ -1117,9 +1117,13 @@ class VoiceSample:
     """One ``voice_profiles`` row as "forget me" and room learning read it
     (:meth:`VoiceProfilesRepository.person_samples`).
 
-    ``claimed``: added by a name claim. ``claim_of``: learned from a voice
-    recognized only through the claim with that id. Either way not the
-    person's own voice (:attr:`own`)."""
+    ``claimed``: added with a claim mark (V029). ``claimed_by_self``: that
+    mark names the person themselves (``claimed_by_person_id``): a room
+    learned from their own recognized voice, which is their own sample, as
+    ``all_for_model``'s ``by_claim`` reads it (round 7 R7-VOICE-1).
+    ``claim_of``: learned from a voice recognized only through the claim
+    with that id. A claim by anyone else, or anything learned through one,
+    is not the person's own voice (:attr:`own`)."""
 
     id: int
     embedding: bytes
@@ -1127,16 +1131,22 @@ class VoiceSample:
     room_id: str | None
     claimed: bool
     claim_of: int | None
+    claimed_by_self: bool = False
+
+    @property
+    def by_claim(self) -> bool:
+        """Stands on somebody else's name claim (or one learned through it)."""
+        return (self.claimed and not self.claimed_by_self) or self.claim_of is not None
 
     @property
     def own(self) -> bool:
-        return not self.claimed and self.claim_of is None
+        return not self.by_claim
 
     @property
     def claim_root(self) -> int | None:
         """The claim this sample stands on: itself, or the one it was
         learned through; None for the person's own voice."""
-        if self.claimed:
+        if self.claimed and not self.claimed_by_self:
             return self.id
         return self.claim_of
 
@@ -1324,7 +1334,8 @@ class VoiceProfilesRepository:
         result = await self.s.execute(
             text(
                 """
-                SELECT id, embedding, source, room_id, claimed_at, claim_of
+                SELECT id, embedding, source, room_id, claimed_at, claim_of,
+                       claimed_by_person_id IS NOT DISTINCT FROM person_id AS by_self
                   FROM voice_profiles
                  WHERE person_id = :pid AND model = :model
                  ORDER BY id
@@ -1336,6 +1347,7 @@ class VoiceProfilesRepository:
             VoiceSample(
                 id=int(r[0]), embedding=bytes(r[1]), source=str(r[2]), room_id=r[3],
                 claimed=r[4] is not None, claim_of=None if r[5] is None else int(r[5]),
+                claimed_by_self=bool(r[6]),
             )
             for r in result.all()
         ]

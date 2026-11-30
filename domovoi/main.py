@@ -1417,6 +1417,7 @@ async def phone_voice_turn(
     # audio is rendered for it. Default true, as before.
     speak: bool = Form(True),
     viewer: Any = chat_access.VIEWER,
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """One push-to-talk turn from the app's chat mic: speech-to-text, voice
     identification, the router satellites use, text-to-speech (unless
@@ -1435,6 +1436,8 @@ async def phone_voice_turn(
             player=phone_voice.parse_player(player),
             speak=speak,
             viewer=viewer,
+            # What a keyless caller's announcements count against.
+            caller_addr=admin_auth_mod.request_source(request) if request is not None else None,
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
@@ -1492,6 +1495,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             viewer=viewer,
             user_message_id=body.user_message_id,
             plays_here=body.plays_here,
+            # The web forwards the client's address (X-Forwarded-For): a
+            # keyless caller's announcements count against it.
+            caller_addr=admin_auth_mod.request_source(request),
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})

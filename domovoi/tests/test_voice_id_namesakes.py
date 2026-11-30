@@ -802,6 +802,57 @@ async def test_a_claimant_recognised_or_checked_as_the_person_still_deletes_noth
     assert await _held(priya, ROOM)
 
 
+@pytest.mark.parametrize("own_left", [True, False], ids=["an own sample left", "only relearned ones left"])
+async def test_a_room_relearned_from_her_own_voice_stays_hers_for_the_next_room(db_session, own_left) -> None:
+    """A room learned from Priya's own recognised voice carries a claim mark
+    naming her: it is her own sample (VoiceSample.own, as all_for_model's
+    by_claim reads it). After her only short sample was relearned, her real
+    voice learning another room is still hers: claim_of None, and held,
+    even with a stranger's claim on her elsewhere."""
+    from domovoi.handlers.voice_profile import _CHECK_SCORE_KEY, _CLAIMED_BY_KEY, _LEARN_ROOM_KEY
+
+    priya = await _short_person_in(ROOM)
+    if own_left:
+        await _short_sample(priya, PRIYA_HERE, "office")
+    stranger = await _vec(STRANGER)
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        await repo.add(person_id=priya, embedding=stranger, model=repo.EMBEDDING_MODEL_TAG,
+                       room_id="garage", sample_seconds=2.0, claimed=True, claim_room="garage")
+        await s.commit()
+    mine = [[_b64_embedding(np.frombuffer(await _vec(PRIYA_HERE), dtype=np.float32)), 6.0]]
+    [(short, _room, _c, _s)] = [r for r in await _rows_of(priya) if r[1] == ROOM]
+    handler = VoiceProfileHandler()
+    async with SessionLocal() as s:
+        first = await handler._save_learned_room(
+            {_LEARN_ROOM_KEY: ROOM, "replace_ids": [short], "have_secs": 1.0, _CLAIMED_BY_KEY: priya},
+            priya, mine, s)
+        await s.commit()
+    office = [r[0] for r in await _rows_of(priya) if r[1] == "office"]
+    async with SessionLocal() as s:
+        second = await handler._save_learned_room(
+            {_LEARN_ROOM_KEY: "office", "replace_ids": office, "have_secs": 1.0,
+             _CLAIMED_BY_KEY: priya, _CHECK_SCORE_KEY: 0.8},
+            priya, mine, s)
+        await s.commit()
+    async with SessionLocal() as s:
+        rows = (await s.execute(text("SELECT id, claim_of FROM voice_profiles WHERE id = ANY(:i)"),
+                                {"i": [first, second]})).all()
+        samples = await VoiceProfilesRepository(s).person_samples(priya, VoiceProfilesRepository.EMBEDDING_MODEL_TAG)
+    assert {int(r[0]): r[1] for r in rows} == {first: None, second: None}
+    assert {s.id for s in samples if s.own} >= {first, second}
+    assert await _held(priya, ROOM) and await _held(priya, "office")
+    assert [r[1] for r in await _rows_of(priya) if r[1] == "office"] == ["office"]   # her short one replaced
+
+
+async def _short_person_in(room_id: str) -> int:
+    async with SessionLocal() as s:
+        pid = int((await s.execute(text("INSERT INTO people (name) VALUES ('Priya') RETURNING id"))).scalar_one())
+        await s.commit()
+    await _short_sample(pid, PRIYA_HERE, room_id)
+    return pid
+
+
 async def test_claims_on_a_person_in_one_room_are_capped(db_session) -> None:
     priya = await _person("Priya", (PRIYA_OFFICE, "office"))
     stranger = await _vec(STRANGER)

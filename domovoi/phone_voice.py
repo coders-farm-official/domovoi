@@ -481,7 +481,7 @@ async def _synthesize(response: Response) -> bytes | None:
 #: R7-CHAT-6): typed chat, the chat mic and the dashboard's announce
 #: (``POST /v1/admin/announce``, which the web's per-room and announce-all
 #: routes use). At most this many a minute from one device (a keyless
-#: caller: its chat's session, or its address), counted first, and this
+#: caller: its address), checked with the house's before either counts, and this
 #: many a minute in the whole house, so a lost phone or a script with the
 #: household token can't loop announcements into every room, and one
 #: device can't spend the whole house's share. A person announcing dinner
@@ -509,22 +509,33 @@ def _announces(response: Response) -> bool:
 
 def announce_pace_allowed(source: str) -> bool:
     """One more announcement from ``source`` fits the pace: the device's own
-    share first, then the house's; counted when it does."""
-    if not TYPED_ANNOUNCE_LIMITER.allow(source):
+    share and the house's. Both are checked before either is counted, so a
+    refusal by one spends nothing of the other; counted when it fits."""
+    if not (TYPED_ANNOUNCE_LIMITER.has_room(source) and TYPED_ANNOUNCE_HOUSE_LIMITER.has_room("house")):
         return False
-    return TYPED_ANNOUNCE_HOUSE_LIMITER.allow("house")
+    TYPED_ANNOUNCE_LIMITER.allow(source)
+    TYPED_ANNOUNCE_HOUSE_LIMITER.allow("house")
+    return True
 
 
-def _pace_source(device_id: str | None, room: str) -> str:
+def _pace_source(device_id: str | None, room: str, caller_addr: str | None = None) -> str:
     """A phone turn's announcement source: its device (as an HTTP caller's
-    key names it, :func:`announce_source`), else its routing room."""
-    return f"device:{device_id}" if device_id else f"room:{room}"
+    key names it, :func:`announce_source`), else the caller's address (a
+    keyless caller could otherwise get a fresh share per chat it opens),
+    else its routing room."""
+    if device_id:
+        return f"device:{device_id}"
+    if caller_addr:
+        return f"addr:{caller_addr}"
+    return f"room:{room}"
 
 
-def _over_announce_pace(response: Response | None, device_id: str | None, room: str) -> bool:
+def _over_announce_pace(
+    response: Response | None, device_id: str | None, room: str, caller_addr: str | None = None,
+) -> bool:
     """The turn would announce into other rooms and is over the pace."""
     return response is not None and _announces(response) and not announce_pace_allowed(
-        _pace_source(device_id, room))
+        _pace_source(device_id, room, caller_addr))
 
 
 async def announce_source(request: Any) -> str:
@@ -975,10 +986,13 @@ async def run_phone_turn(
     player: dict[str, Any] | None = None,
     speak: bool = True,
     viewer: chat_access.Viewer | None = None,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     """Answer one push-to-talk turn. Raises :class:`PhoneTurnRefused` for
     a turn refused before anything was written. ``speak=False``: the phone
     speaks the reply itself, so none is synthesized (``audio`` is null).
+    ``caller_addr``: the caller's address, what a keyless caller's
+    announcements count against (:func:`_pace_source`).
     Otherwise returns::
 
         {
@@ -1025,7 +1039,8 @@ async def run_phone_turn(
 
         async with voice_activity.turn("phone"):
             return await _answer(app, room=room, phone_id=phone_id, thread_id=thread_id,
-                                 pcm=pcm, player=player or {}, speak=speak, device_id=viewer.device_id)
+                                 pcm=pcm, player=player or {}, speak=speak, device_id=viewer.device_id,
+                                 caller_addr=caller_addr)
     finally:
         _BUSY.discard(room)
 
@@ -1040,6 +1055,7 @@ async def _answer(
     player: dict[str, Any],
     speak: bool = True,
     device_id: str | None = None,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     from domovoi.streaming import run_voice_profile_hooks
 
@@ -1075,7 +1091,7 @@ async def _answer(
             "voice_outcome": getattr(ident, "outcome", None) if ident is not None else OUTCOME_ERROR,
         },
     )
-    if _over_announce_pace(response, device_id, room):
+    if _over_announce_pace(response, device_id, room, caller_addr):
         # Over the announcement pace (R7-CHAT-6), as typed: nothing reaches
         # the rooms, and the reply says so instead of "Announced".
         log.info("phone voice: %s announcement over the pace; not sent", room)
@@ -1232,6 +1248,7 @@ async def run_phone_text_turn(
     viewer: chat_access.Viewer | None = None,
     user_message_id: int | None = None,
     plays_here: bool = False,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     """Answer one TYPED turn as the chat mic answers a spoken one, without
     speech-to-text or text-to-speech: the same router, phone session per
@@ -1280,7 +1297,7 @@ async def run_phone_text_turn(
             return await _answer_text(
                 app, room=room, thread_id=thread_id, said_text=said_text, player=player or {},
                 device_id=viewer.device_id, person_id=await _device_person(viewer),
-                user_message_id=user_message_id, plays_here=plays_here,
+                user_message_id=user_message_id, plays_here=plays_here, caller_addr=caller_addr,
             )
     finally:
         _BUSY.discard(room)
@@ -1306,6 +1323,7 @@ async def _answer_text(
     person_id: int | None,
     user_message_id: int | None,
     plays_here: bool,
+    caller_addr: str | None = None,
 ) -> dict[str, Any]:
     from domovoi.router import plan_route
 
@@ -1330,7 +1348,7 @@ async def _answer_text(
 
     reply, actions, notes = shaped
     expect_followup = bool(response is not None and response.expect_followup)
-    if _over_announce_pace(response, device_id, room):
+    if _over_announce_pace(response, device_id, room, caller_addr):
         # Over the typed announcement pace (R7-CHAT-6): nothing reaches the
         # rooms, and the reply says so instead of "Announced".
         log.info("phone text: %s announcement over the pace; not sent", room)

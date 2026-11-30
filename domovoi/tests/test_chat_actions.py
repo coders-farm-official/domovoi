@@ -2743,6 +2743,38 @@ def test_the_announce_pace_is_house_wide_and_one_device_spends_only_its_share() 
     assert others == [True] * 3
 
 
+def test_a_full_house_spends_nothing_of_a_devices_share() -> None:
+    """The house limit is checked before the device's slot is counted: a
+    refusal because the house is full leaves the device its whole share."""
+    phone_voice.reset_for_tests()
+    try:
+        for n in range(phone_voice.TYPED_ANNOUNCE_PER_HOUSE):
+            assert phone_voice.announce_pace_allowed(f"device:fill-{n}")
+        refused = [phone_voice.announce_pace_allowed("device:late") for _ in range(5)]
+        phone_voice.TYPED_ANNOUNCE_HOUSE_LIMITER.reset()
+        later = [phone_voice.announce_pace_allowed("device:late") for _ in range(4)]
+    finally:
+        phone_voice.reset_for_tests()
+    assert refused == [False] * 5
+    assert later == [True] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE + [False]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_keyless_caller_gets_one_share_however_many_chats_it_opens(db_session, open_gate, rooms) -> None:
+    """A keyless caller's announcements count against its address, not its
+    chat's session: opening another chat buys no fresh share."""
+    threads = [await _thread() for _ in range(2)]
+    replies = []
+    async with _client() as c:
+        for n in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1):
+            tid = threads[n % 2]
+            replies.append((await _text(c, tid, f"announce that round {n} is ready"))["reply"])
+    await _fanned_out()
+    assert replies[:-1] == ["Broadcasting to the house."] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE
+    assert replies[-1] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
+
+
 @requires_db
 @pytest.mark.asyncio
 async def test_announcements_by_the_chat_mic_are_paced_too(db_session, open_gate, rooms, monkeypatch) -> None:

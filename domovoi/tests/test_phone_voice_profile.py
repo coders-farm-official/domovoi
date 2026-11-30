@@ -42,6 +42,17 @@ from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_phone_voice import ROOM, _client, _thread, _turn, _Whisper
 from domovoi.voice_identifier import PHONE_SAMPLES, identify, phone_matching_samples
 
+
+async def _parked(session_id: str) -> dict:
+    """The question parked in a routing session, or {}."""
+    from uuid import UUID
+
+    from domovoi.db.repositories import SessionRepository
+
+    async with SessionLocal() as s:
+        ctx = await SessionRepository(s).get_context(UUID(session_id)) or {}
+    return ctx.get("pending_confirmation") or {}
+
 # One PCM per voice-and-mic: the stub embedder gives the same vector for
 # the same bytes and an unrelated one (cosine near 0) for any other.
 PRIYA_PHONE = np.full(16_000, 1234, dtype=np.int16).tobytes()
@@ -388,6 +399,7 @@ async def test_a_yes_from_elsewhere_on_the_phones_session_saves_nothing(
     # Not an answer at all (round 7 R7-VOICE-2): the turn names the
     # phone's session but proves nothing; the question stays the phone's.
     assert replay.json()["matched_handler"] != "voice_profile"
+    assert (await _parked(asked["session_id"]))["handler"] == "voice_profile"
     assert await _people_named("Ana") == 0
     async with SessionLocal() as s:
         assert (await s.execute(text("SELECT count(*) FROM voice_profiles"))).scalar_one() == 0
@@ -409,6 +421,7 @@ async def test_add_this_phones_voice_answered_from_elsewhere_saves_nothing(
             json={"transcript": "yes", "room_id": "kitchen", "session_id": asked["session_id"]},
         )
     assert replay.json()["matched_handler"] != "voice_profile"   # not an answer (R7-VOICE-2)
+    assert (await _parked(asked["session_id"]))["handler"] == "voice_profile"   # still the phone's
     assert await _samples(priya) == [("satellite", "kitchen")]
 
 
