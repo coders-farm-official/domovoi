@@ -34,6 +34,9 @@ log = logging.getLogger(__name__)
 
 # One message may carry a finished drawing; nothing legitimate is bigger.
 MAX_MESSAGE_BYTES = 768 * 1024
+# The largest message sent to a page: a view with pictures.MAX_REFS
+# full-size pictures fits; anything bigger is replaced by an error (R7-FHMAIL-1).
+MAX_OUT_BYTES = 16 * 1024 * 1024
 TICK_SEC = 0.5
 FRIENDS_EVERY_SEC = 300.0     # re-read friends (and say hello) this often
 
@@ -122,7 +125,11 @@ def build_router(hub: Hub) -> APIRouter:
         async def pump() -> None:
             while not conn.dead:
                 msg = await conn.outbox.get()
-                await ws.send_text(json.dumps(msg, separators=(",", ":")))
+                text = json.dumps(msg, separators=(",", ":"))
+                if len(text) > MAX_OUT_BYTES:
+                    log.warning("games: a %s message too large for the page was dropped", msg.get("t"))
+                    text = json.dumps({"t": "error", "message": "that was too big to show"})
+                await ws.send_text(text)
             # Its outbox filled: a client this far behind is cut off (R7-PLG-1).
             await ws.close(code=1008)
 

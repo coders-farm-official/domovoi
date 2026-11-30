@@ -168,6 +168,7 @@ class Link:
         # pictures (pictures.py)
         self.pic_in: dict[tuple[str, str], OrderedDict] = {}      # host: (house, room) → ref → FriendImage
         self.pic_origin: dict[tuple[str, str], tuple[str, str, Any]] = {}  # host: (room, our ref) → (house, their ref, image)
+        self.pic_url: dict[tuple[str, str, str], tuple[str, str]] = {}    # host: (house, room, their ref) → (data URL, our ref), made once
         self.pic_sent: dict[tuple[str, str, str], bool] = {}     # host: (house, room, ref) → it could travel
         self.pic_have: dict[tuple[str, str], OrderedDict] = {}    # guest: (house, room) → ref → data URL
         self.parked: list[dict] = []                              # host: moves waiting for their picture
@@ -376,11 +377,13 @@ class Link:
 
         def back(s: str) -> str:
             if pix.REF_RE.match(s):
-                image = have.get(s[len(pix.PREFIX):])
-                if image is None:
+                ref = s[len(pix.PREFIX):]
+                image = have.get(ref)
+                made = self.pic_url.get((house, code, ref))
+                if image is None or made is None:
                     return ""
-                url = pix.png_data_url(image.png)
-                self.pic_origin[(code, pix.ref_of(url))] = (house, s[len(pix.PREFIX):], image)
+                url, ours = made                   # built once, when the picture arrived
+                self.pic_origin[(code, ours)] = (house, ref, image)
                 return url
             return "" if s.startswith("data:") else s
         return pix.swap(payload, back)
@@ -395,8 +398,11 @@ class Link:
         if room is not None and any(is_remote(s) and split_remote(s)[0] == house for s in room.seats):
             kept = self.pic_in.setdefault((house, code), OrderedDict())
             kept[ref] = image
+            url = pix.png_data_url(image.png)
+            self.pic_url[(house, code, ref)] = (url, pix.ref_of(url))
             while len(kept) > pix.PER_TABLE:
-                kept.popitem(last=False)
+                old, _ = kept.popitem(last=False)
+                self._forget_picture(house, code, old)
             self._unpark(house, code)
         t = self.guest.get((house, code))
         if t is not None:
@@ -404,6 +410,13 @@ class Link:
             for pid in self._focused(t):
                 if pid in t.views:
                     self._show_view(t, pid)
+
+    def _forget_picture(self, house: str, code: str, ref: str) -> None:
+        """A friend's picture that left ``pic_in``: its data URL and its
+        origin go with it, so neither grows past the table's limit."""
+        made = self.pic_url.pop((house, code, ref), None)
+        if made is not None and self.pic_origin.get((code, made[1]), (None, None))[:2] == (house, ref):
+            self.pic_origin.pop((code, made[1]), None)
 
     def _unpark(self, house: str, code: str) -> None:
         for item in [x for x in self.parked if x["house"] == house and x["room"] == code]:
@@ -417,6 +430,11 @@ class Link:
         room = self.hub.rooms.get(code)
         if room is None or rid not in room.seats:
             self.send(house, {"t": "bye", "room": code, "reason": "gone"})
+            return
+        if pix.too_many_refs(payload):
+            # Refused before any picture is filled in (R7-FHMAIL-1).
+            self.send(house, {"t": "error", "room": code, "player": player,
+                              "message": "that move has too many pictures in it"}, ttl=self._ttl(room))
             return
         if any(r not in self.pic_in.get((house, code), {}) for r in pix.refs_in(payload)):
             self.parked.append({"house": house, "room": code, "player": player, "payload": payload,
@@ -461,7 +479,11 @@ class Link:
         """Our player's view with the host's picture references filled in
         ("" for one still on its way)."""
         have = self.pic_have.get((t.house, t.code), {})
-        return pix.swap(t.views[pid], lambda s: have.get(s[len(pix.PREFIX):], "") if pix.REF_RE.match(s) else s)
+        view = t.views[pid]
+        if pix.too_many_refs(view):
+            # A stored view from before the check: shown with gaps, never filled (R7-FHMAIL-1).
+            return pix.swap(view, lambda s: "" if pix.REF_RE.match(s) else s)
+        return pix.swap(view, lambda s: have.get(s[len(pix.PREFIX):], "") if pix.REF_RE.match(s) else s)
 
     def close_room(self, room: Any) -> None:
         """The host's table is gone: tell every guest house."""
@@ -479,6 +501,8 @@ class Link:
             del self.pic_in[k]
         for k in [k for k in self.pic_origin if k[0] == code]:
             del self.pic_origin[k]
+        for k in [k for k in self.pic_url if k[1] == code]:
+            del self.pic_url[k]
         for k in [k for k in self.pic_sent if k[1] == code]:
             del self.pic_sent[k]
         self.parked = [x for x in self.parked if x["room"] != code]
@@ -812,6 +836,8 @@ class Link:
             pid = m["player"]
             if not isinstance(m["view"], dict):
                 return                  # a view is an object; anything else is dropped (R7-PLG-2)
+            if pix.too_many_refs(m["view"]):
+                return                  # more pictures than any view shows: dropped (R7-FHMAIL-1)
             if pid not in table.players or self._stale(("view", house, m["room"], pid), m["n"]):
                 return
             table.views[pid] = m["view"]

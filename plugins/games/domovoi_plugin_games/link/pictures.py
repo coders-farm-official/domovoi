@@ -36,6 +36,10 @@ SOURCE_MAX = 1024 * 1024
 #: Pictures a house keeps per table (far more than a drawing game's round needs).
 PER_TABLE = 40
 WALK_DEPTH = 12
+#: Picture references one move or view may hold, counting repeats
+#: (R7-FHMAIL-1: each one is filled in with a whole picture). A drawing
+#: game's round shows a handful; more is refused before anything is filled.
+MAX_REFS = 8
 
 
 def ref_of(data_url: str) -> str:
@@ -81,6 +85,29 @@ def swap(value: Any, fn: Callable[[str], Any], depth: int = 0) -> Any:
     if isinstance(value, list):
         return [swap(v, fn, depth + 1) for v in value]
     return value
+
+
+class _TooMany(Exception):
+    pass
+
+
+def too_many_refs(value: Any, limit: int = MAX_REFS) -> bool:
+    """Does ``value`` hold more than ``limit`` picture references (every
+    occurrence counts)? Stops counting at the first one over."""
+    seen = 0
+
+    def see(s: str) -> str:
+        nonlocal seen
+        if REF_RE.match(s):
+            seen += 1
+            if seen > limit:
+                raise _TooMany
+        return s
+    try:
+        swap(value, see)
+    except _TooMany:
+        return True
+    return False
 
 
 def refs_in(value: Any) -> set[str]:
