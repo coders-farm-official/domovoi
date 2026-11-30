@@ -2649,12 +2649,21 @@ const satDeviceRow = (sat, room, sats, roomRow) => {
   const dsp = connected && (Array.isArray(dspList) && dspList.length
     ? dspList.includes(sat.satellite_id)
     : !!base.mic_dsp && base.room_id === sat.satellite_id);
+  // What THIS device declared (`supports`) and its board: the rooms API's
+  // per-satellite word, else the device entry's, else (an older server)
+  // the row's, which is its room speaker's. A second satellite must never
+  // borrow its speaker's list: a null list on a phone board offers neither
+  // Restart nor config (satCan).
+  const supports = sat.supports !== undefined ? sat.supports
+    : (dev && dev.supports !== undefined) ? dev.supports : base.supports;
+  const board = (dev && dev.board) || sat.board || base.board || null;
   return {
     ...base,
     room_id: sat.satellite_id,
     name: sat.name || null,
     status: connected ? 'online' : (base.status === 'waiting' ? 'waiting' : 'offline'),
-    board: base.board || sat.board || null,
+    board,
+    supports: Array.isArray(supports) ? supports : null,
     sat_type: base.sat_type || sat.sat_type || 'voice',
     version: sat.version !== undefined ? sat.version : base.version,
     kind: sat.kind || null,
@@ -2795,7 +2804,7 @@ const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClos
       {tab === 'settings' && online && adminSignedIn && satMicDspTargets(s).map((id) => <SatMicDspControl key={id} s={s} satId={id} fire={fire}/>)}
       {tab === 'settings' && (satCan(s, 'config')
         ? <RoomSettingsBody room={s.room_id} fire={fire}/>
-        : s.board === 'android_room'
+        : (s.board === 'android_room' || s.board === 'ios_room')
           ? <div style={{ padding: '12px 16px', fontSize: 12, color: 'var(--fg-muted)' }}>
               The phone’s other settings stay on the phone itself.
             </div>

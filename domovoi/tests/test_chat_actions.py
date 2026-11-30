@@ -678,7 +678,7 @@ async def test_typed_offers_every_room_for_a_person_whose_room_isnt_known(db_ses
 
 
 #: "let me know when …": a timer instead (the house can't sense the pizza).
-#: Typed; by voice "Say how long." follows (domovoi/asking.py).
+#: Typed; by voice "Say a time, like ten minutes." follows (domovoi/asking.py).
 WHEN_READY = "I can't tell when it's ready, but I can set a timer. How long should it be?"
 WHEN_ELSE = "I can't tell when that happens, but I can set a timer. How long should it be?"
 
@@ -692,7 +692,7 @@ WHEN_ELSE = "I can't tell when that happens, but I can set a timer. How long sho
 ])
 async def test_let_me_know_when_offers_a_timer_by_voice_and_typed(db_session, open_gate, said, asked) -> None:
     first = await _say(said)
-    assert (first.matched_handler, first.text, first.expect_followup) == ("timer", asked + " Say how long.", True)
+    assert (first.matched_handler, first.text, first.expect_followup) == ("timer", asked + " Say a time, like ten minutes.", True)
     set_ = await _say("20 minutes", session_id=first.session_id)
     assert set_.text == "Timer set for 20 minutes."
     tid = await _thread()

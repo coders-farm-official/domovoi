@@ -247,6 +247,79 @@ def _check_sums(report: Report, root: Path, doc: dict[str, Any], actual: dict[st
         report.error(f"{fmt.SUMS} lists {path}, which kit.json doesn't.")
 
 
+def read_signed_manifest(root: Path, target: str, key: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """The release's signed manifest for ``target`` under ``root``
+    (``release/``), when Domovoi's release key (``key``, parsed) signed it
+    and it is that target's manifest; else None and why, in plain words."""
+    spec = fmt.RELEASE_MANIFESTS[target]
+    mpath = spec["manifest"]
+    label = fmt.TARGETS[target]
+    try:
+        manifest = (root / mpath).read_bytes()
+        sig = (root / f"{mpath}.sig").read_bytes()
+    except OSError:
+        return None, (f"{mpath} or its .sig is missing, so nothing ties the kit's "
+                      f"{label} installer to a Domovoi release.")
+    problem = sshsig_problem(sig, manifest, key, spec["namespace"])
+    if problem:
+        return None, f"{mpath} can't be trusted: {problem}."
+    try:
+        m = json.loads(manifest.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, f"{mpath} is signed but isn't JSON."
+    if not isinstance(m, dict):
+        return None, f"{mpath} is signed but isn't a manifest."
+    if m.get("kind") != spec["kind"] or m.get("schema") != 1 or m.get("file") != spec["file"]:
+        return None, f"{mpath} is signed but is not the {label} manifest this kit expects."
+    return m, None
+
+
+#: The signed manifest's field for the kit's files no pin in the release
+#: commit covers, built only by the release itself (the Windows room
+#: Setup): ``{kit path: {"sha256": hex, "size": bytes}}``. Written by
+#: scripts/release/finish_release.py (``setup_manifest``), read by
+#: :func:`signed_kit_files` for domovoi/kit_rooms.py.
+KIT_FILES = "kit_files"
+
+
+def signed_kit_files(root: str | Path, *, release_key: str, version: str,
+                     commit: str | None) -> tuple[dict[str, tuple[str, int]] | None, str | None]:
+    """The release's own word on the kit's release-built files: the
+    ``kit_files`` of a manifest under ``root/release/`` that Domovoi's
+    release key signed and that names ``version`` (and ``commit``, when
+    given: the release this server's checkout is). ``(files, None)``, or
+    ``(None, why)`` in plain words. Every target's manifest the stick holds
+    is tried; the first that checks out answers. A release from before
+    ``kit_files`` existed answers ``{}``."""
+    root = Path(root)
+    key = parse_public_key(release_key)
+    if key is None:
+        return None, "the release key given is not an ssh-ed25519 public key"
+    why = "the kit has no signed release manifest (release/)"
+    for target in fmt.RELEASE_MANIFESTS:
+        if not (root / fmt.RELEASE_MANIFESTS[target]["manifest"]).is_file():
+            continue
+        m, problem = read_signed_manifest(root, target, key)
+        if m is None:
+            why = str(problem).rstrip(".")
+            continue
+        if m.get("version") != version or (commit is not None and m.get("commit") != commit):
+            why = (f"the kit's signed release manifest is for Domovoi {m.get('version')} (commit "
+                   f"{str(m.get('commit'))[:12]}), not the {version} this server runs")
+            continue
+        raw = m.get(KIT_FILES, {})
+        out: dict[str, tuple[str, int]] = {}
+        if not isinstance(raw, dict):
+            why = f"the kit's signed release manifest has a {KIT_FILES} that isn't a list of files"
+            continue
+        for path, e in raw.items():
+            if (isinstance(e, dict) and isinstance(e.get("sha256"), str) and fmt.SHA256_RE.match(e["sha256"])
+                    and type(e.get("size")) is int and e["size"] > 0):
+                out[str(path)] = (e["sha256"], e["size"])
+        return out, None
+    return None, why
+
+
 def _check_release(report: Report, root: Path, doc: dict[str, Any], release_key: str) -> None:
     key = parse_public_key(release_key)
     if key is None:
@@ -257,27 +330,9 @@ def _check_release(report: Report, root: Path, doc: dict[str, Any], release_key:
         spec = fmt.RELEASE_MANIFESTS[target]
         mpath = spec["manifest"]
         label = fmt.TARGETS[target]
-        try:
-            manifest = (root / mpath).read_bytes()
-            sig = (root / f"{mpath}.sig").read_bytes()
-        except OSError:
-            report.error(f"{mpath} or its .sig is missing, so nothing ties the kit's "
-                         f"{label} installer to a Domovoi release.")
-            continue
-        problem = sshsig_problem(sig, manifest, key, spec["namespace"])
-        if problem:
-            report.error(f"{mpath} can't be trusted: {problem}.")
-            continue
-        try:
-            m = json.loads(manifest.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            report.error(f"{mpath} is signed but isn't JSON.")
-            continue
-        if not isinstance(m, dict):
-            report.error(f"{mpath} is signed but isn't a manifest.")
-            continue
-        if m.get("kind") != spec["kind"] or m.get("schema") != 1 or m.get("file") != spec["file"]:
-            report.error(f"{mpath} is signed but is not the {label} manifest this kit expects.")
+        m, problem = read_signed_manifest(root, target, key)
+        if m is None:
+            report.error(str(problem))
             continue
         if (m.get("tag"), m.get("version"), m.get("commit")) != (doc["tag"], doc["domovoi_version"],
                                                                  doc["commit"]):

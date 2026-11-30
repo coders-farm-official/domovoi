@@ -150,6 +150,10 @@ class Pins:
     windows_runtime: dict[str, Any] | None = None
     linux_python: str = ""
     pc_locks: dict[str, str] = field(default_factory=dict)
+    #: The Raspberry Pi card's venv bootstrap lock's text (pip, setuptools,
+    #: wheel; satellite/locks/pi-bootstrap.txt), "" when absent. With the
+    #: pc-cp<py>-aarch64 lock it pins a Pi card's wheels.
+    pi_bootstrap: str = ""
 
 
 def parse_conf(text: str) -> dict[str, str]:
@@ -330,6 +334,7 @@ def load(read: Reader, commit: str) -> Pins:
         pass
     linux_python = _optional(read, LINUX_PYTHON)
     pc_locks = {n: t for n in PC_LOCKS if (t := _optional(read, f"satellite/locks/{n}.txt"))}
+    pi_bootstrap = _optional(read, "satellite/locks/pi-bootstrap.txt")
     return Pins(
         commit=commit, manifest=m, ollama_linux=ollama_linux, ollama_darwin=ollama_darwin,
         models=model_pins(m), whisper=whisper, ggml_stt=ggml, images=compose_images(read(COMPOSE)),
@@ -337,6 +342,7 @@ def load(read: Reader, commit: str) -> Pins:
         lock_text=read(LOCK), nodeps_lock_text=nodeps,
         apt_packages=_apt_packages(read("scripts/linux/provision.sh")),
         windows_runtime=windows_runtime, linux_python=linux_python, pc_locks=pc_locks,
+        pi_bootstrap=pi_bootstrap,
     )
 
 

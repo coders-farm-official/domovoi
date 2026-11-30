@@ -42,6 +42,7 @@ BLOCKING = [
     "requirements-linux-py314.lock",
     "requirements-linux-py314-no-deps.lock",
     "satellite/locks/pc-*.txt",
+    "satellite/locks/pi-bootstrap.txt",
     "scripts/g2p/requirements-train.txt",
     "scripts/wake_word/docker/requirements.txt",
     "scripts/wake_word/docker/requirements.lock",

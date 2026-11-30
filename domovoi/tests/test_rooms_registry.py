@@ -563,6 +563,8 @@ async def test_the_room_drawer(house, admin) -> None:
             # Paired (the fixture approves it) but never connected: never
             # heard, not set up yet.
             "kind": "voice", "version": None, "last_seen_at": None,
+            # Its own declared abilities, live only (not connected: null).
+            "supports": None,
             "health": {"state": "off", "label": "not set up yet", "hears": False,
                        "reasons": [{"code": "not_set_up", "label": "not set up yet",
                                     "severity": "off"}]}}

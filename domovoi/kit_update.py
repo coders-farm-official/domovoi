@@ -310,7 +310,9 @@ def _rooms_file(kind: str, path: str) -> bool:
     (apply-update.sh, offline_rooms)."""
     from domovoi import kit_rooms
 
-    return (kind == "rooms" and path.startswith("rooms/")) or (
+    # Only what kit_rooms takes (server_copy): an older kit's Pi OS debs,
+    # which it refuses, aren't sent at all.
+    return (kind == "rooms" and path.startswith("rooms/") and kit_rooms.server_copy(path) is not None) or (
         path.startswith("wake/") and path[len("wake/"):] in kit_rooms.OWW_ON_KIT)
 
 
@@ -348,11 +350,8 @@ def plan_need(doc: dict[str, Any], target: tuple[str, str, str]) -> list[dict[st
             why = "rooms"
         if why:
             picked.append((first.get(path, 3), path, {"entry": entry, "why": why}))
-    # The Windows room Setup is held to the release's SHA256SUMS on the stick.
-    if any(p == f"rooms/{kit_rooms.SETUP_ASSET}" for _o, p, _i in picked):
-        for _comp, entry in _logical_entries(doc):
-            if entry["path"] == "release/SHA256SUMS":
-                picked.append((3, entry["path"], {"entry": entry, "why": "rooms"}))
+    # The Windows room Setup is held to the release's signed manifest
+    # (kit_rooms), which is always sent first.
     picked.sort(key=lambda t: (t[0], t[1]))
     need = []
     for _o, _p, item in picked:

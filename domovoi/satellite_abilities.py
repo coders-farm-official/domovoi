@@ -165,6 +165,20 @@ def clean_board(raw: Any) -> str | None:
     return value if _BOARD_RE.match(value) else None
 
 
+#: What a room-mode phone's hello may say it is (top-level
+#: ``"form_factor"``, 1.5.0). The icon a satellite gets follows it
+#: (domovoi/room_health.py satellite_kind).
+FORM_FACTORS: frozenset[str] = frozenset({"phone", "tablet"})
+
+
+def clean_form_factor(raw: Any) -> str:
+    """A room-mode hello's ``form_factor``: exactly ``"tablet"`` or
+    ``"phone"``. Anything else (missing, from an app before 1.5.0, or not
+    one of the two) is ``"phone"``: every room-mode device was a phone
+    until the app could say otherwise."""
+    return "tablet" if raw == "tablet" else "phone"
+
+
 _MAC_RE = re.compile(r"^[0-9a-f]{2}([:-][0-9a-f]{2}){5}\Z")
 
 

@@ -367,6 +367,19 @@ make_kit() {
   fi
   rm -rf "$src" "$dir"
   mkdir -p "$src"
+  # The release's signed manifest for the kit's target, signed with the
+  # harness's throwaway release key (run_prov hands provision.sh its public
+  # half); "unsigned": with another key.
+  local rel=$WORK/kit-release m=DomovoiSetup.manifest.json ns=domovoi-windows-setup-manifest kind=domovoi-windows-setup
+  if [[ $opts == *" mac "* ]]; then m=DomovoiSetup-mac.manifest.json ns=domovoi-mac-setup-manifest kind=domovoi-mac-setup; fi
+  rm -rf "$rel" && mkdir -p "$rel"
+  [ -f "$WORK/release-key" ] || ssh-keygen -q -t ed25519 -N '' -C release -f "$WORK/release-key" >/dev/null
+  [ -f "$WORK/stranger-key" ] || ssh-keygen -q -t ed25519 -N '' -C stranger -f "$WORK/stranger-key" >/dev/null
+  printf '{\n  "commit": "%s",\n  "kind": "%s",\n  "schema": 1,\n  "tag": "v9.9.9",\n  "version": "9.9.9"\n}\n' \
+    "$FIXTURE_A" "$kind" >"$rel/$m"
+  local signer=$WORK/release-key
+  [[ $opts != *" unsigned "* ]] || signer=$WORK/stranger-key
+  ssh-keygen -q -Y sign -f "$signer" -n "$ns" "$rel/$m" >/dev/null 2>&1
   "$JSON_PY" - "$REAL_REPO" "$dir" "$WORK" "$FIXTURE_A" "$opts" "$OLLAMA_CONTENT" "$WHISPER_CONTENT" \
     "$PIPER_CONTENT" "$SPEAKER_CONTENT" "$ORIGIN/scripts/linux/provision-manifest.conf" <<'PY'
 import sys
@@ -395,8 +408,15 @@ c = [
               [Source("images/postgres.tar", b"postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d\n")]),
     Component("container-image", "flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949", "x", "Apache-2.0",
               [Source("images/flyway.tar", b"flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949\n")]),
-    Component("container-image", "domovoi-mpd:latest", "x", "LicenseRef-distro-archive",
-              [Source("images/domovoi-mpd_latest.tar", b"domovoi-mpd:latest\n")]),
+    *([Component("container-image", "domovoi-wake-trainer:latest", "x", "LicenseRef-distro-archive",
+                 [Source("images/domovoi-wake-trainer_latest.tar", b"domovoi-wake-trainer:latest\n")])]
+      if " evil-mpd-name " in opts else
+      [Component("container-image", "domovoi-mpd:latest", "x", "LicenseRef-distro-archive",
+                 [Source("images/domovoi-mpd_latest.tar",
+                         b"domovoi-mpd:latest\n" + (b"domovoi-tor:latest\n" if " evil-mpd " in opts else b""))])]),
+    Component("release", "Domovoi Setup", "9.9.9", "MIT",
+              [Source("release/" + p.name, p) for p in sorted((work / "kit-release").iterdir())],
+              pinned_by="the release's signed manifest"),
     Component("whisper-model", "small.en", "x", "MIT", [
         Source("speech/whisper-small.en/model.bin", whisper.encode()),
         Source("speech/whisper-small.en/config.json", b"{}")]),
@@ -1152,6 +1172,18 @@ if [ "${1-}" = -I ] && [ "${2-}" = -c ] && [[ ${3-} == "#provision:kit"* ]]; the
   echo "python3 kit ${4-}" >>"$SHIM_STATE/calls.log"
   exec "$SHIM_REAL_PYTHON" "$@"
 fi
+# kit_load_image's archive-name check stands in for the snippet over a fake
+# save file (a reference a line, as docker load reads it): each, its digest
+# dropped, must be the expected name; the others are printed.
+if [ "${1-}" = -I ] && [ "${2-}" = -c ] && [[ ${3-} == "# domovoi:archive-names"* ]]; then
+  echo "python3 archive-names $4 $5" >>"$SHIM_STATE/calls.log"
+  bad=0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    [ "${r%@*}" = "$5" ] || { echo "$r"; bad=1; }
+  done <"$4"
+  exit "$bad"
+fi
 if [ "${1-}" = -I ] && [ "${2-}" = -c ] && [[ ${3-} == "# domovoi:checkout-owner"* ]]; then
   echo "python3 checkout-owner $4 $5 $6 $7" >>"$SHIM_STATE/calls.log"
   tracked=$(tr '\0' '\n')
@@ -1402,6 +1434,7 @@ run_prov() {
   [ "$ref" = 0 ] || def+=(--ref main)
   [ "$track" = 0 ] || def+=(--track-branch main)
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$WORK/release-key.pub" 2>/dev/null)" \
     ${PROV_TTY:+DOMOVOI_PROVISION_TEST_TTY=1} \
     bash "$SCRIPT" --repo-url "$ORIGIN" --checkout-dir "$CHECKOUT" ${def[@]+"${def[@]}"} "$@" <"${PROV_STDIN:-/dev/null}" >"$CASE/output.log" 2>&1 || RC=$?
   grep '^@@DOMOVOI ' "$CASE/output.log" | sed 's/^@@DOMOVOI //' >"$CASE/progress.jsonl" || true
@@ -4146,6 +4179,7 @@ case_clone_from_a_bundle() {
   RC=0
   : >"$STATE/calls.log"
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$WORK/release-key.pub" 2>/dev/null)" \
     bash "$SCRIPT" --repo-url "$WORK/origin.bundle" --checkout-dir "$CHECKOUT" --ref main "${wsl_args[@]}" --skip-models \
     >"$CASE/output.log" 2>&1 || RC=$?
   grep '^@@DOMOVOI ' "$CASE/output.log" | sed 's/^@@DOMOVOI //' >"$CASE/progress.jsonl" || true
@@ -5156,6 +5190,7 @@ run_gpu() {
   RC=0
   : >"$STATE/calls.log"
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$WORK/release-key.pub" 2>/dev/null)" \
     bash "$REAL_REPO/scripts/linux/gpu-runtime.sh" "$@" >"$CASE/output.log" 2>&1 || RC=$?
   LAST=$(tail -n 1 "$CASE/output.log")
 }
@@ -6288,6 +6323,44 @@ case_kit_model_not_the_pinned_build_stops() {
   end_case
 }
 
+# provision.sh checks the kit's release signature itself (review round 7,
+# R7-OPS-6): a manifest signed by another key stops it before anything.
+case_kit_not_signed_by_the_release_key_stops() {
+  kit_case kit_not_signed_by_the_release_key_stops unsigned || return 0
+  run_prov --offline-kit "$KIT" --internet never
+  check "stopped" eq "$RC" 1
+  check "says it is not a signed release" said "is not a Domovoi release signed with Domovoi's release key"
+  check "nothing installed" not_called "apt-get"
+  check "nothing loaded" not_called "docker load"
+  end_case
+}
+
+# The music player's archive loads under its own name only (review round 7,
+# R7-OPS-6): one that would also bring domovoi-tor:latest stops the install
+# before docker load.
+case_kit_music_player_with_another_name_stops() {
+  kit_case kit_music_player_with_another_name_stops evil-mpd || return 0
+  run_prov --offline-kit "$KIT" --internet never --timezone Etc/UTC
+  check "stopped" eq "$RC" 1
+  check "names the other image" said "domovoi-tor:latest"
+  check "the archive was read first" called "python3 archive-names"
+  check "never loaded" absent "$STATE/images/domovoi-tor_latest"
+  check "  nor the music player" absent "$STATE/images/domovoi-mpd_latest"
+  end_case
+}
+
+# The stick doesn't choose the music player's name (review round 7, M2): a
+# kit whose only unpinned image is domovoi-wake-trainer:latest has no music
+# player, and the install stops before loading it.
+case_kit_music_player_named_by_the_stick_stops() {
+  kit_case kit_music_player_named_by_the_stick_stops evil-mpd-name || return 0
+  run_prov --offline-kit "$KIT" --internet never --timezone Etc/UTC
+  check "stopped" eq "$RC" 1
+  check "says there is no music player image" said "has no music player image named domovoi-mpd:latest or domovoi-mpd:<tag>"
+  check "never loaded" absent "$STATE/images/domovoi-wake-trainer_latest"
+  end_case
+}
+
 case_kit_damaged_file_stops() {
   kit_case kit_damaged_file_stops || return 0
   printf 'X' >>"$KIT/ollama/ollama-linux-amd64.tar.zst"
@@ -6586,6 +6659,9 @@ CASES=(
   case_kit_over_another_install_is_refused
   case_kit_missing_a_part_is_refused
   case_kit_model_not_the_pinned_build_stops
+  case_kit_not_signed_by_the_release_key_stops
+  case_kit_music_player_with_another_name_stops
+  case_kit_music_player_named_by_the_stick_stops
   case_kit_damaged_file_stops
   case_kit_download_path_stops_loudly
   case_kit_without_the_wake_word_warns

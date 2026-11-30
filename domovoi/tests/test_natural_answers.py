@@ -88,8 +88,8 @@ def test_a_whole_natural_answer_commits_early(said: str) -> None:
      "Sorry, I didn't catch that. Was that you, Priya? Say yes or no."),
     ("Got it. If there's another page, put it on the glass. Should I scan it? Say yes, or say done.",
      "Sorry, I didn't catch that. Should I scan it? Say yes, or say done."),
-    ("Sure. How long should the timer be? Say how long.",
-     "Sorry, I didn't catch that. How long should the timer be? Say how long."),
+    ("Sure. How long should the timer be? Say a time, like ten minutes.",
+     "Sorry, I didn't catch that. How long should the timer be? Say a time, like ten minutes."),
     ("What should I announce?", "Sorry, I didn't catch that. What should I announce?"),
     (None, "Sorry, I didn't catch that. Say yes or no."),
 ])
@@ -307,7 +307,7 @@ async def test_timer_how_long(db_session) -> None:
     await db_session.commit()
     room = _Room(db_session)
     asked = await room.say("set a timer", trigger="wake_word")
-    assert asked.text == "Sure. How long should the timer be? Say how long."
+    assert asked.text == "Sure. How long should the timer be? Say a time, like ten minutes."
     assert (await room.say("five minutes")).text == "Timer set for 5 minutes."
     for said in ("nah", "not now", "yeah, no"):
         await room.say("set a timer", trigger="wake_word")
@@ -316,7 +316,7 @@ async def test_timer_how_long(db_session) -> None:
     assert (await room.say("yeah please")).text == asked.text   # a bare yes asks again
     await room.say("set a timer", trigger="wake_word")
     again = await room.say("purple elephant")
-    assert again.text == "Sorry, I didn't catch that. How long should the timer be? Say how long."
+    assert again.text == "Sorry, I didn't catch that. How long should the timer be? Say a time, like ten minutes."
     assert (await room.say("purple elephant")).text == asking.DIDNT_CATCH
     await db_session.execute(text("DELETE FROM timers"))
     await db_session.commit()
