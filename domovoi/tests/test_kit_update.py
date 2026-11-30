@@ -528,9 +528,11 @@ def test_a_failed_kit_move_keeps_the_release_slot(checkout, monkeypatch):
         _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
 
 
-def test_a_kit_handoff_that_fails_after_the_move_is_said(checkout, monkeypatch):
-    """The kit's release is checked out but the refs couldn't be moved: no
-    refusal (the tree moved), and the answer carries a plain notice."""
+def test_a_kit_handoff_that_fails_after_the_move_is_undone(checkout, monkeypatch):
+    """The kit's release was checked out but the refs couldn't be moved:
+    the checkout goes back and the update is refused, so the same kit can be
+    tried again (R7F-KIT-2: it used to stay moved, with every restart
+    refused and the kit then refused as not newer)."""
     import shutil as _shutil
 
     from domovoi import git_version
@@ -540,12 +542,22 @@ def test_a_kit_handoff_that_fails_after_the_move_is_said(checkout, monkeypatch):
     raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
     m.write_bytes(raw)
     m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
-    monkeypatch.setattr(git_version, "publish_release_manifest", lambda shas: "git update-ref failed: disk full")
+    before = _git(checkout["co"], "rev-parse", "HEAD")
+    real_publish = git_version.publish_release_manifest
+    failing = {"on": True}
+    monkeypatch.setattr(git_version, "publish_release_manifest",
+                        lambda shas: "git update-ref failed: disk full" if failing["on"] else real_publish(shas))
     try:
+        with pytest.raises(kit_update.Refusal) as e:
+            kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        assert e.value.reason == "checkout"
+        assert "nothing was changed" in e.value.message
+        assert _git(checkout["co"], "rev-parse", "HEAD") == before != checkout["b"]
+        # The same kit again, with the hand-off working this time: it applies.
+        failing["on"] = False
         moved = kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
         assert _git(checkout["co"], "rev-parse", "HEAD") == checkout["b"]
-        assert moved["notice"] == kit_update.KIT_HANDOFF_FAILED_NOTICE
-        assert "signature couldn't be recorded" in moved["notice"]
+        assert moved["notice"] is None
     finally:
         _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
 

@@ -621,13 +621,32 @@ def _git(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
                        timeout=timeout, env=env)
 
 
-#: The session's error when the kit's release is checked out but its signed
-#: manifest couldn't be handed to root: the restart will be refused. A pull
-#: while online leaves it again (git_version._signed_release_gate).
-KIT_HANDOFF_FAILED_NOTICE = (
-    "Updated, but the release's signature couldn't be recorded, so the restart will be refused. "
-    "Check the server's disk, then press Pull in About & updates while the server is online"
+#: Why a kit update was undone after its fast-forward: the release's signed
+#: manifest couldn't be handed to root, which would then refuse every
+#: restart of that commit, and a second try from the same kit would be
+#: refused as "not newer" (security review R7F-KIT-2). So the checkout goes
+#: back and the same kit can be tried again.
+KIT_HANDOFF_FAILED_REFUSAL = (
+    "The release's signature couldn't be recorded for the update service, so nothing was changed. "
+    "Check the server's disk, then try this kit again"
 )
+
+
+def _move_back(head: str, commit: str) -> bool:
+    """Blocking. Put the checkout back at ``head`` after a fast-forward to
+    ``commit`` whose release couldn't be handed to root. ``reset --keep``:
+    HEAD and the tree move back, and a local change is never thrown away
+    (it refuses instead). True when HEAD is ``head`` afterwards."""
+    from domovoi import git_version
+
+    with git_version._checkout_lock():
+        if git_version._full_sha("HEAD") != commit:
+            return git_version._full_sha("HEAD") == head
+        r = _git("reset", "--keep", head)
+        if r.returncode != 0:
+            log.error("kit update: couldn't move the checkout back to %s: %s", head[:12],
+                      (r.stderr or "").strip()[-200:])
+        return git_version._full_sha("HEAD") == head
 
 
 def _stage_release_for_root(commit: str) -> list[str]:
@@ -710,13 +729,20 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
         if staged:
             problem = git_version.publish_release_manifest(staged)
             if problem:
-                # Rare (a git error in this checkout's own .git). The tree
-                # has moved, so this is no refusal; root refuses the restart
-                # without the manifest, which is the safe side. Said on the
-                # card (the session's error), not only logged.
-                log.error("kit update: %s is checked out, but its signed release couldn't be handed "
-                          "to the update service (%s); the restart will be refused", commit[:12], problem)
-                notice = KIT_HANDOFF_FAILED_NOTICE
+                # Rare (a git error in this checkout's own .git). Root would
+                # refuse every restart of this commit, and the same kit would
+                # then be refused as not newer, leaving an offline house with
+                # no way on (R7F-KIT-2). So the checkout goes back to where
+                # it was and the kit can be tried again.
+                log.error("kit update: %s was checked out, but its signed release couldn't be handed "
+                          "to the update service (%s); moving the checkout back", commit[:12], problem)
+                git_version.invalidate_sha_cache()
+                if _move_back(head, commit):
+                    raise Refusal("checkout", KIT_HANDOFF_FAILED_REFUSAL)
+                raise Refusal("checkout", "The release's signature couldn't be recorded for the update "
+                                          "service, and the checkout couldn't be moved back either; the "
+                                          "restart will be refused. Check the server's disk, then press "
+                                          "Pull in About & updates while the server is online")
         git_version.invalidate_sha_cache()
         git_version.invalidate_signature_cache()
         if baseline:
