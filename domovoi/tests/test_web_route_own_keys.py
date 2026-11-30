@@ -85,10 +85,15 @@ def test_real_pages_are_still_found(shell_lookups) -> None:
 
 
 def test_the_app_resolves_core_pages_through_the_own_key_lookup() -> None:
-    """The App's route map uses the helper (an unknown route then falls to
-    Home, as before), never a bare index into the pages object."""
+    """The App's route map looks the page up by own key only (the helper,
+    or a Map built from the object's own entries, which CodeQL reads as
+    safe), so an unknown route then falls to Home, as before; never a bare
+    index into the pages object."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert "ownEntry(window.DomovoiCore.pages, page)" in html
+    assert (
+        "ownEntry(window.DomovoiCore.pages, page)" in html
+        or "new Map(Object.entries(window.DomovoiCore.pages || {})).get(page)" in html
+    )
     assert re.search(r"window\.DomovoiCore\.pages\[\s*page\s*\]", html) is None
 
 

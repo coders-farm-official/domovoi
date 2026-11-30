@@ -35,9 +35,10 @@ class QueueAddSearchTest {
     private val web: String = listOf("../../web/static/player.jsx", "../web/static/player.jsx")
         .map(::File).first { it.isFile }.readText()
 
-    /** components.jsx, where the web's failed-add line (queueAddErrorText) lives. */
-    private val webComponents: String = listOf("../../web/static/components.jsx", "../web/static/components.jsx")
-        .map(::File).first { it.isFile }.readText()
+    /** components.jsx: the shared helpers (queueAddErrorText) player.jsx calls. */
+    private val webComponents: String =
+        listOf("../../web/static/components.jsx", "../web/static/components.jsx")
+            .map(::File).first { it.isFile }.readText()
 
     /** The string literals of `const <name> = [ … ];` in player.jsx. */
     private fun webList(name: String): List<String> {

@@ -825,12 +825,12 @@ def publish_release_manifest(shas: list[str]) -> str | None:
         f"update {ref} {sha}\n" for ref, sha in zip((RELEASE_MANIFEST_REF, RELEASE_SIG_REF), shas)
     ) + "commit\n"
     try:
-        proc = subprocess.run(
+        proc = git_run.run(
             ["git", "-c", "advice.graftFileDeprecated=false", "update-ref", "--no-deref", "--stdin"],
             # Bytes in: text mode on Windows would write CRLF, which git
             # reads as part of the command ("unknown command: start").
-            cwd=settings.repo_dir, input=script.encode("ascii"), capture_output=True,
-            timeout=_GIT_TIMEOUT_SEC, env=git_run.no_prompt_env(_GIT_ENV), check=False,
+            cwd=settings.repo_dir, input=script.encode("ascii"), binary=True,
+            timeout=_GIT_TIMEOUT_SEC, env=_GIT_ENV,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"git update-ref failed: {e}"
