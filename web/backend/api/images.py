@@ -207,18 +207,26 @@ async def thumb(
         raise HTTPException(status_code=400, detail=f"size must be one of {sorted(THUMB_SIZES)}")
     inm = request.headers.get("if-none-match") if request is not None else None
     lib = await _resolve_library(library_id)
-    known_key = ("thumb", library_id, str(lib.root_path), path)
-    known = media_thumbs.KNOWN.get(known_key)
+    # Keyed by the file's canonical library-relative path (resolved and
+    # confined by safe_join, its on-disk case where the disk ignores case),
+    # never the caller's spelling: every spelling of one picture is one
+    # thumbnail (security review round 7). The in-memory row is keyed by
+    # the tidied spelling, in a bounded LRU. A plain path keeps its old key.
+    spelled = media_thumbs.normal_spelling(path)
+    known_key = ("thumb", library_id, str(lib.root_path), spelled)
+    known = media_thumbs.KNOWN.get(known_key) if spelled is not None else None
     if known is not None:
         target, base, nbytes = known
     else:
         target = _resolve_image(lib, path)
         st = target.stat()
+        rel = media_thumbs.canonical_rel(lib.root_path, target)
         base = hashlib.sha1(
-            f"{library_id}|{path}|{st.st_size}|{st.st_mtime_ns}".encode()
+            f"{library_id}|{rel}|{st.st_size}|{st.st_mtime_ns}".encode()
         ).hexdigest()
         nbytes = st.st_size
-        media_thumbs.KNOWN.put(known_key, target, base, nbytes)
+        if spelled is not None:
+            media_thumbs.KNOWN.put(known_key, target, base, nbytes)
 
     cache_dir = Path(core_settings.image_thumbs_dir).expanduser() / size
     webp = cache_dir / f"{base}.webp"

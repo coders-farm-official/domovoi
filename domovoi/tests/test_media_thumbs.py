@@ -356,6 +356,124 @@ def test_posters_and_thumbnails_from_every_page_share_the_one_worker(tmp_path, m
     assert [k.split(":", 1)[0] for k in shared_worker.pending_keys()] == ["thumb", "poster"]
 
 
+SPELLINGS = ("Trips/a.{ext}", "./Trips/a.{ext}", "Trips//a.{ext}", "/Trips/a.{ext}",
+             "Trips/./a.{ext}", "Trips\\a.{ext}", "./Trips/.//a.{ext}")
+
+
+def _spelling_house(tmp_path, monkeypatch):
+    from PIL import Image
+
+    pics = tmp_path / "Pictures"
+    (pics / "Trips").mkdir(parents=True)
+    Image.new("RGB", (4, 4)).save(pics / "Trips" / "a.jpg")
+    (pics / "Trips" / "a.mp4").write_bytes(b"x")
+    libs = [_lib(pics, "core:pictures")]
+
+    async def build():
+        return libs
+
+    monkeypatch.setattr(videos_api, "build_libraries", build)
+    monkeypatch.setattr(images_api, "build_libraries", build)
+    monkeypatch.setattr(videos_api.core_settings, "video_posters_dir", str(tmp_path / "posters"))
+    monkeypatch.setattr(images_api.core_settings, "image_thumbs_dir", str(tmp_path / "thumbs"))
+    return pics
+
+
+async def _ask(route, path):
+    from fastapi import HTTPException
+
+    try:
+        if route == "thumb":
+            return (await images_api.thumb(library_id="core:pictures", path=path, size="m",
+                                           v=None, request=_request())).status_code
+        return (await videos_api.poster(library_id="core:pictures", path=path, v=None,
+                                        request=_request())).status_code
+    except HTTPException as e:
+        return e.status_code
+
+
+@pytest.mark.parametrize("route,ext", [("thumb", "jpg"), ("poster", "mp4")])
+def test_every_spelling_of_one_file_is_one_cache_entry(tmp_path, monkeypatch, shared_worker, route, ext) -> None:
+    """Security review round 7 (MEDIA.md Low): the cache was keyed by the
+    caller's spelling, so each spelling was a new thumbnail on disk and a
+    new row in memory. Now it is the canonical library-relative path."""
+    pics = _spelling_house(tmp_path, monkeypatch)
+
+    async def extract(src, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"jpg")
+        return "ok"
+
+    monkeypatch.setattr(videos_api, "_extract_poster", extract)
+
+    async def go():
+        codes = [await _ask(route, s.format(ext=ext)) for s in SPELLINGS]
+        # A different case is the same file only where the disk ignores case
+        # (Windows, drvfs, a Mac volume); elsewhere it is no file at all.
+        upper = await _ask(route, f"trips/A.{ext.upper()}")
+        climbs = [await _ask(route, f"Trips/../Trips/a.{ext}"), await _ask(route, f"../Pictures/Trips/a.{ext}")]
+        return codes, upper, climbs
+
+    codes, upper, climbs = asyncio.run(go())
+    assert set(codes) == {204}, codes
+    assert upper in (204, 404)
+    assert all(c in (400, 404) for c in climbs), climbs
+    assert len(shared_worker.pending_keys()) == 1, "one job for every spelling"
+    asyncio.run(shared_worker.drain())
+    cache = tmp_path / ("thumbs" if route == "thumb" else "posters")
+    made = [p for p in cache.rglob("*") if p.is_file() and not p.name.startswith(".")]
+    assert len(made) == 1, made
+    # Asked again in every spelling: the one saved picture, nothing new queued.
+    async def again_all():
+        return [await _ask(route, s.format(ext=ext)) for s in SPELLINGS]
+
+    again = asyncio.run(again_all())
+    assert set(again) == {200} and shared_worker.pending_keys() == []
+    assert len(media_thumbs.KNOWN) <= 2, "trivial spellings share one in-memory row"
+    assert (pics / "Trips" / f"a.{ext}").is_file()
+
+
+def test_the_canonical_path_is_the_realpath_inside_the_library(tmp_path) -> None:
+    root = tmp_path / "lib"
+    (root / "Trips").mkdir(parents=True)
+    f = root / "Trips" / "a.jpg"
+    f.write_bytes(b"x")
+    assert media_thumbs.canonical_rel(root.resolve(), f.resolve()) == "Trips/a.jpg"
+    assert media_thumbs.normal_spelling("./Trips//a.jpg") == "Trips/a.jpg"
+    assert media_thumbs.normal_spelling("Trips\\.\\a.jpg") == "Trips/a.jpg"
+    # Any ".." goes the slow way, through safe_join, which refuses it.
+    assert media_thumbs.normal_spelling("Trips/../Trips/a.jpg") is None
+    assert media_thumbs.normal_spelling("../x.jpg") is None
+    assert media_thumbs.normal_spelling("") is None
+
+
+def test_the_in_memory_caches_are_bounded(monkeypatch) -> None:
+    known = media_thumbs.KnownKeys(max_items=50)
+    for i in range(500):
+        known.put(("thumb", "lib", "/r", f"p{i}"), Path("x"), f"k{i}", 1)
+    assert len(known) == 50
+    assert known.get(("thumb", "lib", "/r", "p499")) is not None
+    assert known.get(("thumb", "lib", "/r", "p0")) is None
+    assert media_thumbs.KNOWN._lru.max_items == media_thumbs.KNOWN_MAX_ITEMS
+
+    w = media_thumbs.ThumbWorker()
+    w.autostart = False
+    monkeypatch.setattr(media_thumbs, "MAX_PENDING", 10)
+
+    async def _no_sleep(_s):
+        return None
+
+    async def _quiet():
+        return False
+
+    w.sleep, w.voice_busy = _no_sleep, _quiet
+    for i in range(30):
+        w.enqueue(_job(f"r{i}", [], "retry"))
+    assert len(w.pending_keys()) == 10, "the queue keeps the newest requests"
+    asyncio.run(w.drain())
+    assert len(w._retry) <= 10, "the back-off table is bounded too"
+
+
 def test_an_in_process_caller_waits_for_the_worker(tmp_path, monkeypatch, shared_worker) -> None:
     """The core's room screens call the route in process, with no socket to
     hear "ready" on: they wait for the worker instead of getting a 204."""

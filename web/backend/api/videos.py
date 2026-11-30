@@ -46,7 +46,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import posixpath
 import threading
 import time
 from pathlib import Path
@@ -392,11 +391,8 @@ def _walked_poster(lib: MediaLibrary, path: str) -> tuple[Path, str, int] | None
     caller's string but a dictionary lookup (the walk already pruned
     hidden, secret-shaped and escaping entries). None when the walk hasn't
     seen it (the caller resolves it the slow way)."""
-    rel = path.replace("\\", "/").strip().lstrip("/")
-    if not rel:
-        return None
-    rel = posixpath.normpath(rel)
-    if rel in (".", "") or rel == ".." or rel.startswith("../"):
+    rel = media_thumbs.normal_spelling(path)
+    if rel is None:
         return None
     hit = listing_cache.find_row(lib.id, rel, "videos", root=str(lib.root_path))
     if hit is None or not hit[1].get("v"):
@@ -433,17 +429,22 @@ async def poster(
     if walked is not None:
         target, key, size = walked
     else:
-        known_key = ("poster", library_id, str(lib.root_path), path)
-        known = media_thumbs.KNOWN.get(known_key)
+        # The in-memory row is keyed by the tidied spelling (bounded LRU);
+        # the poster's cache key by the canonical path, so every spelling
+        # of one file is one poster (security review round 7).
+        spelled = media_thumbs.normal_spelling(path)
+        known_key = ("poster", library_id, str(lib.root_path), spelled)
+        known = media_thumbs.KNOWN.get(known_key) if spelled is not None else None
         if known is not None:
             target, key, size = known
         else:
             target = _resolve_video(lib, path)
             st = target.stat()
-            rel = target.relative_to(lib.root_path).as_posix()
+            rel = media_thumbs.canonical_rel(lib.root_path, target)
             key = _poster_cache_key(library_id, rel, st.st_size, st.st_mtime_ns)
             size = st.st_size
-            media_thumbs.KNOWN.put(known_key, target, key, size)
+            if spelled is not None:
+                media_thumbs.KNOWN.put(known_key, target, key, size)
     cache_dir = Path(core_settings.video_posters_dir).expanduser()
     jpg = cache_dir / f"{key}.jpg"
     sentinel = cache_dir / f"{key}.none"

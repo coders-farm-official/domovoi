@@ -49,8 +49,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import posixpath
+import sys
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Optional
@@ -302,6 +305,14 @@ class ThumbWorker:
                 attempts = self._retry.get(job.key, (0, 0.0))[0] + 1
                 delay = min(RETRY_MAX_SEC, RETRY_BASE_SEC * (2 ** (attempts - 1)))
                 self._retry[job.key] = (attempts, self.clock() + delay)
+                # Bounded like the queue: the back-offs that ran out go
+                # first, then the soonest to run out.
+                if len(self._retry) > MAX_PENDING:
+                    now = self.clock()
+                    for k in [k for k, (_n, t) in self._retry.items() if t <= now]:
+                        del self._retry[k]
+                    while len(self._retry) > MAX_PENDING:
+                        del self._retry[min(self._retry, key=lambda k: self._retry[k][1])]
             self.stats["retried"] += 1
 
     async def _announce(self, job: Job) -> None:
@@ -359,19 +370,28 @@ def answer(
     return Response(status_code=204, headers={"Cache-Control": NOT_READY})
 
 
-# ─── Small caches for the slow path ──────────────────────────────────────────
-class KnownKeys:
-    """``(route, library, path as asked, size) → (source file, cache key,
-    bytes)`` for :data:`KNOWN_TTL_SEC`: a page reloaded in a hurry doesn't
-    resolve and stat every file over drvfs again."""
+# ─── Canonical names (security review round 7, MEDIA.md Low) ─────────────────
+# Every cache here is keyed by the file's CANONICAL library-relative path,
+# never by the caller's spelling: "./a.jpg", "a//b/../a.jpg", "\\a.jpg" and,
+# on a case-insensitive mount (drvfs, a Mac volume), "A.JPG" are one file and
+# make one entry. Otherwise each spelling was a new thumbnail on disk and a
+# new row in memory, without limit.
 
-    def __init__(self, ttl: float = KNOWN_TTL_SEC, max_items: int = 20000) -> None:
-        self.ttl = ttl
+#: In-memory caches hold at most this many entries (least recently used go).
+KNOWN_MAX_ITEMS = 4096
+DIR_NAMES_MAX = 256
+
+
+class _LRU:
+    """A small least-recently-used map with an age limit, under a lock."""
+
+    def __init__(self, max_items: int, ttl: float) -> None:
         self.max_items = max_items
+        self.ttl = ttl
         self._lock = threading.Lock()
-        self._items: dict[tuple[Any, ...], tuple[float, Path, str, int]] = {}
+        self._items: "OrderedDict[Any, tuple[float, Any]]" = OrderedDict()
 
-    def get(self, k: tuple[Any, ...]) -> Optional[tuple[Path, str, int]]:
+    def get(self, k: Any) -> Any:
         with self._lock:
             got = self._items.get(k)
             if got is None:
@@ -379,17 +399,113 @@ class KnownKeys:
             if time.monotonic() - got[0] > self.ttl:
                 del self._items[k]
                 return None
-            return got[1], got[2], got[3]
+            self._items.move_to_end(k)
+            return got[1]
 
-    def put(self, k: tuple[Any, ...], src: Path, key: str, size: int) -> None:
+    def put(self, k: Any, value: Any) -> None:
         with self._lock:
-            if len(self._items) >= self.max_items:
-                self._items.clear()
-            self._items[k] = (time.monotonic(), src, key, size)
+            self._items[k] = (time.monotonic(), value)
+            self._items.move_to_end(k)
+            while len(self._items) > self.max_items:
+                self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+
+
+def normal_spelling(path: str) -> Optional[str]:
+    """``path`` tidied without touching the disk (slashes, ``.``) — the
+    in-memory path cache's key, so trivial spellings share a row. None for
+    a path with any ``..`` in it: that always goes through ``safe_join``,
+    which refuses it, so the cache never answers a spelling the route
+    would not."""
+    p = path.replace("\\", "/").strip().lstrip("/")
+    if not p or ".." in p.split("/"):
+        return None
+    p = posixpath.normpath(p)
+    return None if p in (".", "") else p
+
+
+_dir_names = _LRU(DIR_NAMES_MAX, KNOWN_TTL_SEC)
+
+
+def _names_in(folder: Path) -> dict[str, str]:
+    """``{casefolded name: name on disk}`` for one folder (cached briefly)."""
+    key = str(folder)
+    got = _dir_names.get(key)
+    if got is None:
+        got = {}
+        try:
+            with os.scandir(folder) as it:
+                for e in it:
+                    got.setdefault(e.name.casefold(), e.name)
+        except OSError:
+            pass
+        _dir_names.put(key, got)
+    return got
+
+
+def _case_insensitive_at(target: Path) -> bool:
+    """Does this file answer to its name in another case (drvfs, a Mac
+    volume)? One stat that fails at once on a case-sensitive disk."""
+    name = target.name
+    alt = name.swapcase()
+    if alt == name:
+        return False
+    try:
+        a = os.stat(target)
+        b = os.stat(target.with_name(alt))
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def canonical_rel(root: Path, target: Path) -> str:
+    """The canonical library-relative path of ``target`` — already resolved
+    and confined to ``root`` by ``safe_join`` (realpath: no ``..``, no
+    doubled slashes, links followed) — with each part in its on-disk case
+    where the disk ignores case (Windows' own resolve already does that)."""
+    parts = list(target.relative_to(root).parts)
+    if parts and sys.platform != "win32" and _case_insensitive_at(target):
+        out: list[str] = []
+        here = root
+        for p in parts:
+            real = _names_in(here).get(p.casefold(), p)
+            out.append(real)
+            here = here / real
+        parts = out
+    return "/".join(parts)
+
+
+# ─── Small caches for the slow path ──────────────────────────────────────────
+class KnownKeys:
+    """``(route, library, root, tidied spelling) → (source file, cache key,
+    bytes)`` for :data:`KNOWN_TTL_SEC`, at most :data:`KNOWN_MAX_ITEMS`
+    (least recently used go): a page reloaded in a hurry doesn't resolve
+    and stat every file over drvfs again. The cache KEY it hands back is
+    always the canonical path's (:func:`canonical_rel`), so a spelling that
+    gets a row of its own here still lands on the same picture."""
+
+    def __init__(self, ttl: float = KNOWN_TTL_SEC, max_items: int = KNOWN_MAX_ITEMS) -> None:
+        self._lru = _LRU(max_items, ttl)
+
+    def get(self, k: tuple[Any, ...]) -> Optional[tuple[Path, str, int]]:
+        return self._lru.get(k)
+
+    def put(self, k: tuple[Any, ...], src: Path, key: str, size: int) -> None:
+        self._lru.put(k, (src, key, size))
+
+    def __len__(self) -> int:
+        return len(self._lru)
+
+    def clear(self) -> None:
+        self._lru.clear()
+        _dir_names.clear()
 
 
 KNOWN = KnownKeys()
