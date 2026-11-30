@@ -2588,18 +2588,27 @@ device anywhere, or that has no person, is an admin's to confirm. A device
 that lost its key recovers the same way under the same id (a yes replaces
 exactly the key it lost); the server never takes a re-registration under a
 new id as proof the old id's chats are abandoned, and only an admin's
-"move them to it" (audited, `device_moves`) re-points them. A fresh id
-with no person and no chats still gets its key at once. **What this still
-allows:** an approver who says yes to an ask that isn't theirs (the code to
-compare is there for that); and for a row with no claim key, the first
-"Is it yours?" yes goes to whoever asked first under that id.
+"move them to it" (audited, `device_moves`, security tier) re-points them.
+A fresh id with no person and no chats still gets its key at once.
+**Replacing a live key** (review of 1.5.0's claim approval, finding 1):
+since an id can be named by anyone with the household token, an ask that
+would REPLACE a row's key says so on the card ("Yes signs out the device
+called … that uses this key now"), its code is never shown to the approver
+but must be typed from the asking device, a key a registration presented
+in the last 24 hours can be replaced only by an admin with a live Bearer,
+and the device holding it is told (an id-only event) and may say no. An
+answer never counts the pre-setup window as an admin. **What this still
+allows:** an approver who says yes to an ask that isn't theirs (the code is
+there for that); and for a row with no key yet, the first "Is it yours?"
+yes goes to whoever asked first under that id.
 
 **A private chat is the device's AND the person's (owner decision,
 1.5.0).** A private chat belongs to the device and the person it was made
 under (`chat_threads.owner_person_id`, V090). Unclaimed ("This is not me"),
 or claimed by someone else, the device sees shared chats only; claimed
-again by the same person, they come back. A chat made while the device was
-nobody's shows there only while it stays nobody's. Nothing is deleted, the
+again by the same person, they come back. A device that was nobody's
+keeps the chats it made meanwhile when it takes a person: they become that
+person's, so a first "this is me" hides nothing. Nothing is deleted, the
 device id and key never change, and admins see every chat as before. A
 phone's photo deliveries follow the same rule. The unclaim answer says
 `refresh: "full"` and every open screen of that device reloads. A change

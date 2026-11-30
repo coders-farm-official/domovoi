@@ -188,7 +188,6 @@ ADMIN_TIER = [
     # claim approval (1.5.0): lifting a "no"'s wait, moving an old id's
     # chats to a device's new one, and letting new people add themselves.
     ("DELETE", "/api/admin/claim-blocks/{person_id}/{device_id}"),
-    ("POST", "/api/admin/devices/move"),
     ("PUT", "/api/people/self-add"),
 ]
 
@@ -271,6 +270,9 @@ SECURITY_TIER = [
     # (2026-11-28): library-wide rewrites the owner approves.
     ("POST", "/api/music/library/enrich/rematch"),
     ("POST", "/api/music/library/tag-changes/undo"),
+    # Moving an old id's private chats to a device's new one (claim
+    # approval, review of 3eaa34a6): never the pre-setup grace.
+    ("POST", "/api/admin/devices/move"),
 ]
 
 # Their reads: the batches of name changes, and the re-match job.

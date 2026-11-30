@@ -234,6 +234,16 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   );
 };
 
+/* The typed code for a yes that replaces a device's key (null: cancelled). */
+const claimAskCode = async (q) => {
+  try {
+    const v = await askPrompt(`Type the 4-digit code ${q.asker_name} shows`, {
+      title: 'Type the code', confirmLabel: 'Say yes',
+    });
+    return v == null ? null : String(v).trim();
+  } catch { return null; }
+};
+
 /* ---- the cards on every page ------------------------------------------ */
 
 const ClaimApprovalHost = () => {
@@ -272,8 +282,21 @@ const ClaimApprovalHost = () => {
     return () => { if (offOwner) offOwner(); if (offKey) offKey(); if (offAuth) offAuth(); };
   }, [refresh]);
 
-  useStateEvents(['claim_request', 'claim_request_answered', 'device_owner_changed'], async (ev) => {
-    if (ev.type === 'claim_request_answered' && ev.device_id === claimDeviceId()) ClaimAsk.nudge(ev.request_id);
+  useStateEvents(['claim_request', 'claim_request_answered', 'device_owner_changed',
+                  'device_key_replace_requested'], async (ev) => {
+    if (ev.type === 'device_key_replace_requested') {
+      // Someone asked, under this browser's id, for a new key: not this
+      // tab's own ask (that one holds the request).
+      const own = ClaimAsk.get();
+      if (ev.device_id === claimDeviceId() && !(own && own.id === ev.request_id)) {
+        setReplaceAsks((xs) => (xs.includes(ev.request_id) ? xs : [...xs, ev.request_id]));
+      }
+      return;
+    }
+    if (ev.type === 'claim_request_answered' && ev.device_id === claimDeviceId()) {
+      ClaimAsk.nudge(ev.request_id);
+      setReplaceAsks((xs) => xs.filter((x) => x !== ev.request_id));
+    }
     if (ev.type === 'device_owner_changed') {
       if (ev.device_id !== claimDeviceId()) return;
       // {device_id, owner_person_id}: a frame matching what this tab holds
@@ -297,12 +320,32 @@ const ClaimApprovalHost = () => {
   const answer = async (q, yes) => {
     setBusy(q.id);
     try {
+      const body = { answer: yes ? 'yes' : 'no' };
+      if (yes && q.replaces_key) {
+        // A yes here signs a device out: the code is typed from the asking
+        // device, never read off this card.
+        const code = await claimAskCode(q);
+        if (code == null) { setBusy(null); return; }
+        body.code = code;
+      }
       await apiFetch(`/api/claim-requests/${encodeURIComponent(q.id)}/answer`,
-                     { method: 'POST', body: JSON.stringify({ answer: yes ? 'yes' : 'no' }) });
-    } catch { /* answered elsewhere, or ran out: the card goes either way */ }
+                     { method: 'POST', body: JSON.stringify(body) });
+    } catch (e) {
+      // A wrong code keeps the card; answered elsewhere or run out: it goes.
+      if (e && e.detail && e.detail.code === 'claim_code_mismatch') { setBusy(null); return; }
+    }
     setGone((g) => new Set([...g, q.id]));
     setBusy(null);
     refresh();
+  };
+  // "Someone asked to replace this browser's key": the key holder may say no.
+  const [replaceAsks, setReplaceAsks] = React.useState([]);
+  const refuseReplace = async (rid) => {
+    try {
+      await apiFetch(`/api/claim-requests/${encodeURIComponent(rid)}/answer`,
+                     { method: 'POST', body: JSON.stringify({ answer: 'no' }), noPrompt: true });
+    } catch { /* answered or ran out */ }
+    setReplaceAsks((xs) => xs.filter((x) => x !== rid));
   };
 
   const byId = new Map();
@@ -315,6 +358,10 @@ const ClaimApprovalHost = () => {
     const art = noun === 'phone' ? 'A phone' : 'A browser';
     const who = q.person_name || 'someone';
     if (q.kind === 'new_person') return `A new ${noun} says it belongs to someone new: ${q.proposed_name}. Add them?`;
+    if (q.kind === 'device_key' && q.replaces_key) {
+      return `${q.asker_name} (${q.asker_kind}) asks for a new key${q.person_id ? ` as ${who}’s` : ''}. `
+        + `Yes signs out the device called ${q.asker_name} that uses this key now.`;
+    }
     if (q.kind === 'device_key') {
       return q.person_id
         ? `${q.asker_name} (${q.asker_kind}) asks to be confirmed as ${who}’s. Is it yours?`
@@ -328,13 +375,22 @@ const ClaimApprovalHost = () => {
   const keyWho = kp && kp.person_name;
   return (
     <>
-      {cards.map((q) => (
-        <ToastNotice key={q.id} text={cardText(q)}
-                     detail={q.match_code ? `It should show the code ${q.match_code}.` : null}
-                     actions={[
-                       { label: q.kind === 'new_person' ? 'yes, add them' : 'yes', onClick: () => { if (busy !== q.id) answer(q, true); } },
-                       { label: 'no', onClick: () => { if (busy !== q.id) answer(q, false); } },
-                     ]}/>
+      {cards.map((q) => {
+        const adminOnly = q.admin_only && !claimIsAdmin();
+        const detail = q.replaces_key
+          ? (adminOnly ? 'That key was used in the last day, so only an admin (signed in) can say yes. Say no if it isn’t you.'
+                       : 'To say yes, type the 4-digit code the asking device shows.')
+          : (q.match_code ? `It should show the code ${q.match_code}.` : null);
+        const yes = { label: q.kind === 'new_person' ? 'yes, add them' : 'yes', onClick: () => { if (busy !== q.id) answer(q, true); } };
+        const no = { label: 'no', onClick: () => { if (busy !== q.id) answer(q, false); } };
+        return <ToastNotice key={q.id} text={cardText(q)} detail={detail} actions={adminOnly ? [no] : [yes, no]}/>;
+      })}
+      {replaceAsks.map((rid) => (
+        <ToastNotice key={`replace-${rid}`} tone="warn"
+                     text="Someone asked to replace this browser’s key."
+                     detail="If that wasn’t you, say no: a yes would sign this browser out of its private chats."
+                     actions={[{ label: 'no, keep mine', onClick: () => refuseReplace(rid) },
+                               { label: 'dismiss', onClick: () => setReplaceAsks((xs) => xs.filter((x) => x !== rid)) }]}/>
       ))}
       {showKey && (
         <ToastNotice
@@ -564,7 +620,13 @@ const ClaimAdminCard = ({ fire }) => {
   React.useEffect(() => { load(); }, [load]);
   useStateEvents(['claim_request', 'claim_request_answered'], () => load());
   const answer = async (q, yes) => {
-    try { await apiPost(`/api/claim-requests/${encodeURIComponent(q.id)}/answer`, { answer: yes ? 'yes' : 'no' }); }
+    const body = { answer: yes ? 'yes' : 'no' };
+    if (yes && q.replaces_key) {
+      const code = await claimAskCode(q);
+      if (code == null) return;
+      body.code = code;
+    }
+    try { await apiPost(`/api/claim-requests/${encodeURIComponent(q.id)}/answer`, body); }
     catch (e) { if (fire) fire(apiErrorText(e), 'err'); }
     load();
   };
@@ -591,8 +653,11 @@ const ClaimAdminCard = ({ fire }) => {
           <div key={q.id} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 260px' }}>
               {`${q.asker_name} (${q.asker_kind}) asks to ${what(q)}`}
+              {q.replaces_key && ` · yes signs out the device called ${q.asker_name} that uses this key now`}
             </span>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{`code ${q.match_code}`}</span>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
+              {q.replaces_key ? 'type its code' : `code ${q.match_code}`}
+            </span>
             <Button variant="primary" onClick={() => answer(q, true)}>yes</Button>
             <Button onClick={() => answer(q, false)}>no</Button>
           </div>

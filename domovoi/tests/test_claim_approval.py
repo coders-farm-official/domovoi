@@ -587,7 +587,16 @@ async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean) -> None:
         assert r.status_code == 201, r.text
         new_key = r.json()["device_key"]
         rid = r.json()["id"]
-        assert (await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})).status_code == 200
+        code = r.json()["match_code"]
+        # It replaces a key: the card says so, never shows the code, and a
+        # yes needs it typed.
+        [card] = (await three.get(f"/api/people/{sam}/claim-requests")).json()
+        assert card["replaces_key"] is True and card["match_code"] is None and card["admin_only"] is False
+        for wrong in ({}, {"code": "0000" if code != "0000" else "1111"}):
+            r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", **wrong})
+            assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch"
+        r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+        assert r.status_code == 200, r.text
         assert (await _reg(fresh_one, "phone-one"))["device_key_ok"] is True
         threads = (await fresh_one.get("/api/chat/threads", headers={KEY_HEADER: new_key})).json()["threads"]
         assert [t["title"] for t in threads] == ["one-chat"]
@@ -624,26 +633,32 @@ async def test_unclaim_hides_and_reclaim_brings_back(_db, clean, rec) -> None:
             return sorted(t["title"] for t in resp.json()["threads"])
 
         key_before = (await _sql("SELECT device_key_hash FROM devices WHERE device_id = 'browser-a'")).scalar()
-        assert titles(await b.get("/api/chat/threads")) == ["sams", "shared one"]   # the ownerless one hid
+        # The first "this is me" hides nothing: the chat it made while it was
+        # nobody's became Sam's (review of 3eaa34a6, finding 4).
+        assert titles(await b.get("/api/chat/threads")) == ["ownerless", "sams", "shared one"]
+        assert (await _sql("SELECT owner_person_id FROM chat_threads WHERE id = :i", i=t0["id"])).scalar() == sam
         # "This is not me": shared only; the answer says reload; the event.
         r = await b.put("/api/devices/browser-a/person", json={"person_id": None},
                         headers={"X-Domovoi-Claim-Key": ck})
         assert r.status_code == 200 and r.json()["refresh"] == "full"
         assert {"type": "device_owner_changed", "device_id": "browser-a", "owner_person_id": None} in rec.events
         assert {"type": "device_owner_changed", "device_id": "browser-a", "owner_person_id": sam} in rec.events
-        assert titles(await b.get("/api/chat/threads")) == ["ownerless", "shared one"]
-        assert (await b.get(f"/api/chat/threads/{t1['id']}")).status_code == 404
-        # Alex claims it: none of Sam's, nor the ownerless one.
-        await b.put("/api/devices/browser-a/person", json={"person_id": alex})
         assert titles(await b.get("/api/chat/threads")) == ["shared one"]
-        # Sam again (an admin's yes): Sam's come back.
+        assert (await b.get(f"/api/chat/threads/{t1['id']}")).status_code == 404
+        # Made while nobody's again, then Alex claims it: that one is Alex's,
+        # none of Sam's.
+        t3 = (await b.post("/api/chat/threads", json={"title": "between", "shared": False})).json()
+        await b.put("/api/devices/browser-a/person", json={"person_id": alex})
+        assert titles(await b.get("/api/chat/threads")) == ["between", "shared one"]
+        # Sam again (an admin's yes): Sam's come back, Alex's go.
         await adm.put("/api/devices/browser-a/person", json={"person_id": sam})
-        assert titles(await b.get("/api/chat/threads")) == ["sams", "shared one"]
+        assert titles(await b.get("/api/chat/threads")) == ["ownerless", "sams", "shared one"]
+        assert t3["id"]
         # Nothing was deleted, the device key never changed, admins see all.
-        assert (await _sql("SELECT COUNT(*) FROM chat_threads")).scalar() == 3
+        assert (await _sql("SELECT COUNT(*) FROM chat_threads")).scalar() == 4
         assert (await _sql("SELECT device_key_hash FROM devices WHERE device_id = 'browser-a'")).scalar() == key_before
         every = (await adm.get("/api/chat/threads", params={"scope": "all"})).json()["threads"]
-        assert {t["id"] for t in every} == {t0["id"], t1["id"], t2["id"]}
+        assert {t["id"] for t in every} == {t0["id"], t1["id"], t2["id"], t3["id"]}
     _no_names(rec.events, "Sam", "Alex")
 
 
@@ -886,3 +901,90 @@ def test_the_blocking_refresh_signs_out_of_admin(tmp_path) -> None:
     assert seen == {"logout": 1, "reload": 1, "overlay": "Clearing Sam’s things from this browser…",
                     # the person's local things go; device settings and unsent listens stay
                     "kept": ["domovoi-listen-outbox", "domovoi-player-volume", "domovoi-server"]}
+
+
+# ─── Review of 3eaa34a6 ──────────────────────────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_key_replacement_ask_cant_take_a_live_device(_db, clean, rec) -> None:
+    """Finding 1: anyone can name a keyed device's id and ask for a new key.
+    The card says a yes signs that device out and never shows the code; a
+    yes needs it typed; a key used in the last 24 hours is an admin's; the
+    holder hears of it (ids only) and may say no, never yes. Finding 5: a
+    device-key yes never keys a row whose person changed meanwhile."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    try:
+        async with _dev(token, "phone-three") as three, _dev(token, "phone-one") as attacker, \
+                web_client(headers={**RW, **bearer(admin)}) as adm:
+            await _reg(three, "phone-three")
+            await _sql("UPDATE devices SET owner_person_id = :p, owner_claimed_at = now() "
+                       "WHERE device_id = 'phone-three'", p=sam)
+            # The real phone-one is alive: its registration presents its key.
+            await _reg(one, "phone-one")
+            stamped = "SELECT device_key_used_at IS NOT NULL FROM devices WHERE device_id = 'phone-one'"
+            assert (await _sql(stamped)).scalar() is True
+            key_sql = "SELECT device_key_hash FROM devices WHERE device_id = 'phone-one'"
+            real_key = (await _sql(key_sql)).scalar()
+
+            r = await _ask(attacker, "phone-one", kind="device_key")
+            assert r.status_code == 201, r.text
+            rid, code = r.json()["id"], r.json()["match_code"]
+            assert {"type": "device_key_replace_requested", "device_id": "phone-one", "request_id": rid} in rec.events
+            [card] = (await three.get(f"/api/people/{sam}/claim-requests")).json()
+            assert card["replaces_key"] is True and card["admin_only"] is True and card["match_code"] is None
+            # A household approver can't say yes, even with the code.
+            r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+            assert r.status_code == 403 and r.json()["code"] == "claim_needs_admin"
+            # The holder may refuse, never approve.
+            r = await one.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+            assert r.status_code == 403 and r.json()["code"] == "claim_not_approver"
+            r = await one.post(f"/api/claim-requests/{rid}/answer", json={"answer": "no"})
+            assert r.status_code == 200 and r.json()["status"] == "denied"
+            assert (await _sql(key_sql)).scalar() == real_key
+            assert (await adm.delete(f"/api/admin/claim-blocks/{sam}/phone-one")).json() == {"cleared": True}
+
+            # Finding 5: the row's person changed after the ask: no key.
+            rid2 = (await _ask(attacker, "phone-one", kind="device_key")).json()
+            assert (await adm.put("/api/devices/phone-one/person", json={"person_id": None})).status_code == 200
+            r = await adm.post(f"/api/claim-requests/{rid2['id']}/answer",
+                               json={"answer": "yes", "code": rid2["match_code"]})
+            assert r.status_code == 409 and r.json()["code"] == "claim_request_closed"
+            assert (await _sql(key_sql)).scalar() == real_key
+
+            # An admin with a live Bearer and the typed code can replace it.
+            r3 = (await _ask(attacker, "phone-one", kind="device_key")).json()
+            r = await adm.post(f"/api/claim-requests/{r3['id']}/answer", json={"answer": "yes"})
+            assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch"
+            r = await adm.post(f"/api/claim-requests/{r3['id']}/answer",
+                               json={"answer": "yes", "code": r3["match_code"]})
+            assert r.status_code == 200, r.text
+            assert (await _sql(key_sql)).scalar() != real_key
+    finally:
+        await _close(one, two)
+    _no_names(rec.events, "Sam", "Pixel")
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_pre_setup_window_is_no_admin_here(_db, clean) -> None:
+    """Finding 2 and 3: before setup (or after --reset-admin) nobody is an
+    approver for being on the LAN, and the move is closed (501)."""
+    sam = (await _people("Sam"))["Sam"]
+    async with web_client() as a, web_client() as b, web_client() as anon:
+        await _reg(a, "pre-a")
+        a.headers["X-Device-Id"] = "pre-a"
+        assert (await a.put("/api/devices/pre-a/person", json={"person_id": sam})).status_code == 200
+        await _reg(b, "pre-b")
+        b.headers["X-Device-Id"] = "pre-b"
+        r = await _ask(b, "pre-b", person_id=sam)
+        assert r.status_code == 201, r.text
+        rid = r.json()["id"]
+        assert (await anon.get(f"/api/people/{sam}/claim-requests")).status_code == 403
+        r = await anon.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})
+        assert r.status_code == 403 and r.json()["code"] == "claim_not_approver"
+        r = await anon.post("/api/admin/devices/move", json={"from_device_id": "pre-a", "to_device_id": "pre-b"})
+        assert r.status_code == 501

@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import chat_access
-from domovoi.admin_auth import require_admin_mutation, require_admin_read
+from domovoi.admin_auth import require_admin_read, require_admin_security
 from web.backend.api import devices as devices_api
 from web.backend.db import session_scope
 
@@ -220,7 +220,12 @@ async def _has_audit(s: Any) -> bool:
     return bool((await s.execute(text("SELECT to_regclass('device_moves') IS NOT NULL"))).scalar())
 
 
-@router.post("/devices/move", dependencies=[Depends(require_admin_mutation)])
+@router.post(
+    "/devices/move",
+    # A live admin Bearer and no pre-setup grace (review of 3eaa34a6,
+    # finding 3): it re-points private chats from one device to another.
+    dependencies=[Depends(require_admin_security)],
+)
 async def move(body: DeviceMove, request: Request) -> dict[str, Any]:
     """Move everything device-owned from the old id to the new one, in one
     transaction, and write the audit line. The old row stays. ``{moved:
@@ -241,11 +246,13 @@ async def move(body: DeviceMove, request: Request) -> dict[str, Any]:
                 {"frm": frm, "to": to},
             )).rowcount
             moved[m.kind] = int(n or 0)
-        by_id = devices_api.caller_device(request)
-        by_name = (await s.execute(
-            text("SELECT name FROM devices WHERE device_id = :d"), {"d": by_id},
-        )).scalar_one_or_none() if by_id else None
-        moved_by = f"an admin on {by_name}" if by_name else "an admin"
+        # Who: the proven admin session (its label: the browser or phone it
+        # was signed in on), never a self-named device id.
+        from domovoi import admin_auth
+
+        bearer = admin_auth.bearer_token(request)
+        label = await admin_auth.session_label(s, admin_auth.token_sha256(bearer)) if bearer else None
+        moved_by = f"an admin ({label})" if label else "an admin"
         row = (await s.execute(
             text(
                 "INSERT INTO device_moves (from_device_id, to_device_id, from_name, to_name, moved_by, counts) "

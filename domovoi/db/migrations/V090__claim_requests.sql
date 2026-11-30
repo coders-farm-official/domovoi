@@ -89,6 +89,12 @@ CREATE INDEX IF NOT EXISTS idx_claim_requests_asker
 CREATE INDEX IF NOT EXISTS idx_claim_requests_person
     ON claim_requests (person_id, status);
 
+-- When a registration last presented the device's own key: a key used in
+-- the last 24 hours belongs to a device that is alive, so replacing it
+-- (a "lost key" ask under its id) is an admin's to approve, never a
+-- household device's.
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_key_used_at TIMESTAMPTZ;
+
 -- A "No" blocks that (person, device) pair for an hour, unless an admin
 -- clears it.
 CREATE TABLE IF NOT EXISTS claim_blocks (

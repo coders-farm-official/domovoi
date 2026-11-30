@@ -719,7 +719,15 @@ async def end_admin_on_owner_change(
     Revokes the device's phone admin grant (V074; the sessions it minted
     go with it) and, when the request comes from that device itself, the
     admin session it presents (its Bearer, or the browser cookie's).
-    Returns whether this change ends admin there."""
+    Returns whether this change ends admin there.
+
+    A device that was nobody's taking a person (owner decision, review of
+    3eaa34a6 finding 4) keeps its earlier private chats: the ones it made
+    while it was nobody's become that person's (``owner_person_id`` NULL
+    → the person), so a first "this is me" hides nothing."""
+    if before is None and after is not None:
+        await adopt_ownerless_chats(s, device_id, after)
+        return False
     if before is None or before == after:
         return False
     try:
@@ -737,6 +745,21 @@ async def end_admin_on_owner_change(
             await admin_auth.revoke_session(s, token_hash)
     log.info("device %s: its person changed; admin sign-in on it ended", device_id)
     return True
+
+
+async def adopt_ownerless_chats(s: Any, device_id: str, person_id: int) -> int:
+    """The device's private chats made while it was nobody's become
+    ``person_id``'s (V090's ``chat_threads.owner_person_id``). Returns how
+    many."""
+    if not await chat_access.has_thread_person(s):
+        return 0
+    n = (await s.execute(
+        text("UPDATE chat_threads SET owner_person_id = :p WHERE owner_device_id = :d AND owner_person_id IS NULL"),
+        {"p": person_id, "d": device_id},
+    )).rowcount
+    if n:
+        log.info("device %s: %d chat(s) made while it was nobody's are its person's now", device_id, n)
+    return int(n or 0)
 
 
 async def owner_changed_event(request: Request | None, device_id: str, owner_person_id: int | None) -> None:
@@ -897,6 +920,15 @@ async def _device_key(
 
     if stored:
         if chat_access.key_matches(stored, chat_access.presented_device_key(request)):
+            # The key is alive (V090): replacing it is then an admin's
+            # (claim_requests.py, review of 3eaa34a6 finding 1).
+            try:
+                async with s.begin_nested():
+                    await s.execute(
+                        text("UPDATE devices SET device_key_used_at = now() WHERE device_id = :id"), {"id": ident},
+                    )
+            except Exception as e:  # noqa: BLE001 — a database before V090
+                log.debug("device %s: key use not stamped (%s)", ident, type(e).__name__)
             return None, True, None
         # The row has a key this caller didn't present: lost (a reinstall,
         # cleared storage), or another caller under its id. Recoverable,

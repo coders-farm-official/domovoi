@@ -46,6 +46,7 @@ approval from <device> on <date>" (``GET /api/people/{id}/devices``).
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import re
 import secrets
@@ -337,7 +338,10 @@ async def _expire_now(request: Request) -> None:
 
 _COLUMNS = (
     "id, kind, person_id, asker_device_id, status, expires_at, created_at, answered_at, "
-    "match_code, key_hash, asker_name, asker_kind, prior_key_hash, proposed_name"
+    "match_code, key_hash, asker_name, asker_kind, prior_key_hash, proposed_name, "
+    # 14: the key it would replace was used in the last 24 hours (admins only)
+    "(SELECT d.device_key_used_at > now() - interval '24 hours' FROM devices d "
+    " WHERE d.device_id = claim_requests.asker_device_id) AS key_in_use"
 )
 
 
@@ -360,6 +364,11 @@ def _asker_view(r: Any) -> dict[str, Any]:
 
 
 def _approver_view(r: Any) -> dict[str, Any]:
+    """What an approver (or admin) reads. ``replaces_key``: a yes signs out
+    the device that uses this key now (the card says so, and the approver
+    types ``match_code`` rather than reading it); ``admin_only``: that key
+    was used in the last 24 hours, so only an admin may say yes."""
+    replaces = r[1] == "device_key" and r[12] is not None
     return {
         "id": r[0],
         "kind": r[1],
@@ -370,7 +379,10 @@ def _approver_view(r: Any) -> dict[str, Any]:
         "asker_kind": r[11],
         "created_at": _iso(r[6]),
         "expires_at": _iso(r[5]),
-        "match_code": r[8],
+        # Typed from the asking device for a key replacement, never shown.
+        "match_code": None if replaces else r[8],
+        "replaces_key": replaces,
+        "admin_only": bool(replaces and r[14]),
     }
 
 
@@ -609,7 +621,12 @@ async def _ask_device_key(
              "replacement" if prior else "first")
     view = _asker_view(row)
     view["device_key"] = key
-    return view, 201, [_asked(person_id, row[0])], key
+    events = [_asked(person_id, row[0])]
+    if prior is not None:
+        # The device that holds the key now hears of it (ids only): its app
+        # says "someone asked to replace this device's key", and may say no.
+        events.append(("device_key_replace_requested", {"device_id": ident, "request_id": row[0]}))
+    return view, 201, events, key
 
 
 async def _ask_new_person(
@@ -658,6 +675,8 @@ async def _ask_new_person(
         # unclaimed person would be.
         pid = await people.create(name=name)
         key = await devices_api.apply_claim(s, ident, pid, devices_api.ClaimDecision(None, mint=True))
+        # Its chats from while it was nobody's are the new person's.
+        await devices_api.adopt_ownerless_chats(s, ident, pid)
         row = (await s.execute(
             text(
                 "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
@@ -853,10 +872,12 @@ async def cancel_own(device_id: str, request_id: str, request: Request) -> dict[
 
 
 async def _admin(request: Request, *, read: bool) -> bool:
-    """A live admin Bearer, a box before setup, and on a read the
-    dashboard cookie too (it renders state, never authorizes a change)."""
+    """A live admin Bearer, and on a read the dashboard cookie too (it
+    renders state, never authorizes a change). Never the pre-setup grace:
+    after a ``--reset-admin`` it would make the whole LAN an approver
+    (review of 3eaa34a6, finding 2)."""
     state = await check_admin_request(request)
-    return state in ("ok", "pre-setup") or (read and state == "cookie-only")
+    return state == "ok" or (read and state == "cookie-only")
 
 
 def _not_approver(name: str | None) -> ClaimRefused:
@@ -908,6 +929,31 @@ async def list_for_person(person_id: int, request: Request) -> list[dict[str, An
 
 class ClaimAnswer(BaseModel):
     answer: Literal["yes", "no"]
+    # A yes to a request that REPLACES a device's key (``replaces_key``):
+    # the four digits the asking device shows, typed by the approver.
+    code: str | None = Field(default=None, max_length=8)
+
+
+#: A device key used this recently belongs to a device that is alive:
+#: replacing it is an admin's (a live Bearer) to approve.
+KEY_IN_USE_SEC = 24 * 3600
+
+
+def _code_mismatch() -> ClaimRefused:
+    return ClaimRefused(403, {
+        "detail": "type the 4-digit code the asking phone or browser shows to say yes",
+        "code": "claim_code_mismatch",
+    })
+
+
+def _key_in_use() -> ClaimRefused:
+    return ClaimRefused(403, {
+        "detail": (
+            "the phone or browser that uses this key now was used in the last day, so only an admin "
+            "(signed in) can replace its key"
+        ),
+        "code": "claim_needs_admin",
+    })
 
 
 @answer_router.post(
@@ -920,7 +966,13 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     key) or an admin. The first answer wins: one conditional UPDATE, so a
     second answer, or one after the request ran out, is ``409``. A "no"
     blocks that (person, device) pair for an hour. A yes to a
-    ``device_key`` ask makes the key the asker holds the row's device key."""
+    ``device_key`` ask makes the key the asker holds the row's device key.
+
+    A request that REPLACES a device's key (``replaces_key``: the row has
+    one; review of 3eaa34a6, finding 1) signs out whatever holds that key
+    now, so a yes needs the asking device's code typed (``code``), and
+    while that key was used in the last 24 hours only an admin may give it.
+    The device holding the key now may say no to it."""
     await _expire_now(request)
     events: list[tuple[str, dict[str, Any]]] = []
     async with session_scope() as s:
@@ -929,15 +981,31 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         if r is None:
             raise _not_found()
         kind, person_id, asker = r[1], r[2], r[3]
+        replaces = kind == "device_key" and r[12] is not None
         admin = await _admin(request, read=False)
         me = None if admin else await devices_api.caller_device_row(s, request)
-        if not admin and (not _is_approver(me, person_id) or me.device_id == asker):
+        # The device that holds the key the request would replace, proven by
+        # it: it may refuse, never approve.
+        holder = bool(replaces and me is not None and me.device_id == asker and me.proof == "device_key")
+        if holder:
+            if body.answer != "no":
+                raise _not_approver(await _person_name(s, person_id))
+        elif not admin and (not _is_approver(me, person_id) or me.device_id == asker):
             raise _not_approver(await _person_name(s, person_id))
         approver_id = None if admin else me.device_id
         # The device row first (the order every claim write takes), then
         # the request.
-        await s.execute(text("SELECT 1 FROM devices WHERE device_id = :d FOR UPDATE"), {"d": asker})
+        dev = (await s.execute(
+            text("SELECT device_key_used_at > now() - make_interval(secs => :w) FROM devices "
+                 "WHERE device_id = :d FOR UPDATE"),
+            {"d": asker, "w": KEY_IN_USE_SEC},
+        )).first()
         yes = body.answer == "yes"
+        if yes and replaces:
+            if not hmac.compare_digest((body.code or "").strip().encode(), str(r[8]).encode()):
+                raise _code_mismatch()
+            if not admin and dev is not None and dev[0]:
+                raise _key_in_use()
         new_person: int | None = None
         if yes and kind == "new_person":
             # "Someone new": the person is added now (one name, one person:
@@ -982,12 +1050,16 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
             # The key the asker holds becomes the row's: a first key where
             # the row has none, or the replacement of exactly the key it
             # lost. A row whose key changed since the ask is left alone.
+            # And only while the row is still the request's person's (or
+            # still nobody's): an approval for Sam's phone never keys a row
+            # that became someone else's meanwhile.
             placed = (await s.execute(
                 text(
-                    "UPDATE devices SET device_key_hash = :h, device_key_at = now() "
-                    "WHERE device_id = :d AND device_key_hash IS NOT DISTINCT FROM CAST(:prior AS TEXT)"
+                    "UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = NULL "
+                    "WHERE device_id = :d AND device_key_hash IS NOT DISTINCT FROM CAST(:prior AS TEXT) "
+                    "AND owner_person_id IS NOT DISTINCT FROM CAST(:p AS INT)"
                 ),
-                {"h": won[0], "d": asker, "prior": won[1]},
+                {"h": won[0], "d": asker, "prior": won[1], "p": r[2]},
             )).rowcount
             new_status = "collected" if placed else "cancelled"
             closed = not placed
@@ -1001,10 +1073,11 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         events += [_answered(request_id, asker), _asked(person_id, request_id)]
     await _send(request, events)
     if closed:
-        # The device's key changed some other way meanwhile (an admin
-        # signed in on it): nothing to confirm.
+        # The device's key, or whose it is, changed some other way
+        # meanwhile: nothing to confirm.
         return JSONResponse(status_code=409, content={
-            "detail": "this phone or browser's key changed since it asked: ask again", "code": "claim_request_closed",
+            "detail": "this phone or browser's key or person changed since it asked: ask again",
+            "code": "claim_request_closed",
         })
     return {"id": request_id, "status": "approved" if yes else "denied"}
 
@@ -1032,7 +1105,7 @@ async def admin_list(request: Request) -> dict[str, Any]:
             ),
         )).all()
     return {
-        "requests": [{**_approver_view(r), "person_name": r[14]} for r in rows],
+        "requests": [{**_approver_view(r), "person_name": r[15]} for r in rows],
         "blocks": [
             {"person_id": b[0], "person_name": b[1], "device_id": b[2], "device_name": b[3], "until": _iso(b[4])}
             for b in blocks
