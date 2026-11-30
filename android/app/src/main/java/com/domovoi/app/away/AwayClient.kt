@@ -22,6 +22,17 @@ object AwayText {
     const val PICTURE = "That picture couldn't be sent."
     const val WRONG = "Something went wrong."
 
+    /** The house's enrolment answer didn't hold up (R7-TOR-1): nothing kept. */
+    const val NOT_SAFE = "Away chat couldn't be set up safely. Try again at home."
+
+    /** The house held keys for this phone that weren't its own: they were
+     *  removed and away chat was set up again. */
+    const val SET_UP_AGAIN_DONE = "Away chat was set up again for this phone."
+
+    /** The house couldn't sign its answer just now (`identity_unavailable`):
+     *  nothing was set up. */
+    const val HOUSE_BUSY = "Your house is busy. Try again shortly."
+
     /** The house's own words for an ERR, per code (core-0094). */
     const val BUSY = "Your house is still answering your last message."
     const val RATE = "You're sending messages too fast. Wait a moment."

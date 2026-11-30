@@ -86,6 +86,17 @@ class AwayLoopbackE2ETest {
         override fun stop() {}
     }
 
+    /** What this house's signed away answers are checked against: the
+     *  identity it proves on /api/health?challenge (pinned here, as pairing
+     *  would) and this phone's device id. */
+    private fun trustOf(http: Http, base: String): AwayTrust {
+        val c = com.domovoi.app.net.ServerIdentity.newChallenge()
+        val body = http.client.newCall(Request.Builder().url("$base/api/health?challenge=$c").build()).execute().use { it.body?.string() }
+        val proof = com.domovoi.app.net.ServerIdentity.check(body, c, null)
+        assertTrue("the house proves its identity: $proof", proof is com.domovoi.app.net.ServerIdentity.Proof.Verified)
+        return AwayTrust(http.deviceId, (proof as com.domovoi.app.net.ServerIdentity.Proof.Verified).pin.public_key)
+    }
+
     private fun text(m: JsonObject?) = m?.get("content")?.jsonPrimitive?.content
 
     @Test fun aPhoneChatsWithItsHouseFromAway() = runBlocking {
@@ -105,7 +116,7 @@ class AwayLoopbackE2ETest {
 
         // Enrol on the "home network".
         val book = Book()
-        val r = AwayEnroll.enroll(http, book, base)
+        val r = AwayEnroll.enroll(http, book, base, trustOf(http, base))
         assertTrue("enrol: $r", r is EnrollResult.Ok)
         val e = (r as EnrollResult.Ok).enrolment
         assertEquals(house["onion"]!!.jsonPrimitive.content, e.onion)
@@ -220,7 +231,7 @@ class AwayLoopbackE2ETest {
         // 1. The publishing window, then ready (B1).
         state("away-state").writeText("publishing")
         val book = Book()
-        val r = AwayEnroll.enroll(http, book, base)
+        val r = AwayEnroll.enroll(http, book, base, trustOf(http, base))
         assertTrue("enrol: $r", r is EnrollResult.Ok)
         assertEquals("publishing", book.e!!.state)
         assertEquals("publishing", AwayEnroll.status(http)!!.state)

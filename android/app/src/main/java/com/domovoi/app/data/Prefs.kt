@@ -1008,7 +1008,8 @@ class Prefs(
         val clean = ServerCredentials.normalize(server)
         if (clean.isNotBlank()) {
             // The old device's away keys, owner and claim key belong to the
-            // old id: they go before the id changes.
+            // old id: they go before the id changes (and an away enrolment
+            // still in flight is not kept: awayWipes).
             forgetAway(clean)
             rememberDeviceOwner(clean, null, null)
         }
@@ -1149,10 +1150,21 @@ class Prefs(
     /** Whether away chat is set up on this phone for [server]. */
     fun holdsAway(server: String): Boolean = awayEnrolmentFor(server) != null
 
+    /** Bumped by every away-key wipe (away/AwayKeyBook.awayWipes): an
+     *  enrolment in flight across one is not kept. */
+    @Volatile
+    override var awayWipes: Long = 0L
+        private set
+
+    @Synchronized
+    override fun keepAwayEnrolmentUnlessWiped(server: String, e: com.domovoi.app.away.AwayEnrolment, wipesSeen: Long): Boolean =
+        awayWipes == wipesSeen && rememberAwayEnrolment(server, e)
+
     /** Written at once (commit): the house answered for these keys only. */
     @Synchronized
     override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
         val clean = ServerCredentials.normalize(server)
+        if (e == null) awayWipes++
         if (clean.isBlank()) return false
         // An enrolment that lands after the token went (an unpair, a forget)
         // is not kept: the away keys belong to a paired phone.
@@ -1190,6 +1202,8 @@ class Prefs(
     @Synchronized
     fun forgetAway(url: String) {
         val clean = ServerCredentials.normalize(url)
+        // Even with nothing kept yet: an enrolment in flight is not kept.
+        awayWipes++
         if (clean.isBlank()) return
         if (clean in awayRecords) {
             // The record first, then the link (as above).

@@ -139,6 +139,9 @@ class IdentityDeltaTest {
         val owner = start.indexOf("rememberDeviceOwner(clean, null, null)")
         val id = start.indexOf("newDeviceId()")
         assertTrue("item 4", away in 0 until id && owner in 0 until id)
+        // Once only (the away and app-lows stacks each added one; Main's
+        // merge note): the one before the new id.
+        assertEquals(away, start.lastIndexOf("forgetAway(clean)"))
     }
 
     @Test fun anEnrolmentWithoutATokenIsRefusedAndTheWipesRemoveTheRecordFirst() {

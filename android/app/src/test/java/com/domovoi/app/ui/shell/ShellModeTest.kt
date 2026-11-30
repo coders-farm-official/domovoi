@@ -204,4 +204,19 @@ class ShellModeTest {
         assertEquals(null, ServerChoice.NoServer.awayLine())
         assertEquals(null, ServerChoice.NotOurs("Hearth").awayLine())
     }
+
+    @Test fun stillLookingIsNotAwaySoTorNeverStartsAtHome() {
+        // R7-TOR-10: while the app still probes the saved server it may be
+        // right there; only "out of reach" (or a server that isn't ours)
+        // is off the home network, as on the iPhone.
+        assertFalse(ServerChoice.Looking("Hearth").offHome)
+        assertFalse(serverChoice(url, "Hearth", unreachable = false, notOurs = false, pairingRequired = false, looking = true).offHome)
+        assertTrue(ServerChoice.Unreachable("Hearth").offHome)
+        assertTrue(ServerChoice.NotOurs("Hearth").offHome)
+        assertFalse(ServerChoice.CoreDown("Hearth").offHome)
+        assertFalse(ServerChoice.Available("Hearth").offHome)
+        assertFalse(ServerChoice.NoServer.offHome)
+        // The probe answering "nothing there" is what makes it away.
+        assertTrue(serverChoice(url, "Hearth", unreachable = true, notOurs = false, pairingRequired = false, looking = true).offHome)
+    }
 }
