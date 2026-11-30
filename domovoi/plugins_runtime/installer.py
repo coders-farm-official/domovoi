@@ -56,6 +56,7 @@ from domovoi.plugins_runtime.manifest import (
     PluginManifest,
     check_web_import_hygiene,
     parse_manifest,
+    uninstall_notes,
     validate_plugin_dir,
 )
 from domovoi.plugins_runtime.migrations import (
@@ -1707,6 +1708,18 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
     if row is None:
         raise InstallError("not_installed", f"plugin {slug!r} is not installed")
 
+    # 0. The plugin's own cleanup (SDK 1.22, ctx.on_uninstall): stop and
+    #    remove what it runs outside the core, its containers say, while it
+    #    is still loaded (enabled) or from a cleanup-only load (disabled),
+    #    before its files and schema go. A failure is reported, never
+    #    raised: a broken plugin must not block its own removal. A plugin
+    #    without the hook skips this entirely.
+    cleanup = await LOADER.uninstall_cleanup(
+        slug, data,
+        declared=_declares_uninstall_hook(row.manifest),
+        install_dir=Path(row.install_dir),
+    )
+
     # 1. Full disable teardown. A staged upgrade has nothing left to finish.
     await LOADER.unload_plugin(slug)
     LOADER.pending_restart.pop(slug, None)
@@ -1776,7 +1789,31 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
         await reg.delete_plugin(slug)
 
     await _best_effort_resync()
-    return {"uninstalled": True, "slug": slug, "data": data, "bundled": row.bundled}
+    out: dict[str, Any] = {
+        "uninstalled": True, "slug": slug, "data": data, "bundled": row.bundled,
+    }
+    if cleanup is not None:
+        # Only for a plugin with the hook: one without answers as before.
+        out["cleanup"] = {"ok": cleanup.ok, "error": cleanup.error}
+        if not cleanup.ok:
+            out["warning"] = (
+                f"{_plugin_display_name(row)}'s cleanup failed: {cleanup.error}; "
+                f"its server may still be running"
+            )
+    return out
+
+
+def _declares_uninstall_hook(manifest: dict[str, Any] | None) -> bool:
+    """The stored manifest's ``[uninstall] hook = true`` (SDK 1.22)."""
+    notes = uninstall_notes(manifest)
+    return bool(notes and notes["hook"])
+
+
+def _plugin_display_name(row: Any) -> str:
+    name = getattr(row, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        name = ((getattr(row, "manifest", None) or {}).get("plugin") or {}).get("name")
+    return name if isinstance(name, str) and name.strip() else row.slug
 
 
 # ─── upgrade (§3.6) ─────────────────────────────────────────────────────────

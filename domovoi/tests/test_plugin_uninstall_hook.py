@@ -1,0 +1,529 @@
+"""The plugin uninstall hook (SDK 1.22): ``ctx.on_uninstall`` and the
+manifest's ``[uninstall]`` table.
+
+Uninstalling a plugin that runs a server in Docker used to leave the
+server running: the core never called the plugin. Now a plugin that
+declares ``[uninstall] hook = true`` has its ``on_uninstall`` callbacks
+run with "keep" or "purge" before its files and schema go, whether it is
+enabled (the live callbacks) or disabled (a cleanup-only load). A failure
+or a time out is reported in the answer and the uninstall still finishes;
+a plugin without the hook uninstalls exactly as before.
+
+DB-free: the registry, migration runner and roots are replaced as in
+test_plugin_uninstall_ownership; the loader is the real one, against
+generated plugins in tmp_path. Each test uses its own slug, since Python
+never re-imports a module.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from domovoi import bootstrap
+from domovoi.handlers import HANDLER_BY_NAME
+from domovoi.plugins_runtime import installer
+from domovoi.plugins_runtime import loader as loader_mod
+from domovoi.plugins_runtime import registry as reg
+from domovoi.plugins_runtime.contracts import ContractError
+from domovoi.plugins_runtime.loader import LOADER, code_imported
+from domovoi.plugins_runtime.manifest import (
+    UNINSTALL_LINE_MAX,
+    ManifestError,
+    parse_manifest,
+    uninstall_notes,
+)
+
+_COUNTER = itertools.count(1)
+
+
+def _slug(tag: str) -> str:
+    return f"uh_{tag}_{next(_COUNTER)}"
+
+
+@dataclass
+class _Row:
+    slug: str
+    name: str
+    install_dir: str
+    install_source: str = "zip"
+    bundled: bool = False
+    version: str = "1.0.0"
+    enabled: bool = True
+    status: str = "ok"
+    manifest: dict[str, Any] | None = None
+    pip_report: dict[str, Any] | None = None
+
+
+@pytest.fixture(autouse=True)
+def _dlls_registered():
+    bootstrap.register_nvidia_dlls()
+    yield
+
+
+@pytest.fixture
+def runtime(monkeypatch, tmp_path):
+    """The installer's world (roots in tmp_path, a one-row registry) and
+    a log file the generated plugins and the schema recorder append to,
+    so the test reads the order things happened in."""
+    installed = tmp_path / "home" / ".domovoi" / "plugins" / "installed"
+    installed.mkdir(parents=True)
+    monkeypatch.setattr(installer, "installed_root", lambda: installed)
+    monkeypatch.setattr(installer, "data_root", lambda: tmp_path / "data")
+    monkeypatch.setattr(installer, "previous_root", lambda: tmp_path / "previous")
+    log_file = tmp_path / "events.log"
+    log_file.write_text("", encoding="utf-8")
+    monkeypatch.setenv("UH_LOG", str(log_file))
+
+    state: dict[str, Any] = {"row": None, "deleted": [], "installed": installed}
+
+    async def get_plugin(slug):
+        return state["row"]
+
+    async def list_plugins():
+        return [state["row"]] if state["row"] else []
+
+    async def delete_plugin(slug):
+        state["deleted"].append(slug)
+
+    async def tombstone_plugin(slug):
+        state["deleted"].append(slug)
+
+    async def resync():
+        return None
+
+    class _Runner:
+        def __init__(self, slug: str, path: Path) -> None:
+            self.slug = slug
+
+        async def drop_schema(self) -> None:
+            with open(log_file, "a", encoding="utf-8") as f:
+                f.write("drop schema\n")
+
+    monkeypatch.setattr(reg, "get_plugin", get_plugin)
+    monkeypatch.setattr(reg, "list_plugins", list_plugins)
+    monkeypatch.setattr(reg, "delete_plugin", delete_plugin)
+    monkeypatch.setattr(reg, "tombstone_plugin", tombstone_plugin)
+    monkeypatch.setattr(installer, "PluginMigrationRunner", _Runner)
+    monkeypatch.setattr(installer, "_best_effort_resync", resync)
+    state["log"] = lambda: log_file.read_text(encoding="utf-8").splitlines()
+    return state
+
+
+def _make_plugin(
+    root: Path,
+    slug: str,
+    *,
+    mode: str = "ok",
+    declare: bool = True,
+    register: bool = True,
+    lines: str = "",
+) -> Path:
+    """A plugin at ``root/<slug>``. ``mode``: what its hook does (ok,
+    raise, hang, register_raises). ``declare``: ``[uninstall] hook = true``.
+    ``register``: whether register() calls ctx.on_uninstall."""
+    plugin_dir = root / slug
+    pkg = plugin_dir / f"domovoi_plugin_{slug}"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    uninstall_toml = f"[uninstall]\nhook = true\n{lines}" if declare else ""
+    (plugin_dir / "domovoi-plugin.toml").write_text(
+        textwrap.dedent(
+            f"""\
+            [plugin]
+            slug = "{slug}"
+            name = "Hook Test"
+            version = "1.0.0"
+            publisher = "tests"
+            license = "MIT"
+            description = "generated uninstall-hook test plugin"
+            domovoi_api = ">=1.22,<2.0"
+
+            [entry_points]
+            core = "domovoi_plugin_{slug}.core"
+            """
+        ) + uninstall_toml,
+        encoding="utf-8",
+    )
+    (pkg / "core.py").write_text(
+        textwrap.dedent(
+            f"""\
+            import asyncio
+            import os
+            import pathlib
+
+            MODE = "{mode}"
+            REGISTER = {register!r}
+            HERE = pathlib.Path(__file__)
+
+
+            def _log(line):
+                with open(os.environ["UH_LOG"], "a", encoding="utf-8") as f:
+                    f.write(line + "\\n")
+
+
+            def register(ctx):
+                _log(f"register cleanup_only={{ctx.cleanup_only}}")
+                if MODE == "register_raises" and ctx.cleanup_only:
+                    raise RuntimeError("no settings file")
+                if not REGISTER:
+                    return
+
+                async def _on_uninstall(data):
+                    _log(f"hook {{data}} files={{HERE.is_file()}}")
+                    if MODE == "raise":
+                        raise RuntimeError("docker said no\\nTraceback (most recent call last)")
+                    if MODE == "hang":
+                        await asyncio.sleep(3600)
+
+                ctx.on_uninstall(_on_uninstall)
+            """
+        ),
+        encoding="utf-8",
+    )
+    return plugin_dir
+
+
+def _row_for(plugin_dir: Path, *, enabled: bool) -> _Row:
+    manifest = parse_manifest((plugin_dir / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    return _Row(
+        slug=manifest.slug, name=manifest.name, install_dir=str(plugin_dir),
+        enabled=enabled, manifest=manifest.raw,
+    )
+
+
+async def _load(plugin_dir: Path):
+    manifest = parse_manifest((plugin_dir / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    return await LOADER.load_plugin(
+        slug=manifest.slug, install_dir=plugin_dir, manifest=manifest,
+        foreign_corpus=[], foreign_web_routes=[], update_registry_status=False,
+    )
+
+
+# ─── the hook runs, with keep and purge, before files and schema go ──────
+
+@pytest.mark.parametrize("data", ["keep", "purge"])
+async def test_an_enabled_plugins_hook_runs_before_its_files_and_schema_go(
+    runtime, data
+) -> None:
+    slug = _slug("en")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=True)
+
+    out = await installer.uninstall_plugin(slug, data=data)
+
+    expected = ["register cleanup_only=False", f"hook {data} files=True"]
+    if data == "purge":
+        expected.append("drop schema")          # after the hook, not before
+    assert runtime["log"]() == expected
+    assert out["cleanup"] == {"ok": True, "error": None}
+    assert "warning" not in out
+    assert out["uninstalled"] is True
+    assert not plugin_dir.exists()               # the files went, after
+    assert slug not in LOADER.loaded
+    assert runtime["deleted"] == [slug]
+
+
+@pytest.mark.parametrize("data", ["keep", "purge"])
+async def test_a_disabled_plugins_hook_runs_from_a_cleanup_only_load(
+    runtime, data
+) -> None:
+    slug = _slug("dis")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+    assert slug not in LOADER.loaded and not code_imported(slug)
+
+    out = await installer.uninstall_plugin(slug, data=data)
+
+    expected = ["register cleanup_only=True", f"hook {data} files=True"]
+    if data == "purge":
+        expected.append("drop schema")
+    assert runtime["log"]() == expected
+    assert out["cleanup"] == {"ok": True, "error": None}
+    assert not plugin_dir.exists()
+    assert slug not in LOADER.loaded              # never loaded for real
+    # The import is cached for good, so a reinstall waits for a restart.
+    assert LOADER.imported_versions.get(slug) == "1.0.0"
+
+
+async def test_a_cleanup_only_load_applies_nothing_it_registers(tmp_path, monkeypatch) -> None:
+    """Handlers, workers, capabilities, startup hooks: recorded, never
+    applied; on_disable never called."""
+    from domovoi.plugins_runtime.loader import CleanupContext
+    from domovoi.plugins_runtime.workers import WORKERS
+    from domovoi.sdk.facade import build_sdk
+
+    slug = _slug("ctx")
+    ctx = CleanupContext(slug, build_sdk(slug))
+
+    class _H:
+        name = f"{slug}_handler"
+
+    ctx.add_handler(_H())
+    ctx.add_capability(f"{slug}-cap", object())
+    ctx.add_startup_hook(lambda: None, name="boot")
+    ctx.add_context_provider(f"{slug}_key", lambda: None)
+    ctx.on_reapply("anything", lambda: None)      # no config: no KeyError
+    assert ctx.cleanup_only is True
+    assert f"{slug}_handler" not in HANDLER_BY_NAME
+    assert WORKERS.hook_names(slug) == []
+    from domovoi.capabilities import CAPABILITIES
+
+    assert f"{slug}-cap" not in CAPABILITIES.names()
+    assert ctx.capabilities == [f"{slug}-cap"]           # recorded only
+    assert f"{slug}_key" not in loader_mod.CONTEXT_PROVIDERS
+
+
+# ─── failures are reported, never block the uninstall ────────────────────
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_a_hook_that_raises_is_reported_and_the_uninstall_completes(
+    runtime, caplog, enabled
+) -> None:
+    slug = _slug("raise")
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="raise")
+    if enabled:
+        await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=enabled)
+
+    with caplog.at_level(logging.WARNING, logger="domovoi.plugins_runtime.loader"):
+        out = await installer.uninstall_plugin(slug, data="purge")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {"ok": False, "error": "docker said no"}
+    assert out["warning"] == (
+        "Hook Test's cleanup failed: docker said no; its server may still be running"
+    )
+    assert "Traceback" not in out["warning"]
+    assert not plugin_dir.exists()
+    assert runtime["deleted"] == [slug]
+    assert runtime["log"]()[-1] == "drop schema"   # the purge still ran
+    assert any(
+        r.levelno == logging.WARNING and "cleanup failed" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_a_hook_that_hangs_times_out_and_the_uninstall_completes(
+    runtime, monkeypatch, enabled
+) -> None:
+    monkeypatch.setattr(loader_mod, "_ON_UNINSTALL_SEC", 0.2)
+    slug = _slug("hang")
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="hang")
+    if enabled:
+        await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=enabled)
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"]["ok"] is False
+    assert "did not finish within" in out["cleanup"]["error"]
+    assert out["warning"].startswith("Hook Test's cleanup failed: it did not finish within")
+    assert out["warning"].endswith("; its server may still be running")
+    assert not plugin_dir.exists()
+
+
+async def test_a_disabled_plugin_whose_register_fails_is_reported(runtime) -> None:
+    slug = _slug("regfail")
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="register_raises")
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {"ok": False, "error": "its register() failed: no settings file"}
+    assert "its server may still be running" in out["warning"]
+    assert not plugin_dir.exists()
+
+
+async def test_a_disabled_plugin_whose_files_are_gone_is_reported(runtime, tmp_path) -> None:
+    slug = _slug("gone")
+    plugin_dir = _make_plugin(tmp_path / "elsewhere", slug)
+    row = _row_for(plugin_dir, enabled=False)
+    row.install_dir = str(runtime["installed"] / slug)    # never created
+    runtime["row"] = row
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {"ok": False, "error": "its files could not be read"}
+
+
+# ─── a plugin without the hook: exactly as before ────────────────────────
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("data", ["keep", "purge"])
+async def test_a_plugin_without_the_hook_uninstalls_exactly_as_before(
+    runtime, enabled, data
+) -> None:
+    slug = _slug("plain")
+    plugin_dir = _make_plugin(runtime["installed"], slug, declare=False, register=False)
+    if enabled:
+        await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=enabled)
+
+    out = await installer.uninstall_plugin(slug, data=data)
+
+    assert out == {"uninstalled": True, "slug": slug, "data": data, "bundled": False}
+    # Disabled: never imported. Enabled: register() ran once, at load.
+    assert runtime["log"]() == (
+        (["register cleanup_only=False"] if enabled else [])
+        + (["drop schema"] if data == "purge" else [])
+    )
+    assert code_imported(slug) is enabled
+    assert not plugin_dir.exists()
+
+
+# ─── the load contract: hook and manifest go together ────────────────────
+
+async def test_registering_the_hook_without_declaring_it_fails_the_load(runtime, tmp_path) -> None:
+    slug = _slug("undecl")
+    plugin_dir = _make_plugin(tmp_path, slug, declare=False, register=True)
+    with pytest.raises(ContractError) as err:
+        await _load(plugin_dir)
+    assert "[uninstall] hook = true" in str(err.value)
+    assert slug not in LOADER.loaded
+
+
+async def test_declaring_the_hook_without_registering_it_fails_the_load(runtime, tmp_path) -> None:
+    slug = _slug("unreg")
+    plugin_dir = _make_plugin(tmp_path, slug, declare=True, register=False)
+    with pytest.raises(ContractError) as err:
+        await _load(plugin_dir)
+    assert "never called ctx.on_uninstall" in str(err.value)
+    assert slug not in LOADER.loaded
+
+
+async def test_on_uninstall_refuses_a_non_callable() -> None:
+    from domovoi.plugins_runtime.loader import PluginContext
+    from domovoi.sdk.facade import build_sdk
+
+    ctx = PluginContext("uh_x", build_sdk("uh_x"))
+    with pytest.raises(TypeError):
+        ctx.on_uninstall("not a function")  # type: ignore[arg-type]
+    assert ctx.cleanup_only is False
+
+
+# ─── the manifest's [uninstall] table ────────────────────────────────────
+
+_BASE = """\
+[plugin]
+slug = "uhm"
+name = "Hook Manifest"
+version = "1.0.0"
+publisher = "tests"
+license = "MIT"
+description = "d"
+domovoi_api = ">=1.22,<2.0"
+
+[entry_points]
+core = "domovoi_plugin_uhm.core"
+"""
+
+
+def _parse(uninstall: str):
+    return parse_manifest(_BASE + uninstall)
+
+
+def test_the_uninstall_table_parses() -> None:
+    m = _parse(
+        '[uninstall]\nhook = true\nkeep = "  Stops the server; keeps its library.  "\n'
+        'purge = "Stops the server and deletes its volume."\n'
+    )
+    assert m.uninstall is not None
+    assert m.uninstall.hook is True
+    assert m.uninstall.keep == "Stops the server; keeps its library."
+    assert m.uninstall.purge == "Stops the server and deletes its volume."
+
+
+def test_no_table_and_hook_alone_are_fine() -> None:
+    assert _parse("").uninstall is None
+    m = _parse("[uninstall]\nhook = true\n")
+    assert m.uninstall.hook is True and m.uninstall.keep is None and m.uninstall.purge is None
+
+
+@pytest.mark.parametrize(
+    "toml, needle",
+    [
+        ('[uninstall]\nkeep = "Stops the server."\n', "uninstall.hook is not true"),
+        ('[uninstall]\nhook = false\npurge = "Deletes it."\n', "uninstall.hook is not true"),
+        ("[[uninstall]]\nhook = true\n", "[uninstall] must be a table"),
+        ('[uninstall]\nhook = "true"\n', "uninstall.hook must be true or false"),
+        ("[uninstall]\nhook = true\nkeep = 5\n", "uninstall.keep must be a string"),
+        ("[uninstall]\nhook = true\npurge = [\"a\"]\n", "uninstall.purge must be a string"),
+        ('[uninstall]\nhook = true\nkeep = "   "\n', "uninstall.keep is empty"),
+        (f'[uninstall]\nhook = true\nkeep = "{"x" * (UNINSTALL_LINE_MAX + 1)}"\n',
+         f"exceeds {UNINSTALL_LINE_MAX} chars"),
+        ('[uninstall]\nhook = true\nkeep = "line one\\nline two"\n', "one line of plain text"),
+        ('[uninstall]\nhook = true\npurge = "Deletes <b>everything</b>"\n', "not HTML"),
+        ('[uninstall]\nhook = true\nkeep_text = "x"\n', "unknown key(s) keep_text"),
+    ],
+)
+def test_bad_uninstall_tables_are_refused(toml, needle) -> None:
+    with pytest.raises(ManifestError) as err:
+        _parse(toml)
+    assert needle in str(err.value)
+
+
+def test_the_line_cap_is_inclusive() -> None:
+    text = "x" * UNINSTALL_LINE_MAX
+    m = _parse(f'[uninstall]\nhook = true\nkeep = "{text}"\n')
+    assert m.uninstall.keep == text
+
+
+def test_a_comparison_sign_is_still_plain_text() -> None:
+    m = _parse('[uninstall]\nhook = true\npurge = "Frees < 2 GB and > 1 GB."\n')
+    assert m.uninstall.purge == "Frees < 2 GB and > 1 GB."
+
+
+def test_uninstall_notes_reads_a_stored_manifest_without_raising() -> None:
+    assert uninstall_notes(None) is None
+    assert uninstall_notes({}) is None
+    assert uninstall_notes({"uninstall": "x"}) is None
+    assert uninstall_notes({"uninstall": {"hook": True, "keep": " Keeps it. ", "purge": "<b>x</b>"}}) == {
+        "hook": True, "keep": "Keeps it.", "purge": None,
+    }
+    # Lines without the hook never reach the dialog.
+    assert uninstall_notes({"uninstall": {"keep": "Stops it."}}) == {
+        "hook": False, "keep": None, "purge": None,
+    }
+
+
+# ─── the Plugins page's list carries the lines ───────────────────────────
+
+async def test_the_plugins_list_carries_the_uninstall_lines(monkeypatch) -> None:
+    from web.backend.api import plugins as plugins_api
+
+    def _row(slug: str, manifest: dict) -> dict:
+        return {
+            "slug": slug, "name": slug, "version": "1.0.0", "publisher": "t",
+            "license": "MIT", "enabled": False, "bundled": False,
+            "install_source": "zip", "source_ref": None,
+            "install_dir": f"/nowhere/{slug}", "status": "ok", "last_error": None,
+            "installed_at": None, "updated_at": None, "manifest": manifest,
+        }
+
+    async def _no_notes():
+        return {}
+
+    async def _not_admin(request):
+        return "missing"
+
+    monkeypatch.setattr(plugins_api.HOST, "rows", {
+        "uha": _row("uha", {"uninstall": {"hook": True, "keep": "Keeps it.", "purge": "Deletes it."}}),
+        "uhb": _row("uhb", {}),
+    })
+    monkeypatch.setattr(plugins_api, "_worker_notes", _no_notes)
+    monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+    entries = {e["slug"]: e for e in (await plugins_api.list_installed(None))["plugins"]}
+    assert entries["uha"]["uninstall"] == {"hook": True, "keep": "Keeps it.", "purge": "Deletes it."}
+    assert entries["uhb"]["uninstall"] is None

@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from domovoi.admin_auth import check_admin_request
+from domovoi.plugins_runtime.manifest import uninstall_notes
 from web.backend.domovoi_client import auth_forward_headers
 from web.backend.plugin_host import HOST, WEB_LOAD_ERROR_OPEN
 
@@ -203,6 +204,10 @@ async def list_installed(request: Request) -> dict[str, Any]:
                 # runs, and whether a plugin that needs Docker declared
                 # nothing — it still works, it just isn't watched.
                 **_container_fields(m),
+                # SDK 1.22: whether the plugin cleans up on uninstall, and
+                # its keep / purge lines for the uninstall confirm (plain
+                # text; None without an [uninstall] table).
+                "uninstall": uninstall_notes(m),
             }
         )
     return {"plugins": plugins}

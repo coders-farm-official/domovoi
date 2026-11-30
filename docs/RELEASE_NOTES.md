@@ -4,6 +4,35 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Uninstalling a plugin can stop its server (SDK 1.22)
+
+- **What changed.** Uninstalling a plugin that runs its own server in
+  Docker (a media or game server, an offline library) used to leave that
+  server running: Domovoi never asked the plugin to clean up, and the
+  uninstall dialog didn't say so. Plugin SDK **1.22.0** adds an uninstall
+  hook, `ctx.on_uninstall(cb)`, run with `"keep"` or `"purge"` before the
+  plugin's files and (on purge) its database schema go, whether the plugin
+  is enabled or disabled at the time. A plugin that uses it declares
+  `[uninstall] hook = true` in its manifest and can add a `keep` and a
+  `purge` line, which the Plugins page's uninstall dialog shows: what
+  happens to its server and data for each choice.
+- **What to know (admins).** If a plugin's cleanup fails or takes longer
+  than 60 seconds, the plugin is still uninstalled, and the dialog says
+  "<plugin>'s cleanup failed: <reason>; its server may still be running"
+  (the uninstall answer adds `warning`). For a plugin that declares
+  containers but has no hook, the dialog now says uninstalling leaves them
+  running. A plugin without the hook uninstalls exactly as before; the
+  Jellyfin, RomM and Kiwix plugins stop their servers on uninstall once
+  their own releases add the hook.
+- **What to know (plugin authors).** The hook and `[uninstall] hook = true`
+  go together: either one without the other fails the load. `keep` and
+  `purge` lines without the hook are a manifest error, since nothing of the
+  plugin runs on uninstall to make them true. Lines are plain text, one
+  line, 240 characters at most. For a disabled plugin the core imports it
+  and runs `register()` in cleanup-only mode (`ctx.cleanup_only` is True:
+  nothing it registers is started, mounted or offered); see
+  docs/PLUGIN_DEVELOPMENT.md, §4.23.
+
 ## 1.5.0 (unreleased) — Listen along: the phone's own name and the house's own stream
 
 - **What changed.** A phone listening along is named for its person when

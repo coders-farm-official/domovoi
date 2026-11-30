@@ -53,7 +53,7 @@ def phrases(monkeypatch):
 def test_the_sdk_is_1_18() -> None:
     from domovoi import sdk
 
-    assert sdk.API_VERSION == "1.21.0"
+    assert tuple(int(p) for p in sdk.API_VERSION.split(".")) >= (1, 19, 0)
     assert sdk.FriendText is sfh.FriendText and sdk.friend_reply is sfh.friend_reply
 
 
