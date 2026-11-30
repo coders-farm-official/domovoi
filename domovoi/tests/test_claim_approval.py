@@ -1302,3 +1302,56 @@ async def test_a_nobodys_keyed_device_cant_be_claimed_by_its_id_alone(_db, clean
         await _reg(w, "browser-w", platform="browser")
         r = await adm.put("/api/devices/browser-w/person", json={"person_id": alex})
         assert r.status_code == 200, r.text
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_nobodys_keyless_device_with_chats_cant_be_claimed_by_its_id(_db, clean, rec) -> None:
+    """R7F-CLAIMS-1, keyless case: a keyless row that is nobody's and owns
+    private chats (a 1.4.x device, V086) can't be claimed by its id alone,
+    by "This is me" or by a registration naming an owner, so nobody adopts
+    its chats and releases it. A keyless row without chats still claims;
+    an admin's claim, or the device's own after its key was approved,
+    adopts the chats."""
+    ids = await _people("Sam", "Alex", "Robin")
+    sam, alex, robin = ids["Sam"], ids["Alex"], ids["Robin"]
+    admin, token = await _house()
+    chats = "SELECT owner_person_id FROM chat_threads WHERE owner_device_id = :d"
+    owner = "SELECT owner_person_id FROM devices WHERE device_id = :d"
+    async with _dev(token, "old-tab") as attacker, web_client(headers={**RW, **bearer(admin)}) as adm:
+        await _reg(attacker, "old-tab", platform="browser", want=False)
+        await _sql("INSERT INTO chat_threads (title, owner_device_id, shared) VALUES ('mine', 'old-tab', false)")
+        r = await attacker.put("/api/devices/old-tab/person", json={"person_id": sam})
+        assert r.status_code == 403, r.text
+        assert "only that phone or browser itself, or an admin" in r.json()["detail"]
+        r = await attacker.post("/api/devices/register", json={
+            "device_id": "old-tab", "platform": "browser", "want_device_key": False, "owner_person_id": sam,
+        })
+        assert r.status_code == 200 and r.json()["owner_person_id"] is None and r.json()["claim_key"] is None
+        assert (await _sql(owner, d="old-tab")).scalar() is None
+        assert (await _sql(chats, d="old-tab")).scalar() is None
+        assert rec.of("device_owner_changed") == []
+        # An admin's claim adopts them.
+        r = await adm.put("/api/devices/old-tab/person", json={"person_id": sam})
+        assert r.status_code == 200, r.text
+        assert (await _sql(chats, d="old-tab")).scalar() == sam
+
+    # The device's own claim after an approved first key adopts them too.
+    async with _dev(token, "old-phone") as old, web_client(headers={**RW, **bearer(admin)}) as adm:
+        await _reg(old, "old-phone", want=False)
+        await _sql("INSERT INTO chat_threads (title, owner_device_id, shared) VALUES ('p', 'old-phone', false)")
+        assert (await old.put("/api/devices/old-phone/person", json={"person_id": alex})).status_code == 403
+        ask = await _ask(old, "old-phone", kind="device_key")
+        assert ask.status_code == 201, ask.text
+        key, rid, code = ask.json()["device_key"], ask.json()["id"], ask.json()["match_code"]
+        r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+        assert r.status_code == 200, r.text
+        r = await old.put("/api/devices/old-phone/person", json={"person_id": alex}, headers={KEY_HEADER: key})
+        assert r.status_code == 200 and r.json()["claim_key"], r.text
+        assert (await _sql(chats, d="old-phone")).scalar() == alex
+
+    # A keyless row without chats: its first claim is as before.
+    async with _dev(token, "plain-old") as plain:
+        await _reg(plain, "plain-old", want=False)
+        r = await plain.put("/api/devices/plain-old/person", json={"person_id": robin})
+        assert r.status_code == 200 and r.json()["claim_key"], r.text
