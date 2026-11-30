@@ -57,6 +57,15 @@ def test_the_migration_shape() -> None:
     assert "uq_claim_requests_pending" in sql and "WHERE status = 'pending'" in sql
     for status in ("pending", "approved", "denied", "expired", "cancelled", "collected"):
         assert f"'{status}'" in sql
+    # Round 7 final R7F-CLAIMS-2: every key that exists at the update is in
+    # use from it, never "idle" because nothing stamped it yet.
+    assert ("UPDATE devices SET device_key_used_at = now()\n"
+            " WHERE device_key_hash IS NOT NULL AND device_key_used_at IS NULL;") in sql
+
+
+def test_key_replacement_is_admin_only_by_default() -> None:
+    """Owner decision 2026-11-30 (round 7 final R7F-CLAIMS-2)."""
+    assert cr.KEY_REPLACE_BY_OWN_DEVICES is False
 
 
 def test_kind_labels() -> None:
@@ -531,7 +540,16 @@ async def test_approval_activates_the_first_key_once_for_the_asker(_db, clean, r
         assert [t["title"] for t in threads] == []
         [row] = (await one.get(f"/api/people/{sam}/claim-requests")).json()
         assert row["kind"] == "device_key" and row["asker_name"] == "Old Pixel"
-        assert (await one.post(f"/api/claim-requests/{ask['id']}/answer", json={"answer": "yes"})).status_code == 200
+        # A first key needs the asking device's code typed too (owner
+        # decision 2026-11-30): never shown on the card, a yes without it or
+        # with a wrong one is refused and counted.
+        assert row["match_code"] is None and row["replaces_key"] is False and row["admin_only"] is False
+        code = ask["match_code"]
+        for wrong in ({}, {"code": "0000" if code != "0000" else "1111"}):
+            r = await one.post(f"/api/claim-requests/{ask['id']}/answer", json={"answer": "yes", **wrong})
+            assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch"
+        r = await one.post(f"/api/claim-requests/{ask['id']}/answer", json={"answer": "yes", "code": code})
+        assert r.status_code == 200, r.text
         state = (await real.get(f"/api/devices/old-phone/claim-requests/{ask['id']}")).json()
         assert state["status"] == "approved" and state["collected"] is True and "device_key" not in state
         assert (await _reg(real, "old-phone"))["device_key_ok"] is True
@@ -549,9 +567,13 @@ async def test_an_admin_confirms_a_chats_only_row(_db, clean) -> None:
         await _reg(ghost, "ghost-id")
         r = await _ask(ghost, "ghost-id", kind="device_key")
         assert r.status_code == 201 and r.json()["person_id"] is None
-        rid = r.json()["id"]
-        assert [q["id"] for q in (await adm.get("/api/admin/claim-requests")).json()["requests"]] == [rid]
-        assert (await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})).status_code == 200
+        rid, code = r.json()["id"], r.json()["match_code"]
+        [card] = (await adm.get("/api/admin/claim-requests")).json()["requests"]
+        assert card["id"] == rid and card["match_code"] is None
+        r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})
+        assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch"
+        r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+        assert r.status_code == 200, r.text
         assert (await _reg(ghost, "ghost-id"))["device_key_ok"] is True
         threads = (await ghost.get("/api/chat/threads")).json()["threads"]
         assert [t["title"] for t in threads] == ["t"]
@@ -559,9 +581,14 @@ async def test_an_admin_confirms_a_chats_only_row(_db, clean) -> None:
 
 @requires_db
 @pytest.mark.asyncio
-async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean) -> None:
+@pytest.mark.parametrize("own_devices", [False, True])
+async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean, monkeypatch, own_devices) -> None:
+    """A lost key, replaced under the same id: by an admin only (the owner's
+    2026-11-30 setting), or, with KEY_REPLACE_BY_OWN_DEVICES on, by another
+    keyed device of the person while the lost key is idle."""
+    monkeypatch.setattr(cr, "KEY_REPLACE_BY_OWN_DEVICES", own_devices)
     sam = (await _people("Sam"))["Sam"]
-    _, token = await _house()
+    admin, token = await _house()
     one, two = await _linked_pair(token, sam)
     try:
         # phone-one loses its key (cleared storage) and registers again.
@@ -579,10 +606,15 @@ async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean) -> None:
         await _close(one, two)
     # A second keyed device of Sam's approves the replacement.
     async with _dev(token, "phone-one") as fresh_one, _dev(token, "phone-three") as three, \
-            _dev(token, "phone-four") as nobody:
+            _dev(token, "phone-four") as nobody, web_client(headers={**RW, **bearer(admin)}) as adm:
         await _reg(three, "phone-three")
         await _sql("UPDATE devices SET owner_person_id = :p, owner_claimed_at = now() "
                    "WHERE device_id = 'phone-three'", p=sam)
+        # Sam's devices are offered as a way to the new key only while they
+        # may approve a replacement.
+        p = (await _reg(fresh_one, "phone-one"))["device_key_pending"]
+        assert p["via"] == (["approval", "admin"] if own_devices else ["admin"])
+        assert p["approval"] == {"available": own_devices}
         r = await _ask(fresh_one, "phone-one", kind="device_key")
         assert r.status_code == 201, r.text
         new_key = r.json()["device_key"]
@@ -595,11 +627,20 @@ async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean) -> None:
         # It replaces a key: the card says so, never shows the code, and a
         # yes needs it typed.
         [card] = (await three.get(f"/api/people/{sam}/claim-requests")).json()
-        assert card["replaces_key"] is True and card["match_code"] is None and card["admin_only"] is False
+        assert card["replaces_key"] is True and card["match_code"] is None
+        assert card["admin_only"] is (not own_devices)
+        approver = three
+        if not own_devices:
+            # Sam's own device can't say yes, even with the code, and its
+            # try doesn't count against the request.
+            r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+            assert r.status_code == 403 and r.json()["code"] == "claim_needs_admin"
+            assert (await _sql("SELECT wrong_codes FROM claim_requests WHERE id = :i", i=rid)).scalar() == 0
+            approver = adm
         for wrong in ({}, {"code": "0000" if code != "0000" else "1111"}):
-            r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", **wrong})
+            r = await approver.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", **wrong})
             assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch"
-        r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+        r = await approver.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
         assert r.status_code == 200, r.text
         assert (await _reg(fresh_one, "phone-one"))["device_key_ok"] is True
         threads = (await fresh_one.get("/api/chat/threads", headers={KEY_HEADER: new_key})).json()["threads"]
@@ -1182,3 +1223,82 @@ async def test_an_unbound_session_from_before_ends_at_the_upgrade(_db, clean) ->
         for st in statements:
             await conn.execute(text(st))
     assert not await _admin_ok(old)
+
+
+# ─── Round 7 final pass ──────────────────────────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_never_used_key_counts_as_in_use(_db, clean, monkeypatch) -> None:
+    """R7F-CLAIMS-2: with own-device approval on, a key whose use was never
+    stamped (NULL, as every key was right after the update before V090's
+    backfill) is not "idle": only an admin may replace it."""
+    monkeypatch.setattr(cr, "KEY_REPLACE_BY_OWN_DEVICES", True)
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    try:
+        async with _dev(token, "phone-three") as three, _dev(token, "phone-one") as attacker, \
+                web_client(headers={**RW, **bearer(admin)}) as adm:
+            await _reg(three, "phone-three")
+            await _sql("UPDATE devices SET owner_person_id = :p, owner_claimed_at = now() "
+                       "WHERE device_id = 'phone-three'", p=sam)
+            r = await _ask(attacker, "phone-one", kind="device_key")
+            assert r.status_code == 201, r.text
+            rid, code = r.json()["id"], r.json()["match_code"]
+            await _sql("UPDATE devices SET device_key_used_at = NULL WHERE device_id = 'phone-one'")
+            [card] = (await three.get(f"/api/people/{sam}/claim-requests")).json()
+            assert card["replaces_key"] is True and card["admin_only"] is True
+            r = await three.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+            assert r.status_code == 403 and r.json()["code"] == "claim_needs_admin"
+            r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+            assert r.status_code == 200, r.text
+    finally:
+        await _close(one, two)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_nobodys_keyed_device_cant_be_claimed_by_its_id_alone(_db, clean, rec) -> None:
+    """R7F-CLAIMS-1: a household device that names a keyed, nobody's
+    device's id (without its key) can't make it someone's, by "This is me"
+    or by a registration naming an owner, so it can't adopt the device's
+    ownerless private chats and release it again. The device itself (its
+    key), an admin, and a keyless 1.4.x row still claim as before."""
+    ids = await _people("Sam", "Alex")
+    sam, alex = ids["Sam"], ids["Alex"]
+    admin, token = await _house()
+    owner = "SELECT owner_person_id FROM devices WHERE device_id = :d"
+    async with _dev(token, "browser-v") as victim, _dev(token, "browser-v") as attacker:
+        got = await _reg(victim, "browser-v", platform="browser")
+        assert got["device_key"]
+        await _sql("INSERT INTO chat_threads (title, owner_device_id, shared) "
+                   "VALUES ('private', 'browser-v', false)")
+        r = await attacker.put("/api/devices/browser-v/person", json={"person_id": sam})
+        assert r.status_code == 403, r.text
+        assert "only that phone or browser itself, or an admin" in r.json()["detail"]
+        r = await attacker.post("/api/devices/register", json={
+            "device_id": "browser-v", "platform": "browser", "want_device_key": True, "owner_person_id": sam,
+        })
+        assert r.status_code == 200 and r.json()["owner_person_id"] is None and r.json()["claim_key"] is None
+        assert (await _sql(owner, d="browser-v")).scalar() is None
+        assert (await _sql("SELECT owner_person_id FROM chat_threads")).scalar() is None
+        assert rec.of("device_owner_changed") == []
+        # The device itself, by its key: its first claim works.
+        r = await victim.put("/api/devices/browser-v/person", json={"person_id": sam})
+        assert r.status_code == 200 and r.json()["claim_key"], r.text
+        # ... and its registration naming another person (a switch) works
+        # with its key too.
+        got = await _reg(victim, "browser-v", platform="browser", owner_person_id=alex)
+        assert got["owner_person_id"] == alex
+    # A keyless 1.4.x row named by its id: its first claim is as before.
+    async with _dev(token, "old-phone-2") as old2:
+        await _reg(old2, "old-phone-2", want=False)
+        r = await old2.put("/api/devices/old-phone-2/person", json={"person_id": sam})
+        assert r.status_code == 200 and r.json()["claim_key"], r.text
+    # An admin still sets a nobody's keyed device's person.
+    async with _dev(token, "browser-w") as w, web_client(headers={**RW, **bearer(admin)}) as adm:
+        await _reg(w, "browser-w", platform="browser")
+        r = await adm.put("/api/devices/browser-w/person", json={"person_id": alex})
+        assert r.status_code == 200, r.text

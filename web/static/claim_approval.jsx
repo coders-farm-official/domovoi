@@ -236,7 +236,8 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   );
 };
 
-/* The typed code for a yes that replaces a device's key (null: cancelled). */
+/* The typed code for a yes to any device-key ask, a first key or a
+   replacement (null: cancelled). The card never shows it. */
 const claimAskCode = async (q) => {
   try {
     const v = await askPrompt(`Type the 4-digit code ${q.asker_name} shows`, {
@@ -323,9 +324,9 @@ const ClaimApprovalHost = () => {
     setBusy(q.id);
     try {
       const body = { answer: yes ? 'yes' : 'no' };
-      if (yes && q.replaces_key) {
-        // A yes here signs a device out: the code is typed from the asking
-        // device, never read off this card.
+      if (yes && q.kind === 'device_key') {
+        // A device key: the code is typed from the asking device, never
+        // read off this card (a replacement also signs a device out).
         const code = await claimAskCode(q);
         if (code == null) { setBusy(null); return; }
         body.code = code;
@@ -379,8 +380,8 @@ const ClaimApprovalHost = () => {
     <>
       {cards.map((q) => {
         const adminOnly = q.admin_only && !claimIsAdmin();
-        const detail = q.replaces_key
-          ? (adminOnly ? 'That key was used in the last day, so only an admin (signed in) can say yes. Say no if it isn’t you.'
+        const detail = q.kind === 'device_key'
+          ? (adminOnly ? 'Only an admin (signed in) can replace a device’s key. Say no if it isn’t you.'
                        : 'To say yes, type the 4-digit code the asking device shows.')
           : (q.match_code ? `It should show the code ${q.match_code}.` : null);
         const yes = { label: q.kind === 'new_person' ? 'yes, add them' : 'yes', onClick: () => { if (busy !== q.id) answer(q, true); } };
@@ -414,7 +415,7 @@ const ClaimApprovalHost = () => {
                             : ask.status === 'denied' ? 'The answer was no.'
                             : ask.status === 'closed' ? 'Closed: the code was typed wrong five times. Ask again, or ask an admin.'
                             : 'No answer. Try again, or ask an admin.'}
-                     detail={ask.status === 'pending' && ask.matchCode ? `The code on the yes card should be ${ask.matchCode}.` : null}
+                     detail={ask.status === 'pending' && ask.matchCode ? `Whoever says yes types this code: ${ask.matchCode}.` : null}
                      actions={ask.status === 'pending' ? [{ label: 'cancel', onClick: () => ClaimAsk.cancel() }]
                                                        : [{ label: 'ok', onClick: () => ClaimAsk.clear() }]}/>
       )}
@@ -625,7 +626,7 @@ const ClaimAdminCard = ({ fire }) => {
   useStateEvents(['claim_request', 'claim_request_answered'], () => load());
   const answer = async (q, yes) => {
     const body = { answer: yes ? 'yes' : 'no' };
-    if (yes && q.replaces_key) {
+    if (yes && q.kind === 'device_key') {
       const code = await claimAskCode(q);
       if (code == null) return;
       body.code = code;
@@ -660,7 +661,7 @@ const ClaimAdminCard = ({ fire }) => {
               {q.replaces_key && ` · yes signs out the device called ${q.asker_name} that uses this key now`}
             </span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
-              {q.replaces_key ? 'type its code' : `code ${q.match_code}`}
+              {q.kind === 'device_key' ? 'type its code' : `code ${q.match_code}`}
             </span>
             <Button variant="primary" onClick={() => answer(q, true)}>yes</Button>
             <Button onClick={() => answer(q, false)}>no</Button>

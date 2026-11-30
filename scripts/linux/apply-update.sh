@@ -121,7 +121,9 @@
 #  11b. Ubuntu packages a newer Domovoi needs that this box lacks
 #      (reconcile_added_packages: xorriso, for old computers' room sticks;
 #      tesseract-ocr and tesseract-ocr-eng, for reading scans; dosfstools
-#      and mtools, for the offline kit's image, 1.5.0)
+#      and mtools, for the offline kit's image, 1.5.0; openssh-client, whose
+#      ssh-keygen root's update verifier checks every stable release with,
+#      1.5.0)
 #      are installed from Ubuntu's archive, --no-install-recommends, not
 #      held. Not under never; never fatal (a warn step); a step only when
 #      something was missing. A healthy plain restart ends with it too.
@@ -494,7 +496,10 @@ GPU_DOCKER_RESTARTED=0
 # DOMOVOI_MANAGE_PACKAGES=0 (or false/no/off) leaves them to the
 # administrator.
 MANAGE_PACKAGES=${DOMOVOI_MANAGE_PACKAGES:-1}
-ADDED_PACKAGES=(xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools)
+# openssh-client (ssh-keygen): from 1.5.0 update-verifier.sh refuses every
+# stable update without it, and only provision.sh installed it (round 7
+# final R7F-UPDATES-1).
+ADDED_PACKAGES=(xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client)
 
 # What each added package is for, said when it can't be installed.
 added_package_needs() {
@@ -504,6 +509,7 @@ added_package_needs() {
       xorriso) out+=("USB sticks for old computers need xorriso") ;;
       tesseract-ocr*) [ "$tess" -eq 1 ] || out+=("reading scans and text in photos needs tesseract-ocr"); tess=1 ;;
       dosfstools|mtools) [ "$kit" -eq 1 ] || out+=("offline kits need dosfstools and mtools"); kit=1 ;;
+      openssh-client) out+=("checking a signed release before an update needs ssh-keygen (openssh-client)") ;;
     esac
   done
   local IFS=';'

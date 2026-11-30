@@ -76,7 +76,8 @@ ERROR_CODES: dict[str, ErrorHelp] = {
     "claim_needs_admin": _e(
         "Only an admin can add this phone or browser",
         "This one can't ask the person's devices: it can't prove which device it is yet (an app "
-        "from before 1.5.0), or none of the person's phones or browsers can say yes. An admin can "
+        "from before 1.5.0), or none of the person's phones or browsers can say yes. Giving a "
+        "phone or browser a new key in place of one it lost is always an admin's yes. An admin can "
         "add it on the dashboard (Settings → Household → People), or sign in as admin on this phone.",
         "people",
     ),
@@ -119,9 +120,9 @@ ERROR_CODES: dict[str, ErrorHelp] = {
     ),
     "claim_code_mismatch": _e(
         "That isn't the code the phone shows",
-        "A yes that gives a phone or browser a new key (and signs out whatever uses its old one) "
-        "needs the 4-digit code shown on the asking device, typed. Look at that phone or browser "
-        "and type its code; if nothing near you is asking, say no.",
+        "A yes that gives a phone or browser its key (a first one, or a new one that signs out "
+        "whatever uses its old one) needs the 4-digit code shown on the asking device, typed. Look "
+        "at that phone or browser and type its code; if nothing near you is asking, say no.",
         "people",
     ),
     "person_exists": _e(

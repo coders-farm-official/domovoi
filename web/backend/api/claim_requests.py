@@ -263,7 +263,9 @@ async def key_pending(
         )).first()
         if row is not None:
             req = {"id": row[0], "status": row[1], "expires_at": _iso(row[2]), "match_code": row[3]}
-    available = await _has_approver(s, person_id, device_id)
+    # A lost key's replacement is an admin's alone (KEY_REPLACE_BY_OWN_DEVICES):
+    # the person's devices aren't offered as a way to it.
+    available = (reason != "lost" or KEY_REPLACE_BY_OWN_DEVICES) and await _has_approver(s, person_id, device_id)
     has_chats = await _owns_chats(s, device_id)
     via = (["approval"] if available else []) + ["admin"]
     if reason == "lost" and person_id is None and not has_chats:
@@ -339,9 +341,10 @@ async def _expire_now(request: Request) -> None:
 _COLUMNS = (
     "id, kind, person_id, asker_device_id, status, expires_at, created_at, answered_at, "
     "match_code, key_hash, asker_name, asker_kind, prior_key_hash, proposed_name, "
-    # 14: the key it would replace was used in the last 24 hours (admins only)
-    "(SELECT d.device_key_used_at > now() - interval '24 hours' FROM devices d "
-    " WHERE d.device_id = claim_requests.asker_device_id) AS key_in_use, "
+    # 14: the key it would replace was used in the last 24 hours (admins
+    # only). Never used (NULL) counts as in use (round 7 final R7F-CLAIMS-2).
+    "COALESCE((SELECT d.device_key_used_at > now() - interval '24 hours' FROM devices d "
+    " WHERE d.device_id = claim_requests.asker_device_id), true) AS key_in_use, "
     # 15: why it closed ("too_many_wrong_codes")
     "closed_reason"
 )
@@ -369,11 +372,15 @@ def _asker_view(r: Any) -> dict[str, Any]:
 
 
 def _approver_view(r: Any) -> dict[str, Any]:
-    """What an approver (or admin) reads. ``replaces_key``: a yes signs out
-    the device that uses this key now (the card says so, and the approver
-    types ``match_code`` rather than reading it); ``admin_only``: that key
-    was used in the last 24 hours, so only an admin may say yes."""
-    replaces = r[1] == "device_key" and r[12] is not None
+    """What an approver (or admin) reads. Every ``device_key`` request
+    (a first key or a replacement): the approver types ``match_code`` from
+    the asking device rather than reading it, so it is ``null`` here.
+    ``replaces_key``: a yes signs out the device that uses this key now
+    (the card says so); ``admin_only``: only an admin may say yes (every
+    replacement while :data:`KEY_REPLACE_BY_OWN_DEVICES` is off; otherwise
+    one whose key was used in the last 24 hours, or never)."""
+    typed = r[1] == "device_key"
+    replaces = typed and r[12] is not None
     return {
         "id": r[0],
         "kind": r[1],
@@ -384,10 +391,10 @@ def _approver_view(r: Any) -> dict[str, Any]:
         "asker_kind": r[11],
         "created_at": _iso(r[6]),
         "expires_at": _iso(r[5]),
-        # Typed from the asking device for a key replacement, never shown.
-        "match_code": None if replaces else r[8],
+        # Typed from the asking device for every device key, never shown.
+        "match_code": None if typed else r[8],
         "replaces_key": replaces,
-        "admin_only": bool(replaces and r[14]),
+        "admin_only": bool(replaces and (not KEY_REPLACE_BY_OWN_DEVICES or r[14])),
     }
 
 
@@ -934,14 +941,21 @@ async def list_for_person(person_id: int, request: Request) -> list[dict[str, An
 
 class ClaimAnswer(BaseModel):
     answer: Literal["yes", "no"]
-    # A yes to a request that REPLACES a device's key (``replaces_key``):
+    # A yes to any ``device_key`` request (a first key or a replacement):
     # the four digits the asking device shows, typed by the approver.
     code: str | None = Field(default=None, max_length=8)
 
 
 #: A device key used this recently belongs to a device that is alive:
-#: replacing it is an admin's (a live Bearer) to approve.
+#: replacing it is an admin's (a live Bearer) to approve. A key never used
+#: (``device_key_used_at`` NULL) counts as in use.
 KEY_IN_USE_SEC = 24 * 3600
+
+#: Whether one of the person's own keyed devices may approve replacing the
+#: key of a device idle for :data:`KEY_IN_USE_SEC` (round 7 final
+#: R7F-CLAIMS-2). Owner decision 2026-11-30: no, a key replacement is an
+#: admin's (a live Bearer) to approve, always.
+KEY_REPLACE_BY_OWN_DEVICES = False
 
 
 def _key_in_use() -> ClaimRefused:
@@ -949,6 +963,8 @@ def _key_in_use() -> ClaimRefused:
         "detail": (
             "the phone or browser that uses this key now was used in the last day, so only an admin "
             "(signed in) can replace its key"
+            if KEY_REPLACE_BY_OWN_DEVICES else
+            "only an admin (signed in) can replace a phone or browser's key"
         ),
         "code": "claim_needs_admin",
     })
@@ -1016,11 +1032,14 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     blocks that (person, device) pair for an hour. A yes to a
     ``device_key`` ask makes the key the asker holds the row's device key.
 
+    A yes to any ``device_key`` request needs the asking device's code
+    typed (``code``; round 7 final, owner decision 2026-11-30): a missing
+    or wrong one is ``403 claim_code_mismatch``, and the fifth closes it.
     A request that REPLACES a device's key (``replaces_key``: the row has
     one; review of 3eaa34a6, finding 1) signs out whatever holds that key
-    now, so a yes needs the asking device's code typed (``code``), and
-    while that key was used in the last 24 hours only an admin may give it.
-    The device holding the key now may say no to it."""
+    now, so only an admin may say yes to it (``403 claim_needs_admin``;
+    :data:`KEY_REPLACE_BY_OWN_DEVICES`). The device holding the key now may
+    say no to it."""
     await _expire_now(request)
     events: list[tuple[str, dict[str, Any]]] = []
     async with session_scope() as s:
@@ -1044,17 +1063,20 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         # The device row first (the order every claim write takes), then
         # the request.
         dev = (await s.execute(
-            text("SELECT device_key_used_at > now() - make_interval(secs => :w) FROM devices "
-                 "WHERE device_id = :d FOR UPDATE"),
+            text("SELECT COALESCE(device_key_used_at > now() - make_interval(secs => :w), true) "
+                 "FROM devices WHERE device_id = :d FOR UPDATE"),
             {"d": asker, "w": KEY_IN_USE_SEC},
         )).first()
         yes = body.answer == "yes"
-        if yes and replaces:
-            if not hmac.compare_digest((body.code or "").strip().encode(), str(r[8]).encode()):
-                # Counted in a transaction of its own (this one rolls back).
-                raise _WrongCode(asker, person_id)
-            if not admin and dev is not None and dev[0]:
-                raise _key_in_use()
+        # A replacement is an admin's to approve (checked before the code,
+        # so a device that may not approve never spends the request's tries).
+        if yes and replaces and not admin and (not KEY_REPLACE_BY_OWN_DEVICES or dev is None or dev[0]):
+            raise _key_in_use()
+        if yes and kind == "device_key" and not hmac.compare_digest(
+            (body.code or "").strip().encode(), str(r[8]).encode(),
+        ):
+            # Counted in a transaction of its own (this one rolls back).
+            raise _WrongCode(asker, person_id)
         new_person: int | None = None
         if yes and kind == "new_person":
             # "Someone new": the person is added now (one name, one person:

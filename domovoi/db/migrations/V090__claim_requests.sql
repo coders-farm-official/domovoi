@@ -99,6 +99,11 @@ CREATE INDEX IF NOT EXISTS idx_claim_requests_person
 -- (a "lost key" ask under its id) is an admin's to approve, never a
 -- household device's.
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_key_used_at TIMESTAMPTZ;
+-- Every key that exists now counts as in use from the update (round 7
+-- final R7F-CLAIMS-2): left NULL, every device not yet opened since would
+-- read as idle. The web treats a NULL as in use, too.
+UPDATE devices SET device_key_used_at = now()
+ WHERE device_key_hash IS NOT NULL AND device_key_used_at IS NULL;
 
 -- Admin sessions are bound to the phone or browser they were signed in on
 -- (owner decision 2026-11-30): a change of whose that device is revokes

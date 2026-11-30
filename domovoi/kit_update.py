@@ -80,7 +80,7 @@ HEADROOM = 512 * 1024 * 1024
 #: Ubuntu packages apply-update.sh installs when a box lacks them
 #: (ADDED_PACKAGES there; a test holds the two together): when one is
 #: missing, the kit's Ubuntu packages are sent too.
-ADDED_PACKAGES = ("xorriso", "tesseract-ocr", "tesseract-ocr-eng", "dosfstools", "mtools")
+ADDED_PACKAGES = ("xorriso", "tesseract-ocr", "tesseract-ocr-eng", "dosfstools", "mtools", "openssh-client")
 #: The update unit's request file: one line, ``commit=<40 hex>``.
 REQUEST = "request"
 

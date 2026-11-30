@@ -58,6 +58,7 @@ async def _parked(session_id: str) -> dict:
 PRIYA_PHONE = np.full(16_000, 1234, dtype=np.int16).tobytes()
 PRIYA_ROOM = np.full(16_000, 5678, dtype=np.int16).tobytes()
 STRANGER = np.full(16_000, 9999, dtype=np.int16).tobytes()
+JORDAN = np.full(16_000, 4321, dtype=np.int16).tobytes()
 
 
 @pytest.fixture
@@ -506,9 +507,13 @@ async def test_an_opted_out_voice_is_not_added_by_the_phones_yes(db_session, ope
     assert await _samples(priya) == [("satellite", "kitchen")]
 
 
-async def _park_was_that(sid: str, name: str, voice: bytes) -> None:
+async def _park_was_that(
+    sid: str, name: str, voice: bytes, introducer: int, *, expires_in: float = 60.0,
+) -> None:
     """The phone's "By the way, was that <name>?" (third-party intro), as
-    maybe_inject_third_party_ask parks it on a chat-mic turn."""
+    maybe_inject_third_party_ask parks it on a chat-mic turn: only
+    ``introducer`` may answer it, for ``expires_in`` seconds."""
+    import time
     from uuid import UUID
 
     from domovoi.confirmations import request_confirmation
@@ -521,6 +526,7 @@ async def _park_was_that(sid: str, name: str, voice: bytes) -> None:
             data={
                 "name": name, "cluster_centroid_b64": _b64_embedding(vec), "cluster_idx": 0,
                 "origin": "phone", "origin_room": ROOM,
+                "introducer_person_id": introducer, "expires_at": time.time() + expires_in,
             },
         )
         await s.commit()
@@ -530,14 +536,85 @@ async def _park_was_that(sid: str, name: str, voice: bytes) -> None:
 @pytest.mark.asyncio
 async def test_was_that_x_on_the_phone_adds_to_the_existing_x(db_session, open_gate, whisper) -> None:
     priya = await _person("Priya", satellite=PRIYA_ROOM)
+    jordan = await _person("Jordan", phone=STRANGER)
     tid = await _thread()
     async with _client() as c:
         first = await _say(c, tid, whisper, "What time is it?", STRANGER)
-        await _park_was_that(first["session_id"], "Priya", PRIYA_PHONE)
+        await _park_was_that(first["session_id"], "Priya", PRIYA_PHONE, jordan)
         yes = await _say(c, tid, whisper, "Yes.", STRANGER)
     assert yes["reply"] == "Done — I'll know your voice on the phone now, Priya."
     assert await _people_named("Priya") == 1
     assert await _samples(priya) == [("satellite", "kitchen"), ("phone", ROOM)]
+
+
+async def _claim_marks(pid: int) -> list[tuple[bool, int | None]]:
+    """(claimed, claimed_by_person_id) of each of ``pid``'s samples."""
+    async with SessionLocal() as s:
+        rows = (await s.execute(
+            text(
+                "SELECT claimed_at IS NOT NULL, claimed_by_person_id FROM voice_profiles"
+                " WHERE person_id = :p ORDER BY id"
+            ),
+            {"p": pid},
+        )).all()
+    return [(bool(r[0]), r[1]) for r in rows]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_was_that_x_answered_by_x_on_the_phone_is_never_xs_own(
+    db_session, open_gate, whisper,
+) -> None:
+    """Round 7 final R7F-VOICECHAT-1: Priya introduces "Priya" and answers
+    yes herself. The buffered voice (a stranger's) goes in as a claim with
+    no claimant, never as one claimed by Priya, which would count as her
+    own voice."""
+    priya = await _person("Priya", phone=PRIYA_PHONE)
+    tid = await _thread()
+    async with _client() as c:
+        first = await _say(c, tid, whisper, "What time is it?", PRIYA_PHONE)
+        await _park_was_that(first["session_id"], "Priya", STRANGER, priya)
+        yes = await _say(c, tid, whisper, "Yes.", PRIYA_PHONE)
+    assert yes["reply"] == "Done — I'll know your voice on the phone now, Priya."
+    assert await _claim_marks(priya) == [(False, None), (True, None)]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_was_that_x_on_the_phone_takes_only_the_introducers_yes(
+    db_session, open_gate, whisper,
+) -> None:
+    """R7-VOICE-5: a yes from a voice that is not the introducer's saves
+    nothing."""
+    from domovoi.handlers.voice_profile import _NOT_INTRODUCER_TEXT
+
+    priya = await _person("Priya", satellite=PRIYA_ROOM)
+    jordan = await _person("Jordan", phone=PRIYA_PHONE)
+    tid = await _thread()
+    async with _client() as c:
+        first = await _say(c, tid, whisper, "What time is it?", STRANGER)
+        await _park_was_that(first["session_id"], "Priya", STRANGER, jordan)
+        yes = await _say(c, tid, whisper, "Yes.", STRANGER)
+    assert yes["reply"] == _NOT_INTRODUCER_TEXT
+    assert await _samples(priya) == [("satellite", "kitchen")]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_was_that_x_on_the_phone_expires(db_session, open_gate, whisper) -> None:
+    """R7-VOICE-5: the introducer's yes after the question's time saves
+    nothing."""
+    from domovoi.handlers.voice_profile import _INTRO_EXPIRED_TEXT
+
+    priya = await _person("Priya", satellite=PRIYA_ROOM)
+    jordan = await _person("Jordan", phone=STRANGER)
+    tid = await _thread()
+    async with _client() as c:
+        first = await _say(c, tid, whisper, "What time is it?", STRANGER)
+        await _park_was_that(first["session_id"], "Priya", PRIYA_PHONE, jordan, expires_in=-1)
+        yes = await _say(c, tid, whisper, "Yes.", STRANGER)
+    assert yes["reply"] == _INTRO_EXPIRED_TEXT
+    assert await _samples(priya) == [("satellite", "kitchen")]
 
 
 @requires_db
@@ -545,16 +622,18 @@ async def test_was_that_x_on_the_phone_adds_to_the_existing_x(db_session, open_g
 async def test_was_that_x_on_the_phone_never_guesses_between_two(db_session, open_gate, whisper) -> None:
     await _person("Alex", satellite=PRIYA_ROOM)
     await _person("Alex", satellite=STRANGER)
+    jordan = await _person("Jordan", phone=JORDAN)
     tid = await _thread()
     async with _client() as c:
-        first = await _say(c, tid, whisper, "What time is it?", STRANGER)
-        await _park_was_that(first["session_id"], "Alex", PRIYA_PHONE)
-        yes = await _say(c, tid, whisper, "Yes.", STRANGER)
+        first = await _say(c, tid, whisper, "What time is it?", JORDAN)
+        await _park_was_that(first["session_id"], "Alex", PRIYA_PHONE, jordan)
+        yes = await _say(c, tid, whisper, "Yes.", JORDAN)
     assert yes["reply"].startswith("There's more than one Alex")
     assert await _people_named("Alex") == 2
     async with SessionLocal() as s:
         assert (await s.execute(
-            text("SELECT count(*) FROM voice_profiles WHERE source = 'phone'"),
+            text("SELECT count(*) FROM voice_profiles WHERE source = 'phone' AND person_id <> :j"),
+            {"j": jordan},
         )).scalar_one() == 0
 
 

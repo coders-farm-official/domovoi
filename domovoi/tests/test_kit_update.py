@@ -192,6 +192,15 @@ def test_added_packages_match_apply_update():
     assert m and tuple(m.group(1).split()) == kit_update.ADDED_PACKAGES
 
 
+def test_an_update_installs_what_the_update_verifier_needs():
+    """Round 7 final R7F-UPDATES-1: update-verifier.sh refuses every stable
+    update without ssh-keygen, so a house provisioned without it must get
+    openssh-client from an update, never only from provision.sh."""
+    verifier = (SCRIPT.parent / "update-verifier.sh").read_text(encoding="utf-8")
+    assert "command -v ssh-keygen" in verifier
+    assert "openssh-client" in kit_update.ADDED_PACKAGES
+
+
 # ─── The upload: chunks, resume, pins ────────────────────────────────────
 
 def test_chunked_upload_resumes_and_applies_pins(tmp_path):
