@@ -384,10 +384,12 @@ _BUSY_SINCE: dict[tuple[str, str], float] = {}
 # busy clock above starts over only once the plugin has said "not busy"
 # for PLUGIN_BUSY_QUIET_SEC in a row: a plugin that answers busy on every
 # other check can't restart its 30 minutes each time (security review
-# round 7, MAINREV G3 / R7-RUNTIME-6). Meanwhile the guard judges the
-# container at every check where it isn't busy.
+# round 7, MAINREV G3 / R7-RUNTIME-6). A minute is two of the guard's
+# checks (30 s apart), enough for it to judge the container (a tamper
+# finding needs two looks 25 s apart), and short enough that a plugin
+# whose watchdog says busy for a moment now and then keeps its budget.
 _NOT_BUSY_SINCE: dict[tuple[str, str], float] = {}
-PLUGIN_BUSY_QUIET_SEC = 5 * 60.0
+PLUGIN_BUSY_QUIET_SEC = 60.0
 
 
 def _plugin_image_ok(ref: Any, declared: str) -> bool:
@@ -431,25 +433,30 @@ def _warn_report(slug: str, decl: "DeclaredContainer", what: str, value: Any, us
     if len(_REPORT_WARNED) > 256:
         _REPORT_WARNED.clear()
     _REPORT_WARNED.add(mark)
-    log.warning("container guard: plugin %s reported the %s %r for %s, which its manifest "
-                "doesn't allow; the manifest's %s is used", slug, what, str(value)[:120], decl.id, used)
+    log.warning("container guard: plugin %s reported the %s %r for %s, outside its manifest's "
+                "rules; its %s", slug, what, str(value)[:120], decl.id, used)
 
 
-def checked_report(slug: str, decl: "DeclaredContainer", reported: Any) -> tuple[str, str, Any]:
-    """``(name, image, pulling)`` a resolver reported, each held to the
-    manifest's rules and falling back to the manifest's value (``pulling``
-    to None) when it fails them (logged). What the plugin says at run time
-    can never name a core container, a reserved prefix or another
-    repository than the one the install screen showed (MAINREV G3)."""
+def checked_report(slug: str, decl: "DeclaredContainer", reported: Any) -> tuple[str, str | None, Any]:
+    """``(name, image, pulling)`` a resolver reported, held to the
+    manifest's rules (MAINREV G3). A name the manifest couldn't declare (a
+    core container's, a reserved prefix) falls back to the manifest's name.
+    An image outside the declared repository (an admin's choice of another
+    build, ``lscr.io/linuxserver/jellyfin`` for ``jellyfin/jellyfin``) or
+    not an image reference at all gives ``image`` None: the container is
+    then known but its image isn't checked, never judged against the
+    manifest's image it doesn't run (that would read as tampering and
+    freeze the house). Both logged once. ``pulling`` outside the
+    repository is None."""
     name = getattr(reported, "name", None) or decl.name
-    image = getattr(reported, "image", None) or decl.image
+    image: str | None = getattr(reported, "image", None) or decl.image
     pulling = getattr(reported, "pulling", None)
     if not _plugin_name_ok(name):
-        _warn_report(slug, decl, "container name", name, decl.name)
+        _warn_report(slug, decl, "container name", name, f"name {decl.name} is used")
         name = decl.name
     if not _plugin_image_ok(image, decl.image):
-        _warn_report(slug, decl, "image", image, decl.image)
-        image = decl.image
+        _warn_report(slug, decl, "image", image, "image is not checked")
+        image = None
     if pulling is not None and not _plugin_image_ok(pulling, decl.image):
         pulling = None
     return name, image, pulling
@@ -518,7 +525,9 @@ def plugin_expectation(
             _NOT_BUSY_SINCE.pop(key, None)
             return None
         name, image, _ = checked_report(slug, decl, reported)
-        state = STOPPED if rstate == "stopped" else RUNNING
+        # Outside the declared repository: known, its image not checked
+        # (its settings still are, by T3).
+        state = KNOWN if image is None else STOPPED if rstate == "stopped" else RUNNING
         busy = bool(getattr(reported, "busy", False))
         reason = getattr(reported, "reason", None)
     hold = holds.held(f"plugin:{slug}")
@@ -624,7 +633,7 @@ async def plugin_expectations(
                 # The image it is moving to (SDK 1.5 ``pulling``), else
                 # the one it reports: still absent means still pulling.
                 _, image, pulling_ref = checked_report(row.slug, d, reported)
-                ref = pulling_ref or image
+                ref = pulling_ref or image or d.image
                 try:
                     pulling = (await image_present(ref)) is False
                 except Exception:  # noqa: BLE001 — can't tell: the cap applies

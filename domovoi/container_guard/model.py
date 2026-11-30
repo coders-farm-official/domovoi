@@ -55,6 +55,24 @@ _SOCKET_FOLDER_PREFIXES = ("/run/docker", "/var/run/docker")
 # "system_mount". Two read-only conveniences many images take are not.
 _SYSTEM_FOLDERS = ("/etc", "/proc", "/sys", "/var/lib/docker")
 _SYSTEM_FILES_OK = frozenset({"/etc/localtime", "/etc/timezone"})
+# Docker's default capability set. Adding one of these back (as a hardened
+# image does after --cap-drop ALL) gives the container nothing a plain
+# `docker run` doesn't: only a capability outside it is "added_capabilities".
+DOCKER_DEFAULT_CAPS = frozenset({
+    "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
+    "NET_BIND_SERVICE", "NET_RAW", "SYS_CHROOT", "MKNOD", "AUDIT_WRITE", "SETFCAP",
+})
+# The settings T3 read before 1.5.0. Only these freeze in 1.5.0; the words
+# added in round 7 open an amber incident for this release, so a running
+# plugin can add the `allow` word without its house freezing at the upgrade.
+FREEZING_ALLOWANCES = frozenset({"privileged", "host_network", "host_pid", "docker_socket", "root_mount"})
+
+
+def _cap_name(cap: Any) -> str:
+    name = str(cap).strip().upper()
+    return name[4:] if name.startswith("CAP_") else name
+
+
 # SecurityOpt entries that turn a confinement off ("seccomp=unconfined",
 # or the older "seccomp:unconfined").
 _UNCONFINED_OPTS = frozenset({"seccomp", "apparmor", "systempaths"})
@@ -261,6 +279,15 @@ class Observed:
     def security(self) -> list[str]:
         """The security-relevant settings this container runs with, in the
         :data:`ALLOWANCES` vocabulary."""
+        out = self.legacy_security()
+        for word in self.newer_security():
+            if word not in out:
+                out.append(word)
+        return out
+
+    def legacy_security(self) -> list[str]:
+        """What T3 read before 1.5.0 (:data:`FREEZING_ALLOWANCES`): these
+        still freeze."""
         out: list[str] = []
         if self.privileged:
             out.append("privileged")
@@ -268,7 +295,7 @@ class Observed:
             out.append("host_network")
         if (self.pid_mode or "").lower() == "host":
             out.append("host_pid")
-        socket = root = system = False
+        socket = root = False
         for source, dest in self.mounts:
             src = (source or "").strip().replace("\\", "/").lower()
             dst = (dest or "").strip().replace("\\", "/").lower()
@@ -276,6 +303,18 @@ class Observed:
                 socket = True
             if is_host_root(source):
                 root = True
+        if socket:
+            out.append("docker_socket")
+        if root:
+            out.append("root_mount")
+        return out
+
+    def newer_security(self) -> list[str]:
+        """What T3 reads since 1.5.0 (security review round 7): an amber
+        incident this release, never a freeze. A bind of a folder holding
+        the Docker socket is reported as ``docker_socket`` here."""
+        out: list[str] = []
+        socket = system = False
         for source in self.binds:
             path = _host_path(source)
             if not path:
@@ -286,11 +325,9 @@ class Observed:
                 system = True
         if socket:
             out.append("docker_socket")
-        if root:
-            out.append("root_mount")
         if system:
             out.append("system_mount")
-        if any(str(c).strip() for c in self.cap_add):
+        if any(_cap_name(c) and _cap_name(c) not in DOCKER_DEFAULT_CAPS for c in self.cap_add):
             out.append("added_capabilities")
         if any(str(d).strip() for d in self.devices):
             out.append("devices")

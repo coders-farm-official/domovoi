@@ -201,8 +201,8 @@ async def _checks(guard, clock, n=4):
 async def _open():
     """The open incidents but the amber "image to check" an adoption opens
     when nothing says the build read a verified copy (round 7, G2: the
-    update unit's record doesn't yet; test_update_rebuild_then_a_new_room_
-    is_not_reported checks it)."""
+    records here are written without "input" unless a test says so;
+    test_update_rebuild_then_a_new_room_is_not_reported checks the flag)."""
     async with session_scope() as s:
         return [r for r in await store.open_incidents(s) if r["kind"] != cg_engine.ADOPTED_KIND]
 
@@ -239,8 +239,9 @@ async def test_update_rebuild_then_a_new_room_is_not_reported(guard_env, records
     assert guard.status["findings"] == []
     assert await _baseline() == (NEW, "update-unit:record", OLD)
     assert "update unit" in (guard.mpd_note or "")
-    # Taken on, nothing frozen, but flagged for an admin (G2): the update
-    # unit builds from the working tree until it records a verified copy.
+    # Taken on, nothing frozen, but flagged for an admin (G2): this record
+    # doesn't say its build read root's verified copy (a rollback's, or an
+    # older script's).
     (flag,) = await _adopted()
     assert (flag["class"], flag["severity"], flag["incident_key"]) == (
         "failure", "warn", f"failure:mpd-adopted:{NEW}")
@@ -251,6 +252,21 @@ async def test_update_rebuild_then_a_new_room_is_not_reported(guard_env, records
     docker.view = _view(NEW, ("kitchen", NEW), ("dining-room", NEW))
     await _checks(guard, clock)
     assert await _open() == []
+
+
+@requires_db
+async def test_an_update_built_from_the_verified_copy_is_taken_on_quietly(guard_env, records) -> None:  # noqa: F811
+    """apply-update.sh's rebuild-mpd builds from root's verified copy since
+    round 7 and its record says so: no amber flag."""
+    guard, docker, clock, expected = guard_env
+    await _seed_baseline()
+    write_update_record(records["update"], input="verified-copy")
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(NEW, ("kitchen", OLD))
+    await _checks(guard, clock)
+    assert await _open() == [] and await _adopted() == []
+    assert await _baseline() == (NEW, "update-unit:record", OLD)
+    assert "flagged" not in (guard.mpd_note or "")
 
 
 @requires_db

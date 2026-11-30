@@ -1370,11 +1370,11 @@ def update_record_evidence(recorded_at: Any, image_id: str) -> bool:
 # ─── adoptions an admin should look at (security review round 7, G2) ─────
 #
 # A root-owned record says which root run built an image; it doesn't say
-# what that run built it FROM. Until the update unit and the installer
-# build from root's verified copy of the commit, the service user could
-# have edited Dockerfile.mpd in the working tree the build read. So an
-# adoption is quiet only when the record says the build input was the
-# verified copy (``"input": "verified-copy"``, provision.sh since round 7);
+# what that run built it FROM. A build from the checkout's working tree
+# (a rollback's, an older script's) read a Dockerfile.mpd the service user
+# can edit. So an adoption is quiet only when the record says the build
+# input was root's verified copy of the commit (``"input":
+# "verified-copy"``, provision.sh and apply-update.sh since round 7);
 # every other adoption (a record without it, the update unit's run record,
 # an unverified one) takes the image on as before AND opens an amber
 # failure incident, ``kind`` "adopted", that stays open until an admin

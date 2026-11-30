@@ -556,9 +556,56 @@ def test_t3_reads_every_root_equivalent_setting(host, mounts, word) -> None:
     ({}, (("bind", "/run/user/1000/thing"),)),
     ({}, (("bind", "/etc/localtime"), ("bind", "/etc/timezone"), ("bind", "/home/alex/Music"))),
     ({}, (("bind", "/etcetera"),)),
+    # Jellyfin 1.1.1: --cap-drop ALL, then five of Docker's defaults back.
+    ({"CapDrop": ["ALL"], "CapAdd": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]}, ()),
+    ({"CapAdd": ["CAP_CHOWN", "cap_net_bind_service", " KILL "]}, ()),
 ])
 def test_t3_leaves_ordinary_settings_alone(host, mounts) -> None:
     assert _inspected(host, mounts).security() == []
+
+
+@pytest.mark.parametrize("caps", [["SYS_ADMIN"], ["CHOWN", "CAP_SYS_PTRACE"], ["ALL"], ["NET_ADMIN"]])
+def test_t3_flags_a_capability_outside_docker_s_defaults(caps) -> None:
+    assert _inspected({"CapAdd": caps}).security() == ["added_capabilities"]
+
+
+def _plugin_ctr(**kw) -> Expected:
+    base = dict(name="domovoi-vidsrv", owner="plugin:vidsrv", role="plugin", label="the video server",
+                state=RUNNING, image_ref=f"vid/server:1@{D_PG}", image_digests=frozenset({D_PG}))
+    base.update(kw)
+    return Expected(**base)
+
+
+def test_t3_newer_settings_are_amber_and_name_the_allow_word() -> None:
+    # Review of round 7: a running plugin given /dev/dri must not freeze its
+    # house at the upgrade; this release it is an amber failure.
+    o = obs("domovoi-vidsrv", devices=("/dev/dri",), cap_add=("SYS_ADMIN",))
+    det = run(expected(_plugin_ctr()), view(o))
+    (f,) = det.findings
+    assert (f.cls, f.kind, f.severity, f.container) == (FAILURE, "config", "warn", "domovoi-vidsrv")
+    assert f.key.startswith("failure:config:domovoi-vidsrv:")
+    assert 'allow = ["added_capabilities", "devices"]' in f.summary
+    assert "vidsrv plugin" in f.summary and "nothing is paused" in f.summary
+    # Allowed: nothing at all.
+    allowed = _plugin_ctr(allow=frozenset({"devices", "added_capabilities"}))
+    assert run(expected(allowed), view(o)).findings == []
+
+
+def test_t3_the_settings_it_read_before_still_freeze() -> None:
+    o = obs("domovoi-vidsrv", privileged=True, devices=("/dev/dri",),
+            mounts=(("/var/run/docker.sock", "/var/run/docker.sock"),), binds=("/var/run",))
+    det = run(expected(_plugin_ctr()), view(o))
+    by_cls = {f.cls: f for f in det.findings}
+    assert set(by_cls) == {TAMPER, FAILURE}
+    assert by_cls[TAMPER].found["settings"] == ["docker_socket", "privileged"]
+    # docker_socket froze already (the socket itself): not repeated amber.
+    assert by_cls[FAILURE].found["settings"] == ["devices"]
+
+
+def test_t3_a_socket_folder_alone_is_amber_this_release() -> None:
+    o = obs("domovoi-vidsrv", binds=("/run",))
+    (f,) = run(expected(_plugin_ctr()), view(o)).findings
+    assert (f.cls, f.found["settings"]) == (FAILURE, ["docker_socket"])
 
 
 def test_t3_new_words_are_allowances_with_plain_words() -> None:

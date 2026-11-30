@@ -850,7 +850,18 @@ run_update() {
   esac
   local verified_env=() head_now
   if [ "${VERIFIED:-1}" = 1 ] && [ "${UNIT:-0}" = 0 ] && head_now=$(git -C "$REPO" rev-parse -q --verify HEAD 2>/dev/null); then
-    verified_env=(DOMOVOI_VERIFIED_SHA="${VERIFIED_SHA:-$head_now}" DOMOVOI_VERIFIED_DIR="$(cd "$HERE/../../.." && pwd)")
+    # A stand-in for the verifier's copy: this repository's scripts (so the
+    # script runs from "the copy") and compose file, and the commit's own
+    # Dockerfile.mpd, which rebuild_mpd builds from (round 7, MAINREV-1).
+    local real vcopy=$CASE/verified
+    real=$(cd "$HERE/../../.." && pwd)
+    rm -rf -- "$vcopy" && mkdir -p "$vcopy/domovoi"
+    ln -s "$real/scripts" "$vcopy/scripts"
+    ln -s "$real/docs" "$vcopy/docs"
+    cp "$real/domovoi/docker-compose.yml" "$vcopy/domovoi/docker-compose.yml"
+    git -C "$REPO" show "${VERIFIED_SHA:-$head_now}:domovoi/Dockerfile.mpd" >"$vcopy/domovoi/Dockerfile.mpd" 2>/dev/null \
+      || rm -f -- "$vcopy/domovoi/Dockerfile.mpd"
+    verified_env=(DOMOVOI_VERIFIED_SHA="${VERIFIED_SHA:-$head_now}" DOMOVOI_VERIFIED_DIR="$vcopy")
   fi
   RC=0
   env -u DOMOVOI_VERIFIED_SHA -u DOMOVOI_VERIFIED_DIR -u DOMOVOI_VERIFIED_MIRROR \
@@ -1123,7 +1134,12 @@ case_mpd_changed() {
   check "status ok" eq "$(field status)" '"ok"'
   check "mpd_changed" eq "$(field mpd_changed)" true
   check "deps not changed" eq "$(field deps_changed)" false
-  check "builds like mpd_provisioner" called " -t domovoi-mpd:latest -f $REPO/domovoi/Dockerfile.mpd $REPO/domovoi"
+  # From the verified copy (the harness hands the run the real repository
+  # as DOMOVOI_VERIFIED_DIR), never the working tree (round 7, MAINREV-1).
+  local vdir=$CASE/verified/domovoi
+  check "builds like mpd_provisioner, from the verified copy" called " -t domovoi-mpd:latest -f $vdir/Dockerfile.mpd $vdir"
+  check "not from the working tree" not_called "-f $REPO/domovoi/Dockerfile.mpd"
+  check "the record says so" grep -qx '  "input": "verified-copy",' "$UPD/mpd-image.json"
   check "with an iidfile" called "docker build --iidfile "
   check "removes room kitchen" called "docker rm -f domovoi-mpd-kitchen"
   check "removes room office" called "docker rm -f domovoi-mpd-office"
@@ -4938,7 +4954,7 @@ case_dotenv_is_read_the_way_the_core_reads_it() {
   check "the music player image never looked up as the trainer" not_called "docker image inspect domovoi-mpd:latest"
   check "never built under the trainer's label" not_called "--label org.domovoi.wake-trainer.src"
   check "no wake-trainer step" eq "$(step_names | grep -c wake-trainer)" 0
-  check "MPD_IMAGE_TAG: quoted, the last one" called " -t my-mpd:5 -f $REPO/domovoi/Dockerfile.mpd $REPO/domovoi"
+  check "MPD_IMAGE_TAG: quoted, the last one" called " -t my-mpd:5 -f $CASE/verified/domovoi/Dockerfile.mpd $CASE/verified/domovoi"
   check "MPD_CONTAINER_PREFIX: up to its comment" called "docker rm -f domovoi-mpd-kitchen"
   check "and only those rooms" not_called "docker rm -f domovoi-mpd-office"
   check "nothing read line by line" not_said "read line by line"

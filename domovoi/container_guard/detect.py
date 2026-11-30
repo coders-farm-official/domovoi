@@ -339,6 +339,43 @@ def _image_rule(e: Expected, obs: Observed, view: DockerView, det: "Detection") 
         det.findings.append(_image_finding(e, obs, view))
 
 
+def _config_findings(e: Expected, obs: Observed) -> list[Finding]:
+    """T3 for one running container. What T3 read before 1.5.0 is
+    tampering (it freezes); the settings added in 1.5.0 (security review
+    round 7) are an amber failure this release, so a plugin already
+    running with one gets a release to add its ``allow`` word instead of
+    freezing its house at the upgrade."""
+    hard = sorted(set(obs.legacy_security()) - e.allow)
+    soft = sorted(set(obs.newer_security()) - e.allow - set(hard))
+    out: list[Finding] = []
+    if hard:
+        out.append(_config_finding(e, obs, hard))
+    if soft:
+        out.append(_config_notice(e, obs, soft))
+    return out
+
+
+def _config_notice(e: Expected, obs: Observed, extra: list[str]) -> Finding:
+    words = ", ".join(_SECURITY_WORDS.get(a, a) for a in extra)
+    allow = ", ".join(f'"{a}"' for a in extra)
+    who = capitalized(e.label)
+    if e.owner.startswith("plugin:"):
+        slug = e.owner.removeprefix("plugin:")
+        summary = (f"{who} runs with settings Domovoi checks since 1.5.0 ({words}). If the "
+                   f"{slug} plugin means it to, its manifest must allow them: allow = [{allow}] "
+                   "in that [[containers]] entry. Reported only; nothing is paused.")
+    else:
+        summary = (f"{who} runs with settings Domovoi never gives it ({words}). "
+                   "Reported only; nothing is paused.")
+    return Finding(
+        key=f"failure:config:{e.name}:{obs.id[:12]}:{','.join(extra)}",
+        cls=FAILURE, kind="config", severity=SEVERITY_WARN, container=e.name,
+        owner=e.owner, label=e.label, summary=summary[:500],
+        expected={"allowed": sorted(e.allow)},
+        found={"settings": extra, "image": obs.config_image, "id": obs.id[:12]},
+    )
+
+
 def _config_finding(e: Expected, obs: Observed, extra: list[str]) -> Finding:
     words = ", ".join(_SECURITY_WORDS.get(a, a) for a in extra)
     return _tamper(
@@ -426,9 +463,7 @@ def detect(
         # the not-currently-expected ones too (M4): a stopped-chat Letta or
         # a disabled plugin's server is no licence to run anything.
         _image_rule(e, obs, view, det)
-        extra = sorted(set(obs.security()) - e.allow)
-        if extra:
-            det.findings.append(_config_finding(e, obs, extra))
+        det.findings.extend(_config_findings(e, obs))
 
     # T1, the music player image itself: the tag every new room's container
     # is created from must still be the image the core built.
@@ -480,8 +515,7 @@ def detect(
             )
             if svc is not None:
                 _image_rule(stand_in, obs, view, det)
-            if obs.security():
-                det.findings.append(_config_finding(stand_in, obs, sorted(obs.security())))
+            det.findings.extend(_config_findings(stand_in, obs))
             continue
         if not (in_compose or in_mpd or in_decoder):
             if name.lower().startswith(_DOMOVOI_LOOKALIKE):
@@ -494,7 +528,9 @@ def detect(
             # A stopped container does nothing; if it starts, the next
             # check sees it.
             continue
-        if in_mpd and not in_compose and not obs.security() and (
+        # (The settings T3 read before 1.5.0 only: the newer ones are never
+        # what turns a leftover player into tampering this release.)
+        if in_mpd and not in_compose and not obs.legacy_security() and (
             normalize_ref(obs.config_image) == normalize_ref(exp.mpd_tag_ref)
             and (exp.mpd_image_id is None
                  or obs.image_id in (exp.mpd_image_id, exp.mpd_image_previous))
