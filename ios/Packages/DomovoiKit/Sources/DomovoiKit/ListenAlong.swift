@@ -158,6 +158,27 @@ public enum ListenAlongRules {
         return !room.roomID.isEmpty
     }
 
+    /// The stream `raw` as a URL the phone may play for the house at `house`,
+    /// or nil (R7-APP-2): http or https, no whitespace or control characters
+    /// (room mode's own rule, ``RoomProtocol/isStreamURL(_:)``), and the same
+    /// host as the house (its port may differ: a room's stream is its music
+    /// player's). The house hands each phone its stream on the address the
+    /// phone dialed, so a stream anywhere else (another host, the internet,
+    /// a file) is never the house's, and a hostile answer can't make the
+    /// phone fetch it. `AVPlayer` takes any scheme and its fetches skip the
+    /// app's cleartext rule, so this is the only gate. The URL returned is
+    /// the one checked: the player gets exactly that.
+    public static func houseStream(_ raw: String?, house: String?) -> URL? {
+        guard let raw, RoomProtocol.isStreamURL(raw),
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty,
+              let house, let houseHost = URL(string: house)?.host?.lowercased(), !houseHost.isEmpty,
+              host == houseHost
+        else { return nil }
+        return url
+    }
+
     /// The backoff before reconnect number `attempt` (1, 2, …) after the
     /// stream dropped: 1, 2, 4, 8 s, then 8 s each time.
     public static func reconnectDelaySec(attempt: Int) -> Double {

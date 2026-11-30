@@ -273,6 +273,104 @@ final class ListenAlongTests: XCTestCase {
         )
     }
 
+    // MARK: - only the house's streams play (R7-APP-2)
+
+    /// Streams that aren't the house's (its host is 10.0.0.42).
+    private let badStreams = [
+        "http://10.0.0.99:8051",
+        "https://10.0.0.99:8051/stream",
+        "https://example.com/stream.mp3",
+        "file:///var/mobile/Media/song.mp3",
+        "content://media/external/audio/media/1",
+        "ipod-library://item/item.mp3?id=1",
+        "data:audio/mpeg;base64,AAAA",
+        "javascript:alert(1)",
+        "http://10.0.0.42:8051/a\nb",
+        "http://10.0.0.42:8051/\u{0}",
+        "http://10.0.0.42:8051/\u{7F}",
+    ]
+
+    /// A join (or, with `listening`, a heartbeat) answer playing `stream`,
+    /// built as JSON so a control character in it travels escaped.
+    private func answer(_ stream: String, host: String = "kitchen", listening: Bool = false) -> StubURLProtocol.Answer {
+        var fields: [String: Any] = [
+            "room_id": "kitchen", "host_room": host, "stream_url": stream,
+            "state": "play", "listeners": [], "heartbeat_sec": 15,
+        ]
+        if listening { fields["listening"] = true }
+        let data = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
+        return .json(String(data: data, encoding: .utf8) ?? "{}")
+    }
+
+    func testOnlyAStreamOnTheHousesOwnHostPlays() {
+        for ok in ["http://10.0.0.42:8051", "https://10.0.0.42:8051/stream", "http://10.0.0.42/stream.mp3"] {
+            XCTAssertEqual(URL(string: ok), ListenAlongRules.houseStream(ok, house: server), ok)
+        }
+        // badStreams has the control characters on the house's own host.
+        for bad in badStreams + ["http://10.0.0.42:8051/a b", "http://10.0.0.42@10.0.0.99:8051/", "ftp://10.0.0.42:8051/", ""] {
+            XCTAssertNil(ListenAlongRules.houseStream(bad, house: server), bad)
+        }
+        XCTAssertNil(ListenAlongRules.houseStream(nil, house: server), "nothing")
+        XCTAssertNil(ListenAlongRules.houseStream(stream, house: nil), "no house")
+        XCTAssertNil(ListenAlongRules.houseStream(stream, house: ""), "no house")
+        // A house reached by name: its streams come on that name.
+        XCTAssertNotNil(ListenAlongRules.houseStream("http://DOMOVOI.local:8051", house: "http://domovoi.local:6369"))
+        XCTAssertNil(ListenAlongRules.houseStream(stream, house: "http://domovoi.local:6369"))
+    }
+
+    func testAJoinAnsweredWithAnotherStreamPlaysNothing() async {
+        let house = House()
+        for bad in badStreams { house.on("/api/music/listen/join", answer(bad)) }
+        let r = rig(house)
+        var paused = 0
+        r.model.pauseLocal = { paused += 1 }
+        for bad in badStreams {
+            let ok = await r.model.joinNow("kitchen")
+            XCTAssertFalse(ok, bad)
+            XCTAssertEqual(.idle, r.model.phase, bad)
+            XCTAssertEqual("Couldn't listen along in kitchen.", r.model.takeToast(), bad)
+        }
+        XCTAssertEqual(badStreams.count, posted("/api/music/listen/join").count)
+        XCTAssertEqual([], r.audio.started)
+        XCTAssertEqual([], r.session.activations)
+        XCTAssertEqual(0, paused)
+    }
+
+    func testAHeartbeatWithAnotherStreamDoesNotSwitchThePlayer() async {
+        let house = House()
+        house.on("/api/music/listen/join", joined())
+        for bad in badStreams { house.on("/api/music/listen/heartbeat", answer(bad, host: "den", listening: true)) }
+        house.on("/api/music/listen/heartbeat", beat(listening: "http://10.0.0.42:8052", host: "den"))
+        let r = rig(house)
+        await r.model.joinNow("kitchen")
+        for bad in badStreams {
+            await r.model.beat()
+            XCTAssertEqual(.listening, r.model.phase, bad)
+            XCTAssertEqual([URL(string: stream)!], r.audio.started, bad)
+            XCTAssertEqual(stream, r.model.streamURL, bad)
+            XCTAssertEqual("kitchen", r.model.hostRoom, "nothing of a bad answer is kept: \(bad)")
+        }
+        XCTAssertNil(r.model.takeToast())
+        // The house's own hand-off after them still switches.
+        await r.model.beat()
+        XCTAssertEqual([URL(string: stream)!, URL(string: "http://10.0.0.42:8052")!], r.audio.started)
+        XCTAssertEqual("den", r.model.hostRoom)
+    }
+
+    func testAReJoinAnsweredWithAnotherStreamStops() async {
+        let house = House()
+        house.on("/api/music/listen/join", joined(), answer("file:///var/mobile/Media/song.mp3"))
+        house.on("/api/music/listen/heartbeat", notListening("not_listening", "This phone isn't listening along any more."))
+        let r = rig(house)
+        await r.model.joinNow("kitchen")
+        await r.model.beat()
+        XCTAssertEqual(2, posted("/api/music/listen/join").count, "re-joined")
+        XCTAssertEqual(.idle, r.model.phase)
+        XCTAssertEqual("Couldn't listen along in kitchen.", r.model.takeToast())
+        XCTAssertEqual([URL(string: stream)!], r.audio.started)
+        XCTAssertEqual(1, r.audio.stops)
+    }
+
     func testTheSameStreamIsNotRestarted() async {
         let house = House()
         house.on("/api/music/listen/join", joined())

@@ -247,7 +247,8 @@ public final class ListenAlongModel {
                 as: ListenAlongAnswer.self
             )
             guard generation == mine else { return false }
-            guard let raw = answer.streamURL, let url = URL(string: raw) else {
+            // No stream, or not one of the house's (R7-APP-2): a failed join.
+            guard let url = houseStream(answer.streamURL) else {
                 finish(saying: ListenAlongStrings.couldNotJoin(room))
                 return false
             }
@@ -359,6 +360,10 @@ public final class ListenAlongModel {
         }
         guard generation == mine else { return }
         if answer.isListening {
+            // Another stream that isn't the house's (R7-APP-2): taken as a
+            // heartbeat with no answer, so the music here plays on as it was
+            // and nothing of this answer is kept.
+            if let raw = answer.streamURL, !raw.isEmpty, raw != streamURL, houseStream(raw) == nil { return }
             apply(answer)
             await readNowPlaying()
             return
@@ -442,7 +447,7 @@ public final class ListenAlongModel {
         if let state = answer.state { self.state = state }
         listeners = answer.listeners
         heartbeatSec = ListenAlongRules.heartbeatSec(answer.heartbeatSec)
-        let next = given ?? answer.streamURL.flatMap(URL.init(string:))
+        let next = given ?? houseStream(answer.streamURL)
         if let next, force || next.absoluteString != streamURL {
             streamURL = next.absoluteString
             reconnectAttempt = 0
@@ -450,6 +455,15 @@ public final class ListenAlongModel {
             audio.start(next)
         }
         publishLockScreen()
+    }
+
+    /// `raw` as a stream this phone may play, or nil: the one check
+    /// (``ListenAlongRules/houseStream(_:house:)``) against the house the
+    /// listening began on, or, for a first join, the one the app talks to
+    /// now. Every URL the audio is given passed it (a reconnect replays
+    /// ``streamURL``, which did).
+    private func houseStream(_ raw: String?) -> URL? {
+        ListenAlongRules.houseStream(raw, house: joinedServer ?? currentServer?() ?? client.baseURL)
     }
 
     /// Back to idle, saying `message` when there is one.
