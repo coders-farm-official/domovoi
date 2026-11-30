@@ -65,29 +65,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
-/** Overview tab — web OverviewBody analog. [onRefresh] re-reads the roster
- *  after a change only it can show (the timer-scope switch).
+/** Overview tab — web OverviewBody analog: the room's own things (its
+ *  music, Wi-Fi, announce, timers, drop-in). [onRefresh] re-reads the
+ *  roster after a change only it can show (the timer-scope switch).
  *
- *  [sats] is the whole roster. Nothing on this tab reads it since the
- *  room-to-room drop-in picker came out (D5/D53): it was the list of rooms
- *  to call. The parameter is kept because SatelliteDetail.kt:97 passes it
- *  and that file is not this change's. */
+ *  1.5.0: a satellite's own controls (volume, maintenance, its version)
+ *  moved to the room's Satellites tab ([SatDeviceView]), as on the
+ *  dashboard. [sats] is kept for the callers' signature. */
 @Composable
 fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = {}) {
-    // The Domovoi server's current git SHA. A satellite whose last-synced SHA
-    // differs is behind. A null s.version is UNKNOWN, not behind — no false
-    // "needs upgrade" nagging.
-    val versionState = rememberApi { it.api.get("/api/config/version").decode<VersionInfo>() }
-    val coreSha = versionState.data?.sha
-    val needsUpgrade = coreSha != null && s.version != null && s.version != coreSha
-    // Whether it was upgraded but not rebooted (the health sample says so).
-    // A read the caller may not make (or an older server) is just "no".
-    val healthState = rememberApi(s.room_id) {
-        runCatching { it.api.get(satPath(s.room_id, "/health")).decode<SatHealthDoc>() }.getOrNull()
-    }
-    val rebootReason = rebootNeeded(healthState.data)
-    val netStep = netStepLine(healthState.data)
-
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -197,7 +183,6 @@ fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = 
         ) {
             ReadRow("room id", s.room_id)
             ReadRow("voice", s.voice ?: "registry default", muted = s.voice == null)
-            ReadRow("version", s.version ?: "—", muted = s.version == null)
             ReadRow(
                 "mpd ports",
                 "control :${s.mpd_ports?.control ?: "—"} · http :${s.mpd_ports?.http ?: "—"}",
@@ -210,16 +195,35 @@ fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = 
         }
         HorizontalDivider(color = Domovoi.colors.borderSoft)
 
-        VolumeSection(s)
-        HorizontalDivider(color = Domovoi.colors.borderSoft)
         AnnounceSection(s)
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         TimerScopeSection(s, onRefresh)
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         DropInSection(s)
-        HorizontalDivider(color = Domovoi.colors.borderSoft)
-        MaintenanceSection(s, needsUpgrade, rebootReason, netStep, onRefresh, coreSha)
     }
+}
+
+/**
+ * One satellite's maintenance (the room's Satellites tab, web
+ * SatMaintenance): its health and reboot lines, Restart satellite and
+ * Upgrade satellite. [s] is the device's own row (room_id = its satellite
+ * id: every device route takes that id, contract §8); [who] what sentences
+ * call it; [health] the server's word on it (GET /api/rooms), null for a
+ * satellite in no room yet, which then compares versions as before.
+ */
+@Composable
+internal fun SatDeviceMaintenance(s: Satellite, who: String, health: SatHealth?, onRefresh: () -> Unit = {}) {
+    // The Domovoi server's current git SHA. A null s.version is UNKNOWN,
+    // not behind: no false "needs upgrade" nagging.
+    val versionState = rememberApi { it.api.get("/api/config/version").decode<VersionInfo>() }
+    val coreSha = versionState.data?.sha
+    val needsUpgrade = satNeedsUpgrade(health, s.version, coreSha)
+    // Whether it was upgraded but not rebooted (the health sample says so).
+    // A read the caller may not make (or an older server) is just "no".
+    val healthState = rememberApi(s.room_id) {
+        runCatching { it.api.get(satPath(s.room_id, "/health")).decode<SatHealthDoc>() }.getOrNull()
+    }
+    MaintenanceSection(s, who, needsUpgrade, rebootNeeded(healthState.data), netStepLine(healthState.data), onRefresh, coreSha)
 }
 
 @Composable
@@ -238,7 +242,7 @@ private fun ReadRow(label: String, value: String, muted: Boolean = false) {
 /* ---- Volume (master output, debounced) ----------------------------------- */
 
 @Composable
-private fun VolumeSection(s: Satellite) {
+internal fun VolumeSection(s: Satellite, who: String = s.room_id) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val scope = rememberCoroutineScope()
@@ -264,8 +268,8 @@ private fun VolumeSection(s: Satellite) {
                     satPath(s.room_id, "/volume"),
                     buildJsonObject { put("level", level) },
                 )
-            }.onSuccess { toast("${s.room_id} volume set to $level%") }
-                .onFailure { toast("volume failed: ${it.message}") }
+            }.onSuccess { toast("$who volume set to $level%") }
+                .onFailure { toast(satFailureText("volume", who, it)) }
             dirty = false
         }
     }
@@ -326,7 +330,7 @@ private fun VolumeSection(s: Satellite) {
             }
         }
         Text(
-            "master output — scales speech and music on ${s.room_id}" +
+            "master output — scales speech and music on $who" +
                 (if (!known && online) " · move to set (this board may not report its level)" else ""),
             style = MaterialTheme.typography.labelSmall,
             color = Domovoi.colors.fgFaint,
@@ -543,6 +547,7 @@ internal const val ROOM_MAINTENANCE_ON_DASHBOARD =
 @Composable
 private fun MaintenanceSection(
     s: Satellite,
+    who: String,
     needsUpgrade: Boolean,
     rebootReason: String? = null,
     netStep: NetStepLine? = null,
@@ -596,7 +601,7 @@ private fun MaintenanceSection(
         val was = lastUpState
         lastUpState = upView.state
         if (was != "running" || !upView.finished) return@LaunchedEffect
-        toast(satUpgradeOutcome(s.room_id, upView))
+        toast(satUpgradeOutcome(who, upView))
         val p = press ?: return@LaunchedEffect
         if (upView.rec != null) {
             SatUpgradePresses.drop(s.room_id)
@@ -671,8 +676,8 @@ private fun MaintenanceSection(
                     enabled = !upgrading && !restarting && s.online && canRestart,
                     onClick = {
                         when {
-                            upgrading -> toast(RoomAdminWords.upgradingAlready(s.room_id))
-                            !s.online -> toast(RoomAdminWords.offline(s.room_id))
+                            upgrading -> toast(RoomAdminWords.upgradingAlready(who))
+                            !s.online -> toast(RoomAdminWords.offline(who))
                             else -> confirm = "restart"
                         }
                     },
@@ -719,7 +724,7 @@ private fun MaintenanceSection(
             )
         } else if (upView.finished) {
             Text(
-                satUpgradeOutcome(s.room_id, upView, line = true),
+                satUpgradeOutcome(who, upView, line = true),
                 style = MaterialTheme.typography.bodySmall,
                 color = toneColor(if (upView.state == "done") Tone.Ok else Tone.Warn),
                 modifier = Modifier.padding(top = 8.dp),
@@ -730,12 +735,12 @@ private fun MaintenanceSection(
     // The dashboard's confirms, word for word; then the call, as admin.
     fun failed(action: String, e: Exception): String = when (e) {
         is AdminSession.AdminUnavailable -> e.message ?: "admin isn't available"
-        else -> failureText(action, e)
+        else -> satFailureText(action, who, e)
     }
     when (confirm) {
         "restart" -> ConfirmDialog(
             title = RoomAdminWords.RESTART,
-            body = RoomAdminWords.restartConfirm(s.room_id),
+            body = RoomAdminWords.restartConfirm(who),
             confirmLabel = "restart",
             onConfirm = {
                 restarting = true
@@ -743,7 +748,7 @@ private fun MaintenanceSection(
                 scope.launch {
                     try {
                         app.admin.act { h, srv -> adminApi.restart(s.room_id, h, srv) }
-                        toast(RoomAdminWords.restarting(s.room_id))
+                        toast(RoomAdminWords.restarting(who))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -758,7 +763,7 @@ private fun MaintenanceSection(
         )
         "upgrade" -> ConfirmDialog(
             title = RoomAdminWords.UPGRADE,
-            body = RoomAdminWords.upgradeConfirm(s.room_id, coreSha),
+            body = RoomAdminWords.upgradeConfirm(who, coreSha),
             confirmLabel = "upgrade",
             onConfirm = {
                 asking = true
@@ -766,11 +771,11 @@ private fun MaintenanceSection(
                 scope.launch {
                     try {
                         val p = app.admin.act { h, srv -> adminApi.upgrade(s.room_id, h, srv) }
-                        // Locked from here until the room is back (satUpgradeView).
+                        // Locked from here until the satellite is back (satUpgradeView).
                         SatUpgradePresses.put(s.room_id, p)
                         press = p
                         nowMs = System.currentTimeMillis()
-                        toast(RoomAdminWords.upgrading(s.room_id))
+                        toast(RoomAdminWords.upgrading(who))
                         refresh()
                     } catch (e: CancellationException) {
                         throw e

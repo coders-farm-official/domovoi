@@ -58,21 +58,23 @@ object RoomAdminWords {
         "These can take the room offline (a wrong audio device, LED or mic-gain value leaves it without a mic or " +
             "sound until its config is fixed on the device), so they are changed from the dashboard on a computer."
 
-    const val RESTART = "Restart room"
-    const val UPGRADE = "Upgrade room"
+    // 1.5.0: a room's satellites each have their own (satellites.jsx SatMaintenance).
+    const val RESTART = "Restart satellite"
+    const val UPGRADE = "Upgrade satellite"
     const val UPGRADING = "Upgrading…"
     const val SAVE = "Save and restart"
     const val SAVING = "Saving…"
     const val CANCEL = "cancel"
     const val UNDO = "undo changes"
 
-    /** The dashboard's confirm, word for word (satellites.jsx restartSat). */
-    fun restartConfirm(room: String): String =
-        "Restart the $room room? It'll drop offline for a few seconds while the service bounces."
+    /** The dashboard's confirm, word for word (satellites.jsx SatMaintenance
+     *  restartSat); [who] is the satellite's name, else its id. */
+    fun restartConfirm(who: String): String =
+        "Restart $who? It'll drop offline for a few seconds while the service bounces."
 
-    /** The dashboard's confirm, word for word (satellites.jsx upgradeSat). */
-    fun upgradeConfirm(room: String, coreSha: String?): String =
-        "Upgrade the $room room to ${coreSha ?: "the latest domovoi code"}?\n\n" +
+    /** The dashboard's confirm, word for word (satellites.jsx SatMaintenance upgradeSat). */
+    fun upgradeConfirm(who: String, coreSha: String?): String =
+        "Upgrade $who to ${coreSha ?: "the latest domovoi code"}?\n\n" +
             "It pulls the new room software from the Domovoi server, backs up its current " +
             "tree, and restarts — dropping offline for a few seconds. If the new code won't " +
             "start, it rolls back automatically.\n\n" +

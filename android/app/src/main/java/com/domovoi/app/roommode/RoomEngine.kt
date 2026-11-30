@@ -419,6 +419,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         val hello = RoomProtocol.hello(
             enrol.roomId, wakeWord, token, store.approvalCode, echoCanceller,
             wakeWords = words, wakeWordsMax = wakeWordsMax, requestedRoom = store.requestedRoom,
+            formFactor = RoomProtocol.formFactor(context.resources.configuration.smallestScreenWidthDp),
         )
         val request = RoomNetwork.streamRequest(RoomProtocol.streamUrl(enrol.coreUrl, enrol.roomId))
         val socket = client.newWebSocket(request, object : WebSocketListener() {

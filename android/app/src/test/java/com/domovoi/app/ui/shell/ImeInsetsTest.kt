@@ -164,7 +164,8 @@ class ImeInsetsTest {
         // the Column it is 84px of a 320px window spent on whitespace.
         assertTrue(chat, chat.contains("Column(Modifier.fillMaxSize().padding(horizontal = 16.dp))"))
         val sat = source("ui/screens/satellites/SatelliteDetail.kt")
-        assertTrue(sat, sat.contains("CardHeader(s, onClose)") && sat.contains("CardTabStrip(tab)"))
+        // 1.5.0: the room screen (satellites inside their room) passes the room.
+        assertTrue(sat, sat.contains("CardHeader(shownRoom, row, roomId, onClose)") && sat.contains("CardTabStrip(tabs, shown)"))
         assertTrue(source("ui/screens/documents/DocumentsEditor.kt"), source("ui/screens/documents/DocumentsEditor.kt").contains("EditorHeader("))
     }
 

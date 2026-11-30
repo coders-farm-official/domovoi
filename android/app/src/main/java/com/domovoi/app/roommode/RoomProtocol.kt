@@ -69,6 +69,8 @@ object RoomProtocol {
      * rather than being closed. [requestedRoom]: the room the room code's
      * `in=` asked to join, sent only until the phone is approved
      * ([RoomStore.requestedRoom]); it pre-selects the approval card's room.
+     * [formFactor]: [formFactor] of this device's smallest width, sent as
+     * `form_factor` ("phone" or "tablet"); left out when not given.
      */
     fun hello(
         roomId: String,
@@ -80,6 +82,7 @@ object RoomProtocol {
         wakeWords: List<String>? = null,
         wakeWordsMax: Int? = null,
         requestedRoom: String? = null,
+        formFactor: String? = null,
     ): JsonObject = buildJsonObject {
         put("type", "hello")
         put("room_id", roomId)
@@ -94,7 +97,19 @@ object RoomProtocol {
         put("mic_enabled", micEnabled)
         put("board", BOARD)
         put("supports", JsonArray(supports(echoCanceller).map(::JsonPrimitive)))
+        formFactor?.takeIf { it == FORM_PHONE || it == FORM_TABLET }?.let { put("form_factor", it) }
     }
+
+    /** The hello's `form_factor` (1.5.0, additive): "phone" or "tablet", so
+     *  the house can tell them apart (its satellite icon: smartphone or
+     *  tablet). The platform's rule: a smallest width of 600 dp or more is a
+     *  tablet. */
+    const val FORM_PHONE = "phone"
+    const val FORM_TABLET = "tablet"
+    const val TABLET_MIN_SMALLEST_WIDTH_DP = 600
+
+    fun formFactor(smallestWidthDp: Int): String =
+        if (smallestWidthDp >= TABLET_MIN_SMALLEST_WIDTH_DP) FORM_TABLET else FORM_PHONE
 
     /** The hello's `wake_words`: [words] cleaned (slugs, no repeats, at
      *  most [WakeWords.MAX_WORDS]), in their order; null when there is

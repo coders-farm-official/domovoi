@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -62,6 +63,9 @@ import com.domovoi.app.ui.components.StatusDot
 import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.components.relTime
+import com.domovoi.app.ui.components.parseInstant
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.domovoi.app.ui.components.toneColor
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.delay
@@ -71,6 +75,9 @@ import kotlinx.serialization.json.put
 
 /**
  * Satellites — per-room Pi grid + drill-in detail + broadcast composer.
+ * 1.5.0: satellites live inside their room. Each card shows its room's
+ * satellites as small icons and its health; tapping one opens the room on
+ * its Satellites tab with that satellite open ([SatelliteDetail]).
  * Android analog of web/static/satellites.jsx. Since 2026-10-11 a Settings
  * tab (Settings → Rooms), [embedded] under the Settings header: the
  * roster's counts become its first line instead of a page header of its
@@ -78,7 +85,9 @@ import kotlinx.serialization.json.put
  */
 @Composable
 fun SatellitesScreen(embedded: Boolean = false) {
-    var openRoom by remember { mutableStateOf<String?>(null) }
+    // The room screen open, if any (RoomTarget: a room, a room on one of
+    // its satellites, or a satellite in no room yet).
+    var drawer by remember { mutableStateOf<RoomTarget?>(null) }
 
     val satsState = rememberApi(
         eventTypes = setOf(
@@ -89,6 +98,32 @@ fun SatellitesScreen(embedded: Boolean = false) {
         ),
     ) { it.api.get("/api/satellites").decode<List<Satellite>>() }
     val sats = satsState.data ?: emptyList()
+    // The rooms and the satellites in each, with the server's health (GET
+    // /api/rooms, domovoi/room_health.py): read again whenever the rows are,
+    // on the other room pushes, and on coming back. A failed read keeps the
+    // last answer; none at all (an older server, a phone that may not read
+    // it) leaves every row standing for its room, as before.
+    val roomsState = rememberApi(satsState.data, eventTypes = ROOM_HEALTH_EVENTS) {
+        it.api.get("/api/rooms").decode<RoomsDoc>()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { roomsState.refresh() }
+    val roomList: List<RoomInfo>? = roomsState.data?.rooms
+    val roomsKnown = roomList != null
+    val rooms = roomList.orEmpty()
+
+    // A link from Home (a room card, a satellite icon, "+N"): opened once
+    // the rows and the rooms have answered, by the resolution rule.
+    val pendingLink by RoomLinks.pending.collectAsState()
+    val roomsSettled = roomsState.data != null || roomsState.error != null
+    LaunchedEffect(pendingLink, satsState.data, roomsSettled) {
+        val link = pendingLink ?: return@LaunchedEffect
+        if (satsState.data == null || !roomsSettled) return@LaunchedEffect
+        RoomLinks.consume()
+        val rowIds = sats.map { it.room_id }
+        val t = if (roomList != null) resolveRoomLink(link, roomList, rowIds)
+        else (link.satId ?: link.roomId)?.takeIf { it in rowIds }?.let { RoomTarget(rowId = it) }
+        if (t != null) drawer = t
+    }
 
     // 1s ticker extrapolating now-playing progress between fetches; the base
     // resets whenever a fresh payload lands so we follow the canonical
@@ -109,7 +144,21 @@ fun SatellitesScreen(embedded: Boolean = false) {
 
     val onlineCount = sats.count { it.online }
     val offlineCount = sats.size - onlineCount
-    val open = sats.firstOrNull { it.room_id == openRoom }
+    // A second device's own row lives inside its room: no card of its own.
+    // A room no row stands for still gets one, drawn from the rooms.
+    val cards = cardRows(sats.map { it.ref() }, roomList)
+    val cardIds = cards.map { it.id }.toSet()
+    val cardSats = sats.filter { it.room_id in cardIds }
+    val roomOnly = roomsWithoutCard(roomList, cards)
+    val openRow: (Satellite) -> Unit = { s ->
+        drawer = if (roomsKnown) roomTargetForRow(s.room_id, rooms) else RoomTarget(rowId = s.room_id)
+    }
+    val openSat: (RoomInfo, String) -> Unit = { r, id -> drawer = RoomTarget(roomId = r.room_id, satId = id) }
+    val openMore: (RoomInfo) -> Unit = { r -> drawer = RoomTarget(roomId = r.room_id, satellitesTab = true) }
+
+    val drawerRoom = drawer?.roomId?.let { id -> rooms.firstOrNull { it.room_id == id } }
+    val drawerRow = drawer?.let { d -> sats.firstOrNull { it.room_id == (d.roomId ?: d.rowId) } }
+    val open = drawer?.takeIf { drawerRoom != null || drawerRow != null }
 
     val compact = currentWindowAdaptiveInfo()
         .windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
@@ -117,14 +166,17 @@ fun SatellitesScreen(embedded: Boolean = false) {
     // Compact width: the detail takes over the whole screen with a back
     // affordance (web: right-side drawer overlay).
     if (compact && open != null) {
-        BackHandler { openRoom = null }
+        BackHandler { drawer = null }
         Box(Modifier.fillMaxSize().padding(12.dp)) {
             SatelliteDetail(
-                s = open,
+                target = open,
+                room = drawerRoom,
+                row = drawerRow,
                 sats = sats,
-                onClose = { openRoom = null },
+                roomsKnown = roomsKnown,
+                onClose = { drawer = null },
                 modifier = Modifier.fillMaxSize(),
-                onRefresh = satsState.refresh,
+                onRefresh = { satsState.refresh(); roomsState.refresh() },
             )
         }
         return
@@ -155,14 +207,30 @@ fun SatellitesScreen(embedded: Boolean = false) {
                 when {
                     satsState.loading && sats.isEmpty() ->
                         item(span = { GridItemSpan(maxLineSpan) }) { LoadingState() }
-                    err != null && sats.isEmpty() ->
+                    err != null && sats.isEmpty() && roomOnly.isEmpty() ->
                         item(span = { GridItemSpan(maxLineSpan) }) { ErrorState(err, satsState.refresh) }
-                    sats.isEmpty() ->
+                    sats.isEmpty() && roomOnly.isEmpty() ->
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             EmptyState("no rooms set up yet", "set up a Raspberry Pi room, or use a spare phone as a room")
                         }
-                    else -> items(sats, key = { it.room_id }) { s ->
-                        SatCard(s, extraSec) { openRoom = s.room_id }
+                    else -> {
+                        items(cardSats, key = { it.room_id }) { s ->
+                            val room = roomForRow(s.room_id, roomList)
+                            SatCard(
+                                s, room, extraSec,
+                                onOpen = { openRow(s) },
+                                onSatellite = { id -> room?.let { openSat(it, id) } },
+                                onMore = { room?.let(openMore) },
+                            )
+                        }
+                        items(roomOnly, key = { "room:" + it.room_id }) { r ->
+                            RoomOnlyCard(
+                                r,
+                                onOpen = { drawer = RoomTarget(roomId = r.room_id) },
+                                onSatellite = { id -> openSat(r, id) },
+                                onMore = { openMore(r) },
+                            )
+                        }
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -180,14 +248,17 @@ fun SatellitesScreen(embedded: Boolean = false) {
         }
         if (open != null) {
             SatelliteDetail(
-                s = open,
+                target = open,
+                room = drawerRoom,
+                row = drawerRow,
                 sats = sats,
-                onClose = { openRoom = null },
+                roomsKnown = roomsKnown,
+                onClose = { drawer = null },
                 modifier = Modifier
                     .width(440.dp)
                     .fillMaxHeight()
                     .padding(top = 16.dp, end = 16.dp, bottom = 16.dp),
-                onRefresh = satsState.refresh,
+                onRefresh = { satsState.refresh(); roomsState.refresh() },
             )
         }
     }
@@ -195,8 +266,18 @@ fun SatellitesScreen(embedded: Boolean = false) {
 
 /* ---- Satellite card ------------------------------------------------------ */
 
+/** One room's card. [room] (GET /api/rooms) adds the room's satellites as
+ *  small icons above the "active now" line and its health as a thin edge
+ *  with its words (web SatCard with SatelliteHealthIcons). */
 @Composable
-private fun SatCard(s: Satellite, extraSec: Double, onOpen: () -> Unit) {
+private fun SatCard(
+    s: Satellite,
+    room: RoomInfo?,
+    extraSec: Double,
+    onOpen: () -> Unit,
+    onSatellite: (String) -> Unit,
+    onMore: () -> Unit,
+) {
     val online = s.online
     val np = s.now_playing
     val playing = np?.state == "play" && np?.song != null
@@ -210,7 +291,8 @@ private fun SatCard(s: Satellite, extraSec: Double, onOpen: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (online) 1f else 0.78f)
-            .clickable(onClick = onOpen),
+            .clickable(onClick = onOpen)
+            .roomAccentEdge(room?.health?.state),
         padding = 0,
     ) {
         Row(
@@ -220,7 +302,7 @@ private fun SatCard(s: Satellite, extraSec: Double, onOpen: () -> Unit) {
         ) {
             StatusDot(if (online) Tone.Ok else Tone.Idle, live = online)
             Text(
-                s.room_id,
+                cardTitle(s.room_id, room),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = if (online) Domovoi.colors.fg else Domovoi.colors.fgMuted,
@@ -269,7 +351,13 @@ private fun SatCard(s: Satellite, extraSec: Double, onOpen: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        if (room != null) {
+            SatelliteHealthIcons(
+                room, onSatellite = onSatellite, onMore = onMore,
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(if (room != null) 4.dp else 12.dp))
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         Row(
             Modifier.fillMaxWidth().background(Domovoi.colors.sunken)
@@ -298,6 +386,56 @@ private fun SatCard(s: Satellite, extraSec: Double, onOpen: () -> Unit) {
                 if (online) "active now" else relTime(s.last_connected_at),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (online) Domovoi.colors.ok else Domovoi.colors.fgFaint,
+            )
+        }
+    }
+}
+
+/** A room no GET /api/satellites row stands for (its satellites still
+ *  waiting to connect, or none yet): drawn from GET /api/rooms alone. */
+@Composable
+private fun RoomOnlyCard(room: RoomInfo, onOpen: () -> Unit, onSatellite: (String) -> Unit, onMore: () -> Unit) {
+    val heard = room.satellites.mapNotNull { it.last_seen_at }.maxByOrNull { parseInstant(it)?.toEpochMilli() ?: 0L }
+    DomovoiCard(
+        modifier = Modifier.fillMaxWidth().alpha(0.78f).clickable(onClick = onOpen).roomAccentEdge(room.health?.state),
+        padding = 0,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatusDot(Tone.Idle)
+            Text(
+                room.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Domovoi.colors.fgMuted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Text(
+            if (room.satellites.isEmpty()) "no satellites here yet" else "set up, not connected yet",
+            style = MaterialTheme.typography.bodySmall,
+            color = Domovoi.colors.fgFaint,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        SatelliteHealthIcons(
+            room, onSatellite = onSatellite, onMore = onMore,
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        HorizontalDivider(color = Domovoi.colors.borderSoft)
+        Row(
+            Modifier.fillMaxWidth().background(Domovoi.colors.sunken).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (heard != null) "last heard ${relTime(heard)}" else "never heard from",
+                style = MaterialTheme.typography.labelSmall,
+                color = Domovoi.colors.fgFaint,
             )
         }
     }
