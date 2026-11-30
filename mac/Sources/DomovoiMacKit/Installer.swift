@@ -367,16 +367,26 @@ public final class Installer {
         return layout.appSupport.path
     }
 
-    /// The account that ran Setup, as a UID (MediaGuard's owner rules).
-    var setupUID: uid_t? { options.mediaOwner.flatMap { getpwnam($0)?.pointee.pw_uid } }
+    /// The account that ran Setup, as a UID (MediaGuard's owner rules): this
+    /// run's --for-uid, else (a repair) the one the record kept.
+    var setupUID: uid_t? {
+        options.mediaOwner.flatMap { getpwnam($0)?.pointee.pw_uid } ?? store.record.mediaOwnerUID.map { uid_t($0) }
+    }
 
     /// The media root and its kind folders, opened with no link on the way
-    /// and checked (MediaGuard, R7-SUPPLY2-1); `make`: made when missing.
+    /// and checked (MediaGuard, R7-SUPPLY2-1); `make`: made when missing. A
+    /// root an earlier Setup made is closed to other accounts first.
     func openMedia(make: ((String, Bool) throws -> Void)?) throws -> MediaGuard.Opened {
-        try MediaGuard.open(root: options.mediaRoot, kinds: options.media, layout: layout, setupUID: setupUID, make: make)
+        let root = URL(fileURLWithPath: options.mediaRoot).standardized.path
+        let ours = store.record.created.contains { $0.kind == .dir && $0.path == root && $0.step == "media" }
+        return try MediaGuard.open(root: options.mediaRoot, kinds: options.media, layout: layout, setupUID: setupUID,
+                                   closeRoot: ours, log: progress.log, make: make)
     }
 
     func stepMedia() throws -> String {
+        if layout.mode == .system, let uid = options.mediaOwner.flatMap({ getpwnam($0)?.pointee.pw_uid }) {
+            try store.update { $0.mediaOwnerUID = Int(uid) }
+        }
         let media = try openMedia { path, isMedia in
             try self.record(.init(kind: .dir, path: path, keep: isMedia ? .data : .program, step: "media"))
         }
@@ -391,15 +401,6 @@ public final class Installer {
                 for f in media.all where f.made {
                     try fileOps.chown(fd: f.fd, path: f.path, owner: owner, group: "staff")
                     guard fchmod(f.fd, f.mount == nil ? 0o755 : 0o775) == 0 else { throw HelperError("can't set the mode of \(f.path)") }
-                }
-            }
-            // A root an earlier Setup made group-writable (0775) is closed
-            // the same way now.
-            var st = stat()
-            if !media.root.made, store.record.created.contains(where: { $0.kind == .dir && $0.path == media.root.path && $0.step == "media" }),
-               fstat(media.root.fd, &st) == 0, st.st_mode & 0o022 != 0 {
-                if fchmod(media.root.fd, st.st_mode & 0o7755) == 0 {
-                    progress.log("the media folder \(media.root.path) is no longer writable by the Mac's other accounts (its kind folders still are)")
                 }
             }
         }
