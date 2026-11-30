@@ -218,6 +218,11 @@ class Prefs(
     @Volatile
     private var deviceKeys: Map<String, String> = emptyMap()
 
+    /** The device key vault failed to open at start (not "empty"): set in
+     *  init, so declared before it. */
+    @Volatile
+    private var deviceKeysUnread = false
+
     /** Bumped whenever a device key comes or goes, so Chat redraws what it
      *  says about privacy. Carries no key. */
     private val _deviceKeysChanged = MutableStateFlow(0)
@@ -412,7 +417,9 @@ class Prefs(
             _deviceOwners.value = decodeDeviceOwners(p[kDeviceOwners])
             claimKeys = claimVault.read()
             calendarKeys = calendarKeyVault.read()
-            deviceKeys = deviceKeyVault.read()
+            val readKeys = deviceKeyVault.readOrNull()
+            deviceKeys = readKeys ?: emptyMap()
+            deviceKeysUnread = readKeys == null
             awayRecords = awayVault.read()
             _awayRecheck.value = ServerCredentials.decodeTrusted(p[kAwayRecheck])
             _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
@@ -951,12 +958,30 @@ class Prefs(
     override fun rememberDeviceKey(server: String, key: String?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return false
+        // The vault unread: one more try first, so a write never replaces
+        // the other servers' keys with what little is in memory.
+        deviceKeysUnreadable()
         val next = ServerCredentials.withToken(deviceKeys, clean, key)
         if (next == deviceKeys) return true
         deviceKeys = next
         _deviceKeysChanged.value += 1
         identityTouched()
         return deviceKeyVault.write(next)
+    }
+
+    /** Tries the read again first: a Keystore that failed once (at boot,
+     *  say) often answers later, and the keys it then gives are the ones
+     *  held. True only while the vault still can't be read. */
+    @Synchronized
+    override fun deviceKeysUnreadable(): Boolean {
+        if (!deviceKeysUnread) return false
+        val again = deviceKeyVault.readOrNull() ?: return true
+        deviceKeysUnread = false
+        // A key minted meanwhile (held in memory, not on disk) stays.
+        deviceKeys = again + deviceKeys
+        _deviceKeysChanged.value += 1
+        identityTouched()
+        return false
     }
 
     override fun deviceIdFor(server: String): String =

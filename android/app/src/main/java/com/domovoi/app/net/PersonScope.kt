@@ -146,18 +146,34 @@ class PersonScope(initial: Key = Key.NONE, private val log: (String) -> Unit = {
                 log("a clear failed: ${e.javaClass.simpleName}")
             }
         }
-        if (personLeft(old, next)) personCell.longValue = personCell.longValue + 1
+        if (refreshes(old, next)) personCell.longValue = personCell.longValue + 1
         observedCell.longValue = _generation.value
         return true
     }
 
     companion object {
         /** The phone stopped being a person's on the server it stays on:
-         *  "not me", or claimed as (or set by an admin to) someone else.
-         *  What the blocking refresh is for. A first claim on a phone that
-         *  was nobody's is not one (nothing personal is there to clear). */
+         *  "not me", or claimed as (or set by an admin to) someone else, or
+         *  released by the house. A first claim on a phone that was nobody's
+         *  is not one (nothing personal is there to clear). What ends the
+         *  admin sign-in (owner decision), and the heart of [refreshes]. */
         fun personLeft(old: Key, new: Key): Boolean =
             old.server.isNotBlank() && old.server == new.server && old.personId != null && old.personId != new.personId
+
+        /**
+         * What the FULL blocking refresh is for ([PersonRefresh]: screens,
+         * Settings included, rebuilt; the player's server media and session
+         * dropped), on the server the phone stays on, however the change
+         * arrived (a claim here, a registration answer, the house's event):
+         * a person left ([personLeft]); an admin marked the phone a shared
+         * screen; or the phone started fresh there under a new device id.
+         */
+        fun refreshes(old: Key, new: Key): Boolean {
+            if (old.server.isBlank() || old.server != new.server) return false
+            return personLeft(old, new) ||
+                (!old.sharedScreen && new.sharedScreen) ||
+                (old.deviceId.isNotBlank() && old.deviceId != new.deviceId)
+        }
     }
 
     /** What a request started now carries, to check when its answer lands. */
@@ -213,6 +229,11 @@ object PersonFiles {
 class PersonRefresh(
     private val person: PersonScope,
     private val launch: (suspend () -> Unit) -> Unit,
+    /** Before a change made here (after the person confirmed), once the
+     *  screen is up: the player stops and what it played goes up as the
+     *  person's it was (their book's place, their last song), while the
+     *  phone is still theirs. */
+    private val settle: suspend () -> Unit = {},
     private val rebuild: suspend () -> Unit,
 ) {
     private val _line = MutableStateFlow<String?>(null)
@@ -221,37 +242,69 @@ class PersonRefresh(
      *  null otherwise. */
     val line: StateFlow<String?> = _line
 
+    /** Claims made here, in flight ([around]). */
     private val explicit = java.util.concurrent.atomic.AtomicInteger(0)
 
-    /** The identity hook's part: a person left without a claim made here. */
+    /** Refreshes running, of either kind: the screen comes down when the
+     *  last one ends (two changes in a row, a shared-screen mark and the
+     *  person it drops, never take it down under the other). */
+    private val running = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun begin(name: String) {
+        running.incrementAndGet()
+        _line.value = clearingText(name)
+    }
+
+    private fun end() {
+        if (running.decrementAndGet() == 0) _line.value = null
+    }
+
+    /** [settle], whose failure never holds up the change. */
+    private suspend fun settleQuietly() {
+        try {
+            settle()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /** The identity hook's part: a change that needs the refresh
+     *  ([PersonScope.refreshes]) without a claim made here. */
     fun onIdentityChange(old: PersonScope.Key, new: PersonScope.Key) {
-        if (!PersonScope.personLeft(old, new) || explicit.get() > 0) return
-        _line.value = clearingText(old.personName)
+        if (!PersonScope.refreshes(old, new) || explicit.get() > 0) return
+        begin(old.personName)
+        // No settle: the change already happened elsewhere, so whatever is
+        // sent now would be the new owner's (the player's server media goes
+        // in the rebuild).
         launch {
             try {
                 rebuild()
             } finally {
-                if (explicit.get() == 0) _line.value = null
+                end()
             }
         }
     }
 
     /**
-     * A claim made here that may end the phone being [name]'s: the screen
-     * goes up first, [change] runs, and when it changed who the phone is,
-     * [rebuild] runs before the screen comes down. Run it in a scope that
-     * outlives the screens (they are rebuilt behind it).
+     * A change made here that may end the phone being [name]'s (a claim,
+     * "Start fresh"): the screen goes up first, the player [settle]s, [change]
+     * runs, and when it changed who the phone is, [rebuild] runs before the
+     * screen comes down. Run it in a scope that outlives the screens (they
+     * are rebuilt behind it).
      */
     suspend fun <T> around(name: String, change: suspend () -> T): T {
         explicit.incrementAndGet()
-        _line.value = clearingText(name)
+        begin(name)
         try {
+            settleQuietly()
             val before = person.generation.value
             val result = change()
             if (person.generation.value != before) rebuild()
             return result
         } finally {
-            if (explicit.decrementAndGet() == 0) _line.value = null
+            explicit.decrementAndGet()
+            end()
         }
     }
 

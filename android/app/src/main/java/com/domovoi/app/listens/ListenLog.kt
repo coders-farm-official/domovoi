@@ -150,6 +150,24 @@ class ListenLog(
     /** Send what waits now (the app going to the background). */
     fun flushNow() = flushSoon(0)
 
+    /**
+     * Whose the phone is is about to change (the person confirmed): the
+     * listen open now is closed as it stands and handed back as its outbox
+     * row, made NOW (the device and the "listening as" pick it has now), so
+     * [keepAndSend] can send it before the change. Null when none was open.
+     * The player's thread, like every hook here.
+     */
+    fun closeOpen(): OutboxRow? = tracker.close(natural = false)?.let { toOutbox(it) }
+
+    /** Write [row] (from [closeOpen]) and send everything waiting, before
+     *  returning: what the phone played goes up while it is still the old
+     *  owner's. Blocking: off the main thread. */
+    suspend fun keepAndSend(row: OutboxRow?) {
+        if (row != null) outbox.add(row)
+        flushJob?.cancel()
+        sender?.let { runCatching { it.flush() } }
+    }
+
     /** The phone forgot the server at [server] (data/Prefs.kt forgetServer):
      *  the listens still waiting for it go, never sent there (R7-APP-6). */
     fun forgetServer(server: String) {

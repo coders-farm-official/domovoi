@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -359,6 +360,9 @@ class ApiClient(
             // never handed to the new one (net/PersonScope.kt). Writes keep
             // their answer: the caller has to know a change landed.
             val asIdentity = identityGeneration()
+            // The token "forget the token" just dropped, for its goodbye
+            // calls only (net/DeviceAuth.kt PartingToken).
+            val parting = currentCoroutineContext()[PartingToken]
             if (onlyTo != null && onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
@@ -376,6 +380,7 @@ class ApiClient(
                 // dashboard sends the same header.
                 .header("X-Requested-With", "DomovoiApp")
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .apply { if (parting != null) tag(PartingToken::class.java, parting) }
                 .method(method, body)
                 .build()
             http.newCall(req).await().use { resp ->

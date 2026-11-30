@@ -225,6 +225,41 @@ class PlayerController(
         dropServerMedia()
     }
 
+    /**
+     * Whose the phone is is about to change (the person confirmed "not me" or
+     * a claim, or the house moved the phone; the blocking refresh is up):
+     * playing on the phone stops, and what it played stays the person's it
+     * was. The open listen goes into the outbox and is sent, and an
+     * audiobook's place is kept and sent, before this returns (at most
+     * [timeoutMs]), so neither is credited to the next owner. A room being
+     * cast to is the house's and plays on ([personChanged] then stops
+     * watching it).
+     */
+    suspend fun settleForPersonChange(timeoutMs: Long = SETTLE_TIMEOUT_MS) {
+        class Place(val id: Long, val server: ServerScope, val pos: Double, val speed: Float)
+        var row: com.domovoi.app.listens.OutboxRow? = null
+        var place: Place? = null
+        withContext(Dispatchers.Main) {
+            row = listens?.closeOpen()
+            val item = current
+            if (item != null && item.kind == PlayKind.Audiobook && bookPositions != null) {
+                bookServer(item)?.let { place = Place(item.id, it, _positionSec.value, _speed.value) }
+            }
+            if (_target.value !is PlayTarget.Room && _isPlaying.value) exoPlayer.pause()
+        }
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.IO) {
+                val books = bookPositions
+                val p = place
+                if (books != null && p != null) {
+                    runCatching { books.record(p.id, p.server, p.pos, p.speed) }
+                    runCatching { books.push(p.id, p.server) }
+                }
+                listens?.keepAndSend(row)
+            }
+        }
+    }
+
     private fun dropServerMedia() {
         queueServer = null
         // The session lives on the server being left.
@@ -1238,3 +1273,7 @@ class PlayerController(
  *  `/`, `?`, `#` or `%` in it must not change which URL this is. */
 internal fun roomActionPath(action: String, roomId: String): String =
     "/api/music/$action/${encComponent(roomId)}"
+
+/** How long [PlayerController.settleForPersonChange] may hold up a change
+ *  of owner: a server out of reach must not keep the blocking screen up. */
+const val SETTLE_TIMEOUT_MS = 4_000L

@@ -78,10 +78,20 @@ internal suspend fun claimHere(app: AppContainer, personId: Long?): ClaimOutcome
     // rebuilt for the new state (AppContainer.refreshForPerson, core-0133).
     // Callers run this in app.scope: the screens behind it are rebuilt.
     val before = app.prefs.deviceOwnerFor(server)
-    if (before != null && before.id != personId) {
-        return app.refreshForPerson(before.name) { claimNow(app, server, personId) }
+    // The house's "whose this phone is changed" heard meanwhile waits for
+    // this claim, and is asked about only if it is refused (OwnerFrames).
+    app.ownerFrames.claimStarted()
+    var out: ClaimOutcome? = null
+    try {
+        out = if (before != null && before.id != personId) {
+            app.refreshForPerson(before.name) { claimNow(app, server, personId) }
+        } else {
+            claimNow(app, server, personId)
+        }
+        return out
+    } finally {
+        app.claimEnded(refused = out?.ok != true)
     }
-    return claimNow(app, server, personId)
 }
 
 private suspend fun claimNow(app: AppContainer, server: String, personId: Long?): ClaimOutcome {

@@ -214,7 +214,10 @@ suspend fun registerWith(
     val obj = post(keys.deviceIdFor(server), registrationHeaders(book.claimKeyFor(server)))
     when (val key = deviceKeyAnswer(obj)) {
         is DeviceKeyAnswer.Minted -> withContext(Dispatchers.IO) {
-            keys.rememberDeviceKey(server, key.reveal())
+            // Only into an empty place: a key held for this server is never
+            // replaced from a registration answer (the server mints one only
+            // for a row without one; owner decision, the server enforces it).
+            if (keys.deviceKeyFor(server) == null) keys.rememberDeviceKey(server, key.reveal())
             keys.setReconnectNeeded(server, false)
         }
         DeviceKeyAnswer.Ok -> keys.setReconnectNeeded(server, false)
@@ -223,8 +226,12 @@ suspend fun registerWith(
         // KEPT (core-0131): starting over on its own would leave this
         // phone's private chats behind for good. The phone says it needs an
         // admin, and only the person's "Start fresh on this phone" starts
-        // over ([startFreshAt]).
-        DeviceKeyAnswer.Lost -> keys.setReconnectNeeded(server, true)
+        // over ([startFreshAt]). Not when the phone could not READ its keys:
+        // it presented none because the vault failed to open, not because
+        // the key is gone.
+        DeviceKeyAnswer.Lost -> if (!withContext(Dispatchers.IO) { keys.deviceKeysUnreadable() }) {
+            keys.setReconnectNeeded(server, true)
+        }
         DeviceKeyAnswer.None -> {}
     }
     rememberDeviceAnswer(book, server, obj)
@@ -373,9 +380,10 @@ internal fun encodePathSegment(s: String): String =
 
 // ─── The house says whose a device is changed ─────────────────────────────
 
-/** The realtime event the house sends when a device's person changes (an
- *  admin in the dashboard, another device's claim). Its body is
- *  `{device_id}`; the exact shape may still grow. */
+/** The realtime event the house sends, to EVERY socket, when a device's
+ *  person changes (an admin in the dashboard, another device's claim): its
+ *  body is `{device_id, owner_person_id}` (null when released); the exact
+ *  envelope is still provisional, so the reading below stays lenient. */
 const val DEVICE_OWNER_CHANGED_EVENT = "device_owner_changed"
 
 /**
@@ -400,4 +408,59 @@ fun ownerChangedForThisDevice(
     val obj = payload as? JsonObject ?: return payload == null || payload is JsonNull
     val id = (obj["device_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull ?: return true
     return id == deviceId
+}
+
+/**
+ * Whether a `device_owner_changed` frame names, as `owner_person_id`, the
+ * owner this phone already holds ([heldOwnerId], null for nobody): then it
+ * changes nothing here and no refresh runs. A frame without the field (or
+ * with something that is not a number or null) is not known to be the
+ * same, so it is not this.
+ */
+fun ownerFrameNamesHeldOwner(payload: kotlinx.serialization.json.JsonElement?, heldOwnerId: Long?): Boolean {
+    val obj = payload as? JsonObject ?: return false
+    if ("owner_person_id" !in obj) return false
+    val named = when (val v = obj["owner_person_id"]) {
+        null, is JsonNull -> null
+        is JsonPrimitive -> if (v.isString) return false else v.longOrNull ?: return false
+        else -> return false
+    }
+    return named == heldOwnerId
+}
+
+/**
+ * `device_owner_changed` frames for this phone while a claim made here is
+ * in flight. The claim's own answer says whose the phone is when it is
+ * taken; when the claim is REFUSED, a frame heard meanwhile was someone
+ * else's change (an admin's, another device's claim), so it is asked
+ * about then ([claimEnded] true). Outside a claim a frame is acted on at
+ * once ([frame] true).
+ */
+class OwnerFrames {
+    private var claims = 0
+    private var heard = false
+
+    @Synchronized
+    fun claimStarted() {
+        claims++
+    }
+
+    /** A frame for this phone that says something changed: true to ask
+     *  now, false when it waits for the claim in flight. */
+    @Synchronized
+    fun frame(): Boolean {
+        if (claims == 0) return true
+        heard = true
+        return false
+    }
+
+    /** The claim ended; [refused] when the server said no (or it failed).
+     *  True when a frame heard during it should be asked about now. */
+    @Synchronized
+    fun claimEnded(refused: Boolean): Boolean {
+        if (claims > 0) claims--
+        val ask = refused && heard
+        if (claims == 0 || ask) heard = false
+        return ask
+    }
 }

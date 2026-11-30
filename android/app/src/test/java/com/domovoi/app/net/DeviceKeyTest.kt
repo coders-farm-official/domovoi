@@ -180,6 +180,41 @@ class DeviceKeyTest {
         assertTrue(book.reconnectNeededAt(base))
     }
 
+    @Test fun aVaultThatCouldNotBeReadIsNotAKeyLost() = runBlocking {
+        // Owner decision: the phone presented no key because its vault failed
+        // to open, not because the key is gone: no admin note, no Start fresh.
+        start()
+        fake.rows["android-1a2b"] = "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        book.unreadable = true
+        register()
+        assertFalse(book.reconnectNeededAt(base))
+        assertEquals(0, book.startedOver)
+        assertEquals("android-1a2b", book.deviceIdFor(base))
+        // Read again, and still nothing held: now it is a key lost.
+        book.unreadable = false
+        register()
+        assertTrue(book.reconnectNeededAt(base))
+    }
+
+    @Test fun aHeldKeyIsNeverReplacedFromARegistrationAnswer() = runBlocking {
+        // Owner decision (the server enforces it too): a minted key is stored
+        // only when none is held for that server.
+        start(object : FakeServer() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                super.dispatch(request)
+                return MockResponse().setHeader("Content-Type", "application/json").setBody(
+                    """{"device_id":"android-1a2b","name":"n","device_key":"dk-new-EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE","device_key_ok":true}""",
+                )
+            }
+        })
+        book.deviceKeys[base] = "dk-held-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+        register()
+        assertEquals("dk-held-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", book.deviceKeyFor(base))
+        book.deviceKeys.remove(base)
+        register()
+        assertEquals("an empty place takes it", "dk-new-EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", book.deviceKeyFor(base))
+    }
+
     @Test fun aWrongHeldKeyIsKeptToo() = runBlocking {
         start()
         fake.rows["android-1a2b"] = "dk-real-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"

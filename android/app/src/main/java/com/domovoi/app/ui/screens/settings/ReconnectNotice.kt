@@ -10,7 +10,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
@@ -45,7 +44,6 @@ const val START_FRESH_CANCEL = "Cancel"
 internal fun ReconnectNeededNotice() {
     val app = LocalApp.current
     val toast = LocalToast.current
-    val scope = rememberCoroutineScope()
     val server by app.prefs.serverUrl.collectAsState()
     val needed by app.prefs.reconnectNeeded.collectAsState()
     if (!ServerCredentials.isTrusted(needed, server)) return
@@ -64,8 +62,13 @@ internal fun ReconnectNeededNotice() {
             destructive = true,
             onConfirm = {
                 busy = true
-                scope.launch {
-                    runCatching { startFreshOnThisPhone(app) }
+                // The same full blocking refresh as a claim (a new device id
+                // is a new identity: screens rebuilt, the player's server
+                // media dropped), in the app's scope: this screen is rebuilt
+                // behind it.
+                val name = app.prefs.deviceOwnerFor(server)?.name.orEmpty()
+                app.scope.launch {
+                    runCatching { app.refreshForPerson(name) { startFreshOnThisPhone(app) } }
                         .onSuccess { toast("this phone started fresh") }
                         .onFailure { toast(failureText("start fresh", it)) }
                     busy = false

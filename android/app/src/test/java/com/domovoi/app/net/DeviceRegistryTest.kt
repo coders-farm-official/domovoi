@@ -64,6 +64,8 @@ class DeviceRegistryTest {
         override fun setReconnectNeeded(server: String, needed: Boolean) {
             if (needed) reconnect += k(server) else reconnect -= k(server)
         }
+        var unreadable = false
+        override fun deviceKeysUnreadable() = unreadable
     }
 
     @Before fun up() {

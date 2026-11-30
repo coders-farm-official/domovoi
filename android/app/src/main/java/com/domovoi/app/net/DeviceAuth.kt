@@ -134,7 +134,7 @@ class DeviceAuthInterceptor(
             if (claimed || deviceKey != null) gate?.requireAdmitted(base!!)
             return chain.proceed(bare)
         }
-        val token = headerSafeToken(raw?.let(tokenFor)) ?: return withoutToken()
+        val token = headerSafeToken(raw?.let(tokenFor) ?: partingToken(request, raw, base)) ?: return withoutToken()
         val server: String = raw ?: return chain.proceed(unclaimed)
         if (health != null) {
             // Refused once: never again, until a new token (or the person)
@@ -153,6 +153,32 @@ class DeviceAuthInterceptor(
         }
         return response
     }
+}
+
+/**
+ * The household token "forget the token" just dropped, for the goodbye calls
+ * made right after it (the house revoking the away keys, the calendars
+ * withdrawn): the phone forgets the token and the away keys FIRST, without
+ * waiting on the house, and those calls still prove they are this phone.
+ * Carried in the coroutine context of the calls made for it
+ * (`withContext(PartingToken(server, token)) { … }`); [ApiClient] tags its
+ * requests with it, and [DeviceAuthInterceptor] uses it only when no token
+ * is held for [server], only for [server] itself while it is the active
+ * one, and after the same proof as the token always needs.
+ */
+class PartingToken(val server: String, val token: String) :
+    kotlin.coroutines.AbstractCoroutineContextElement(PartingToken) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<PartingToken>
+    override fun toString(): String = "PartingToken(…)"
+}
+
+/** The [PartingToken] tagged on [request], when it is for the active
+ *  server [raw] and the request goes to that server itself. */
+internal fun partingToken(request: Request, raw: String?, base: okhttp3.HttpUrl?): String? {
+    val parting = request.tag(PartingToken::class.java) ?: return null
+    if (raw == null || !TokenScope.sameServer(base, request.url)) return null
+    val norm = com.domovoi.app.data.ServerCredentials::normalize
+    return parting.token.takeIf { norm(parting.server) == norm(raw) }
 }
 
 /** Put the token on a request this app builds itself (the WS upgrades).

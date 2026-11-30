@@ -92,6 +92,8 @@ internal fun ConnectionPanel() {
 
     var url by remember(serverUrl) { mutableStateOf(serverUrl) }
     var saving by remember { mutableStateOf(false) }
+    /** "Forget the token" is telling the house (the phone already let go). */
+    var forgetting by remember { mutableStateOf(false) }
     var confirmForgetActive by remember { mutableStateOf(false) }
     // The active server's latest identity verdict (net/IdentityGate.kt).
     val identityStatus by app.identity.status.collectAsState()
@@ -235,24 +237,25 @@ internal fun ConnectionPanel() {
                     )
                     if (deviceToken != null) {
                         Button(
+                            enabled = !forgetting,
                             onClick = {
-                                // The house's copy of this phone's calendars
-                                // goes first, while the token still works.
-                                val pairedWith = app.prefs.serverUrl.value
+                                // The phone lets go first (the away keys and
+                                // the token, at once), then tells the house
+                                // with the token it just dropped
+                                // ([forgetTokenHere]).
+                                val pairedWith = ServerCredentials.normalize(app.prefs.serverUrl.value)
+                                forgetting = true
                                 app.scope.launch {
-                                    val gone = runCatching { CalendarShare.withdraw(context.applicationContext, app) }
+                                    val gone = runCatching { forgetTokenHere(context.applicationContext, app, pairedWith) }
                                         .getOrDefault(false)
-                                    // Chat from away too: the house revokes its keys
-                                    // (the phone wipes them with the token either way).
-                                    if (app.prefs.holdsAway(pairedWith)) {
-                                        runCatching { com.domovoi.app.away.AwayEnroll.unenroll(app.awayHttp(), app.prefs, pairedWith) }
-                                    }
-                                    // That server's token, even if the app moved meanwhile.
-                                    app.prefs.setDeviceTokenFor(pairedWith, null)
+                                    forgetting = false
                                     toast(unpairedToast(gone))
                                 }
                             },
                         ) { Text("forget the token") }
+                    }
+                    if (forgetting) {
+                        Text(FORGETTING_TOKEN, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
                     }
                 }
             }
@@ -611,6 +614,43 @@ internal fun trustedServersRows(
         listOfNotNull(activeClean.takeIf { it.isNotBlank() })).filter { it.isNotBlank() }.toSet()
     return urls.map { TrustedServerRow(it, known[it], it == activeClean) }
         .sortedWith(compareByDescending<TrustedServerRow> { it.active }.thenBy { ServerCredentials.address(it.url) })
+}
+
+/** Shown while "forget the token" tells the house (the phone already let go). */
+internal const val FORGETTING_TOKEN = "Not paired any more. Telling your home server…"
+
+/** How long "forget the token" waits for the house to revoke the away keys. */
+internal const val AWAY_GOODBYE_TIMEOUT_MS = 3_000L
+
+/**
+ * "Forget the token" for [server]: nothing waits on the house before the
+ * phone lets go. The away keys and the household token go FIRST; then, with
+ * the token just dropped ([PartingToken]), to [server] only and briefly, the
+ * house is told: the away keys revoked (`DELETE /api/away/enroll`, at most
+ * [AWAY_GOODBYE_TIMEOUT_MS]) and the house's copy of the phone's calendars
+ * withdrawn (its own timeout). True when that copy went.
+ */
+internal suspend fun forgetTokenHere(context: android.content.Context, app: com.domovoi.app.AppContainer, server: String): Boolean {
+    val token = app.prefs.tokenForServer(server)
+    val hadAway = app.prefs.holdsAway(server)
+    val deviceId = app.prefs.deviceIdFor(server)
+    // Let go first, without the house.
+    app.prefs.forgetAway(server)
+    app.prefs.setDeviceTokenFor(server, null)
+    val active = ServerCredentials.normalize(app.prefs.serverUrl.value) == server
+    if (token == null || !active) {
+        return if (active) CalendarShare.withdraw(context, app) else CalendarShare.forgetInactive(context, server)
+    }
+    return kotlinx.coroutines.withContext(com.domovoi.app.net.PartingToken(server, token)) {
+        if (hadAway) {
+            runCatching {
+                kotlinx.coroutines.withTimeoutOrNull(AWAY_GOODBYE_TIMEOUT_MS) {
+                    com.domovoi.app.away.ApiAwayHttp(app.api, server, deviceId).delete(com.domovoi.app.away.AwayEnroll.ENROLL)
+                }
+            }
+        }
+        runCatching { CalendarShare.withdraw(context, app) }.getOrDefault(false)
+    }
 }
 
 /** The toast after "forget the token": and, when the house's copy of this

@@ -2849,7 +2849,12 @@ starts over under a new id; a reinstall is a new start. Every registration
 sends the claim key the app holds (`X-Domovoi-Claim-Key`). "This is not
 me" on a phone warns first, then clears everything the phone held for the
 person behind a blocking screen before anything is shown again; the phone
-keeps its device id and key. A row that holds a claim ("this is me", with its
+keeps its device id and key. The same blocking refresh runs when the
+change comes from elsewhere (an admin's change seen at registration or in
+the house's `device_owner_changed` event, a shared-screen mark) and for
+"Start fresh". Any change of whose the phone is, except a first claim on a
+phone that was nobody's, also ends admin on the phone, the kept day grant
+included. A row that holds a claim ("this is me", with its
 claim key) is given its first device key only on a registration that also
 presents that claim key (`X-Domovoi-Claim-Key`): someone who merely knows
 a 1.4.x phone's id can't take its migrated chats or its claim (pre-merge

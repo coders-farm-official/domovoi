@@ -207,6 +207,10 @@ class AppContainer(context: Context) {
      *  [books] changes (audiobooks/SavedShelf.kt). */
     val savedShelf = SavedShelf(books, scope)
 
+    /** `device_owner_changed` frames heard while a claim made here is in
+     *  flight (net/DeviceRegistry.kt OwnerFrames; ThisPhone's claimHere). */
+    val ownerFrames = com.domovoi.app.net.OwnerFrames()
+
     init {
         // Away chat's Tor client-auth key in plain text, left behind when
         // the process was killed while Tor ran (R7-TOR-3): gone before any
@@ -281,6 +285,13 @@ class AppContainer(context: Context) {
         // the change returns (net/PersonScope.kt; the screens drop theirs
         // through rememberApi and ForgetOnIdentityChange).
         prefs.personScope.onChange { old, new ->
+            // Owner decision: any change of owner (not me, claiming someone
+            // else, the house moving or releasing the phone; not a first
+            // claim on a phone that was nobody's) ends the admin sign-in,
+            // the hour's session and the kept day grant alike.
+            if (com.domovoi.app.net.PersonScope.personLeft(old, new)) {
+                com.domovoi.app.net.AdminSessions.forgetAll(dropGrants = true)
+            }
             clearPersonCaches(appContext)
             // The phone stopped being someone's without a "not me" here (an
             // admin, another device's claim, the house's event): the same
@@ -290,10 +301,16 @@ class AppContainer(context: Context) {
         com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
         // The house says whose this phone is changed (an admin, another
         // device's claim): ask again; the answer goes through the same clear.
+        // A frame naming the owner the phone already holds changes nothing;
+        // one heard while a claim made here is in flight waits for it
+        // ([ownerFrames]: asked about only if the claim is refused).
         scope.launch {
             bus.events.collect { ev ->
                 if (com.domovoi.app.net.ownerChangedForThisDevice(ev.type, ev.payload, ev.server, prefs.serverUrl.value, prefs.deviceId)) {
-                    launch { runCatching { com.domovoi.app.net.registerDevice(this@AppContainer) } }
+                    val held = prefs.deviceOwnerFor(prefs.serverUrl.value)?.id
+                    if (ownerFrames.frame() && !com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.payload, held)) {
+                        launch { runCatching { com.domovoi.app.net.registerDevice(this@AppContainer) } }
+                    }
                 }
             }
         }
@@ -334,6 +351,14 @@ class AppContainer(context: Context) {
         }
     }
 
+    /** A claim made here ended: when it was refused and the house said
+     *  meanwhile that whose this phone is changed, ask now. */
+    fun claimEnded(refused: Boolean) {
+        if (ownerFrames.claimEnded(refused)) {
+            scope.launch { runCatching { com.domovoi.app.net.registerDevice(this@AppContainer) } }
+        }
+    }
+
     /** The last disk clear on its way ([clearPersonCaches]). */
     @Volatile
     private var diskClear: kotlinx.coroutines.Job? = null
@@ -345,7 +370,11 @@ class AppContainer(context: Context) {
      * screen and cache is rebuilt for the new state.
      */
     private val personRefresh by lazy {
-        com.domovoi.app.net.PersonRefresh(prefs.personScope, launch = { block -> scope.launch { block() } }) {
+        com.domovoi.app.net.PersonRefresh(
+            prefs.personScope,
+            launch = { block -> scope.launch { block() } },
+            settle = { player.settleForPersonChange() },
+        ) {
             rebuildForPerson()
         }
     }

@@ -117,6 +117,13 @@ interface DeviceKeyBook {
     fun reconnectNeededAt(server: String): Boolean
 
     fun setReconnectNeeded(server: String, needed: Boolean)
+
+    /** Whether the keys could not be READ (the vault failed to open: a
+     *  Keystore hiccup), as opposed to holding none. A `device_key_ok:
+     *  false` then says nothing about a key lost, so no admin note and no
+     *  "Start fresh" follow from it. An implementation may try the read
+     *  again here. */
+    fun deviceKeysUnreadable(): Boolean = false
 }
 
 /** What the app says while a server answers `device_key_ok: false`
