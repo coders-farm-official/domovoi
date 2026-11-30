@@ -22,7 +22,14 @@ a way that would otherwise get reported as a bug.
   "<plugin>'s cleanup failed: <reason>; its server may still be running"
   (the uninstall answer adds `warning`). For a plugin that declares
   containers but has no hook, the dialog now says uninstalling leaves them
-  running. A plugin whose code failed to load is not run again: the
+  running. For a disabled plugin the dialog says uninstalling runs its
+  cleanup code, and offers **Remove without running its code** (an enabled
+  one offers **Remove without running its cleanup**; the request's
+  `cleanup: "skip"`). A disabled plugin whose code never ran on this
+  server (installed or upgraded while disabled) gets no cleanup: Domovoi
+  never runs a plugin's code for the first time at an uninstall. Migration
+  **V091** adds `plugins.ran_version`, the version whose code last loaded,
+  set for every plugin loaded at the time. A plugin whose code failed to load is not run again: the
   dialog says its cleanup was skipped. While an upgraded plugin waits for
   a restart, its uninstall is refused until Domovoi restarts. A plugin
   without the hook uninstalls exactly as before; the

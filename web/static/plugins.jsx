@@ -403,11 +403,15 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
   // Set once the uninstall went through but the plugin's own cleanup
   // (SDK 1.22 uninstall hook) failed: the dialog stays open to say so.
   const [cleanupWarning, setCleanupWarning] = React.useState(null);
+  // SDK 1.22: remove a plugin with an uninstall hook without running it.
+  const [skipCleanup, setSkipCleanup] = React.useState(false);
   const { data: purgeInfo } = useApiObject(`/api/plugins/${plugin.slug}/purge-preview`);
   const run = async (data) => {
     setBusy(true); setErr(null);
     try {
-      const out = await apiPost(`/api/plugins/${plugin.slug}/uninstall`, { data });
+      const body = { data };
+      if (notes && skipCleanup) body.cleanup = 'skip';
+      const out = await apiPost(`/api/plugins/${plugin.slug}/uninstall`, body);
       fire(`uninstalled ${plugin.name}${data === 'purge' ? ' — data purged' : ' — data kept'}`);
       if (out && typeof out.warning === 'string' && out.warning) {
         setCleanupWarning(out.warning);
@@ -425,6 +429,11 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
   // uninstall hook (plain text, shown as text), else, for a plugin that
   // runs containers, that uninstalling leaves them running.
   const notes = plugin.uninstall && plugin.uninstall.hook ? plugin.uninstall : null;
+  // A disabled plugin's cleanup is its own code, loaded once just for this;
+  // the core runs it only when this version's code has run here before.
+  const disabled = !plugin.enabled;
+  const cleanupCanRun = !!notes && (!disabled || !!notes.has_run);
+  const cleanupWillRun = cleanupCanRun && !skipCleanup;
   const containers = (plugin.containers || []).map((c) => c.name).filter(Boolean);
   // The failed-cleanup view closes on Escape too (the uninstall is done).
   React.useEffect(() => {
@@ -468,7 +477,26 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
             Keep the plugin's data (its database schema and data directory) so a later
             reinstall picks up where it left off — or purge everything it stored.
           </div>
-          {notes && (notes.keep || notes.purge) && (
+          {cleanupCanRun && disabled && (
+            <div style={{ fontSize: 13 }}>
+              {plugin.name} is disabled. Uninstalling runs its cleanup code once
+              (Domovoi loads it just for this), unless you remove it without running its code.
+            </div>
+          )}
+          {notes && !cleanupCanRun && (
+            <div style={{ fontSize: 13 }}>
+              {plugin.name}'s cleanup won't run: its code has never run on this server, so
+              Domovoi won't start it now. Its server may keep running.
+            </div>
+          )}
+          {cleanupCanRun && (
+            <label style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input type="checkbox" checked={skipCleanup} disabled={busy}
+                     onChange={(e) => setSkipCleanup(e.target.checked)}/>
+              {disabled ? 'Remove without running its code' : 'Remove without running its cleanup'}
+            </label>
+          )}
+          {cleanupWillRun && (notes.keep || notes.purge) && (
             <div style={{ fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
               {notes.keep && <div><b>keep data:</b> {notes.keep}</div>}
               {notes.purge && <div><b>purge data:</b> {notes.purge}</div>}

@@ -46,6 +46,10 @@ class PluginRecord:
     last_error: str | None
     installed_at: datetime | None
     updated_at: datetime | None
+    # V091: the version whose code last loaded successfully (None: none has
+    # since the column exists). The uninstall hook's cleanup-only load runs
+    # only when it equals ``version``.
+    ran_version: str | None = None
 
 
 def _row_to_record(row: Any) -> PluginRecord:
@@ -64,13 +68,14 @@ def _row_to_record(row: Any) -> PluginRecord:
         manifest=manifest or {}, pip_report=pip_report,
         status=row.status, last_error=row.last_error,
         installed_at=row.installed_at, updated_at=row.updated_at,
+        ran_version=getattr(row, "ran_version", None),
     )
 
 
 _SELECT = (
     "SELECT slug, name, version, publisher, license, domovoi_api, enabled, "
     "bundled, install_source, source_ref, install_dir, manifest, pip_report, "
-    "status, last_error, installed_at, updated_at FROM plugins"
+    "status, last_error, installed_at, updated_at, ran_version FROM plugins"
 )
 
 

@@ -2639,6 +2639,20 @@ below still ends the cleanup; `register()` runs on the core's event loop,
 so a sync `register()` that blocks would still stall the core while it
 blocks (keep it cheap). Cases where no hook runs:
 
+* **This version's code never ran here.** The cleanup-only load is never
+  the first time a plugin's code runs: it happens only when this version
+  loaded successfully on the house before (the registry's `ran_version`,
+  written at every successful load, or a load earlier in the same
+  process). A plugin installed or upgraded while disabled gets no cleanup;
+  the answer says "<plugin>'s cleanup was skipped because it never ran"
+  (`cleanup.skipped: true`).
+* **The admin chose not to run it.** The uninstall dialog says plainly that
+  uninstalling a disabled plugin runs its cleanup code, and offers
+  **Remove without running its code** (for an enabled plugin, **Remove
+  without running its cleanup**): the request's `cleanup: "skip"`. The
+  answer says the cleanup was skipped because the admin chose so. The
+  default is `"run"`.
+
 * **Its code failed to load before** (an import error or a `register()`
   that raised, in this process or as the plugin's recorded load error):
   the cleanup-only load is skipped, since running code that broke once

@@ -33,6 +33,7 @@ from domovoi.plugins_runtime import loader as loader_mod
 from domovoi.plugins_runtime import registry as reg
 from domovoi.plugins_runtime.contracts import ContractError
 from domovoi.plugins_runtime.loader import LOADER, code_imported
+from domovoi.tests.conftest import requires_db
 from domovoi.plugins_runtime.manifest import (
     UNINSTALL_LINE_MAX,
     ManifestError,
@@ -60,6 +61,7 @@ class _Row:
     manifest: dict[str, Any] | None = None
     pip_report: dict[str, Any] | None = None
     last_error: str | None = None
+    ran_version: str | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -203,11 +205,14 @@ def _make_plugin(
     return plugin_dir
 
 
-def _row_for(plugin_dir: Path, *, enabled: bool) -> _Row:
+def _row_for(plugin_dir: Path, *, enabled: bool, ran: bool = True) -> _Row:
+    """The registry row. ``ran``: its code has run here before (V091
+    ``ran_version`` equals its version), as for any plugin that was enabled."""
     manifest = parse_manifest((plugin_dir / "domovoi-plugin.toml").read_text(encoding="utf-8"))
     return _Row(
         slug=manifest.slug, name=manifest.name, install_dir=str(plugin_dir),
         enabled=enabled, manifest=manifest.raw,
+        ran_version=manifest.version if ran else None,
     )
 
 
@@ -570,9 +575,16 @@ async def test_the_plugins_list_carries_the_uninstall_lines(monkeypatch) -> None
         "uhb": _row("uhb", {}),
     })
     monkeypatch.setattr(plugins_api, "_worker_notes", _no_notes)
+
+    async def _never():
+        return {}
+
+    monkeypatch.setattr(plugins_api, "_ran_versions", _never)
     monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
     entries = {e["slug"]: e for e in (await plugins_api.list_installed(None))["plugins"]}
-    assert entries["uha"]["uninstall"] == {"hook": True, "keep": "Keeps it.", "purge": "Deletes it."}
+    assert entries["uha"]["uninstall"] == {
+        "hook": True, "keep": "Keeps it.", "purge": "Deletes it.", "has_run": False,
+    }
     assert entries["uhb"]["uninstall"] is None
 
 
@@ -790,3 +802,212 @@ def test_the_failed_cleanup_view_is_an_alert_and_closes_on_escape() -> None:
     body = src[start:src.index("/* ---- Install / upgrade launcher", start)]
     assert 'role="alert">{cleanupWarning}' in body
     assert "e.key === 'Escape'" in body and "onDone()" in body
+
+
+# ─── security: the cleanup-only load is never a plugin's first run ───────
+
+@pytest.mark.parametrize("ran_version", [None, "0.9.0"])
+async def test_a_disabled_plugin_whose_code_never_ran_gets_no_cleanup(
+    runtime, ran_version
+) -> None:
+    """Installed or upgraded while disabled: this version's code never
+    loaded here, so the uninstall must not be the first time it runs."""
+    slug = _slug("never")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    row = _row_for(plugin_dir, enabled=False, ran=False)
+    row.ran_version = ran_version
+    runtime["row"] = row
+
+    out = await installer.uninstall_plugin(slug, data="purge")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {"ok": False, "error": "it never ran", "skipped": True}
+    assert out["warning"] == (
+        "Hook Test's cleanup was skipped because it never ran; "
+        "its server may still be running"
+    )
+    assert runtime["log"]() == ["drop schema"]    # none of its code ran
+    assert not code_imported(slug)
+    assert not plugin_dir.exists()
+
+
+async def test_a_load_in_this_process_counts_as_having_run(runtime) -> None:
+    """Enabled, then disabled, in this process: its code has run, even
+    before the registry row records it."""
+    slug = _slug("ranhere")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    await _load(plugin_dir)
+    await LOADER.unload_plugin(slug)               # disabled
+    runtime["row"] = _row_for(plugin_dir, enabled=False, ran=False)
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["cleanup"] == {"ok": True, "error": None, "skipped": False}
+    assert runtime["log"]()[-2:] == ["register cleanup_only=True", "hook keep files=True"]
+
+
+async def test_a_successful_load_records_the_version_that_ran(tmp_path, monkeypatch) -> None:
+    writes: list[tuple[str, dict]] = []
+
+    async def update_plugin(slug, **fields):
+        writes.append((slug, fields))
+
+    async def set_status(slug, status, last_error=None):
+        return None
+
+    monkeypatch.setattr(reg, "update_plugin", update_plugin)
+    monkeypatch.setattr(reg, "set_status", set_status)
+    monkeypatch.setenv("UH_LOG", str(tmp_path / "log.txt"))
+    slug = _slug("record")
+    plugin_dir = _make_plugin(tmp_path, slug)
+    manifest = parse_manifest((plugin_dir / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    await LOADER.load_plugin(
+        slug=slug, install_dir=plugin_dir, manifest=manifest,
+        foreign_corpus=[], foreign_web_routes=[],
+    )
+    try:
+        assert (slug, {"ran_version": "1.0.0"}) in writes
+        assert LOADER.ran_versions[slug] == "1.0.0"
+    finally:
+        await LOADER.unload_plugin(slug)
+
+
+@requires_db
+async def test_the_registry_keeps_ran_version() -> None:
+    """V091: the column exists, starts empty, and round-trips."""
+    slug = _slug("db")
+    await reg.insert_plugin(
+        slug=slug, name="DB Row", version="2.0.0", publisher="t", license="MIT",
+        domovoi_api=">=1.22,<2.0", enabled=False, bundled=False,
+        install_source="zip", source_ref=None, install_dir=f"/nowhere/{slug}",
+        manifest={},
+    )
+    try:
+        assert (await reg.get_plugin(slug)).ran_version is None
+        await reg.update_plugin(slug, ran_version="2.0.0")
+        assert (await reg.get_plugin(slug)).ran_version == "2.0.0"
+    finally:
+        await reg.delete_plugin(slug)
+
+
+# ─── the admin's choice: remove without running its cleanup ──────────────
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_cleanup_skip_removes_without_running_the_hook(runtime, enabled) -> None:
+    slug = _slug("skip")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    if enabled:
+        await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=enabled)
+
+    out = await installer.uninstall_plugin(slug, data="purge", cleanup="skip")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {
+        "ok": False,
+        "error": "you chose to remove it without running its cleanup",
+        "skipped": True,
+    }
+    assert out["warning"] == (
+        "Hook Test's cleanup was skipped because you chose to remove it without "
+        "running its cleanup; its server may still be running"
+    )
+    # Enabled: only the load's register(). Disabled: none of its code.
+    assert runtime["log"]() == (
+        (["register cleanup_only=False"] if enabled else []) + ["drop schema"]
+    )
+    assert code_imported(slug) is enabled
+    assert slug not in LOADER.loaded
+    assert not plugin_dir.exists()
+
+
+async def test_cleanup_skip_on_a_plugin_without_the_hook_changes_nothing(runtime) -> None:
+    slug = _slug("skipplain")
+    plugin_dir = _make_plugin(runtime["installed"], slug, declare=False, register=False)
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+
+    out = await installer.uninstall_plugin(slug, data="keep", cleanup="skip")
+
+    assert out == {"uninstalled": True, "slug": slug, "data": "keep", "bundled": False}
+
+
+async def test_cleanup_skip_is_allowed_while_a_restart_is_pending(runtime) -> None:
+    """No code runs, so the stale cached code doesn't matter."""
+    slug = _slug("skippend")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    runtime["row"] = _row_for(plugin_dir, enabled=True)
+    LOADER.pending_restart[slug] = {"slug": slug, "from_version": "0.9.0", "to_version": "1.0.0"}
+    try:
+        out = await installer.uninstall_plugin(slug, data="keep", cleanup="skip")
+    finally:
+        LOADER.pending_restart.pop(slug, None)
+    assert out["cleanup"]["skipped"] is True
+    assert runtime["log"]() == []
+
+
+async def test_an_unknown_cleanup_choice_is_refused(runtime) -> None:
+    with pytest.raises(installer.InstallError) as err:
+        await installer.uninstall_plugin("anything", data="keep", cleanup="maybe")
+    assert err.value.code == "bad_request"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [(None, ("keep", "run")), ({"data": "purge", "cleanup": "skip"}, ("purge", "skip"))],
+)
+async def test_the_route_passes_the_cleanup_choice(monkeypatch, body, expected) -> None:
+    seen: list[tuple[str, str]] = []
+
+    async def fake(slug, *, data, cleanup):
+        seen.append((data, cleanup))
+        return {"uninstalled": True}
+
+    monkeypatch.setattr(installer, "uninstall_plugin", fake)
+    await installer.api_uninstall("uh_route", body)
+    assert seen == [expected]
+
+
+async def test_the_plugins_list_says_whether_the_code_has_run(monkeypatch) -> None:
+    from web.backend.api import plugins as plugins_api
+
+    def _row(slug: str, version: str) -> dict:
+        return {
+            "slug": slug, "name": slug, "version": version, "publisher": "t",
+            "license": "MIT", "enabled": False, "bundled": False,
+            "install_source": "zip", "source_ref": None,
+            "install_dir": f"/nowhere/{slug}", "status": "ok", "last_error": None,
+            "installed_at": None, "updated_at": None,
+            "manifest": {"uninstall": {"hook": True}},
+        }
+
+    async def _no_notes():
+        return {}
+
+    async def _ran():
+        return {"uhr": "1.0.0", "uhs": "0.9.0"}
+
+    async def _not_admin(request):
+        return "missing"
+
+    monkeypatch.setattr(plugins_api.HOST, "rows", {
+        "uhr": _row("uhr", "1.0.0"), "uhs": _row("uhs", "1.0.0"), "uht": _row("uht", "1.0.0"),
+    })
+    monkeypatch.setattr(plugins_api, "_worker_notes", _no_notes)
+    monkeypatch.setattr(plugins_api, "_ran_versions", _ran)
+    monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+    entries = {e["slug"]: e for e in (await plugins_api.list_installed(None))["plugins"]}
+    assert entries["uhr"]["uninstall"]["has_run"] is True
+    assert entries["uhs"]["uninstall"]["has_run"] is False      # an older version ran
+    assert entries["uht"]["uninstall"]["has_run"] is False      # never
+
+
+def test_the_dialog_offers_removal_without_running_the_code() -> None:
+    src = (Path(__file__).resolve().parents[2] / "web" / "static" / "plugins.jsx").read_text(
+        encoding="utf-8"
+    )
+    start = src.index("const UninstallModal")
+    body = src[start:src.index("/* ---- Install / upgrade launcher", start)]
+    assert "Uninstalling runs its cleanup code once" in body
+    assert "Remove without running its code" in body
+    assert "body.cleanup = 'skip'" in body
+    assert "notes.has_run" in body
