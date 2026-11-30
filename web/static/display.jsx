@@ -272,13 +272,14 @@ const dpMediaDate = (iso) => {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 };
 
+/* A picture not made yet (204) stays an empty box until the worker says it
+ * is saved (useMediaThumb, data.js). */
 const DpMediaThumb = ({ src }) => {
-  const [failed, setFailed] = React.useState(false);
-  React.useEffect(() => setFailed(false), [src]);
+  const thumb = useMediaThumb(src ? withDeviceToken(`${API_BASE}${src}`) : null);
   const style = { width: '100%', aspectRatio: '4 / 3', objectFit: 'cover', display: 'block',
                   borderRadius: 'var(--r-md)', border: '1px solid var(--border)', background: 'var(--sunken)' };
-  if (!src || failed) return <div style={style}/>;
-  return <img src={withDeviceToken(`${API_BASE}${src}`)} alt="" style={style} onError={() => setFailed(true)}/>;
+  if (!src || thumb.waiting) return <div style={style}/>;
+  return <img src={thumb.src} alt="" style={style} onError={thumb.onError}/>;
 };
 
 const DpMedia = ({ media }) => (

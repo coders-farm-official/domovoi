@@ -23549,7 +23549,7 @@
           "videos"
         ],
         "summary": "List Videos",
-        "description": "Videos across every present library, sorted and filtered here, one\npage at a time.\n\nPaged (``limit`` / ``cursor`` / ``offset`` sent): ``videos`` is one page\nand ``total`` / ``has_more`` / ``next_cursor`` say where it sits\n(``web/backend/api/paging.py``). ``libraries`` counts the matches per\nlibrary (the search applied, the library filter not), for the section\nheaders. Unpaged (an old client): every match, as before, with the same\nextra fields, at most :data:`LEGACY_UNPAGED_PER_LIBRARY` per library.\n\nEvery library is walked whole \u2014 no count cap \u2014 and the walk is cached\nbetween requests (``listing_cache``). ``truncated`` says the listing is\nshort of the disk: ``truncated_reason`` \"time\" (a walk ran past\nmedia_walk's time budget) or \"unpaged\" (the old-client bound).",
+        "description": "Videos across every present library, sorted and filtered here, one\npage at a time.\n\nPaged (``limit`` / ``cursor`` / ``offset`` sent): ``videos`` is one page\nand ``total`` / ``has_more`` / ``next_cursor`` say where it sits\n(``web/backend/api/paging.py``). ``libraries`` counts the matches per\nlibrary (the search applied, the library filter not), for the section\nheaders. Unpaged (an old client): every match, as before, with the same\nextra fields, at most :data:`LEGACY_UNPAGED_PER_LIBRARY` per library.\n\nEvery library is walked whole \u2014 no count cap \u2014 and the walk is cached\nbetween requests (``listing_cache``). ``truncated`` says the listing is\nshort of the disk: ``truncated_reason`` \"time\" (a walk ran past\nmedia_walk's time budget) or \"unpaged\" (the old-client bound).\n\nThe libraries are read one after another, never in parallel (a house on\na drvfs drive pays a Windows round trip per stat; media_walk's gate\nkeeps it to one walk per process as well).",
         "operationId": "list_videos_api_videos_list_get",
         "parameters": [
           {
@@ -23771,7 +23771,7 @@
           "videos"
         ],
         "summary": "Poster",
-        "description": "Cached poster frame for one video. 204 when extraction isn't possible\n(missing ffmpeg, unreadable file) \u2014 the client shows a placeholder tile.\nCache key includes size+mtime so an edited file re-extracts; it names\nthe file by its resolved place in the library, so every spelling of one\npath shares one entry.",
+        "description": "Poster frame for one video, made by the paced background worker\n(``media_thumbs``). Never waits for ffmpeg: a poster not made yet is\nqueued and the answer is ``204`` with ``Cache-Control: no-store``; the\nstate socket's ``media_thumbs.ready`` names it once saved. ``204`` with\na day's cache when ffmpeg definitely can't read the file.\n\nA saved poster carries its cache key as a strong ``ETag`` (``304`` for\na matching ``If-None-Match``), and ``private, max-age=31536000,\nimmutable`` when the URL's ``v`` is that key. The key covers the\nlibrary, the path and the file's size and mtime, so an edited file is\na new URL; it names the file by its resolved place in the library, so\nevery spelling of one path shares one entry. A path the cached walk\nknows is answered from its row without touching the library's disk\n(the registry itself is reused for a few seconds, media_thumbs).",
         "operationId": "poster_api_videos_poster_get",
         "parameters": [
           {
@@ -23791,6 +23791,25 @@
               "type": "string",
               "title": "Path"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The poster's cache key from the list row: makes the answer immutable",
+              "title": "V"
+            },
+            "description": "The poster's cache key from the list row: makes the answer immutable"
           }
         ],
         "responses": {
@@ -24110,7 +24129,7 @@
           "images"
         ],
         "summary": "Thumb",
-        "description": "Cached thumbnail in one of the size buckets. 204 when the source\ncan't be decoded (client falls back to the raw image / a glyph tile).",
+        "description": "Thumbnail in one of the size buckets, made by the paced background\nworker (``media_thumbs``, the video posters' worker). Never waits for\nPillow: a thumbnail not made yet is queued and the answer is ``204``\nwith ``Cache-Control: no-store``; the state socket's\n``media_thumbs.ready`` names it once saved. ``204`` with a day's cache\nwhen the picture definitely can't be decoded (the client shows a glyph\ntile). A saved thumbnail carries its cache key as a strong ``ETag``\n(``304`` on a match), ``immutable`` when the URL's ``v`` is that key.",
         "operationId": "thumb_api_images_thumb_get",
         "parameters": [
           {
@@ -24140,6 +24159,25 @@
               "default": "m",
               "title": "Size"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The thumbnail's cache key: makes the answer immutable",
+              "title": "V"
+            },
+            "description": "The thumbnail's cache key: makes the answer immutable"
           }
         ],
         "responses": {

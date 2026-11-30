@@ -1619,6 +1619,36 @@ const useStateEvents = (eventTypes, onEvent) => {
   }, [eventTypes.join(',')]);
 };
 
+// A poster or thumbnail tile (/api/videos/poster, /api/images/thumb). The
+// server never makes one while the page waits: a picture not made yet
+// answers 204 (the <img> errors) and is queued, one at a time
+// (web/backend/api/media_thumbs.py); `media_thumbs.ready` names it once it
+// is saved, and a tile still waiting asks again. Returns
+// { src, waiting, onError }: draw the placeholder while `waiting`.
+const mediaThumbIdent = (url) => {
+  try {
+    const q = new URL(url, window.location.href).searchParams;
+    const kind = /\/api\/videos\/poster\?/.test(url) ? 'poster' : 'thumb';
+    return [kind, q.get('library_id') || '', q.get('path') || '',
+            kind === 'thumb' ? (q.get('size') || 'm') : ''].join('\n');
+  } catch { return null; }
+};
+const useMediaThumb = (url) => {
+  const [tries, setTries] = React.useState(0);
+  const [waiting, setWaiting] = React.useState(false);
+  React.useEffect(() => { setTries(0); setWaiting(false); }, [url]);
+  const ident = React.useMemo(() => (url ? mediaThumbIdent(url) : null), [url]);
+  useStateEvents(['media_thumbs.ready'], (ev) => {
+    if (!waiting || !ident) return;
+    const items = (ev && ev.data && Array.isArray(ev.data.items)) ? ev.data.items : [];
+    const hit = items.some((it) => it && [it.kind, it.library_id || '', it.path || '',
+      it.kind === 'thumb' ? (it.size || 'm') : ''].join('\n') === ident);
+    if (hit) { setWaiting(false); setTries((n) => n + 1); }
+  });
+  const src = url && tries ? `${url}${url.includes('?') ? '&' : '?'}r=${tries}` : url;
+  return { src, waiting, onError: () => setWaiting(true) };
+};
+
 // Sidebar count badges. Computed from the same lists each page uses;
 // kept here so the App shell can render counts without each page
 // having to lift state up. (No satellites count since 2026-10-11:
@@ -2041,6 +2071,7 @@ Object.assign(window, {
   mutationErrorText, reportMutationFailure, deviceBlockReason, clipSentence,
   requirementsConflictText,
   useApiList, useApiObject, useStateEvents, useSidebarCounts,
+  useMediaThumb,
   useDebouncedValue,
   liveNow, liveRelTime,
   isGuestViewer, useGuestViewer, RoomQueueIntent, openRoomQueue,

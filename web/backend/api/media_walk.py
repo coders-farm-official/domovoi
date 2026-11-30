@@ -28,6 +28,16 @@ relative path is built as a string. ``meta`` hands ``listing_cache`` each
 visited directory's mtime so it can tell when the walk is stale without
 walking again.
 
+**One walk at a time** (2026-11-29). Walks take :data:`WALK_GATE`, so the
+process walks one library at a time however many libraries a page lists
+and however many pages ask at once. A house whose media folders are a
+Windows drive reached from WSL (drvfs) pays a round trip to the Windows
+side per stat; parallel walks were a burst of random reads on one disk.
+The time budget starts once the gate is held.
+
+Each row also carries ``mtime_ns`` (the poster cache key needs it); a
+caller that hands rows to clients drops it or keeps it as it likes.
+
 Sync — callers run it in a worker thread (``anyio.to_thread``).
 """
 
@@ -35,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -48,6 +59,12 @@ log = logging.getLogger(__name__)
 # local disk; minutes means a slow or enormous drive, and the page should
 # say so rather than keep a request waiting indefinitely.
 WALK_TIME_BUDGET_SEC = 120.0
+
+# Held for the whole of one walk: one library walked at a time per process.
+WALK_GATE = threading.Lock()
+# How many walks ran, and the most that ever ran at once (tests, the
+# disk-pace harness).
+walk_stats = {"walks": 0, "running": 0, "max_running": 0}
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -84,7 +101,25 @@ def walk_library_files(
     :data:`WALK_TIME_BUDGET_SEC`) bounds the walk's wall time. ``meta``,
     when given, is filled with ``dirs`` ({visited dir → its st_mtime_ns}),
     ``truncated`` (the walk stopped early) and ``stopped`` (``"time"`` /
-    ``"files"`` / None)."""
+    ``"files"`` / None). Rows also carry ``mtime_ns``. Runs under
+    :data:`WALK_GATE`."""
+    with WALK_GATE:
+        walk_stats["walks"] += 1
+        walk_stats["running"] += 1
+        walk_stats["max_running"] = max(walk_stats["max_running"], walk_stats["running"])
+        try:
+            return _walk(lib, extensions, max_files, meta, time_budget)
+        finally:
+            walk_stats["running"] -= 1
+
+
+def _walk(
+    lib: MediaLibrary,
+    extensions: frozenset[str],
+    max_files: Optional[int],
+    meta: Optional[dict[str, Any]],
+    time_budget: Optional[float],
+) -> list[dict[str, Any]]:
     root = lib.root_path
     budget = WALK_TIME_BUDGET_SEC if time_budget is None else time_budget
     deadline = time.monotonic() + budget
@@ -158,6 +193,7 @@ def walk_library_files(
                     "name": name,
                     "size": st.st_size,
                     "mtime": st.st_mtime,
+                    "mtime_ns": st.st_mtime_ns,
                 }
             )
         # Reverse so the stack pops them in name order (stable walk order).

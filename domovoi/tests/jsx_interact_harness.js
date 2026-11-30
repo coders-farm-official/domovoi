@@ -293,6 +293,8 @@ const run = async ({ files, component, props = {}, fnProps = [], api: table = {}
     isAuthFailure: (e) => !!(e && e.loginPrompted),
     useStateEvents: noop,
     useDebouncedValue: (v) => v,
+    // data.js's poster/thumbnail tile hook: the picture as asked, loaded.
+    useMediaThumb: (url) => ({ src: url, waiting: false, onError: noop }),
     stateBus: { subscribe: () => noop },
     DeviceIdentity: { id: () => 'dev-1', name: () => 'harness',
                       suggestedName: () => 'Harness on test',

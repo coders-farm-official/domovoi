@@ -81,6 +81,11 @@ Channels emitted (core; enabled plugins add their own via manifest
   the layout ``GET /api/nav-layout`` returns, null for the default; fires
   when an admin saves or resets it, and every open dashboard redraws its
   sidebar. The same value is an open read over HTTP
+* ``media_thumbs.ready`` — not a snapshot: pushed by the poster and
+  thumbnail worker (``web/backend/api/media_thumbs.py``) as each picture
+  is saved, ``{"data": {"items": [{kind, library_id, path, size?}]}}``
+  naming it as the tile asked for it (``kind`` "poster" or "thumb"), so a
+  tile showing a placeholder asks again
 
 Snapshot diffs are coarse: we emit the full new value rather than a
 field-level patch. The frontend rerenders on receipt; payloads are
@@ -136,6 +141,35 @@ log = logging.getLogger(__name__)
 
 # Default poll cadence. Env-tunable via WEB_POLL_INTERVAL_SEC.
 DEFAULT_POLL_INTERVAL_SEC = 1.5
+
+# The core's host media watcher (domovoi/host_media.py) NOTIFYs this with
+# the changed libraries' setting names, as JSON (``["videos_dir"]``).
+MEDIA_FILES_CHANGED_CHANNEL = "media_files_changed"
+
+
+def invalidate_from_host(payload: str | None) -> list[str]:
+    """Drop the cached listings of the core libraries a host media watcher
+    said changed (``payload``: a JSON list of setting names, ``videos_dir``
+    and so on); anything unreadable drops them all. Returns the library ids
+    invalidated (``["*"]`` for all)."""
+    from web.backend.api import listing_cache
+    from web.backend.api.files_security import CORE_LIBRARIES
+
+    try:
+        names = json.loads(payload or "")
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError("not a list of names")
+    except (ValueError, TypeError):
+        listing_cache.invalidate(None)
+        return ["*"]
+    by_attr = {attr: lib_id for lib_id, _label, _icon, attr, *_rest in CORE_LIBRARIES}
+    done: list[str] = []
+    for n in names:
+        lib_id = by_attr.get(n)
+        if lib_id is not None and lib_id not in done:
+            listing_cache.invalidate(lib_id)
+            done.append(lib_id)
+    return done
 
 # Maps a NOTIFY channel name (Postgres-side) to the realtime snapshot
 # channel it should refresh. This dict holds the CORE channels only;
@@ -262,6 +296,11 @@ NOTIFY_CHANNEL_TO_REALTIME: dict[str, str] = {
     # a catalogue walk, a switch or an excluded folder. Settings → Photos
     # and videos reads again on `media_understanding.changed`.
     "media_understanding_changed": "media_understanding",
+    # A host media watcher's paths (domovoi/host_media.py, the Mac's
+    # FSEvents): the payload names the core libraries that changed, their
+    # cached listings are dropped here (:func:`invalidate_from_host`) and
+    # `files.changed` tells the pages on screen.
+    MEDIA_FILES_CHANGED_CHANNEL: "files",
 }
 
 # Plugin NOTIFY → realtime channel entries, replaced wholesale on every
@@ -1443,6 +1482,12 @@ class ListenTask:
         loop = asyncio.get_event_loop()
 
         def _cb(_conn, _pid, _channel, _payload) -> None:
+            if _channel == MEDIA_FILES_CHANGED_CHANNEL:
+                # The listings go first, so the pages' re-read walks again.
+                try:
+                    invalidate_from_host(_payload)
+                except Exception as e:  # noqa: BLE001 — never kills the listener
+                    log.debug("media_files_changed: %s", e)
             # `loop.create_task` (rather than `asyncio.create_task`) so
             # we don't accidentally bind to a different event loop if
             # asyncpg ever surprises us by invoking the callback from

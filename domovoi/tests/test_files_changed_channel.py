@@ -28,9 +28,12 @@ from web.backend.realtime import StateBroadcaster, StatePollLoop
 
 
 @pytest.fixture(autouse=True)
-def fresh_cache():
+def fresh_cache(monkeypatch):
     listing_cache.clear()
     videos_api._combined.update(parts=(), snap=None)
+    # Every sweep here runs (the real one runs at most every SWEEP_EVERY_SEC;
+    # test_the_sweep_runs_at_most_every_sweep_interval pins that).
+    monkeypatch.setattr(listing_cache, "SWEEP_EVERY_SEC", 0.0)
     yield
     listing_cache.clear()
     videos_api._combined.update(parts=(), snap=None)
@@ -80,6 +83,25 @@ def test_a_file_landing_under_a_viewed_listing_is_seen_on_the_next_sweep(lib) ->
     again = videos_api._library_snapshot(lib, False)
     assert sorted(r["name"] for r in again.rows) == ["from-the-phone.mp4", "old.mp4"]
     assert listing_cache.sweep_in_use() == []
+
+
+def test_the_sweep_runs_at_most_every_sweep_interval(lib, monkeypatch) -> None:
+    """The state poll ticks every 1.5 s; the sweep stats every folder a
+    viewed listing read (drvfs round trips on a WSL house), so it runs at
+    most every SWEEP_EVERY_SEC (15-30 s), and a tick in between reads
+    nothing."""
+    monkeypatch.setattr(listing_cache, "SWEEP_EVERY_SEC", 20.0)
+    assert 15.0 <= listing_cache.SWEEP_EVERY_SEC <= 30.0
+    videos_api._library_snapshot(lib, False)
+    assert listing_cache.sweep_in_use() == []            # runs, nothing moved
+    _land(lib.root_path / "clips", "soon.mp4")
+    stats = []
+    monkeypatch.setattr(listing_cache.os, "stat", lambda p, *a, **k: stats.append(p) or os.lstat(p))
+    assert listing_cache.sweep_in_use() == []            # too soon: not run
+    assert stats == []
+    listing_cache._last_sweep[0] -= 21.0
+    assert listing_cache.sweep_in_use() == ["core:videos"]
+    assert listing_cache.sweep_in_use(force=True) == []
 
 
 def test_a_listing_nobody_is_viewing_is_not_checked(lib) -> None:

@@ -348,5 +348,9 @@ def test_the_pictures_pool_is_bounded() -> None:
 
 
 def test_thumbnails_run_in_the_pictures_pool() -> None:
-    assert 'executors.run("pictures", _make_thumb' in inspect.getsource(images_api.thumb)
+    # The worker's job (media_thumbs) decodes in the pictures pool, through
+    # the same guarded decode as before.
+    assert 'executors.run("pictures", _write_thumb' in inspect.getsource(images_api.thumb)
+    assert "_make_thumb_outcome(" in inspect.getsource(images_api._write_thumb)
+    assert "image_safety.open_image(" in inspect.getsource(images_api._make_thumb_outcome)
     assert asyncio.iscoroutinefunction(images_api.thumb)

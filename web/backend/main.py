@@ -290,6 +290,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.poll_loop = poll_loop
     app.state.listen_task = listen_task
 
+    # The poster and thumbnail worker (web/backend/api/media_thumbs.py):
+    # "ready" goes out on the state socket; the failure marks written
+    # before the worker are cleared once. Never fatal.
+    from web.backend.api import media_thumbs
+
+    media_thumbs.WORKER.on_ready = broadcaster.broadcast
+    try:
+        await media_thumbs.boot()
+    except Exception as e:  # noqa: BLE001 — a cache folder must not stop boot
+        log.warning("media thumbs boot hook raised: %s", e)
+
     # ── Plugin host boot (design §5.1) ───────────────────────────────
     # 1. Install the web-process import guard: after this point, no NEW
     #    domovoi.* module can load here except domovoi.webkit — plugin

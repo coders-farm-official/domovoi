@@ -322,9 +322,14 @@ server keeps each library walk / folder listing between requests
 (`listing_cache.py`) and checks, on every request, the mtime of each
 folder it read (~0.5 ms for 100 folders). A file added, removed or renamed
 anywhere it read, a write through this server into the library (upload,
-delete, move, import, a document save), `refresh=true`, or five minutes'
-age re-reads it (a listing that read more than 2,000 folders re-checks
-them at most every 2 s). Memory: a budget of 256 MB estimated at ~600 B a
+delete, move, import, a document save), a host media watcher's report
+(`media_files_changed`, from `POST /v1/host/media-changed`),
+`refresh=true`, or six hours' age re-reads it (a listing that read more
+than 2,000 folders re-checks them at most every 2 s). The Videos walk is
+also kept on disk (`~/.domovoi/cache/listings`) and survives a restart,
+checked the same way on its first read; libraries are walked one at a
+time. While a page is open, its folders are checked for outside changes
+at most every 20 s (`files.changed`). Memory: a budget of 256 MB estimated at ~600 B a
 row plus ~200 B a row per sorted view; past it the least recently used
 idle listings go, and a listing read in the last two minutes is never
 evicted for room — one library bigger than the whole budget stays cached
@@ -2440,7 +2445,7 @@ and pull-to-refresh) re-walks the folders.
 |---|---|---|
 | `GET /api/videos/list` | `?q=&library_id=&sort=&limit=&cursor=&refresh=` | Videos across every present library (each walked whole — no count cap; hidden dirs skipped), paged (§1.7) as `{videos, total, limit, has_more, next_cursor, libraries, truncated, truncated_reason}`. `sort`: `library` (default: library, then path) · `name` · `newest` · `oldest` · `largest`. `q` is a case-insensitive substring of the name or path; `library_id` keeps one library. `libraries` is `[{library_id, library_label, total}]` — the matches per library with `q` applied — for section headers; `truncated` says the list is short of the disk: `truncated_reason` `"time"` (a walk ran past its 2-minute budget) or `"unpaged"` (no paging params: every match, as before, at most 2,000 per library — the bound clients from before paging were built against). The walk is cached between pages (§1.7). |
 | `GET /api/videos/stream` | `?library_id=&path=&download=` | Range/206 playback with the container's native MIME. `.mkv` serves as `x-matroska` — Chromium-family browsers and ExoPlayer play it; others fall back to `?download=1` (attachment). |
-| `GET /api/videos/poster` | `?library_id=&path=` | Cached ffmpeg-extracted poster frame (`video_posters_dir`); `204` when no frame could be extracted. |
+| `GET /api/videos/poster` | `?library_id=&path=&v=` | Cached ffmpeg-extracted poster frame (`video_posters_dir`), made by the one paced background worker (`web/backend/api/media_thumbs.py`: one job at a time, newest request first, a gap and a read budget between files, held during a voice turn). Never waits for ffmpeg: a poster not made yet answers `204` with `Cache-Control: no-store` and is queued; `/ws/state` pushes `media_thumbs.ready` `{items: [{kind: "poster", library_id, path}]}` once it is saved, naming it as it was asked for. A saved poster has its cache key as a strong `ETag` (`304` for a matching `If-None-Match`); `v` is that key (each `/list` row carries it as `v`), and with it the answer is `private, max-age=31536000, immutable`, without it `private, no-cache`. `204` with a day's cache when ffmpeg definitely can't read the file (no frame at 10 s or at 0 s); a timeout is retried later, never marked. |
 | `GET /api/videos/position` | `?library_id=&path=&device_id=&person_id=` | Resume position (`{position_sec, duration_sec}`). |
 | `POST /api/videos/position` | `PositionSave` | Upsert a resume row (also carries `duration_sec` + `title` for the recent strip). |
 | `DELETE /api/videos/position` | `PositionClear` | Drop one resume row ("remove from recently played"). |
@@ -2467,7 +2472,7 @@ Images screen (the plugin adds no code to the apps).
 
 | Method & path | Request | Purpose |
 |---|---|---|
-| `GET /api/images/thumb` | `?library_id=&path=&size=s\|m\|l\|xl` | Pillow-resized WebP thumbnail from the size-bucketed cache; `204` for undecodable files. |
+| `GET /api/images/thumb` | `?library_id=&path=&size=s\|m\|l\|xl&v=` | Pillow-resized WebP thumbnail from the size-bucketed cache, made by the same paced worker as the video posters (§3.16): a thumbnail not made yet answers `204` + `Cache-Control: no-store` and `media_thumbs.ready` `{items: [{kind: "thumb", library_id, path, size}]}` follows once it is saved. A saved one carries its cache key as a strong `ETag` (`304` on a match; `immutable` when `v` is that key). Thumbnails and posters are keyed by the file's canonical library-relative path (resolved and confined like every Files path, in its on-disk case where the disk ignores case), so every spelling of one file is one cache entry; the in-memory caches are bounded. `204` with a day's cache for a picture that can't be decoded; a read error is retried later, never marked. |
 | `GET /api/images/raw` | `?library_id=&path=` | The original, inline (the Files tab's Open target) when it is a raster picture. An **SVG** is a document a browser executes, so it comes back as an attachment with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` instead of rendering on the dashboard's origin — as does anything else off the inline allowlist (§3.14 raw). |
 
 ### 3.18 Chat

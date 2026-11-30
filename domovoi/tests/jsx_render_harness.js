@@ -87,6 +87,8 @@ const render = ({ file, component, props = {}, fnProps = [], apiObject = null, a
   sandbox.fmtCount = (n) => (typeof n === 'number' ? n.toLocaleString() : '—');
   sandbox.useStateEvents = () => {};
   sandbox.useDebouncedValue = (v) => v;
+  // data.js's poster/thumbnail tile hook: the picture as asked, loaded.
+  sandbox.useMediaThumb = (url) => ({ src: url, waiting: false, onError: () => {} });
   // components.jsx's credited-artists line ("with B, C"): a song row's quiet extra.
   sandbox.creditedWith = () => '';
   sandbox.stateBus = { subscribe: () => () => {} };

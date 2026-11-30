@@ -19,8 +19,13 @@ upload:
 * audiobooks (when the audiobook indexer is on): the audiobook sweep, which
   prunes removed books too, and the rooms' MPDs read those folders;
 * podcasts: the rooms' MPDs read those folders;
-* pictures, videos, documents: nothing. Those pages read the folder when
-  they are opened.
+* pictures, videos, documents: nothing here. Those pages read the folder
+  when they are opened.
+
+Every library in the batch is then named to the web process
+(``NOTIFY media_files_changed``, a JSON list of setting names): it drops
+its cached listings of those libraries (``web/backend/api/listing_cache``,
+kept for hours and across restarts) and the pages on screen read again.
 
 A path that IS a library folder means "the whole folder" (the watcher says
 that when FSEvents tells it events were dropped): a full sweep of that
@@ -203,8 +208,33 @@ async def apply(groups: dict[str, set[Path]], runner: _Runner | None = None) -> 
         else:
             # Read live when their page opens: nothing to refresh.
             done[name.removesuffix("_dir")] = {"whole": whole, "read_live": True}
+    await _tell_web(sorted(groups))
     log.info("host media: %s", done)
     return done
+
+
+#: The NOTIFY channel the web's listing cache listens on (web/backend/realtime.py).
+WEB_NOTIFY_CHANNEL = "media_files_changed"
+
+
+async def _tell_web(names: list[str]) -> None:
+    """The web's cached listings of these libraries are stale: NOTIFY it.
+    Best-effort: a database that can't be reached leaves the listings to
+    their own checks (folder mtimes, age)."""
+    if not names:
+        return
+    import json
+
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            await s.execute(text("SELECT pg_notify(:c, :p)"),
+                            {"c": WEB_NOTIFY_CHANNEL, "p": json.dumps(names)})
+    except Exception as e:  # noqa: BLE001 — never fails the batch
+        log.debug("host media: could not tell the web: %s", e)
 
 
 def accept(paths: list[str]) -> dict[str, Any]:

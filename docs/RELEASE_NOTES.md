@@ -4,6 +4,27 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Posters and thumbnails without a disk storm
+
+- **What changed.** Opening Videos or Photos for the first time no longer
+  hits the disk all at once (on a house whose media folders are a Windows
+  drive reached from WSL, that froze the PC). Posters and thumbnails are
+  made one at a time in the background, newest request first, with a rest
+  and a read budget between files, and paused while a voice turn is
+  answered. The page shows a plain placeholder and each tile fills in as
+  its picture is saved. Video posters take one ffmpeg run instead of up to
+  three. The Videos walk reads one library at a time, is kept on disk
+  across restarts, and an open page checks its folders every 20 s instead
+  of every 1.5 s.
+- **What to know.** Posters that failed only because they timed out are
+  tried again once after the upgrade (the old failure marks are cleared
+  one time). `GET /api/videos/poster` and `GET /api/images/thumb` answer
+  `204` with `Cache-Control: no-store` for a picture not made yet, and the
+  state socket's `media_thumbs.ready` names it when it is; a client that
+  doesn't listen gets it on a later view. A list row's new `v` field is the
+  poster's cache key: put it in the poster URL (`&v=`) and the saved
+  poster is cached for good (the key changes with the file).
+
 ## 1.5.0 (unreleased) — Every typed announcement is read back; "announce in the office" is the office
 
 - **What changed.** A typed or away-chat announcement is now always read
