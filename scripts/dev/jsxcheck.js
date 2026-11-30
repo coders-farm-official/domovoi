@@ -22,8 +22,8 @@ const staticDir = path.join(root, 'web', 'static');
 const babelMod = require(path.join(staticDir, 'vendor', 'babel', 'babel.min.js'));
 const Babel = babelMod.transform ? babelMod : (global.Babel || babelMod.default || babelMod);
 
-// The dashboard's own scripts and the bundled plugin's web panels.
-const jsxDirs = [staticDir, path.join(root, 'plugins', 'radio', 'web', 'static')];
+// The dashboard's own scripts and the bundled plugins' web panels.
+const jsxDirs = [staticDir, ...['radio', 'games', 'cards'].map((p) => path.join(root, 'plugins', p, 'web', 'static'))];
 const jsxFiles = [];
 for (const dir of jsxDirs) {
   if (!fs.existsSync(dir)) continue;

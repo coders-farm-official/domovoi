@@ -705,7 +705,10 @@ async def test_a_virtual_interface_gets_no_name(tmp_path, monkeypatch) -> None:
     s = svc.LanNameService(lan_ip=lambda: IP, iface=lambda ip: svc.Iface("wg0", 5, 24, "wg0"),
                            wire=lambda *a: pytest.fail("no socket for a tunnel"))
     s.start()
-    await asyncio.sleep(0.2)
+    for _ in range(100):  # the service settles in the background; CI can be slow
+        if s.snapshot()["state"] == "no_lan":
+            break
+        await asyncio.sleep(0.05)
     assert s.snapshot()["state"] == "no_lan" and "wg0" in s.snapshot()["error"]
     await s.stop()
 
@@ -783,7 +786,10 @@ async def test_a_failed_bind_says_failed(tmp_path, monkeypatch) -> None:
 
     s = svc.LanNameService(lan_ip=lambda: IP, iface=lambda ip: None, wire=boom)
     s.start()
-    await asyncio.sleep(0.2)
+    for _ in range(100):  # the service settles in the background; CI can be slow
+        if s.snapshot()["state"] == "failed":
+            break
+        await asyncio.sleep(0.05)
     assert s.snapshot()["state"] == "failed" and "5353" in s.snapshot()["error"]
     await s.stop()
 

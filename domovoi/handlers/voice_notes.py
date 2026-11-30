@@ -25,10 +25,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi.db.repositories import VoiceNotesRepository, utcnow
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
+from domovoi.handlers.shared import dictation
 from domovoi.house_facts import GENERIC_OBJECT
 from domovoi.models import Context, Intent, Response
 
 log = logging.getLogger(__name__)
+
+#: A note taken back as it was said ("…, never mind").
+NOT_SAVED_TEXT = "Okay, I won't save it."
 
 
 # ─── Fast-path regexes ────────────────────────────────────────────────────
@@ -177,6 +181,10 @@ class VoiceNotesHandler(Handler):
     async def _add_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response:
+        if dictation.cancels(m.group("body")):
+            # "jot down call the plumber, never mind": taken back as it was
+            # said (domovoi/handlers/shared/dictation.py), nothing kept.
+            return Response(text=NOT_SAVED_TEXT, session_id=ctx.session_id, matched_handler=self.name)
         body = _strip_leading_filler(m.group("body"))
         if not body:
             return Response(

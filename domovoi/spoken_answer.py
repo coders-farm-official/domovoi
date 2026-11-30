@@ -88,6 +88,9 @@ class SpokenAnswer:
         self.spoken: list[str] = []
         self.unreachable = False
         self.first_sentence_at: float | None = None   # time.monotonic()
+        # When the model's first words came (time.monotonic()): the answer
+        # is on its way, so no interim line is said after it.
+        self.first_token_at: float | None = None
         self._stream: Any = None
 
     @property
@@ -120,6 +123,8 @@ class SpokenAnswer:
                 try:
                     self._stream = self._open()
                     async for delta in self._stream:
+                        if delta and self.first_token_at is None and delta.strip():
+                            self.first_token_at = time.monotonic()
                         buffer += delta or ""
                         parts = _SENTENCE_SPLIT.split(buffer.lstrip())
                         if len(parts) < 2:
@@ -201,3 +206,7 @@ class StreamedQA:
 
     answer: SpokenAnswer
     finish: Callable[[Any], Awaitable[tuple[Any, str]]]
+    # The interim line to say if the room has waited
+    # interim.INTERIM_AFTER_SEC with no word of the answer yet ("" for
+    # none): the router picks it by whether the model was loaded.
+    wait_line: str = ""

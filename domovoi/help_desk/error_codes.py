@@ -66,6 +66,13 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "people",
     ),
     # ── chat replies (stats.error_code) ──────────────────────────────────
+    "chat_failed": _e(
+        "Something went wrong with that message",
+        "Domovoi hit a problem answering it, so nothing was done. Your message is back in the "
+        "box: send it again. If it keeps happening, an admin can see what went wrong in "
+        "Settings → System → Health → Recent problems.",
+        "chat",
+    ),
     "thread_not_found": _e(
         "That chat isn't there any more",
         "The chat was deleted, or it's a private chat of someone else's that this phone or "
@@ -351,6 +358,13 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                                   "plugins"),
     "github_url_invalid": _e("That isn't a GitHub plugin address",
                              "Paste the plugin's GitHub page address (github.com/owner/name).", "plugins"),
+    "bundled_incompatible": _e("The built-in copy can't take over this plugin's data",
+                               "The plugin you uninstalled left data from a newer version than the one built "
+                               "into Domovoi. Install that version, or a newer one, from its zip file instead.",
+                               "plugins"),
+    "bundled_invalid": _e("The built-in copy of this plugin is damaged",
+                          "Domovoi's own copy of the plugin failed its checks. Updating Domovoi puts it right.",
+                          "plugins"),
     "install_dir_exists": _e("The plugin's folder is already there",
                              "A folder from an earlier install is in the way." + _PLUGIN_RETRY, "plugins"),
     "install_failed": _e("The install failed",

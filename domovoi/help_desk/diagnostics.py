@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from domovoi.help_desk.facts import INTERNET_WORDS, LiveFacts
 from domovoi.help_desk.redact import redact
 from domovoi.help_desk.troubleshoot import Finding
+from domovoi.recent_problems import repeat_words
 
 HEADER = "Domovoi problem report"
 NOTE = (
@@ -140,7 +141,7 @@ def build(
             lines.append(_FENCE)
             for p in shown:
                 one = (f"{p.get('at', '')} {p.get('process', '')} {p.get('level', '')} "
-                       f"{p.get('logger', '')}: {p.get('message', '')}")
+                       f"{p.get('logger', '')}: {p.get('message', '')}{repeat_words(p)}")
                 lines.append(rename(" ".join(one.replace(_FENCE, "~ ~ ~").split())))
             lines.append(_FENCE)
         else:

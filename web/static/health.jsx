@@ -217,7 +217,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
       // whisper_remote_shares_gpu).
       const last = eng.last_engine === 'local'
         ? (eng.last_reason === 'gpu_shared_llm_busy'
-          ? ' · the last request was heard on the processor while the language model was busy'
+          ? ' · the last request was heard on the processor while the AI was busy'
           : ' · the last request was heard on the processor')
         : '';
       add(stt === 'unavailable'
@@ -242,7 +242,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
     if (health && !waits && reply) {
       add({ key: 'answers', part: 'server', label: 'answers', scope: 'open', order: 4.5,
             tone: 'warn', at: reply.at,
-            text: 'a spoken request got no answer in time · the language model may be slow or still loading' });
+            text: 'a spoken request got no answer in time · the AI may be slow or still starting up' });
     }
   }
   {
@@ -807,9 +807,17 @@ const HealthLimitsCard = () => {
  * sign-in in this tab (the cookie alone gets 403), never before setup, so
  * the panel isn't drawn on an unclaimed box. In memory only, redacted like the
  * log file, forgotten on a restart. Copy writes them as plain text, one
- * line each, for a forum post or a bug report. */
+ * line each, for a forum post or a bug report. A line said again is one
+ * line (2026-11-29): "×37, last just now" beside it, and Copy adds
+ * " (×37 since <first>)", worded as the server's as_text. */
+const healthProblemCount = (l) => (l && Number.isInteger(l.count) && l.count > 1 ? l.count : 1);
+const healthProblemRepeat = (l) => {
+  const n = healthProblemCount(l);
+  if (n < 2) return '';
+  return l.first_at ? ` (×${n} since ${l.first_at})` : ` (×${n})`;
+};
 const healthProblemsText = (lines) => (lines || [])
-  .map((l) => `${l.at} ${l.process} ${l.level} ${l.logger}: ${l.message}`).join('\n');
+  .map((l) => `${l.at} ${l.process} ${l.level} ${l.logger}: ${l.message}${healthProblemRepeat(l)}`).join('\n');
 
 const HEALTH_PROBLEM_LEVEL = { WARNING: 'warning', ERROR: 'error', CRITICAL: 'critical' };
 
@@ -855,9 +863,14 @@ const HealthRecentProblems = () => {
             <ul className="health-problems-list">
               {lines.map((l, i) => (
                 <li key={`${l.at}-${l.process}-${i}`} className="health-problem" data-level={l.level}
-                    data-process={l.process}>
+                    data-process={l.process} data-count={healthProblemCount(l)}>
                   <span className="health-problem-meta mono">
-                    <span title={l.at}>{relTime(l.at)}</span>
+                    {healthProblemCount(l) > 1
+                      ? <span title={`first ${l.first_at || l.at} · last ${l.last_at || l.at}`}
+                              data-problem-repeat={healthProblemCount(l)}>
+                          {`×${healthProblemCount(l)}, last ${relTime(l.last_at || l.at)}`}
+                        </span>
+                      : <span title={l.at}>{relTime(l.at)}</span>}
                     {' · '}{l.process}
                     {' · '}{HEALTH_PROBLEM_LEVEL[l.level] || String(l.level || '').toLowerCase()}
                   </span>

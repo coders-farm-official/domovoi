@@ -96,6 +96,86 @@ def test_the_buffer_keeps_only_the_newest_n() -> None:
     assert recent_problems.payload(buffer=buf)["max"] == 5
 
 
+# ─── A line said again is one line (2026-11-29) ───────────────────────────
+#
+# One plugin's warning every 20-30 seconds was burying the real errors.
+
+
+def _at(rec: logging.LogRecord, minute: int) -> logging.LogRecord:
+    rec.created = datetime(2026, 11, 29, 12, minute, tzinfo=timezone.utc).timestamp()
+    return rec
+
+
+def test_a_line_said_again_counts_on_the_one_line() -> None:
+    buf = ProblemBuffer()
+    buf.handle(_at(_record("noisy plugin: feed slow"), 0))
+    buf.handle(_at(_record("disk is filling"), 1))
+    for minute in range(2, 38):
+        buf.handle(_at(_record("noisy plugin: feed slow"), minute))
+    lines = buf.lines()
+    assert [(ln["message"], ln["count"]) for ln in lines] == [("noisy plugin: feed slow", 37), ("disk is filling", 1)]
+    noisy = lines[0]
+    assert noisy["first_at"].startswith("2026-11-29T12:00:00")
+    assert noisy["last_at"].startswith("2026-11-29T12:37:00") and noisy["at"] == noisy["last_at"]
+    assert lines[1]["first_at"] == lines[1]["last_at"] == lines[1]["at"]
+
+
+def test_the_same_words_from_another_logger_are_another_line() -> None:
+    buf = ProblemBuffer()
+    buf.handle(_record("timed out"))
+    other = _record("timed out")
+    other.name = "test.other"
+    buf.handle(other)
+    buf.handle(_record("timed out"))
+    assert sorted((ln["logger"], ln["count"]) for ln in buf.lines()) == [("test.other", 1), ("test.raw", 2)]
+
+
+def test_the_cap_counts_distinct_lines() -> None:
+    buf = ProblemBuffer(capacity=3)
+    for _ in range(50):
+        buf.handle(_record("noisy"))
+    for i in range(3):
+        buf.handle(_record("problem %d", i))
+    # The noisy line is the oldest distinct one: three new lines push it out,
+    # its fifty repeats never took any room.
+    assert [ln["message"] for ln in buf.lines()] == ["problem 2", "problem 1", "problem 0"]
+    buf.handle(_record("problem 0"))
+    buf.handle(_record("fresh"))
+    assert [(ln["message"], ln["count"]) for ln in buf.lines()] == [
+        ("fresh", 1), ("problem 0", 2), ("problem 2", 1)]
+
+
+@pytest.mark.asyncio
+async def test_the_merge_carries_the_count_and_copy_and_the_report_say_it(monkeypatch) -> None:
+    buf = ProblemBuffer()
+    for minute in (0, 5, 9):
+        buf.handle(_at(_record("noisy plugin: feed slow"), minute))
+    monkeypatch.setattr(recent_problems, "BUFFER", buf)
+    core_doc = {"max": 200, "lines": [
+        # A core from before the count: one line, said once.
+        {"at": "2026-11-29T12:07:00.000+00:00", "level": "ERROR", "logger": "domovoi.x", "message": "old core"},
+        {"at": "2026-11-29T12:08:00.000+00:00", "level": "WARNING", "logger": "domovoi.y", "message": "again",
+         "count": 4, "first_at": "2026-11-29T12:01:00.000+00:00", "last_at": "2026-11-29T12:08:00.000+00:00"},
+    ]}
+
+    async def up(path, timeout=10.0, headers=None):
+        return 200, core_doc
+
+    monkeypatch.setattr(web_problems, "get_admin", up)
+    out = await web_problems.merged(_Req())
+    got = [(ln["process"], ln["message"], ln["count"], ln["first_at"][11:16], ln["last_at"][11:16])
+           for ln in out["lines"]]
+    assert got == [("web", "noisy plugin: feed slow", 3, "12:00", "12:09"),
+                   ("core", "again", 4, "12:01", "12:08"),
+                   ("core", "old core", 1, "12:07", "12:07")]
+    text = web_problems.as_text(out["lines"]).splitlines()
+    assert text[0].endswith("test.raw: noisy plugin: feed slow (×3 since 2026-11-29T12:00:00.000+00:00)")
+    assert text[2].endswith("domovoi.x: old core")
+    report = diagnostics.build(_facts(), [], host="Linux", recent_problems=out["lines"])
+    assert "noisy plugin: feed slow (×3 since 2026-11-29T12:00:00.000+00:00)" in report
+    assert "domovoi.y: again (×4 since 2026-11-29T12:01:00.000+00:00)" in report
+
+
 def test_each_line_is_cut() -> None:
     buf = ProblemBuffer()
     lg = _logger(buf)
@@ -238,7 +318,7 @@ async def test_the_core_route_answers_its_lines(monkeypatch) -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["max"] == recent_problems.MAX_LINES and len(body["lines"]) == 1
-    assert set(body["lines"][0]) == {"at", "level", "logger", "message"}
+    assert set(body["lines"][0]) == {"at", "level", "logger", "message", "count", "first_at", "last_at"}
 
 
 def test_both_routes_wear_the_security_read_gate() -> None:

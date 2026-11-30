@@ -223,7 +223,8 @@ async def test_send_the_name_a_message_saying_reads_it_back(house) -> None:
     assert r.text == "Your message to The Smiths says: how now, brown cow. Should I send it? Say yes or no."
     assert r.expect_followup
     r = await h._send(_m(fhv._TEXT_ASK_RE, "ask the smiths if theyre coming"), house.ctx, house.session)
-    assert r.text == "Your message to The Smiths says: if theyre coming. Should I send it? Say yes or no."
+    # "ask … if they're coming" is the question itself (owner, 2026-11-29).
+    assert r.text == "Your message to The Smiths says: Are you coming? Should I send it? Say yes or no."
     yes = await h.handle_confirmation(fhv.SEND_KIND, house.parked[0], True, house.ctx, house.session)
     assert yes.text == "Queued for The Smiths. It'll go when their house is reachable."
 

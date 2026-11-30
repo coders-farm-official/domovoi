@@ -599,8 +599,10 @@ async def test_notices_say_the_cause_and_name_the_plugin(house, tmp_path) -> Non
     await pm.charge_sink("games", "fa", None, iso.W_RESTART_HANDLING, "x", iso.KIND_RESTART)
     for _ in range(3):
         await pm.charge_sink("games", "fb", None, iso.W_FAULT, "x", iso.KIND_DECODER)
+    # The plugin is named by its display name: "Games" now that it ships
+    # built in (its row exists), the slug when no row does.
     texts = [n["text"] for n in await pm.notices()]
-    assert any("made Domovoi restart while games handled it" in t for t in texts)
+    assert any("made domovoi restart while games handled it" in t.lower() for t in texts)
     assert any("kept failing" in t and "Other friends aren't affected" in t for t in texts)
     assert any("has failed on mail from 2 friends" in t for t in texts)
 

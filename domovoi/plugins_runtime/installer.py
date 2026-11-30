@@ -198,6 +198,39 @@ def _in_checkout(path: Path) -> bool:
         return False
 
 
+def _park_previous(slug: str, src: Path, version: str) -> Path:
+    """Move ``src`` to a NEW ``.previous/<slug>-<version>`` (``-2``, ``-3``
+    … when that name is taken) and return where it went. Never overwrites
+    or deletes an existing entry."""
+    root = previous_root()
+    root.mkdir(parents=True, exist_ok=True)
+    base = f"{slug}-{re.sub(r'[^0-9A-Za-z.+-]', '_', str(version))}"
+    dest, n = root / base, 2
+    while dest.exists():
+        dest, n = root / f"{base}-{n}", n + 1
+    shutil.move(str(src), str(dest))
+    return dest
+
+
+def _ships_bundled(slug: str) -> bool:
+    """Whether this checkout bundles a plugin with this slug
+    (``plugins/<slug>/domovoi-plugin.toml``)."""
+    import os
+
+    from domovoi.plugins_runtime.manifest import SLUG_RE
+
+    if not SLUG_RE.match(slug or ""):
+        return False
+    try:
+        root = os.path.realpath(_loader.bundled_root())
+        manifest = os.path.realpath(os.path.join(root, slug, "domovoi-plugin.toml"))
+        if not manifest.startswith(root + os.sep):
+            return False
+        return os.path.isfile(manifest)
+    except OSError:  # pragma: no cover — unreadable checkout
+        return False
+
+
 def _owns_install_dir(row: Any) -> bool:
     """Whether ``row.install_dir`` is a directory the installer itself
     created, and so one an uninstall or upgrade may move or delete:
@@ -1347,6 +1380,8 @@ async def _confirm_install_locked(
             await reg.update_plugin(
                 slug,
                 status="ok", enabled=enabled, version=manifest.version,
+                name=manifest.name, publisher=manifest.publisher,
+                license=manifest.license, domovoi_api=manifest.domovoi_api,
                 install_dir=str(dest), manifest=manifest.raw,
                 pip_report=pip_report, install_source=staged.install_source,
                 source_ref=staged.source_ref, bundled=False, last_error=None,
@@ -1530,8 +1565,70 @@ async def _fh_hook_upgrade(slug: str, old_manifest: Any, new_manifest: Any) -> N
 
 # ─── enable / disable (§3.4) ────────────────────────────────────────────────
 
+async def _revive_bundled(row: Any) -> Any:
+    """The Plugins page's "reinstall" on a tombstone of a slug this
+    checkout bundles: the row becomes the bundled copy again (status ok,
+    the checkout's dir and manifest). None when the checkout doesn't
+    bundle the slug.
+
+    Its schema, if the uninstall kept it, carries on, so the same check as
+    the boot takeover runs first: every applied migration must be a bundled
+    file with the same checksum. A schema from a newer zip (a migration the
+    bundled copy doesn't have) or a different chain keeps the tombstone and
+    answers ``bundled_incompatible``: loading older code on a newer schema,
+    or a catch-up that refuses the load, would leave the plugin broken.
+    Migrations run before the row changes. When this process already
+    imported the slug's code (a zip copy, say), the load waits for a
+    restart, like :func:`confirm_install`."""
+    slug = row.slug
+    if not _ships_bundled(slug):
+        return None
+    home = (_loader.bundled_root() / slug).resolve()
+    manifest = parse_manifest((home / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    errors = validate_plugin_dir(home, manifest)
+    if errors or manifest.slug != slug:
+        raise InstallError(
+            "bundled_invalid",
+            f"the bundled copy of {slug!r} can't be installed: "
+            + ("; ".join(errors) or f"its manifest names {manifest.slug!r}"),
+        )
+    migrations_dir = home / manifest.migrations_dir
+    problem = await _loader.bundled_migrations_problem(slug, migrations_dir)
+    if problem:
+        raise InstallError(
+            "bundled_incompatible",
+            f"the bundled {manifest.name} {manifest.version} can't take over the "
+            f"data {row.name} {row.version} left: {problem}. Install "
+            f"{row.name} {row.version} or newer from its zip instead",
+            details={"slug": slug},
+        )
+    await _apply_migrations(PluginMigrationRunner(slug, migrations_dir))
+    await reg.update_plugin(
+        slug, status="ok", last_error=None, bundled=True,
+        install_source="bundled", source_ref=None, install_dir=str(home),
+        name=manifest.name, version=manifest.version,
+        domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
+        license=manifest.license, manifest=manifest.raw,
+    )
+    log.info("plugin %s: reinstalled the bundled %s", slug, manifest.version)
+    if code_imported(slug):
+        # import_module would hand back the cached module (a zip copy's,
+        # say) under the bundled manifest: load at the restart instead.
+        LOADER.stage_restart(
+            slug,
+            from_version=LOADER.imported_versions.get(slug) or row.version,
+            to_version=manifest.version,
+        )
+    if _fh_permission(manifest):
+        # Like a fresh install: no friend is allowed until an admin says so.
+        await _fh_hook("on_plugin_new", slug)
+    return await reg.get_plugin(slug)
+
+
 async def enable_plugin(slug: str) -> dict[str, Any]:
     row = await reg.get_plugin(slug)
+    if row is not None and row.status == "uninstalled":
+        row = await _revive_bundled(row)
     if row is None or row.status == "uninstalled":
         raise InstallError("not_installed", f"plugin {slug!r} is not installed")
     install_dir = Path(row.install_dir)
@@ -1652,6 +1749,13 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
     #      working copy, a dir under plugins/ belongs to git, and anything
     #      else a row names is not ours to delete either.
     if row.bundled:
+        await reg.tombstone_plugin(slug)
+    elif row.install_source in ("zip", "github") and _ships_bundled(slug):
+        # A zip or GitHub install of a slug Domovoi also bundles: its files
+        # go, but the row stays as a tombstone. Deleting it would let the
+        # next boot register the bundled copy, undoing this uninstall.
+        if _owns_install_dir(row):
+            shutil.rmtree(Path(row.install_dir), ignore_errors=True)
         await reg.tombstone_plugin(slug)
     else:
         if _owns_install_dir(row):

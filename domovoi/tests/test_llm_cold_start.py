@@ -5,7 +5,7 @@ pays a cold start — the load plus the router's tool-schema prefill, ~54 s
 against ~4 s warm — and nothing loaded the models except the first
 question: after a core restart, a model switch or an Ollama restart, the
 room sat silent through it, and a load slower than the 120 s read timeout
-would have ended in "My language model isn't answering right now".
+would have ended in "The AI isn't answering right now".
 
 Pinned here:
   * keep_alive per model (the tool model may have its own), and the
@@ -15,13 +15,15 @@ Pinned here:
     is the same client with a read timeout that covers a load;
   * the boot / post-switch warm-up loads both models with the options their
     real calls send;
-  * a voice turn on a cold model says "Just a moment, I'm waking up my
-    language model." once, first, and then answers on the long-timeout
-    client — never the outage line.
+  * a voice turn on a cold model that keeps the room waiting says "Just a
+    moment, I'm getting ready." once, first, and then answers on the
+    long-timeout client — never the outage line (the wait and the wording
+    are pinned in test_interim_lines.py).
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import types
@@ -42,12 +44,13 @@ TOOLS = [{"name": "music", "description": "play music", "parameters": {}}]
 
 
 @pytest.fixture(autouse=True)
-def _no_notice_grace(monkeypatch):
-    """The notice's grace for a model that comes up at once (S2-16) is
-    pinned in test_cold_notice_grace.py; here the notice comes at once."""
-    import domovoi.router as router_mod
+def _no_interim_wait(monkeypatch):
+    """The ~3 s an answer may take before the room hears a line is pinned
+    in test_interim_lines.py; here any model call that isn't done at once
+    gets the line."""
+    from domovoi import interim
 
-    monkeypatch.setattr(router_mod, "COLD_NOTICE_GRACE_SEC", 0.0)
+    monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.0)
 
 
 class _Chat:
@@ -499,12 +502,16 @@ class _ColdClient:
     async def qa_with_uncertainty(self, transcript, history=None, profile_prefix=None):
         raise AssertionError("the ordinary client would time out on a cold model")
 
+    # A cold model takes a while: each call is still running when the
+    # turn's line is due (the wait is zero here).
     async def _route(self, transcript, tool_schemas):
+        await asyncio.sleep(0.01)
         return None
 
     async def _answer(self, transcript, history=None, profile_prefix=None):
         from domovoi.clients.ollama import QAWithUncertainty
 
+        await asyncio.sleep(0.01)
         return QAWithUncertainty(answer=self.answer, needs_verification=False)
 
 
@@ -548,27 +555,37 @@ async def test_a_cold_turn_says_so_once_then_answers(monkeypatch) -> None:
     assert response.text == "Jane Austen."
     assert response.text != _LLM_UNREACHABLE_TEXT
     assert response.matched_path == "qa"
-    # Asked before each model was needed; told the room each time, and the
-    # streaming layer's speaker says it only once per turn.
+    # Asked before each model was needed. This speaker says nothing went
+    # out (it returns None), so each slow call offered the line.
     assert client.checks == [("tool",), ("qa",)]
     assert spoken == [_COLD_START_TEXT, _COLD_START_TEXT]
 
 
 @pytest.mark.asyncio
-async def test_the_notice_can_be_turned_off(monkeypatch) -> None:
+async def test_the_line_can_be_turned_off(monkeypatch) -> None:
+    import domovoi.router as router_mod
+    from domovoi import interim
+
     monkeypatch.setattr(settings, "ollama_cold_start_notice", False)
     spoken: list[str] = []
 
     async def speak(text):
         spoken.append(text)
+        return True
 
     client = _ColdClient()
-    ready = await _ready_for(client, Context(room_id="office", speak_interim=speak), "qa")
-    assert ready is client.twin and spoken == []
+    ctx = Context(room_id="office", speak_interim=speak)
+    ready, warmth = await _ready_for(client, ctx, "qa")
+    assert ready is client.twin and warmth == interim.COLD
+    assert router_mod._model_wait_line(warmth) == ""
+    assert (await router_mod._waiting_for_model(ctx, warmth, ready.qa_with_uncertainty("q"))).answer
+    assert spoken == []
 
 
 @pytest.mark.asyncio
-async def test_a_warm_or_unknown_model_changes_nothing() -> None:
+async def test_a_warm_or_unknown_model_keeps_its_client_and_says_nothing_yet() -> None:
+    from domovoi import interim
+
     spoken: list[str] = []
 
     async def speak(text):
@@ -582,11 +599,19 @@ async def test_a_warm_or_unknown_model_changes_nothing() -> None:
         async def cold_models(self, *roles):
             return None
 
+    class _Broken(_ColdClient):
+        async def cold_models(self, *roles):
+            raise RuntimeError("ps hung")
+
     ctx = Context(room_id="office", speak_interim=speak)
-    for client in (_Warm(), _Unknown()):
-        assert await _ready_for(client, ctx, "qa") is client
+    for cls, warmth in ((_Warm, interim.WARM), (_Unknown, interim.UNKNOWN), (_Broken, interim.UNKNOWN)):
+        client = cls()
+        assert await _ready_for(client, ctx, "qa") == (client, warmth)
     stub = types.SimpleNamespace()                         # no cold-start API
-    assert await _ready_for(stub, ctx, "qa") is stub
+    assert await _ready_for(stub, ctx, "qa") == (stub, interim.UNKNOWN)
+    # _ready_for itself never speaks: the line waits for a slow answer.
+    cold = _ColdClient()
+    assert await _ready_for(cold, ctx, "qa") == (cold.twin, interim.COLD)
     assert spoken == []
 
 

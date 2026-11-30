@@ -275,7 +275,7 @@ include = ["domovoi*", "web*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["domovoi/tests", "plugins/radio/tests", "satellite/tests"]
+testpaths = ["domovoi/tests", "plugins/radio/tests", "plugins/games/tests", "plugins/cards/tests", "satellite/tests"]
 markers = [
     "spoken_gate: the spoken-name resolver on the frozen held-out audit set (opt-in, DOMOVOI_SPOKEN_GATE_DIR); it measures and never tunes",
     "bash_harness: runs a whole scripts/linux/tests harness under the host's bash (minutes to an hour on Git Bash); deselected under pytest -n, where scripts/dev/run-linux-harness.sh runs them instead",

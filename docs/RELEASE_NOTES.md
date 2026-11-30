@@ -4,6 +4,157 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
+
+- **What changed.** A spoken question no longer hears "Just a moment, I'm
+  waking up my language model." The room now says a line only when about
+  3 seconds have passed with no word of the answer yet, once per question:
+  "Just a moment, I'm getting ready." when the model wasn't loaded
+  (Ollama's `/api/ps`), "One moment." when it was, or when that couldn't
+  be told. A model that wasn't listed but answers quickly hears nothing
+  first. The setting keeps its name (`OLLAMA_COLD_START_NOTICE`, Settings →
+  *Say "one moment" when an answer is slow*) and turns both lines off.
+  The other spoken and chat lines say "the AI" instead of "my language
+  model": "The AI isn't answering right now — timers, music and the clock
+  still work.", "The AI for answering questions isn't installed yet …",
+  and the chat's "Domovoi couldn't reach its AI.", "The AI took too long
+  to answer." and "The AI couldn't answer this message.".
+- **What to know.** Fast-path commands (timers, music, announcements) and
+  typed or away chat never get the line. The `response_start` frame of
+  the core's line carries `matched_handler: "interim"` (was
+  `cold_start`). `sdk.speech.interim` follows the same rules (see the SDK
+  1.20 entry below).
+
+## 1.5.0 (unreleased) — "Announce something", a room named, no raw 500 in chat
+
+- **What changed.**
+  - "Can you announce something for me?", "I have an announcement",
+    "can I announce something?" and "make an announcement for me" ask
+    "What should I announce?", by voice, typed and from away, with a
+    greeting in front ("Hey!", "Hi,", "Hey Domovoi,") taken as filler.
+    "Can you announce things?" is still a question about the ability.
+  - A room named in the sentence wins: "In the office, tell Alex dinner
+    is ready" and "tell Alex in the office dinner is ready" announce
+    "Alex, dinner is ready" in the office, wherever Alex was last heard;
+    "in the kitchen, let everyone know …" is the kitchen alone. Typed chat
+    reads it back first ("… Should I send it to the office?").
+  - Many typed chat messages failed with a raw "500 Internal Server
+    Error" on the dashboard: the web process refused an import the
+    music groups' fast path makes while the message was planned. The
+    import is allowed, a planning or hop failure is a plain "Something
+    went wrong. Try again." (the message goes back in the box), and the
+    dashboard never shows a raw HTTP error for a send.
+  - Recent problems collapses a line said again into one line with a
+    count ("×37, last just now"); Copy and the report include it. The
+    API adds `count`, `first_at` and `last_at` to each line.
+- **What to know.** Nothing to do; no migration.
+
+## 1.5.0 (unreleased) — OpenSSF Best Practices: the passing badge
+
+- **What changed.** The project holds the OpenSSF Best Practices passing
+  badge, and the README shows it next to the OpenSSF Scorecard badge.
+- **What to know.** Nothing to do; nothing in Domovoi itself changed.
+
+## 1.5.0 (unreleased) — "Tell everyone a joke" asks first
+
+- **What changed.** "Tell everyone a joke", "tell the house a story about
+  dragons" and "tell everyone a fun fact" are asked about first, the same
+  by voice, typed and from away: "I'll say a joke in every room. Should I
+  go ahead? Say yes or no." by voice, and the same without "Say yes or
+  no." typed. On a yes the Q&A model makes one (as "tell me a joke" does),
+  a story is cut at about 600 characters at a sentence, every wake phrase
+  is taken out, and it is said in every room ("Broadcasting to the
+  house."). A no, or a yes more than a minute after the question, gets
+  "Okay." and nothing is announced. Before, the tool model handled it and could announce the
+  words "a joke".
+- **What to know.** It needs AI features on: with AI off the house gives
+  its AI-off answer for a joke and announces nothing, and a model that
+  gives nothing gets "I can't make one up right now.". "Tell everyone at
+  home a joke" is a joke for every room, never the message "at home a
+  joke".
+
+## 1.5.0 (unreleased) — "Let Sam know …" announces where Sam was last heard
+
+- **What changed.** "Let Sam know dinner's ready" and "tell Sam that …"
+  announce "Sam, dinner's ready" in the room where Sam last spoke in the
+  last 15 minutes, when that room still has a speaker. The reply names
+  Sam, never the room, to whoever asks, at home or from away: by voice
+  "Announcing to Sam."; typed it is read back first ("Here's the
+  announcement: … Should I send it to Sam?"), then "Announcing to Sam."
+  on a yes. When that room's satellite is offline: "I can't reach Sam
+  right now. Should I announce it to every room?". When Sam hasn't been
+  heard lately: "I don't know which room Sam is in. Should I announce it
+  to every room?", and a yes broadcasts it.
+- **What to know.** A person's announcement isn't kept for "announce
+  that" (repeating it would name the room). A phone is never counted
+  as the room someone was heard in.
+
+## 1.5.0 (unreleased) — The satellite ring shows music after a reconnect; a playing group survives a restart
+
+- **What changed.** A room that kept playing music while the core
+  restarted, or while its satellite lost its connection, showed an idle
+  ring (dark on an XVF3800) after it reconnected. Now the satellite puts
+  the music ring back whenever the ring is handed back, matched to what
+  its player is doing. A group (a shared queue) that had played for more
+  than two hours was ended by a core restart while its rooms kept playing
+  the host's stream, so the dashboard and the rooms' buttons took them
+  for rooms playing alone; the core now marks a playing group alive every
+  five minutes, so a restart keeps it.
+- **What to know.** The ring fix is in the satellite code: press
+  **Upgrade satellite** on each room. The group fix is the core's alone.
+
+## 1.5.0 (unreleased) — Typed chat does house commands, and catches a reply claiming one it didn't do
+
+- **What changed.** With AI on too, a typed chat message on the
+  dashboard, the phone or from away that is a house command ("set a timer
+  for 5 minutes", "announce dinner is ready", the answer to a question
+  the house just asked) goes to the house's router, as the chat mic's
+  turn does without speech (`POST /v1/phone/text`), and the house does
+  it; the chat model isn't asked. "Remember that …", "forget that" and "what
+  do you remember about me?" are done by a memory step before the model,
+  for the person the phone or browser belongs to. When the house service
+  is down, not set up yet, busy or refuses, the reply is a fixed line
+  ("I can't do that from chat yet. …"), never the model's. And when a
+  message is left to the chat model and its reply says a house action was
+  done or will be ("I've announced it to everyone", "I'll remind you at
+  six") with none run, the reply is replaced by "I didn't do that. I can
+  only do it if you ask me directly, like “announce dinner is ready” or
+  “set a timer for 10 minutes”." Before, the model could say "I'll
+  remember that" or "announced" with nothing done.
+- **What to know.** A replaced reply streams a `replace` event with the
+  new text, and the stored row keeps the model's words in
+  `stats.claimed_text` with `stats.claim_replaced: true`. The house's
+  reply row has `stats.model_role: "action"` and can't be retried. A
+  device linked to nobody is told to say "this is me" before memory
+  commands work for it. API_REFERENCE.md has the send route's steps.
+
+## 1.5.0 (unreleased) — Play: games and cards for the household, built in
+
+- **What changed.** Domovoi now ships two Coders Farm plugins (MIT) the
+  way it ships Radio: **Games** 0.1.7, the dashboard's **Play** page
+  (device-only player profiles, a lobby, rooms with a join code), and
+  **Cards** 0.2.3 (Countdown, Go Fish and Spades, played on that page).
+  A new server registers both on first boot, switched on. Either can be
+  disabled or uninstalled on the Plugins page; an uninstall is remembered
+  across restarts and updates, and **reinstall** on its row brings the
+  bundled copy back.
+- **Installed from a zip before?** At the first boot of this version, a
+  Games or Cards installed from its release zip (or from GitHub) switches
+  to the bundled copy when the bundled version is the same or newer. Its
+  tables, profiles, saved by-mail games and on/off state carry over; only
+  migrations newer than the installed ones run. The Plugins page then
+  shows the bundled version with the **bundled** badge, and the log says
+  "plugin games: using the bundled 0.1.7 (was installed from a zip,
+  0.1.5)". The old zip's files move to
+  `~/.domovoi/plugins/.previous/<slug>-<version>` and can be deleted. A
+  zip that is newer than the bundled copy stays as it is, and one you
+  uninstalled stays uninstalled.
+- **What to know.** Playing with a friend house (Play Online) stays off
+  until an admin turns on "Apps with this friend" for that friend and
+  allows Games for them, on the Friend Houses page. Bundled plugins
+  update with Domovoi, so the Plugins page no longer offers a zip or
+  GitHub upgrade for these two. Nothing to do; no core migration.
+
 ## 1.5.0 (unreleased) — Satellites live inside their room
 
 - **What changed.** A room's satellites are its **Satellites** tab now:
@@ -180,14 +331,15 @@ a way that would otherwise get reported as a bug.
 
 - **What changed.** Plugin SDK **1.20.0** adds `sdk.speech.interim(ctx,
   text)`: a plugin's handler can say one short line in the room ("Still
-  looking…") while it keeps working, the way the core says it is waking
-  its language model. Once per turn, voice turns only. "Play <song>" that
-  the library doesn't have and a streaming provider is searching for says
-  "Still looking…" when the search takes more than 3 seconds; the song
-  still plays.
+  looking…") while it keeps working, the way the core says "One moment."
+  while a model is slow. Once per turn, voice turns only, and never in
+  the turn's first 3 seconds (`sdk.speech.INTERIM_AFTER_SEC`): an earlier
+  call returns `False`. "Play <song>" that the library doesn't have and a
+  streaming provider is searching for says "Still looking…" when the
+  search takes more than 3 seconds; the song still plays.
 - **What to know.** Typed chat shows nothing for these lines. The
   `response_start` frame of such a line carries the handler that said it
-  as `matched_handler` (the core's notice stays `cold_start`).
+  as `matched_handler` (the core's own line says `interim`).
 
 ## 1.5.0 (unreleased) — Listen along on a phone
 

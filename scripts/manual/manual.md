@@ -273,7 +273,7 @@ household allows the internet.
 - "I'm set up for home commands" or "I can't look that up with AI turned
   off": AI chat and questions are off for your home. Commands still work.
   See [When AI is off](#node:ai-off).
-- "My question-answering model isn't installed yet": AI is on but its
+- "The AI for answering questions isn't installed yet": AI is on but its
   model hasn't been downloaded. An admin can download it in [Settings →
   Chat & AI → Models](#settings/models).
 - "My search helper isn't running": ask whoever set up Domovoi.
@@ -327,6 +327,9 @@ two-way call into a room.
 - "let everyone know I'm on my way" (typed in a chat, it is read back first)
 - "make an announcement" (Domovoi asks what to say)
 - "tell the kitchen dinner's ready"
+- "let Sam know dinner's ready" (said in the room where Sam was last
+  heard; the reply names Sam, never the room)
+- "tell everyone a joke" (Domovoi asks first, and needs AI features on)
 - "drop in on the kitchen"
 - "hang up"
 - "any messages"
@@ -2547,6 +2550,10 @@ among them, and each opens its part of Health.
   the incident, once you know why it happened. **behind the scenes** shows
   what is watched, with **check now** and **rebuild the music player
   image**.
+- *(admin)* **Recent problems** lists the newest warnings and errors the
+  server logged since it last started, with **copy**. They are kept in
+  memory only, so a restart empties the list. Read a copy before you post
+  it: it can name rooms and plugins.
 - An admin sees every detail. A shared screen, and other devices (as set
   by **Problems on Home** in [Settings → System →
   Advanced](#settings/advanced), under **show the settings**), may see
@@ -2629,8 +2636,9 @@ off](#node:ai-off).
 - **Something needs attention on Home**: it opens [Health](#node:health).
 - **A room doesn't answer**: see [Your rooms](#node:rooms).
 - **Every satellite is offline**: see [Restarting](#node:restart).
-- **"Just a moment, I'm waking up my language model"**: normal once after
-  a restart.
+- **"One moment" or "Just a moment, I'm getting ready"**: the answer is
+  taking a few seconds to start. Normal now and then, and once after a
+  restart.
 - **"I'm set up for home commands"**: AI chat and questions are off. See
   [When AI is off](#node:ai-off).
 - **The dashboard looks old after an update**: reload the page once.

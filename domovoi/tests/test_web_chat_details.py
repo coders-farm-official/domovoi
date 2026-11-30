@@ -58,7 +58,7 @@ CASES = {
         "role": "assistant", "error": "whatever the server said", "model": "qwen2.5vl:7b",
         "stats": {"model_role": "vision", "error_code": "vision_model_missing"}}]},
     "err_live": {"call": "errorView", "args": [{
-        "role": "assistant", "error": "Domovoi couldn't reach its language model.",
+        "role": "assistant", "error": "Domovoi couldn't reach its AI.",
         "error_code": "model_unreachable"}]},
     "err_missing": {"call": "errorView", "args": [{
         "role": "assistant", "error": "The model m isn't installed.", "stats": {"error_code": "model_missing"}}]},
@@ -106,6 +106,24 @@ CASES.update({
     "up_no_body": {"call": "uploadRefusalText", "args": [415, None]},
     "up_500": {"call": "uploadRefusalText", "args": [500, None]},
     "up_other_code": {"call": "uploadRefusalText", "args": [409, {"detail": "x", "code": "something_else"}]},
+})
+# A send that failed (2026-11-29: the owner's chat showed "500 Internal
+# Server Error: Internal Server Error" in red). data.js's error object:
+# {message, status, detail (the parsed body)}.
+CASES.update({
+    "send_500": {"call": "sendFailureText", "args": [{
+        "message": "500 Internal Server Error: Internal Server Error", "status": 500}]},
+    "send_502_json": {"call": "sendFailureText", "args": [{
+        "message": "502 Bad Gateway: {}", "status": 502, "detail": {"detail": "upstream gone"}}]},
+    "send_network": {"call": "sendFailureText", "args": [{"message": "Failed to fetch"}]},
+    "send_refused": {"call": "sendFailureText", "args": [{
+        "message": "409 Conflict: …", "status": 409, "detail": {"detail": "This reply was already answered."}}]},
+    "send_refused_raw": {"call": "sendFailureText", "args": [{
+        "message": "400 Bad Request", "status": 400, "detail": {"detail": "400 Bad Request"}}]},
+    "send_nothing": {"call": "sendFailureText", "args": [None]},
+    "send_text": {"call": "SEND_FAILED_TEXT"},
+    "err_raw_row": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "500 Internal Server Error: Internal Server Error"}]},
 })
 
 
@@ -213,11 +231,24 @@ def test_coded_errors_read_plainly(out) -> None:
         "code": "vision_model_missing", "models": True,
     }
     assert out["err_live"] == {
-        "text": "Domovoi couldn't reach its language model.", "code": "model_unreachable", "models": False,
+        "text": "Domovoi couldn't reach its AI.", "code": "model_unreachable", "models": False,
     }
     assert out["err_missing"]["models"] is True
     assert out["err_uncoded"] == {"text": "Failed to fetch", "code": None, "models": False}
     assert out["err_none"] is None
+
+
+def test_a_failed_send_is_one_plain_sentence(out) -> None:
+    import web.backend.api.chat as chat_api
+
+    plain = "Something went wrong. Try again."
+    assert out["send_text"] == plain == chat_api.CHAT_SEND_FAILED_TEXT
+    for case in ("send_500", "send_502_json", "send_network", "send_refused_raw", "send_nothing"):
+        assert out[case] == plain, case
+    # A refusal the server worded keeps its words.
+    assert out["send_refused"] == "This reply was already answered."
+    # A raw HTTP line already in a bubble reads plainly too.
+    assert out["err_raw_row"] == {"text": plain, "code": "send_failed", "models": False}
 
 
 def test_the_speaker_marker_reads_like_the_apps(out) -> None:

@@ -273,6 +273,16 @@ PROBLEMS = {"max": 200, "core": "unreachable", "lines": [
      "logger": "domovoi.mpd", "message": "kitchen player restarted"},
 ]}
 
+# A line said again is one line (2026-11-29): its count and when last.
+PROBLEMS_REPEAT = {"max": 200, "core": "ok", "lines": [
+    {"at": "2026-11-29T12:37:00.000+00:00", "process": "web", "level": "WARNING",
+     "logger": "plugins.noisy", "message": "feed slow", "count": 37,
+     "first_at": "2026-11-29T12:00:00.000+00:00", "last_at": "2026-11-29T12:37:00.000+00:00"},
+    {"at": "2026-11-29T12:30:00.000+00:00", "process": "core", "level": "ERROR",
+     "logger": "domovoi.mpd", "message": "kitchen player died", "count": 1,
+     "first_at": "2026-11-29T12:30:00.000+00:00", "last_at": "2026-11-29T12:30:00.000+00:00"},
+]}
+
 _PROBLEMS = r"""
   h.render(); await h.settle(); h.rerender(); await h.settle(); h.rerender();
   const card = h.find((e) => e.props && e.props['data-health-recent'] === 'card');
@@ -359,6 +369,11 @@ SCENARIOS: dict[str, dict] = {
         "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
         "setup": "navigator.clipboard = { writeText: async (t) => { globalThis.__copied = t; } };",
         "api": {**API_GREEN, "GET /api/health/recent-problems": PROBLEMS}, "script": _PROBLEMS,
+    },
+    "problems_repeat": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "setup": "navigator.clipboard = { writeText: async (t) => { globalThis.__copied = t; } };",
+        "api": {**API_GREEN, "GET /api/health/recent-problems": PROBLEMS_REPEAT}, "script": _PROBLEMS,
     },
     "problems_empty": {
         "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
@@ -614,6 +629,16 @@ def test_recent_problems_lists_both_processes_and_copies_them_as_text(driven) ->
         "2026-11-28T12:30:00.000+00:00 web ERROR web.backend.domovoi_client: admin GET /v1/admin/snapshot failed: refused\n"
         "2026-11-28T12:00:00.000+00:00 core WARNING domovoi.mpd: kitchen player restarted")
     assert "copied" in o["text"]
+
+
+def test_a_repeated_problem_shows_its_count_and_copies_it(driven) -> None:
+    o = driven["problems_repeat"]
+    assert o["rows"] == [["web", "WARNING"], ["core", "ERROR"]]
+    assert "×37, last " in o["text"] and "×1" not in o["text"]
+    assert o["copied"] == (
+        "2026-11-29T12:37:00.000+00:00 web WARNING plugins.noisy: feed slow"
+        " (×37 since 2026-11-29T12:00:00.000+00:00)\n"
+        "2026-11-29T12:30:00.000+00:00 core ERROR domovoi.mpd: kitchen player died")
 
 
 def test_recent_problems_says_nothing_to_show_and_offers_no_copy(driven) -> None:

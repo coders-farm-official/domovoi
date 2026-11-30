@@ -550,6 +550,31 @@ class PluginMigrationRunner:
         finally:
             await engine.dispose()
 
+    async def ledger(self, url: str | None = None) -> dict[int, str]:
+        """``{version: checksum}`` of every applied file on the (primary)
+        DB; empty when the schema or its ledger doesn't exist. The loader
+        reads it before a bundled copy takes over a zip install."""
+        engine = create_async_engine(
+            url or self.database_urls[0], poolclass=NullPool
+        )
+        try:
+            async with engine.connect() as conn:
+                raw = await conn.get_raw_connection()
+                driver = raw.driver_connection
+                row = await driver.fetchrow(
+                    "SELECT to_regclass($1)", f"{self.schema}.schema_history"
+                )
+                if row is None or row[0] is None:
+                    return {}
+                return {
+                    int(r["version"]): r["checksum"]
+                    for r in await driver.fetch(
+                        f'SELECT version, checksum FROM "{self.schema}".schema_history'
+                    )
+                }
+        finally:
+            await engine.dispose()
+
     async def drop_schema(
         self, url: str | None = None, *, only: list[str] | None = None
     ) -> None:

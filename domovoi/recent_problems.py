@@ -23,6 +23,12 @@ What it holds is what the log file holds, never more:
 
 Nothing is written to disk and a restart forgets it all. Pure memory and
 string work; a failure here never loses the record for the other handlers.
+
+A line said again is one line (2026-11-29: one plugin's warning every
+20-30 seconds was burying real errors): a record whose logger and message
+match a line already held counts on it (``count``), moves it to the newest
+place and updates its ``last_at`` (``at`` is ``last_at``; ``first_at`` is
+when it was first logged). :data:`MAX_LINES` counts distinct lines.
 """
 
 from __future__ import annotations
@@ -30,13 +36,13 @@ from __future__ import annotations
 import logging
 import threading
 import traceback
-from collections import deque
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
 from domovoi.log_privacy import scrub
 
-#: How many records each process keeps.
+#: How many distinct lines each process keeps.
 MAX_LINES = 200
 #: How long one line may be (the message with its exception line).
 LINE_MAX = 500
@@ -60,7 +66,8 @@ class ProblemBuffer(logging.Handler):
         super().__init__(level=logging.WARNING)
         self.capacity = capacity
         self.line_max = line_max
-        self._lines: deque[dict[str, str]] = deque(maxlen=capacity)
+        # (logger, message) -> the line, oldest first.
+        self._lines: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
         self._last: logging.LogRecord | None = None
         self._guard = threading.Lock()
 
@@ -94,15 +101,28 @@ class ProblemBuffer(logging.Handler):
                     return
                 self._last = record
             line = self.line_for(record)
+            key = (line["logger"], line["message"])
             with self._guard:
-                self._lines.append(line)
+                held = self._lines.get(key)
+                if held is not None:
+                    # Said again: counted on the line it already has.
+                    held["count"] += 1
+                    held["at"] = held["last_at"] = line["at"]
+                    held["level"] = line["level"]
+                    self._lines.move_to_end(key)
+                    return
+                self._lines[key] = {**line, "count": 1, "first_at": line["at"], "last_at": line["at"]}
+                while len(self._lines) > self.capacity:
+                    self._lines.popitem(last=False)
         except Exception:  # noqa: BLE001 — never lose the line for the file over this
             pass
 
-    def lines(self, limit: int | None = None) -> list[dict[str, str]]:
-        """Newest first; at most ``limit`` when given."""
+    def lines(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Newest first (by when last logged); at most ``limit`` when given.
+        Each: ``at`` (= ``last_at``), ``level``, ``logger``, ``message``,
+        ``count``, ``first_at``, ``last_at``."""
         with self._guard:
-            out = list(reversed(self._lines))
+            out = [dict(ln) for ln in reversed(self._lines.values())]
         return out[:limit] if limit is not None and limit >= 0 else out
 
     def clear(self) -> None:
@@ -128,7 +148,17 @@ def install(buffer: ProblemBuffer | None = None) -> ProblemBuffer:
 
 
 def payload(limit: int | None = None, buffer: ProblemBuffer | None = None) -> dict[str, Any]:
-    """The route's answer: ``{"lines": [{at, level, logger, message}],
-    "max": N}``, newest first."""
+    """The route's answer: ``{"lines": [{at, level, logger, message, count,
+    first_at, last_at}], "max": N}``, newest first."""
     buf = buffer or BUFFER
     return {"lines": buf.lines(limit), "max": buf.capacity}
+
+
+def repeat_words(line: dict[str, Any]) -> str:
+    """What Copy and the report add after a line said more than once:
+    " (×37 since <first_at>)"; "" for a line said once."""
+    count = line.get("count")
+    if not isinstance(count, int) or count < 2:
+        return ""
+    first = line.get("first_at")
+    return f" (×{count} since {first})" if isinstance(first, str) and first else f" (×{count})"
