@@ -196,6 +196,13 @@ class Debouncer:
                 continue
             if row["class"] == TAMPER:
                 continue
+            if row.get("kind") == ADOPTED_KIND:
+                # An adoption to look at (G2): open until an admin
+                # acknowledges it, then closed at the next check.
+                if row.get("acknowledged_at") is not None:
+                    plan.to_resolve.append((iid, "recovered"))
+                    self.clean.pop(iid, None)
+                continue
             if key == DOCKER_KEY:
                 if det.daemon_ok:
                     self._count_clean(iid, plan, "recovered")
@@ -497,15 +504,21 @@ class ContainerGuard:
             return
         source = MPD_SOURCES[by]
         try:
+            verified = await asyncio.to_thread(built_from_verified_copy, by, tag_id)
+        except Exception:  # noqa: BLE001 — then it is flagged
+            verified = False
+        try:
             async with self.session_factory() as s:
                 await _move_baseline(s, tag_id, source, baseline)
                 await _note_vouched(s, tag_id, by, exp.mpd_prefix)
+                if not verified:
+                    await _flag_adoption(s, tag_id, source, baseline)
         except Exception as e:  # noqa: BLE001 — the database may be away
             # Root's record vouches whatever the database says: this check
             # doesn't report it, the next one records it.
             log.warning("container guard: rebuilt music player image not recorded yet: %s", e)
         _take_on(exp, tag_id, previous=baseline)
-        self.mpd_note = MPD_NOTES[by]
+        self.mpd_note = MPD_NOTES[by] + ("" if verified else _FLAGGED_NOTE)
         log.warning("container guard: music player image %s taken on (%s); it was %s",
                     tag_id[:19], source, baseline[:19])
 
@@ -1134,17 +1147,22 @@ async def note_mpd_image(image_id: str | None, *, built: bool) -> str:
                 by = "provision" if evidence == "provision" else "update"
                 await _move_baseline(s, image_id, MPD_SOURCES[by], previous)
                 await _note_vouched(s, image_id, by, _mpd_prefix_setting())
-                guard.mpd_note = MPD_NOTES[by]
+                verified = await asyncio.to_thread(built_from_verified_copy, by, image_id)
+                if not verified:
+                    await _flag_adoption(s, image_id, MPD_SOURCES[by], previous)
+                guard.mpd_note = MPD_NOTES[by] + ("" if verified else _FLAGGED_NOTE)
                 return by
             if evidence in ("finished", "in-flight"):
                 await _move_baseline(s, image_id, f"update-unit:{evidence}", previous)
-                guard.mpd_note = f"rebuilt by the update unit ({evidence}); adopted"
+                await _flag_adoption(s, image_id, f"update-unit:{evidence}", previous)
+                guard.mpd_note = f"rebuilt by the update unit ({evidence}); adopted" + _FLAGGED_NOTE
                 return "update"
             if evidence is not None:
                 await _move_baseline(s, image_id, f"unverified:{evidence}", previous)
+                await _flag_adoption(s, image_id, f"unverified:{evidence}", previous)
                 guard.mpd_note = (
                     "changed while the core was down; the update unit's record of the "
-                    f"run can't be read ({evidence}), so it was adopted unverified"
+                    f"run can't be read ({evidence}), so it was adopted unverified" + _FLAGGED_NOTE
                 )
                 log.warning("container guard: music player image %s adopted unverified (%s)",
                             image_id[:19], evidence)
@@ -1347,6 +1365,66 @@ def update_record_evidence(recorded_at: Any, image_id: str) -> bool:
     step writes right after the build, while the core is stopped: before
     any room's player can be created from the new image."""
     return _record_vouches(UPDATE_MPD_RECORD, "update", recorded_at, image_id)
+
+
+# ─── adoptions an admin should look at (security review round 7, G2) ─────
+#
+# A root-owned record says which root run built an image; it doesn't say
+# what that run built it FROM. Until the update unit and the installer
+# build from root's verified copy of the commit, the service user could
+# have edited Dockerfile.mpd in the working tree the build read. So an
+# adoption is quiet only when the record says the build input was the
+# verified copy (``"input": "verified-copy"``, provision.sh since round 7);
+# every other adoption (a record without it, the update unit's run record,
+# an unverified one) takes the image on as before AND opens an amber
+# failure incident, ``kind`` "adopted", that stays open until an admin
+# acknowledges it. It never freezes anything.
+ADOPTED_KIND = "adopted"
+VERIFIED_INPUT = "verified-copy"
+
+
+def built_from_verified_copy(by: str, image_id: str) -> bool:
+    """Blocking. Whether root's record of ``by``'s build (``provision`` or
+    ``update``) names exactly ``image_id`` and says it was built from root's
+    verified copy of the commit."""
+    where = {"provision": PROVISION_MPD_RECORD, "update": UPDATE_MPD_RECORD}.get(by)
+    if where is None:
+        return False
+    doc = _read_root_record(where)
+    return doc is not None and doc.get("image_id") == image_id and doc.get("input") == VERIFIED_INPUT
+
+
+def adoption_finding(image_id: str, how: str, previous: str | None) -> Finding:
+    """The amber incident an adoption opens when nothing says the image was
+    built from a verified copy (see above)."""
+    from domovoi.container_guard.model import SEVERITY_WARN
+
+    return Finding(
+        key=f"failure:mpd-adopted:{image_id}",
+        cls=FAILURE,
+        kind=ADOPTED_KIND,
+        severity=SEVERITY_WARN,
+        container=None,
+        owner="core",
+        label="the music player image",
+        summary=(
+            f"The music player image was rebuilt and taken on as Domovoi's ({how}), but not "
+            "from a verified copy of Domovoi's code. Check that nobody changed "
+            "domovoi/Dockerfile.mpd by hand (docs/CONTAINER_GUARD.md), then acknowledge."
+        ),
+        expected={"image_id": previous},
+        found={"image_id": image_id, "adopted": how},
+    )
+
+
+async def _flag_adoption(s: Any, image_id: str, how: str, previous: str | None) -> None:
+    iid, created = await store.open_incident(s, adoption_finding(image_id, how, previous))
+    if created:
+        log.warning("container guard: incident #%s: music player image %s taken on (%s) "
+                    "without a verified build input; flagged for an admin", iid, image_id[:19], how)
+
+
+_FLAGGED_NOTE = "; flagged for an admin to check (not built from a verified copy)"
 
 
 def vouched_rebuild(recorded_at: Any, image_id: str) -> str | None:

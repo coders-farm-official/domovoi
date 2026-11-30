@@ -128,9 +128,11 @@ die() { log "$*"; exit 1; }
 # huge pack can't fill root's disk or hold the update for its whole 30 min.
 
 # What root runs, installs or hands to Docker: scripts/linux, the doc whose
-# Ollama pin provision.sh reads, and the compose file the update starts the
-# search helper from.
-VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml)
+# Ollama pin provision.sh reads, the compose file the update starts the
+# search helper from (and provision.sh takes the Postgres pin from), and
+# the music player's Dockerfile provision.sh builds it from (it COPYs
+# nothing, so the file is the whole build input).
+VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml domovoi/Dockerfile.mpd)
 VX_FETCH_TIMEOUT=${VX_FETCH_TIMEOUT:-900}
 VX_FETCH_MAX_KB=${VX_FETCH_MAX_KB:-2097152}
 VX_SKIP=scripts/linux/tests/

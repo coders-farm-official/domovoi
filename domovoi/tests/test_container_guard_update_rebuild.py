@@ -199,8 +199,17 @@ async def _checks(guard, clock, n=4):
 
 
 async def _open():
+    """The open incidents but the amber "image to check" an adoption opens
+    when nothing says the build read a verified copy (round 7, G2: the
+    update unit's record doesn't yet; test_update_rebuild_then_a_new_room_
+    is_not_reported checks it)."""
     async with session_scope() as s:
-        return await store.open_incidents(s)
+        return [r for r in await store.open_incidents(s) if r["kind"] != cg_engine.ADOPTED_KIND]
+
+
+async def _adopted():
+    async with session_scope() as s:
+        return [r for r in await store.open_incidents(s) if r["kind"] == cg_engine.ADOPTED_KIND]
 
 
 async def _baseline():
@@ -230,6 +239,13 @@ async def test_update_rebuild_then_a_new_room_is_not_reported(guard_env, records
     assert guard.status["findings"] == []
     assert await _baseline() == (NEW, "update-unit:record", OLD)
     assert "update unit" in (guard.mpd_note or "")
+    # Taken on, nothing frozen, but flagged for an admin (G2): the update
+    # unit builds from the working tree until it records a verified copy.
+    (flag,) = await _adopted()
+    assert (flag["class"], flag["severity"], flag["incident_key"]) == (
+        "failure", "warn", f"failure:mpd-adopted:{NEW}")
+    async with session_scope() as s:
+        assert await store.frozen_by(s) == []
     # The kitchen, on Domovoi's previous build, waits to be recreated: not
     # tampering. Once it is, nothing changes either.
     docker.view = _view(NEW, ("kitchen", NEW), ("dining-room", NEW))
@@ -291,11 +307,12 @@ async def test_an_installer_rebuild_with_the_core_running_and_a_new_room(guard_e
     await _seed_baseline()
     records["provision"].write_text(json.dumps({
         "by": "provision", "image_id": NEW, "tag": TAG, "dockerfile_sha256": "f" * 64,
-        "built_at": "2026-10-25T01:12:31Z"}), encoding="utf-8")
+        "input": "verified-copy", "built_at": "2026-10-25T01:12:31Z"}), encoding="utf-8")
     expected["set"] = _expected("dining-room")
     docker.view = _view(NEW, ("dining-room", NEW))
     await _checks(guard, clock)
     assert await _open() == []
+    assert await _adopted() == [], "built from the verified copy: quiet"
     assert await _baseline() == (NEW, "provision", None), "no room on the old build to exempt"
 
 

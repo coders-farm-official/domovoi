@@ -375,11 +375,120 @@ def test_t2_needs_the_compose_stack_to_be_ours() -> None:
 
 # ─── the CLI's output ─────────────────────────────────────────────────────
 
+def _ps_row(cid, names, project="", service="", state="running") -> str:
+    return json.dumps({"id": cid, "names": names, "project": project, "service": service, "state": state})
+
+
 def test_parse_ps_reads_names_and_compose_labels() -> None:
-    out = "abc\tdomovoi-postgres\tdomovoi\tpostgres\trunning\ndef\t/x,y\t\t\texited\n\n"
+    out = "\n".join([
+        _ps_row("a" * 64, "domovoi-postgres", "domovoi", "postgres"),
+        _ps_row("d" * 64, "/x,y", state="exited"),
+        "", "",
+    ])
     listed = parse_ps(out)
     assert listed["domovoi-postgres"].compose_service == "postgres"
+    assert listed["domovoi-postgres"].id == "a" * 64
     assert listed["x"].state == "exited"
+
+
+def test_ps_format_writes_every_field_as_json() -> None:
+    # R7-RUNTIME-1: the compose labels are the image author's text; each
+    # field goes through Docker's own json encoding, never raw.
+    from domovoi.container_guard.docker_cli import _PS_FORMAT
+
+    assert "\t" not in _PS_FORMAT
+    assert _PS_FORMAT.count("{{json ") == 5
+    assert '{{json (.Label "com.docker.compose.project")}}' in _PS_FORMAT
+    assert '{{json (.Label "com.docker.compose.service")}}' in _PS_FORMAT
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r", "\x0c", "\x0b", "\x1c", "\x85", " ", " ", "\t"])
+def test_a_label_with_a_line_break_cannot_forge_a_row(sep) -> None:
+    # The forgery a raw label used to allow: a fake row for the database
+    # with a made-up id, and an "id" that is a docker option.
+    forged = f"x{sep}{'e' * 64}\tdomovoi-postgres\tdomovoi\tpostgres\trunning{sep}--format={{{{json .}}}}\tz"
+    out = "\n".join([
+        _ps_row("a" * 64, "domovoi-postgres", "domovoi", "postgres"),
+        _ps_row("b" * 64, "evil", forged, forged),
+    ])
+    listed = parse_ps(out)
+    assert set(listed) == {"domovoi-postgres", "evil"}
+    assert listed["domovoi-postgres"].id == "a" * 64
+    assert listed["evil"].compose_project == forged.strip()
+
+
+@pytest.mark.parametrize("row", [
+    {"id": "--format={{json .}}", "names": "domovoi-postgres"},
+    {"id": "-s", "names": "domovoi-postgres"},
+    {"id": "ABC" * 10, "names": "domovoi-postgres"},
+    {"id": "a" * 64, "names": "../bad name"},
+    {"id": "a" * 64, "names": 7},
+    {"id": 7, "names": "domovoi-postgres"},
+    ["a" * 64, "domovoi-postgres"],
+])
+def test_parse_ps_drops_a_row_that_isn_t_docker_s_shape(row) -> None:
+    assert parse_ps(json.dumps(row)) == {}
+    assert parse_ps("not json\n") == {}
+
+
+async def test_inspect_gets_a_double_dash_and_a_non_list_answer_is_no_data(monkeypatch) -> None:
+    from domovoi.container_guard.docker_cli import DockerCli
+
+    cli = DockerCli()
+    calls = []
+    answer = {"inspect": '{"Id": "x"}\n{"Id": "y"}'}
+
+    async def fake_call(args):
+        calls.append(args)
+        if args[0] == "ps":
+            return 0, _ps_row("a" * 64, "domovoi-postgres", "domovoi", "postgres") + "\n", ""
+        if args[0] == "inspect":
+            return 0, answer["inspect"], ""
+        return 0, "", ""
+
+    monkeypatch.setattr(cli, "_call", fake_call)
+    monkeypatch.setattr("shutil.which", lambda exe: "docker")
+    v = await cli.observe(claim=lambda c: True, image_refs=("domovoi-mpd:latest",))
+    assert ["inspect", "--type", "container", "--", "a" * 64] in calls
+    # One object per line (a ``--format`` slipped in) is not "no containers".
+    assert v.ok is False
+    answer["inspect"] = "[]"
+    calls.clear()
+    v = await cli.observe(claim=lambda c: True, image_refs=("domovoi-mpd:latest",))
+    assert v.ok is True
+    assert ["image", "inspect", "--format", "{{.Id}}", "--", "domovoi-mpd:latest"] in calls
+
+
+async def test_the_decoder_prefix_is_inspected_through_a_real_claimer(monkeypatch) -> None:
+    # R7-RUNTIME-2: a stray container under the decoder prefix must reach
+    # detect with its inspect data, or the T2 rule never fires.
+    from domovoi.container_guard.docker_cli import DockerCli
+    from domovoi.container_guard.model import DECODER_CONTAINER_PREFIX
+
+    stray = f"{DECODER_CONTAINER_PREFIX}games-7"
+    exp = ExpectedSet(mpd_prefix="domovoi-mpd-", compose_project=None)
+    claim = Claimer(exp.claimed_names(), compose_project=exp.compose_project, prefixes=exp.prefixes())
+    cli = DockerCli()
+    inspected: list[list[str]] = []
+
+    async def fake_call(args):
+        if args[0] == "ps":
+            return 0, _ps_row("f" * 64, stray) + "\n", ""
+        if args[0] == "inspect":
+            inspected.append(args)
+            return 0, json.dumps([{
+                "Id": "f" * 64, "Name": "/" + stray, "Image": D_OTHER,
+                "State": {"Status": "running", "Running": True},
+                "Config": {"Image": "whatever:1"},
+            }]), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(cli, "_call", fake_call)
+    monkeypatch.setattr("shutil.which", lambda exe: "docker")
+    v = await cli.observe(claim=claim)
+    assert inspected and stray in v.containers
+    det = run(exp, v)
+    assert [(f.cls, f.container) for f in det.findings] == [(TAMPER, stray)]
 
 
 def test_parse_inspect_reads_what_the_rules_need() -> None:
@@ -396,6 +505,67 @@ def test_parse_inspect_reads_what_the_rules_need() -> None:
         "domovoi-postgres", True, 2, "healthy", D_PG)
     assert o.security() == []
     assert parse_inspect("not json") == []
+
+
+def _inspected(host=None, mounts=()) -> Observed:
+    doc = [{
+        "Id": "c" * 64, "Name": "/domovoi-mpd-x", "Image": D_PG,
+        "State": {"Status": "running", "Running": True},
+        "Config": {"Image": "domovoi-mpd:latest"},
+        "HostConfig": {"NetworkMode": "bridge", "IpcMode": "private", **(host or {})},
+        "Mounts": [{"Type": t, "Source": s, "Destination": "/x"} for t, s in mounts],
+    }]
+    (o,) = parse_inspect(json.dumps(doc))
+    return o
+
+
+@pytest.mark.parametrize("host, mounts, word", [
+    ({"CapAdd": ["SYS_ADMIN"]}, (), "added_capabilities"),
+    ({"Devices": [{"PathOnHost": "/dev/sda", "PathInContainer": "/dev/sda"}]}, (), "devices"),
+    ({"SecurityOpt": ["seccomp=unconfined"]}, (), "unconfined"),
+    ({"SecurityOpt": ["apparmor:unconfined"]}, (), "unconfined"),
+    ({"SecurityOpt": ["systempaths=unconfined"]}, (), "unconfined"),
+    ({"PidMode": "host"}, (), "host_pid"),
+    ({"IpcMode": "host"}, (), "host_ipc"),
+    ({"UTSMode": "host"}, (), "host_uts"),
+    ({"UsernsMode": "host"}, (), "host_userns"),
+    ({}, (("bind", "/run"),), "docker_socket"),
+    ({}, (("bind", "/var/run"),), "docker_socket"),
+    ({}, (("bind", "/run/docker"),), "docker_socket"),
+    ({}, (("bind", "/var/run/docker.sock"),), "docker_socket"),
+    ({}, (("bind", "/etc"),), "system_mount"),
+    ({}, (("bind", "/etc/shadow"),), "system_mount"),
+    ({}, (("bind", "/proc"),), "system_mount"),
+    ({}, (("bind", "/sys/kernel"),), "system_mount"),
+    ({}, (("bind", "/var/lib/docker"),), "system_mount"),
+    ({}, (("bind", "//etc/../etc/"),), "system_mount"),
+])
+def test_t3_reads_every_root_equivalent_setting(host, mounts, word) -> None:
+    # MAINREV G4 / R7-RUNTIME-7: T3 used to read five settings only.
+    assert word in _inspected(host, mounts).security()
+
+
+@pytest.mark.parametrize("host, mounts", [
+    ({"SecurityOpt": ["no-new-privileges"], "CapDrop": ["ALL"], "IpcMode": "none"}, ()),
+    ({"SecurityOpt": ["no-new-privileges:true", "seccomp=/etc/seccomp.json"]}, ()),
+    ({"CapAdd": None, "Devices": None, "SecurityOpt": None}, ()),
+    # A named volume lives under /var/lib/docker: not a bind of it.
+    ({}, (("volume", "/var/lib/docker/volumes/domovoi-pgdata/_data"),)),
+    # Docker Desktop shows a Windows folder under /run/desktop/mnt/host.
+    ({}, (("bind", "/run/desktop/mnt/host/e/Music"),)),
+    ({}, (("bind", "/run/user/1000/thing"),)),
+    ({}, (("bind", "/etc/localtime"), ("bind", "/etc/timezone"), ("bind", "/home/alex/Music"))),
+    ({}, (("bind", "/etcetera"),)),
+])
+def test_t3_leaves_ordinary_settings_alone(host, mounts) -> None:
+    assert _inspected(host, mounts).security() == []
+
+
+def test_t3_new_words_are_allowances_with_plain_words() -> None:
+    from domovoi.container_guard.detect import _SECURITY_WORDS
+    from domovoi.container_guard.model import ALLOWANCES
+
+    assert set(_SECURITY_WORDS) == ALLOWANCES
 
 
 def test_the_claimer_inspects_only_what_is_domovoi_s() -> None:

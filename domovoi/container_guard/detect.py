@@ -357,6 +357,13 @@ _SECURITY_WORDS = {
     "host_pid": "the host's processes",
     "docker_socket": "the Docker socket",
     "root_mount": "the host's whole disk",
+    "system_mount": "a host system folder",
+    "added_capabilities": "added capabilities",
+    "devices": "host devices",
+    "unconfined": "its confinement turned off",
+    "host_ipc": "the host's shared memory",
+    "host_uts": "the host's name",
+    "host_userns": "the host's user namespace",
 }
 
 

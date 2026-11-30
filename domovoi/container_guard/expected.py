@@ -38,6 +38,7 @@ from domovoi.container_guard import holds
 from domovoi.container_guard.compose import ComposeService
 from domovoi.container_guard.model import (
     ALLOWANCES,
+    DECODER_CONTAINER_PREFIX,
     KNOWN,
     ONESHOT,
     RUNNING,
@@ -112,7 +113,12 @@ class ExpectedSet:
         return frozenset(self.containers) | self.plugin_names
 
     def prefixes(self) -> tuple[str, ...]:
-        return (self.mpd_prefix,) if self.mpd_prefix else ()
+        # The decoder prefix is always inspected: any running container
+        # under it that is not an expected slot is tampering
+        # (docs/CONTAINER_GUARD.md), and detect can only say so with the
+        # container's inspect data.
+        mpd = (self.mpd_prefix,) if self.mpd_prefix else ()
+        return (*mpd, DECODER_CONTAINER_PREFIX)
 
     def image_refs(self) -> tuple[str, ...]:
         return (self.mpd_tag_ref,) if self.mpd_tag_ref else ()
@@ -374,6 +380,79 @@ def needs_docker(manifest: dict[str, Any] | None) -> bool:
 
 # (slug, container id) -> monotonic time the plugin first said "busy"
 _BUSY_SINCE: dict[tuple[str, str], float] = {}
+# (slug, container id) -> monotonic time it last stopped saying "busy". The
+# busy clock above starts over only once the plugin has said "not busy"
+# for PLUGIN_BUSY_QUIET_SEC in a row: a plugin that answers busy on every
+# other check can't restart its 30 minutes each time (security review
+# round 7, MAINREV G3 / R7-RUNTIME-6). Meanwhile the guard judges the
+# container at every check where it isn't busy.
+_NOT_BUSY_SINCE: dict[tuple[str, str], float] = {}
+PLUGIN_BUSY_QUIET_SEC = 5 * 60.0
+
+
+def _plugin_image_ok(ref: Any, declared: str) -> bool:
+    """A resolver's ``image`` / ``pulling`` held to the manifest's rules: an
+    image reference (the manifest's own pattern) of the repository the
+    manifest declares, at any tag or digest (the plugin chooses the tag)."""
+    from domovoi.container_guard.model import ref_repository
+    from domovoi.plugins_runtime.manifest import _IMAGE_REF_RE
+
+    return (
+        isinstance(ref, str) and bool(_IMAGE_REF_RE.match(ref))
+        and ref_repository(ref) == ref_repository(declared)
+    )
+
+
+def _plugin_name_ok(name: Any) -> bool:
+    """A resolver's ``name`` held to the manifest's rules: a Docker
+    container name that none of the core's own containers use."""
+    from domovoi.container_guard.model import (
+        CONTAINER_NAME_RE,
+        RESERVED_CONTAINER_NAMES,
+        RESERVED_CONTAINER_PREFIXES,
+    )
+
+    return (
+        isinstance(name, str) and bool(CONTAINER_NAME_RE.match(name))
+        and name not in RESERVED_CONTAINER_NAMES
+        and not name.startswith(RESERVED_CONTAINER_PREFIXES)
+    )
+
+
+_REPORT_WARNED: set[tuple[str, str, str, str]] = set()
+
+
+def _warn_report(slug: str, decl: "DeclaredContainer", what: str, value: Any, used: str) -> None:
+    """Logged once per plugin, container and value (the guard asks every
+    30 seconds)."""
+    mark = (slug, decl.id, what, str(value)[:200])
+    if mark in _REPORT_WARNED:
+        return
+    if len(_REPORT_WARNED) > 256:
+        _REPORT_WARNED.clear()
+    _REPORT_WARNED.add(mark)
+    log.warning("container guard: plugin %s reported the %s %r for %s, which its manifest "
+                "doesn't allow; the manifest's %s is used", slug, what, str(value)[:120], decl.id, used)
+
+
+def checked_report(slug: str, decl: "DeclaredContainer", reported: Any) -> tuple[str, str, Any]:
+    """``(name, image, pulling)`` a resolver reported, each held to the
+    manifest's rules and falling back to the manifest's value (``pulling``
+    to None) when it fails them (logged). What the plugin says at run time
+    can never name a core container, a reserved prefix or another
+    repository than the one the install screen showed (MAINREV G3)."""
+    name = getattr(reported, "name", None) or decl.name
+    image = getattr(reported, "image", None) or decl.image
+    pulling = getattr(reported, "pulling", None)
+    if not _plugin_name_ok(name):
+        _warn_report(slug, decl, "container name", name, decl.name)
+        name = decl.name
+    if not _plugin_image_ok(image, decl.image):
+        _warn_report(slug, decl, "image", image, decl.image)
+        image = decl.image
+    if pulling is not None and not _plugin_image_ok(pulling, decl.image):
+        pulling = None
+    return name, image, pulling
 # (slug, container id) -> monotonic time its resolver started failing
 _FAILING_SINCE: dict[tuple[str, str], float] = {}
 
@@ -436,9 +515,9 @@ def plugin_expectation(
         rstate = getattr(reported, "state", RUNNING)
         if rstate == "unmanaged":
             _BUSY_SINCE.pop(key, None)
+            _NOT_BUSY_SINCE.pop(key, None)
             return None
-        name = getattr(reported, "name", None) or decl.name
-        image = getattr(reported, "image", None) or decl.image
+        name, image, _ = checked_report(slug, decl, reported)
         state = STOPPED if rstate == "stopped" else RUNNING
         busy = bool(getattr(reported, "busy", False))
         reason = getattr(reported, "reason", None)
@@ -448,11 +527,15 @@ def plugin_expectation(
     if resolver_failed:
         hold = hold or f"the {plugin_name} plugin couldn't say what it expects"
     if busy:
+        _NOT_BUSY_SINCE.pop(key, None)
         since = _BUSY_SINCE.setdefault(key, now)
         if now - since < PLUGIN_BUSY_MAX_SEC or (image_pulling and now - since < PLUGIN_PULL_MAX_SEC):
             hold = hold or reason or f"the {plugin_name} plugin is working on it"
-    else:
-        _BUSY_SINCE.pop(key, None)
+    elif key in _BUSY_SINCE:
+        quiet = _NOT_BUSY_SINCE.setdefault(key, now)
+        if now - quiet >= PLUGIN_BUSY_QUIET_SEC:
+            _BUSY_SINCE.pop(key, None)
+            _NOT_BUSY_SINCE.pop(key, None)
     return Expected(
         name=name,
         owner=f"plugin:{slug}",
@@ -540,7 +623,8 @@ async def plugin_expectations(
             ):
                 # The image it is moving to (SDK 1.5 ``pulling``), else
                 # the one it reports: still absent means still pulling.
-                ref = getattr(reported, "pulling", None) or getattr(reported, "image", None) or d.image
+                _, image, pulling_ref = checked_report(row.slug, d, reported)
+                ref = pulling_ref or image
                 try:
                     pulling = (await image_present(ref)) is False
                 except Exception:  # noqa: BLE001 — can't tell: the cap applies

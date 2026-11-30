@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from sqlalchemy import text
 
 from domovoi import admin_auth
@@ -285,6 +286,49 @@ async def test_freeze_fails_open_without_the_table(monkeypatch) -> None:
 
     freeze.forget()
     assert await freeze.frozen_incidents(broken) == []
+    assert freeze.last_read_ok() is False
+    # An admin route (it needs the database for its own credential check)
+    # goes on; an open channel served from disk refuses (R7-RUNTIME-3).
+    await freeze.require_unfrozen("update_pull", session_scope=broken)
+    with pytest.raises(HTTPException) as e:
+        await freeze.require_unfrozen("satellite_channel", session_scope=broken, public=True)
+    assert e.value.status_code == 423
+    assert e.value.detail["error"]["code"] == freeze.CODE
+    freeze.forget()
+
+
+async def test_an_unreadable_freeze_keeps_the_last_known_freeze_on(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
+
+    open_rows = [{"id": 12, "summary": "something ran", "opened_at": None}]
+    state = {"broken": False}
+
+    @asynccontextmanager
+    async def scope():
+        if state["broken"]:
+            raise RuntimeError("connection refused")
+        yield object()
+
+    async def frozen_by(_s):
+        return open_rows
+
+    monkeypatch.setattr(freeze.store, "frozen_by", frozen_by)
+    freeze.forget()
+    assert await freeze.frozen_incidents(scope) == open_rows
+    state["broken"] = True
+    freeze._cache = None  # past the 2 s cache
+    assert await freeze.frozen_incidents(scope) == open_rows
+    assert freeze.last_read_ok() is False
+    for public in (False, True):
+        with pytest.raises(HTTPException) as e:
+            await freeze.require_unfrozen("android_app", session_scope=scope, public=public)
+        assert e.value.status_code == 423
+    # Readable again and nothing open: everything goes through.
+    state["broken"] = False
+    open_rows.clear()
+    freeze._cache = None
+    await freeze.require_unfrozen("satellite_channel", session_scope=scope, public=True)
+    assert freeze.last_read_ok() is True
     freeze.forget()
 
 

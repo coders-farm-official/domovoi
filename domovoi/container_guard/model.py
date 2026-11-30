@@ -36,7 +36,42 @@ STATES = frozenset({RUNNING, STOPPED, ONESHOT, KNOWN})
 # Security-relevant settings no Domovoi container has unless its
 # declaration allows them (tamper rule T3). The vocabulary plugins use in
 # a [[containers]] entry's ``allow`` list.
-ALLOWANCES = frozenset({"privileged", "host_network", "host_pid", "docker_socket", "root_mount"})
+ALLOWANCES = frozenset({
+    "privileged", "host_network", "host_pid", "docker_socket", "root_mount",
+    # Security review round 7 (MAINREV G4 / R7-RUNTIME-7): the other
+    # root-equivalent settings. Added capabilities, devices, seccomp /
+    # AppArmor / system paths unconfined, the host's IPC, UTS and user
+    # namespaces, and a bind mount of a host system folder (/etc, /proc,
+    # /sys, /var/lib/docker).
+    "added_capabilities", "devices", "unconfined", "host_ipc", "host_uts", "host_userns",
+    "system_mount",
+})
+
+# Bind-mount sources that hand over the Docker socket under another name:
+# the folders that hold it.
+_SOCKET_FOLDERS = ("/run", "/var/run")
+_SOCKET_FOLDER_PREFIXES = ("/run/docker", "/var/run/docker")
+# Host system folders: a bind mount of one, or of anything under it, is
+# "system_mount". Two read-only conveniences many images take are not.
+_SYSTEM_FOLDERS = ("/etc", "/proc", "/sys", "/var/lib/docker")
+_SYSTEM_FILES_OK = frozenset({"/etc/localtime", "/etc/timezone"})
+# SecurityOpt entries that turn a confinement off ("seccomp=unconfined",
+# or the older "seccomp:unconfined").
+_UNCONFINED_OPTS = frozenset({"seccomp", "apparmor", "systempaths"})
+
+
+def _host_path(source: str) -> str:
+    """A bind source as a normalized POSIX path ("" when it isn't one)."""
+    import posixpath
+
+    raw = (source or "").strip().replace("\\", "/")
+    if not raw.startswith("/"):
+        return ""
+    return posixpath.normpath("/" + raw.lstrip("/"))
+
+
+def _under(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder + "/")
 
 # Container names the core's own containers use: a plugin may not declare
 # them (domovoi/plugins_runtime/manifest.py). The compose services'
@@ -214,6 +249,14 @@ class Observed:
     mounts: tuple[tuple[str, str], ...] = ()   # (source, destination)
     restart_policy: str = ""       # HostConfig.RestartPolicy.Name ("unless-stopped", "no", ...)
     labels: dict[str, str] = field(default_factory=dict, hash=False, compare=False)
+    # HostConfig's other root-equivalent settings (security review round 7).
+    cap_add: tuple[str, ...] = ()
+    devices: tuple[str, ...] = ()       # host paths of HostConfig.Devices
+    security_opt: tuple[str, ...] = ()
+    ipc_mode: str = ""
+    uts_mode: str = ""
+    userns_mode: str = ""
+    binds: tuple[str, ...] = ()         # sources of the "bind" mounts only
 
     def security(self) -> list[str]:
         """The security-relevant settings this container runs with, in the
@@ -225,7 +268,7 @@ class Observed:
             out.append("host_network")
         if (self.pid_mode or "").lower() == "host":
             out.append("host_pid")
-        socket = root = False
+        socket = root = system = False
         for source, dest in self.mounts:
             src = (source or "").strip().replace("\\", "/").lower()
             dst = (dest or "").strip().replace("\\", "/").lower()
@@ -233,10 +276,33 @@ class Observed:
                 socket = True
             if is_host_root(source):
                 root = True
+        for source in self.binds:
+            path = _host_path(source)
+            if not path:
+                continue
+            if path in _SOCKET_FOLDERS or any(_under(path, p) for p in _SOCKET_FOLDER_PREFIXES):
+                socket = True
+            if path not in _SYSTEM_FILES_OK and any(_under(path, f) for f in _SYSTEM_FOLDERS):
+                system = True
         if socket:
             out.append("docker_socket")
         if root:
             out.append("root_mount")
+        if system:
+            out.append("system_mount")
+        if any(str(c).strip() for c in self.cap_add):
+            out.append("added_capabilities")
+        if any(str(d).strip() for d in self.devices):
+            out.append("devices")
+        for opt in self.security_opt:
+            name, sep, value = str(opt).replace(":", "=", 1).partition("=")
+            if sep and name.strip().lower() in _UNCONFINED_OPTS and value.strip().lower() == "unconfined":
+                out.append("unconfined")
+                break
+        for word, mode in (("host_ipc", self.ipc_mode), ("host_uts", self.uts_mode),
+                           ("host_userns", self.userns_mode)):
+            if (mode or "").strip().lower() == "host":
+                out.append(word)
         return out
 
     def brief(self) -> dict[str, Any]:

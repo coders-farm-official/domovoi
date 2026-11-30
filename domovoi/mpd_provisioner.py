@@ -204,7 +204,7 @@ async def _control_port_host_ip(name: str) -> str | None:
 
 
 async def _start_container(name: str) -> None:
-    rc, _, err = await _run_docker("start", name, timeout=30.0)
+    rc, _, err = await _run_docker("start", "--", name, timeout=30.0)
     if rc != 0:
         raise RuntimeError(f"docker start {name}: {err.strip()[:200]}")
 
@@ -1049,9 +1049,9 @@ def reset_self_heal() -> None:
 async def frozen_by() -> str | None:
     """Why the self-heal must not start anything right now, in words, or
     None: an open tamper incident (``"incident #12"``), or a freeze state
-    that can't be read. Fails CLOSED, unlike the HTTP freeze
-    (container_guard/freeze.py), which fails open because every frozen
-    operation needs the database anyway: a start needs only Docker."""
+    that can't be read. Fails CLOSED, as the HTTP freeze does for the open
+    channels (container_guard/freeze.py): a start needs only Docker, not
+    the database."""
     try:
         from domovoi.container_guard import store
         from domovoi.db.session import session_scope
@@ -1082,7 +1082,7 @@ async def _inspect_room(target: str) -> Any | None:
     there."""
     from domovoi.container_guard.docker_cli import parse_inspect
 
-    rc, out, _ = await _run_docker("inspect", target, timeout=10.0)
+    rc, out, _ = await _run_docker("inspect", "--type", "container", "--", target, timeout=10.0)
     if rc != 0:
         return None
     found = parse_inspect(out)

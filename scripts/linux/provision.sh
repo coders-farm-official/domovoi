@@ -2304,9 +2304,11 @@ do_media() {
 # huge pack can't fill root's disk or hold the update for its whole 30 min.
 
 # What root runs, installs or hands to Docker: scripts/linux, the doc whose
-# Ollama pin provision.sh reads, and the compose file the update starts the
-# search helper from.
-VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml)
+# Ollama pin provision.sh reads, the compose file the update starts the
+# search helper from (and provision.sh takes the Postgres pin from), and
+# the music player's Dockerfile provision.sh builds it from (it COPYs
+# nothing, so the file is the whole build input).
+VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml domovoi/Dockerfile.mpd)
 VX_FETCH_TIMEOUT=${VX_FETCH_TIMEOUT:-900}
 VX_FETCH_MAX_KB=${VX_FETCH_MAX_KB:-2097152}
 VX_SKIP=scripts/linux/tests/
@@ -5540,7 +5542,7 @@ mpd_record_field() {
 mpd_build_reason() {
   if [ -z "$1" ]; then echo "$(mpd_tag) is not there"; return 0; fi
   if [ "$(mpd_record_field image_id)" = "$1" ] \
-    && [ "$(mpd_record_field dockerfile_sha256)" != "$(file_sig "$CHECKOUT/domovoi/Dockerfile.mpd")" ]; then
+    && [ "$(mpd_record_field dockerfile_sha256)" != "$(file_sig "$(src_file domovoi/Dockerfile.mpd)")" ]; then
     echo "Dockerfile.mpd changed since this script built $(mpd_tag)"; return 0
   fi
   return 1
@@ -5586,17 +5588,22 @@ built_image_id() {
   [ "$built" = "$id" ] || [ "$built" = "$conf" ] || return 1
   printf '%s\n' "$id"
 }
-# write_mpd_record IMAGE_ID: MPD_RECORD for the image just built, by rename
-# from a temp file beside it (root's, 0644; the core reads it).
+# write_mpd_record IMAGE_ID [INPUT]: MPD_RECORD for the image just built, by
+# rename from a temp file beside it (root's, 0644; the core reads it).
+# INPUT "verified-copy": built from root's verified copy of the commit (the
+# container guard then takes the image on quietly); without it (an image
+# loaded from an offline kit, or a run with no verified copy) the guard
+# takes it on and flags it for an admin to check (MAINREV G2).
 write_mpd_record() {
-  local tmp=$MPD_RECORD.tmp
+  local tmp=$MPD_RECORD.tmp input=${2-}
   [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]] || die "docker build of $(mpd_tag) left no image ID (got '$1')"
   {
     printf '{\n'
     printf '  "by": "provision",\n'
     printf '  "image_id": "%s",\n' "$1"
     printf '  "tag": %s,\n' "$(json_str "$(mpd_tag)")"
-    printf '  "dockerfile_sha256": "%s",\n' "$(file_sig "$CHECKOUT/domovoi/Dockerfile.mpd")"
+    printf '  "dockerfile_sha256": "%s",\n' "$(file_sig "$(src_file domovoi/Dockerfile.mpd)")"
+    if [ "$input" = verified-copy ]; then printf '  "input": "verified-copy",\n'; fi
     printf '  "built_at": "%s"\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf '}\n'
   } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$MPD_RECORD" || die "could not write $MPD_RECORD"
@@ -5717,7 +5724,7 @@ kit_mpd_image() {
   printf '%s' "$loaded"
 }
 do_images() {
-  local tag cur new why built iiddir
+  local tag cur new why built iiddir ctx input
   # Pulled here rather than at domovoi-db's first start, where the download
   # would have no progress and the start step would wait on it.
   if kit; then
@@ -5762,7 +5769,15 @@ do_images() {
   # by root (read_iid) and checked against root's own look at the tag
   # before it is recorded.
   iiddir=$(as_svc mktemp -d) || die "could not make a temporary directory as $SVC_USER"
-  if ! (cd "$CHECKOUT/domovoi" && as_svc docker build --progress=plain --iidfile "$iiddir/iid" -t "$tag" -f "$CHECKOUT/domovoi/Dockerfile.mpd" "$CHECKOUT/domovoi"); then
+  # Built from root's verified copy of the commit (security review round 7,
+  # MAINREV P2), never the checkout's working tree: the service user can
+  # edit that, and root's record below vouches for the image to the
+  # container guard. The copy is root's, 0755/0644, so the service user's
+  # CLI can read it to send the build context. Before there is a copy (a
+  # dry run, a checkout with no .git) src_file names the checkout's file.
+  ctx=$(dirname "$(src_file domovoi/Dockerfile.mpd)")
+  if [ -n "$SRC" ]; then input=verified-copy; else input=""; fi
+  if ! (cd "$ctx" && as_svc docker build --progress=plain --iidfile "$iiddir/iid" -t "$tag" -f "$ctx/Dockerfile.mpd" "$ctx"); then
     as_svc rm -rf -- "$iiddir" || true
     die "docker build of $tag failed"
   fi
@@ -5771,7 +5786,7 @@ do_images() {
   check_images || die "the database images or $tag are not there after the pull and build"
   if new=$(built_image_id "$built"); then
     # Recorded before anything else, so a core that starts now finds it.
-    write_mpd_record "$new"
+    write_mpd_record "$new" "$input"
   else
     # Never a record of an image this run can't vouch for, nor a stale
     # one: the container guard will report the new image, for an admin.
@@ -6346,14 +6361,32 @@ db_failed() { systemctl is-failed --quiet domovoi-db.service 2>/dev/null; }
 # It never held data (no database in it); a volume with a database, or a
 # first start still running, is left alone. Only while domovoi-db is not
 # running; never fatal (a failed start then says why).
+#
+# The image that reads the volume is the Postgres pin of the verified
+# copy's compose file, tag@sha256 (pinned_pg_image), never the working
+# tree's compose file or an existing container's image: the service user
+# controls both, and what the probe prints decides whether root removes
+# the household's database volume (security review round 7, MAINREV P1).
 repair_half_made_db() {
   local f out img
   systemctl is-active --quiet domovoi-db.service 2>/dev/null && return 0
   f=$(src_file scripts/linux/db-half-made.sh)
   [ -f "$f" ] || return 0
-  img=$(compose_refs 2>/dev/null | grep -m 1 '^postgres[:@]' || true)
+  img=$(pinned_pg_image)
   out=$(DOMOVOI_PG_IMAGE="$img" bash "$f" --repair 2>&1) || warn "the database volume check failed: $(printf '%s' "$out" | tail -n 1)"
   [ -z "$out" ] || printf '%s\n' "$out" | while IFS= read -r l; do log "$l"; done
+}
+# pinned_pg_image: the postgres image the verified copy's compose file pins,
+# exactly name:tag@sha256:<64 hex>, read by root from root's copy; nothing
+# when there is no such line (db-half-made.sh then can't tell, and removes
+# nothing).
+pinned_pg_image() {
+  local f ref
+  f=$(src_file domovoi/docker-compose.yml)
+  [ -f "$f" ] || return 0
+  ref=$(sed -n 's/^[[:space:]]*image:[[:space:]]*"\{0,1\}\(postgres:[^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$f" | head -n 1)
+  if [[ $ref =~ ^postgres:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then printf '%s' "$ref"; fi
+  return 0
 }
 # A failed domovoi-db in the failure message, with the reason in one line
 # (Setup shows that message).

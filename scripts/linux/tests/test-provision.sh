@@ -70,6 +70,9 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 harness_parse_args "$@"
 SCRIPT=$(cd "$HERE/.." && pwd)/provision.sh
 REAL_REPO=$(cd "$HERE/../../.." && pwd)
+# The fixture checkout's Postgres pin (its compose file), as the shim's
+# `compose config --images` prints it.
+FIXTURE_PG_IMAGE="postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d"
 WORK=$(mktemp -d)
 KEEP_WORK=${KEEP_WORK:-0}
 cleanup() { if [ "$KEEP_WORK" = 1 ]; then echo "work dir kept: $WORK"; else rm -rf "$WORK"; fi; }
@@ -267,8 +270,10 @@ LOCK
   printf '[project]\nname = "domovoi"\n' >"$o/pyproject.toml"
   printf 'FROM debian:bookworm-slim\n' >"$o/domovoi/Dockerfile.mpd"
   # The search helper's entry as it is since 2026-10-22 (read-only); the
-  # owner_* cases make an older checkout's.
-  printf 'services:\n  searxng:\n    volumes:\n      - ./searxng:/etc/searxng:ro\n' >"$o/domovoi/docker-compose.yml"
+  # owner_* cases make an older checkout's. The Postgres pin is what the
+  # half-made volume check reads the volume with.
+  printf 'services:\n  postgres:\n    image: %s\n  searxng:\n    volumes:\n      - ./searxng:/etc/searxng:ro\n' \
+    "$FIXTURE_PG_IMAGE" >"$o/domovoi/docker-compose.yml"
   printf 'OLLAMA_URL=http://localhost:11434\nWHISPER_MODEL=large-v3\nMPD_HTTP_BASE=auto\n# MUSIC_DIR=\n' >"$o/domovoi/.env.example"
   git -C "$o" add -A && git -C "$o" commit -q -m "fixture A"
   FIXTURE_A=$(git -C "$o" rev-parse HEAD)
@@ -1765,7 +1770,12 @@ case_full_run_wsl() {
   check "no phone-app warning" not_said "The phone app couldn't be downloaded"
   # images, search helper
   check "database images pulled as compose pins them" called "docker compose pull postgres flyway"
-  check "MPD image built as the core does" called " -t domovoi-mpd:latest -f $CHECKOUT/domovoi/Dockerfile.mpd $CHECKOUT/domovoi"
+  # From root's verified copy of the commit, never the working tree
+  # (security review round 7, MAINREV P2).
+  local mpd_ctx; mpd_ctx="$ROOT/run/domovoi-provision/$(git -C "$CHECKOUT" rev-parse HEAD)/domovoi"
+  check "MPD image built from the verified copy" called " -t domovoi-mpd:latest -f $mpd_ctx/Dockerfile.mpd $mpd_ctx"
+  check "not from the working tree" not_called "-f $CHECKOUT/domovoi/Dockerfile.mpd"
+  check "its record says so" has_line "$ROOT/var/lib/domovoi-provision/mpd-image.json" '  "input": "verified-copy",'
   check "with its progress, and an iidfile" called "docker build --progress=plain --iidfile "
   check "the build's progress in the log" said "load build definition from Dockerfile.mpd (shim)"
   check "search helper up (always)" called "docker compose up -d --no-deps searxng"
@@ -3705,7 +3715,31 @@ case_a_half_made_database_volume_is_made_again() {
   check "the volume removed" called "docker volume rm domovoi-pgdata"
   check "after the container" before "docker rm -f domovoi-postgres" "docker volume rm domovoi-pgdata"
   check "before the database starts" before "docker volume rm domovoi-pgdata" "systemctl start domovoi-db.service"
-  check "read with the container's image, no network, read-only" called "docker run --rm --network none --entrypoint sh -v domovoi-pgdata:/pgdata:ro sha256:0000pgimage"
+  # The verified copy's Postgres pin, never the container's image (the shim
+  # says it runs sha256:0000pgimage), and locked down (MAINREV P1).
+  check "read with the pinned image, locked down" called "docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 999:999 --entrypoint sh -v domovoi-pgdata:/pgdata:ro $FIXTURE_PG_IMAGE"
+  check "not the container's image" not_called "sha256:0000pgimage -c"
+  end_case
+}
+
+# MAINREV P1: the working tree's compose file is the service user's; a
+# Postgres pin edited there (or a tag without a digest) is never what the
+# volume is read with: the verified copy's pin is.
+case_a_half_made_check_ignores_the_working_tree_s_postgres_image() {
+  new_case a_half_made_check_ignores_the_working_tree_s_postgres_image
+  run_prov "${wsl_args[@]}" --skip-models
+  check "first run exit 0" eq "$RC" 0
+  # domovoi-db down, its volume half made, and the working tree's compose
+  # file naming another image.
+  rm -f "$STATE/active/domovoi-db.service"
+  echo 'exited|unhealthy|1|1' >"$STATE/pg-state"
+  printf '%s\n' "Skipping initialization" >"$STATE/pg-logs"
+  printf '%s\n' 1 4 5 "tablespaces 0" >"$STATE/pg-volume"
+  sed -i 's#^    image: postgres:.*#    image: evil/postgres:latest#' "$CHECKOUT/domovoi/docker-compose.yml"
+  check "the working tree names another image" grep -q 'evil/postgres' "$CHECKOUT/domovoi/docker-compose.yml"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "read with the committed pin" called "-v domovoi-pgdata:/pgdata:ro $FIXTURE_PG_IMAGE -c"
+  check "never the edited one" not_called "evil/postgres"
   end_case
 }
 
@@ -6331,6 +6365,7 @@ CASES=(
   case_a_failed_database_without_a_container_says_so
   case_a_database_still_starting_is_named
   case_a_half_made_database_volume_is_made_again
+  case_a_half_made_check_ignores_the_working_tree_s_postgres_image
   case_a_database_volume_with_data_is_left_alone
   case_a_first_start_still_running_is_left_alone
   case_a_half_made_volume_with_a_long_log_is_made_again
