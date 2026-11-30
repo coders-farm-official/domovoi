@@ -1249,6 +1249,14 @@ const useApiList = (path, { eventTypes = [], pickItems = (x) => x, quiet = false
   // `quietRead`: THIS read opens no prompt even when the hook's do (the
   // re-read after a credential change).
   const load = React.useCallback(async (quietRead) => {
+    // No path (a read made only for the admin, say): nothing is asked and
+    // the list is empty, as useApiObject does.
+    if (!path) {
+      setItems([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     const sentUnder = _credentialVersion();
     let data; let failed = null;
     try { data = await apiGet(path, { quiet: quiet || quietRead === true }); }

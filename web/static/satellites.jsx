@@ -5072,10 +5072,13 @@ const SatellitesPage = ({ embedded = false } = {}) => {
     if (wasDown.current && !coreDown) refresh();   // back: the live state again
     wasDown.current = coreDown;
   }, [coreDown, refresh]);
-  const { items: approvals, refresh: refreshApprovals } = useApiList('/api/satellites/approvals');
   // Rooms and the satellites in them (1.5.0); a household read, the
-  // changes on it are the admin's.
+  // changes on it are the admin's. The admin-only reads below (approvals,
+  // join problems, the SD card's) are made for the admin alone: a paired
+  // household browser opening Rooms sees the room list and no sign-in
+  // prompt (SAT-19).
   const adminIn = useAdminSignedIn();
+  const { items: approvals, refresh: refreshApprovals } = useApiList(adminIn ? '/api/satellites/approvals' : null);
   const { data: roomsDoc, refresh: refreshRoomsDoc } = useApiObject('/api/rooms', { quiet: true });
   const roomList = (roomsDoc && Array.isArray(roomsDoc.rooms)) ? roomsDoc.rooms : [];
   const mergeOffers = (roomsDoc && Array.isArray(roomsDoc.merge_offers)) ? roomsDoc.merge_offers : [];
@@ -5091,7 +5094,7 @@ const SatellitesPage = ({ embedded = false } = {}) => {
   // Why a room couldn't join, when only the server knows (a dialled
   // address it can't prove is its own, a room paired with another device):
   // otherwise the room's ring just stays red. Admin read, like approvals.
-  const { data: joinDoc, refresh: refreshJoin } = useApiObject('/api/satellites/join-problems', { quiet: true });
+  const { data: joinDoc, refresh: refreshJoin } = useApiObject(adminIn ? '/api/satellites/join-problems' : null, { quiet: true });
   const joinProblems = (joinDoc && Array.isArray(joinDoc.problems)) ? joinDoc.problems : [];
   const [approvalBusy, setApprovalBusy] = React.useState('');
   // {room_id, tone, text} — the refusal that belongs beside THAT room's
@@ -5101,9 +5104,10 @@ const SatellitesPage = ({ embedded = false } = {}) => {
   // The satellite retries on its own, so this list settles without a push
   // channel; poll while the page is open.
   React.useEffect(() => {
+    if (!adminIn) return undefined;
     const t = setInterval(() => { refreshApprovals(); refreshJoin(); }, 5000);
     return () => clearInterval(t);
-  }, [refreshApprovals, refreshJoin]);
+  }, [adminIn, refreshApprovals, refreshJoin]);
 
   const decide = async (a, action, code, roomChoice) => {
     if (action === 'reject' && !await askConfirm(
@@ -5298,9 +5302,9 @@ const SatellitesPage = ({ embedded = false } = {}) => {
                        : onMac
                        ? "build the card's files below, copy them onto the card in Finder (the zip's README.txt has the steps), then set the room up from a phone"
                        : "plug a room device into this machine's USB port to adopt it — or set one up by hand"}
-                     action={<Button icon="disc-3" onClick={() => window.openPrepareMediaCard()}>
+                     action={adminIn ? <Button icon="disc-3" onClick={() => window.openPrepareMediaCard()}>
                        prepare a room's SD card
-                     </Button>}/></Card>
+                     </Button> : null}/></Card>
       ) : labels.length === 0 ? (
         grid(cardRows)
       ) : (
@@ -5330,7 +5334,8 @@ const SatellitesPage = ({ embedded = false } = {}) => {
 
       <MusicGroupsCard sats={sats} fire={fire}/>
 
-      <PrepareMediaCard fire={fire}/>
+      {/* The admin's: its reads (/api/satellites/media/*) are admin-only. */}
+      {adminIn && <PrepareMediaCard fire={fire}/>}
 
       <SpareDeviceCard fire={fire} target={spareTarget}/>
 
