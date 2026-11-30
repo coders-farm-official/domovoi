@@ -65,6 +65,9 @@ public enum DeviceKeyRoutes {
         "/api/music/play-playlist",
         "/api/music/play-track",
         "/api/music/play-tracks",
+        // The admin password sign-in: the session is bound to the phone its
+        // key proves (core-0189, V090).
+        "/api/auth/login",
     ]
 
     public static func carries(_ path: String) -> Bool {

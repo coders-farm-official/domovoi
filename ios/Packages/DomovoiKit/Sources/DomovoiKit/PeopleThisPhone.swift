@@ -76,7 +76,7 @@ public func claimHere(
             await shell.ownerChangedByTheHouse(previous: .some(had), registerAgain: true)
         } else if answer.adminEnded {
             // `"admin_ended": true` without a change of person to clear.
-            await shell.container.admin.signOut()
+            await shell.container.admin.ownerChanged()
             shell.personIdentityMayHaveMoved()
         }
         // "This is me": the moment to offer chat from away (core-0092).

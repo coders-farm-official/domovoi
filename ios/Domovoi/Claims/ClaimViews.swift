@@ -163,13 +163,14 @@ struct ClaimNoticesView: View {
     }
 
     private func card(_ row: ClaimApproverRow) -> some View {
-        let adminOnly = row.adminOnly
+        // An admin_only replacement: only a live admin may say yes.
+        let yesOffered = claims.offersYes(row)
         let detail: String? = row.replacesKey
-            ? (adminOnly ? ClaimStrings.adminOnly : ClaimStrings.typeTheCodeToSayYes)
+            ? (yesOffered ? ClaimStrings.typeTheCodeToSayYes : ClaimStrings.adminOnly)
             : row.matchCode.map(ClaimStrings.shouldShowCode)
         let busy = claims.answering == row.id
         return notice(text: ClaimStrings.approverCard(row, personName: claims.approverName), detail: detail, tone: nil) {
-            if !adminOnly {
+            if yesOffered {
                 Button(row.kind == "new_person" ? ClaimStrings.yesAddThem : ClaimStrings.yes) {
                     if row.replacesKey {
                         typed = ""

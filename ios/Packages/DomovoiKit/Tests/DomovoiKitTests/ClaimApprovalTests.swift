@@ -351,6 +351,60 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual(1, shell.claims.cards.count, "a wrong code took the card away")
     }
 
+    /// core-0185: a replacement of a key used in the last day (`admin_only`)
+    /// offers only No unless an admin is live here; a yes without one sends
+    /// nothing.
+    func testAnAdminOnlyReplacementOffersOnlyNoWithoutALiveAdmin() async {
+        let house = House()
+        house.on("GET /api/people/3/claim-requests", .json(#"[{"id":"cr_ffffffffffffffffffffffff","kind":"device_key","person_id":3,"asker_device_id":"ios-1x","asker_name":"Old iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":null,"replaces_key":true,"admin_only":true}]"#))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop() }
+        await shell.claims.refreshApprovals()
+        guard let row = shell.claims.cards.first else { return XCTFail("no card") }
+        XCTAssertFalse(shell.claims.adminLive)
+        XCTAssertFalse(shell.claims.offersYes(row))
+        XCTAssertEqual("Old iPhone (iPhone) asks for a new key as Alex's. Yes signs out the device called Old iPhone that uses this key now.",
+                       ClaimStrings.approverCard(row, personName: "Alex"))
+        await shell.claims.answer(row, yes: true, code: "1234")
+        XCTAssertEqual(0, house.count("POST /api/claim-requests/cr_ffffffffffffffffffffffff/answer"))
+        XCTAssertEqual(ClaimStrings.adminOnly, shell.claims.answerNote)
+        // No is always offered, and goes as this phone.
+        XCTAssertTrue(shell.claims.offersYes(ClaimApproverRow(id: "x", replacesKey: true, adminOnly: false)))
+    }
+
+    /// core-0185: a device-key yes for a phone whose person changed since it
+    /// asked is a 409; said plainly, and the card goes.
+    func testAYesForAPhoneThatChangedHandsIsSaidPlainly() async {
+        let house = House()
+        house.on("GET /api/people/3/claim-requests", .json(#"[{"id":"cr_gggggggggggggggggggggggg","kind":"device_key","person_id":3,"asker_device_id":"ios-2","asker_name":"Kim's iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":"5555","replaces_key":false,"admin_only":false}]"#))
+        house.on("POST /api/claim-requests/cr_gggggggggggggggggggggggg/answer",
+                 .json(#"{"detail":"this phone or browser's key or person changed since it asked: ask again","code":"claim_request_closed"}"#, status: 409))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop() }
+        await shell.claims.refreshApprovals()
+        guard let row = shell.claims.cards.first else { return XCTFail("no card") }
+        await shell.claims.answer(row, yes: true)
+        XCTAssertEqual(ClaimStrings.changedSinceAsked, shell.claims.answerNote)
+        XCTAssertTrue(shell.claims.cards.isEmpty)
+    }
+
+    /// core-0185: the phone that holds the key says "No, keep mine": a no,
+    /// proven by its own key.
+    func testTheKeyHolderCanSayNo() async {
+        let house = House()
+        house.on("POST /api/claim-requests/cr_3/answer", .json(#"{"id":"cr_3","status":"denied"}"#))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop() }
+        shell.claims.eventArrived(StateEvent(type: "device_key_replace_requested",
+            frame: #"{"type":"device_key_replace_requested","device_id":"ios-1","request_id":"cr_3"}"#))
+        XCTAssertEqual(["cr_3"], shell.claims.replaceAsks)
+        await shell.claims.refuseReplace("cr_3")
+        XCTAssertEqual("no", body("POST /api/claim-requests/cr_3/answer")?["answer"] as? String)
+        XCTAssertEqual(["device-key-AAAAAAAAAAAA"], house.keys("POST /api/claim-requests/cr_3/answer"))
+        XCTAssertTrue(shell.claims.replaceAsks.isEmpty)
+        XCTAssertEqual("No, keep mine", ClaimStrings.noKeepMine)
+    }
+
     /// A shared screen, or a phone without its device key, can't approve:
     /// nothing is read.
     func testAPhoneWithoutItsKeyReadsNoCards() async {

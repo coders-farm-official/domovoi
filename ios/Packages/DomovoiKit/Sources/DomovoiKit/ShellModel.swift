@@ -1115,7 +1115,7 @@ public final class ShellModel {
         _ = container.takePendingChatThread()
         heldPlayer?.clear()
         if clearingHadOwner {
-            await container.admin.signOut()
+            await container.admin.ownerChanged()
             personIdentityMayHaveMoved()
         }
         rebuildEpoch += 1

@@ -405,6 +405,10 @@ public enum ClaimStrings {
     public static let codeMismatch = "That isn't the code the phone shows."
     /// `409 claim_request_closed`, said plainly.
     public static let alreadyAnswered = "That ask was already answered, cancelled, or ran out of time."
+    /// `409 claim_request_closed` for a device-key yes when that phone's key
+    /// or person changed since it asked (the row is no longer the person's).
+    public static let changedSinceAsked =
+        "That phone's key or person changed since it asked, so nothing changed. It can ask again."
 
     // Someone asked, under this phone's id, for a new key.
     public static let replaceAsked = "Someone asked to replace this phone's key."
@@ -782,7 +786,7 @@ public final class ClaimModel {
         if let before, before.id != after?.id || row?.refreshFull == true {
             await shell.ownerChangedByTheHouse(previous: .some(before), registerAgain: true)
         } else if row?.adminEnded == true {
-            await shell.container.admin.signOut()
+            await shell.container.admin.ownerChanged()
             shell.personIdentityMayHaveMoved()
         }
         if after != nil {
@@ -916,9 +920,24 @@ public final class ClaimModel {
     /// The person the cards are for (their name).
     public var approverName: String? { approverPerson?.name }
 
+    /// Whether an admin is signed in on this phone now (a live session, not
+    /// only kept today): what an `admin_only` yes needs.
+    public var adminLive: Bool {
+        guard let shell else { return false }
+        if case .signedIn = shell.admin.state { return true }
+        return false
+    }
+
+    /// Whether the card offers Yes: an `admin_only` key replacement (that key
+    /// was used in the last day) only to a live admin; No always.
+    public func offersYes(_ row: ClaimApproverRow) -> Bool {
+        !row.adminOnly || adminLive
+    }
+
     /// Answer a card (`POST /api/claim-requests/{id}/answer`). A yes that
-    /// replaces a key carries the code typed. The first answer wins: a 409
-    /// says so plainly and the card goes; a wrong code keeps it.
+    /// replaces a key carries the code typed; an `admin_only` yes goes as the
+    /// live admin (its Bearer). The first answer wins: a 409 says so plainly
+    /// and the card goes; a wrong code keeps it.
     public func answer(_ row: ClaimApproverRow, yes: Bool, code: String? = nil) async {
         guard let shell, answering == nil else { return }
         answering = row.id
@@ -927,22 +946,39 @@ public final class ClaimModel {
         var object: [String: Any] = ["answer": yes ? "yes" : "no"]
         if yes, row.replacesKey { object["code"] = (code ?? "").trimmingCharacters(in: .whitespaces) }
         guard let body = try? JSONSerialization.data(withJSONObject: object) else { return }
-        do throws(DomovoiError) {
-            _ = try await shell.container.client.raw(
-                method: "POST", path: "/api/claim-requests/\(DeviceRegistry.pathEscaped(row.id))/answer",
-                body: body, onlyTo: shell.container.store.serverURL
-            )
+        let path = "/api/claim-requests/\(DeviceRegistry.pathEscaped(row.id))/answer"
+        let client = shell.container.client
+        do {
+            if yes, row.adminOnly {
+                // Only a live admin may say yes here (never the day's grant
+                // unasked): no session, no yes.
+                guard adminLive else {
+                    answerNote = ClaimStrings.adminOnly
+                    return
+                }
+                _ = try await shell.container.admin.call { headers, server in
+                    try await client.raw(method: "POST", path: path, body: body, headers: headers, onlyTo: server)
+                }
+            } else {
+                _ = try await client.raw(method: "POST", path: path, body: body, onlyTo: shell.container.store.serverURL)
+            }
             gone.insert(row.id)
+        } catch is AdminSession.NotSignedIn {
+            answerNote = ClaimStrings.adminOnly
+            return
         } catch {
-            let code = claimCode(error)
+            let failed = error as? DomovoiError
+            let code = failed.flatMap(claimCode)
             if code == "claim_code_mismatch" {
                 answerNote = ClaimStrings.codeMismatch
                 return
             }
-            if error.failure?.status == 409 {
-                answerNote = ClaimStrings.alreadyAnswered
+            if failed?.failure?.status == 409 {
+                let detail = failed.flatMap(claimDetail) ?? ""
+                answerNote = detail.contains("changed since it asked")
+                    ? ClaimStrings.changedSinceAsked : ClaimStrings.alreadyAnswered
             } else {
-                answerNote = claimDetail(error) ?? failureText("claim", error)
+                answerNote = failed.flatMap(claimDetail) ?? failed.map { failureText("claim", $0) } ?? ClaimStrings.noAnswer
             }
             gone.insert(row.id)
         }

@@ -43,11 +43,13 @@ and the core-signed identity answers.
   `NSAllowsLocalNetworking` plus exceptions for `.home.arpa`, `.lan`,
   `.internal` and `.home`, and the app enforces its own `CleartextPolicy` on
   top, because `NSAllowsLocalNetworking` admits public IP addresses too.
-- **Chat is answered by the home server only.** The phone does not offer
-  itself as a place to chat in this version, and Apple's on-device model is
-  not used (owner answer Q11, 2026-11-14: `AppleAssistantEngine` is compiled
-  but unreachable in a shipping build; `AssistantEngineHost`). The phone's own
-  chat comes back with a model file of our own.
+- **Chat is answered by the home server only** (and away chat). The phone
+  is never a place to chat in 1.0, on any iPhone, Apple Intelligence phones
+  included: one gate, `AssistantSupport.phoneChatOffered = false` (owner
+  decision 2026-11-30), which every phone-place check reads, a debug build's
+  fake engine included. Apple's model is not used either (owner answer Q11,
+  2026-11-14: `AppleAssistantEngine` is compiled but unreachable;
+  `AssistantEngineHost`).
 - **No speech-recognition permission.** Apple's speech recognition is not
   used, so that prompt never appears (`DomovoiAppTests` checks the key is
   absent).
@@ -152,13 +154,11 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   claiming the phone for someone else from People, the clear dialog or
   Settings' "This phone belongs to", "Start fresh") is warned first; a first
   claim of a nobody's phone is not. Kept: the listening-history outbox (each
-  row names its listener and is only sent, never shown), and the phone's own
-  on-device assistant chats, which belong to the phone. They are never
-  deleted unasked: when the person changing the owner is at the phone and
-  there are any, the warning goes on to ask "Keep" / "Delete" / "Cancel"
-  (Delete removes them for good once the change goes through; Cancel stops
-  the change). A change nobody at the phone made (the house's word, a
-  registration answer) always keeps them.
+  row names its listener and is only sent, never shown). The warning's
+  "Keep" / "Delete" / "Cancel" question about chats kept only on the phone
+  (`ShellModel.asksAboutPhoneChats`) is asked only when there are any, so it
+  never shows in 1.0, where the phone is never a place to chat; it is kept
+  for when it is. A change nobody at the phone made never deletes them.
 - **A reinstall starts away chat over.** Deleting the app leaves its
   Keychain items, so the first launch of an install (no mark in
   `UserDefaults`) wipes away chat's keys before anything reads them. The

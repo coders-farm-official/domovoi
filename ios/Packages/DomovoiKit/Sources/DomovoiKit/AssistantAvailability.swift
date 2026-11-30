@@ -64,12 +64,23 @@ public enum AssistantAvailability: Equatable, Sendable {
 /// model is on the phone) are different questions, as they are on Android.
 public enum AssistantSupport {
 
-    /// This install can start a chat on the phone: the system model is here
-    /// and ready. ``AssistantAvailability/checking`` answers **false** — a
-    /// chip that appears a moment after Chat opens is better than one that
+    /// **The one gate: the on-phone chat ("on this phone") is OFF on every
+    /// iPhone for 1.0** (owner decision 2026-11-30), Apple Intelligence
+    /// phones included, and whatever engine a build carries (a debug build's
+    /// fake one too). With it false the phone is never a place to chat: no
+    /// chip, no picker, no second list, no "truly private" note, no Chat tab
+    /// without a server. Chats on the home server and away chat are
+    /// unchanged. Turning it on is an owner decision; `AssistantEngineTests`
+    /// fails if it is.
+    public static let phoneChatOffered = false
+
+    /// This install can start a chat on the phone: the on-phone chat is
+    /// offered (``phoneChatOffered``) and the system model is here and
+    /// ready. ``AssistantAvailability/checking`` answers **false** — a chip
+    /// that appears a moment after Chat opens is better than one that
     /// appears and then has to be taken away.
     public static func phoneCanChat(_ availability: AssistantAvailability) -> Bool {
-        availability == .available
+        phoneChatOffered && availability == .available
     }
 
     /// `PlaceFacts.phoneEngine` (`ChatPlace.kt:160`).
@@ -87,6 +98,7 @@ public enum AssistantSupport {
     /// which is what ``assistantDefaultPlace(choices:lastUsed:serverHasModel:)``
     /// treats as "not known yet".
     public static func phoneReady(_ availability: AssistantAvailability) -> Bool? {
+        guard phoneChatOffered else { return false }
         switch availability {
         case .checking: return nil
         case .available: return true
