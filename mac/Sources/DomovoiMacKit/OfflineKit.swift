@@ -314,8 +314,12 @@ public final class KitSource {
     public let tier: Tier
     public var ai: Bool { report.ai }
 
-    init(root: URL, index: KitIndex, sums: [String: String], report: KitReport, models: [ModelPin], tier: Tier) {
+    /// The kit's folder, open (KitFolder): what is read is read below it.
+    public let folder: KitFolder
+
+    init(root: URL, folder: KitFolder, index: KitIndex, sums: [String: String], report: KitReport, models: [ModelPin], tier: Tier) {
         self.root = root
+        self.folder = folder
         self.index = index
         self.sums = sums
         self.report = report
@@ -336,7 +340,14 @@ public final class KitSource {
         let pieces = e.parts.isEmpty ? [KitIndex.Part(path: e.path, size: e.size, sha256: e.sha256)] : e.parts
         // The parts' sizes must add up to the file's before anything is read,
         // so nothing past the file's size (data()'s bound) is ever read.
-        guard e.size >= 0, pieces.allSatisfy({ $0.size >= 0 }), pieces.reduce(Int64(0), { $0 + $1.size }) == e.size else {
+        var sum: Int64 = 0
+        var overflow = false
+        for p in pieces where !overflow {
+            let (v, o) = sum.addingReportingOverflow(p.size)
+            sum = v
+            overflow = o || p.size < 0
+        }
+        guard e.size >= 0, !overflow, sum == e.size else {
             throw HelperError("This stick has a damaged file: \(path) (its parts don't add up to its size)." + KitNames.remake)
         }
         var whole = SHA256()
@@ -347,7 +358,7 @@ public final class KitSource {
             // blocking (a FIFO), of exactly the listed size, read no further
             // (R7-HOSTKIT-3): another account may have made this volume.
             let fd: Int32
-            do { fd = try KitRead.open(root: root, p.path, size: p.size) } catch {
+            do { fd = try KitRead.open(folder: folder.fd, p.path, size: p.size) } catch {
                 throw HelperError("This stick has a damaged file: \(p.path) (\(error)). Is the stick still plugged in?")
             }
             defer { close(fd) }
@@ -436,8 +447,15 @@ public enum KitRead {
     /// The open file `rel` below `root`, a plain file of `size` bytes (any
     /// size when nil).
     public static func open(root: URL, _ rel: String, size: Int64? = nil) throws -> Int32 {
+        guard let f = KitFolder(root) else { throw HelperError("the kit's folder can't be opened") }
+        return try open(folder: f.fd, rel, size: size)
+    }
+
+    /// The same below the kit's folder opened once (KitFolder): every file
+    /// is read from the folder that was checked (review delta item 3).
+    public static func open(folder: Int32, _ rel: String, size: Int64? = nil) throws -> Int32 {
         guard KitIndex.safePath(rel) else { throw HelperError("not a kit path") }
-        var cur = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        var cur = dup(folder)
         guard cur >= 0 else { throw HelperError("the kit's folder can't be opened") }
         let parts = rel.split(separator: "/").map(String.init)
         for (i, c) in parts.enumerated() {
@@ -454,9 +472,29 @@ public enum KitRead {
         return cur
     }
 
+    /// The folder `rel` below the kit's folder, opened one name at a time
+    /// with O_NOFOLLOW|O_DIRECTORY.
+    public static func openDir(folder: Int32, _ rel: String) throws -> Int32 {
+        guard KitIndex.safePath(rel) else { throw HelperError("not a kit path") }
+        var cur = dup(folder)
+        guard cur >= 0 else { throw HelperError("the kit's folder can't be opened") }
+        for c in rel.split(separator: "/") {
+            let next = openat(cur, String(c), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            close(cur)
+            guard next >= 0 else { throw HelperError("a link or not a folder on the way") }
+            cur = next
+        }
+        return cur
+    }
+
     /// A small kit file (at most `max` bytes), or nil.
     public static func small(root: URL, _ rel: String, max: Int) -> Data? {
-        guard let fd = try? open(root: root, rel) else { return nil }
+        guard let f = KitFolder(root) else { return nil }
+        return small(folder: f.fd, rel, max: max)
+    }
+
+    public static func small(folder: Int32, _ rel: String, max: Int) -> Data? {
+        guard let fd = try? open(folder: folder, rel) else { return nil }
         defer { close(fd) }
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_size <= max else { return nil }
@@ -469,6 +507,37 @@ public enum KitRead {
             out.append(contentsOf: buf[0..<n])
         }
         return out.count <= max ? out : nil
+    }
+}
+
+/// The kit's folder, opened once when it is checked (review delta item 3):
+/// everything the install reads from the kit is read below this descriptor,
+/// and before the VM is pointed at the kit's path the path must still be
+/// this folder (device and inode), so a stick swapped meanwhile is never
+/// shared into the VM.
+public final class KitFolder {
+    public let fd: Int32
+    public let path: String
+    public let device: dev_t
+    public let inode: ino_t
+
+    public init?(_ url: URL) {
+        let fd = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { close(fd); return nil }
+        self.fd = fd
+        self.path = url.path
+        device = st.st_dev
+        inode = st.st_ino
+    }
+
+    deinit { close(fd) }
+
+    /// Whether the path still names this folder.
+    public func stillThere() -> Bool {
+        var st = stat()
+        return stat(path, &st) == 0 && st.st_dev == device && st.st_ino == inode
     }
 }
 
@@ -523,14 +592,14 @@ public enum OfflineKit {
         var r = KitReport(root: root.path, volume: volumeRoot ? root.lastPathComponent : nil)
         func no(_ why: String) -> (KitReport, KitSource?) { r.problems.append(why); return (r, nil) }
         let fm = FileManager.default
-        guard fm.fileExists(atPath: root.appendingPathComponent(KitNames.kitJSON).path) else {
+        guard fm.fileExists(atPath: root.appendingPathComponent(KitNames.kitJSON).path), let folder = KitFolder(root) else {
             return no("There is no offline kit at \(root.path): no kit.json there. Choose the stick's top folder, the one with kit.json in it.")
         }
 
         // 1. The trust chain's files, against the stick's checksums.
         let sums: [String: String]
         do {
-            guard let d = KitRead.small(root: root, KitNames.sums, max: KitNames.maxSums) else {
+            guard let d = KitRead.small(folder: folder.fd, KitNames.sums, max: KitNames.maxSums) else {
                 throw HelperError("there is no \(KitNames.sums), or it isn't a plain file of a sensible size")
             }
             let t = String(decoding: d, as: UTF8.self)
@@ -541,7 +610,7 @@ public enum OfflineKit {
         var first: [String: Data] = [:]
         for p in [KitNames.kitJSON, KitNames.manifestPath, KitNames.manifestSigPath] {
             guard let listed = sums[p] else { return no("This stick has a damaged file: \(p) (\(KitNames.sums) doesn't list it)." + KitNames.remake) }
-            guard let d = KitRead.small(root: root, p, max: KitNames.maxKitJSON) else {
+            guard let d = KitRead.small(folder: folder.fd, p, max: KitNames.maxKitJSON) else {
                 return no("This stick has a damaged file: \(p) (missing)." + KitNames.remake)
             }
             guard hex(d) == listed else { return no("This stick has a damaged file: \(p)." + KitNames.remake) }
@@ -569,7 +638,7 @@ public enum OfflineKit {
         }
 
         // 2b. What is on the stick: no links, nothing unaccounted for.
-        let extra = unaccounted(root: root, index: k, volumeRoot: volumeRoot)
+        let extra = unaccounted(folder: folder.fd, index: k, volumeRoot: volumeRoot)
         if !extra.isEmpty {
             var s = extra.prefix(5).joined(separator: " ")
             if extra.count > 5 { s += " And \(extra.count - 5) more like these." }
@@ -684,7 +753,7 @@ public enum OfflineKit {
             }
         }
         guard r.ok else { return (r, nil) }
-        return (r, KitSource(root: root, index: k, sums: sums, report: r, models: models, tier: tier))
+        return (r, KitSource(root: root, folder: folder, index: k, sums: sums, report: r, models: models, tier: tier))
     }
 
     // ─── what is on the stick ──────────────────────────────────────────
@@ -708,7 +777,21 @@ public enum OfflineKit {
     /// leaves on a stick (.DS_Store, ._*, ...) is let be in any folder as
     /// plain files; its folders (.Spotlight-V100, .fseventsd, ...) only at a
     /// volume's top. Read-only.
+    ///
+    /// Walked below the kit's open folder (review delta item 5): each folder
+    /// opened O_NOFOLLOW|O_DIRECTORY and listed by its descriptor, each
+    /// entry looked at with fstatat(AT_SYMLINK_NOFOLLOW), so a folder
+    /// swapped for a link meanwhile is never listed; at most `maxFound`
+    /// findings and `maxEntries` entries.
+    public static let maxFound = 50
+    public static let maxEntries = 500_000
+
     public static func unaccounted(root: URL, index k: KitIndex, volumeRoot: Bool) -> [String] {
+        guard let f = KitFolder(root) else { return ["The kit's folder can't be read, so what is in it can't be checked."] }
+        return unaccounted(folder: f.fd, index: k, volumeRoot: volumeRoot)
+    }
+
+    public static func unaccounted(folder: Int32, index k: KitIndex, volumeRoot: Bool) -> [String] {
         let listed = k.stored.union([KitNames.kitJSON, KitNames.sums])
         var listedDirs = Set<String>()
         for p in listed { parents(p).forEach { listedDirs.insert($0) } }
@@ -716,18 +799,23 @@ public enum OfflineKit {
         var seenDirs: [String] = []
         var found: [String] = []
         var todo: [String] = [""]
-        let fm = FileManager.default
+        var seen = 0
         while let at = todo.popLast() {
-            let dir = at.isEmpty ? root : root.appendingPathComponent(at)
-            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else {
+            if found.count >= maxFound || seen >= maxEntries { break }
+            let dfd = at.isEmpty ? dup(folder) : (try? KitRead.openDir(folder: folder, at)) ?? -1
+            guard dfd >= 0, let names = RoleTree.namesOrNil(dfd) else {
+                if dfd >= 0 { close(dfd) }
                 found.append((at.isEmpty ? "The kit's folder" : shown(at) + "/") + " can't be read, so what is in it can't be checked.")
                 continue
             }
+            defer { close(dfd) }
+            seen += names.count
             var subdirs: [String] = []
             for name in names.sorted() {
+                if found.count >= maxFound { break }
                 let rel = at.isEmpty ? name : at + "/" + name
                 var st = stat()
-                guard lstat(dir.appendingPathComponent(name).path, &st) == 0 else { found.append(shown(rel) + " can't be read."); continue }
+                guard fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { found.append(shown(rel) + " can't be read."); continue }
                 let type = st.st_mode & S_IFMT
                 if type == S_IFLNK { found.append(shown(rel) + " is a link, which a kit never holds."); continue }
                 if type == S_IFDIR {
@@ -755,6 +843,9 @@ public enum OfflineKit {
         }
         for rel in seenDirs where !listedDirs.contains(rel) && !withFiles.contains(rel) {
             found.append(shown(rel) + "/ is not part of the kit (kit.json lists nothing in it).")
+        }
+        if found.count >= maxFound || seen >= maxEntries {
+            return Array(found.prefix(maxFound)) + ["And more: Setup stopped looking."]
         }
         return found
     }
@@ -835,7 +926,13 @@ public enum KitSetup {
         let root: URL
         switch request {
         case .off: return nil
-        case .path(let p): root = URL(fileURLWithPath: p, isDirectory: true)
+        case .path(let p):
+            root = URL(fileURLWithPath: p, isDirectory: true)
+            // A volume's top folder must be a device plugged in, as find()
+            // asks of the kits it finds (review delta item 3).
+            if root.standardizedFileURL.deletingLastPathComponent().path == KitNames.volumes.path, let why = KitDevice.problem(root) {
+                throw HelperError("The offline kit at \(p) is on \(why): Setup takes a kit only from a stick or drive plugged into this Mac.")
+            }
         case .auto:
             if let why = OfflineKit.several(volumes: volumes) {
                 if want.repair { log("note: " + why); return nil }

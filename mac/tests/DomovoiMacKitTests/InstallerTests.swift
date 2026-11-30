@@ -141,6 +141,18 @@ final class InstallerTests: XCTestCase {
         // The role account's own file copies (sudo -u ROLE env PATH=... cp|mv|rm -f -- ...).
         case "cp":
             let n = a.count, src = a[n - 2], dst = a[n - 1], fm = FileManager.default
+            // As the role account (the system install): it can write only in
+            // a folder that is already its own (review delta item 2).
+            if system {
+                var p = URL(fileURLWithPath: dst)
+                if !fm.fileExists(atPath: p.path) { p = p.deletingLastPathComponent() }
+                var own = false
+                while p.path != "/" && p.path.count > 1 {
+                    if fileOps.trees[p.path] == "_domovoi" || fileOps.owners[p.path] == "_domovoi" { own = true; break }
+                    p = p.deletingLastPathComponent()
+                }
+                if !own { return CommandResult(status: 1, stderr: "cp: \(dst): Permission denied") }
+            }
             if a.contains("-R") {
                 // BSD cp -R SRC/ DST: SRC's contents merged into DST.
                 XCTAssertTrue(src.hasSuffix("/"), "the contents, not the folder")

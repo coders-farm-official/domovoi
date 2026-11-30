@@ -496,12 +496,14 @@ public final class Installer {
                 try record(.init(kind: .tree, path: layout.ollamaModels.path, keep: .models, step: "ollama"))
                 try FileManager.default.createDirectory(at: layout.ollamaModels, withIntermediateDirectories: false)
             }
+            // The role account's before anything goes in: it copies the
+            // kit's models in itself (review delta item 2).
+            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
             if let kit = options.kit {
                 try copyKitModels(kit)
             } else {
                 try seedModelsIfEmpty()
             }
-            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
             excludeFromBackup(layout.ollamaModels)
             let logFile = layout.logs.appendingPathComponent("ollama.log")
             if !store.record.has(.file, path: logFile.path) && !FileManager.default.fileExists(atPath: logFile.path) {
@@ -689,7 +691,16 @@ public final class Installer {
         progress.log("copied the models in \(seed.path) (an APFS clone)")
     }
 
+    /// The offline kit's path must still be the folder that was checked
+    /// before the VM is pointed at it (review delta item 3): a stick swapped
+    /// since (another volume mounted at the same path) is never shared in.
+    func checkKitStillThere() throws {
+        guard let k = options.kit, !k.folder.stillThere() else { return }
+        throw HelperError("The offline kit at \(k.root.path) is not the one Setup checked (the stick was taken out or swapped). Plug the same stick in and run Setup again.")
+    }
+
     func stepVMConfig() throws -> String {
+        try checkKitStillThere()
         let pins = try pins()
         let dl = downloader(layout.cache)
         let image = try cacheFile(pins.ubuntuImage, dl)
@@ -718,6 +729,7 @@ public final class Installer {
     }
 
     func stepVMCreate() throws -> String {
+        try checkKitStillThere()
         if let s = try lima.status(Names.instance) { return "instance \(Names.instance) exists (\(s))" }
         try record(.init(kind: .limaInstance, label: Names.instance, keep: .data, step: "vm-create"))
         // Before the create: if it stops half-way, the next run still
@@ -769,6 +781,7 @@ public final class Installer {
         }
         // An existing VM (a repair) gets the kit's mount now; one an earlier
         // run left with a kit's mount loses it.
+        try checkKitStillThere()
         try syncKitMount(options.kit?.root.path)
         let plist = try vmPlist()
         try record(.init(kind: .launchdJob, path: layout.plist(Labels.vm).path, label: Labels.vm, domain: launchd.domain, keep: .program, step: "vm-start"))
@@ -800,13 +813,34 @@ public final class Installer {
         let files = [layout.limaHome.appendingPathComponent("\(Names.instance)/ha.stdout.log"),
                      layout.logs.appendingPathComponent("vm.log")]
         for f in files {
-            guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+            // The role account's files: read without following a link or
+            // blocking, the last 256 KB at most (review delta item 8).
+            guard let text = Self.tail(f.path, max: 256 << 10) else { continue }
             // The last status event decides (a restart writes new ones).
             if let last = text.split(separator: "\n").last(where: { $0.contains("\"status\":{") }) {
                 if last.contains("\"running\":true") && !last.contains("\"exiting\":true") { return true }
             }
         }
         return false
+    }
+
+    /// The end of the plain file at `path` (at most `max` bytes), opened
+    /// O_NOFOLLOW|O_NONBLOCK, as text; nil when it isn't a plain file.
+    static func tail(_ path: String, max: Int) -> String? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return nil }
+        if Int(st.st_size) > max { lseek(fd, off_t(Int(st.st_size) - max), SEEK_SET) }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 64 << 10)
+        while out.count < max {
+            let n = read(fd, &buf, min(buf.count, max - out.count))
+            if n <= 0 { break }
+            out.append(contentsOf: buf[0..<n])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     public func waitVM() throws -> String {

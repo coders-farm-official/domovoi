@@ -275,7 +275,13 @@ extension MediaACL {
     static func change(fd: Int32, uid: uid_t, add: Bool) throws {
         var uu: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         guard mbr_uid_to_uuid(uid, &uu) == 0 else { throw HelperError("no directory UUID for UID \(uid)") }
-        var acl: acl_t? = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) ?? acl_init(1)
+        // No access list yet (ENOENT): a new one; any other failure stops.
+        var acl: acl_t? = acl_get_fd_np(fd, ACL_TYPE_EXTENDED)
+        if acl == nil {
+            guard errno == ENOENT else { throw HelperError("can't read the access list: \(String(cString: strerror(errno)))") }
+            if !add { return }
+            acl = acl_init(1)
+        }
         guard acl != nil else { throw HelperError("can't make an access list: \(String(cString: strerror(errno)))") }
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
         // Explicit entries come first (canonical order): ours goes after them.
@@ -295,7 +301,8 @@ extension MediaACL {
             acl_free(q)
             if same { drop.append(e) }
         }
-        for e in drop where acl_delete_entry(acl, e) == 0 { explicit -= 1 }
+        // Last first, so an entry's position never shifts under the next.
+        for e in drop.reversed() where acl_delete_entry(acl, e) == 0 { explicit -= 1 }
         if !add {
             guard !drop.isEmpty else { return }
             guard acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0 else {

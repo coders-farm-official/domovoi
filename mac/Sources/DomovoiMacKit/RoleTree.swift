@@ -96,6 +96,14 @@ public enum RoleTree {
         }
     }
 
+    /// Every name in the open folder, or nil when it can't be listed.
+    static func namesOrNil(_ fd: Int32) -> [String]? {
+        let d = dup(fd)
+        guard d >= 0, let dir = fdopendir(d) else { if d >= 0 { close(d) }; return nil }
+        closedir(dir)
+        return names(fd)
+    }
+
     /// Every name in the open folder (never "." or "..").
     static func names(_ fd: Int32) -> [String] {
         let d = dup(fd)

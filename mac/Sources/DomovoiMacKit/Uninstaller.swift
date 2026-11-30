@@ -181,7 +181,11 @@ public final class Uninstaller {
                 }
             } else {
                 var st = stat()
-                if lstat(p, &st) == 0 { report.left.append("\(p) (no longer a plain folder: its access entry, if any, was left)") }
+                if lstat(p, &st) == 0 {
+                    // Still there, as something else: kept in the record (delta item 10).
+                    report.left.append("\(p) (no longer a plain folder: its access entry, if any, was left)")
+                    continue
+                }
             }
             store.forget(item)
             report.removed.append(item.name)
