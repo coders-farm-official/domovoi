@@ -150,6 +150,21 @@ final class AdminDeletesTests: XCTestCase {
         }
     }
 
+    /// R7-APP3-8: admin lapsed to kept, the block lists go.
+    @MainActor
+    func testForgetClearsTheBlockLists() async {
+        let fh = FhHouse()
+        fh.answer("GET", "/api/music/queue-blocks", #"[{"id":3,"device_name":"Tablet","room_id":null}]"#)
+        fh.answer("GET", "/api/files/device-blocks", "[]")
+        let zone = AdminDeletesModel(admin: await signedIn(fh))
+        await zone.loadBlocks(viaAct: false)
+        XCTAssertEqual([3], zone.queueBlocks?.map(\.id))
+        zone.forget()
+        XCTAssertNil(zone.queueBlocks)
+        XCTAssertNil(zone.filesBlocks)
+        XCTAssertNil(zone.problem)
+    }
+
     @MainActor
     func testWithoutAdminNothingIsSent() async {
         let fh = FhHouse()

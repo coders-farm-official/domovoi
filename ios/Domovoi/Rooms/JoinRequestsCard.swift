@@ -36,7 +36,8 @@ struct JoinRequestsCard: View {
             // Signed in: the list, now and every 15 s, while this is on
             // screen. `.task` ends with the view, which ends the poll.
             .task(id: live) {
-                guard live else { return }
+                // Lapsed to kept: the requests go (R7-APP3-8).
+                guard live else { joins?.forget(); return }
                 while !Task.isCancelled {
                     await joins?.load(viaAct: false)
                     try? await Task.sleep(nanoseconds: JoinApprovals.pollSeconds * 1_000_000_000)

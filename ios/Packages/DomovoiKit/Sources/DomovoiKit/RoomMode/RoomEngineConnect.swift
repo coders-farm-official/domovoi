@@ -111,6 +111,7 @@ extension RoomEngine {
             s.outcome = outcome
             s.closed = closed
             s.rehello = false
+            s.dialedHost = Self.host(of: enrol.coreURL)
             // What the room listens for (1.4.0): the words loaded or about
             // to load, else the main word.
             let said = Self.reportedWords(s)
@@ -337,8 +338,26 @@ extension RoomEngine {
             }
             return
         }
+        // Only the core's own stream (R7-APP3-6): the core points the room's
+        // MPD stream at the address this room dialed, so a stream anywhere
+        // else on the home network is refused.
+        let dialed = shared.withLock { $0.dialedHost }
+        let cores = Set([dialed, store.enrolment.flatMap { Self.host(of: $0.coreURL) }].compactMap { $0 })
+        guard let host = Self.host(of: url), cores.contains(host) else {
+            if features.contains("music_failed") {
+                send(RoomProtocol.musicFailed(streamURL: url, reason: "not_core_host", attempts: 0))
+            }
+            return
+        }
         shared.withLock { $0.pendingMusic = url }
         maybeStartMusic()
+    }
+
+    /// A URL's host, lower-cased, without an IPv6 address's brackets.
+    static func host(of url: String) -> String? {
+        guard var host = URL(string: url)?.host?.lowercased(), !host.isEmpty else { return nil }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        return host
     }
 
     /// A held `music_start` plays once the room is idle: no turn, no speech.

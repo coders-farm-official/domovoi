@@ -208,7 +208,8 @@ struct BlockedPhonesCard: View {
         }
         .task(id: live) {
             if zone == nil { zone = AdminDeletesModel(admin: model.container.admin) }
-            if live { await zone?.loadBlocks(viaAct: false) }
+            // Lapsed to kept (or out): the lists go (R7-APP3-8).
+            if live { await zone?.loadBlocks(viaAct: false) } else { zone?.forget() }
         }
     }
 
