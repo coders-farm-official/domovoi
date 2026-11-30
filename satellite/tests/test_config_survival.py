@@ -47,10 +47,16 @@ def started(monkeypatch):
     monkeypatch.setattr(engine_platform, "is_windows_pc", came_up)
     monkeypatch.setattr(logging.root, "handlers", [])
     monkeypatch.setattr(logging.root, "level", logging.root.level)
+    monkeypatch.setattr(client, "_LAST_GOOD_ARMED", {})
 
-    def run(path):
+    def run(path, ready: bool = True):
+        """``ready``: the run then proves itself, as the first `ready` with
+        the microphone open does (_note_session_accepted), and its config
+        becomes the last good copy."""
         with pytest.raises(_CameUp):
             client.main(["--config", str(path)])
+        if ready:
+            client._commit_last_good()
         return seen["cfg"]
 
     return run
@@ -170,6 +176,89 @@ def test_a_file_that_is_not_toml_runs_on_the_good_copy(tmp_path, started):
     path.write_text(PI + "[wake\nthreshold = = 0.5\n", encoding="utf-8")
     cfg = started(path)
     assert cfg.room_id == "kitchen"
+
+
+def test_the_whole_copy_never_brings_back_an_old_server_or_room(tmp_path, started):
+    path = _write(tmp_path)
+    started(path)                       # the copy: ws://192.168.1.20, kitchen
+    moved = PI.replace("192.168.1.20", "192.168.1.21").replace('"kitchen"', '"den"')
+    # Broken outside the dashboard's settings: only the whole copy loads.
+    path.write_text(moved + '[pc]\nserver_search = "bogus"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        client.Config.load(path)
+    cfg = started(path, ready=False)
+    assert cfg.domovoi_url == "ws://192.168.1.21:6370" and cfg.room_id == "den"
+
+
+# ─── the copy is written by a run that proved itself, not at load ────────
+
+def test_a_config_is_not_the_good_copy_until_the_server_accepts_the_run(tmp_path, started):
+    path = _write(tmp_path)
+    started(path, ready=False)
+    assert not (tmp_path / "config.toml.good").exists()
+    client._commit_last_good()
+    assert (tmp_path / "config.toml.good").read_text(encoding="utf-8") == PI
+    assert client._commit_last_good() is False         # once per run
+
+
+def _boot_mic(sat, monkeypatch, opens):
+    """The boot opener with the microphone faked: it opens only for the
+    input devices in ``opens``."""
+    tried = []
+
+    def fake_start(*, fatal):
+        tried.append(sat.cfg.input_device)
+        if sat.cfg.input_device not in opens:
+            raise OSError(f"Error querying device {sat.cfg.input_device!r}")
+        return True
+
+    monkeypatch.setattr(sat, "_start_voice_input", fake_start)
+    sat._start_voice_input_at_boot()
+    return tried
+
+
+def test_a_microphone_set_config_named_wrong_falls_back_and_the_room_comes_back(started, monkeypatch):
+    """A set_config naming a device this Pi doesn't have loads cleanly, and
+    the stream then failed at every boot before the client connected, so
+    no frame could undo it. The next boot opens the last good copy's
+    microphone instead, and that run (not the broken file) is the copy."""
+    path = client.CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(PI + '[audio]\ninput_device = "reSpeaker XVF3800"\n', encoding="utf-8")
+    started(path)                                     # proven: the copy names the array
+    # The frame passes the screen (a device name has only a shape rule) and
+    # is merged as _apply_config_changes merges it.
+    from satellite import remote_config
+
+    change = {"audio.input_device": "No Such Mic"}
+    assert remote_config.screen(change, pc=False) == (change, [])
+    assert client._merge_into_config(path, change, client.Config.load(path), "set_config")
+    assert 'input_device = "No Such Mic"' in path.read_text(encoding="utf-8")
+
+    cfg = started(path, ready=False)                  # the next boot
+    sat = client.Satellite(cfg)
+    tried = _boot_mic(sat, monkeypatch, opens={"reSpeaker XVF3800"})
+    assert tried == ["No Such Mic", "reSpeaker XVF3800"]
+    assert sat.cfg.input_device == "reSpeaker XVF3800"
+    client._commit_last_good()                        # the server accepts it
+    good = path.with_name("config.toml.good").read_text(encoding="utf-8")
+    assert 'input_device = "reSpeaker XVF3800"' in good and "No Such Mic" not in good
+
+
+def test_with_no_good_copy_the_default_microphone_is_tried(tmp_path, started, monkeypatch):
+    path = _write(tmp_path, '[audio]\ninput_device = "No Such Mic"\n')
+    sat = client.Satellite(started(path, ready=False))
+    monkeypatch.setattr(client, "CONFIG_PATH", path)
+    tried = _boot_mic(sat, monkeypatch, opens={None})
+    assert tried == ["No Such Mic", None]
+
+
+def test_a_microphone_that_never_opens_still_stops_the_client(tmp_path, started, monkeypatch):
+    path = _write(tmp_path, '[audio]\ninput_device = "No Such Mic"\n')
+    sat = client.Satellite(started(path, ready=False))
+    with pytest.raises(OSError, match="No Such Mic"):
+        _boot_mic(sat, monkeypatch, opens=set())
+    assert not (tmp_path / "config.toml.good").exists()
 
 
 def test_with_nothing_to_run_on_it_still_says_why(tmp_path, monkeypatch):

@@ -1368,10 +1368,12 @@ def resolve_auto_url(configured: str) -> str | None:
     # says this device is paired — that is, until a person approves it on
     # the dashboard — and the client promotes it then. Writing it here is
     # what used to make the first host that answered permanent.
+    # write_pending_server gives the file to the account itself, on the
+    # open file before it has its name (net_settings.write_account_file):
+    # no chown by name after the rename.
     if not server_identity.write_pending_server(url, expected):
         log.error("discovered %s but could not save it", url)
         return None
-    give_to_satellite_user(server_identity.PENDING_SERVER_SIDECAR)
     log.info(
         "discovered the Domovoi server at %s (%s) — pending approval on the "
         "dashboard", url, found.detail if found is not None else "",
