@@ -155,9 +155,31 @@ const ChatDetails = (() => {
    * The code is the row's `stats.error_code` (or a live stream's). */
   const errorView = (m) => {
     if (!m || !m.error) return null;
-    const code = (m.stats && m.stats.error_code) || m.error_code || null;
-    const text = code === 'vision_model_missing' ? visionMissingText(m.model || '') : String(m.error);
+    let code = (m.stats && m.stats.error_code) || m.error_code || null;
+    let text = code === 'vision_model_missing' ? visionMissingText(m.model || '') : String(m.error);
+    if (!code && RAW_HTTP_RE.test(text)) {
+      // "500 Internal Server Error: Internal Server Error" is never shown.
+      text = SEND_FAILED_TEXT;
+      code = 'send_failed';
+    }
     return { text, code, models: MODEL_CODES.includes(code) };
+  };
+
+  /* ── a send that failed (2026-11-29) ─────────────────────────────────
+   * The owner's chat showed "500 Internal Server Error: Internal Server
+   * Error" in red. A send that fails says one plain sentence, and the
+   * message goes back in the box to send again (chat.jsx). A refusal the
+   * server worded (a 4xx with its own `detail`) keeps its words. */
+  const SEND_FAILED_TEXT = 'Something went wrong. Try again.';
+  const SEND_FAILED_SUB = 'Your message is back in the box below, to send again.';
+  // How data.js words a failed fetch: "<status> <statusText>: <body>".
+  const RAW_HTTP_RE = /^\d{3}(?:\s|:|$)/;
+  const sendFailureText = (e) => {
+    const status = e && typeof e.status === 'number' ? e.status : 0;
+    const body = e && e.detail && typeof e.detail === 'object' ? e.detail : null;
+    const said = body && typeof body.detail === 'string' ? body.detail.trim() : '';
+    if (status >= 400 && status < 500 && said && !RAW_HTTP_RE.test(said)) return said;
+    return SEND_FAILED_TEXT;
   };
 
   /* ── a picture the chat can't take (2026-10-16) ─────────────────────
@@ -202,7 +224,7 @@ const ChatDetails = (() => {
   };
 
   return { stamp, rows, lengthLine, ACCEPTS, visionMissingText, visionMissing, errorView, speakerMark,
-           uploadRefusalText };
+           uploadRefusalText, SEND_FAILED_TEXT, SEND_FAILED_SUB, sendFailureText };
 })();
 
 window.ChatDetails = ChatDetails;

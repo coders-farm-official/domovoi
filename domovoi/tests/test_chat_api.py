@@ -260,7 +260,7 @@ def test_send_error_lands_on_row_in_plain_words(monkeypatch):
         err = next(d for ev, d in events if ev == "error")
         assert err["code"] == "model_error"
         assert err["model"] == chat_api.core_settings.ollama_model
-        assert err["detail"].startswith("The language model couldn't answer this message.")
+        assert err["detail"].startswith("The AI couldn't answer this message.")
         assert "exploded" not in r.text
         msgs = c.get(f"/api/chat/threads/{t['id']}/messages").json()["messages"]
         assert msgs[-1]["role"] == "assistant" and msgs[-1]["error"] == err["detail"]

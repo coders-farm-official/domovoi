@@ -154,10 +154,11 @@ household's database. `satellite/tests` alone needs no database at all.
 
 Facts about the suite you should know before touching it:
 
-* `pytest` runs from the repo root; `testpaths` covers **all three** test
-  trees in the repo — `domovoi/tests`, `plugins/radio/tests` and
-  `satellite/tests`. The bundled plugin's suite and the Pi client's suite
-  are part of the repo suite. There is no fourth: `web/` has no test
+* `pytest` runs from the repo root; `testpaths` covers **all five** test
+  trees in the repo — `domovoi/tests`, the three bundled plugins'
+  (`plugins/radio/tests`, `plugins/games/tests`, `plugins/cards/tests`)
+  and `satellite/tests`. The bundled plugins' suites and the Pi client's
+  suite are part of the repo suite. There is no sixth: `web/` has no test
   directory of its own, the dashboard is tested from `domovoi/tests`.
 * `domovoi/tests/conftest.py` runs at import time and, before any other
   domovoi import: forces `USE_STUBS=true`, derives the test database URL by
@@ -816,7 +817,7 @@ ships on the App Store ([ios/README.md](../ios/README.md)).
 The README's version badges read `pyproject.toml` and `android/release.json`
 on `stable`, so they follow each release by themselves. Its **tests** badge
 is a fixed number: in the release commit, set it to the sum of
-`pytest --collect-only -q` (server, satellites and the bundled plugin),
+`pytest --collect-only -q` (server, satellites and the bundled plugins),
 `./gradlew testDebugUnitTest` (Android) and `windows/build.ps1 -SkipInstaller`
 (Windows), rounded down to the hundred.
 

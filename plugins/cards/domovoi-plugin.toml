@@ -1,0 +1,28 @@
+[plugin]
+slug = "cards"
+name = "Cards"
+version = "0.2.3"
+publisher = "Coders Farm"
+license = "MIT"
+description = "Household card games for players on the same network: Countdown, Go Fish and Spades."
+homepage = "https://github.com/coders-farm-official/domovoi"
+domovoi_api = ">=1.19,<2.0"
+# The short help Domovoi's help desk answers from (SDK 1.8).
+help = "HELP.md"
+
+[entry_points]
+core = "domovoi_plugin_cards.core"
+
+[capabilities]
+provides = ["household-games"]
+consumes = []
+# The games hub plays these; without it the plugin does nothing visible.
+consumes_optional = []
+
+[permissions]
+warnings = []
+
+# No page of its own: the games hub's page renders these games through
+# window.DomovoiPlugins.cards.games.<id>.
+[web]
+scripts = ["web/static/cards.jsx"]

@@ -1850,7 +1850,7 @@ class RealOllamaClient:
         The ordinary ``ollama_timeout_sec`` bounds a stalled server; with a
         cold model the load and the prompt prefill all come before the
         reply, and cutting that off would turn "still loading" into "my
-        language model isn't answering". Built once per client; same models
+        AI isn't answering". Built once per client; same models
         and knobs."""
         if self._url is None:
             return self

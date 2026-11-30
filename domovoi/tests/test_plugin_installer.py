@@ -704,7 +704,9 @@ async def test_zip_over_bundled_tombstone_becomes_non_bundled() -> None:
     bundled_copy = loader_mod.bundled_root() / SLUG
     shutil.copytree(FIXTURE, bundled_copy)
 
-    staged = await stage_zip(build_fixture_zip(), source_ref="compliments.zip")
+    # Newer than the bundled 1.0.0, so discovery keeps the zip (a bundled
+    # copy at least as new takes over: test_plugin_bundled_adoption.py).
+    staged = await stage_zip(build_fixture_zip(version="1.1.0"), source_ref="compliments.zip")
     result = await confirm_install(staged.staged_id)
     assert result["installed"] and result["loaded"]
 

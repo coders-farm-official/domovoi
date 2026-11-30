@@ -218,6 +218,21 @@ _WEB_BACKEND_CORE_IMPORTS = (
     "domovoi.richdoc",
     "domovoi.richdoc.word",
     "domovoi.richdoc.runner",
+    # Typed chat plans each message on the core's fast paths in this
+    # process (router.plan_route). Music's bare-group pattern
+    # (handlers/music_rooms.GroupPlacePattern) reads the named groups
+    # lazily on EVERY message that reaches its band, and the room paths'
+    # place reader (handlers/shared/rooms.py) does too, so without this
+    # every chat message no earlier fast path took was a raw 500
+    # ("In the office, tell Alex dinner is ready", "hello there"). The web
+    # holds no groups (an empty list): such a message plans as no fast
+    # path, and the core, which has them, is asked ("maybe").
+    "domovoi.music_groups",
+    # ...and the Documents read claim on that same planning ("read me the
+    # lease"): voice_docs.reading matches a document's name through the
+    # print lookup's word splitter, lazily. Refused, the claim logged an
+    # error on every such message and planned it as no fast path.
+    "domovoi.printing.lookup",
 )
 
 

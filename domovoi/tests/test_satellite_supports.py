@@ -572,7 +572,12 @@ def core(monkeypatch, tmp_path):
     app = core_main.app
     extra = dict(vars(_state()), resumable_music={}, current_playlist={},
                  satellite_health={}, satellite_last_outage={},
-                 satellite_retained_log=sh.RetainedLog(tmp_path))
+                 satellite_retained_log=sh.RetainedLog(tmp_path),
+                 # Since 1.5.0 the device routes look a satellite up in
+                 # active_satellites (domovoi/room_devices.py) before
+                 # active_sessions, so an earlier test's live device left
+                 # there would answer for this test's room.
+                 active_satellites={}, room_devices=None)
     for name, value in extra.items():
         monkeypatch.setattr(app.state, name, value, raising=False)
     client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

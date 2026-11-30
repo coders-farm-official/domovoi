@@ -95,6 +95,13 @@ def prose_question(handler_name: str, text: str) -> bool:
     request = strip_leading_filler(said)
     if request != said or _PLEASE_RE.search(raw):
         return False
+    if handler_name == "intercom":
+        from domovoi.handlers.intercom import asks_to_announce
+
+        if asks_to_announce(request):
+            # "Can I announce something?", "can I make an announcement?":
+            # asking to make one, never a question about saying something.
+            return False
     rx = _PROSE_PRONE[handler_name]
     return rx is None or bool(rx.match(request))
 

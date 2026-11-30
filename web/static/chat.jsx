@@ -155,6 +155,9 @@ const ChatReplyError = ({ m, admin }) => {
   return (
     <div className="chat-note" role="note">
       <div>{err.text}</div>
+      {(err.code === 'send_failed' || err.code === 'chat_failed') && typeof m.id !== 'number' && (
+        <div className="chat-note-sub">{ChatDetails.SEND_FAILED_SUB}</div>
+      )}
       {err.models && admin && <ChatModelsLink/>}
     </div>
   );
@@ -1038,7 +1041,7 @@ const ChatPageMain = ({ ai = true }) => {
       refreshThreads();
     } catch (e) {
       setMessages((cur) => cur.filter((x) => x.id !== 'pending'));
-      fire(String(e.message || e));
+      fire(ChatDetails.sendFailureText(e));
       loadMessages(threadId);
     }
     setSending(false);
@@ -1100,6 +1103,9 @@ const ChatPageMain = ({ ai = true }) => {
           ? (done || { ...m, pending: false, error: errorDetail, error_code: errorCode,
                        model: errorModel || m.model })
           : m));
+      // The server's own "Something went wrong" (code chat_failed): the
+      // words go back in the box to send again, as for a failed fetch.
+      if (!done && errorCode === 'chat_failed' && !revise && content) setDraft((d) => d || content);
       refreshThreads();
       // A draft written or revised: the panel shows the new version (it
       // opens by itself beside the conversation on a wide screen).
@@ -1131,8 +1137,15 @@ const ChatPageMain = ({ ai = true }) => {
         }
         return;
       }
+      // A send that failed (a 500, the network): one plain sentence, never
+      // "500 Internal Server Error: …", and the words back in the box to
+      // send again (ChatDetails.sendFailureText).
       setMessages((cur) => cur.map((m) =>
-        m.id === 'pending' ? { ...m, pending: false, error: String(e.message || e) } : m));
+        m.id === 'pending'
+          ? { ...m, id: `failed-${Date.now()}`, pending: false, error: ChatDetails.sendFailureText(e),
+              error_code: 'send_failed' }
+          : m));
+      if (!revise && content) setDraft((d) => d || content);
     }
     setSending(false);
     sendingRef.current = false;
@@ -1179,7 +1192,7 @@ const ChatPageMain = ({ ai = true }) => {
     } catch (e) {
       // Refused (answered already, a newer message): the thread as it is.
       setMessages((cur) => cur.filter((m) => m.id !== 'pending'));
-      fire(String(e.message || e));
+      fire(ChatDetails.sendFailureText(e));
     }
     setSending(false);
     sendingRef.current = false;

@@ -627,6 +627,7 @@ from sqlalchemy import text
 from domovoi import ai_features, asking, command_captures, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
+from domovoi.interim import while_waiting as _interim_while_waiting
 from domovoi import voice_activity
 from domovoi.admin_auth import TRUSTED_PROXIES, SlidingWindowLimiter, token_sha256
 from domovoi.clients.letta import get_letta_client
@@ -1901,14 +1902,29 @@ async def run_voice_profile_hooks(
         )
 
 
+#: What :func:`_first_or_end` returns for an answer with no sentence.
+_NO_SENTENCE = object()
+
+
+async def _first_or_end(sentences: Any) -> Any:
+    """The first item of the async iterator ``sentences``, or
+    :data:`_NO_SENTENCE` when it has none (a StopAsyncIteration can't
+    cross a task boundary as an ordinary result)."""
+    try:
+        return await sentences.__anext__()
+    except StopAsyncIteration:
+        return _NO_SENTENCE
+
+
 class _InterimSpeech:
     """A short line spoken as the opening of a turn's reply while the rest
-    of the turn is still being worked out — the router's "Just a moment,
-    I'm waking up my language model." before a cold model load
-    (``Context.speak_interim``). It opens the turn's one response: a
-    response_start and its audio now; the reply's audio follows later in
-    the same response, at the same rate, with no second response_start.
-    Said at most once per turn. A TTS failure just means it isn't said."""
+    of the turn is still being worked out — "One moment." while a model is
+    slow to answer (``Context.speak_interim``, called through
+    domovoi/interim.py, which holds the rules: never early, once per
+    turn). It opens the turn's one response: a response_start and its audio
+    now; the reply's audio follows later in the same response, at the same
+    rate, with no second response_start. Said at most once per turn. A TTS
+    failure just means it isn't said."""
 
     def __init__(self, session: "StreamSession", voice: str | None) -> None:
         self._session = session
@@ -1917,13 +1933,13 @@ class _InterimSpeech:
         self.text = ""
         self.sample_rate = 0
 
-    async def say(self, text: str, *, handler: str = "cold_start") -> bool:
-        """True when the line went out (the router lists it in the room's
-        history then); False when it was not said. ``handler`` labels the
-        response_start frame (``matched_handler``): the router's cold-start
-        notice keeps the default, a plugin's ``sdk.speech.interim`` line
-        carries the plugin's handler name (SDK 1.20). Only a label: the
-        spoken words never carry it."""
+    async def say(self, text: str, *, handler: str = "interim") -> bool:
+        """True when the line went out (it is listed in the room's history
+        then); False when it was not said. ``handler`` labels the
+        response_start frame (``matched_handler``): the core's own line
+        keeps the default, a plugin's ``sdk.speech.interim`` line carries
+        the plugin's handler name (SDK 1.20), the music search's "music".
+        Only a label: the spoken words never carry it."""
         if self.started:
             return False
         sess = self._session
@@ -6190,8 +6206,8 @@ class StreamSession:
                 # default). VoiceHandler reads it via Context.voice to answer
                 # "what voice are you using".
                 satellite_voice = self.ws.app.state.satellite_voice.get(self.room_id)
-                # Lets the router say a line before a slow stage (a cold model
-                # load) instead of leaving the room silent through it.
+                # Lets the turn say a line during a slow stage (a model slow
+                # to answer) instead of leaving the room silent through it.
                 interim = _InterimSpeech(self, satellite_voice)
                 ctx = Context(
                     room_id=self.room_id,
@@ -6212,6 +6228,7 @@ class StreamSession:
                     timings=timings,
                     history_entry=history,
                     speak_interim=interim.say,
+                    turn_started=time.monotonic(),
                     stream_qa=True,
                     # A long capture: no follow-up question, and no handler
                     # parks one ("did you mean X?"); a capped one: no tool
@@ -6688,7 +6705,7 @@ class StreamSession:
             )
 
         if interim.started:
-            # An interim line (the cold-start notice) already opened
+            # An interim line ("One moment.") already opened
             # this turn's response: the reply carries on in it, at the
             # rate the Pi is already playing, with no second
             # response_start. The self-echo guard hears both.
@@ -6811,7 +6828,7 @@ class StreamSession:
         tts: Any = None
         engine: str | None = None
         voice: str | None = None
-        # An interim line (the cold-start notice) already opened the
+        # An interim line (domovoi/interim.py) already opened the
         # response: carry on in it, at its rate.
         rate: int | None = interim.sample_rate if interim.started else None
         said: list[str] = [interim.text] if interim.started else []
@@ -6875,9 +6892,23 @@ class StreamSession:
         try:
             tts = get_tts_client()
             engine, voice = await resolve_voice(satellite_voice)
-            async for sentence in sentences:
+            # The first sentence, with the turn's interim line said first
+            # if the room has waited too long for the model's first word
+            # (domovoi/interim.py: once per turn, never early).
+            first = await _interim_while_waiting(
+                ctx, _first_or_end(sentences), getattr(streamed, "wait_line", "") or "",
+                started=lambda: getattr(streamed.answer, "first_token_at", None) is not None,
+            )
+            if interim.started and not said:
+                # The line just opened the response: carry on in it.
+                rate = interim.sample_rate
+                said.append(interim.text)
+            if first is not _NO_SENTENCE:
                 first_sentence_ready()
-                await speak(sentence)
+                await speak(first)
+                async for sentence in sentences:
+                    first_sentence_ready()
+                    await speak(sentence)
             final, rest = await record()
             # Nothing was said (no answer at all): the router's fixed line
             # is the whole reply. Else: the offer, the third-party ask.

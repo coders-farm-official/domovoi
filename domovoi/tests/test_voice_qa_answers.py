@@ -11,7 +11,7 @@ Pinned to the office satellite's conversation_log on the live server
   #157       'Yes, please.'     -> "... melting point of cocaine. NONE"   (sentinel)
   #139       'sir.'             -> "I don't have enough context to answer that Want me to check that online?"
   #136       long speech        -> ''                                   (empty)
-  #187       'Back so soon.'    -> "My language model isn't answering right now ..." (the model was up)
+  #187       'Back so soon.'    -> "The AI isn't answering right now ..." (the model was up)
 
 All but #157 came from one contract: the spoken answer was the "answer"
 field of a JSON object (``format='json'``), and llama3.2:3b closes that

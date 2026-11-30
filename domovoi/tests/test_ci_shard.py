@@ -26,6 +26,10 @@ def test_every_test_file_lands_in_exactly_one_shard() -> None:
     assert Path(__file__).relative_to(REPO_ROOT) in files
     assert any(f.as_posix().startswith("satellite/tests/") for f in files)
     assert any(f.as_posix().startswith("plugins/radio/tests/") for f in files)
+    # Every bundled plugin's suite runs in CI, the Games store's DB test too.
+    for slug in sorted(p.name for p in (REPO_ROOT / "plugins").iterdir() if (p / "tests").is_dir()):
+        assert any(f.as_posix().startswith(f"plugins/{slug}/tests/") for f in files), slug
+    assert Path("plugins/games/tests/test_mail_tables.py") in files
     for n in (1, 4, 6):
         parts = ci_shard.shards(files, n)
         assert len(parts) == n

@@ -196,9 +196,15 @@ async def _dev_register(path: Path, manifest: PluginManifest) -> None:
             install_source="dev", source_ref=None,
             install_dir=str(path), manifest=manifest.raw,
         )
-    elif existing.install_source == "dev":
+    elif existing.install_source == "dev" or existing.status == "uninstalled":
+        # A dev copy again, or one over a tombstone (an uninstalled bundled
+        # plugin, or a zip install of a bundled slug): the row becomes this
+        # dev registration, so the loader never treats it as bundled.
         await reg.update_plugin(
-            manifest.slug, version=manifest.version, enabled=True,
+            manifest.slug, name=manifest.name, version=manifest.version,
+            publisher=manifest.publisher, license=manifest.license,
+            domovoi_api=manifest.domovoi_api, enabled=True, bundled=False,
+            install_source="dev", source_ref=None,
             install_dir=str(path), manifest=manifest.raw, status="ok",
             last_error=None,
         )

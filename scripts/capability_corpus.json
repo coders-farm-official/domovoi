@@ -10945,6 +10945,2393 @@
       "did_not": [
         "^announce"
       ]
+    },
+    {
+      "id": "26.96v",
+      "utterance": "Hey! Can you announce something for me?",
+      "where": "voice",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^What should I announce\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: asked to announce with nothing said yet: 'What should I announce?' by voice, typed and away, never the chat model; the greeting is filler"
+    },
+    {
+      "id": "26.96",
+      "utterance": "Hey! Can you announce something for me?",
+      "where": "chat",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^What should I announce\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: asked to announce with nothing said yet: 'What should I announce?' by voice, typed and away, never the chat model; the greeting is filler"
+    },
+    {
+      "id": "26.96a",
+      "utterance": "Hey! Can you announce something for me?",
+      "where": "away",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^What should I announce\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: asked to announce with nothing said yet: 'What should I announce?' by voice, typed and away, never the chat model; the greeting is filler"
+    },
+    {
+      "id": "26.97v",
+      "utterance": "I have an announcement to make",
+      "where": "voice",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^What should I announce\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: 'I have an announcement', 'can I announce something?': the request, asked what to announce"
+    },
+    {
+      "id": "26.97",
+      "utterance": "Can I announce something?",
+      "where": "chat",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^What should I announce\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: typed with a '?' it is still the request (typed_chat.prose_question), never the chat model's"
+    },
+    {
+      "id": "26.97a",
+      "utterance": "Can I announce something?",
+      "where": "away",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^What should I announce\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: typed with a '?' it is still the request (typed_chat.prose_question), never the chat model's"
+    },
+    {
+      "id": "26.98m",
+      "utterance": "In the office, tell Alex dinner is ready",
+      "where": "chat_mic",
+      "house": "tell-targets",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Announcing in the office\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:office:alex, dinner is ready$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: the room named in the sentence wins over the room the person was last heard in; by voice at once"
+    },
+    {
+      "id": "26.98",
+      "utterance": "In the office, tell Alex dinner is ready",
+      "where": "chat",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Here's the announcement: Alex, dinner is ready\\. Should I send it to the office\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: the room named wins; typed and away read back first (was a raw 500 on the dashboard)"
+    },
+    {
+      "id": "26.98a",
+      "utterance": "In the office, tell Alex dinner is ready",
+      "where": "away",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Here's the announcement: Alex, dinner is ready\\. Should I send it to the office\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: the room named wins; typed and away read back first"
+    },
+    {
+      "id": "26.99m",
+      "utterance": "tell Wrenna in the kitchen dinner is ready",
+      "where": "chat_mic",
+      "house": "tell-targets",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Announcing in the kitchen\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:kitchen:wrenna, dinner is ready$"
+      ],
+      "did_not": [
+        "^announce:office"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: Wrenna was last heard in the office; the kitchen, named, wins"
+    },
+    {
+      "id": "26.99",
+      "utterance": "tell Wrenna in the kitchen dinner is ready",
+      "where": "chat",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Here's the announcement: Wrenna, dinner is ready\\. Should I send it to the kitchen\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: the room named wins over where the person was last heard"
+    },
+    {
+      "id": "26.99a",
+      "utterance": "tell Wrenna in the kitchen dinner is ready",
+      "where": "away",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Here's the announcement: Wrenna, dinner is ready\\. Should I send it to the kitchen\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: the room named wins over where the person was last heard"
+    },
+    {
+      "id": "26.100m",
+      "utterance": "in the kitchen, let everyone know the pizza is here",
+      "where": "chat_mic",
+      "house": "tell-targets",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Announcing in the kitchen\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:kitchen:the pizza is here$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: 'everyone' in a named room is that room"
+    },
+    {
+      "id": "26.100",
+      "utterance": "in the kitchen, let everyone know the pizza is here",
+      "where": "chat",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Here's the announcement: the pizza is here\\. Should I send it to the kitchen\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: 'everyone' in a named room is that room"
+    },
+    {
+      "id": "26.100a",
+      "utterance": "in the kitchen, let everyone know the pizza is here",
+      "where": "away",
+      "house": "tell-targets",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Here's the announcement: the pizza is here\\. Should I send it to the kitchen\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "owner 2026-11-29: 'everyone' in a named room is that room"
+    },
+    {
+      "id": "27.1m",
+      "utterance": "Send a message to Bassett House. Update your stuff. No. Darn it. Never mind. Never mind.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.1",
+      "utterance": "Send a message to Bassett House. Update your stuff. No. Darn it. Never mind. Never mind.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.1a",
+      "utterance": "Send a message to Bassett House. Update your stuff. No. Darn it. Never mind. Never mind.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.2m",
+      "utterance": "Send a message to Bassett House. Never mind.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.2",
+      "utterance": "Send a message to Bassett House. Never mind.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.2a",
+      "utterance": "Send a message to Bassett House. Never mind.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.3m",
+      "utterance": "message the Lake House dinner's at six, never mind",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.3",
+      "utterance": "message the Lake House dinner's at six, never mind",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.3a",
+      "utterance": "message the Lake House dinner's at six, never mind",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.4m",
+      "utterance": "Text Bassett House running late. Cancel that.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.4",
+      "utterance": "Text Bassett House running late. Cancel that.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.4a",
+      "utterance": "Text Bassett House running late. Cancel that.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.5m",
+      "utterance": "Let the Lake House know that we're coming. Scratch that.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.5",
+      "utterance": "Let the Lake House know that we're coming. Scratch that.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.5a",
+      "utterance": "Let the Lake House know that we're coming. Scratch that.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.6m",
+      "utterance": "send Bassett House a message saying hi, forget it",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.6",
+      "utterance": "send Bassett House a message saying hi, forget it",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.6a",
+      "utterance": "send Bassett House a message saying hi, forget it",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.7m",
+      "utterance": "let Sam know dinner's ready, never mind",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.7",
+      "utterance": "let Sam know dinner's ready, never mind",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.7a",
+      "utterance": "let Sam know dinner's ready, never mind",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't send it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.8m",
+      "utterance": "announce that dinner is ready, never mind",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.8",
+      "utterance": "announce that dinner is ready, never mind",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.8a",
+      "utterance": "announce that dinner is ready, never mind",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.9m",
+      "utterance": "tell everyone dinner's ready, cancel that",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.9",
+      "utterance": "tell everyone dinner's ready, cancel that",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.9a",
+      "utterance": "tell everyone dinner's ready, cancel that",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.10m",
+      "utterance": "let everyone know the pizza's here. Scratch that.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.10",
+      "utterance": "let everyone know the pizza's here. Scratch that.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.10a",
+      "utterance": "let everyone know the pizza's here. Scratch that.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.11m",
+      "utterance": "tell them to come down, never mind",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.11",
+      "utterance": "tell them to come down, never mind",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.11a",
+      "utterance": "tell them to come down, never mind",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't announce anything\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.12m",
+      "utterance": "add to my shopping list milk, never mind",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't add it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.12",
+      "utterance": "add to my shopping list milk, never mind",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't add it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.12a",
+      "utterance": "add to my shopping list milk, never mind",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't add it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.13m",
+      "utterance": "add milk and eggs. Never mind.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't add it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.13",
+      "utterance": "add milk and eggs. Never mind.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't add it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.13a",
+      "utterance": "add milk and eggs. Never mind.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't add it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.14m",
+      "utterance": "jot down call the plumber. Never mind.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't save it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.14",
+      "utterance": "jot down call the plumber. Never mind.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't save it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.14a",
+      "utterance": "jot down call the plumber. Never mind.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't save it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.15m",
+      "utterance": "remind me in ten minutes to call Sam, never mind",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't set it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.15",
+      "utterance": "remind me in ten minutes to call Sam, never mind",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't set it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.15a",
+      "utterance": "remind me in ten minutes to call Sam, never mind",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Okay, I won't set it\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        ".*"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "a take-back inside the dictated words cancels; nothing sent, announced, added or set"
+    },
+    {
+      "id": "27.16m",
+      "utterance": "Send a message to the Lake House. We have to cancel.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: We have to cancel\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "'cancel' / 'never mind' as part of the message is kept, not a take-back"
+    },
+    {
+      "id": "27.16",
+      "utterance": "Send a message to the Lake House. We have to cancel.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: We have to cancel\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "'cancel' / 'never mind' as part of the message is kept, not a take-back",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.16a",
+      "utterance": "Send a message to the Lake House. We have to cancel.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: We have to cancel\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "'cancel' / 'never mind' as part of the message is kept, not a take-back"
+    },
+    {
+      "id": "27.17m",
+      "utterance": "message the Lake House never mind the mess, come on in",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: never mind the mess, come on in\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "'cancel' / 'never mind' as part of the message is kept, not a take-back"
+    },
+    {
+      "id": "27.17",
+      "utterance": "message the Lake House never mind the mess, come on in",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: never mind the mess, come on in\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "'cancel' / 'never mind' as part of the message is kept, not a take-back",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.17a",
+      "utterance": "message the Lake House never mind the mess, come on in",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: never mind the mess, come on in\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "'cancel' / 'never mind' as part of the message is kept, not a take-back"
+    },
+    {
+      "id": "27.18m",
+      "utterance": "Send a message to the Lake House. Dinner's at Six.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Dinner.?s at Six\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [
+        "says: \\."
+      ],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "the message keeps its casing; no leading dot"
+    },
+    {
+      "id": "27.18",
+      "utterance": "Send a message to the Lake House. Dinner's at Six.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Dinner.?s at Six\\. Should I send it\\?$"
+      ],
+      "must_not_include": [
+        "says: \\."
+      ],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "the message keeps its casing; no leading dot",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.18a",
+      "utterance": "Send a message to the Lake House. Dinner's at Six.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Dinner.?s at Six\\. Should I send it\\?$"
+      ],
+      "must_not_include": [
+        "says: \\."
+      ],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "the message keeps its casing; no leading dot"
+    },
+    {
+      "id": "27.19m",
+      "utterance": "Message the Lake House, Are you coming?",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Are you coming\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [
+        "says: \\."
+      ],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "the message keeps its casing; no leading dot"
+    },
+    {
+      "id": "27.19",
+      "utterance": "Message the Lake House, Are you coming?",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Are you coming\\? Should I send it\\?$"
+      ],
+      "must_not_include": [
+        "says: \\."
+      ],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "the message keeps its casing; no leading dot",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.19a",
+      "utterance": "Message the Lake House, Are you coming?",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Are you coming\\? Should I send it\\?$"
+      ],
+      "must_not_include": [
+        "says: \\."
+      ],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "the message keeps its casing; no leading dot"
+    },
+    {
+      "id": "27.20m",
+      "utterance": "Send a message to Bassett House asking them if they've updated yet.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Have you updated yet\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.20",
+      "utterance": "Send a message to Bassett House asking them if they've updated yet.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Have you updated yet\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.20a",
+      "utterance": "Send a message to Bassett House asking them if they've updated yet.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Have you updated yet\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.21m",
+      "utterance": "Send a message to Bassett House asking them if they like pizza.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Do you like pizza\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.21",
+      "utterance": "Send a message to Bassett House asking them if they like pizza.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Do you like pizza\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.21a",
+      "utterance": "Send a message to Bassett House asking them if they like pizza.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Do you like pizza\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.22m",
+      "utterance": "Send a message to Bassett House asking them if they finished their homework.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Have you finished your homework\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.22",
+      "utterance": "Send a message to Bassett House asking them if they finished their homework.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Have you finished your homework\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.22a",
+      "utterance": "Send a message to Bassett House asking them if they finished their homework.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Have you finished your homework\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.23m",
+      "utterance": "Send a message to Bassett House asking them if they got the package.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Did you get the package\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.23",
+      "utterance": "Send a message to Bassett House asking them if they got the package.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Did you get the package\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.23a",
+      "utterance": "Send a message to Bassett House asking them if they got the package.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Did you get the package\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.24m",
+      "utterance": "Send a message to Bassett House asking if they're coming on Sunday.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Are you coming on Sunday\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.24",
+      "utterance": "Send a message to Bassett House asking if they're coming on Sunday.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Are you coming on Sunday\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.24a",
+      "utterance": "Send a message to Bassett House asking if they're coming on Sunday.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Are you coming on Sunday\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.25m",
+      "utterance": "Send a message to Bassett House asking them to bring their chairs.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Can you bring your chairs\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.25",
+      "utterance": "Send a message to Bassett House asking them to bring their chairs.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Can you bring your chairs\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.25a",
+      "utterance": "Send a message to Bassett House asking them to bring their chairs.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Can you bring your chairs\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.26m",
+      "utterance": "Send a message to Bassett House telling them that dinner's at six.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Dinner.?s at six\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.26",
+      "utterance": "Send a message to Bassett House telling them that dinner's at six.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Dinner.?s at six\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.26a",
+      "utterance": "Send a message to Bassett House telling them that dinner's at six.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Dinner.?s at six\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.27m",
+      "utterance": "Send a message to Bassett House to say that we're running late.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: we.?re running late\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.27",
+      "utterance": "Send a message to Bassett House to say that we're running late.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: we.?re running late\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.27a",
+      "utterance": "Send a message to Bassett House to say that we're running late.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: we.?re running late\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.28m",
+      "utterance": "Send a message to Bassett House saying see you soon.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: see you soon\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.28",
+      "utterance": "Send a message to Bassett House saying see you soon.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: see you soon\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.28a",
+      "utterance": "Send a message to Bassett House saying see you soon.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: see you soon\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.29m",
+      "utterance": "Ask Bassett House if they're coming on Sunday.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Are you coming on Sunday\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.29",
+      "utterance": "Ask Bassett House if they're coming on Sunday.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Are you coming on Sunday\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.29a",
+      "utterance": "Ask Bassett House if they're coming on Sunday.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: Are you coming on Sunday\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.30m",
+      "utterance": "Ask the Lake House to call us back.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Can you call us back\\? Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.30",
+      "utterance": "Ask the Lake House to call us back.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Can you call us back\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.30a",
+      "utterance": "Ask the Lake House to call us back.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: Can you call us back\\? Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.31m",
+      "utterance": "Message the Lake House they left their jacket here.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: You left your jacket here\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.31",
+      "utterance": "Message the Lake House they left their jacket here.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: You left your jacket here\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.31a",
+      "utterance": "Message the Lake House they left their jacket here.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to The Lake House says: You left your jacket here\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.32m",
+      "utterance": "Send a message to Bassett House asking if the party is still on.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: asking if the party is still on\\. Should I send it\\? Say yes or no\\.$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.32",
+      "utterance": "Send a message to Bassett House asking if the party is still on.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: asking if the party is still on\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.32a",
+      "utterance": "Send a message to Bassett House asking if the party is still on.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "^Your message to Bassett House says: asking if the party is still on\\. Should I send it\\?$"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "reported speech becomes the message, said to the friend house (left as said when the subject isn't 'they')"
+    },
+    {
+      "id": "27.33m",
+      "utterance": "tell everyone that they should come down",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:You should come down\\.?$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.33",
+      "utterance": "tell everyone that they should come down",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "“You should come down\\.?”|: You should come down\\.?"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.33a",
+      "utterance": "tell everyone that they should come down",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "“You should come down\\.?”|: You should come down\\.?"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.34m",
+      "utterance": "Tell everyone their rides are here.",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:Your rides are here\\.?$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.34",
+      "utterance": "Tell everyone their rides are here.",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "“Your rides are here\\.?”|: Your rides are here\\.?"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.34a",
+      "utterance": "Tell everyone their rides are here.",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "EXACT",
+      "kind": "command",
+      "must_include": [
+        "“Your rides are here\\.?”|: Your rides are here\\.?"
+      ],
+      "must_not_include": [],
+      "did": [],
+      "did_not": [
+        "^announce"
+      ],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.35m",
+      "utterance": "announce that they're here",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:they.?re here\\.?$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.35",
+      "utterance": "announce that they're here",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:they.?re here$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.35a",
+      "utterance": "announce that they're here",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:they.?re here$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.36m",
+      "utterance": "announce asking everyone if they've seen my keys",
+      "where": "chat_mic",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:Have you seen my keys\\?\\.?$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
+    },
+    {
+      "id": "27.36",
+      "utterance": "announce asking everyone if they've seen my keys",
+      "where": "chat",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:Have you seen my keys\\?$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays",
+      "device": "ana-phone"
+    },
+    {
+      "id": "27.36a",
+      "utterance": "announce asking everyone if they've seen my keys",
+      "where": "away",
+      "house": "speech-fh",
+      "expect": "DO_IT",
+      "kind": "command",
+      "must_include": [
+        "^Broadcasting to the house\\.$"
+      ],
+      "must_not_include": [],
+      "did": [
+        "^announce:[^:]*kitchen[^:]*:Have you seen my keys\\?$"
+      ],
+      "did_not": [],
+      "stub": true,
+      "requires": "chat_actions",
+      "note": "an announcement speaks to the listeners (their -> your, a reported question -> the question); 'they're here' about someone else stays"
     }
   ]
 }

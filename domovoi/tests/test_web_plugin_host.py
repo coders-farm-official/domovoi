@@ -219,6 +219,147 @@ def test_every_lazy_core_import_survives_the_guard_in_a_fresh_web_process():
     )
 
 
+# ─── Typed chat's planning under the guard (2026-11-29) ───────────────────
+#
+# The owner's dashboard chat showed "500 Internal Server Error" for "In the
+# office, tell Alex dinner is ready": typed chat plans every message on the
+# core's fast paths IN THE WEB PROCESS (router.plan_route), and music's
+# bare-group pattern imports domovoi.music_groups lazily on every message
+# that reaches its band, which the guard refused (Recent problems: "ImportError:
+# 'domovoi.music_groups' is not importable in the web dashboard process").
+# The scan above only reads web/backend; these run the core's own code the
+# way the web runs it, in a fresh process with the guard on.
+
+#: Said to the chat in the bug report, and what reaches the room bands.
+_CHAT_SAYINGS = [
+    "Hey! Can you announce something for me?",
+    "In the office, tell Alex dinner is ready",
+    "tell Alex in the office dinner is ready",
+    "hello there",
+    "write me a poem about cats",
+    "read me the lease",
+]
+
+
+def _guarded_web_process(script: str, *args: str) -> dict:
+    """``script`` run in a fresh process holding what the web dashboard
+    holds, the guard installed; what it printed as ``OUT=<json>``."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    head = (
+        "import json, sys\n"
+        "import web.backend.main as web_main\n"
+        "from web.backend.plugin_host import install_import_guard\n"
+        "assert 'domovoi.main' not in sys.modules, 'the web process now imports the core app'\n"
+        "install_import_guard()\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", head + textwrap.dedent(script), *args],
+        cwd=repo, capture_output=True, text=True, encoding="utf-8", timeout=300,
+    )
+    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("OUT=")]
+    assert proc.returncode == 0 and lines, proc.stdout[-2000:] + proc.stderr[-4000:]
+    assert "is not importable in the web dashboard process" not in proc.stderr, proc.stderr[-4000:]
+    # The chat send survives a failed planning (a plain answer, never a
+    # 500), and logs it: nothing here may have needed that.
+    assert "planning a house command failed" not in proc.stderr, proc.stderr[-4000:]
+    return json.loads(lines[-1][len("OUT="):])
+
+
+def test_typed_chat_plans_every_corpus_message_under_the_guard():
+    """Every utterance of the routing and capability corpora, and the
+    bug's own, planned as the web's typed send plans it (plan_route,
+    hands_to_router, goes_to_the_tool_model, the chat's house-facts
+    step): nothing raises, so nothing is refused."""
+    import json
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    said = set(_CHAT_SAYINGS)
+    for name in ("routing_corpus.json", "capability_corpus.json"):
+        data = json.loads((repo / "scripts" / name).read_text(encoding="utf-8"))
+        cases = data.get("cases") if isinstance(data, dict) else data
+        said |= {c["utterance"] for c in cases or [] if isinstance(c, dict) and isinstance(c.get("utterance"), str)}
+    assert len(said) > 300, "the corpora moved: point this at them"
+    out = _guarded_web_process(
+        """
+        from domovoi import house_facts, router, typed_chat
+        failed = {}
+        for s in json.loads(sys.argv[1]):
+            try:
+                plan = router.plan_route(s)
+                typed_chat.hands_to_router(plan, s)
+                router.goes_to_the_tool_model(s)
+                house_facts.chat_capability(router.normalize_transcript(s))
+            except Exception as e:
+                failed[s] = f"{type(e).__name__}: {e}"
+        print("OUT=" + json.dumps(failed))
+        """,
+        json.dumps(sorted(said)),
+    )
+    assert out == {}, out
+
+
+@requires_db
+def test_the_bugs_typed_sends_under_the_guard_are_never_a_500():
+    """The bug report's messages, sent through the web's real chat route in
+    a fresh web process with the guard on: answered (200, a ``done`` or a
+    plain error event), never "500 Internal Server Error". The core isn't
+    running (the hop's fixed line) and the chat model is a stub."""
+    import json
+
+    out = _guarded_web_process(
+        """
+        import asyncio
+        from httpx import ASGITransport, AsyncClient
+        from sqlalchemy import text
+        import web.backend.api.chat as chat_api
+        from domovoi.db.session import session_scope
+
+        async def _stream(messages, model, **kw):
+            yield "From the model."
+
+        async def _tags(*a, **kw):
+            return []
+
+        chat_api.get_cached_snapshot = lambda: {"active_rooms": []}
+        chat_api.ollama_client.chat_stream = _stream
+        chat_api.ollama_client.tags_or_none = _tags
+        chat_api.schedule_title_job = lambda *a, **k: None
+
+        async def main():
+            async with session_scope() as s:
+                tid = (await s.execute(text(
+                    "INSERT INTO chat_threads (title, shared) VALUES (NULL, true) RETURNING id"))).scalar_one()
+                await s.commit()
+            got = {}
+            try:
+                async with AsyncClient(transport=ASGITransport(app=web_main.app), base_url="http://test",
+                                       headers={"X-Requested-With": "domovoi-tests"}) as c:
+                    for said in json.loads(sys.argv[1]):
+                        r = await c.post(f"/api/chat/threads/{tid}/messages", json={"content": said})
+                        got[said] = [r.status_code, r.text]
+            finally:
+                async with session_scope() as s:
+                    await s.execute(text("DELETE FROM chat_threads WHERE id = :t"), {"t": tid})
+                    await s.commit()
+            return got
+
+        print("OUT=" + json.dumps(asyncio.run(main())))
+        """,
+        json.dumps(_CHAT_SAYINGS),
+    )
+    assert set(out) == set(_CHAT_SAYINGS)
+    for said, (status, body) in out.items():
+        assert status == 200, (said, status, body[-500:])
+        assert "Internal Server Error" not in body, (said, body[-500:])
+        assert "event: done" in body or "event: error" in body, (said, body[-500:])
+
+
 def test_the_outbound_allowlist_is_readable_under_the_guard(monkeypatch):
     """``net_safety`` reads ``OUTBOUND_ALLOW_HOSTS`` through a lazy
     ``from domovoi.config import settings`` — inside the function, which

@@ -309,6 +309,8 @@ PHRASES: dict[str, tuple] = {
     "let everyone know I'm on my way": ("intercom", "fast", {}),
     "make an announcement": ("intercom", "fast", {}),
     "tell the kitchen dinner's ready": ("intercom", "llm", {}),
+    "let Sam know dinner's ready": ("intercom", "fast", {}),
+    "tell everyone a joke": ("intercom", "fast", {}),
     "drop in on the kitchen": ("dropin", "fast", {}),
     "any messages": ("friend_houses", "fast", {}),
     "read my messages": ("friend_houses", "fast", {}),

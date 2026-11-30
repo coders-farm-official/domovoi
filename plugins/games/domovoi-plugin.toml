@@ -1,0 +1,55 @@
+[plugin]
+slug = "games"
+name = "Games"
+version = "0.1.7"
+publisher = "Coders Farm"
+license = "MIT"
+description = "Household games for everyone on the network: device-only player profiles, a lobby, and live rooms for the game plugins you install."
+homepage = "https://github.com/coders-farm-official/domovoi"
+# 1.11: @device_endpoint websocket routes on the core router; 1.19: sdk.friend_houses (Domovoi 1.5.0).
+# The short help Domovoi's help desk answers from (SDK 1.8).
+help = "HELP.md"
+domovoi_api = ">=1.19,<2.0"
+accent = "#6b3fa0"
+accent_dark = "#b48ae0"
+
+[entry_points]
+core = "domovoi_plugin_games.core"
+
+[capabilities]
+provides = []
+consumes = []
+consumes_optional = ["household-games"]
+
+[[workers]]
+name = "games_clock"
+kind = "longrun"
+
+[[workers]]
+name = "restore_tables"
+kind = "startup"
+
+[permissions]
+# Play Online (SDK 1.19): card tables with friend houses, as Friend Houses
+# plugin mail. Only with friends an admin turned "Apps with this friend" on
+# for and allowed Games for.
+friend_houses = true
+warnings = [
+  "Plays games with friend houses an admin allows: sends them table moves, the players' display names and each of their players' own view of the game",
+]
+
+# Everything a friend house sends is decoded here, in Domovoi's decode-only
+# container, then checked against link/contract.py's schema.
+[isolated]
+decoder = "domovoi_isolated_games.decode:main"
+debian = ["python3-pil"]            # core's image helper opens friends' pictures (games that draw)
+
+[web]
+scripts = ["web/static/games.jsx"]
+
+[[web.pages]]
+route = "household-games"   # "games" is often taken (another plugin had it)
+page = "GamesPage"
+nav_label = "Play"
+nav_icon = "web/static/icon.svg"
+nav_order = 40

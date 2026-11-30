@@ -822,9 +822,12 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability("note_things",
                rf"(?:jot|write|note|save) (?:down )?{_G}(?: down)?",
                "core", "voice_notes", "jot down buy milk and eggs", generic=True),
+    # "something" is a request, intercom's ("can you announce something for
+    # me?": "What should I announce?", owner 2026-11-29), never the ability.
     Capability("announce_things",
-               rf"(?:tell|announce to) (?:everyone|everybody|the (?:whole )?house|all (?:the )?rooms) {_G}"
-               rf"|(?:announce|broadcast) {_G}",
+               rf"(?:tell|announce to) (?:everyone|everybody|the (?:whole )?house|all (?:the )?rooms)"
+               rf" (?!something\b){_G}"
+               rf"|(?:announce|broadcast) (?!something\b){_G}",
                "core", "intercom", "tell everyone dinner's ready", generic=True),
     # Things Domovoi does: "Yes. Say '<the handler's own phrase>'."
     Capability("timers", r"(?:set|do|use|make) timers|time things", "core", "timer",

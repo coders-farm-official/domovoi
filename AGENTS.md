@@ -44,7 +44,7 @@ wheels live in their own `cuda` extra. See `docs/LINUX_HOST.md` and
 | `android/` | Kotlin/Compose app (`com.domovoi.app`) — dashboard parity + local player, and room mode (a phone or tablet as a room). Has its own app version. |
 | `ios/` | Native Swift/SwiftUI app for iPhone and iPad; ships separately on the App Store. See `ios/README.md`. |
 | `windows/` | The Windows host: one-click `DomovoiSetup.exe` that runs the Linux core in a private WSL2 distro, `DomovoiHost` (the service that keeps it running) and `DomovoiTray` (the tray icon), plus the Windows satellite installer (`windows/installer/`). See [docs/WINDOWS_HOST.md](docs/WINDOWS_HOST.md). |
-| `plugins/` | Bundled plugins. `plugins/radio/` is the open-source radio-stations plugin from Coders Farm and the reference example for plugin development. |
+| `plugins/` | Bundled plugins. `plugins/radio/` is the open-source radio-stations plugin from Coders Farm and the reference example for plugin development; `plugins/games/` (the Play hub) and `plugins/cards/` are the household games, also Coders Farm, MIT. |
 | `docs/` | User and developer documentation. Start at [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); don't duplicate its content here. |
 
 ## Permanent conventions — non-negotiable for all changes

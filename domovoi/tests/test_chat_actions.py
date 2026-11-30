@@ -2276,3 +2276,261 @@ def test_a_message_with_a_web_address_stays_with_the_chat() -> None:
     assert not typed_chat.eligible("read www.example.com for me")
     assert typed_chat.eligible("what is 12 / 4")
     assert typed_chat.eligible("set a timer for 5 minutes")
+
+
+# ─── "Can you announce something for me?" and a room named (2026-11-29) ────
+#
+# The owner's new dashboard chat: "Hey! Can you announce something for me?"
+# went to the chat model (the house's facts table read "announce something"
+# as a question about the ability, and nothing took it typed), then "In the
+# office, tell Alex dinner is ready" showed "500 Internal Server Error" (the
+# web process refused a lazy import while planning it: test_web_plugin_host).
+# Now: "What should I announce?", and the room named wins.
+
+#: Asked to make one with nothing said yet: "What should I announce?".
+ASK_TO_ANNOUNCE = [
+    "Hey! Can you announce something for me?",
+    "can you announce something for me",
+    "Can you announce something?",
+    "announce something",
+    "Announce something for us, please",
+    "I want to announce something",
+    "I need to announce something.",
+    "I'd like to announce something",
+    "Can I announce something?",
+    "could I announce something",
+    "let me announce something",
+    "I have an announcement",
+    "I have an announcement to make.",
+    "I've got an announcement",
+    "we have an announcement to make",
+    "Make an announcement for me",
+    "make an announcement for us please",
+    "Can I make an announcement?",
+    "Hi, can you make an announcement?",
+    "Hey Domovoi, can you announce something for me?",
+    "Hello Domovoi. I have an announcement",
+    "can you tell everyone something for me?",
+]
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said", ASK_TO_ANNOUNCE)
+async def test_asking_to_announce_something_asks_what_by_voice(db_session, rooms, said) -> None:
+    asked = await _say(said)
+    assert (asked.matched_handler, asked.matched_path) == ("intercom", "fast"), (said, asked.text)
+    assert asked.text == WHAT_TO_ANNOUNCE_TEXT and asked.expect_followup is True
+    assert not asked.announce_text
+    told = await _say("Dinner is ready", session_id=asked.session_id)
+    assert (told.text, told.announce_text) == ("Broadcasting to the house.", "Dinner is ready")
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("said", ASK_TO_ANNOUNCE)
+async def test_asking_to_announce_something_asks_what_typed(db_session, open_gate, rooms, said) -> None:
+    from domovoi import typed_chat
+    from domovoi.router import plan_route
+
+    plan = plan_route(said)
+    assert typed_chat.hands_to_router(plan, said), (said, plan)   # never the chat model's
+    tid = await _thread()
+    async with _client() as c:
+        asked = await _text(c, tid, said, fast_paths_only=True)
+        assert (asked["matched_handler"], asked["reply"]) == ("intercom", WHAT_TO_ANNOUNCE_TEXT), (said, asked)
+        assert asked["expect_followup"] is True
+        back = await _text(c, tid, "Dinner is ready", fast_paths_only=True)
+        assert back["reply"] == _read_back("Dinner is ready")
+        yes = await _text(c, tid, "yes", fast_paths_only=True)
+    await _fanned_out()
+    assert yes["reply"] == "Broadcasting to the house."
+    assert rooms["kitchen"].said == rooms["office"].said == ["Dinner is ready"]
+
+
+@pytest.mark.parametrize("said", [
+    "can you announce things?", "can you announce stuff", "can you make announcements?",
+])
+def test_the_ability_to_announce_is_still_a_question(said: str) -> None:
+    from domovoi.router import plan_route
+
+    plan = plan_route(said)
+    assert plan is not None and plan.handler.name == "house_facts", (said, plan)
+
+
+def test_a_greeting_is_filler_before_a_command_only() -> None:
+    from domovoi.router import normalize_transcript, strip_leading_filler
+
+    def strip(s: str) -> str:
+        return strip_leading_filler(normalize_transcript(s))
+
+    assert strip("Hey! Can you announce something for me?") == "announce something for me"
+    assert strip("Hi, what time is it?") == "what time is it"
+    assert strip("Hey Domovoi, set a timer for 5 minutes") == "set a timer for 5 minutes"
+    assert strip("Hello Domovoi. I have an announcement") == "i have an announcement"
+    for alone in ("hello", "hi", "hey"):
+        assert strip(alone) == alone
+
+
+#: A member of the household for these tests (people is shared): Alex,
+#: last heard in the kitchen a minute ago.
+@pytest.fixture
+async def alex():
+    async with SessionLocal() as s:
+        others = (await s.execute(text("SELECT count(*) FROM people WHERE lower(name) LIKE 'alex%'"))).scalar_one()
+        pid = (await s.execute(text("INSERT INTO people (name) VALUES ('Alex') RETURNING id"))).scalar_one()
+        await s.execute(text(
+            "INSERT INTO intents_log (room_id, transcript, matched_handler, matched_path, person_id, at) "
+            "VALUES ('kitchen', 'what time is it', 'clock', 'fast', :p, now() - interval '1 minute')"),
+            {"p": pid})
+        await s.commit()
+    assert others == 0, "another test left a person called Alex behind"
+    yield SimpleNamespace(id=pid)
+    async with SessionLocal() as s:
+        await s.execute(text("DELETE FROM intents_log WHERE person_id = :p"), {"p": pid})
+        await s.execute(text("DELETE FROM people WHERE id = :p"), {"p": pid})
+        await s.commit()
+
+
+DINNER = "In the office, tell Alex dinner is ready"
+#: (said, the room, what is announced there). The room named wins over
+#: the kitchen, where Alex was last heard, and over every room.
+ROOM_NAMED = [
+    (DINNER, "office", "Alex, dinner is ready"),
+    ("tell Alex in the office dinner is ready", "office", "Alex, dinner is ready"),
+    ("in the office tell Alex that dinner is ready", "office", "Alex, dinner is ready"),
+    ("In the office, let Alex know dinner is ready", "office", "Alex, dinner is ready"),
+    ("in the kitchen, let everyone know the pizza is here", "kitchen", "the pizza is here"),
+    ("In the kitchen, tell everyone the pizza is here", "kitchen", "the pizza is here"),
+    ("tell everyone in the office the pizza is here", "office", "the pizza is here"),
+    # A name the house doesn't know: still that room.
+    ("In the office, tell Sam dinner is ready", "office", "Sam, dinner is ready"),
+    ("tell Sam in the office dinner is ready", "office", "Sam, dinner is ready"),
+]
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("said", "room", "announced"), ROOM_NAMED)
+async def test_the_room_named_wins_by_voice(db_session, rooms, alex, said, room, announced) -> None:
+    from domovoi.handlers.shared import house_names
+
+    house_names.remember([], [(alex.id, "Alex")])
+    told = await _say(said)
+    assert told.matched_handler == "intercom", (said, told.text)
+    assert (told.text, told.announce_to_rooms, told.announce_text) == (
+        f"Announcing in the {room}.", [room], announced), said
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("said", "room", "announced"), ROOM_NAMED)
+async def test_the_room_named_wins_typed(db_session, open_gate, rooms, alex, said, room, announced) -> None:
+    tid = await _thread()
+    async with _client() as c:
+        back = await _text(c, tid, said, fast_paths_only=True)
+        assert (back["matched_handler"], back["reply"]) == ("intercom", _read_back(announced, f"to the {room}")), said
+        await _fanned_out()
+        assert all(sat.said == [] for sat in rooms.values())   # nothing until the yes
+        yes = await _text(c, tid, "yes", fast_paths_only=True)
+    await _fanned_out()
+    assert yes["reply"] == f"Announcing in the {room}."
+    assert rooms[room].said == [announced]
+    assert all(sat.said == [] for name, sat in rooms.items() if name != room)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_owners_two_messages_from_the_dashboard(db_session, web, rooms, alex, monkeypatch) -> None:
+    """Both messages in order, in one new chat, through the web's real send
+    and the real core hop (the core up: its snapshot is there)."""
+    import web.backend.api.chat as chat_api
+
+    monkeypatch.setattr(chat_api, "get_cached_snapshot", lambda: {"active_rooms": []})
+    tid = await _thread()
+    async with _web() as c:
+        asked = await _send(c, tid, "Hey! Can you announce something for me?")
+        back = await _send(c, tid, DINNER)
+        await _fanned_out()
+        assert all(sat.said == [] for sat in rooms.values())
+        done = await _send(c, tid, "yes")
+    await _fanned_out()
+    assert asked["content"] == WHAT_TO_ANNOUNCE_TEXT
+    assert asked["stats"]["matched_handler"] == "intercom" and asked["stats"]["expect_followup"] is True
+    # The parked "What should I announce?" doesn't read the command out:
+    # it is routed as one, and the room named wins.
+    assert back["content"] == "Here's the announcement: Alex, dinner is ready. Should I send it to the office?"
+    assert done["content"] == "Announcing in the office."
+    assert rooms["office"].said == ["Alex, dinner is ready"] and rooms["kitchen"].said == []
+    assert web.model_calls == 0
+    assert _texts(web) == ["Hey! Can you announce something for me?", DINNER, "yes"]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_second_message_alone_from_the_dashboard(db_session, web, rooms, alex, monkeypatch) -> None:
+    import web.backend.api.chat as chat_api
+
+    monkeypatch.setattr(chat_api, "get_cached_snapshot", lambda: {"active_rooms": []})
+    tid = await _thread()
+    async with _web() as c:
+        back = await _send(c, tid, DINNER)
+        done = await _send(c, tid, "yes")
+    await _fanned_out()
+    assert back["content"] == "Here's the announcement: Alex, dinner is ready. Should I send it to the office?"
+    assert back["stats"]["model_role"] == "action" and back["retryable"] is False
+    assert done["content"] == "Announcing in the office."
+    assert rooms["office"].said == ["Alex, dinner is ready"] and rooms["kitchen"].said == []
+    assert web.model_calls == 0
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_send_that_fails_unexpectedly_is_a_plain_sentence(db_session, web, monkeypatch) -> None:
+    """Planning that raises (as the guard's refusal did) leaves it to the
+    core; a failure inside the house-command stream is a plain error event.
+    Never a raw 500, and the exception's type is logged."""
+    import web.backend.api.chat as chat_api
+
+    async def broken(*_a, **_k):
+        raise ImportError("refused")
+
+    # The web's own planning only (the core in this process plans too).
+    monkeypatch.setattr(chat_api, "_router_hop_kind", broken)
+    monkeypatch.setattr(chat_api, "get_cached_snapshot", lambda: {"active_rooms": []})
+    tid = await _thread()
+    async with _web() as c:
+        planned = await _send(c, tid, "set a timer for 5 minutes")
+        assert planned["stats"]["matched_handler"] == "timer"   # the core decided
+
+        async def hop_breaks(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(chat_api, "_router_hop", hop_breaks)
+        r = await c.post(f"/api/chat/threads/{tid}/messages", json={"content": "set a timer for 6 minutes"})
+    assert r.status_code == 200 and "Internal Server Error" not in r.text
+    errors = [d for e, d in _sse(r.text) if e == "error"]
+    assert errors == [{"detail": chat_api.CHAT_SEND_FAILED_TEXT, "code": "chat_failed"}]
+    assert chat_api.CHAT_SEND_FAILED_TEXT == "Something went wrong. Try again."
+    async with SessionLocal() as s:
+        await s.execute(text("DELETE FROM timers"))
+        await s.commit()
+
+
+def test_the_web_chat_never_shows_a_raw_failed_send() -> None:
+    """web/static/chat.jsx: a failed send says ChatDetails.sendFailureText
+    (one plain sentence) and puts the words back in the box; the raw
+    ``String(e.message)`` ("500 Internal Server Error: …") is never shown
+    for a send. chat_details.js maps a raw HTTP line to the sentence."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "web" / "static"
+    jsx = (root / "chat.jsx").read_text(encoding="utf-8")
+    details = (root / "chat_details.js").read_text(encoding="utf-8")
+    assert "String(e.message || e)" not in jsx
+    assert jsx.count("ChatDetails.sendFailureText(e)") == 3
+    assert "error_code: 'send_failed'" in jsx
+    assert "setDraft((d) => d || content)" in jsx
+    assert "errorCode === 'chat_failed'" in jsx and "ChatDetails.SEND_FAILED_SUB" in jsx
+    assert "const SEND_FAILED_TEXT = 'Something went wrong. Try again.';" in details
+    assert "SEND_FAILED_TEXT, SEND_FAILED_SUB, sendFailureText" in details

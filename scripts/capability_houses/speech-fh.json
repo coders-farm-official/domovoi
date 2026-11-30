@@ -1,0 +1,15 @@
+{
+  "extends": "tell-targets",
+  "note": "Friend Houses on with two friend houses (Bassett House, The Lake House); the tell-targets rooms and people.",
+  "friend_houses": "friends",
+  "friends": [
+    {
+      "name": "Bassett House",
+      "reachable": true
+    },
+    {
+      "name": "The Lake House",
+      "reachable": true
+    }
+  ]
+}

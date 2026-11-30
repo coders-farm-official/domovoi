@@ -5,7 +5,8 @@ errors on Settings → System → Health, the web's own and the core's together
 Each process keeps its own buffer (:mod:`domovoi.recent_problems`). This
 route reads the web's, asks the core for its (``GET
 /v1/admin/health/recent-problems``, the caller's credential forwarded), and
-returns both, newest first, each line tagged ``process: "core" | "web"``.
+returns both, newest first, each line tagged ``process: "core" | "web"``,
+with ``count``, ``first_at`` and ``last_at`` (a line said again is one).
 When the core doesn't answer, the web's lines come back on their own with
 ``core: "unreachable"`` (``"unavailable"`` when it answered but refused or
 doesn't have the route), so the page can say why the core's are missing.
@@ -51,6 +52,13 @@ def _clean(line: Any, process: str) -> dict[str, str] | None:
     out["level"] = out["level"][:16]
     out["at"] = out["at"][:40]
     out["process"] = process
+    # A line said again (domovoi/recent_problems.py): how often, first and
+    # last. A core from before the count is one line, said once.
+    count = line.get("count")
+    out["count"] = count if isinstance(count, int) and not isinstance(count, bool) and count >= 1 else 1
+    for key in ("first_at", "last_at"):
+        value = line.get(key)
+        out[key] = value[:40] if isinstance(value, str) and value else out["at"]
     return out
 
 
@@ -76,9 +84,10 @@ async def merged(request: Request, limit: int | None = None) -> dict[str, Any]:
 
 def as_text(lines: list[dict[str, str]]) -> str:
     """The lines as plain text, one per line, the way the page's Copy
-    button writes them."""
+    button writes them (a line said again ends " (×37 since <first>)")."""
     return "\n".join(
-        f"{ln['at']} {ln.get('process', '?')} {ln['level']} {ln['logger']}: {ln['message']}" for ln in lines
+        f"{ln['at']} {ln.get('process', '?')} {ln['level']} {ln['logger']}: {ln['message']}"
+        f"{recent_problems.repeat_words(ln)}" for ln in lines
     )
 
 

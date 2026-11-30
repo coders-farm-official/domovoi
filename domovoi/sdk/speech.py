@@ -22,8 +22,9 @@ permission every line is filtered, a plain ``str`` too.
 
 A line inside the turn (SDK 1.20): ``interim(ctx, text)`` says a short line
 in the room now, as the opening of the turn's reply, while the handler is
-still working — the hook the core's cold-start notice uses
-(``Context.speak_interim``), once per turn.
+still working. It goes through the one function every interim line uses,
+the core's own "One moment." included (domovoi/interim.py): never in the
+turn's first :data:`INTERIM_AFTER_SEC`, once per turn.
 """
 
 from __future__ import annotations
@@ -31,23 +32,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from domovoi import interim as _interim
+from domovoi.interim import INTERIM_AFTER_SEC, INTERIM_MAX_CHARS  # noqa: F401 - re-exported
+
 log = logging.getLogger(__name__)
-
-#: The longest line ``SpeechAPI.interim`` says (SDK 1.20): a few seconds
-#: of speech, so the reply it opens isn't held up behind it.
-INTERIM_MAX_CHARS = 120
-
-
-def _short_line(text: Any) -> str:
-    """``text`` as one short line: whitespace collapsed, cut at a word
-    boundary to :data:`INTERIM_MAX_CHARS` with an ellipsis. "" for none."""
-    line = " ".join(str(text or "").split())
-    if len(line) <= INTERIM_MAX_CHARS:
-        return line
-    cut = line[: INTERIM_MAX_CHARS - 1]
-    if " " in cut:
-        cut = cut.rsplit(" ", 1)[0]
-    return cut.rstrip(" ,;:.-") + "…"
 
 
 _active_sessions_provider: Callable[[], dict[str, Any]] | None = None
@@ -167,11 +155,13 @@ class SpeechAPI:
     async def interim(self, ctx: Any, text: Any) -> bool:
         """Say a short line now, as the opening of this turn's reply, while
         the handler keeps working (SDK 1.20) — "Still looking…" before a
-        slow search finishes. At most once per turn; it shares the slot
-        with the core's cold-start notice, so a turn that already said
-        "I'm waking up my language model" says nothing more. True when it
-        went out (the line is then listed in the room's history before the
-        reply); False when it was not said.
+        slow search finishes. It follows the rules of every interim line,
+        the core's own included (domovoi/interim.py): at most once per
+        turn, so a turn that already said "One moment." says nothing more;
+        and never before the turn is :data:`INTERIM_AFTER_SEC` old (about
+        3 s), so call it after waiting that long for your work, not before
+        starting it. True when it went out (the line is then listed in the
+        room's history before the reply); False when it was not said.
 
         Only a voice turn can say it: typed chat, the dashboard's play box
         and ``/v1/intent`` have no room speaker, and get False. Empty text
@@ -180,19 +170,10 @@ class SpeechAPI:
         the wake-phrase filter ``announce`` uses. Never raises: a TTS
         failure is False too."""
         try:
-            speak = getattr(ctx, "speak_interim", None)
-            if not callable(speak):
+            if not callable(getattr(ctx, "speak_interim", None)):
                 return False
-            line = _short_line(await self._said(text))
-            if not line:
-                return False
-            spoke = await speak(line, handler=self._handler_label())
-            if spoke is not True:
-                return False
-            said = getattr(ctx, "interim_said", None)
-            if isinstance(said, list):
-                said.append(line)
-            return True
+            line = await self._said(text)
+            return await _interim.say(ctx, line, handler=self._handler_label())
         except Exception as e:  # noqa: BLE001 - an interim line is best-effort
             log.warning("speech.interim (plugin %s) failed: %s", self.slug, e)
             return False

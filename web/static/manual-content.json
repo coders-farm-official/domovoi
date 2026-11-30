@@ -1257,7 +1257,7 @@
        "text": "\"I'm set up for home commands\" or \"I can't look that up with AI turned off\": AI chat and questions are off for your home. Commands still work. See [When AI is off](node:ai-off)."
       },
       {
-       "text": "\"My question-answering model isn't installed yet\": AI is on but its model hasn't been downloaded. An admin can download it in [Settings → Chat & AI → Models](route:settings/models)."
+       "text": "\"The AI for answering questions isn't installed yet\": AI is on but its model hasn't been downloaded. An admin can download it in [Settings → Chat & AI → Models](route:settings/models)."
       },
       {
        "text": "\"My search helper isn't running\": ask whoever set up Domovoi."
@@ -1487,6 +1487,18 @@
        "handler": "intercom",
        "path": "llm",
        "needs": "ai"
+      },
+      {
+       "text": "let Sam know dinner's ready",
+       "handler": "intercom",
+       "path": "fast",
+       "note": "said in the room where Sam was last heard; the reply names Sam, never the room"
+      },
+      {
+       "text": "tell everyone a joke",
+       "handler": "intercom",
+       "path": "fast",
+       "note": "Domovoi asks first, and needs AI features on"
       },
       {
        "text": "drop in on the kitchen",
@@ -5907,6 +5919,9 @@
        "text": "{admin} **acknowledge** hides the banner. **clear after review** ends the incident, once you know why it happened. **behind the scenes** shows what is watched, with **check now** and **rebuild the music player image**."
       },
       {
+       "text": "{admin} **Recent problems** lists the newest warnings and errors the server logged since it last started, with **copy**. They are kept in memory only, so a restart empties the list. Read a copy before you post it: it can name rooms and plugins."
+      },
+      {
        "text": "An admin sees every detail. A shared screen, and other devices (as set by **Problems on Home** in [Settings → System → Advanced](route:settings/advanced), under **show the settings**), may see only how many things need attention."
       }
      ]
@@ -6133,7 +6148,7 @@
        "text": "**Every satellite is offline**: see [Restarting](node:restart)."
       },
       {
-       "text": "**\"Just a moment, I'm waking up my language model\"**: normal once after a restart."
+       "text": "**\"One moment\" or \"Just a moment, I'm getting ready\"**: the answer is taking a few seconds to start. Normal now and then, and once after a restart."
       },
       {
        "text": "**\"I'm set up for home commands\"**: AI chat and questions are off. See [When AI is off](node:ai-off)."

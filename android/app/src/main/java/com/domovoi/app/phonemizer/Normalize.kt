@@ -107,6 +107,9 @@ internal object Normalize {
     private val FOURDIGITS = Regex("""$D{4}""")
     private val SPACE_THEN_CAP_OR_QUOTE = Regex("""^$S+[A-Z"']""")
     private val SPACE_THEN_CAP = Regex("""^$S+[A-Z]""")
+    private val SPACE_THEN_DIGIT = Regex("""^$S*$D""")
+    /** A capitalised word (or a house number like 221B) just before, not a sentence's first word. */
+    private val NAME_BEFORE = Regex("""(?:(?!$S)[^.!?])$S+(?:[A-Z][A-Za-z'-]*|$D+[A-Za-z]?)$S+\z""")
     private val VOWEL_CAP = Regex("[AEIOU]")
 
     val TOKEN_RE = Regex("""<[A-Z0-9]+>|[A-Za-zÀ-ɏ](?:[A-Za-zÀ-ɏ'\-]*[A-Za-zÀ-ɏ])?'?|[,.!?;:]""")
@@ -258,9 +261,24 @@ internal object Normalize {
     private fun abbrev(m: MatchResult, text: String): String {
         val k = m.value.lowercase()
         val word = ABBREV[k] ?: return m.value
+        val before = text.substring(0, m.range.first)
         val rest = text.substring(m.range.last + 1)
-        val w = if (k == "st.") (if (SPACE_THEN_CAP.containsMatchIn(rest)) "saint" else "street") else word
-        val end = if (k !in TITLES && Py.strip(rest).isEmpty()) "." else ""
+        var w = word
+        var title = k in TITLES
+        when (k) {
+            // "No. 5", "room no.3": the number sign; else the word "no" and its full stop.
+            "no." -> if (!SPACE_THEN_DIGIT.containsMatchIn(rest)) return m.value
+            // "Baker St." is a street even before a capital; "St. Louis" a saint.
+            "st." -> w = if (NAME_BEFORE.containsMatchIn(before) || !SPACE_THEN_CAP.containsMatchIn(rest)) "street" else "saint"
+            // "Dr. Smith" is a doctor; "Elm Dr." at the end of a phrase a drive.
+            "dr." -> if (!SPACE_THEN_CAP.containsMatchIn(rest) && NAME_BEFORE.containsMatchIn(before)) {
+                w = "drive"
+                title = false
+            }
+            // A number's "min." is read by the units rule first; a bare one is minimum.
+            "min." -> w = "minimum"
+        }
+        val end = if (!title && Py.strip(rest).isEmpty()) "." else ""
         return " $w $end"
     }
 

@@ -1205,7 +1205,7 @@ from domovoi.sdk import (
 | 1.17 | `playback.relay_url(room_id, remote_url, kind="file"\|"radio")` and `playback.relay_target(url)`: a room's music player plays a REMOTE URL through the core's checked relay instead of fetching it itself (§4.5, "A remote URL for a room's player"); `RelayUnavailable` |
 | 1.18 | the event `core.voice_history_deleted` `{person_id}` and `core_config.voice_history_keep`: **the hook every plugin that stores person-linked data must honour** (§4.21) |
 | 1.19 | `sdk.friend_houses` (apps with friends: `friends()`, `send_mail`, `send_image`, `on_mail`, `on_friends_changed`), `FriendText`, `FriendImage`, `friend_sentence`, `friend_reply` and per-plugin friend ids (§4.22). A plugin holding the `friend_houses` permission has every handler reply filtered for speech, with a stand-in in the history |
-| 1.20 | `sdk.speech.interim(ctx, text)`: a short line said in the room now, as the opening of the turn's reply, while your handler keeps working (§4.17) |
+| 1.20 | `sdk.speech.interim(ctx, text)`: a short line said in the room now, as the opening of the turn's reply, while your handler keeps working, never in the turn's first `INTERIM_AFTER_SEC` (about 3 s) (§4.17) |
 | 1.21 | `playback.relay_file(room_id, path)`: a room's music player plays a file from your plugin's own data folder through the core's relay, so your audio never has to live in the music library (§4.5, "Your own audio files") |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
@@ -2150,8 +2150,10 @@ text raises `ValueError`. Core process only.
 
 ```python
 # SDK 1.20: a slow search inside a handler
+from domovoi.sdk.speech import INTERIM_AFTER_SEC
+
 task = asyncio.create_task(search(query))
-done, _ = await asyncio.wait({task}, timeout=3)
+done, _ = await asyncio.wait({task}, timeout=INTERIM_AFTER_SEC)
 if not done:
     await sdk.speech.interim(ctx, "Still looking…")
 results = await task
@@ -2160,10 +2162,14 @@ results = await task
 `interim(ctx, text) -> bool` says a short line in the room right away, as
 the opening of this turn's reply, while your handler keeps working; the
 reply's own words follow in the same response. Use it for a handler that
-can take more than a few seconds, not to fill every pause. At most once
-per turn, and it shares that one line with the core's "I'm waking up my
-language model" notice, so it may already be taken: `True` when your line
-went out, `False` when it was not said. It is said only on a voice turn:
+can take more than a few seconds, not to fill every pause. It follows the
+rules every interim line follows, the core's own included: never before
+the turn is `INTERIM_AFTER_SEC` (about 3 seconds) old, counted from when
+the core started routing it, so call it after waiting for your work, not
+before starting it (an early call is `False`); and at most once per turn,
+shared with the core's "One moment." while a model is slow, so it may
+already be taken: `True` when your line went out, `False` when it was not
+said. It is said only on a voice turn:
 typed chat, the dashboard and `/v1/intent` get `False` and nothing is
 shown. Empty text is refused, and the line is cut to 120 characters. A
 line that went out is listed in the room's history before the reply. Never
@@ -3039,7 +3045,21 @@ Uninstall asks **keep** (default) or **purge**:
 
 Python dists are refcounted: only dists *newly installed by your plugin* and
 not declared by any other installed plugin are pip-uninstalled. Bundled
-plugins are tombstoned rather than deleted (and never auto-re-register).
+plugins are tombstoned rather than deleted (and never auto-re-register),
+and so is a zip or GitHub install of a slug the checkout also bundles;
+**reinstall** on the Plugins page brings the bundled copy back, unless the
+kept schema has migrations the bundled copy doesn't carry (a newer zip's),
+in which case it stays uninstalled and says so (`bundled_incompatible`).
+
+A plugin Domovoi starts bundling may already be installed from its zip or
+from GitHub. At boot the bundled copy takes over when its version is the
+same or newer (semver): the row becomes a bundled one, the schema, its
+migration ledger, the data dir and the enabled state stay, only the newer
+migrations run, and the old `installed/<slug>` moves to
+`~/.domovoi/plugins/.previous/<slug>-<version>`. A newer installed copy,
+a tombstone, a `domovoi plugin dev` registration, or applied migrations the
+bundled copy doesn't carry with the same checksums all leave the install
+as it is.
 The plugin's files are deleted only when the installer put them there
 (`~/.domovoi/plugins/installed/<slug>`): uninstalling a plugin registered
 in place with `domovoi plugin dev` removes its registry row and leaves your

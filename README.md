@@ -56,15 +56,16 @@ speech recognition (Whisper, on a GPU or the CPU), language models (Ollama),
 and text-to-speech all run locally. The AI is your choice: setup asks whether
 to include AI chat and questions, and Settings → Chat & AI → Models turns them
 off or on later; with them off, voice commands for music, timers and the rest
-keep working. When your internet goes out, Domovoi keeps working: every skill
-declares up front whether it needs the network, and anything that can run
+keep working, and so do the same commands typed in a chat. When your
+internet goes out, Domovoi keeps working: every skill declares up front whether it needs the network, and anything that can run
 offline does. Whether it uses the internet at all is your choice:
 [Will your Domovoi have internet?](docs/INTERNET.md)
 
 Out of the box it handles music and your media library, videos, audiobooks and
 podcasts, files and documents (with printing and scanning on network
 printers), internet radio (via the bundled [radio plugin](plugins/radio)),
-then timers and reminders, room-to-room intercom and drop-in, voice notes,
+household games on the dashboard's Play page (the bundled
+[games](plugins/games) and [cards](plugins/cards) plugins), then timers and reminders, room-to-room intercom and drop-in, voice notes,
 per-person voice profiles, news briefings, song lyrics, a calendar, and a text
 chat that can read pictures and documents. Everything else is a plugin away —
 installed from the dashboard as a zip upload or a GitHub URL.
@@ -194,7 +195,7 @@ changed when is in the [release notes](docs/RELEASE_NOTES.md).
   [security and privacy](docs/SECURITY_PRIVACY.md)).
 - **Optional AI:** a chat that reads documents and photographed letters,
   writes letters and looks things up only with your permission; one switch
-  turns it off and voice commands keep working
+  turns it off and house commands, spoken or typed, keep working
   ([chat and help](scripts/manual/manual.md#chat-and-help) ·
   [documents and letters](scripts/manual/manual.md#documents-and-letters)).
 - **Its own help desk:** ask how to do something, by voice or in chat, and
@@ -243,8 +244,11 @@ rooms; and many tighter security checks and limits.
 
 **Coming in 1.5.0**
 
-Rooms with more than one satellite, and moving a satellite to another
-room, are on the way: see the 1.5.0 entries in the
+Chat with your house from the phone when you're away (over the house's own
+Tor connection, no cloud), a phone that listens along to a room's music,
+typed chat that does house commands (with AI off too), rooms with more than
+one satellite, finding photos and videos by what's in them, and installing
+with no internet from an offline kit: see the 1.5.0 entries in the
 [release notes](docs/RELEASE_NOTES.md).
 
 What's planned is in the [roadmap](docs/ROADMAP.md), grouped Now / Next /
@@ -777,6 +781,11 @@ own, shown only when Coders Farm's Radio or image plugin is installed
 Coders Farm, MIT) is the reference example — internet radio and FM via
 RTL-SDR, with station search, favorites, live tuning, and passive song
 detection that feeds the media-acquisition queue.
+The bundled **[games](plugins/games)** hub and **[cards](plugins/cards)**
+(Coders Farm, MIT) add the Play page: device-only player profiles, rooms
+with a join code, and Countdown, Go Fish and Spades. Like radio they are
+on by default and can be removed on the Plugins page. Playing with a
+friend house stays off until an admin turns it on for that friend.
 
 Installing (dashboard → Plugins, admin login required):
 

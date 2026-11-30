@@ -666,16 +666,16 @@ def _plain(code: str, model: str, role: str) -> tuple[str, str]:
             f"in {_SETTINGS_MODELS}."
         ),
         ERR_UNREACHABLE: (
-            "Domovoi couldn't reach its language model. It may be restarting; "
+            "Domovoi couldn't reach its AI. It may be restarting; "
             "try again in a minute."
         ),
         ERR_TIMEOUT: (
-            "The language model took too long to respond. It may still be loading; "
+            "The AI took too long to answer. It may still be starting up; "
             "try again in a minute."
         ),
         ERR_EMPTY: "The model returned an empty answer. Try again, or ask it another way.",
     }.get(code, (
-        "The language model couldn't answer this message. Try again; if it keeps "
+        "The AI couldn't answer this message. Try again; if it keeps "
         "happening, an admin can find the reason in the server log."
     ))
 
@@ -1688,7 +1688,15 @@ async def _answer(
         # the house's (the router hop, above :func:`send_voice`). After the
         # chat's own steps that win (memory, house facts, drafts and print,
         # the photo search); ahead of documents, help, lookups and the model.
-        kind = await _router_hop_kind(thread_id, question, user_row_id, thread_title)
+        try:
+            kind = await _router_hop_kind(thread_id, question, user_row_id, thread_title)
+        except Exception as e:  # noqa: BLE001 — never a raw 500 in the chat
+            # The planning failed here (2026-11-29: a fast path's lazy import
+            # the web's import guard refused): the core, which routes it for
+            # real, decides; a turn it doesn't take is the chat's.
+            log.warning("chat: planning a house command failed (thread %s): %s",
+                        thread_id, type(e).__name__)
+            kind = "maybe"
         if kind is not None:
             async def rest() -> StreamingResponse:
                 # The house left it to the chat: the rest of this answer.
@@ -3159,6 +3167,8 @@ ROUTER_SETUP_TEXT = (
     "admin has set the admin password."
 )
 ROUTER_BUSY_TEXT = "I'm still doing your last request, so nothing was done this time. Try again in a moment."
+#: Said (never stored) when a send failed in a way nobody planned for.
+CHAT_SEND_FAILED_TEXT = "Something went wrong. Try again."
 #: Said (never stored) when the core is still answering at the timeout.
 ROUTER_STILL_WORKING_TEXT = "Still working on that. The answer will appear here."
 #: How long after a hop timeout the core's late reply is waited for.
@@ -3423,9 +3433,20 @@ def _router_stream(
 ) -> StreamingResponse:
     """The send's SSE for a message the house may take (see the section
     above). ``rest()``: the chat's own answer, when the house leaves it.
-    ``hop``: the hop already made (AI off: :func:`_answer`)."""
+    ``hop``: the hop already made (AI off: :func:`_answer`). Anything
+    unexpected on the way ends the stream with a plain error event
+    (:data:`CHAT_SEND_FAILED_TEXT`), never a cut-off stream or a raw 500."""
 
     async def sse() -> AsyncIterator[str]:
+        try:
+            async for event in _router_events():
+                yield event
+        except Exception as e:  # noqa: BLE001 — said plainly, the type logged
+            log.warning("chat: the house command send failed (thread %s): %s", thread_id, type(e).__name__)
+            payload = {"detail": CHAT_SEND_FAILED_TEXT, "code": "chat_failed"}
+            yield f"event: error\ndata: {json.dumps(payload)}\n\n"
+
+    async def _router_events() -> AsyncIterator[str]:
         if kind != "maybe":
             yield f"event: status\ndata: {json.dumps({'state': 'house_command'})}\n\n"
         outcome, detail = hop if hop is not None else await _router_hop(

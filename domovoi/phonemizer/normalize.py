@@ -256,16 +256,35 @@ class _Sub:
 
 TITLES = {"mr.", "mrs.", "ms.", "dr.", "prof.", "mt.", "no."}
 
+# A capitalised word (or a house number like 221B) just before the
+# abbreviation, not the first word of a sentence: "Baker St.", "Elm Dr.".
+_NAME_BEFORE = re.compile(r"[^.!?\s]\s+(?:[A-Z][A-Za-z'-]*|\d+[A-Za-z]?)\s+\Z")
+
 
 def _abbrev(m):
     k = m.group(0).lower()
     if k not in ABBREV:
         return m.group(0)
-    rest = m.string[m.end():]
+    before, rest = m.string[:m.start()], m.string[m.end():]
     w = ABBREV[k]
-    if k == "st.":
-        w = "saint" if re.match(r"\s+[A-Z]", rest) else "street"
-    end = "." if (k not in TITLES and rest.strip() == "") else ""
+    title = k in TITLES
+    if k == "no.":
+        # "No. 5", "room no.3": the number sign. Anything else is the word
+        # "no" and its full stop ("No.", "No. Not on this house.").
+        if not re.match(r"\s*\d", rest):
+            return m.group(0)
+    elif k == "st.":
+        # "Baker St." is a street even before a capital; "St. Louis" a saint.
+        w = "street" if _NAME_BEFORE.search(before) or not re.match(r"\s+[A-Z]", rest) else "saint"
+    elif k == "dr.":
+        # "Dr. Smith" is a doctor; "Elm Dr." at the end of a phrase a drive.
+        if not re.match(r"\s+[A-Z]", rest) and _NAME_BEFORE.search(before):
+            w, title = "drive", False
+    elif k == "min.":
+        # A number's "min." ("5 min.") is minutes, read by the units rule
+        # before this one; a bare "min." ("min. 5 degrees") is minimum.
+        w = "minimum"
+    end = "." if (not title and rest.strip() == "") else ""
     return " " + w + " " + end
 
 

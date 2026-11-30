@@ -5,11 +5,11 @@ With AI off nothing asks a language model: a fixed phrase still runs its
 command, and anything else — a question, a joke, a paraphrase of a
 command — gets "I can't answer that one — I'm set up for home commands.
 Say 'what can you do' to hear them." (the weather and the like: "I can't
-look that up with AI turned off."). The cold-start line can't come up,
-because nothing asks for a model.
+look that up with AI turned off."). The interim "getting ready" line can't
+come up, because nothing asks for a model.
 
 With AI on but a model not installed (never pulled, or deleted in
-Settings), the room is never told "I'm waking up my language model": the
+Settings), the room is never told "I'm getting ready": the
 router model is skipped, and a question hears that the question-answering
 model isn't installed and where to get it.
 
@@ -190,13 +190,27 @@ class _MissingClient:
         return None
 
     async def qa_with_uncertainty(self, transcript, history=None, profile_prefix=None):
+        import asyncio
+
         from domovoi.clients.ollama import QAWithUncertainty
 
+        await asyncio.sleep(0.01)     # a cold load: still running when the line is due
         return QAWithUncertainty(answer="Ulaanbaatar.", needs_verification=False)
+
+
+@pytest.fixture
+def no_interim_wait(monkeypatch):
+    """A model call that isn't done at once gets the interim line (the
+    ~3 s wait is pinned in test_interim_lines.py)."""
+    from domovoi import interim
+
+    monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.0)
 
 
 @pytest.mark.asyncio
 async def test_a_missing_model_is_never_woken(monkeypatch) -> None:
+    from domovoi import interim
+
     monkeypatch.setattr(settings, "ollama_cold_start_notice", True)
     spoken: list[str] = []
 
@@ -204,16 +218,15 @@ async def test_a_missing_model_is_never_woken(monkeypatch) -> None:
         spoken.append(t)
 
     ctx = Context(room_id="office", speak_interim=speak)
-    assert await _ready_for(_MissingClient(), ctx, "qa") is None
-    assert spoken == []
+    assert await _ready_for(_MissingClient(), ctx, "qa") == (None, interim.UNKNOWN)
     # Installed but not loaded: still the cold start, as before.
     present = _MissingClient(missing=())
-    assert await _ready_for(present, ctx, "qa") is present
-    assert spoken == [_COLD_START_TEXT]
+    assert await _ready_for(present, ctx, "qa") == (present, interim.COLD)
+    assert spoken == []
 
 
 @pytest.mark.asyncio
-async def test_a_question_hears_that_the_model_isnt_installed(offline_router, monkeypatch) -> None:
+async def test_a_question_hears_that_the_model_isnt_installed(offline_router, monkeypatch, no_interim_wait) -> None:
     monkeypatch.setattr(settings, "ollama_cold_start_notice", True)
     client = _MissingClient()
     monkeypatch.setattr(router_mod, "get_ollama_client", lambda: client)
@@ -222,13 +235,13 @@ async def test_a_question_hears_that_the_model_isnt_installed(offline_router, mo
         r = await _say("what is the capital of mongolia", spoken=spoken)
     assert r.text == _QA_MODEL_MISSING_TEXT
     assert "isn't installed" in r.text and "Settings, Models" in r.text
-    assert spoken == []                 # no "waking up" first
+    assert spoken == []                 # no "getting ready" first
     assert client.routed == 0           # the router model wasn't asked either
     assert r.matched_path == "error"
 
 
 @pytest.mark.asyncio
-async def test_only_the_router_model_missing_goes_straight_to_qa(offline_router, monkeypatch) -> None:
+async def test_only_the_router_model_missing_goes_straight_to_qa(offline_router, monkeypatch, no_interim_wait) -> None:
     monkeypatch.setattr(settings, "ollama_cold_start_notice", True)
     client = _MissingClient(missing=("tool",))
     monkeypatch.setattr(router_mod, "get_ollama_client", lambda: client)
@@ -237,7 +250,8 @@ async def test_only_the_router_model_missing_goes_straight_to_qa(offline_router,
         r = await _say("what is the capital of mongolia", spoken=spoken)
     assert r.text == "Ulaanbaatar."
     assert client.routed == 0
-    # The Q&A model was only cold: that one is said, once.
+    # The Q&A model was only cold, and kept the room waiting: that one is
+    # said, once.
     assert spoken == [_COLD_START_TEXT]
 
 

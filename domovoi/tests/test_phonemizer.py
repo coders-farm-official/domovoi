@@ -423,3 +423,82 @@ def test_decade_rule_leaves_other_numbers_alone(text, said):
     from domovoi.phonemizer.normalize import prenormalize
 
     assert " ".join(prenormalize(text).split()) == said
+
+
+# ─── "No." is the word no unless a number follows (2026-11-29) ───────────
+# The house read "No problem." and "No." as "number". The abbreviation
+# rules now look at what's around them; the golden fixture has these too,
+# for the Kotlin port.
+
+
+@pytest.mark.parametrize(("text", "said"), [
+    ("No.", "No."),
+    ("No problem.", "No problem."),
+    ("No, not on this house.", "No, not on this house."),
+    ("Okay. No announcement.", "Okay. No announcement."),
+    ("No. Not on this house.", "No. Not on this house."),
+    ("No. 5 on the list", "number five on the list"),
+    ("Room no. 3", "Room number three"),
+    ("no.12", "number twelve"),
+    ("St. Louis", "saint Louis"),
+    ("Visit St. Louis.", "Visit saint Louis."),
+    ("Main St.", "Main street ."),
+    ("Turn onto Baker St. Then go left.", "Turn onto Baker street Then go left."),
+    ("Dr. Smith", "doctor Smith"),
+    ("Ask Dr. Smith.", "Ask doctor Smith."),
+    ("We live on Elm Dr.", "We live on Elm drive ."),
+    ("Ms. Jones vs. Mr. Brown", "miz Jones versus mister Brown"),
+    ("approx. 5 km", "approximately five kilometers"),
+    ("min. 5 degrees", "minimum five degrees"),
+    ("wait 5 min.", "wait five minutes ."),
+])
+def test_abbreviations_read_by_what_is_around_them(text, said):
+    from domovoi.phonemizer.normalize import prenormalize
+
+    assert " ".join(prenormalize(text).split()) == said
+
+
+def test_every_fixed_reply_with_a_no_says_no():
+    """Every reply string in the core that has "No." / "No " followed by
+    words is said with the word no, never "number"."""
+    import re
+
+    from domovoi.phonemizer.normalize import prenormalize
+
+    root = Path(__file__).resolve().parents[1]
+    quoted = re.compile(r"""["']([^"'\n]*\bNo[.,]?\s+[a-z][^"'\n]*|No\.)["']\Z""")
+    found = []
+    for path in root.rglob("*.py"):
+        if "tests" in path.parts:
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            for chunk in re.findall(r"""["'][^"'\n]*\bNo\b[^"'\n]*["']""", line):
+                if quoted.match(chunk) and not re.search(r"\bNo\.\s*\d", chunk):
+                    found.append(chunk.strip("\"'"))
+    assert found, "the scan found the house's replies"
+    for text in found:
+        said = prenormalize(text).lower()
+        assert said.count("number") == text.lower().count("number"), (text, said)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Here's the announcement: dinner is ready. Should I send it?",
+    "Should I go ahead?",
+    "Your message to the Lake House says: hello. Should I send it?",
+    "How long should the timer be?",
+    "Which one did you mean, the kitchen or the den?",
+])
+def test_every_answer_cue_is_said_without_number(prompt):
+    """The owner heard "…Should I send it? Say yes or no." end in
+    "number": every cue (domovoi/asking.py), after any prompt, keeps its
+    words, and "no" stays "no"."""
+    from domovoi import asking
+    from domovoi.phonemizer.normalize import normalize, prenormalize
+
+    cues = [asking.YES_NO, asking.HOW_LONG, asking.A_TIME, *(asking.pick_cue(n) for n in (1, 2, 3, 4))]
+    for cue in cues:
+        text = asking.ask(None, prompt, cue)
+        said = " ".join(prenormalize(text).split())
+        assert "number" not in said.lower(), (text, said)
+        words = [t[1] for s in normalize(text) for t in s if t[0] == "w"]
+        assert words[-len(cue.split()):] == [w.strip(".,").lower() for w in cue.split()], (text, words)
