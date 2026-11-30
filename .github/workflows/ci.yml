@@ -361,11 +361,18 @@ jobs:
       # Line coverage of the shipped code ([tool.coverage.run] in
       # pyproject.toml; sys.monitoring, a few per cent slower), written per
       # shard and combined by the coverage job.
+      # A test still running after 5 minutes prints every thread's stack
+      # (faulthandler; it keeps running), so a hung shard names its test
+      # (shard 1 at 97addbb4 sat at 98% until the job's timeout, unnamed).
+      # The step stops at 25 minutes (a shard takes about 10), leaving the
+      # job time to upload what it has.
       - name: pytest -n 4 (with coverage)
+        timeout-minutes: 25
         run: |
           mkdir -p .test-results
           xargs -a "$RUNNER_TEMP/shard.txt" -d '\n' \
             python -m pytest -n 4 -p no:cacheprovider -q -ra --durations=15 \
+              -o faulthandler_timeout=300 \
               --cov --cov-report= \
               --junitxml=".test-results/junit-${{ matrix.shard }}.xml"
           if [ -f .coverage ]; then mv .coverage ".test-results/coverage-${{ matrix.shard }}"; fi
