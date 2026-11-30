@@ -116,6 +116,17 @@ def _resolve_target_rooms(room_phrase: str | None) -> list[str] | None:
         room_compact = room.lower().replace(" ", "").replace("_", "").replace("-", "")
         if room_compact == target_compact:
             return [room]
+    # The house's own names for its rooms ("office" for the room named "The
+    # Office", room_id "the_office"): house_names folds both sides.
+    want = house_names.fold(normalized)
+    for room in rooms:
+        if house_names.fold(room) == want:
+            return [room]
+    found = house_names.split_known(normalized)
+    if found is not None and found.kind == "room" and not found.rest:
+        for room in rooms:
+            if house_names.fold(room) == house_names.fold(str(found.key)):
+                return [room]
 
     return None
 
@@ -748,6 +759,86 @@ def _pointer(message: str) -> re.Match[str] | None:
     return _POINTER_RE.match(message.strip().lower())
 
 
+# ─── "announce in the office …" (owner, 2026-11-29) ───────────────────────
+#
+# From his away chat: "announce in office its working and online" was
+# broadcast to EVERY room, as the words "in office its working and online";
+# "can you broadcast in the office that its working" the same. The bare
+# announce path took everything after the verb as the message. Now the room
+# said after "announce" / "broadcast" ("in the office", "to the kitchen",
+# "in office", with "that", "saying", a colon or nothing before the
+# message) is where it goes, matched as the house names its rooms
+# (house_names: "office" is the room "The Office"), and is never said. A
+# person or a friend house there ("announce to Sam that …") is "tell Sam
+# that …". A place the house doesn't know is said so, never every room.
+
+#: Between the verb and the room: "broadcast a message to the office …".
+_ROOM_PREP_RE = re.compile(
+    r"^(?:(?:a message|an announcement|a note|this|the following)\s+)?(?P<prep>in|to|into|throughout)\s+"
+    r"(?P<rest>\S.*)\Z"
+)
+#: Between the room and the message: "that", "saying", a colon or a comma.
+_ROOM_MESSAGE_LEAD_RE = re.compile(r"^(?:[,:;-]\s*)?(?:(?:saying that|saying|that)\s+)?")
+#: Every room, said after "in" or "to": the broadcast's own words.
+_EVERYONE_FIRST_RE = re.compile(rf"^(?:{_EVERYONE}|all|everywhere)(?: at home)?(?=[\s,:;]|\Z)")
+#: The rooms a house has most often, said with no separator after them:
+#: "announce in garage dinner's ready", the garage no room here, is said
+#: so, never every room.
+_ROOM_WORD_RE = re.compile(
+    r"^(?P<room>(?:the\s+)?(?:kitchen|living room|lounge|bedroom|master bedroom|guest room|garage|office|"
+    r"basement|den|hallway|hall|nursery|dining room|bathroom|attic|porch|study|family room|playroom|"
+    r"kids room|kids' room|laundry room|workshop|upstairs|downstairs|backyard|patio))\b\s*(?P<message>.*)\Z"
+)
+#: What starts a message after "in", never a room: "announce in five minutes
+#: we leave", "announce in other news …", "in the morning …".
+_NOT_A_ROOM_RE = re.compile(
+    r"^(?:a|an|\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|half|"
+    r"case|other|fact|general|short|total|time|order|honou?r|my|our|your|his|her|their|this|that|it|"
+    r"the (?:morning|afternoon|evening|night|meantime|end|next|last|first|middle|future|past|news|car))\b"
+)
+#: A place the house doesn't know, then a separator: "in the garage that …",
+#: "to the shed: …".
+_UNKNOWN_ROOM_RE = re.compile(
+    r"^(?P<room>(?:the\s+)?[a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2}?)"
+    r"(?:\s*[:,]\s*|\s+(?:that|saying)\s+)(?P<message>\S.*)\Z"
+)
+
+
+def _room_in_message(words: str) -> tuple[str, object, str] | None:
+    """Where the words after "announce" go, when they start with one:
+
+    * ``("room", room_id, message)``: a room the house knows;
+    * ``("target", rest, "")``: a person or a friend house ("to Sam that
+      …"), the words "tell" takes;
+    * ``("unknown", place or None, message)``: a place the house doesn't
+      know (None: where its name ends can't be told);
+    * None: no room said ("announce in five minutes we leave", "announce
+      to everyone …", "announce dinner is ready").
+    """
+    m = _ROOM_PREP_RE.match((words or "").strip())
+    if m is None:
+        return None
+    rest = m.group("rest").strip()
+    if _EVERYONE_FIRST_RE.match(rest):
+        return None   # "announce to everyone: …": the broadcast's words
+    found = house_names.split_known(rest)
+    if found is not None and found.kind == "room":
+        return "room", found.key, _ROOM_MESSAGE_LEAD_RE.sub("", found.rest, count=1).strip()
+    if found is not None:
+        return "target", rest, ""
+    if _NOT_A_ROOM_RE.match(rest):
+        return None
+    word = _ROOM_WORD_RE.match(rest)
+    if word is not None:
+        return "unknown", word.group("room"), _ROOM_MESSAGE_LEAD_RE.sub("", word.group("message"), count=1)
+    unknown = _UNKNOWN_ROOM_RE.match(rest)
+    if unknown is not None:
+        return "unknown", unknown.group("room"), unknown.group("message")
+    if m.group("prep") == "to" or rest.startswith("the "):
+        return "unknown", None, rest
+    return None
+
+
 #: The announce paths whose words are for the listeners ("tell everyone …",
 #: "let them know …"), not about something ("announce …"): their "they"
 #: is "you" (_clean_message's ``addressed``).
@@ -992,13 +1083,57 @@ class IntercomHandler(Handler):
     async def _from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession, *, room: str | None = None,
     ) -> Response:
+        """"announce …", "broadcast …", "announce to the kitchen: …": by
+        voice at once; typed, read back first (:meth:`_announce`). A room
+        said after the verb ("announce in the office that it's working") is
+        where it goes, never part of what is said (:func:`_room_in_message`)."""
         room_phrase = room or (m.groupdict().get("room") or "").strip() or None
         message = m.group("message").strip()
         if _taken_back(message):
             return self._nothing_announced(ctx)
+        said = getattr(ctx, "said", None)
+        if room is None and (room_phrase is None or _normalize_room_phrase(room_phrase) not in _BROADCAST_TARGETS):
+            await self._refresh_names(session)
+            split = _room_in_message(message if room_phrase is None else f"to {room_phrase}: {message}")
+            if split is not None:
+                kind, where, rest = split
+                if kind == "target":
+                    # "announce to Sam that dinner's ready": "tell Sam that …".
+                    told = _TELL_KNOWN._re.match(f"tell {where}")
+                    if told is not None:
+                        return await self._from_target(told, ctx, session)
+                elif kind == "room":
+                    if not rest:
+                        return await self._ask_what(str(where), ctx, session)
+                    if _taken_back(rest):
+                        return self._nothing_announced(ctx)
+                    if _pointer(rest) is not None:
+                        return await self._announce(str(where), rest, ctx, session)
+                    return await self._to_room(str(where), _clean_message(rest, said), ctx, session)
+                elif _mpd._room_ports:
+                    return self._unknown_room(where if isinstance(where, str) else None, ctx)
         if room is not None:
-            return await self._to_room(room, _clean_message(message, getattr(ctx, "said", None)), ctx, session)
+            return await self._to_room(room, _clean_message(message, said), ctx, session)
         return await self._announce(room_phrase, message, ctx, session)
+
+    async def _refresh_names(self, session: AsyncSession | None) -> None:
+        """The house's room and people names as they are now."""
+        if session is None:
+            return
+        try:
+            await house_names.refresh(session)
+        except Exception as e:  # noqa: BLE001 — the names it had still apply
+            log.warning("intercom: couldn't read the house's names: %s", type(e).__name__)
+
+    def _unknown_room(self, place: str | None, ctx: Context) -> Response:
+        """A room said that the house doesn't have: said so, and nothing is
+        announced (never every room instead)."""
+        name = house_names.fold(place or "")
+        where = f"a room called {name}" if name else "which room you mean"
+        return Response(
+            text=f"I don't know {where}, so I didn't announce anything.",
+            session_id=ctx.session_id, matched_handler=self.name,
+        )
 
     async def _from_request(
         self, m: re.Match[str], ctx: Context, session: AsyncSession, *, room: str | None = None,
@@ -1346,6 +1481,14 @@ class IntercomHandler(Handler):
             room_phrase = (pointer.group("room") or "").strip() or room_phrase or last.get("room")
         else:
             message = _clean_message(message, getattr(ctx, "said", None), addressed=addressed)
+        if message and ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
+            # Typed (the dashboard, the phone's chat, away chat): every
+            # announcement is read back first, "announce …" too (owner,
+            # 2026-11-29: "can you announce that im omw home please?" from
+            # away was broadcast at once). A yes announces it.
+            if room_phrase and _mpd._room_ports and _resolve_target_rooms(room_phrase) is None:
+                return self._build_response(room_phrase, message, ctx)   # "I don't know which room …"
+            return await self._read_back(room_phrase, message, ctx, session)
         response = self._build_response(room_phrase, message, ctx)
         await _remember_announcement(response, room_phrase, ctx, session)
         return response

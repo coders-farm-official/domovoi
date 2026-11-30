@@ -185,10 +185,15 @@ Music in target rooms is auto-resumed after the announcement plays
 | "tell everyone a joke" / "tell the house a story about …" / "… a fun fact" | Asks first: "I'll say a joke in every room. Should I go ahead?" (by voice, then "Say yes or no."); on "yes" the Q&A model makes one (a story cut at about 600 characters, wake phrases taken out) and it is broadcast; "no": "Okay.". AI off: the house's AI-off line, nothing announced |
 | "tell grandma that …" / "let grandma know …" | No one the house can reach: "I can't send messages to grandma. I can announce it at home, or message a friend house." |
 
-Typed in a chat (at home or away), the "tell …", "let … know" and "make an
-announcement" forms are read back first ("Here's the announcement: … Should I send it to every
-room?", or "to the kitchen?") and go out on "yes"; "announce …" goes out at once, as by
-voice.
+Typed in a chat (at home or away), every announcement is read back first,
+"announce …" and "broadcast …" included ("Here's the announcement: … Should I send it to every
+room?", or "to the kitchen?") and goes out on "yes"; by voice it goes out at once.
+
+"announce in the office that …", "broadcast to the kitchen …", "announce in office …" go to
+that room only (matched as the house names its rooms: "office" is "The Office"), and the
+room is never part of what is said. A room the house doesn't have is said so ("I don't know
+a room called garage, so I didn't announce anything."), never every room. "announce to Sam
+that …" is "tell Sam that …".
 
 "Tell X …" takes a room, a person or a friend house only by a name the
 house knows (`domovoi/handlers/shared/house_names.py`), so QA phrasings

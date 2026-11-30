@@ -154,35 +154,44 @@ async def _device(device_id: str, *, person: str | None = None, shared_screen: b
 @requires_db
 @pytest.mark.asyncio
 async def test_the_announce_sequence(db_session, open_gate, rooms) -> None:
+    shot = "Alex, Sam and Jo need another shot"
     tid = await _thread()
     async with _client() as c:
         first = await _text(c, tid, SHOT)
         await _fanned_out()
         assert first["handled"] is True and first["matched_handler"] == "intercom", first
-        assert first["reply"] == "Broadcasting to the house."
+        # Typed, every announcement is read back first (owner, 2026-11-29);
         # "that" introduces what is said; it is not said.
-        assert rooms["kitchen"].said == ["Alex, Sam and Jo need another shot"]
-        assert rooms["office"].said == ["Alex, Sam and Jo need another shot"]
+        assert first["reply"] == _read_back(shot)
+        assert all(sat.said == [] for sat in rooms.values())
+        yes = await _text(c, tid, "yes")
+        await _fanned_out()
+        assert yes["reply"] == "Broadcasting to the house."
+        assert rooms["kitchen"].said == rooms["office"].said == [shot]
 
-        # A pointer at it makes it again, in this phone's session for the thread.
+        # A pointer at it reads it back again, in this phone's session for the thread.
         again = await _text(c, tid, "Announce that")
-        await _fanned_out()
         assert again["matched_handler"] == "intercom" and again["session_id"] == first["session_id"]
-        rooms_again = await _text(c, tid, "Announce it to the rooms please")
+        assert again["reply"] == _read_back(shot)
+        await _text(c, tid, "yes")
         await _fanned_out()
-        assert rooms_again["reply"] == "Broadcasting to the house."
+        rooms_again = await _text(c, tid, "Announce it to the rooms please")
+        assert rooms_again["reply"] == _read_back(shot)
+        done = await _text(c, tid, "yes")
+        await _fanned_out()
+        assert done["reply"] == "Broadcasting to the house."
     for sat in rooms.values():
-        assert sat.said == ["Alex, Sam and Jo need another shot"] * 3   # never "that", never "it to the rooms please"
+        assert sat.said == [shot] * 3   # never "that", never "it to the rooms please"
 
     rows = await _rows(tid)
-    assert [r["role"] for r in rows] == ["user", "assistant"] * 3
+    assert [r["role"] for r in rows] == ["user", "assistant"] * 6
     assert {r["source"] for r in rows} == {"typed"}
     reply = rows[1]
     assert reply["stats"]["model_role"] == "action"
     assert reply["stats"]["matched_handler"] == "intercom" and reply["stats"]["matched_path"] == "fast"
     async with SessionLocal() as s:
         logged = (await s.execute(text("SELECT room_id, transcript FROM intents_log ORDER BY id"))).all()
-    assert [r[0] for r in logged] == [ROOM] * 3
+    assert [r[0] for r in logged] == [ROOM] * 6
 
 
 @requires_db
@@ -259,8 +268,10 @@ async def test_announce_that_reads_the_persons_request_never_an_old_pretend_repl
     async with _client() as c:
         # A keyless caller, as the web names one: its rows have no device.
         body = await _text(c, tid, "Announce that", phone_id=f"chat-{tid}")
+        assert body["reply"] == _read_back("Alex, Sam and Jo need another shot")   # typed: read back
+        yes = await _text(c, tid, "yes", phone_id=f"chat-{tid}")
     await _fanned_out()
-    assert body["reply"] == "Broadcasting to the house."
+    assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == ["Alex, Sam and Jo need another shot"]
 
 
@@ -1299,25 +1310,26 @@ async def _send(c: AsyncClient, tid: int, content: str) -> dict[str, Any]:
 @requires_db
 @pytest.mark.asyncio
 async def test_the_owners_announce_sequence_from_the_dashboard(db_session, web, rooms) -> None:
+    shot = "Alex, Sam and Jo need another shot"
+    said = [SHOT, "yes", "Announce that", "yes", "Announce it to the rooms please", "yes"]
     tid = await _thread()
     async with _web() as c:
-        first = await _send(c, tid, SHOT)
-        second = await _send(c, tid, "Announce that")
-        third = await _send(c, tid, "Announce it to the rooms please")
+        replies = [await _send(c, tid, s) for s in said]
         listed = (await c.get(f"/api/chat/threads/{tid}/messages")).json()["messages"]
     await _fanned_out()
-    for done in (first, second, third):
-        assert done["content"] == "Broadcasting to the house."
+    # Typed, each is read back first (owner, 2026-11-29); a yes announces it.
+    assert [d["content"] for d in replies] == [_read_back(shot), "Broadcasting to the house."] * 3
+    for done in replies:
         assert done["stats"]["model_role"] == "action" and done["stats"]["matched_handler"] == "intercom"
         assert done["retryable"] is False and done["source"] == "typed"
     assert web.model_calls == 0
-    assert _texts(web) == [SHOT, "Announce that", "Announce it to the rooms please"]
+    assert _texts(web) == said
     assert web.calls[0]["json"]["fast_paths_only"] is True and web.calls[0]["json"]["plays_here"] is False
     for sat in rooms.values():
-        assert sat.said == ["Alex, Sam and Jo need another shot"] * 3
+        assert sat.said == [shot] * 3
     # One row each: the typed one (the web's) and the reply (the core's).
-    assert [(m["role"], m["content"]) for m in listed][:2] == [("user", SHOT), ("assistant", "Broadcasting to the house.")]
-    assert len(listed) == 6
+    assert [(m["role"], m["content"]) for m in listed][:2] == [("user", SHOT), ("assistant", _read_back(shot))]
+    assert len(listed) == 12
 
 
 @requires_db
@@ -1507,11 +1519,20 @@ async def test_an_away_send_reaches_the_house_as_its_phone(away_db, monkeypatch,
             r = await c.post("/api/away/bridge", json=body, headers={**base, away_api.BRIDGE_HEADER: secret})
             assert r.status_code == 200, r.text
             out = lines(r.content)
+            await _fanned_out()
+            final = out[-1]["b"]
+            assert final["type"] == "done", out
+            # Away is typed: read back first (owner, 2026-11-29), then a yes.
+            assert final["message"]["content"] == _read_back("dinner is ready")
+            assert rooms["kitchen"].said == []
+            body["request"] = {"op": "chat.send", "chat_id": out[0]["b"]["chat_id"],
+                               "client_id": str(uuid.uuid4()), "text": "yes"}
+            r = await c.post("/api/away/bridge", json=body, headers={**base, away_api.BRIDGE_HEADER: secret})
+            assert r.status_code == 200, r.text
+            yes = lines(r.content)
         await _fanned_out()
-        final = out[-1]["b"]
-        assert final["type"] == "done", out
-        assert final["message"]["content"] == "Broadcasting to the house."
-        (call,) = web.calls
+        assert yes[-1]["b"]["message"]["content"] == "Broadcasting to the house."
+        call, _yes_call = web.calls
         assert call["json"]["phone_id"] == p["id"] and call["json"]["text"] == "announce dinner is ready"
         assert call["headers"][chat_access.AWAY_DEVICE_HEADER] == p["id"]
         assert call["headers"][chat_access.AWAY_BRIDGE_HEADER] == secret
@@ -2197,12 +2218,15 @@ async def test_a_polite_request_asked_as_a_question_is_done_from_the_dashboard(d
     tid = await _thread()
     async with _web() as c:
         announced = await _send(c, tid, "Can you announce that dinner is ready?")
+        yes = await _send(c, tid, "yes")
         louder = await _send(c, tid, "Could you turn it up?")
         pause = await _send(c, tid, "can you pause the music?")
         joke = await _send(c, tid, "Can you tell me a joke?")
     await _fanned_out()
-    # As a typed "announce dinner is ready": done, said back, not pretended.
-    assert announced["content"] == "Broadcasting to the house."
+    # As a typed "announce dinner is ready": read back, done on the yes,
+    # never pretended.
+    assert announced["content"] == _read_back("dinner is ready")
+    assert yes["content"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == ["dinner is ready"]
     # The dashboard has no player: the house's own plain line, not the model's.
     for done in (louder, pause):

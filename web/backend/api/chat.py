@@ -2148,15 +2148,22 @@ async def _answer(
             # (review round 2); the error says what happened.
             content = ""
         claimed: str | None = None
+        claim_reason: str | None = None
         if (error is None and content and refusal is None and fixed_reply is None and plan is None
-                and dturn is None and media_card is None and help_turn is None
-                and typed_chat.claims_house_action(content, house_names.known_names())):
-            # The backstop (Core, 2026-11-28): the model's reply says a house
-            # action was done, or will be, and none ran this turn (a house
-            # command is the router hop's, above). The honest line instead,
-            # replacing what streamed; the original stays in the stats.
+                and dturn is None and media_card is None and help_turn is None):
+            # With a picture, the words are about it ("add these to my list"
+            # under a receipt): only a claim is replaced then.
+            claim_reason = typed_chat.backstop_reason(
+                content, "" if has_images else question, house_names.known_names())
+        if claim_reason is not None:
+            # The backstop (Core, 2026-11-28; by intent 2026-11-29): the
+            # model's reply says a house action was done, or will be, or the
+            # person asked for one, and none ran this turn (a house command
+            # is the router hop's, above). The honest line instead,
+            # replacing what streamed; the original stays in the stats. The
+            # same for away chat, whose sends come through here.
             claimed, content = content, typed_chat.NO_CLAIM_TEXT
-            log.info("chat reply claimed a house action (thread %s); replaced", thread_id)
+            log.info("chat reply replaced (%s, thread %s)", claim_reason, thread_id)
             yield f"event: replace\ndata: {json.dumps({'text': content})}\n\n"
         if refusal is not None:
             # No reply was attempted, so there are no reply figures.
@@ -2180,6 +2187,7 @@ async def _answer(
         if claimed is not None:
             stats["claim_replaced"] = True
             stats["claimed_text"] = claimed
+            stats["claim_reason"] = claim_reason
         if media_card is not None:
             stats["model_role"] = "media"
             stats["media"] = media_card
