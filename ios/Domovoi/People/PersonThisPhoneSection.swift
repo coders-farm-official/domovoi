@@ -20,6 +20,9 @@ struct PersonThisPhoneSection: View {
 
     /// A press waiting on its warning (core-0133): claim (true) or "not me".
     @State private var warned: Warned?
+    /// A warned press waiting on the on-phone chats question (owner
+    /// decision): asked only when the phone holds chats of its own.
+    @State private var askingChats: Warned?
 
     private struct Warned: Identifiable {
         let id = UUID()
@@ -43,18 +46,40 @@ struct PersonThisPhoneSection: View {
                 // The warning before a change of owner (core-0133), on its
                 // own view: the clear dialog below has the section's.
                 .alert(
-                    ShellStrings.ownerChangeTitle(claim: warned?.claim ?? false),
+                    ShellStrings.ownerChangeTitle(to: warned?.claim == true ? person.name : nil),
                     isPresented: Binding(get: { warned != nil }, set: { if !$0 { warned = nil } }),
                     presenting: warned
                 ) { pending in
                     Button(ShellStrings.ownerChangeContinue, role: .destructive) {
-                        model.press(person, claim: pending.claim, onPeopleChanged: onPeopleChanged)
+                        if model.asksAboutPhoneChats(person, claim: pending.claim) {
+                            // The next question once this alert has gone.
+                            Task { @MainActor in askingChats = pending }
+                        } else {
+                            model.press(person, claim: pending.claim, onPeopleChanged: onPeopleChanged)
+                        }
                     }
                     Button(ShellStrings.ownerChangeCancel, role: .cancel) {}
                 } message: { pending in
                     Text(pending.text)
                 }
             listening
+                // Then, when the phone holds chats of its own: keep them,
+                // delete them for good, or stop the change (Cancel).
+                .alert(
+                    ShellStrings.ownerChangeTitle(to: askingChats?.claim == true ? person.name : nil),
+                    isPresented: Binding(get: { askingChats != nil }, set: { if !$0 { askingChats = nil } }),
+                    presenting: askingChats
+                ) { pending in
+                    Button(ShellStrings.phoneChatsKeep) {
+                        model.press(person, claim: pending.claim, phoneChats: .keep, onPeopleChanged: onPeopleChanged)
+                    }
+                    Button(ShellStrings.phoneChatsDelete, role: .destructive) {
+                        model.press(person, claim: pending.claim, phoneChats: .delete, onPeopleChanged: onPeopleChanged)
+                    }
+                    Button(ShellStrings.phoneChatsCancel, role: .cancel) {}
+                } message: { _ in
+                    Text(ShellStrings.phoneChatsQuestion)
+                }
         }
         .onAppear { model.show(person) }
         .onChange(of: person.id) { _, _ in model.show(person) }

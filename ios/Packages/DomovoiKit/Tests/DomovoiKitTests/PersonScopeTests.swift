@@ -549,8 +549,8 @@ final class PersonScopeTests: XCTestCase {
     }
     /// The confirm's title, as Android's unclaim dialog has it.
     func testTheWarningsTitleIsThisIsNotMe() {
-        XCTAssertEqual("This is not me", ShellStrings.ownerChangeTitle(claim: false))
-        XCTAssertEqual("This is me", ShellStrings.ownerChangeTitle(claim: true))
+        XCTAssertEqual("This is not me", ShellStrings.ownerChangeTitle(to: nil))
+        XCTAssertEqual("Make this phone Sam's", ShellStrings.ownerChangeTitle(to: "Sam"))
     }
 
     // MARK: - what is kept by server, not by person (core-0133)
@@ -823,6 +823,138 @@ final class PersonScopeTests: XCTestCase {
         let answered = await awayEventually { !page.busy }
         XCTAssertTrue(answered)
         XCTAssertNil(page.refused, "the previous owner's refusal was drawn for the new state")
+    }
+
+    // MARK: - warned on every path; the phone's own chats (owner decisions)
+
+    /// A shelf of on-phone chats in a folder of its own, with `count` saved.
+    private func phoneChats(_ count: Int) -> AssistantConversationStore {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("phone-chats-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let store = AssistantConversationStore(directory: dir)
+        for i in 0..<count {
+            _ = store.save(AssistantConversation(
+                id: "c-\(i)", created: Int64(i), updated: Int64(i),
+                messages: [AssistantMessage(from: .user, text: "hello \(i)", at: Int64(i))]))
+        }
+        return store
+    }
+
+    /// Every way a person changes the owner away from someone is warned —
+    /// "not me", claiming the phone for someone else (the People page, the
+    /// clear dialog's "this is me", Settings' "This phone belongs to", which
+    /// all ask the same question) — and a first claim of a nobody's phone is
+    /// not. The chats question follows the warning only when the phone holds
+    /// chats of its own.
+    func testEveryOwnerChangeAwayFromAPersonIsWarnedAndAsksAboutPhoneChatsOnlyWhenThereAreAny() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let page = PeopleThisPhoneModel(shell: shell)
+        defer { page.stop() }
+        let alex = Person(id: 3, name: "Alex"), sam = Person(id: 4, name: "Sam")
+        XCTAssertNotNil(shell.ownerChangeWarning(to: nil), "not me")
+        XCTAssertNotNil(page.ownerChangeWarning(alex, claim: false), "not me, People")
+        XCTAssertNotNil(page.ownerChangeWarning(sam, claim: true), "this is me on Sam's page or its clear dialog")
+        XCTAssertNotNil(shell.ownerChangeWarning(to: 4), "Settings: this phone belongs to Sam")
+
+        XCTAssertFalse(shell.asksAboutPhoneChats(to: nil), "no store: nothing to ask")
+        shell.phoneChats = phoneChats(0)
+        XCTAssertFalse(shell.asksAboutPhoneChats(to: nil), "no chats: nothing to ask")
+        shell.phoneChats = phoneChats(2)
+        XCTAssertTrue(shell.asksAboutPhoneChats(to: nil))
+        XCTAssertTrue(page.asksAboutPhoneChats(sam, claim: true))
+        XCTAssertFalse(shell.asksAboutPhoneChats(to: 3), "the same owner again changes nothing")
+
+        // Nobody's phone now: a first claim is neither warned nor asked.
+        _ = await claimHere(shell, personID: nil, phoneChats: .keep)
+        XCTAssertNil(shell.ownerChangeWarning(to: 4))
+        XCTAssertFalse(shell.asksAboutPhoneChats(to: 4))
+    }
+
+    /// "Delete" removes every on-phone chat for good, once the change went
+    /// through; "Keep" leaves them.
+    func testDeleteRemovesThePhonesChatsAndKeepLeavesThem() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let kept = phoneChats(2)
+        shell.phoneChats = kept
+        _ = await claimHere(shell, personID: nil, phoneChats: .keep)
+        XCTAssertEqual(2, kept.list().count, "Keep deleted them")
+
+        // Alex claims it again (no warning: nobody's), then Sam takes it and
+        // the person says Delete.
+        house.claimAnswer = #"{"device_id":"ios-1","name":"iPhone","owner_person_id":3,"owner_person_name":"Alex","claim_key":"alex-key-AAAAAAAAA"}"#
+        _ = await claimHere(shell, personID: 3)
+        house.claimAnswer = #"{"device_id":"ios-1","name":"iPhone","owner_person_id":4,"owner_person_name":"Sam","claim_key":"sam-key-AAAAAAAAAAAA"}"#
+        let out = await claimHere(shell, personID: 4, phoneChats: .delete)
+        XCTAssertTrue(out.ok)
+        XCTAssertTrue(kept.list().isEmpty, "Delete left the phone's chats")
+    }
+
+    /// Cancel never reaches the house (the view stops there), and a change
+    /// the house refuses deletes nothing even after "Delete".
+    func testARefusedChangeDeletesNothing() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let chats = phoneChats(1)
+        shell.phoneChats = chats
+        house.claimAnswer = "REFUSE"
+        let out = await claimHere(shell, personID: nil, phoneChats: .delete)
+        XCTAssertFalse(out.ok)
+        XCTAssertEqual(1, chats.list().count)
+    }
+
+    /// Through the People page's press, as the view sends it.
+    func testThePagesPressCarriesTheAnswer() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let chats = phoneChats(1)
+        shell.phoneChats = chats
+        let page = PeopleThisPhoneModel(shell: shell)
+        defer { page.stop() }
+        page.show(Person(id: 3, name: "Alex"))
+        page.press(Person(id: 3, name: "Alex"), claim: false, phoneChats: .delete)
+        let done = await awayEventually { !page.busy && chats.list().isEmpty }
+        XCTAssertTrue(done, "the page's Delete did not reach the phone's chats")
+    }
+
+    /// Nobody at the phone (the house moving or releasing it, a registration
+    /// answer, starting fresh with Keep): the chats are kept, always.
+    func testAChangeNobodyAtThePhoneMadeNeverDeletesThePhonesChats() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let chats = phoneChats(2)
+        shell.phoneChats = chats
+        let epoch = shell.rebuildEpoch
+        shell.deviceOwnerEventArrived(StateEvent(
+            type: "device_owner_changed",
+            frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":4}"#))
+        let refreshed = await awayEventually { shell.rebuildEpoch == epoch + 1 && shell.clearingText == nil }
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(2, chats.list().count, "the house's move deleted the phone's chats")
+
+        house.registerAnswer = Self.registerReleased
+        await shell.register()
+        XCTAssertEqual(2, chats.list().count, "a registration deleted the phone's chats")
+    }
+
+    /// "Start fresh" with Delete removes them; with Keep they stay.
+    func testStartingFreshCarriesTheAnswer() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let chats = phoneChats(1)
+        shell.phoneChats = chats
+        XCTAssertNotNil(shell.ownerChangeWarning(to: nil), "the start-fresh confirm carries the warning")
+        let epoch = shell.rebuildEpoch
+        shell.startFreshOnThisPhone(phoneChats: .keep)
+        let first = await awayEventually { shell.rebuildEpoch == epoch + 1 && shell.clearingText == nil }
+        XCTAssertTrue(first, "the first start-fresh refresh never finished")
+        XCTAssertEqual(1, chats.list().count, "Keep deleted them")
+        shell.startFreshOnThisPhone(phoneChats: .delete)
+        XCTAssertEqual(1, chats.list().count, "deleted before the blocking screen went up")
+        let gone = await awayEventually { chats.list().isEmpty && shell.clearingText == nil }
+        XCTAssertTrue(gone)
     }
 
     // MARK: - forget the token: the keys first (R7 delta, item 4)

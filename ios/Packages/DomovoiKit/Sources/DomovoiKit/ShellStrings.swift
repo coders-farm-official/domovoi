@@ -440,11 +440,22 @@ public enum ShellStrings {
         "This phone will stop being \(name)'s. \(name)'s private chats and other personal things will be hidden "
             + "on it until \(name) claims it again. Continue?"
     }
-    /// The warning's title: "This is not me" for giving the phone up, as
-    /// Android's unclaim dialog says; "This is me" for claiming it for
-    /// someone else, the button that was pressed. The warning is the body.
-    public static func ownerChangeTitle(claim: Bool) -> String { claim ? "This is me" : "This is not me" }
+    /// The warning's title, as Android's shared warning has it: "This is not
+    /// me" when the phone goes to nobody, "Make this phone <Name>'s" when it
+    /// goes to another person (`to`). The warning is the body.
+    public static func ownerChangeTitle(to name: String?) -> String {
+        guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "This is not me" }
+        return "Make this phone \(name)'s"
+    }
     public static let ownerChangeContinue = "Continue"
+    // The on-phone chats question, after the warning, when the phone holds
+    // any (owner decision; the same words as Android).
+    public static let phoneChatsQuestion =
+        "This phone has chats saved only on it. Whoever uses this phone next can read them. "
+            + "Keep them, or delete them for good?"
+    public static let phoneChatsKeep = "Keep"
+    public static let phoneChatsDelete = "Delete"
+    public static let phoneChatsCancel = "Cancel"
     public static let ownerChangeCancel = "Cancel"
     public static func clearingThings(_ name: String?) -> String {
         guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

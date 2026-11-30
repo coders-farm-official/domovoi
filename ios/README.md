@@ -134,9 +134,17 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   however the owner moves: a claim or "not me", the house's
   `device_owner_changed` naming another owner, a registration answering
   another owner or a shared screen, or "Start fresh on this phone".
-  Kept: the listening-history outbox (each row names its listener and is
-  only sent, never shown), and the phone's own on-device assistant chats,
-  which are the phone's and tied to no person.
+  Every path a person takes to move the owner away from someone ("not me",
+  claiming the phone for someone else from People, the clear dialog or
+  Settings' "This phone belongs to", "Start fresh") is warned first; a first
+  claim of a nobody's phone is not. Kept: the listening-history outbox (each
+  row names its listener and is only sent, never shown), and the phone's own
+  on-device assistant chats, which belong to the phone. They are never
+  deleted unasked: when the person changing the owner is at the phone and
+  there are any, the warning goes on to ask "Keep" / "Delete" / "Cancel"
+  (Delete removes them for good once the change goes through; Cancel stops
+  the change). A change nobody at the phone made (the house's word, a
+  registration answer) always keeps them.
 - **A reinstall starts away chat over.** Deleting the app leaves its
   Keychain items, so the first launch of an install (no mark in
   `UserDefaults`) wipes away chat's keys before anything reads them. The

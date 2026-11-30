@@ -1008,6 +1008,28 @@ public final class ShellModel {
         return ShellStrings.ownerChangeWarning(owner.name)
     }
 
+    /// The phone's own chats (the on-device assistant's conversations,
+    /// ``AssistantConversationStore``): the phone's, never deleted unasked.
+    /// Nil in a test that does not look.
+    @ObservationIgnored public var phoneChats: AssistantConversationStore?
+
+    /// Whether the phone holds any chats of its own.
+    public var holdsPhoneChats: Bool { !(phoneChats?.list().isEmpty ?? true) }
+
+    /// Whether a person changing whose the phone is to `personID` is asked,
+    /// after the warning, to keep or delete the phone's own chats
+    /// (``ShellStrings/phoneChatsQuestion``): only on a warned change (the
+    /// phone is someone else's now) and only when there are any. Never for
+    /// a change nobody at the phone made (the house's word, a registration).
+    public func asksAboutPhoneChats(to personID: Int?) -> Bool {
+        ownerChangeWarning(to: personID) != nil && holdsPhoneChats
+    }
+
+    /// The person answered "Delete": every on-phone chat goes, for good.
+    func deletePhoneChats() {
+        _ = phoneChats?.clearAll()
+    }
+
     /// Whose things are being cleared while whose the phone is changes.
     public struct OwnerClearing: Equatable, Sendable {
         /// The owner the phone had (nil: not known).
@@ -1128,7 +1150,13 @@ public final class ShellModel {
     /// of ours on its way), it is not run twice: the change in progress
     /// refreshes, and if that claim is refused it refreshes anyway
     /// (``ownerMovedWhileClaiming``).
-    func ownerChangedByTheHouse(previous: DeviceOwner?? = nil, registerAgain: Bool = true) async {
+    ///
+    /// `deletingPhoneChats`: the person at the phone said Delete ("Start
+    /// fresh"): the phone's own chats go behind the blocking screen. The
+    /// house's word and a registration never pass it.
+    func ownerChangedByTheHouse(
+        previous: DeviceOwner?? = nil, registerAgain: Bool = true, deletingPhoneChats: Bool = false
+    ) async {
         let had = previous ?? owners.deviceOwner(for: container.store.serverURL)
         guard clearing == nil else {
             ownerMovedWhileClaiming = true
@@ -1136,6 +1164,7 @@ public final class ShellModel {
         }
         clearing = OwnerClearing(name: had?.name)
         clearingHadOwner = had != nil
+        if deletingPhoneChats { deletePhoneChats() }
         await finishOwnerChange(changed: true, registerAgain: registerAgain)
     }
 
@@ -1157,7 +1186,11 @@ public final class ShellModel {
     /// private chats stay on the house, out of this phone's reach; a kept
     /// admin grant and away chat's keys for that server go with the old id.
     /// Then it registers again, for a new key.
-    public func startFreshOnThisPhone() {
+    ///
+    /// When the phone was someone's, the confirm also carries the owner
+    /// change's warning, and `phoneChats` is the answer to the on-phone
+    /// chats question (``asksAboutPhoneChats(to:)`` with nil).
+    public func startFreshOnThisPhone(phoneChats: PhoneChatsChoice = .keep) {
         let server = container.store.serverURL
         guard !ServerCredentials.isBlank(server) else { return }
         let had = owners.deviceOwner(for: server)
@@ -1165,7 +1198,9 @@ public final class ShellModel {
         personIdentityMayHaveMoved()
         // A new device id is a new asker at the house: the full refresh, as
         // for a change of owner, and its registration fetches the new key.
-        Task { @MainActor [weak self] in await self?.ownerChangedByTheHouse(previous: .some(had)) }
+        Task { @MainActor [weak self] in
+            await self?.ownerChangedByTheHouse(previous: .some(had), deletingPhoneChats: phoneChats == .delete)
+        }
     }
 
     /// The forget the screens call: ``forgetTheActiveServer(parting:)`` with

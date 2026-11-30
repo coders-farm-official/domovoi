@@ -206,8 +206,10 @@ public final class PersonScope {
 /// Kept, and why (also in `ios/README.md`): the
 /// listening-history outbox (``ListenOutbox``: each row names its listener
 /// and is only ever sent, never shown), the phone's own on-device assistant
-/// chats (``AssistantConversationStore``: the phone's, tied to no person),
-/// and the house's own per-device answers.
+/// chats (``AssistantConversationStore``: the phone's, tied to no person;
+/// deleted only when the person changing the owner says so,
+/// ``ShellModel/asksAboutPhoneChats(to:)``), and the house's own per-device
+/// answers.
 public struct PersonLeftovers: Sendable {
 
     let pins: ChatPinBook?
@@ -233,4 +235,14 @@ public struct PersonLeftovers: Sendable {
         pins?.forget(server: server)
         books?.forget(server: bookServer)
     }
+}
+
+/// What the person answered about the phone's own chats when changing whose
+/// the phone is (``ShellModel/asksAboutPhoneChats(to:)``). "Cancel" is not a
+/// choice here: it stops the change before anything is asked of the house.
+public enum PhoneChatsChoice: Sendable, Equatable {
+    /// They stay as they are (also: not asked, there were none).
+    case keep
+    /// All of them are removed for good, once the change goes through.
+    case delete
 }

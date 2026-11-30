@@ -605,12 +605,15 @@ public final class PlayerListenerModel {
     /// Pick whose this phone is, through the same PUT the People page uses,
     /// and say the SERVER's answer (``claimHere(_:personID:)``). One at a
     /// time: the picker is disabled while ``claiming``.
-    public func pickOwner(_ option: ListenerOption, shell: ShellModel) {
+    ///
+    /// The view has already shown the warning and, when the phone holds its
+    /// own chats, asked about them (`phoneChats`).
+    public func pickOwner(_ option: ListenerOption, shell: ShellModel, phoneChats: PhoneChatsChoice = .keep) {
         guard !claiming else { return }
         claiming = true
         let personID = option.personID.flatMap(Int.init)
         Task { @MainActor [weak self] in
-            let out = await claimHere(shell, personID: personID)
+            let out = await claimHere(shell, personID: personID, phoneChats: phoneChats)
             self?.claiming = false
             self?.adopt()
             shell.showToast(out.message)

@@ -32,7 +32,12 @@ public struct ClaimOutcome: Equatable, Sendable {
 /// a 403 or a 409 above all — comes back as the server's own sentence, never
 /// swallowed.
 @MainActor
-public func claimHere(_ shell: ShellModel, personID: Int?) async -> ClaimOutcome {
+///
+/// `phoneChats`: what the person answered about the phone's own chats at the
+/// warning (``ShellModel/asksAboutPhoneChats(to:)``). ``PhoneChatsChoice/delete``
+/// removes them for good once the house has taken the change; anything else
+/// keeps them. Nothing deletes them unasked.
+public func claimHere(_ shell: ShellModel, personID: Int?, phoneChats: PhoneChatsChoice = .keep) async -> ClaimOutcome {
     let server = ServerCredentials.normalize(shell.container.store.serverURL)
     guard let deviceID = shell.deviceID, !server.isEmpty else {
         return ClaimOutcome(ok: false, message: failureText("claim", .noServer))
@@ -49,6 +54,11 @@ public func claimHere(_ shell: ShellModel, personID: Int?) async -> ClaimOutcome
         )
         // Every person-scoped cache goes here, in this turn (``PersonScope``).
         shell.ownersChanged()
+        // The person said to delete the phone's own chats: only now that the
+        // house has taken the change, behind the blocking screen, before the
+        // screens are rebuilt. (Cancel never got this far: it called the
+        // whole change off before the PUT.)
+        if phoneChats == .delete { shell.deletePhoneChats() }
         if blocking { await shell.finishOwnerChange(changed: true) }
         // "This is me": the moment to offer chat from away (core-0092).
         if owner != nil {
@@ -176,6 +186,12 @@ public final class PeopleThisPhoneModel {
     /// (core-0133), or nil when it needs none:
     /// ``ShellModel/ownerChangeWarning(to:)`` for `person` ("this is me",
     /// "it's theirs instead") or nobody ("not me").
+    /// Whether the warning for `person` goes on to ask about the phone's own
+    /// chats (``ShellModel/asksAboutPhoneChats(to:)``).
+    public func asksAboutPhoneChats(_ person: Person, claim: Bool) -> Bool {
+        shell.asksAboutPhoneChats(to: claim ? person.id : nil)
+    }
+
     public func ownerChangeWarning(_ person: Person, claim: Bool) -> String? {
         shell.ownerChangeWarning(to: claim ? person.id : nil)
     }
@@ -221,14 +237,17 @@ public final class PeopleThisPhoneModel {
     /// `press` (`ThisPhone.kt`): the claim, the server's answer as a toast,
     /// or its refusal under the block. A person who has gone, or who another
     /// phone has, refreshes the roster.
-    public func press(_ person: Person, claim: Bool, onPeopleChanged: @escaping @MainActor () -> Void = {}) {
+    public func press(
+        _ person: Person, claim: Bool, phoneChats: PhoneChatsChoice = .keep,
+        onPeopleChanged: @escaping @MainActor () -> Void = {}
+    ) {
         guard !busy else { return }
         busy = true
         refused = nil
         let mine = generation
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let out = await claimHere(self.shell, personID: claim ? person.id : nil)
+            let out = await claimHere(self.shell, personID: claim ? person.id : nil, phoneChats: phoneChats)
             self.busy = false
             if out.ok || out.refusal == .gone || out.refusal == .takenByAnother { onPeopleChanged() }
             // Another person's page by now: the answer is still said, as a
@@ -309,13 +328,15 @@ public final class PeopleThisPhoneModel {
 
     /// The not-here dialog's "this is me": the claim, its answer as a toast.
     /// One claim at a time, with the block's buttons (``busy``).
-    public func thisIsMeFromClear(_ person: Person) {
+    /// The caller has already shown the warning (and the on-phone chats
+    /// question) for `person`, as for ``press(_:claim:phoneChats:onPeopleChanged:)``.
+    public func thisIsMeFromClear(_ person: Person, phoneChats: PhoneChatsChoice = .keep) {
         ask = nil
         guard !busy else { return }
         busy = true
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let out = await claimHere(self.shell, personID: person.id)
+            let out = await claimHere(self.shell, personID: person.id, phoneChats: phoneChats)
             self.busy = false
             self.shell.showToast(out.message)
         }
