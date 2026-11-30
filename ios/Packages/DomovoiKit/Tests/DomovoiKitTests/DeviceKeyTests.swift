@@ -4,8 +4,8 @@ import Synchronization
 
 /// The per-device key (1.5.0, PRIVATE-CHATS.md §2.1, core-0056/core-0063):
 /// every registration asks for it, the key answered once is kept (in the
-/// Keychain, its own service) and presented from then on, a lost key starts
-/// the phone over under a new device id at that server only, an older
+/// Keychain, its own service) and presented from then on, a lost key keeps
+/// the id and the key and says the phone needs an admin (core-0131), an older
 /// server leaves the phone keyless, and the header goes only to the active
 /// server's key routes, only after it proved itself, never in room mode and
 /// never on a redirect. The twin of Android's `DeviceKeyTest.kt`.
@@ -131,30 +131,66 @@ final class DeviceKeyTests: XCTestCase {
         XCTAssertNil(keys.startedOverID(for: server))
     }
 
-    func testALostKeyStartsOverUnderANewIdAndRegistersAgain() async {
+    /// core-0131: a "lost" answer never starts the phone over by itself.
+    /// Starting over under a new id put the old id's private chats out of
+    /// reach for good (the owner's data loss on Android); the phone keeps its
+    /// id and its key and says it needs an admin.
+    func testALostKeyKeepsTheIdAndTheKeyAndSaysItNeedsAnAdmin() async {
         let fake = FakeServer()
         fake.state.withLock { $0.rows["ios-1a2b3c4d5e6f7a8b"] = .some("dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB") }
         StubURLProtocol.dispatch { fake.answer($0) }
         let keys = DeviceKeyStore()
+        keys.rememberDeviceKey("dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", for: server)
         keys.rememberDeviceKey("other-key", for: "http://10.0.0.20:6369")
         let c = client(keys: keys)
         let book = owners()
-        _ = await register(c, keys, book: book)
+        let row = await register(c, keys, book: book)
+        XCTAssertNotNil(row)
         let asked = fake.state.withLock { $0.asked }
-        XCTAssertEqual(asked.count, 2)
-        XCTAssertEqual(asked[0].id, "ios-1a2b3c4d5e6f7a8b")
-        let fresh = asked[1].id
-        XCTAssertNotEqual(fresh, "ios-1a2b3c4d5e6f7a8b", "a NEW device id")
-        XCTAssertEqual(keys.startedOverID(for: server), fresh)
-        XCTAssertEqual(keys.deviceKey(for: server), fake.state.withLock { $0.rows[fresh] ?? nil })
-        XCTAssertEqual(fake.state.withLock { $0.rows["ios-1a2b3c4d5e6f7a8b"] ?? nil },
-                       "dk-old-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "the old row keeps its key, for the admins")
+        XCTAssertEqual(asked.map(\.id), ["ios-1a2b3c4d5e6f7a8b"], "registered again under another id")
+        XCTAssertNil(keys.startedOverID(for: server), "started over by itself")
+        XCTAssertEqual(keys.deviceKey(for: server), "dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "the key was dropped")
+        XCTAssertTrue(keys.keyLost(at: server))
+        XCTAssertFalse(keys.keyLost(at: "http://10.0.0.20:6369"))
         XCTAssertEqual(keys.deviceKey(for: "http://10.0.0.20:6369"), "other-key", "another server is untouched")
-        XCTAssertNil(keys.startedOverID(for: "http://10.0.0.20:6369"))
-        // The next start is just a repeat, under the new id.
+        // The next start asks again with the same id and key, and a house
+        // that recognises the key again clears the state.
+        fake.state.withLock { $0.rows["ios-1a2b3c4d5e6f7a8b"] = .some("dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC") }
         _ = await register(c, keys, book: book)
-        XCTAssertEqual(fake.state.withLock { $0.asked.last?.id }, fresh)
-        XCTAssertEqual(fake.state.withLock { $0.asked.last?.presented }, keys.deviceKey(for: server))
+        XCTAssertEqual(fake.state.withLock { $0.asked.last?.id }, "ios-1a2b3c4d5e6f7a8b")
+        XCTAssertFalse(keys.keyLost(at: server))
+    }
+
+    /// Only the person's own "Start fresh on this phone" starts over: a new
+    /// id at that server, no key, and the lost state gone.
+    func testStartingFreshIsAnExplicitStartOver() async {
+        let keys = DeviceKeyStore()
+        keys.rememberDeviceKey("dk-mine-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", for: server)
+        keys.setKeyLost(true, at: server)
+        let fresh = keys.startOver(at: server)
+        XCTAssertEqual(keys.startedOverID(for: server), fresh)
+        XCTAssertNil(keys.deviceKey(for: server))
+        XCTAssertFalse(keys.keyLost(at: server))
+    }
+
+    /// The house mints a claimed row's first device key only for the phone
+    /// that proves the claim (devices.py `_device_key`): the registration
+    /// carries the claim key held for that server, and only that server's.
+    func testRegistrationCarriesTheClaimKeyItHolds() async {
+        let presented = Mutex<[String?]>([])
+        StubURLProtocol.dispatch { request in
+            guard request.url?.path == "/api/devices/register" else { return .json("{}") }
+            presented.withLock { $0.append(request.value(forHTTPHeaderField: claimKeyHeader)) }
+            return .json(#"{"device_id":"ios-1a2b3c4d5e6f7a8b","name":"iPhone","owner_person_id":3,"device_key_ok":true}"#)
+        }
+        let keys = DeviceKeyStore()
+        let c = client(keys: keys)
+        let book = owners()
+        _ = await register(c, keys, book: book)
+        book.rememberDeviceOwner(DeviceOwner(id: 3, name: "Alex"), claimKey: "claim-key-DDDDDDDDDDDD", for: server)
+        book.rememberDeviceOwner(DeviceOwner(id: 4, name: "Sam"), claimKey: "other-claim-EEEEEEEEEEEE", for: "http://10.0.0.20:6369")
+        _ = await register(c, keys, book: book)
+        XCTAssertEqual(presented.withLock { $0 }, [nil, "claim-key-DDDDDDDDDDDD"])
     }
 
     func testAnOlderServerLeavesThePhoneKeyless() async {

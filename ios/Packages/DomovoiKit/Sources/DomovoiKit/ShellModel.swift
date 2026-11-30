@@ -308,8 +308,8 @@ public final class ShellModel {
         self.away = ShellModel.awayModel(container: container, deviceSelf: deviceSelf)
         self.phoneCanChat = phoneCanChat
         // The id this phone uses at the ACTIVE server: the install's own,
-        // unless it lost its device key there and started over under a new
-        // one (1.5.0, ``DeviceKeyStore``). Read at every call, like the server.
+        // unless the person started fresh there under a new one (1.5.0,
+        // ``DeviceKeyStore``). Read at every call, like the server.
         let deviceSelf: (@Sendable () -> DeviceSelf)? = deviceSelf.map { base in
             let keys = container.deviceKeys
             let store = container.store
@@ -405,8 +405,16 @@ public final class ShellModel {
         }
         // The device key came or went (1.5.0): Chat reads its lists again.
         container.deviceKeys.changed = { [weak self] in
-            Task { @MainActor in self?.deviceKeyTick += 1 }
+            Task { @MainActor in
+                // The private chats are the keyed device's: a key that came or
+                // went is another identity (``PersonScope``), cleared first.
+                self?.personIdentityMayHaveMoved()
+                self?.deviceKeyTick += 1
+            }
         }
+        // An admin grant starting or ending changes what a chat list may
+        // hold (an admin may list every chat).
+        admin.stateChanged = { [weak self] in self?.personIdentityMayHaveMoved() }
         // A server forgotten, or a different machine at its address (a
         // replaced pin): whose phone this was there, its claim key, the
         // "listening as" pick and the songs waiting for it all go, at the
@@ -438,6 +446,12 @@ public final class ShellModel {
             container.awayKeys.wipe(server: url)
             listenerStore.forgetPick(for: url)
             listenOutbox?.forget(server: normalized)
+            // Whose phone it was, its claim key and its device key are gone:
+            // the per-person caches go in this same turn when it can be
+            // (``PersonScope``), and again below in any case.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { shell?.personIdentityMayHaveMoved() }
+            }
             Task { @MainActor in
                 shell?.ownersChanged()
                 // Whatever else the app keeps per server (calendar sharing's
@@ -449,6 +463,9 @@ public final class ShellModel {
         // the first `.active` is not a return, so `scenePhaseChanged` will
         // not refresh.
         updateWaitTick()
+        // Who the requests are made as at launch: the key every per-person
+        // cache is held under from here on.
+        personIdentityMayHaveMoved()
     }
 
     /// The away chat model over this container: the enrolment routes through
@@ -954,6 +971,123 @@ public final class ShellModel {
     /// sets calendar sharing's parting delete). Nil: nothing does.
     @ObservationIgnored public var beforeForgetting: ((String) async -> Void)?
 
+    /// Settings → Phones & browsers → "forget the token": **only the token**
+    /// for the active server (not the trust, the pin or the server). Away
+    /// chat is turned off at the house first, while the token still works,
+    /// as the forget-server path does (``AwayModel/parting(_:)``); the token
+    /// going then wipes that server's away keys here whatever the house said
+    /// (``ShellStore/notifyTokenDropped(to:)``, R7-TOR-2). The device key and
+    /// device id stay: the private chats are the device's.
+    public func forgetTheTokenAfterParting() async {
+        let url = container.store.serverURL
+        guard !ServerCredentials.isBlank(url) else { return }
+        await away.parting(url)
+        container.store.setToken(nil, for: url)
+        showToast(ShellStrings.noLongerPaired)
+        refresh()
+    }
+
+    // MARK: - whose phone this is changes: warn, then a blocking refresh (core-0133)
+
+    /// The warning to confirm before asking for `personID` ("not me": nil),
+    /// or nil when nothing of anyone's would be hidden: the phone is nobody's
+    /// at the active server, or already `personID`'s.
+    public func ownerChangeWarning(to personID: Int?) -> String? {
+        guard let owner = owners.deviceOwner(for: container.store.serverURL), owner.id != personID else { return nil }
+        return ShellStrings.ownerChangeWarning(owner.name)
+    }
+
+    /// Whose things are being cleared while whose the phone is changes.
+    public struct OwnerClearing: Equatable, Sendable {
+        /// The owner the phone had (nil: not known).
+        public let name: String?
+    }
+
+    /// While whose the phone is changes, the blocking screen's subject; nil
+    /// otherwise. While it is set the app draws nothing else and takes no
+    /// input.
+    public private(set) var clearing: OwnerClearing?
+
+    /// The blocking screen's words ("Clearing <Name>'s things from this
+    /// phone…", ``ShellStrings/clearingThings(_:)``), or nil when it is down.
+    public var clearingText: String? { clearing.map { ShellStrings.clearingThings($0.name) } }
+
+    /// Bumped by each full refresh: the app keys its whole workspace with it,
+    /// so every screen and the model it holds is built again for the new
+    /// owner rather than kept.
+    public private(set) var rebuildEpoch = 0
+
+    /// What the app clears beside the package on a full refresh: the
+    /// delivered notifications, widgets. Nil in a test.
+    @ObservationIgnored public var onOwnerRefresh: (@MainActor () async -> Void)?
+
+    /// The blocking screen goes up for the owner the phone has now, when a
+    /// change of owner could hide anything of theirs. Called by
+    /// ``claimHere(_:personID:)`` before its PUT. Answers whether it went up.
+    func beginOwnerChange(to personID: Int?) -> Bool {
+        guard clearing == nil,
+              let owner = owners.deviceOwner(for: container.store.serverURL), owner.id != personID
+        else { return false }
+        clearing = OwnerClearing(name: owner.name)
+        // Nothing may be used meanwhile, a sheet included.
+        sheet = nil
+        return true
+    }
+
+    /// The full refresh behind the blocking screen, then the screen comes
+    /// down. Whose phone it is has already moved (every person-scoped cache
+    /// went in that same turn, ``PersonScope``); here the rest goes: every
+    /// screen is closed and rebuilt (``rebuildEpoch``), a sheet is closed,
+    /// the phone's player is cleared (its Now Playing included, without a
+    /// word to any room), the app clears what it holds (``onOwnerRefresh``),
+    /// and a registration re-reads whose the phone is and its key. The
+    /// device id and the device key are never touched.
+    func finishOwnerChange(changed: Bool) async {
+        defer { clearing = nil }
+        guard changed else { return }
+        navigation.setPath([])
+        sheet = nil
+        heldPlayer?.clear()
+        rebuildEpoch += 1
+        await onOwnerRefresh?()
+        await register()
+    }
+
+    /// The house said this phone changed hands (`device_owner_changed`): the
+    /// same blocking refresh, for the owner the phone had.
+    func ownerChangedByTheHouse() async {
+        let name = owners.deviceOwner(for: container.store.serverURL)?.name
+        guard clearing == nil else { return }
+        clearing = OwnerClearing(name: name)
+        await finishOwnerChange(changed: true)
+    }
+
+    /// The house's last registration said this phone's device key at the
+    /// active server isn't its row's (`device_key_ok: false`). The id and key
+    /// are kept (core-0131): the phone needs an admin to reconnect it to its
+    /// chats (``ShellStrings/needsAdminToReconnect``). Reads ``deviceKeyTick``
+    /// so a view drawing it follows.
+    public var needsAdminToReconnect: Bool {
+        _ = deviceKeyTick
+        let server = container.store.serverURL
+        return !ServerCredentials.isBlank(server) && container.deviceKeys.keyLost(at: server)
+    }
+
+    /// "Start fresh on this phone", after its confirm
+    /// (``ShellStrings/startFreshConfirm``): the ONLY way, besides forgetting
+    /// the server, that this phone starts over at a server under a new
+    /// device id with no key (``DeviceKeyBook/startOver(at:)``). The old id's
+    /// private chats stay on the house, out of this phone's reach; a kept
+    /// admin grant and away chat's keys for that server go with the old id.
+    /// Then it registers again, for a new key.
+    public func startFreshOnThisPhone() {
+        let server = container.store.serverURL
+        guard !ServerCredentials.isBlank(server) else { return }
+        _ = container.deviceKeys.startOver(at: server)
+        personIdentityMayHaveMoved()
+        sendRegister()
+    }
+
     /// The forget the screens call: ``forgetTheActiveServer(parting:)`` with
     /// ``beforeForgetting``.
     @discardableResult
@@ -1295,6 +1429,9 @@ public final class ShellModel {
             event: { [weak self] frame in
                 Task { @MainActor in
                     guard let self else { return }
+                    // First: a frame saying this phone changed hands clears
+                    // the last owner's caches before anything else reacts.
+                    self.deviceOwnerEventArrived(frame)
                     self.container.stateEventArrived(frame)
                     self.coverEventArrived(frame)
                     event?(frame)
@@ -1493,6 +1630,9 @@ public final class ShellModel {
         sharedAnswer = answer
         sharedAnswerFor = server ?? container.store.serverURL
         _ = navigation.capabilitiesChanged(visibility)
+        // A shared screen sees only shared chats: what was read as a
+        // personal phone goes now.
+        personIdentityMayHaveMoved()
     }
 
     // MARK: - the phone's own player (D49 / D2)
@@ -1770,6 +1910,84 @@ public final class ShellModel {
             ownerSeen = seen
             ownerRevision += 1
         }
+        personIdentityMayHaveMoved()
+    }
+
+    /// Who this phone's requests are made as, read now off the same stores
+    /// the client reads (``PersonIdentity``).
+    public var personIdentity: PersonIdentity {
+        let store = container.store
+        let server = store.serverURL
+        let pin = IdentityGate.pinKey(server).flatMap { store.pinFor($0) }
+        return PersonIdentity(
+            server: server,
+            pin: pin?.fingerprint,
+            token: ServerCredentials.isBlank(server) ? nil : store.token(for: server),
+            deviceID: deviceID,
+            deviceKeyHeld: container.deviceKeys.holdsDeviceKey(for: server),
+            personID: owners.deviceOwner(for: server)?.id,
+            sharedScreen: visibility.sharedScreen,
+            admin: container.admin.signedIn,
+            ownerAnnouncements: ownerAnnouncements
+        )
+    }
+
+    /// `device_owner_changed` frames for this phone, counted
+    /// (``deviceOwnerEventArrived(_:)``).
+    @ObservationIgnored private var ownerAnnouncements = 0
+
+    /// The house's realtime word that a device's owner moved (an admin gave
+    /// this phone to someone else, or released it, from the dashboard). For
+    /// THIS phone at THIS server it is a person change
+    /// (``PersonScope/Part/person``): person-scoped caches go now, then the
+    /// blocking full refresh (``ownerChangedByTheHouse()``, core-0133), whose
+    /// registration re-reads whose the phone is. The device id and keys are
+    /// untouched.
+    /// Any other device, another server, a frame without an id or any other
+    /// type: nothing.
+    ///
+    /// The body's shape is not final on the server; the id is read from
+    /// `device_id` at the top level or under `data` / `payload`.
+    func deviceOwnerEventArrived(_ frame: StateEvent) {
+        guard frame.type == Self.deviceOwnerChangedEvent else { return }
+        let active = container.store.serverURL
+        if !frame.server.isEmpty,
+           ServerCredentials.normalize(frame.server) != ServerCredentials.normalize(active) { return }
+        guard let mine = deviceID, !mine.isEmpty,
+              let named = Self.deviceIDNamed(in: frame.frame), named == mine
+        else { return }
+        ownerAnnouncements += 1
+        personIdentityMayHaveMoved()
+        Task { @MainActor [weak self] in await self?.ownerChangedByTheHouse() }
+    }
+
+    /// The realtime type the house sends when a device's owner moves.
+    public static let deviceOwnerChangedEvent = "device_owner_changed"
+
+    /// The `device_id` a frame names, wherever the body puts it.
+    static func deviceIDNamed(in frame: String) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.utf8))) as? [String: Any] else {
+            return nil
+        }
+        if let id = object["device_id"] as? String { return id }
+        for key in ["data", "payload", "body"] {
+            if let inner = object[key] as? [String: Any], let id = inner["device_id"] as? String { return id }
+        }
+        return nil
+    }
+
+    /// Tell ``AppContainer/personScope`` who the requests are made as now. A
+    /// real change clears every cache keyed by the part that moved before
+    /// this returns (``PersonScope/update(_:)``); the same identity again is
+    /// a no-op. Nothing here touches a key or an id.
+    ///
+    /// Called from ``ownersChanged()`` — which a claim or "not me" from any
+    /// screen (``claimHere(_:personID:)``), a registration answer, a forget
+    /// and every ``refresh()`` (a server switch, a token arriving or going, a
+    /// re-trusted key) already run — and from the shared-screen answer, the
+    /// device key coming or going and an admin grant starting or ending.
+    public func personIdentityMayHaveMoved() {
+        container.personScope.update(personIdentity)
     }
 
     private struct OwnerSeen: Equatable {

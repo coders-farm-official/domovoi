@@ -106,8 +106,23 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   keys (Tor client authorization, Noise static) are made on the phone; the
   private halves stay in the Keychain, `WhenUnlockedThisDeviceOnly`, never
   synchronised, and are wiped when it is turned off, the server is forgotten
-  or switched, the phone starts over under a new device id, or the house says
-  it isn't enrolled any more.
+  or switched, the household token for that server is forgotten or replaced
+  ("forget the token" turns it off at the house first), the person chooses
+  "Start fresh on this phone", or the house says it isn't enrolled any more.
+- **Private chats are the device's, not a person's.** "This is me", "not me"
+  and a re-claim never touch the device id, the device key or the away keys.
+  A registration the house answers with `device_key_ok: false` keeps the id
+  and the key and says "This phone needs an admin to reconnect it to its
+  chats."; only "Start fresh on this phone" (behind a confirm) or forgetting
+  the server starts over under a new id. Registration sends the claim key
+  this phone holds, which the house needs before it mints a claimed row's
+  first device key.
+- **Caches keyed by who asks are cleared at once** (``PersonScope``): the
+  chat lists, the open conversation and away chat's state when the asking
+  device moves (server, pinned key, household token, device id or key,
+  shared screen, admin grant), and person-scoped answers when whose phone it
+  is moves (a claim from any screen, or the house's `device_owner_changed`).
+  A request started under the old identity is dropped when it lands.
 - **Tor runs only while the chat screen is open and the phone is away** (the
   shell's out-of-reach screen), never in the background, and stops shortly
   after the chat closes (``AwayChatController``). At home chat is today's

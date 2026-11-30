@@ -174,6 +174,10 @@ public final class ChatMoreModel {
         self.pictures = pictures ?? ChatMorePictureStore(in: container)
         self.now = now
         self.reopen = reopen
+        // The thread's extras and the picture bytes fetched for it are the
+        // conversation's: another asker drops them at once
+        // (``PersonScope``), pictures included.
+        container.personScope.observe(self, on: .person) { model in model.serverChanged() }
     }
 
     // MARK: - opening and closing a thread

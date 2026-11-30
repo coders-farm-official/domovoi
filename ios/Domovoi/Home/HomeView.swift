@@ -513,7 +513,9 @@ struct HomeView: View {
             let outcome = await HomeApi.cancelTimer(
                 model.container.client,
                 timer: timer,
-                shared: shared
+                shared: shared,
+                // Only to the house the timer was read from (R7-APP2-1).
+                onlyTo: home.timers.dataBase
             )
             // The optimistic mark survives **only** a confirmation, so a timer
             // that in fact fired can still show its `done ·` line.
@@ -547,7 +549,7 @@ struct HomeView: View {
         // room's transport can be tapped underneath it.
         busyRooms.formUnion(rooms)
         Task { @MainActor in
-            let outcome = await HomeApi.stopRooms(model.container.client, rooms: rooms)
+            let outcome = await HomeApi.stopRooms(model.container.client, rooms: rooms, onlyTo: home.rooms.dataBase)
             model.showToast(stopAllToast(total: rooms.count, outcome: outcome))
             busyRooms.subtract(rooms)
             stoppingAll = false
@@ -572,7 +574,8 @@ struct HomeView: View {
             try? await HomeApi.roomAction(
                 model.container.client,
                 room: room.roomID,
-                verb: verb
+                verb: verb,
+                onlyTo: home.rooms.dataBase
             )
             busyRooms.remove(room.roomID)
             // A stop in a room of a group ends its shared queue

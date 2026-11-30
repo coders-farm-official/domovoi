@@ -18,9 +18,40 @@ struct PersonThisPhoneSection: View {
 
     @Environment(\.openURL) private var openURL
 
+    /// A press waiting on its warning (core-0133): claim (true) or "not me".
+    @State private var warned: Warned?
+
+    private struct Warned: Identifiable {
+        let id = UUID()
+        let claim: Bool
+        let text: String
+    }
+
+    /// A press of the block's button: straight to the model, or first the
+    /// warning that the previous owner's things will be hidden.
+    private func request(claim: Bool) {
+        if let text = model.ownerChangeWarning(person, claim: claim) {
+            warned = Warned(claim: claim, text: text)
+        } else {
+            model.press(person, claim: claim, onPeopleChanged: onPeopleChanged)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             thisPhone
+                // The warning before a change of owner (core-0133), on its
+                // own view: the clear dialog below has the section's.
+                .alert(
+                    warned?.text ?? "",
+                    isPresented: Binding(get: { warned != nil }, set: { if !$0 { warned = nil } }),
+                    presenting: warned
+                ) { pending in
+                    Button(ShellStrings.ownerChangeContinue, role: .destructive) {
+                        model.press(person, claim: pending.claim, onPeopleChanged: onPeopleChanged)
+                    }
+                    Button(ShellStrings.ownerChangeCancel, role: .cancel) {}
+                }
             listening
         }
         .onAppear { model.show(person) }
@@ -45,7 +76,10 @@ struct PersonThisPhoneSection: View {
                     }
                 }
                 if offers.contains(.thisIsMe) {
-                    Button(ListeningStrings.thisIsMe) { model.thisIsMeFromClear(person) }
+                    Button(ListeningStrings.thisIsMe) {
+                        model.dismissAsk()
+                        request(claim: true)
+                    }
                 }
                 Button(ListeningStrings.cancel, role: .cancel) { model.dismissAsk() }
             }
@@ -79,6 +113,15 @@ struct PersonThisPhoneSection: View {
                 .font(.caption)
                 .foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
+            // The house doesn't recognise this phone's key (core-0131): a
+            // plain state, pointing to an admin. "Start fresh" lives in
+            // Settings → Phones & browsers, behind its confirm.
+            if model.needsAdminToReconnect {
+                Text(ShellStrings.needsAdminToReconnect)
+                    .font(.footnote)
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let refused = model.refused {
                 // The server's own sentence for a refusal — a 403 or 409 is
                 // shown, never swallowed.
@@ -100,19 +143,17 @@ struct PersonThisPhoneSection: View {
     private func actionButton(_ action: PhoneAction) -> some View {
         switch action {
         case .notMe:
-            Button(ListeningStrings.notMe) { model.press(person, claim: false, onPeopleChanged: onPeopleChanged) }
+            Button(ListeningStrings.notMe) { request(claim: false) }
                 .buttonStyle(.bordered)
                 .disabled(model.busy)
                 .frame(minHeight: 44)
         case .itsTheirsInstead:
-            Button(ListeningStrings.itsTheirsInstead(person.name)) {
-                model.press(person, claim: true, onPeopleChanged: onPeopleChanged)
-            }
+            Button(ListeningStrings.itsTheirsInstead(person.name)) { request(claim: true) }
             .buttonStyle(.bordered)
             .disabled(model.busy)
             .frame(minHeight: 44)
         case .thisIsMe:
-            Button(ListeningStrings.thisIsMe) { model.press(person, claim: true, onPeopleChanged: onPeopleChanged) }
+            Button(ListeningStrings.thisIsMe) { request(claim: true) }
                 .buttonStyle(BrandFillButtonStyle())
                 .disabled(model.busy)
                 .frame(minHeight: 44)

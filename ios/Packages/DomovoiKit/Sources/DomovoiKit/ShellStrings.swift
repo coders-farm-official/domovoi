@@ -430,6 +430,31 @@ public enum ShellStrings {
     public static func forgot(address: String) -> String { "forgot \(address)" }
 
     public static let noLongerPaired = "this phone is no longer paired"
+
+    // "This is not me", claiming someone else, or the house saying this phone
+    // changed hands (core-0133): the warning first, then a blocking refresh.
+    // The same words as Android.
+    public static func ownerChangeWarning(_ name: String) -> String {
+        "This phone will stop being \(name)'s. \(name)'s private chats and other personal things will be hidden "
+            + "on it until \(name) claims it again. Continue?"
+    }
+    public static let ownerChangeContinue = "Continue"
+    public static let ownerChangeCancel = "Cancel"
+    public static func clearingThings(_ name: String?) -> String {
+        guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Clearing personal things from this phone…"
+        }
+        return "Clearing \(name)'s things from this phone…"
+    }
+
+    // The house said this phone's device key isn't its row's
+    // (`device_key_ok: false`, core-0131). The phone keeps its id and key and
+    // says so; only the person may start fresh. The same words as Android.
+    public static let needsAdminToReconnect = "This phone needs an admin to reconnect it to its chats."
+    public static let startFreshOnThisPhone = "Start fresh on this phone"
+    public static let startFreshConfirm = "Private chats on this phone will be out of reach. Start fresh?"
+    public static let startFresh = "Start fresh"
+    public static let startFreshCancel = "Cancel"
     public static func pinned(fingerprint: String) -> String { "pinned \(fingerprint)" }
     /// **em dash.**
     public static let serverSaved = "server saved — reconnecting"

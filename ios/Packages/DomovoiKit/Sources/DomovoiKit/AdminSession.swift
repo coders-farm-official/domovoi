@@ -513,8 +513,8 @@ public final class AdminSession: Sendable {
         refresh()
     }
 
-    /// This phone started over at `server` under a new device id (it lost
-    /// its device key there; ``DeviceKeyStore/startOver(at:)``): a grant kept
+    /// This phone started over at `server` under a new device id (the
+    /// person's "Start fresh"; ``DeviceKeyStore/startOver(at:)``): a grant kept
     /// for that server was issued to the old id, which the server no longer
     /// takes, so it goes now rather than at the next Face ID. A password
     /// session is not bound to the id and stays.

@@ -164,11 +164,20 @@ public enum DeviceRegistry {
     /// `server`): the client adds the key held for `server` to the request;
     /// a `device_key` in the answer (just minted, answered once) is kept
     /// before anything else can register; `device_key_ok: false` (the row has
-    /// a key this phone didn't present: a reinstall, a Keychain that lost it)
-    /// starts the phone over at `server` under a NEW device id and registers
-    /// again, once; `device_key_ok: true` changes nothing; an answer with
-    /// neither (an older server) leaves the phone keyless. The book's line
-    /// keeps two registrations from racing a first mint.
+    /// a key this phone didn't present: a reinstall, a Keychain that lost it,
+    /// or a claimed row waiting for its claim key) **keeps the id and the
+    /// key** and marks the phone as needing an admin to reconnect it
+    /// (``DeviceKeyBook/setKeyLost(_:at:)``, core-0131) — starting over
+    /// under a new id would put its private chats out of reach for good, so
+    /// only the person's own "Start fresh on this phone" does that;
+    /// `device_key_ok: true` changes nothing; an answer with neither (an
+    /// older server) leaves the phone keyless. The book's line keeps two
+    /// registrations from racing a first mint.
+    ///
+    /// **The claim key** held for `server` goes with every registration
+    /// (`X-Domovoi-Claim-Key`): the house mints a claimed row's first device
+    /// key only for the phone that proves the claim, and answers
+    /// `device_key_ok: false` otherwise (devices.py `_device_key`).
     public static func register(
         with client: DomovoiClient,
         book: (any ClaimBook)? = nil,
@@ -196,21 +205,31 @@ public enum DeviceRegistry {
                 // Read before the await: a forget while the call is out
                 // makes its answer stale (integration fix B1).
                 let forgets = server.map { book?.forgetCount(for: $0) ?? 0 }
-                @Sendable func post(_ id: String) async -> Data? {
-                    guard let body = try? registerPayload(deviceID: id, name: name, userAgent: userAgent) else { return nil }
-                    return try? await client.raw(
-                        method: "POST", path: "/api/devices/register", body: body,
-                        timeout: timeout, onlyTo: server
-                    )
-                }
-                let firstID = server.flatMap { keys?.startedOverID(for: $0) } ?? deviceID
-                guard var data = await post(firstID) else { return nil }
-                if let keys, let server, DeviceKeyAnswer.of(data) == .lost {
-                    // Not this phone's row any more: start over there, once. A
-                    // second "lost" leaves the phone keyless until the next
-                    // start.
-                    guard let again = await post(keys.startOver(at: server)) else { return nil }
-                    data = again
+                // The claim key, read in the line with the count: the client
+                // sends it only to the active server once it has proved
+                // itself (``DomovoiClient``, L56).
+                let claimKey = server.flatMap { book?.claimKey(for: $0) }
+                var headers: [String: String] = [:]
+                if let key = headerSafeClaimKey(claimKey) { headers[claimKeyHeader] = key }
+                guard let body = try? registerPayload(
+                    deviceID: server.flatMap { keys?.startedOverID(for: $0) } ?? deviceID,
+                    name: name, userAgent: userAgent
+                ) else { return nil }
+                guard let data = try? await client.raw(
+                    method: "POST", path: "/api/devices/register", body: body,
+                    timeout: timeout, headers: headers, onlyTo: server
+                ) else { return nil }
+                if let keys, let server {
+                    switch DeviceKeyAnswer.of(data) {
+                    case .lost:
+                        // Not starting over (core-0131): the id and the key
+                        // stay, and the phone says it needs an admin.
+                        keys.setKeyLost(true, at: server)
+                    case .ok, .minted:
+                        keys.setKeyLost(false, at: server)
+                    case .none:
+                        break
+                    }
                 }
                 // A minted key is kept even past the deadline: it is answered
                 // once, and dropping it would cost this phone its chats at the

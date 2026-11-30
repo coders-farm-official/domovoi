@@ -37,12 +37,19 @@ public func claimHere(_ shell: ShellModel, personID: Int?) async -> ClaimOutcome
     guard let deviceID = shell.deviceID, !server.isEmpty else {
         return ClaimOutcome(ok: false, message: failureText("claim", .noServer))
     }
+    // The phone stops being someone's (core-0133): the blocking screen goes
+    // up before the PUT, so nothing can be opened while it is out, and the
+    // full refresh runs behind it once the house has answered. The caller
+    // has already shown ``ShellModel/ownerChangeWarning(to:)``.
+    let blocking = shell.beginOwnerChange(to: personID)
     do throws(DomovoiError) {
         let owner = try await claimThisPhone(
             client: shell.container.client, book: shell.owners, server: server,
             deviceID: deviceID, personID: personID
         )
+        // Every person-scoped cache goes here, in this turn (``PersonScope``).
         shell.ownersChanged()
+        if blocking { await shell.finishOwnerChange(changed: true) }
         // "This is me": the moment to offer chat from away (core-0092).
         if owner != nil {
             let away = shell.away
@@ -54,6 +61,8 @@ public func claimHere(_ shell: ShellModel, personID: Int?) async -> ClaimOutcome
         )
     } catch {
         shell.ownersChanged()
+        // Refused: whose the phone is did not move, and nothing is cleared.
+        if blocking { await shell.finishOwnerChange(changed: false) }
         let detail = claimDetail(error)
         return ClaimOutcome(
             ok: false,
@@ -111,6 +120,17 @@ public final class PeopleThisPhoneModel {
         self.summary = ApiRead(in: shell.container) {
             try await client.get(ListensSummary.path, as: ListensSummary.self)
         }
+        // Whose phone this is moved ("this is me", "not me", an admin from
+        // the dashboard): a refusal and a "clear" answer were worked out for
+        // the previous owner, and go at once (``PersonScope``).
+        shell.container.personScope.observe(self, on: .person) { model in model.ownerMoved() }
+    }
+
+    /// The answers worked out for the previous owner, dropped.
+    func ownerMoved() {
+        refused = nil
+        ask = nil
+        clearRefused = nil
     }
 
     /// Point the sections at `person`. Re-showing the same person keeps what
@@ -148,6 +168,18 @@ public final class PeopleThisPhoneModel {
         _ = shell.ownerRevision
         return shell.owners.holdsClaimKey(for: server)
     }
+
+    /// The warning to confirm before a press of the block's button
+    /// (core-0133), or nil when it needs none:
+    /// ``ShellModel/ownerChangeWarning(to:)`` for `person` ("this is me",
+    /// "it's theirs instead") or nobody ("not me").
+    public func ownerChangeWarning(_ person: Person, claim: Bool) -> String? {
+        shell.ownerChangeWarning(to: claim ? person.id : nil)
+    }
+
+    /// The house said this phone's device key isn't its row's (core-0131):
+    /// said under the block, in its own words, pointing to an admin.
+    public var needsAdminToReconnect: Bool { shell.needsAdminToReconnect }
 
     /// Unpaired, a claim would only be refused: no button (no misleading
     /// controls), as on Android.

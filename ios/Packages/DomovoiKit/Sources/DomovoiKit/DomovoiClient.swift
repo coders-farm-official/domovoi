@@ -752,8 +752,10 @@ public final class DomovoiClient: Sendable {
 
     /// A call whose answer is not read. Android's verbs all parse; a Swift
     /// caller that wants nothing back should not have to name a type.
-    public func send(method: String, path: String, body: Data? = nil) async throws(DomovoiError) {
-        _ = try await raw(method: method, path: path, body: body)
+    /// `onlyTo`: as ``raw``'s — a write driven by a row goes only to the
+    /// server that row was read from (R7-APP2-1).
+    public func send(method: String, path: String, body: Data? = nil, onlyTo: String? = nil) async throws(DomovoiError) {
+        _ = try await raw(method: method, path: path, body: body, onlyTo: onlyTo)
     }
 
     static let emptyObject = Data("{}".utf8)

@@ -171,14 +171,23 @@ public protocol DeviceKeyBook: AnyObject, Sendable {
     func deviceKey(for server: String) -> String?
     /// Keep `key` for `server` (nil: forget it). True once it is stored.
     @discardableResult func rememberDeviceKey(_ key: String?, for server: String) -> Bool
-    /// The device id this phone started over under at `server` after losing
-    /// its key there, or nil: the install's own id.
+    /// The device id this phone started over under at `server` (the person's
+    /// "Start fresh on this phone"), or nil: the install's own id.
     func startedOverID(for server: String) -> String?
-    /// The key for `server` is lost (`device_key_ok: false`): forget it and
-    /// start over there under a NEW device id, which is returned. The old id's
-    /// private chats stay on the server, for its admins. Other servers keep
-    /// their ids and keys.
+    /// Start over at `server` under a NEW device id, which is returned, with
+    /// no key. **Only on the person's own say-so** ("Start fresh on this
+    /// phone", after its confirm): the old id's private chats stay on the
+    /// server, out of this phone's reach. Other servers keep their ids and
+    /// keys. A registration answering `device_key_ok: false` never calls this
+    /// (core-0131): it sets ``setKeyLost(_:at:)`` instead.
     func startOver(at server: String) -> String
+    /// The house said the key this phone presented at `server` isn't its
+    /// row's (`device_key_ok: false`, ``DeviceKeyAnswer/lost``), or that it
+    /// now is (false). The id and the key are kept either way: the phone
+    /// needs an admin to reconnect it to its chats.
+    func setKeyLost(_ lost: Bool, at server: String)
+    /// Whether the house last said this phone's key at `server` is lost.
+    func keyLost(at server: String) -> Bool
 }
 
 /// The app's ``DeviceKeyBook``: keys in the Keychain (``DeviceKeyVault``),
@@ -198,6 +207,9 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         var ids: [String: String]
         /// Keys read from the Keychain so far; `.some(nil)` is "read, none".
         var keys: [String: String?] = [:]
+        /// Servers whose last registration said `device_key_ok: false`. In
+        /// memory: every start registers again and is told again.
+        var lost: Set<String> = []
     }
 
     private let place: any SavedState
@@ -207,8 +219,8 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
     /// Told after a key comes or goes. Carries nothing.
     public var changed: (@Sendable () -> Void)?
 
-    /// Told which server this phone started over at (a lost key, a new
-    /// device id there): a grant kept for it goes (``AdminSession``). Set
+    /// Told which server this phone started over at (the person's "Start
+    /// fresh", a new device id there): a grant kept for it goes (``AdminSession``). Set
     /// once by the container before any call.
     public var startedOver: (@Sendable (String) -> Void)?
 
@@ -265,6 +277,19 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         state.withLock { $0.ids[Self.k(server)] }
     }
 
+    public func setKeyLost(_ lost: Bool, at server: String) {
+        let k = Self.k(server)
+        guard !k.isEmpty else { return }
+        let moved = state.withLock { s -> Bool in
+            lost ? s.lost.insert(k).inserted : s.lost.remove(k) != nil
+        }
+        if moved { changed?() }
+    }
+
+    public func keyLost(at server: String) -> Bool {
+        state.withLock { $0.lost.contains(Self.k(server)) }
+    }
+
     public func startOver(at server: String) -> String {
         let k = Self.k(server)
         let id = newDeviceID()
@@ -272,6 +297,7 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         state.withLock { s in
             _ = vault.set(nil, for: k)
             s.keys[k] = .some(nil)
+            s.lost.remove(k)
             s.ids[k] = id
             if let blob = try? JSONEncoder().encode(s.ids) { place.write(blob) }
         }
@@ -289,6 +315,7 @@ public final class DeviceKeyStore: DeviceKeyBook, @unchecked Sendable {
         state.withLock { s in
             _ = vault.set(nil, for: k)
             s.keys[k] = .some(nil)
+            s.lost.remove(k)
             if s.ids.removeValue(forKey: k) != nil, let blob = try? JSONEncoder().encode(s.ids) { place.write(blob) }
         }
         changed?()

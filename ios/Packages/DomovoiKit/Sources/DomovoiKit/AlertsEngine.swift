@@ -439,7 +439,7 @@ public actor AlertsHelpEngine {
         guard let key = serverKey() else { return }
         guard alertsOwnerID(owner()) != nil else {
             let marks = hints.map { AlertsHelpDelivery(id: $0.id, personID: -1, threadID: -1) }
-            if !marks.isEmpty { await apply(key, rows: marks) }
+            if !marks.isEmpty { await apply(key, person: nil, rows: marks) }
             return
         }
         var titles: [Int64: String] = [:]
@@ -463,18 +463,20 @@ public actor AlertsHelpEngine {
         do {
             let seen = books.helpSeen(key)
             let list = try await reader.help(alertsHelpPath(personID: person, sinceID: seen))
-            guard serverKey() == key else { return }
-            await apply(key, rows: alertsWithPushTitles(list.deliveries, pushTitles))
+            // Another server, or the phone is someone else's by now: the rows
+            // are for the person it was asked for (R7-APP2-3).
+            guard serverKey() == key, alertsOwnerID(owner()) == person else { return }
+            await apply(key, person: person, rows: alertsWithPushTitles(list.deliveries, pushTitles))
         } catch {
             log("help deliveries read failed: \(error)")
         }
     }
 
-    private func apply(_ key: String, rows: [AlertsHelpDelivery]) async {
-        guard serverKey() == key else { return }
+    private func apply(_ key: String, person: Int64?, rows: [AlertsHelpDelivery]) async {
+        guard serverKey() == key, alertsOwnerID(owner()) == person else { return }
         let seen = books.helpSeen(key)
         let canPost = await centre.authorizationState().canPost
-        guard serverKey() == key else { return }
+        guard serverKey() == key, alertsOwnerID(owner()) == person else { return }
         // Notifications off: nothing posts and the mark stays, so what is
         // still in the last hour posts once they come back on — except on the
         // first run, which only ever sets the mark.

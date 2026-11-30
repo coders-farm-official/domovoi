@@ -206,6 +206,10 @@ final class RefusingShellStore: ShellStore {
         inner.notifyServerForgotten(to: sink)
     }
 
+    func notifyTokenDropped(to sink: @escaping @Sendable (String) -> Void) {
+        inner.notifyTokenDropped(to: sink)
+    }
+
     func pinFor(_ key: String) -> ServerIdentity.Pin? { inner.pinFor(key) }
     func pin(_ key: String, _ pin: ServerIdentity.Pin) { inner.pin(key, pin) }
     func mayPinOnFirstProof(_ key: String) -> Bool { inner.mayPinOnFirstProof(key) }

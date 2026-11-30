@@ -123,6 +123,9 @@ public final class ChatVideoModel {
         self.measure = measure
         self.wait = wait
         self.onEnded = onEnded
+        // The thread's jobs and a staged clip are the conversation's:
+        // another asker drops them at once (``PersonScope``).
+        container.personScope.observe(self, on: .person) { model in model.serverChanged() }
     }
 
     // MARK: - the thread
