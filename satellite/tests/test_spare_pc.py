@@ -625,6 +625,8 @@ def test_a_pi_still_applies_payloads_when_the_frame_does_not_say_otherwise(monke
     sat = client.Satellite(client.Config.from_toml({"device": {"profile": "xvf3800_usb"}}))
     from satellite import code_sync, plugin_sync
 
+    # A Pi upgrades only once it holds a server fingerprint (R7-SAT-4).
+    monkeypatch.setattr(client, "_pinned_fingerprint", lambda cfg: ("SHA256:test", "config"))
     monkeypatch.setattr(code_sync, "backup_tree", lambda *a: None)
     monkeypatch.setattr(code_sync, "sync_code", lambda *a, **k: {"manifest": {}, "downloaded": 0, "pruned": []})
     monkeypatch.setattr(client.subprocess, "run",

@@ -1388,3 +1388,45 @@ async def test_a_key_pinned_at_approval_is_the_only_one_the_switch_takes(house) 
     (r,) = await sql("SELECT support_allowed, support_key FROM satellites WHERE satellite_id = :s",
                      s=SAT)
     assert r.support_allowed is False and r.support_key == house.sat.support_key
+
+
+# ─── Round 7 R7-SAT-2: one hello per connection ───────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_second_hello_on_a_live_socket_is_refused_and_keeps_the_replay_floor(monkeypatch) -> None:
+    """A copy of the first hello injected mid-session would reset
+    support_rx_seq to 0, so captured support frames would verify again.
+    It is refused: an error frame, the socket closed, nothing changed."""
+    from domovoi.streaming import StreamSession
+
+    class _WS:
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+            self.closed: list[int] = []
+            self.client = SimpleNamespace(host="192.168.1.41")
+            self.headers: dict[str, str] = {}
+
+        async def send_text(self, data: str) -> None:
+            self.sent.append(json.loads(data))
+
+        async def close(self, code: int = 1000) -> None:
+            self.closed.append(code)
+
+    sess = StreamSession(_WS(), "kitchen")  # type: ignore[arg-type]
+
+    async def _never(*a, **k):
+        raise AssertionError("a repeated hello is never checked again")
+
+    monkeypatch.setattr(sess, "_validate_pairing", _never)
+    sess._ready_sent = True
+    nonce, key = "ab" * 16, "the-pinned-key"
+    sess.support_nonce, sess.support_key, sess.support_rx_seq = nonce, key, 7
+    sess.mic_enabled = True
+    await sess._on_control({"type": "hello", "room_id": "kitchen", "pairing_token": "t",
+                            "support_nonce": "cd" * 16, "mic_enabled": False})
+    assert sess.ws.sent[-1]["type"] == "error" and sess.ws.sent[-1]["reason"] == "hello_repeated"
+    assert sess.ws.closed == [1008]
+    assert sess._pairing_refused is True                 # the receive loop stops reading
+    assert (sess.support_nonce, sess.support_key, sess.support_rx_seq) == (nonce, key, 7)
+    assert sess.mic_enabled is True

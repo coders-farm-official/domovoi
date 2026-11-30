@@ -4241,6 +4241,21 @@ class StreamSession:
 
     async def _on_control(self, ctrl: dict[str, Any]) -> None:
         t = ctrl.get("type")
+        if t == "hello" and getattr(self, "_ready_sent", False):
+            # One hello per connection (round 7 R7-SAT-2). A second one on a
+            # live socket would re-run the setup below and put the support
+            # frames' replay floor (support_rx_seq) back to 0, so frames the
+            # satellite already sent would verify again. Nothing of this
+            # session changes: the socket is closed, and a real satellite
+            # reconnects with its own fresh hello.
+            log.warning("ws %s sent a second hello on a live connection; closing", self.room_id)
+            await self._safe_send_text({
+                "type": "error", "reason": "hello_repeated",
+                "message": "a connection sends one hello; reconnect to start again",
+            })
+            self._pairing_refused = True  # the receive loop stops reading
+            await self._close_quietly(1008)
+            return
         if t == "hello":
             # ── Pairing-token validation (V002) ──────────────────────────
             # Trust-on-first-use WS auth: verify (or claim) this room's

@@ -3128,8 +3128,9 @@ async def _write_title(thread_id: int) -> None:
 # reached the router, and the chat model wrote "I'll let them know…" while
 # nothing was announced.
 #
-# Only the router's FAST tiers, never a model (``fast_paths_only``;
-# domovoi/typed_chat.py holds the shared rules). Decided here before any
+# Only the router's FAST tiers, never a model (the core enforces it for
+# every typed turn, ``Context.fast_paths_only``; domovoi/typed_chat.py
+# holds the shared rules). Decided here before any
 # model is asked (:func:`_router_hop_kind`), after the chat's own steps that
 # must win (send_message: memory, house facts, the owner joke; _answer:
 # drafts and print, the photo search), and never in a thread whose
@@ -3352,7 +3353,8 @@ async def _router_hop(
         # The dashboard has no player of its own, and the app's typed send
         # doesn't play actions: a play for a phone's player is said plainly.
         "plays_here": False,
-        "fast_paths_only": True,
+        # Fast paths only is not ours to ask: the core runs every typed
+        # turn so (round 7 R7-CHAT-2/3).
     }
     url = f"{domovoi_url().rstrip('/')}/v1/phone/text"
     _reply_started()

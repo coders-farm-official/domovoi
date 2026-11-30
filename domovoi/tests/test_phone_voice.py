@@ -91,7 +91,7 @@ def whisper(monkeypatch):
 def heard_as(monkeypatch):
     """Who voice identification names: set ``heard_as.person`` (and
     ``.score``) before a turn; None is nobody."""
-    state = SimpleNamespace(person=None, score=None, calls=0)
+    state = SimpleNamespace(person=None, score=None, calls=0, embedding=None)
 
     async def _identify(pcm, *, embedding=None, room_id=None, samples="satellite"):
         state.calls += 1
@@ -100,7 +100,7 @@ def heard_as(monkeypatch):
         return SimpleNamespace(
             person_id=state.person,
             presence_tier="low",
-            embedding=None,
+            embedding=state.embedding,
             best_similarity=state.score,
             denylisted=False,
             runner_up_similarity=None,
@@ -1130,8 +1130,12 @@ async def test_forget_me_from_a_phone_still_writes_both_rows(
     """ "forget me" deletes the speaker inside the turn; the user row must
     then name nobody instead of tripping the foreign key and losing both
     rows (it used to come back as a 404 "thread not found")."""
+    from domovoi.clients.voice_embedder import EMBEDDING_DIM
+
     ana = await _person("Ana")
     heard_as.person, heard_as.score = ana, 0.9
+    # Her voice on the turn: "forget me" needs one (round 7 R7-CHAT-2).
+    heard_as.embedding = np.full(EMBEDDING_DIM, EMBEDDING_DIM ** -0.5, dtype=np.float32)
     whisper.texts = ["forget me"]
     tid = await _thread()
     async with _client() as c:

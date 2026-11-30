@@ -24,7 +24,9 @@ COMMAND_MAX_CHARS = 400
 #: Fast paths typed chat never runs through the router: the chat answers
 #: these itself (its help, lookups, memory and house facts), or they only
 #: make sense spoken (voice enrolment and "forget me", "say that again",
-#: "never mind", open-mic chat mode). Excluded in both processes.
+#: "never mind", open-mic chat mode). Excluded in both processes, and the
+#: core router refuses them on any ``trigger == "typed"`` turn
+#: (:func:`chat_own`).
 CHAT_OWN_HANDLERS = frozenset({
     "help", "help_desk", "house_facts", "memory", "double_check",
     "voice_profile", "repeat", "dismiss", "chat_mode",
@@ -112,6 +114,17 @@ def _typed_own(plan: Any) -> bool:
     name = getattr(getattr(plan, "handler", None), "name", None)
     method = getattr(getattr(getattr(plan, "fast_path", None), "method", None), "__name__", None)
     return (name, method) in TYPED_OWN_FAST_PATHS
+
+
+def chat_own(handler_name: str | None, fast_path: Any) -> bool:
+    """``fast_path`` of handler ``handler_name`` is one of the chat's own
+    (:data:`CHAT_OWN_HANDLERS`, less :data:`TYPED_OWN_FAST_PATHS`): a typed
+    turn never runs it. The core router checks this on every ``typed``
+    turn (round 7 R7-CHAT-2), whatever skip list the caller built."""
+    if handler_name not in CHAT_OWN_HANDLERS:
+        return False
+    method = getattr(getattr(fast_path, "method", None), "__name__", None)
+    return (handler_name, method) not in TYPED_OWN_FAST_PATHS
 
 
 def skip_handlers(plan: Any, text: str) -> tuple[str, ...]:

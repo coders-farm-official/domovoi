@@ -218,6 +218,14 @@ class Context(BaseModel):
     # :data:`DEFERRED_PATH` and no text, recording nothing, and the chat's
     # own model answers it (domovoi/typed_chat.py). False everywhere else.
     fast_paths_only: bool = False
+    # The turn's room and session are only what the caller wrote in the
+    # request body (POST /v1/intent), not proven by a satellite's own
+    # connection, the phone's device key or the server's own button: such
+    # a turn never answers a question parked by a handler that is about
+    # who is speaking or a room's microphone (router.VOICE_BOUND_HANDLERS:
+    # "forget me"'s yes, an introduction, a drop-in invitation; round 7
+    # R7-VOICE-2). False everywhere else.
+    caller_named_session: bool = False
     # Handlers whose fast paths this turn must not take (a typed turn: the
     # chat's own, domovoi/typed_chat.py); the turn goes on as if the path
     # hadn't matched. Empty everywhere else.

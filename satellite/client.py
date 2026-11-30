@@ -6186,7 +6186,24 @@ class Satellite(pc_engine.SpareDeviceEngine):
         The http_base is derived from our own live WS URL exactly as
         `_sync_sounds` does — the upgrade frame carries PATHS, never absolute
         URLs. Every filesystem op is OSError-guarded so a sidecar write hiccup
-        can't crash the worker mid-upgrade."""
+        can't crash the worker mid-upgrade.
+
+        Refused on a device that holds no server fingerprint (round 7
+        R7-SAT-4): its code and payload lists would come unsigned from
+        whoever answers at the server's address, on a frame anyone on the
+        socket can send. A device pins the first server identity it meets
+        before it opens a socket (``_verify_server_identity``), so this only
+        stops a device whose every identity check was stripped or failed;
+        writing ``server_fingerprint`` into config.toml
+        (satellite/PROVISIONING.md) lets it upgrade again."""
+        if not _upgrade_is_pinned(self.cfg):
+            log.error(
+                "upgrade: refused. This device holds no server fingerprint, so "
+                "nothing proves the new code comes from your Domovoi server. It "
+                "records one the next time the server proves its identity, or "
+                "write server_fingerprint into config.toml (satellite/PROVISIONING.md)"
+            )
+            return
         http_base = sound_sync.http_base_from_ws(self.cfg.domovoi_url)
         expected_sha = payload.get("expected_sha")
         timeout = float(payload.get("reconnect_timeout_sec", 90))
@@ -11114,6 +11131,13 @@ def _pinned_fingerprint(cfg: "Config") -> tuple[str | None, str]:
     from satellite import server_identity
 
     return server_identity.pinned_fingerprint(getattr(cfg, "server_fingerprint", ""))
+
+
+def _upgrade_is_pinned(cfg: "Config") -> bool:
+    """Whether a self-upgrade may run: the device holds a server fingerprint
+    (root-owned image pin, config.toml, or the one recorded on first
+    contact), so the code and payload lists must come signed by it."""
+    return bool(_pinned_fingerprint(cfg)[0])
 
 
 def _verify_server_identity(cfg: "Config", *, opener=None) -> bool:

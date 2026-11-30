@@ -1351,6 +1351,9 @@ async def post_intent(intent: Intent):
         session_id=intent.session_id,
         online=probe.online,
         bot_name=settings.bot_name,
+        # Room and session are the body's word, not a proven room (round 7
+        # R7-VOICE-2): no answer to a room's voice or microphone question.
+        caller_named_session=True,
     )
     # A voice turn in progress for its routing (voice_activity.py): a
     # home-server document job waits between its parts while it runs.
@@ -1455,11 +1458,9 @@ class _PhoneTextBody(BaseModel):
     # for the mic. False (the web): media for a phone's player isn't
     # played, and the reply says so.
     plays_here: bool = False
-    # True (the web's typed chat): only the router's fast tiers (a parked
-    # question, a core or plugin fast path), never a model and never the
-    # chat's own handlers; a turn none takes is not answered here
-    # (handled: false, nothing written) and the client's model answers it.
-    fast_paths_only: bool = False
+    # No "fast_paths_only" field (round 7 R7-CHAT-2/3): every typed turn is
+    # fast paths only, never the client's choice. One sent anyway (an older
+    # web) is ignored, as any unknown field is.
 
 
 @app.post(
@@ -1471,8 +1472,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
     """One TYPED turn from a chat, answered as the chat mic answers a
     spoken one (``/v1/phone/voice``) without speech-to-text or
     text-to-speech: the same router, the phone's session for this thread,
-    confirmations, guests and private chats. The web's typed send hands
-    house commands here (web/backend/api/chat.py). See
+    confirmations, guests and private chats. Fast paths only, always: no
+    model and none of the chat's own handlers ("forget me" among them).
+    The web's typed send hands house commands here (web/backend/api/chat.py). See
     ``domovoi/phone_voice.py`` ``run_phone_text_turn``."""
     from domovoi import phone_voice
 
@@ -1490,7 +1492,6 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             viewer=viewer,
             user_message_id=body.user_message_id,
             plays_here=body.plays_here,
-            fast_paths_only=body.fast_paths_only,
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})

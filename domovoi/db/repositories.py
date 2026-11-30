@@ -1368,8 +1368,8 @@ class VoiceProfilesRepository:
         return int(result.rowcount or 0)
 
     async def all_for_model(
-        self, model: str
-    ) -> list[tuple[int, int, bytes, str | None, float | None]]:
+        self, model: str, *, with_claims: bool = False,
+    ) -> list[tuple]:
         """Return ``(profile_id, person_id, embedding_bytes, room_id,
         sample_seconds)`` for every SATELLITE profile matching ``model`` —
         what a satellite's turn is matched against. Phone samples are never
@@ -1381,21 +1381,31 @@ class VoiceProfilesRepository:
         Pulls every row on every match call. At household scale (a few
         dozen samples max) this is microseconds; if it ever becomes hot
         we can move the cosine sim into a postgres extension or cache.
+
+        ``with_claims``: each row gets a sixth value, whether the sample
+        stands on somebody's name claim (V029): claimed by a voice that was
+        not recognized as this person, or learned through such a claim. A
+        sample like that never holds the person to its room (round 7
+        R7-VOICE-1, ``voice_identifier.held_to_room``).
         """
         result = await self.s.execute(
             text(
                 """
-                SELECT id, person_id, embedding, room_id, sample_seconds
+                SELECT id, person_id, embedding, room_id, sample_seconds,
+                       ((claimed_at IS NOT NULL
+                         AND claimed_by_person_id IS DISTINCT FROM person_id)
+                        OR claim_of IS NOT NULL) AS by_claim
                 FROM voice_profiles
                 WHERE model = :model AND source = 'satellite'
                 """
             ),
             {"model": model},
         )
-        return [
-            (int(r[0]), int(r[1]), bytes(r[2]), r[3], None if r[4] is None else float(r[4]))
-            for r in result.all()
-        ]
+        rows = []
+        for r in result.all():
+            row = (int(r[0]), int(r[1]), bytes(r[2]), r[3], None if r[4] is None else float(r[4]))
+            rows.append(row + (bool(r[5]),) if with_claims else row)
+        return rows
 
     async def phone_matching_rows(
         self, model: str

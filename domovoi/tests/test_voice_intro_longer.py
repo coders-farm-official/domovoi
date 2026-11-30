@@ -1170,20 +1170,16 @@ async def test_a_good_sample_in_the_room_keeps_the_plain_reply(room) -> None:
     assert [r[1] for r in await _room_rows(pid, ROOM)] == [5.0]
 
 
-# ─── "Is that you?" re-enrolment replaces a short room sample (1.4.1) ─────
+# ─── "Is that you?" re-enrolment adds beside, never replaces (round 7) ────
 #
 # "my name is X" in a room whose short sample of X doesn't recognize X's
-# voice goes through "I already know someone called X. Is that you?". Its
-# yes used to ADD a sample beside the short one (a 1.17 s clip kept diluting
-# the room); now it learns the room like a recognized X does: the longer
-# recording replaces X's samples in THAT room only, and only once it holds
-# more speech than they did.
+# voice goes through "I already know someone called X. Is that you?". In
+# 1.4.1 its yes learned the room like a recognized X does, REPLACING X's
+# short samples there. Round 7 R7-VOICE-1: a name claim is not proof, so it
+# can't delete any of X's samples: the yes adds a claimed sample beside
+# them, and the introduction's counting grows that claim, never theirs.
 
 IS_THAT_YOU = "I already know someone called Sarah. Is that you? Say yes or no."
-LEARN_AFTER_YES = (
-    "Thanks, Sarah. Let me learn your voice better here: count from one to "
-    "ten for me, at your normal voice."
-)
 
 
 async def _ids(pid: int) -> list[int]:
@@ -1195,11 +1191,11 @@ async def _ids(pid: int) -> list[int]:
 
 
 @requires_db
-async def test_unrecognised_reintroduction_replaces_the_same_rooms_short_sample(room) -> None:
+async def test_unrecognised_reintroduction_adds_beside_the_same_rooms_short_sample(room) -> None:
     sarah = await _sarah((700, "garage", 1.0), (701, ROOM, 1.17))
     # Another person with a short sample in the same room: never touched.
     priya = await _named("Priya", (500, ROOM, 1.0), (501, "garage", 1.0))
-    [(old_id, _s, _c)] = await _room_rows(sarah, ROOM)
+    [(old_id, old_secs, old_claimed)] = await _room_rows(sarah, ROOM)
     garage_before = await _room_rows(sarah, "garage")
     priya_before = await _ids(priya)
 
@@ -1207,17 +1203,16 @@ async def test_unrecognised_reintroduction_replaces_the_same_rooms_short_sample(
     asked = await room.say("My name is Sarah.", _pcm(1.0, 901))
     assert _reply(asked) == IS_THAT_YOU
     yes = await room.say("Yes.", _pcm(1.0, 902), trigger="followup")
-    assert _reply(yes) == LEARN_AFTER_YES
+    assert _reply(yes) == COUNT
     assert (await room.pending())["stage"] == "count"
-    # Nothing replaced until the collection has more speech than the old.
-    assert [r[0] for r in await _room_rows(sarah, ROOM)] == [old_id]
 
-    done = await room.say(COUNTING, _pcm(8.0, 903), trigger="followup")
-    assert _reply(done) == "Thanks, Sarah! I'll know your voice now."
+    await room.say(COUNTING, _pcm(8.0, 903), trigger="followup")
     rows = await _room_rows(sarah, ROOM)
-    assert len(rows) == 1
-    new_id, secs, claimed = rows[0]
-    assert new_id != old_id and secs > 1.17 and claimed
+    # Her own sample stays as it was; the claim sits beside it and grew.
+    assert rows[0] == (old_id, old_secs, old_claimed)
+    assert len(rows) == 2
+    _new_id, secs, claimed = rows[1]
+    assert secs > 1.17 and claimed
     # Her other room, and the other person, as they were.
     assert await _room_rows(sarah, "garage") == garage_before
     assert await _ids(priya) == priya_before
@@ -1225,18 +1220,18 @@ async def test_unrecognised_reintroduction_replaces_the_same_rooms_short_sample(
 
 
 @requires_db
-async def test_unrecognised_reintroduction_that_stops_short_keeps_the_old_sample(room) -> None:
+async def test_unrecognised_reintroduction_that_stops_keeps_the_old_sample(room) -> None:
     sarah = await _sarah((700, "garage", 1.0), (701, ROOM, 3.0))
     before = await _ids(sarah)
     await room.say("My name is Sarah.", _pcm(1.0, 911))
     yes = await room.say("Yes.", _pcm(1.0, 912), trigger="followup")
-    assert _reply(yes) == LEARN_AFTER_YES
-    # Two seconds heard, the room's sample has three: "stop" saves nothing.
+    assert _reply(yes) == COUNT
     stopped = await room.say("Stop.", _pcm(1.0, 913), trigger="followup")
     assert _reply(stopped) == "Okay, I'll stop there. I'll still know your voice, Sarah."
     assert await room.pending() is None
-    assert await _ids(sarah) == before
-    assert [r[1] for r in await _room_rows(sarah, ROOM)] == [3.0]
+    after = await _ids(sarah)
+    assert after[:len(before)] == before and len(after) == len(before) + 1
+    assert 3.0 in [r[1] for r in await _room_rows(sarah, ROOM)]
 
 
 @requires_db
@@ -1245,8 +1240,9 @@ async def test_unrecognised_reintroduction_walked_away_from_keeps_the_old_sample
     before = await _ids(sarah)
     await room.say("My name is Sarah.", _pcm(1.0, 921))
     await room.say("Yes.", _pcm(1.0, 922), trigger="followup")
-    # No counting ever comes: the old sample is all there is.
-    assert await _ids(sarah) == before
+    # No counting ever comes: her sample stays, the claim beside it.
+    after = await _ids(sarah)
+    assert after[:len(before)] == before and len(after) == len(before) + 1
 
 
 @requires_db
