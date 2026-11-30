@@ -153,6 +153,10 @@ def test_stream_url_for_phone() -> None:
     assert phone("http://192.168.1.99:8052", "domovoi.local") == "http://domovoi.local:8052"
     assert phone("http://192.168.1.99:8052", "[fe80::1]") == "http://[fe80::1]:8052"
     assert phone("https://192.168.1.99:8052", "192.168.1.20") == "http://192.168.1.20:8052"
+    # A base written with its own port: the room's port is the last one.
+    assert phone("http://music.example.net:9000:8051", "192.168.1.20") == "http://192.168.1.20:8051"
+    assert phone("http://[fe80::5]", "192.168.1.20") is None
+    assert phone("http://192.168.1.99:99999", "192.168.1.20") is None
     # No stream, no dialed address, or no port (not a room stream): none.
     assert phone(None, "192.168.1.20") is None
     assert phone("http://192.168.1.99:8051", None) is None

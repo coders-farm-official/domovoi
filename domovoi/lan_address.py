@@ -269,17 +269,18 @@ def stream_url_for_phone(url: str | None, dialed_host: str | None) -> str | None
     play. Unlike :func:`stream_url_for_peer` (a satellite), a host name
     written in MPD_HTTP_BASE is replaced too.
 
-    None when there is no stream, no dialed host, or ``url`` has no port
-    (it isn't a room stream)."""
+    None when there is no stream, no dialed host, or ``url`` doesn't end in
+    a port (it isn't a room stream). The port is the URL's last ``:<n>``,
+    the one :func:`mpd_http_base`'s callers append: a base written with a
+    port of its own (``http://music.example.net:9000``) makes a URL no
+    parser takes (``…:9000:8051``), and the room's port is still the last."""
     host = (dialed_host or "").strip().strip("[]")
     if not url or not host:
         return None
-    try:
-        port = urlsplit(url.strip()).port
-    except ValueError:
+    tail = url.strip().rstrip("/").rpartition(":")[2]
+    if not tail.isascii() or not tail.isdigit() or not 0 < int(tail) < 65536:
         return None
-    if not port:
-        return None
+    port = int(tail)
     if ":" in host:
         host = f"[{host}]"
     return f"http://{host}:{port}"
