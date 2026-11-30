@@ -617,11 +617,24 @@ fun approvalCardText(q: ApprovalRequest, personName: String): String {
     }
 }
 
-/** The card's second line: the match code, or how a key replacement is said yes to. */
-fun approvalDetail(q: ApprovalRequest): String? = when {
-    q.replacesKey && q.adminOnly ->
+/** A yes to [q] carries the 4-digit code the asking device shows, typed
+ *  here: every device-key request (a first key too: owner decision,
+ *  core-0196) and every key replacement. A server that doesn't ask for it
+ *  yet ignores the extra field. */
+fun answerNeedsTypedCode(q: ApprovalRequest): Boolean = q.kind == AskKind.DeviceKey || q.replacesKey
+
+/** A yes to [q] is an admin's alone: a key still in use (`admin_only`), and
+ *  any replacement of a lost key (owner decision, core-0196). */
+fun answerNeedsAdmin(q: ApprovalRequest): Boolean = q.adminOnly || q.replacesKey
+
+/** The card's second line: who may say yes, how (a typed code), or the
+ *  match code. [liveAdmin]: an admin is signed in on this phone right now. */
+fun approvalDetail(q: ApprovalRequest, liveAdmin: Boolean = false): String? = when {
+    q.replacesKey && q.adminOnly && !liveAdmin ->
         "That key was used in the last day, so only an admin (signed in) can say yes. Say no if it isn’t you."
-    q.replacesKey -> "To say yes, type the 4-digit code the asking device shows."
+    answerNeedsAdmin(q) && !liveAdmin ->
+        "Only an admin (signed in on this phone) can say yes to a new key in place of a lost one. Say no if it isn’t you."
+    answerNeedsTypedCode(q) -> "To say yes, type the 4-digit code the asking device shows."
     !q.matchCode.isNullOrBlank() -> "It should show the code ${q.matchCode}."
     else -> null
 }
@@ -665,7 +678,7 @@ fun answerOutcome(e: ApiException): AnswerOutcome {
 /** Whether the card offers "Yes": always, but for a key replacement whose
  *  key is alive (`admin_only`), which only a live admin Bearer may approve
  *  (anyone else gets `claim_needs_admin`). */
-fun approvalYesShown(q: ApprovalRequest, liveAdmin: Boolean): Boolean = !q.adminOnly || liveAdmin
+fun approvalYesShown(q: ApprovalRequest, liveAdmin: Boolean): Boolean = !answerNeedsAdmin(q) || liveAdmin
 
 /**
  * The person this phone may approve for at its server: the one it holds,
@@ -710,6 +723,13 @@ fun claimEvent(type: String, frame: JsonObject?): ClaimEvent? {
 fun concernsApprover(ev: ClaimEvent, personId: Long?, eventServer: String, activeServer: String): Boolean {
     if (!sameServer(eventServer, activeServer)) return false
     return ev is ClaimEvent.RequestChanged && personId != null && ev.personId == personId
+}
+
+/** An admin call's server ([srv], the live session's at call time) is the
+ *  one [captured] before it: else [ServerChangedException], so an answer is
+ *  never filed under a house it didn't come from (R7F-ANDROID-ID-3). */
+fun requireSameServer(srv: String, captured: String) {
+    if (!sameServer(srv, captured)) throw ServerChangedException()
 }
 
 internal fun sameServer(a: String, b: String): Boolean {

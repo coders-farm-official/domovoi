@@ -4213,7 +4213,7 @@ class AssistantController(
                     ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 },
                 micRefusal = { MicArbiter.refusal(MicOwnership.Owner.ASSISTANT) },
-                reports = ReplyReportStore(File(app.filesDir, "assistant-reports")),
+                reports = PhoneChats.reports(app.filesDir),
                 appVersion = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }
                     .getOrNull().orEmpty(),
                 clockStyle = { ClockStyle.system(android.text.format.DateFormat.is24HourFormat(app)) },

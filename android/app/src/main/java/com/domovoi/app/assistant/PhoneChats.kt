@@ -19,11 +19,17 @@ object PhoneChats {
     /** Whether the phone holds any on-phone chat. Reads files: off the main thread. */
     fun held(filesDir: File): Boolean = conversations(filesDir).list().isNotEmpty()
 
-    /** Delete every on-phone chat, its documents and drafts, for good.
-     *  True when all of it went. Off the main thread. */
+    /** The saved reports of on-device replies (each a copy of one exchange
+     *  and the person's note). */
+    fun reports(filesDir: File) = ReplyReportStore(File(filesDir, "assistant-reports"))
+
+    /** Delete every on-phone chat, its documents and drafts, and the saved
+     *  reports of its replies, for good (R7F-ANDROID-ID-2: "Delete" removes
+     *  them all). True when all of it went. Off the main thread. */
     fun deleteAll(filesDir: File): Boolean = listOf(
         conversations(filesDir).clearAll(),
         ChatDocStore(File(filesDir, "chat-docs/attachments")).clearAll(),
         PhoneDraftStore(File(filesDir, "chat-docs/drafts")).clearAll(),
+        reports(filesDir).clearAll(),
     ).all { it }
 }

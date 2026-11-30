@@ -537,6 +537,11 @@ class ApiClient(
      * between the two. Errors still throw as from [get].
      */
     suspend fun getUntracked(path: String): JsonElement = parse(raw("GET", path, trackPairing = false))
+
+    /** [getUntracked], sent only to [onlyTo] ([raw]): the answer is that
+     *  server's, whatever the app moved to meanwhile. */
+    suspend fun getUntracked(path: String, onlyTo: String?): JsonElement =
+        parse(raw("GET", path, trackPairing = false, onlyTo = onlyTo))
     suspend fun post(
         path: String,
         body: JsonElement? = null,

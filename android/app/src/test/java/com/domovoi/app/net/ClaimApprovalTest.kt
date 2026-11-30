@@ -328,6 +328,15 @@ class ClaimApprovalTest {
             assertNull(book.pending[base])
             assertNull(book.held)
             assertEquals(0, book.startedOver)
+            // R7F-ANDROID-ID-1: while the vault can't be read, no note and no ask.
+            book.unreadable = true
+            web.enqueue(MockResponse().setBody(
+                """{"device_id":"android-1a2b","name":"Pixel","device_key":null,"device_key_ok":false,
+                   "device_key_pending":{"reason":"lost","person_id":7,"person_name":"Sam","has_chats":true,
+                     "via":["approval","admin","new_id"],"approval":{"available":true},"request":null}}""",
+            ))
+            registerWith(api, book, book, base, "Pixel", "ua")
+            assertNull("an unreadable vault is not a lost key", book.pending[base])
         } finally {
             web.shutdown()
         }
@@ -373,6 +382,8 @@ class ClaimApprovalTest {
     }
 
     private class Book : ClaimBook, DeviceKeyBook {
+        var unreadable = false
+        override fun deviceKeysUnreadable() = unreadable
         val pending = HashMap<String, KeyPending>()
         var held: Pair<String, String>? = null
         var startedOver = 0
@@ -418,7 +429,7 @@ class ClaimApprovalTest {
         // A key replacement: the code is typed, never shown; an admin's alone while that key is alive.
         val swap = approvals(card(kind = "device_key", replaces = true)).single()
         assertTrue(approvalCardText(swap, "Sam").contains("Yes signs out the device called Pixel 8"))
-        assertEquals("To say yes, type the 4-digit code the asking device shows.", approvalDetail(swap))
+        assertEquals("To say yes, type the 4-digit code the asking device shows.", approvalDetail(swap, liveAdmin = true))
         val alive = approvals(card(kind = "device_key", replaces = true, adminOnly = true)).single()
         assertTrue(approvalDetail(alive)!!.contains("only an admin"))
         assertEquals("Yes signs out the device called Pixel 8 that uses this key now.",
@@ -427,7 +438,24 @@ class ClaimApprovalTest {
         // admin_only: "No" alone, unless this phone holds a live admin Bearer.
         assertFalse(approvalYesShown(alive, liveAdmin = false))
         assertTrue(approvalYesShown(alive, liveAdmin = true))
-        assertTrue(approvalYesShown(swap, liveAdmin = false))
+        // core-0196 (owner): replacing a lost key is an admin's alone too.
+        assertFalse(approvalYesShown(swap, liveAdmin = false))
+        assertTrue(approvalYesShown(swap, liveAdmin = true))
+        assertTrue(answerNeedsAdmin(swap) && answerNeedsAdmin(alive))
+        assertTrue(approvalDetail(swap)!!.startsWith("Only an admin (signed in on this phone) can say yes"))
+        // A first key (device_key, not a replacement): its yes types the code
+        // too (owner decision), with no admin needed; a claim's doesn't.
+        val first = approvals(card(kind = "device_key")).single()
+        assertTrue(answerNeedsTypedCode(first))
+        assertFalse(answerNeedsAdmin(first))
+        assertTrue(approvalYesShown(first, liveAdmin = false))
+        assertEquals("To say yes, type the 4-digit code the asking device shows.", approvalDetail(first))
+        assertTrue(answerNeedsTypedCode(swap))
+        assertFalse(answerNeedsTypedCode(q))
+        val ui = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/people/ClaimApprovalUi.kt").readText()
+        assertTrue(ui.contains("if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true)"))
+        assertTrue(ui.contains("if (yes && com.domovoi.app.net.answerNeedsAdmin(q)) {"))
+        assertTrue(ui.contains("detail = approvalDetail(q, liveAdmin)"))
         // The holder's "No, keep mine" is a plain no, sent with its own key.
         assertTrue(DeviceKeyRoutes.carries("/api/claim-requests/$rid/answer"))
         assertEquals("Someone asked to replace this phone’s key.", KEY_REPLACE_TITLE)
@@ -563,6 +591,58 @@ class ClaimApprovalTest {
         val ui = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/people/ClaimApprovalUi.kt").readText()
         val keep = ui.substringAfter("replaceAsks.forEach { rid ->").substringBefore("Text(\"No, keep mine\")")
         assertTrue(keep.contains("if (com.domovoi.app.net.keepMineCardGoes(failure))") && keep.contains("toast(com.domovoi.app.net.KEEP_MINE_FAILED)"))
+    }
+
+    @Test fun aDeviceKeyYesReplacesAHeldKeyOnlyWhenTheHouseSaidItIsLost() {
+        // R7F-ANDROID-ID-1.
+        assertTrue("no key held: it may", pendingKeyMayReplace(holdsKey = false, reconnectNeeded = false, pendingReason = null))
+        assertTrue(pendingKeyMayReplace(holdsKey = true, reconnectNeeded = true, pendingReason = null))
+        assertTrue(pendingKeyMayReplace(holdsKey = true, reconnectNeeded = false, pendingReason = "lost"))
+        assertFalse("a held key the house didn't call lost stays", pendingKeyMayReplace(true, false, "person"))
+        assertFalse(pendingKeyMayReplace(true, false, null))
+        assertNull(keyPendingUnlessUnreadable(KeyPending("lost", 7, "Sam", true, listOf("new_id"), true), unreadable = true))
+        val prefs = repoFile("android/app/src/main/java/com/domovoi/app/data/Prefs.kt").readText()
+        val promote = prefs.substringAfter("fun promotePendingDeviceKey(").substringBefore("\n    }\n")
+        assertTrue(promote.contains("pendingKeyMayReplace(") && promote.indexOf("pendingKeyMayReplace(") < promote.indexOf("setDeviceKeys(next)"))
+    }
+
+    @Test fun adminActionsStayOnTheHouseTheyBeganAt() {
+        // R7F-ANDROID-ID-3.
+        requireSameServer("http://192.168.1.20:6369/", "http://192.168.1.20:6369")
+        assertTrue(runCatching { requireSameServer("http://192.168.1.30:6369", "http://192.168.1.20:6369") }
+            .exceptionOrNull() is ServerChangedException)
+        val claim = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/people/ClaimApprovalUi.kt").readText()
+        assertTrue(claim.substringAfter("internal suspend fun adminClaimHere(").contains("com.domovoi.app.net.requireSameServer(srv, server)"))
+        val card = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/home/WhoIsUsingCard.kt").readText()
+        assertTrue(card.contains("com.domovoi.app.net.requireSameServer(srv, here)"))
+    }
+
+    @Test fun theOwnerFrameHoldNeverOutlivesItsRead() {
+        // R7F-ANDROID-ID-6.
+        var t = 0L
+        val frames = OwnerFrames { t }
+        // A read that carried a key: its own watch ends, the collection's holds.
+        frames.claimStarted()
+        frames.holdCollection(rid)
+        frames.claimEnded(refused = false)
+        assertFalse("held for the collection", frames.frame())
+        assertFalse(frames.collectionEnded(rid, refused = false))
+        assertTrue("stored: frames go through", frames.frame())
+        // Ending an id never held (the self-add 201) changes nothing.
+        frames.claimStarted()
+        assertFalse(frames.collectionEnded("cr_" + "c".repeat(24), refused = false))
+        assertFalse("still the claim's hold", frames.frame())
+        frames.claimEnded(refused = false)
+        // A key never stored (a device_key read, a second copy): not forever.
+        frames.holdCollection(rid)
+        assertFalse(frames.frame())
+        t += OwnerFrames.COLLECTION_HOLD_MS + 1
+        assertTrue("the hold ran out", frames.frame())
+        val app = repoFile("android/app/src/main/java/com/domovoi/app/AppContainer.kt").readText()
+        val read = app.substringAfter("override suspend fun read(server: String, requestId: String").substringBefore("override suspend fun cancel(")
+        assertTrue(read.contains("if (collected) ownerFrames.holdCollection(requestId)"))
+        assertTrue(read.substringAfter("} finally {").contains("claimEnded(refused = !collected)"))
+        assertTrue(app.substringAfter("override suspend fun collected(").contains("collectionEnded(state.requestId, refused = false)"))
     }
 
     @Test fun notNowHidesItForSevenDays() {

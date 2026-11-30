@@ -48,6 +48,27 @@ class AwayTorFilesTest {
         assertTrue("nothing else in the app's files", other.exists())
     }
 
+    @Test fun forgettingOneHouseClearsOnlyItsKeyFile() {
+        // R7F-ANDROID-ID-4: another house's running away chat keeps its own.
+        val files = tmp.newFolder("files")
+        val (mine, _, _) = leftBehind(files)
+        val other = "b".repeat(56)
+        val theirs = File(files, "away-tor/auth/$other.auth_private").apply { writeText("$other:descriptor:x25519:S") }
+        assertTrue(AwayTorFiles.clearAuthFor(files, onion))
+        assertFalse(mine.exists())
+        assertTrue("the other house's key stays", theirs.exists())
+        // The last one: the folder goes with it.
+        assertTrue(AwayTorFiles.clearAuthFor(files, other.uppercase()))
+        assertFalse(File(files, "away-tor/auth").exists())
+        // A name that isn't an onion names no file: the whole folder, as before.
+        leftBehind(files)
+        assertTrue(AwayTorFiles.clearAuthFor(files, "../../etc"))
+        assertFalse(File(files, "away-tor/auth").exists())
+        val prefs = listOf("src/main/java", "app/src/main/java").map(::File).first { it.isDirectory }
+            .resolve("com/domovoi/app/data/Prefs.kt").readText()
+        assertTrue(prefs.contains("AwayTorFiles.clearAuthFor(files, gone?.onionHost)"))
+    }
+
     @Test fun nothingThereIsFine() {
         val files = tmp.newFolder("files")
         assertTrue(AwayTorFiles.clearAuth(files))

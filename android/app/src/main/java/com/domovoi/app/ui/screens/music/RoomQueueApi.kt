@@ -31,7 +31,7 @@ internal class RoomQueueApi(
     private val api: ApiClient,
     private val deviceId: () -> String,
 ) {
-    private fun path(room: String, tail: String = "") = "/api/music/queue/${encComponent(room)}$tail"
+    private fun path(room: String, tail: String = "") = "/api/music/queue/${pathSegment(room)}$tail"
 
     suspend fun read(room: String): RoomQueue =
         api.get(path(room, "?device_id=${encComponent(deviceId())}")).decode()
@@ -101,7 +101,7 @@ internal class RoomQueueApi(
         return removedSeqs(answer as? JsonObject)
     }
 
-    private fun sessionPath(id: String, tail: String = "") = "/api/music/up-next/sessions/${encComponent(id)}$tail"
+    private fun sessionPath(id: String, tail: String = "") = "/api/music/up-next/sessions/${pathSegment(id)}$tail"
 
     companion object {
         const val WHERE_NEXT = "next"

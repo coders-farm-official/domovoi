@@ -162,7 +162,8 @@ class ListenAlong(
         // has moved this phone (a refused move leaves it listening there).
         if (before !is ListenState.On) _state.value = ListenState.Joining(room)
         val answer = try {
-            api.join(room, deviceId())
+            // Listening already: a move inside the session, on its house.
+            api.join(room, deviceId(), stay = before is ListenState.On)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ListenRefused) {
@@ -327,7 +328,8 @@ class ListenAlong(
             rejoined = true
             val room = (_state.value as? ListenState.On)?.room
             if (room != null) {
-                val again = runCatching { api.join(room, deviceId()) }.getOrNull()
+                // On the pinned house only: refused if the app moved.
+                val again = runCatching { api.join(room, deviceId(), stay = true) }.getOrNull()
                 if (gen != generation) return
                 // A re-join whose stream isn't the house's failed like one
                 // with no stream at all.

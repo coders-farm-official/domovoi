@@ -59,6 +59,21 @@ internal fun encComponent(s: String): String = URLEncoder.encode(s, "UTF-8")
     .replace("%29", ")")
     .replace("%7E", "~")
 
+/**
+ * [id] (a room, satellite, session or request id, often from the house) as
+ * ONE path segment: [encComponent], but "", "." and ".." are refused
+ * (R7F-ANDROID-REST-2): OkHttp resolves dot segments, even percent-encoded,
+ * so `/api/satellites/../upgrade` would be another route. The house's ids
+ * never are (domovoi/room_ids.py); a hostile one is a failed call.
+ */
+internal fun pathSegment(id: String): String {
+    if (id.isEmpty() || id == "." || id == "..") throw java.io.IOException(NOT_A_PATH_SEGMENT)
+    return encComponent(id)
+}
+
+/** Why a call with such an id isn't made. */
+internal const val NOT_A_PATH_SEGMENT = "the house sent an id that can't be used here"
+
 /** The text the box asks about, or null while it is too short to ask. */
 internal fun queueSearchTerm(typed: String): String? =
     typed.trim().takeIf { it.length >= QUEUE_SEARCH_MIN }

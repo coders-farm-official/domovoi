@@ -16,7 +16,7 @@ import com.domovoi.app.data.Prefs
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.screens.music.NowPlayingGroup
-import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1296,7 +1296,7 @@ class PlayerController(
 /** `/api/music/<action>/<room>`, the room id escaped as ONE path segment: a
  *  `/`, `?`, `#` or `%` in it must not change which URL this is. */
 internal fun roomActionPath(action: String, roomId: String): String =
-    "/api/music/$action/${encComponent(roomId)}"
+    "/api/music/$action/${com.domovoi.app.ui.screens.music.pathSegment(roomId)}"
 
 /** How long [PlayerController.settleForPersonChange] may hold up a change
  *  of owner: a server out of reach must not keep the blocking screen up. */
