@@ -403,7 +403,10 @@ async def _ask(job: Job, rules: str, user: str, cap: int) -> tuple[str, dict[str
         job.part_started = time.monotonic()
         job.publish()
         out: list[str] = []
-        async for delta in ollama_client.chat_stream(messages, model=job.model, stats=stats, num_predict=cap):
+        # A long job: behind voice and typed requests in the core's model
+        # queue (domovoi/model_slots.py).
+        async for delta in ollama_client.chat_stream(messages, model=job.model, stats=stats, num_predict=cap,
+                                                     priority="background"):
             out.append(delta)
     return "".join(out), stats, len(system) + len(user)
 

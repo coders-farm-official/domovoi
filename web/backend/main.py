@@ -325,6 +325,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await poll_loop.start()
     await listen_task.start()
 
+    # This process's model requests ask the core's queue for a slot first,
+    # so a voice turn goes ahead of a chat reply (web/backend/
+    # model_slot_client.py). Not under stubs: the suite has no core.
+    from web.backend import model_slot_client
+
+    if not settings.use_stubs:
+        model_slot_client.install()
+
     # The short address (web/backend/short_address.py): port 80 hands a
     # browser over to this port, when port 80 is free and the admin's
     # switch is on. Not under stubs: the suite never binds port 80.
@@ -342,6 +350,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        model_slot_client.uninstall()
         await short_address.SERVICE.stop()
         await chat_doc_jobs.shutdown()
         await chat_api.stop_unsent_sweeper()

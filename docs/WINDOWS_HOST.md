@@ -752,7 +752,12 @@ raises it on the card.
 AI models answer at once, so a spoken question needn't wait behind a chat
 reply: one under 24 GB, two from 24 GB, three from 48 GB, and four when
 the PC's NVIDIA GPUs have room. Each extra one costs about 1.2 GB of the
-share ([CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once)).
+share. After setup the core keeps checking inside the VM (its free
+memory and its processor cores, so the share above is what counts) and
+changes the number while Domovoi runs, restarting the AI models only
+while nothing is asking them anything; Settings → Models → **Answers at
+once** shows it and can fix it at 1, 2 or 3
+([CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once)).
 
 **How it reaches the PC.** The dashboard can't write a Windows file, and
 nothing inside the distro can either. The core writes the admin's choice

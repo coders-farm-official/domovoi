@@ -3130,6 +3130,7 @@ async def _model_title(question: str, answer: str) -> str | None:
     out: list[str] = []
     async for delta in ollama_client.chat_stream(
         messages, model=model, think=False, num_predict=chat_titles.TITLE_MAX_TOKENS,
+        priority="background",
     ):
         out.append(delta)
     return "".join(out)

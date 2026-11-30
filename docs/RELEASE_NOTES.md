@@ -4,6 +4,28 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Voice first at the AI models, and answers at once when there is room
+
+- **What changed.** Every request to the house's Ollama now queues in
+  the core: spoken turns first, then typed chat (dashboard, phone, away),
+  then background work (stories, photo and video descriptions, scans,
+  titles, long documents, the memory pass, plugins). The dashboard asks
+  the core for its slot (`POST /v1/model-slots/hold`) and goes ahead
+  without one when the core can't be asked. How many requests Ollama
+  answers at once is now decided by the core while it runs (free memory,
+  processor cores, the loaded models; checked every 5 minutes) and
+  written into Ollama's unit by a new root helper,
+  `domovoi-ollama-parallel.path` / `.service`, which restarts Ollama only
+  when the number changes and only while nothing is asking it anything.
+  Settings → Models → **Answers at once** shows the line and can fix it
+  at 1, 2 or 3 (`OLLAMA_PARALLEL`, default `auto`).
+- **What to know.** The next update installs the helper on a box whose
+  Ollama is Domovoi's own unit (`DOMOVOI_MANAGE_OLLAMA_PARALLEL=0` in
+  `/etc/default/domovoi-update` opts out). From the core's first change
+  on, the installer and updates keep the unit's number. A house whose
+  Ollama is elsewhere (`--ollama-url`, the Mac's) gets the queue only:
+  nothing restarts its Ollama.
+
 ## 1.5.0 (unreleased) — Uninstalling a plugin can stop its server (SDK 1.22)
 
 - **What changed.** Uninstalling a plugin that runs its own server in

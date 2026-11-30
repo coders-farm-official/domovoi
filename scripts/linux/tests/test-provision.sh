@@ -213,8 +213,10 @@ build_origin() {
     -e "s/^python_sha256=.*/python_sha256=$(sha256sum "$WORK/pbs.tar.gz" | cut -d' ' -f1)/" \
     "$WORK/manifest.kit" >"$o/scripts/linux/provision-manifest.conf"
   cp "$REAL_REPO"/scripts/linux/units/*.service "$REAL_REPO"/scripts/linux/units/*.timer \
+    "$REAL_REPO"/scripts/linux/units/*.path \
     "$REAL_REPO/scripts/linux/units/journald-domovoi.conf" "$o/scripts/linux/units/"
   cp "$REAL_REPO/scripts/linux/cache-trim.py" "$o/scripts/linux/cache-trim.py"
+  cp "$REAL_REPO/scripts/linux/ollama-parallel.py" "$o/scripts/linux/ollama-parallel.py"
   cp "$REAL_REPO/scripts/linux/fh-firewall.sh" "$o/scripts/linux/fh-firewall.sh"
   # The real helpers: provision.sh runs them from the checkout, under the
   # same harness root.
@@ -3596,6 +3598,63 @@ case_fh_firewall_opt_out() {
   end_case
 }
 
+# Ollama's answers-at-once helper (1.5.0): the ollama step installs root's
+# copy of the helper, its service and path unit, the state folder and the
+# service user's request folder, and enables the path unit, once; an
+# edited copy is put back; DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves it alone.
+case_ollama_parallel_installed() {
+  new_case ollama_parallel_installed
+  local lib=$ROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "the script is the commit's" cmp -s "$lib" "$REAL_REPO/scripts/linux/ollama-parallel.py"
+  check "the service unit" cmp -s "$ROOT/etc/systemd/system/domovoi-ollama-parallel.service" "$REAL_REPO/scripts/linux/units/domovoi-ollama-parallel.service"
+  check "the path unit" cmp -s "$ROOT/etc/systemd/system/domovoi-ollama-parallel.path" "$REAL_REPO/scripts/linux/units/domovoi-ollama-parallel.path"
+  check "the request folder" test -d "$ROOT/var/lib/domovoi-ollama-parallel/request"
+  check "given to the service user" called "chown domovoi: $ROOT/var/lib/domovoi-ollama-parallel/request"
+  check "the path unit enabled" called "systemctl enable --now domovoi-ollama-parallel.path"
+  check "said so" said "installed the answers-at-once helper"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "second run: ollama skipped" eq "$(state_of ollama)" skip
+  printf 'print("edited")\n' >"$lib"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "an edited copy: ollama ran again" eq "$(state_of ollama)" done
+  check "and put it back" cmp -s "$lib" "$REAL_REPO/scripts/linux/ollama-parallel.py"
+  end_case
+}
+
+# Once the core has decided (the helper's state names a number), a re-run
+# keeps the unit's number instead of working it out again.
+case_ollama_parallel_owned_by_the_core() {
+  new_case ollama_parallel_owned_by_the_core
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  local unit=$ROOT/etc/systemd/system/ollama.service
+  awk '/^Environment=OLLAMA_NUM_PARALLEL=/ { next } { print } /^ExecStart=\/usr\/local\/bin\/ollama serve$/ { print "Environment=OLLAMA_NUM_PARALLEL=3" }' \
+    "$unit" >"$CASE/unit" && cp "$CASE/unit" "$unit"
+  mkdir -p "$ROOT/var/lib/domovoi-ollama-parallel"
+  printf '{\n "applied": 3,\n "at": "2026-11-30T00:00:00Z",\n "error": null,\n "requested": 3,\n "restarted": true\n}\n' \
+    >"$ROOT/var/lib/domovoi-ollama-parallel/applied.json"
+  : >"$STATE/calls.log"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0 again" eq "$RC" 0
+  check "the core's 3 kept" grep -qx 'Environment=OLLAMA_NUM_PARALLEL=3' "$unit"
+  check "Ollama not restarted for it" not_called "systemctl restart ollama.service"
+  end_case
+}
+
+case_ollama_parallel_opt_out() {
+  new_case ollama_parallel_opt_out
+  mkdir -p "$ROOT/etc/default"
+  printf 'DOMOVOI_MANAGE_OLLAMA_PARALLEL=0\n' >"$ROOT/etc/default/domovoi-update"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "no script" absent "$ROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py"
+  check "no path unit" not_called "domovoi-ollama-parallel.path"
+  check "says why" said "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"
+  end_case
+}
+
 case_cache_trim_opt_out() {
   new_case cache_trim_opt_out
   mkdir -p "$ROOT/etc/default"
@@ -6356,6 +6415,9 @@ CASES=(
   case_journal_kept_on_disk
   case_cache_trim_installed
   case_cache_trim_opt_out
+  case_ollama_parallel_installed
+  case_ollama_parallel_owned_by_the_core
+  case_ollama_parallel_opt_out
   case_fh_firewall_installed
   case_fh_firewall_opt_out
   case_starts_do_not_block_on_ready

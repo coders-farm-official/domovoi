@@ -221,6 +221,18 @@
 # /etc/domovoi/cache-trim.conf says otherwise). DOMOVOI_MANAGE_CACHE_TRIM=0
 # leaves all of it alone. Never fatal.
 #
+# Then Ollama's answers-at-once helper (reconcile_ollama_parallel;
+# docs/LINUX_HOST.md, "How many answers at once"), only on a box whose
+# ollama.service is Domovoi's own: the checkout's
+# scripts/linux/ollama-parallel.py becomes
+# /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py (root's, in a
+# folder only root can write), units/domovoi-ollama-parallel.{service,path}
+# go into /etc/systemd/system, /var/lib/domovoi-ollama-parallel is root's
+# and its request/ folder the service user's; then daemon-reload and
+# enable --now of the path unit. The core then sets OLLAMA_NUM_PARALLEL
+# through it; provision.sh installs the same files.
+# DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves all of it alone. Never fatal.
+#
 # Then Friend Houses' firewall (reconcile_fh_firewall; docs/LINUX_HOST.md,
 # "Friend Houses' firewall"): the checkout's scripts/linux/fh-firewall.sh
 # becomes /usr/local/lib/domovoi-fh-firewall/fh-firewall.sh (root's, in a
@@ -411,6 +423,17 @@ CACHE_TRIM_LIB=$CACHE_TRIM_LIB_DIR/cache-trim.py
 CACHE_TRIM_UNIT_DIR=$TEST_ROOT/etc/systemd/system
 CACHE_TRIM_UNITS=(domovoi-cache-trim.service domovoi-cache-trim.timer)
 CACHE_TRIM_TIMER=domovoi-cache-trim.timer
+# Ollama's answers-at-once helper (reconcile_ollama_parallel): the
+# root-owned copy of the script, its two units and its state folder, under
+# the harness's root in the tests.
+MANAGE_OLLAMA_PARALLEL=${DOMOVOI_MANAGE_OLLAMA_PARALLEL:-1}
+OLLAMA_PARALLEL_SRC=$SCRIPT_DIR/ollama-parallel.py
+OLLAMA_PARALLEL_LIB_DIR=$TEST_ROOT/usr/local/lib/domovoi-ollama-parallel
+OLLAMA_PARALLEL_LIB=$OLLAMA_PARALLEL_LIB_DIR/ollama-parallel.py
+OLLAMA_PARALLEL_UNIT_DIR=$TEST_ROOT/etc/systemd/system
+OLLAMA_PARALLEL_UNITS=(domovoi-ollama-parallel.service domovoi-ollama-parallel.path)
+OLLAMA_PARALLEL_PATH_UNIT=domovoi-ollama-parallel.path
+OLLAMA_PARALLEL_STATE_DIR=$TEST_ROOT/var/lib/domovoi-ollama-parallel
 # Friend Houses' firewall (reconcile_fh_firewall): the root-owned copy of
 # the script and its unit, under the harness's root in the tests.
 MANAGE_FH_FIREWALL=${DOMOVOI_MANAGE_FH_FIREWALL:-1}
@@ -3333,6 +3356,110 @@ reconcile_cache_trim() {
   return 0
 }
 
+# See the header. Only on a box whose Ollama is Domovoi's own unit (an
+# outside Ollama, --ollama-url, has none here). A step only when it
+# installed something (ok) or could not (warn).
+reconcile_ollama_parallel() {
+  local t0 u rc changed=() why="" owner
+  case "$(printf '%s' "$MANAGE_OLLAMA_PARALLEL" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      log "Ollama's answers-at-once helper left alone (DOMOVOI_MANAGE_OLLAMA_PARALLEL=$MANAGE_OLLAMA_PARALLEL)"
+      # The opt-out also stops restarts: a path unit put in place before
+      # it would otherwise keep watching (review M5). Its files stay.
+      if [ -f "$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && command -v systemctl >/dev/null 2>&1 \
+        && { [ "$(id -u)" = 0 ] || [ -n "$TEST_ROOT" ]; } \
+        && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+             || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+        t0=$(now_ms)
+        if systemctl disable --now "$OLLAMA_PARALLEL_PATH_UNIT"; then
+          add_step ollama-parallel ok "$t0" "$OLLAMA_PARALLEL_PATH_UNIT turned off (DOMOVOI_MANAGE_OLLAMA_PARALLEL): the core no longer restarts Ollama"
+        else
+          add_step ollama-parallel warn "$t0" "$OLLAMA_PARALLEL_PATH_UNIT could not be turned off"
+        fi
+      fi
+      return 0 ;;
+  esac
+  if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then log "not root: Ollama's answers-at-once helper left as it is"; return 0; fi
+  if ! grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$OLLAMA_PARALLEL_UNIT_DIR/ollama.service" 2>/dev/null; then
+    log "no Domovoi ollama.service here: Ollama's answers-at-once helper not needed"
+    return 0
+  fi
+  if [ ! -f "$OLLAMA_PARALLEL_SRC" ]; then log "no $OLLAMA_PARALLEL_SRC: Ollama's answers-at-once helper left as it is"; return 0; fi
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do
+    if [ ! -f "$SCRIPT_DIR/units/$u" ]; then log "no $SCRIPT_DIR/units/$u: Ollama's answers-at-once helper left as it is"; return 0; fi
+  done
+  if [ -z "$SERVICE_USER" ]; then log "the service user is unknown: Ollama's answers-at-once helper left as it is"; return 0; fi
+  t0=$(now_ms)
+  if [ ! -d "$OLLAMA_PARALLEL_LIB_DIR" ]; then mkdir -p "$OLLAMA_PARALLEL_LIB_DIR" && chmod 0755 "$OLLAMA_PARALLEL_LIB_DIR" || true; fi
+  if ! root_dir "$OLLAMA_PARALLEL_LIB_DIR"; then
+    why="$OLLAMA_PARALLEL_LIB_DIR is not a folder only root can write, so the helper was not put there"
+  else
+    rc=0; install_if_changed "$OLLAMA_PARALLEL_SRC" "$OLLAMA_PARALLEL_LIB" 0644 || rc=$?
+    case $rc in
+      0) changed+=("$OLLAMA_PARALLEL_LIB") ;;
+      2) why="$OLLAMA_PARALLEL_LIB could not be written" ;;
+    esac
+  fi
+  if [ -z "$why" ]; then
+    mkdir -p "$OLLAMA_PARALLEL_UNIT_DIR" || true
+    for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do
+      rc=0; install_if_changed "$SCRIPT_DIR/units/$u" "$OLLAMA_PARALLEL_UNIT_DIR/$u" 0644 || rc=$?
+      case $rc in
+        0) changed+=("$u") ;;
+        2) why="$OLLAMA_PARALLEL_UNIT_DIR/$u could not be written"; break ;;
+      esac
+    done
+  fi
+  # The state folder root's (0755); the request folder in it the service
+  # user's, never a link.
+  if [ -z "$why" ]; then
+    if [ ! -d "$OLLAMA_PARALLEL_STATE_DIR" ]; then mkdir -p "$OLLAMA_PARALLEL_STATE_DIR" && chmod 0755 "$OLLAMA_PARALLEL_STATE_DIR" || true; fi
+    if ! root_dir "$OLLAMA_PARALLEL_STATE_DIR"; then
+      why="$OLLAMA_PARALLEL_STATE_DIR is not a folder only root can write"
+    else
+      if [ -L "$OLLAMA_PARALLEL_STATE_DIR/request" ]; then rm -f "$OLLAMA_PARALLEL_STATE_DIR/request"; fi
+      owner=$(stat -c %U "$OLLAMA_PARALLEL_STATE_DIR/request" 2>/dev/null || true)
+      # (The harness can't chown: there the folder being there is enough.)
+      if [ -n "$TEST_ROOT" ] && [ -d "$OLLAMA_PARALLEL_STATE_DIR/request" ]; then owner=$SERVICE_USER; fi
+      if [ "$owner" != "$SERVICE_USER" ]; then
+        if mkdir -p "$OLLAMA_PARALLEL_STATE_DIR/request" && chmod 0755 "$OLLAMA_PARALLEL_STATE_DIR/request" \
+          && { [ -n "$TEST_ROOT" ] || chown "$SERVICE_USER:" "$OLLAMA_PARALLEL_STATE_DIR/request"; }; then
+          changed+=("$OLLAMA_PARALLEL_STATE_DIR/request")
+        else
+          why="$OLLAMA_PARALLEL_STATE_DIR/request could not be given to $SERVICE_USER"
+        fi
+      fi
+    fi
+  fi
+  # Enabled AND watching: a path unit whose service hit its start limit
+  # fails and stops watching (review M4), so a failed one is reset and
+  # started again here, not only a disabled one enabled.
+  local enabled=1
+  if command -v systemctl >/dev/null 2>&1 \
+    && { ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+         || ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+    enabled=0
+  fi
+  if [ -z "$why" ] && [ "${#changed[@]}" -eq 0 ] && [ "$enabled" = 1 ]; then return 0; fi
+  if [ -z "$why" ] && [ "$enabled" = 0 ] && [ "${#changed[@]}" -eq 0 ]; then changed+=("$OLLAMA_PARALLEL_PATH_UNIT enabled"); fi
+  if [ -z "$why" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl reset-failed "${OLLAMA_PARALLEL_UNITS[@]}" >/dev/null 2>&1 || true
+    if ! { systemctl daemon-reload && systemctl enable --now "$OLLAMA_PARALLEL_PATH_UNIT"; }; then
+      why="the files are in place but $OLLAMA_PARALLEL_PATH_UNIT could not be enabled"
+    elif ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; then
+      why="$OLLAMA_PARALLEL_PATH_UNIT is enabled but not watching"
+    fi
+  fi
+  if [ -n "$why" ]; then
+    add_step ollama-parallel warn "$t0" "$why; Ollama keeps the number of answers at once it has"
+    log "step ollama-parallel: $why; not fatal, the run goes on"
+  else
+    add_step ollama-parallel ok "$t0" "the answers-at-once helper is installed (${changed[*]}): the core sets how many requests Ollama answers at once"
+    log "step ollama-parallel: installed ${changed[*]}"
+  fi
+  return 0
+}
+
 migrations_grew() {
   [[ $MIGRATIONS_BEFORE =~ ^[0-9]+$ ]] && [[ $MIGRATIONS_AFTER =~ ^[0-9]+$ ]] \
     && [ "$MIGRATIONS_AFTER" -gt "$MIGRATIONS_BEFORE" ]
@@ -4068,6 +4195,7 @@ main() {
   reconcile_short_address
   reconcile_journal
   reconcile_cache_trim
+  reconcile_ollama_parallel
   reconcile_fh_firewall
   reconcile_docker_media_order
   reconcile_ollama_access

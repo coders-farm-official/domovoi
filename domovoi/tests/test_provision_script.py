@@ -282,6 +282,25 @@ def test_a_unit_with_four_keeps_it_down_to_two_windows(tmp_path):
     assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=4, journal=_START + _CPU)) == 2
 
 
+@requires_bash
+def test_the_cores_number_is_kept_once_the_helper_has_applied_one(tmp_path):
+    """Once the answers-at-once helper (scripts/linux/ollama-parallel.py)
+    has written its state with a number, the core owns OLLAMA_NUM_PARALLEL:
+    a re-provision keeps the unit's number (no line: 1) instead of working
+    it out again, so it never flips the core's choice back."""
+    state = tmp_path / "applied.json"
+    point = f"OLLAMA_PARALLEL_STATE='{state.as_posix()}'"
+    # No state: the tier's number, as before.
+    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+    state.write_text('{\n "applied": 1,\n "error": null,\n "requested": 1\n}\n', encoding="utf-8", newline="\n")
+    assert _parallel(_unit_for(tmp_path, mem_mib=64000, tier="standard", had=None, after=point)) == 1
+    assert _parallel(_unit_for(tmp_path, mem_mib=15800, tier="floor", had=3, after=point)) == 3
+    # A state without a number (the helper refused a request before any
+    # took): the tier's number still.
+    state.write_text('{\n "applied": null,\n "error": "no request"\n}\n', encoding="utf-8", newline="\n")
+    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+
+
 def test_units_come_from_the_shipped_files():
     """No second copy of the domovoi units: provision.sh installs
     scripts/linux/units/*.service, rewriting only paths and the user, from

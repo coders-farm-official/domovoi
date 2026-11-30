@@ -1152,6 +1152,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.llm_warmup import cancel_warm_up, schedule_warm_up
 
     schedule_warm_up("boot")
+    # The model queue (voice first) and how many answers at once, checked
+    # again every few minutes (domovoi/model_slots.py). Not under stubs:
+    # the suite's model calls go straight through, as before.
+    from domovoi import model_slots
+
+    if not settings.use_stubs:
+        model_slots.start()
     # Likewise the voice encoder and the default Piper voice, in worker
     # threads: the first turn after a restart used to load both, the
     # encoder on the event loop (domovoi/speech_warmup.py). Each room's own
@@ -1211,6 +1218,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await lifecycle.run_teardown(
             [
                 ("LLM warm-up", cancel_warm_up, 1.0),
+                ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
                 ("speech service probe", cancel_stt_probe, 1.0),
                 ("Android app refresh", _android_app.cancel_auto_refresh, 1.0),
@@ -1323,6 +1331,12 @@ app.include_router(away_router)
 from domovoi.recent_problems_routes import router as recent_problems_router  # noqa: E402
 
 app.include_router(recent_problems_router)
+
+# The model queue: the web's hold on a slot, and the Models page's status
+# line (domovoi/model_slots_routes.py).
+from domovoi.model_slots_routes import router as model_slots_router  # noqa: E402
+
+app.include_router(model_slots_router)
 
 
 @app.get("/v1/voice/activity", dependencies=[Depends(require_device)])

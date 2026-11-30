@@ -131,10 +131,15 @@ def test_the_cores_ollama_client_carries_the_counter() -> None:
     pytest.importorskip("ollama")
     from domovoi.clients.ollama import RealOllamaClient
 
+    from domovoi.model_slots import SlotTransport
+
+    # The model queue's slot first, then the counter (domovoi/model_slots.py).
     c = RealOllamaClient(url="http://127.0.0.1:11434", qa_model="a", tool_model="b")
-    assert isinstance(c._client._client._transport, llm_activity.TrackingTransport)
+    assert isinstance(c._client._client._transport, SlotTransport)
+    assert isinstance(c._client._client._transport._inner, llm_activity.TrackingTransport)
     twin = c.for_cold_start()
-    assert isinstance(twin._client._client._transport, llm_activity.TrackingTransport)
+    assert isinstance(twin._client._client._transport, SlotTransport)
+    assert isinstance(twin._client._client._transport._inner, llm_activity.TrackingTransport)
 
 
 def test_chat_stream_counts_while_it_streams(monkeypatch) -> None:

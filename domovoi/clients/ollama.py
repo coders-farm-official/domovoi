@@ -29,7 +29,7 @@ from typing import Any, AsyncIterator, Protocol
 # Module level, not lazy: the web process (which streams the typed chat
 # through chat_stream) refuses a NEW domovoi.* import after boot
 # (web/backend/plugin_host.py), and this module is preloaded there.
-from domovoi import llm_activity
+from domovoi import llm_activity, model_slots
 from domovoi.config import normalize_think_setting, settings
 from domovoi.log_privacy import said
 
@@ -276,6 +276,7 @@ async def chat_stream(
     num_predict: int | None = None,
     temperature: float | None = None,
     format: dict[str, Any] | str | None = None,
+    priority: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream one multi-turn chat completion via ``POST /api/chat``, yielding
     assistant-content deltas as they arrive.
@@ -308,7 +309,12 @@ async def chat_stream(
     ``stats``. ``temperature`` (None: the model's own) goes out as that
     option: 0 for a call that copies (a letter's transcription).
     ``format`` (None: not sent) is Ollama's structured output: ``"json"``
-    or a JSON schema the reply must follow (the photo captions, 1.5.0)."""
+    or a JSON schema the reply must follow (the photo captions, 1.5.0).
+
+    The stream holds one slot in the core's model queue from before it is
+    sent until it ends (domovoi/model_slots.py): ``priority`` (``voice``,
+    ``typed``, ``background``), else the caller's
+    (:func:`domovoi.model_slots.current_priority`)."""
     import httpx
 
     url = f"{_ollama_base(base_url)}/api/chat"
@@ -337,7 +343,8 @@ async def chat_stream(
     # A generation in flight for as long as this stream is open
     # (domovoi/llm_activity.py: on a Mac, speech is heard on the processor
     # meanwhile).
-    async with llm_activity.generating("chat_stream"), httpx.AsyncClient(timeout=timeout) as c:
+    async with (model_slots.slot(priority, f"chat {model}"), llm_activity.generating("chat_stream"),
+                httpx.AsyncClient(timeout=timeout) as c):
         while True:
             async with c.stream("POST", url, json=body) as resp:
                 if resp.status_code >= 400:
@@ -1237,7 +1244,9 @@ class RealOllamaClient:
             # Counts each generation in flight (domovoi/llm_activity.py):
             # on a Mac the speech service hears a turn on the processor
             # instead while the shared graphics chip is busy here.
-            transport=llm_activity.TrackingTransport(),
+            # ...and each one first takes a slot in the core's queue, where
+            # a voice turn goes first (domovoi/model_slots.py).
+            transport=model_slots.SlotTransport(llm_activity.TrackingTransport()),
         )
         self._url = url
         # See `cold_models`; shared with the cold-start twin (a shallow copy).
@@ -1869,7 +1878,7 @@ class RealOllamaClient:
                     write=10.0,
                     pool=5.0,
                 ),
-                transport=llm_activity.TrackingTransport(),
+                transport=model_slots.SlotTransport(llm_activity.TrackingTransport()),
             )
             twin._cold_twin = twin
             self._cold_twin = twin

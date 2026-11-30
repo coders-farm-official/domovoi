@@ -1,0 +1,38 @@
+[Unit]
+# Installed by scripts/linux/provision.sh and scripts/linux/apply-update.sh
+# (docs/LINUX_HOST.md, "How many answers at once"); started by
+# domovoi-ollama-parallel.path when the core rewrites its request. Reads one
+# digit (1-4), writes OLLAMA_NUM_PARALLEL into /etc/systemd/system/
+# ollama.service (Domovoi's own unit only) and restarts Ollama, only when
+# the number changed.
+Description=Domovoi: set Ollama's answers at once
+Documentation=file:///opt/domovoi/docs/LINUX_HOST.md
+# At most 6 runs in 10 minutes: a core gone wrong can't restart Ollama
+# over and over.
+StartLimitIntervalSec=10min
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+# The root-owned copy, never the checkout's (the service user can edit that).
+# -I -S: no environment, no site-packages, no current folder on the path.
+ExecStart=/usr/bin/python3 -I -S /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py
+TimeoutStartSec=3min
+# /var/lib/domovoi-ollama-parallel, 0755: the state file the core reads
+# (its request/ folder is the service user's, made by the installer).
+StateDirectory=domovoi-ollama-parallel
+StateDirectoryMode=0755
+# It reads the request, writes Ollama's unit in /etc/systemd/system and its
+# state file, and asks systemd to reload and restart ollama.service;
+# nothing else.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/systemd/system
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX

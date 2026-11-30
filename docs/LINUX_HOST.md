@@ -799,7 +799,11 @@ more than one request at once (a voice turn needn't wait behind a chat
 reply): `Environment=OLLAMA_NUM_PARALLEL=2` (3 from 48 GB, 4 with room
 on the GPUs). Each extra request costs about 1.2 GB of memory; see
 [CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once) for the
-tiers and their cost.
+tiers and their cost. That is only the first number: the core measures
+the headroom while it runs and changes the line itself, through a small
+root helper ([How many answers at once](#how-many-answers-at-once)); from
+its first change on, the installer and updates keep whatever number the
+unit has.
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now ollama
@@ -1410,6 +1414,58 @@ spent playing a reply or music, or in a call or a chat. Either way the
 satellite shows red, plays "Sorry, I didn't get an answer from the
 server", and listens for the wake word again. Both work with older cores
 too.
+
+### How many answers at once
+
+Ollama reads how many requests it answers at once
+(`OLLAMA_NUM_PARALLEL`) only when it starts, from its unit, which is
+root's. The core decides the number while it runs, from the headroom it
+measures ([CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once)),
+and a small root helper puts it there:
+
+- The core writes one digit, 1 to 4, into
+  `/var/lib/domovoi-ollama-parallel/request/parallel` (the `request`
+  folder is the service user's; `/var/lib/domovoi-ollama-parallel` is
+  root's). It writes only when the number changes, and only while no
+  model request is open, so the restart below cuts no answer off.
+- `domovoi-ollama-parallel.path` sees the file change and starts
+  `domovoi-ollama-parallel.service`, a oneshot that runs, as root,
+  `/usr/bin/python3 -I -S
+  /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py`, a root-owned
+  copy of [`scripts/linux/ollama-parallel.py`](../scripts/linux/ollama-parallel.py)
+  (standard library only).
+- The helper takes the digit only if the file is a plain file (never a
+  link or a pipe) of at most 16 bytes holding exactly one digit 1-4 and an
+  optional newline. It changes `/etc/systemd/system/ollama.service` only
+  if that unit is Domovoi's own (`ExecStart=/usr/local/bin/ollama serve`):
+  the `Environment=OLLAMA_NUM_PARALLEL=` line out, and for 2 or more one
+  line back right under `ExecStart=`, the text `provision.sh` writes.
+  **Only when the unit's text changed** does it run `systemctl
+  daemon-reload` and `systemctl restart ollama.service`.
+- It writes what it did to `/var/lib/domovoi-ollama-parallel/applied.json`
+  (root's, readable by all): `requested`, `applied` (the number now in the
+  unit), `restarted`, `at` and `error`. The core reads it to know the
+  number took; `provision.sh` reads it, and once it names a number keeps
+  the unit's number instead of working one out by tier.
+- At most 6 runs in 10 minutes (the unit's start limit). Past it the path
+  unit fails and stops watching; the core asks systemd (`systemctl
+  is-active domovoi-ollama-parallel.path`, no root needed) before every
+  request and writes none while it isn't, and the next update or
+  provision run clears the failed marks (`systemctl reset-failed`) and
+  starts it again. The core asks at most once an hour anyway (at once
+  only when memory runs low or the setting is changed by hand).
+- A refused or missing request leaves `applied` empty (`null`), so it
+  never reads as the core's number.
+
+`provision.sh` (the ollama step) and every update run install the script
+and both units, make the two folders and enable and start the path unit,
+only where Ollama is Domovoi's own unit (never with `--ollama-url`).
+`DOMOVOI_MANAGE_OLLAMA_PARALLEL=0` in `/etc/default/domovoi-update` leaves
+the helper's files as they are and turns the path unit off (`systemctl
+disable --now domovoi-ollama-parallel.path`) where one is in place, so
+the core no longer restarts Ollama; a box that never had it doesn't get
+it, and Ollama keeps the number in its unit. What a run did: `journalctl
+-u domovoi-ollama-parallel` and the state file.
 
 ### The file-cache trim
 

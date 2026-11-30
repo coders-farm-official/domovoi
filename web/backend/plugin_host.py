@@ -199,6 +199,9 @@ _WEB_BACKEND_CORE_IMPORTS = (
     # The household's AI switch: Capabilities, Chat and the Models page
     # read it, and every plugin http() client carries its request hook.
     "domovoi.ai_features",
+    # The core's model queue: every model request here asks it for a slot
+    # (web/backend/model_slot_client.py; clients.ollama imports it too).
+    "domovoi.model_slots",
     # Domovoi's help desk (part 9): /api/help and Chat's help turns read
     # the help index, the facts, the troubleshooting summaries and the
     # report through these; error_codes is imported lazily by the index.

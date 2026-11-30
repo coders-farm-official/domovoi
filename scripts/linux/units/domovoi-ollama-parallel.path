@@ -1,0 +1,15 @@
+[Unit]
+# Installed by scripts/linux/provision.sh and scripts/linux/apply-update.sh
+# (docs/LINUX_HOST.md, "How many answers at once"). The core writes how many
+# requests Ollama should answer at once into the request file, only while
+# no model request is open; this starts domovoi-ollama-parallel.service,
+# which puts the number into Ollama's unit and restarts Ollama when it
+# changed.
+Description=Domovoi: Ollama's answers at once, when the core asks
+
+[Path]
+PathChanged=/var/lib/domovoi-ollama-parallel/request/parallel
+Unit=domovoi-ollama-parallel.service
+
+[Install]
+WantedBy=paths.target

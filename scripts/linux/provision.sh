@@ -91,7 +91,13 @@
 #                Ollama runs on every GPU it finds (inside WSL too: WSL
 #                hands NVIDIA cards through) and on the CPU without one; no
 #                CUDA_VISIBLE_DEVICES pin. The GPUs it found go in the final
-#                line ("gpu"); the tier stays a question of memory alone
+#                line ("gpu"); the tier stays a question of memory alone.
+#                Also the answers-at-once helper (scripts/linux/ollama-parallel.py
+#                as root's /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py,
+#                domovoi-ollama-parallel.{service,path}, the path unit enabled,
+#                /var/lib/domovoi-ollama-parallel/request the service user's):
+#                the core sets OLLAMA_NUM_PARALLEL through it at runtime;
+#                DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves it alone
 #   models       the tier's two Ollama models and its vision model (pictures
 #                in chat, about 1.9 GB; --no-vision-model: not pulled), each
 #                checked against the manifest digest after the pull. An
@@ -4411,6 +4417,14 @@ do_env() {
 # already has 4 keeps it down to the models plus 2 windows, and also when
 # this boot's journal has no Ollama start yet: an update's re-run doesn't
 # flip the unit (and restart Ollama) back and forth.
+# All of that is only the FIRST number. The core measures the headroom
+# while it runs (free memory against the loaded models plus a window per
+# extra slot, the processor's cores) and decides again, through the root
+# helper scripts/linux/ollama-parallel.py (install_ollama_parallel below;
+# docs/LINUX_HOST.md, "How many answers at once"). Once that helper has
+# written its state file with a number in it, the core owns the number:
+# this keeps whatever the unit has (no line: 1) and never recomputes, so a
+# re-provision never flips the core's choice back (and restarts Ollama).
 OLLAMA_PARALLEL_3_MIN_MEM_MIB=45056
 OLLAMA_KV_KIB_PER_TOKEN=144
 OLLAMA_DEFAULT_CTX=4096
@@ -4459,14 +4473,31 @@ ollama_slot_mib() {
   echo $(( (qa + tool) * OLLAMA_KV_KIB_PER_TOKEN / 1024 ))
 }
 
+# The answers-at-once helper's state (scripts/linux/ollama-parallel.py,
+# root's, in a folder only root can write).
+OLLAMA_PARALLEL_STATE=${ROOT:-}/var/lib/domovoi-ollama-parallel/applied.json
+
+# Has the core decided the number (the helper's state names one, 1-4)?
+ollama_parallel_owned() {
+  local a
+  [ -f "$OLLAMA_PARALLEL_STATE" ] && [ ! -L "$OLLAMA_PARALLEL_STATE" ] || return 1
+  a=$(sed -n 's/^[[:space:]]*"applied":[[:space:]]*\([1-4]\),\{0,1\}[[:space:]]*$/\1/p' "$OLLAMA_PARALLEL_STATE" 2>/dev/null) || a=""
+  [[ "$a" =~ ^[1-4]$ ]]
+}
+
 # The OLLAMA_NUM_PARALLEL for this box.
 ollama_parallel() {
   local n=1 slot gpu had line mem
+  had=$(sed -n 's/^Environment=OLLAMA_NUM_PARALLEL=\([0-9]*\)$/\1/p' "$UNIT_DIR/ollama.service" 2>/dev/null) || had=""
+  if ollama_parallel_owned; then
+    # The core's number, as the helper wrote it into the unit.
+    if [[ "$had" =~ ^[1-4]$ ]]; then echo "$had"; else echo 1; fi
+    return 0
+  fi
   line=$(ollama_int "${M[tier_standard_min_mem_mib]:-}" 22528)
   mem=$(ollama_int "${MEM_MIB:-0}" 0)
   slot=$(ollama_slot_mib)
   gpu=$(ollama_gpu_usable_mib)
-  had=$(sed -n 's/^Environment=OLLAMA_NUM_PARALLEL=\([0-9]*\)$/\1/p' "$UNIT_DIR/ollama.service" 2>/dev/null) || had=""
   if [ -n "$gpu" ] && [ "$gpu" -ge $(( OLLAMA_GPU_WEIGHTS_MIB + 4 * slot )) ]; then
     n=4
   elif [ "$had" = 4 ] && { [ -z "$gpu" ] || [ "$gpu" -ge $(( OLLAMA_GPU_WEIGHTS_MIB + 2 * slot )) ]; }; then
@@ -4589,6 +4620,102 @@ inputs_ollama() {
   load_ollama_pin
   echo "$OLLAMA_VERSION $OLLAMA_SHA256"
   ollama_unit_text
+  ollama_parallel_inputs
+}
+
+# The answers-at-once helper (scripts/linux/ollama-parallel.py;
+# docs/LINUX_HOST.md, "How many answers at once"): root's copy of the
+# script, in a folder only root can write, its service and path unit (the
+# path unit enabled), /var/lib/domovoi-ollama-parallel (root's, 0755: the
+# helper's state) and its request/ folder (the service user's, 0755: the
+# core writes the number there). Installed with Ollama, so never for an
+# outside Ollama (--ollama-url skips this step). The update unit installs
+# the same files (apply-update.sh, reconcile_ollama_parallel).
+# DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 (or false/no/off) in
+# /etc/default/domovoi-update leaves them alone: Ollama keeps the number
+# this step writes into its unit.
+OLLAMA_PARALLEL_LIB=$ROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py
+OLLAMA_PARALLEL_UNITS=(domovoi-ollama-parallel.service domovoi-ollama-parallel.path)
+OLLAMA_PARALLEL_PATH_UNIT=domovoi-ollama-parallel.path
+OLLAMA_PARALLEL_DIR=$ROOT/var/lib/domovoi-ollama-parallel
+manage_ollama_parallel() {
+  local v
+  v=$(update_default DOMOVOI_MANAGE_OLLAMA_PARALLEL)
+  case ${v,,} in 0|false|no|off) return 1 ;; esac
+  return 0
+}
+ollama_parallel_inputs() {
+  local u
+  if ! manage_ollama_parallel; then echo "answers at once: left alone"; return 0; fi
+  cat "$(src_file scripts/linux/ollama-parallel.py)" 2>/dev/null
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do cat "$(src_file "scripts/linux/units/$u")" 2>/dev/null; done
+  echo "request folder: $SVC_USER"
+}
+ollama_parallel_in_place() {
+  local u
+  if ! manage_ollama_parallel; then
+    # Opted out: in place once no path unit of ours is still watching.
+    if [ -f "$UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && systemd_running \
+      && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+           || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+      return 1
+    fi
+    return 0
+  fi
+  cmp -s "$(src_file scripts/linux/ollama-parallel.py)" "$OLLAMA_PARALLEL_LIB" || return 1
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do cmp -s "$(src_file "scripts/linux/units/$u")" "$UNIT_DIR/$u" || return 1; done
+  [ -d "$OLLAMA_PARALLEL_DIR/request" ] && [ ! -L "$OLLAMA_PARALLEL_DIR/request" ] || return 1
+  as_svc test -O "$OLLAMA_PARALLEL_DIR/request" 2>/dev/null || return 1
+  # Enabled AND watching (a path unit whose service hit its start limit fails).
+  if systemd_running; then
+    systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1
+    systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1
+  fi
+}
+install_ollama_parallel() {
+  local u src lib_dir changed=0
+  if ! manage_ollama_parallel; then
+    log "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"
+    # The opt-out stops restarts too: a path unit already in place would
+    # keep watching otherwise. Its files stay.
+    if [ -f "$UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && systemd_running \
+      && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+           || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+      systemctl disable --now "$OLLAMA_PARALLEL_PATH_UNIT" \
+        || warn "$OLLAMA_PARALLEL_PATH_UNIT could not be turned off; the core may still restart Ollama"
+    fi
+    return 0
+  fi
+  src=$(src_file scripts/linux/ollama-parallel.py)
+  [ -f "$src" ] || die "the checkout has no scripts/linux/ollama-parallel.py"
+  lib_dir=$(dirname "$OLLAMA_PARALLEL_LIB")
+  install -d -m 0755 "$lib_dir" || die "can't create $lib_dir"
+  chmod 0755 "$lib_dir" && chown root:root "$lib_dir" || die "can't make $lib_dir root's alone"
+  if write_if_changed "$OLLAMA_PARALLEL_LIB" 0644 <"$src"; then changed=1; fi
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do
+    [ -f "$(src_file "scripts/linux/units/$u")" ] || die "the checkout has no scripts/linux/units/$u"
+    if write_if_changed "$UNIT_DIR/$u" 0644 <"$(src_file "scripts/linux/units/$u")"; then changed=1; fi
+  done
+  # The state folder root's; the request folder in it the service user's
+  # (never a link: a link there is taken away first).
+  install -d -m 0755 "$OLLAMA_PARALLEL_DIR" || die "can't create $OLLAMA_PARALLEL_DIR"
+  chmod 0755 "$OLLAMA_PARALLEL_DIR" && chown root:root "$OLLAMA_PARALLEL_DIR" || die "can't make $OLLAMA_PARALLEL_DIR root's"
+  if [ -L "$OLLAMA_PARALLEL_DIR/request" ]; then rm -f "$OLLAMA_PARALLEL_DIR/request"; fi
+  install -d -m 0755 "$OLLAMA_PARALLEL_DIR/request" || die "can't create $OLLAMA_PARALLEL_DIR/request"
+  chown "$SVC_USER:" "$OLLAMA_PARALLEL_DIR/request" && chmod 0755 "$OLLAMA_PARALLEL_DIR/request" \
+    || die "can't give $OLLAMA_PARALLEL_DIR/request to $SVC_USER"
+  if [ "$changed" = 1 ]; then
+    log "installed the answers-at-once helper (/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py, $OLLAMA_PARALLEL_PATH_UNIT)"
+  fi
+  # Enabled and watching whenever it isn't, not only when a file changed
+  # (a path unit whose service hit its start limit fails: its failed marks
+  # are cleared first).
+  if systemd_running && { [ "$changed" = 1 ] || ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+                          || ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+    systemctl reset-failed "${OLLAMA_PARALLEL_UNITS[@]}" >/dev/null 2>&1 || true
+    { systemctl daemon-reload && systemctl enable --now "$OLLAMA_PARALLEL_PATH_UNIT"; } \
+      || warn "$OLLAMA_PARALLEL_PATH_UNIT could not be enabled; Ollama keeps the number this step wrote until it is"
+  fi
 }
 # The core's account reads Ollama's models folder (the server's offline
 # kit builder copies the models this server has instead of downloading
@@ -4612,11 +4739,14 @@ check_ollama() {
   in_group ollama && [ -x "$OLLAMA_BIN" ] && [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" = "$OLLAMA_VERSION $OLLAMA_SHA256" ] \
     && ollama_unit_text | cmp -s - "$UNIT_DIR/ollama.service" \
     && systemctl is-active --quiet ollama.service \
-    && [ "$(ollama_served_version)" = "$OLLAMA_VERSION" ]
+    && [ "$(ollama_served_version)" = "$OLLAMA_VERSION" ] \
+    && ollama_parallel_in_place
 }
 plan_ollama() {
   if [ -n "$OLLAMA_VERSION" ]; then echo "Ollama $OLLAMA_VERSION ($OLLAMA_ASSET), SHA-256 $OLLAMA_SHA256 (docs/LINUX_HOST.md)"
   else echo "the Ollama release docs/LINUX_HOST.md pins, checked against its SHA-256"; fi
+  if manage_ollama_parallel; then echo "/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py and domovoi-ollama-parallel.{service,path} (the core sets Ollama's answers at once), the path unit enabled"
+  else echo "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"; fi
 }
 do_ollama() {
   local changed=0 url tarball v i
@@ -4682,6 +4812,7 @@ do_ollama() {
   fi
   log "Ollama $v on $OLLAMA_API"
   detect_gpus
+  install_ollama_parallel
   v=$OLLAMA_VERSION
   STEP_DONE_MSG="Ollama $v"
 }
