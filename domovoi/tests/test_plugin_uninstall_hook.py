@@ -59,6 +59,7 @@ class _Row:
     status: str = "ok"
     manifest: dict[str, Any] | None = None
     pip_report: dict[str, Any] | None = None
+    last_error: str | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -158,9 +159,13 @@ def _make_plugin(
             import os
             import pathlib
 
+            import time
+
             MODE = "{mode}"
             REGISTER = {register!r}
             HERE = pathlib.Path(__file__)
+            if MODE == "slow_import":
+                time.sleep(0.6)               # blocks whatever thread imports it
 
 
             def _log(line):
@@ -172,6 +177,8 @@ def _make_plugin(
                 _log(f"register cleanup_only={{ctx.cleanup_only}}")
                 if MODE == "register_raises" and ctx.cleanup_only:
                     raise RuntimeError("no settings file")
+                if MODE == "register_always_raises":
+                    raise RuntimeError("broken plugin")
                 if not REGISTER:
                     return
 
@@ -180,7 +187,11 @@ def _make_plugin(
                     if MODE == "raise":
                         raise RuntimeError("docker said no\\nTraceback (most recent call last)")
                     if MODE == "hang":
-                        await asyncio.sleep(3600)
+                        try:
+                            await asyncio.sleep(3600)
+                        except asyncio.CancelledError:
+                            _log("hook cancelled")
+                            raise
                     if MODE == "slow":
                         await asyncio.sleep(0.6)
 
@@ -225,7 +236,7 @@ async def test_an_enabled_plugins_hook_runs_before_its_files_and_schema_go(
     if data == "purge":
         expected.append("drop schema")          # after the hook, not before
     assert runtime["log"]() == expected
-    assert out["cleanup"] == {"ok": True, "error": None}
+    assert out["cleanup"] == {"ok": True, "error": None, "skipped": False}
     assert "warning" not in out
     assert out["uninstalled"] is True
     assert not plugin_dir.exists()               # the files went, after
@@ -248,7 +259,7 @@ async def test_a_disabled_plugins_hook_runs_from_a_cleanup_only_load(
     if data == "purge":
         expected.append("drop schema")
     assert runtime["log"]() == expected
-    assert out["cleanup"] == {"ok": True, "error": None}
+    assert out["cleanup"] == {"ok": True, "error": None, "skipped": False}
     assert not plugin_dir.exists()
     assert slug not in LOADER.loaded              # never loaded for real
     # The import is cached for good, so a reinstall waits for a restart.
@@ -299,7 +310,7 @@ async def test_a_hook_that_raises_is_reported_and_the_uninstall_completes(
         out = await installer.uninstall_plugin(slug, data="purge")
 
     assert out["uninstalled"] is True
-    assert out["cleanup"] == {"ok": False, "error": "docker said no"}
+    assert out["cleanup"] == {"ok": False, "error": "docker said no", "skipped": False}
     assert out["warning"] == (
         "Hook Test's cleanup failed: docker said no; its server may still be running"
     )
@@ -363,7 +374,7 @@ async def test_the_budget_follows_the_manifest(runtime, monkeypatch, containers)
 
     assert out["uninstalled"] is True
     if containers:
-        assert out["cleanup"] == {"ok": True, "error": None}
+        assert out["cleanup"] == {"ok": True, "error": None, "skipped": False}
     else:
         assert out["cleanup"]["error"] == "it did not finish within 0 seconds"
 
@@ -376,7 +387,7 @@ async def test_a_disabled_plugin_whose_register_fails_is_reported(runtime) -> No
     out = await installer.uninstall_plugin(slug, data="keep")
 
     assert out["uninstalled"] is True
-    assert out["cleanup"] == {"ok": False, "error": "its register() failed: no settings file"}
+    assert out["cleanup"] == {"ok": False, "error": "its register() failed: no settings file", "skipped": False}
     assert "its server may still be running" in out["warning"]
     assert not plugin_dir.exists()
 
@@ -391,7 +402,7 @@ async def test_a_disabled_plugin_whose_files_are_gone_is_reported(runtime, tmp_p
     out = await installer.uninstall_plugin(slug, data="keep")
 
     assert out["uninstalled"] is True
-    assert out["cleanup"] == {"ok": False, "error": "its files could not be read"}
+    assert out["cleanup"] == {"ok": False, "error": "its files could not be read", "skipped": False}
 
 
 # ─── a plugin without the hook: exactly as before ────────────────────────
@@ -563,3 +574,219 @@ async def test_the_plugins_list_carries_the_uninstall_lines(monkeypatch) -> None
     entries = {e["slug"]: e for e in (await plugins_api.list_installed(None))["plugins"]}
     assert entries["uha"]["uninstall"] == {"hook": True, "keep": "Keeps it.", "purge": "Deletes it."}
     assert entries["uhb"]["uninstall"] is None
+
+
+# ─── review fixes: nothing unexpected aborts an uninstall half way ───────
+
+async def test_an_unexpected_cleanup_error_never_aborts_the_uninstall(runtime, monkeypatch) -> None:
+    slug = _slug("boom")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+
+    async def explode(*a, **k):
+        raise KeyError("something odd")
+
+    monkeypatch.setattr(LOADER, "uninstall_cleanup", explode)
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"]["ok"] is False
+    assert out["cleanup"]["error"].startswith("it failed unexpectedly:")
+    assert "its server may still be running" in out["warning"]
+    assert not plugin_dir.exists()
+    assert runtime["deleted"] == [slug]
+
+
+async def test_a_manifest_in_a_bad_encoding_is_reported(runtime) -> None:
+    slug = _slug("enc")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+    (plugin_dir / "domovoi-plugin.toml").write_bytes(b"[plugin]\nname = \"\xff\xfe\"\n")
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {"ok": False, "error": "its files could not be read", "skipped": False}
+    assert not plugin_dir.exists()
+
+
+async def test_an_enabled_plugins_teardown_finishes_when_stopping_workers_fails(
+    runtime, monkeypatch
+) -> None:
+    from domovoi.plugins_runtime.workers import WORKERS
+
+    slug = _slug("stopfail")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=True)
+    real_stop = WORKERS.stop_owner
+    calls = {"n": 0}
+
+    async def stop_owner(owner, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("worker runner broke")
+        return await real_stop(owner, **kw)
+
+    monkeypatch.setattr(WORKERS, "stop_owner", stop_owner)
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["cleanup"]["error"] == "it failed unexpectedly: worker runner broke"
+    assert calls["n"] == 2                        # the teardown went on
+    assert slug not in LOADER.loaded
+    assert not plugin_dir.exists()
+
+
+async def test_a_cancelled_uninstall_cancels_the_hook(runtime) -> None:
+    """Core shutdown mid-uninstall: the plugin's cleanup must not run on
+    after the lifecycle lock is released."""
+    import asyncio
+
+    slug = _slug("cancel")
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="hang")
+    await _load(plugin_dir)
+    runtime["row"] = _row_for(plugin_dir, enabled=True)
+
+    task = asyncio.ensure_future(installer.uninstall_plugin(slug, data="keep"))
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if any(line.startswith("hook ") for line in runtime["log"]()):
+            break
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(50):
+        if "hook cancelled" in runtime["log"]():
+            break
+        await asyncio.sleep(0.02)
+    assert "hook cancelled" in runtime["log"]()
+
+
+async def test_an_uninstall_waiting_for_a_restart_is_refused(runtime) -> None:
+    """An upgrade from a no-hook to a hook version, not yet restarted: the
+    cached code is the old one, so the hook can't honestly run."""
+    slug = _slug("pending")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    runtime["row"] = _row_for(plugin_dir, enabled=True)
+    LOADER.pending_restart[slug] = {"slug": slug, "from_version": "0.9.0", "to_version": "1.0.0"}
+    try:
+        with pytest.raises(installer.InstallError) as err:
+            await installer.uninstall_plugin(slug, data="purge")
+    finally:
+        LOADER.pending_restart.pop(slug, None)
+
+    assert err.value.code == "restart_required"
+    assert err.value.status == 409
+    assert str(err.value).startswith("Restart Domovoi first to run Hook Test's cleanup")
+    assert runtime["log"]() == []                 # nothing ran, nothing dropped
+    assert plugin_dir.exists() and runtime["deleted"] == []
+
+
+# ─── a plugin whose code failed to load: its cleanup is skipped ──────────
+
+@pytest.mark.parametrize(
+    "last_error",
+    ["import failed: No module named 'x'", "register() raised: boom",
+     "domovoi_plugin_x.core does not expose register(ctx)"],
+)
+async def test_a_plugin_recorded_as_failing_to_load_is_not_loaded_again(
+    runtime, last_error
+) -> None:
+    slug = _slug("broken")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    row = _row_for(plugin_dir, enabled=False)
+    row.status, row.last_error = "load_error", last_error
+    runtime["row"] = row
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["uninstalled"] is True
+    assert out["cleanup"] == {"ok": False, "error": "it failed to load", "skipped": True}
+    assert out["warning"] == (
+        "Hook Test's cleanup was skipped because it failed to load; "
+        "its server may still be running"
+    )
+    assert runtime["log"]() == []                 # its code never ran
+    assert not code_imported(slug)
+    assert not plugin_dir.exists()
+
+
+async def test_a_contract_refusal_is_not_a_code_failure(runtime) -> None:
+    """A load_error that isn't the plugin's import or register() (a
+    contract check, say) still gets its cleanup-only load."""
+    slug = _slug("contract")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    row = _row_for(plugin_dir, enabled=False)
+    row.status, row.last_error = "load_error", "handler x collides with y"
+    runtime["row"] = row
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["cleanup"] == {"ok": True, "error": None, "skipped": False}
+
+
+async def test_a_failed_load_in_this_process_skips_the_cleanup(runtime) -> None:
+    slug = _slug("procfail")
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="register_always_raises")
+    with pytest.raises(RuntimeError):
+        await _load(plugin_dir)
+    assert LOADER.load_failures[slug].startswith("register() raised:")
+    runtime["row"] = _row_for(plugin_dir, enabled=False)   # status not written (test load)
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["cleanup"]["skipped"] is True
+    assert runtime["log"]() == ["register cleanup_only=False"]   # the failed load only
+
+
+async def test_a_slow_import_does_not_block_the_event_loop(runtime) -> None:
+    """The cleanup-only import runs in a worker thread: the loop keeps
+    turning while a plugin's module takes its time to import."""
+    import asyncio
+
+    slug = _slug("slowimp")
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="slow_import")
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+    ticks = {"n": 0}
+    stop = asyncio.Event()
+
+    async def ticker():
+        while not stop.is_set():
+            ticks["n"] += 1
+            await asyncio.sleep(0.02)
+
+    t = asyncio.ensure_future(ticker())
+    out = await installer.uninstall_plugin(slug, data="keep")
+    stop.set()
+    await t
+
+    assert out["cleanup"]["ok"] is True
+    assert ticks["n"] >= 10                       # ~0.6 s of import, loop alive
+
+
+# ─── a tombstone runs no cleanup again ───────────────────────────────────
+
+async def test_a_tombstoned_row_runs_no_cleanup(runtime) -> None:
+    slug = _slug("tomb")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    row = _row_for(plugin_dir, enabled=False)
+    row.status, row.bundled = "uninstalled", True
+    runtime["row"] = row
+
+    out = await installer.uninstall_plugin(slug, data="purge")
+
+    assert out == {"uninstalled": True, "slug": slug, "data": "purge", "bundled": True}
+    assert runtime["log"]() == ["drop schema"]    # the hook never ran
+    assert not code_imported(slug)
+
+
+# ─── the dashboard's failed-cleanup view ─────────────────────────────────
+
+def test_the_failed_cleanup_view_is_an_alert_and_closes_on_escape() -> None:
+    src = (Path(__file__).resolve().parents[2] / "web" / "static" / "plugins.jsx").read_text(
+        encoding="utf-8"
+    )
+    start = src.index("const UninstallModal")
+    body = src[start:src.index("/* ---- Install / upgrade launcher", start)]
+    assert 'role="alert">{cleanupWarning}' in body
+    assert "e.key === 'Escape'" in body and "onDone()" in body

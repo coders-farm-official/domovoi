@@ -22,7 +22,10 @@ a way that would otherwise get reported as a bug.
   "<plugin>'s cleanup failed: <reason>; its server may still be running"
   (the uninstall answer adds `warning`). For a plugin that declares
   containers but has no hook, the dialog now says uninstalling leaves them
-  running. A plugin without the hook uninstalls exactly as before; the
+  running. A plugin whose code failed to load is not run again: the
+  dialog says its cleanup was skipped. While an upgraded plugin waits for
+  a restart, its uninstall is refused until Domovoi restarts. A plugin
+  without the hook uninstalls exactly as before; the
   Jellyfin, RomM and Kiwix plugins stop their servers on uninstall once
   their own releases add the hook.
 - **What to know (plugin authors).** The hook and `[uninstall] hook = true`

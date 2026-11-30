@@ -426,15 +426,23 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
   // runs containers, that uninstalling leaves them running.
   const notes = plugin.uninstall && plugin.uninstall.hook ? plugin.uninstall : null;
   const containers = (plugin.containers || []).map((c) => c.name).filter(Boolean);
+  // The failed-cleanup view closes on Escape too (the uninstall is done).
+  React.useEffect(() => {
+    if (!cleanupWarning) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onDone(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cleanupWarning, onDone]);
   if (cleanupWarning) {
     return (
-      <div className="cal-modal-bg">
-        <div className="cal-modal" style={{ width: 460, maxWidth: '94vw' }}>
+      <div className="cal-modal-bg" onClick={onDone}>
+        <div className="cal-modal" role="alertdialog" aria-label={`uninstalled ${plugin.name}`}
+             onClick={(e) => e.stopPropagation()} style={{ width: 460, maxWidth: '94vw' }}>
           <div className="cal-modal-head">
             <div className="ttl">uninstalled “{plugin.name}”</div>
           </div>
           <div className="cal-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="err">{cleanupWarning}</div>
+            <div className="err" role="alert">{cleanupWarning}</div>
             {containers.length > 0 && (
               <div style={{ fontSize: 13 }}>
                 Check Settings → System → Health, or stop these containers yourself: {containers.join(', ')}.

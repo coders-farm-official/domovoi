@@ -2633,7 +2633,26 @@ pip packages only it used, its files and its registry row.
   failed cleanup.
 
 The core asks the manifest, not your code, so a disabled plugin is never
-imported unless it declares the hook.
+imported unless it declares the hook. The import runs in a worker thread,
+so a slow or hanging import holds a thread, not the core, and the budget
+below still ends the cleanup; `register()` runs on the core's event loop,
+so a sync `register()` that blocks would still stall the core while it
+blocks (keep it cheap). Cases where no hook runs:
+
+* **Its code failed to load before** (an import error or a `register()`
+  that raised, in this process or as the plugin's recorded load error):
+  the cleanup-only load is skipped, since running code that broke once
+  more could hang the core. The uninstall goes on and says "<plugin>'s
+  cleanup was skipped because it failed to load; its server may still be
+  running" (`cleanup.skipped: true`). A load refused by a contract check
+  is not a code failure: its cleanup still runs.
+* **An upgrade waits for a restart** (the core still runs the old code):
+  the uninstall is refused (`409`, `restart_required`, "Restart Domovoi
+  first to run <plugin>'s cleanup"), since the old code may not have the
+  hook the new manifest promises.
+* **A tombstoned bundled plugin** (already uninstalled): its cleanup ran
+  at that uninstall; a second uninstall (to purge kept data, say) runs
+  none.
 
 **Budget and failures.** All of a plugin's `on_uninstall` callbacks (and,
 when disabled, the cleanup-only import and `register()`) share one budget:

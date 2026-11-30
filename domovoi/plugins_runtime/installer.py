@@ -45,7 +45,13 @@ from domovoi.auth import require_admin
 from domovoi.plugins_runtime import registry as reg
 from domovoi.plugins_runtime.contracts import ContractError, friend_houses_open_routes
 from domovoi.plugins_runtime import loader as _loader
-from domovoi.plugins_runtime.loader import LOADER, code_imported, installed_root
+from domovoi.plugins_runtime.loader import (
+    LOADER,
+    UninstallCleanup,
+    _plain_reason,
+    code_imported,
+    installed_root,
+)
 from domovoi.plugins_runtime.lockfile import (
     LockfileError,
     LockRequirement,
@@ -1714,11 +1720,28 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
     #    before its files and schema go. A failure is reported, never
     #    raised: a broken plugin must not block its own removal. A plugin
     #    without the hook skips this entirely.
-    cleanup = await LOADER.uninstall_cleanup(
-        slug, data,
-        declared=_declares_uninstall_hook(row.manifest),
-        install_dir=Path(row.install_dir),
-    )
+    #    Not for a tombstone (status uninstalled: its cleanup ran at its
+    #    uninstall, and its code is not live), and refused while an upgrade
+    #    waits for a restart: the cached code is the old version, which may
+    #    not have the hook the new manifest promises.
+    declared = row.status != "uninstalled" and _declares_uninstall_hook(row.manifest)
+    if declared and slug in LOADER.pending_restart:
+        raise InstallError(
+            "restart_required",
+            f"Restart Domovoi first to run {_plugin_display_name(row)}'s cleanup: "
+            f"it was upgraded and its new code loads at the restart",
+            status=409,
+        )
+    try:
+        cleanup = await LOADER.uninstall_cleanup(
+            slug, data,
+            declared=declared,
+            install_dir=Path(row.install_dir),
+            load_error=getattr(row, "last_error", None) if row.status == "load_error" else None,
+        )
+    except Exception as e:  # noqa: BLE001 — a broken cleanup never blocks removal
+        log.warning("uninstall %s: cleanup failed unexpectedly: %s", slug, e, exc_info=True)
+        cleanup = UninstallCleanup(error=f"it failed unexpectedly: {_plain_reason(e)}")
 
     # 1. Full disable teardown. A staged upgrade has nothing left to finish.
     await LOADER.unload_plugin(slug)
@@ -1794,8 +1817,15 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
     }
     if cleanup is not None:
         # Only for a plugin with the hook: one without answers as before.
-        out["cleanup"] = {"ok": cleanup.ok, "error": cleanup.error}
-        if not cleanup.ok:
+        out["cleanup"] = {
+            "ok": cleanup.ok, "error": cleanup.error, "skipped": cleanup.skipped,
+        }
+        if cleanup.skipped:
+            out["warning"] = (
+                f"{_plugin_display_name(row)}'s cleanup was skipped because it "
+                f"failed to load; its server may still be running"
+            )
+        elif not cleanup.ok:
             out["warning"] = (
                 f"{_plugin_display_name(row)}'s cleanup failed: {cleanup.error}; "
                 f"its server may still be running"
