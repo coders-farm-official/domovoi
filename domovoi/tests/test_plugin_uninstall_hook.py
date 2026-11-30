@@ -181,6 +181,8 @@ def _make_plugin(
                         raise RuntimeError("docker said no\\nTraceback (most recent call last)")
                     if MODE == "hang":
                         await asyncio.sleep(3600)
+                    if MODE == "slow":
+                        await asyncio.sleep(0.6)
 
                 ctx.on_uninstall(_on_uninstall)
             """
@@ -330,6 +332,40 @@ async def test_a_hook_that_hangs_times_out_and_the_uninstall_completes(
     assert out["warning"].startswith("Hook Test's cleanup failed: it did not finish within")
     assert out["warning"].endswith("; its server may still be running")
     assert not plugin_dir.exists()
+
+
+def test_a_plugin_with_containers_gets_the_longer_budget() -> None:
+    """A purge may be a compose down plus several volume removals, each a
+    slow Docker call: 180 s with [[containers]], 60 s without."""
+    containers = '[[containers]]\nid = "server"\nname = "uhm-server"\nimage = "example/server:1"\n'
+    with_containers = parse_manifest(_BASE + containers + "[uninstall]\nhook = true\n")
+    without = parse_manifest(_BASE + "[uninstall]\nhook = true\n")
+    assert loader_mod.uninstall_budget(with_containers) == 180.0
+    assert loader_mod.uninstall_budget(without) == 60.0
+
+
+@pytest.mark.parametrize("containers", [True, False])
+async def test_the_budget_follows_the_manifest(runtime, monkeypatch, containers) -> None:
+    """A hook that outlasts the short budget but not the long one finishes
+    only for a plugin that declares containers (both budgets scaled down)."""
+    monkeypatch.setattr(loader_mod, "_ON_UNINSTALL_SEC", 0.2)
+    monkeypatch.setattr(loader_mod, "_ON_UNINSTALL_CONTAINERS_SEC", 5.0)
+    slug = _slug("budget")
+    extra = (
+        f'[[containers]]\nid = "server"\nname = "{slug.replace("_", "-")}-server"\n'
+        f'image = "example/server:1"\n'
+        if containers else ""
+    )
+    plugin_dir = _make_plugin(runtime["installed"], slug, mode="slow", lines=extra)
+    runtime["row"] = _row_for(plugin_dir, enabled=False)
+
+    out = await installer.uninstall_plugin(slug, data="purge")
+
+    assert out["uninstalled"] is True
+    if containers:
+        assert out["cleanup"] == {"ok": True, "error": None}
+    else:
+        assert out["cleanup"]["error"] == "it did not finish within 0 seconds"
 
 
 async def test_a_disabled_plugin_whose_register_fails_is_reported(runtime) -> None:

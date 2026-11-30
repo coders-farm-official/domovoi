@@ -17,7 +17,8 @@ a way that would otherwise get reported as a bug.
   `purge` line, which the Plugins page's uninstall dialog shows: what
   happens to its server and data for each choice.
 - **What to know (admins).** If a plugin's cleanup fails or takes longer
-  than 60 seconds, the plugin is still uninstalled, and the dialog says
+  than its budget (180 seconds for a plugin that runs containers, 60 for
+  any other), the plugin is still uninstalled, and the dialog says
   "<plugin>'s cleanup failed: <reason>; its server may still be running"
   (the uninstall answer adds `warning`). For a plugin that declares
   containers but has no hook, the dialog now says uninstalling leaves them

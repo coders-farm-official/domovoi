@@ -65,12 +65,24 @@ _ON_DISABLE_SEC = 5.0
 _WORKER_STOP_SEC = 10.0
 # The uninstall hook's budget (SDK 1.22), for all of one plugin's
 # ctx.on_uninstall callbacks together (and, for a disabled plugin, the
-# cleanup-only import and register() before them). Enough to stop a
-# container (Docker gives it 10 s before a kill), then remove it and its
-# volume, on a slow disk; short enough that the admin's uninstall answers
-# within about a minute when a plugin's cleanup hangs. On time out the
+# cleanup-only import and register() before them). On time out the
 # uninstall goes on and says the cleanup failed.
+#
+# A plugin that declares [[containers]] gets 180 s: a purge may be a
+# compose down plus several `docker volume rm`, each a Docker CLI call that
+# can take ~30 s on a slow Docker (WSL, a busy disk), and a stop alone is
+# 10 s before Docker kills the container. Every other plugin gets 60 s, so
+# the admin's uninstall still answers within about a minute when a cleanup
+# hangs.
 _ON_UNINSTALL_SEC = 60.0
+_ON_UNINSTALL_CONTAINERS_SEC = 180.0
+
+
+def uninstall_budget(manifest: PluginManifest) -> float:
+    """The seconds ``manifest``'s plugin gets for its uninstall hook."""
+    if manifest.containers:
+        return _ON_UNINSTALL_CONTAINERS_SEC
+    return _ON_UNINSTALL_SEC
 # How long a timed-out uninstall callback gets to unwind once cancelled
 # before the uninstall stops waiting for it.
 _UNINSTALL_CANCEL_GRACE_SEC = 2.0
@@ -348,9 +360,11 @@ async def _run_uninstall_callbacks(
     slug: str,
     data: str,
     prepare: Callable[[], Awaitable[list[Callable[[str], Awaitable[None]]]]],
+    *,
+    budget: float,
 ) -> UninstallCleanup:
     """Run ``prepare()`` (which yields the callbacks) and then every
-    callback with ``data``, under one ``_ON_UNINSTALL_SEC`` deadline. Every
+    callback with ``data``, under one ``budget`` (:func:`uninstall_budget`). Every
     callback runs even when one before it failed; the failures are joined.
     A callback still running at the deadline is cancelled and given
     ``_UNINSTALL_CANCEL_GRACE_SEC``; one that swallows the cancel is left
@@ -367,11 +381,11 @@ async def _run_uninstall_callbacks(
                 errors.append(_plain_reason(e))
 
     task = asyncio.ensure_future(run_all())
-    done, _ = await asyncio.wait({task}, timeout=_ON_UNINSTALL_SEC)
+    done, _ = await asyncio.wait({task}, timeout=budget)
     if not done:
         task.cancel()
         await asyncio.wait({task}, timeout=_UNINSTALL_CANCEL_GRACE_SEC)
-        errors.append(f"it did not finish within {_ON_UNINSTALL_SEC:.0f} seconds")
+        errors.append(f"it did not finish within {budget:.0f} seconds")
     elif not task.cancelled() and task.exception() is not None:
         errors.append(_plain_reason(task.exception()))
     elif task.cancelled():
@@ -641,7 +655,9 @@ class PluginLoader:
             async def prepare() -> list[Callable[[str], Awaitable[None]]]:
                 return callbacks
 
-            cleanup = await _run_uninstall_callbacks(slug, uninstall, prepare)
+            cleanup = await _run_uninstall_callbacks(
+                slug, uninstall, prepare, budget=uninstall_budget(lp.manifest),
+            )
         for cb in lp.context.disable_callbacks:
             try:
                 await asyncio.wait_for(cb(), timeout=_ON_DISABLE_SEC)
@@ -757,7 +773,9 @@ class PluginLoader:
             return list(ctx.uninstall_callbacks)
 
         try:
-            return await _run_uninstall_callbacks(slug, data, prepare)
+            return await _run_uninstall_callbacks(
+                slug, data, prepare, budget=uninstall_budget(manifest),
+            )
         finally:
             sdk.teardown()
             PLUGIN_CONFIG.unregister(slug)

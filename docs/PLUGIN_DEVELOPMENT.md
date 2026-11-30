@@ -2636,10 +2636,15 @@ The core asks the manifest, not your code, so a disabled plugin is never
 imported unless it declares the hook.
 
 **Budget and failures.** All of a plugin's `on_uninstall` callbacks (and,
-when disabled, the cleanup-only import and `register()`) share **60
-seconds**: enough to stop a container, which Docker gives 10 s before a
-kill, and remove it and a volume on a slow disk. A callback still running
-then is cancelled. A callback that raises or runs out of time never blocks
+when disabled, the cleanup-only import and `register()`) share one budget:
+**180 seconds** for a plugin whose manifest declares `[[containers]]`,
+**60 seconds** for any other. A stop alone can take 10 s (Docker's grace
+before a kill), and each Docker CLI call can take ~30 s on a slow Docker
+(WSL, a busy disk), so **batch the work**: one `docker compose down -v`
+(containers, network and volumes in one call) rather than a `down` followed
+by a `docker volume rm` per volume; or one `docker rm -f a b c` and one
+`docker volume rm x y z`. A callback still running at the deadline is
+cancelled. A callback that raises or runs out of time never blocks
 the uninstall: the plugin is removed anyway, a WARNING is logged, the
 uninstall answer adds `cleanup: {ok: false, error}` and `warning`, and the
 dialog says "<plugin>'s cleanup failed: <reason>; its server may still be
