@@ -401,6 +401,31 @@ def test_speech_spans_say_when_the_room_is_speaking_and_a_flush_cuts_them() -> N
     assert p.speech_playing(310_000) is False         # a new timeline forgets it
 
 
+def test_music_is_audio_queued_past_the_last_spoken_sound() -> None:
+    """SAT-21: the ring's music look follows the room's music, not a spoken
+    answer alone on the playout (which ends within a chunk of its span)."""
+    p = R.TimedPlayer()
+    assert p.music_playing(0) is None                 # no clock, no timeline: can't tell
+    converged(p)                                      # server = local
+    assert p.music_playing(0) is None
+    p.on_text(msg(type="timeline", timeline_id=1, t0_us=0), 0)
+    assert p.music_playing(0) is False                # nothing queued
+    # An answer alone: 1 s spoken, the timeline ends a chunk after it.
+    p.on_text(msg(type="speech", start_us=0, end_us=1_000_000), 0)
+    p.on_binary(audio(1, 0, stereo(48_960)), 0)       # to 1.02 s
+    assert p.music_playing(500_000) is False
+    assert p.music_playing(1_010_000) is False
+    assert p.music_playing(1_030_000) is False        # all played
+    # Music under it: the server's lead runs on past the span.
+    p.on_binary(audio(1, 48_960, stereo(24_000)), 0)  # to 1.52 s
+    assert p.music_playing(1_010_000) is True
+    # Music with no answer at all.
+    p.on_text(msg(type="timeline", timeline_id=2, t0_us=0), 0)
+    p.on_binary(audio(2, 96_000, stereo(24_000)), 1_900_000)  # 2.0 s to 2.5 s
+    assert p.music_playing(2_100_000) is True
+    assert p.music_playing(2_600_000) is False        # it stopped coming
+
+
 def test_seconds_until_a_server_time_needs_the_clock() -> None:
     rp = R.RoomPlayer("ws://192.168.1.20:6370/v1/room-audio/k_sat", "k_sat", lambda: "t",
                       sd=SimpleNamespace(), clock=lambda: 20_000.0)

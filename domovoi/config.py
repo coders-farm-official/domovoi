@@ -699,6 +699,21 @@ class Settings(BaseSettings):
             return ADMIN_RELOAD_WINDOW_MAX_MIN
         return minutes
 
+    # The port the core serves on (`python -m domovoi.main` runs uvicorn
+    # there, on every interface). Not a dashboard setting: satellites,
+    # phones, the web process and the installers all expect 6370. A second
+    # core on one machine (a test or development run) sets CORE_PORT; the
+    # URLs the core hands out for itself, such as the player relay a
+    # room's music player fetches (domovoi/player_route.py), follow it.
+    core_port: int = 6370
+
+    @field_validator("core_port")
+    @classmethod
+    def _core_port_in_range(cls, v: int) -> int:
+        if not 0 < v < 65536:
+            raise ValueError(f"core_port must be 1-65535, got {v}")
+        return v
+
     # ─── WebSocket keep-alives ─────────────────────────────────────────
     # Without periodic pings, a Pi's WS can go silently dead under flaky
     # wifi — the core believes the session is alive (it's still

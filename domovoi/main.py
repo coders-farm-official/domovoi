@@ -547,7 +547,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The household's published wake word (domovoi/wake_default.py): a copy
     # that doesn't match its pin is dropped before any room can be served
     # it, and a new install fetches it now (the internet gate permitting),
-    # then gives it to rooms that connected while it was missing.
+    # then gives it to rooms that connected while it was missing. The room
+    # map it gives to must exist first: on a fast boot the fetch finished
+    # before the map was made further down, and the rooms waiting for the
+    # word got it only at their next hello. Room → live StreamSession; the
+    # note above `bind_active_sessions` below says who else uses it.
+    app.state.active_sessions = {}
     app.state.wake_default_task = asyncio.create_task(
         _wake_default_boot(), name="wake-default-boot")
 
@@ -705,8 +710,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the second connect wins and the first becomes unreachable for
     # broadcasts (still functional for its own request/response).
     # Must be initialized BEFORE the timer watcher starts ticking,
-    # otherwise the first reminder dispatch race-loses on AttributeError.
-    app.state.active_sessions = {}
+    # otherwise the first reminder dispatch race-loses on AttributeError,
+    # and before the wake-default boot task: made above, where that task
+    # is created (`app.state.active_sessions = {}`), and kept from there.
     # Bind the SDK speech plane to the live session map (SDK 1.1):
     # sdk.speech.announce rides the same StreamSession.announce fan-out
     # as /v1/admin/announce and the timers. Local import — this module's
@@ -4738,7 +4744,9 @@ async def _wake_default_boot() -> None:
             ok, msg = await wake_default.ensure_published(slug, force=True)
             log.info("wake default: %s", msg)
             if ok:
-                await wake_default.give_pending(app.state.active_sessions)
+                # Read when the word has arrived, not when the task began.
+                sessions = getattr(app.state, "active_sessions", None)
+                await wake_default.give_pending(sessions if sessions is not None else {})
     except Exception as e:  # noqa: BLE001 - never stops the core starting
         log.warning("wake default: start-up check failed: %s", e)
 
@@ -11240,7 +11248,7 @@ def main() -> None:
         uvicorn.run(
             "domovoi.main:app",
             host="0.0.0.0",
-            port=6370,
+            port=settings.core_port,
             log_level=settings.log_level.lower(),
             # Once shutdown begins, requests and sockets still open after
             # this are cancelled and the lifespan teardown runs. Without it

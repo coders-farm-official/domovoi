@@ -5,7 +5,8 @@ the core hands it a URL on the core itself (the player relay,
 ``domovoi/player_relay.py``), two things have to be right on every host:
 
 * **the address the player dials.** The core listens on every interface
-  (port 6370), and on a Linux server, inside the Windows installer's WSL
+  (its ``core_port`` setting, 6370 unless a second core on the machine set
+  ``CORE_PORT``), and on a Linux server, inside the Windows installer's WSL
   distro and inside the Mac installer's Lima VM the Docker engine runs on
   the same Linux system as the core. So the player dials its own network's
   gateway: the bridge address of that same system, reachable from the
@@ -30,12 +31,13 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 log = logging.getLogger(__name__)
 
-#: The core's HTTP port (``domovoi.main``: uvicorn on every interface).
+#: The core's HTTP port by default (``domovoi.main``: uvicorn on every
+#: interface, at ``settings.core_port``).
 CORE_PORT = 6370
 
 #: Host kinds whose Docker engine shares the core's Linux system.
@@ -43,6 +45,18 @@ SAME_SYSTEM_KINDS = ("linux", "wsl", "mac")
 #: What a Docker Desktop container dials to reach its host.
 DOCKER_DESKTOP_HOST = "host.docker.internal"
 _LOOPBACK = "127.0.0.1"
+
+
+def core_port() -> int:
+    """The port this core serves on (``settings.core_port``), which is
+    where its player relay is: a hard-coded 6370 handed a core on any other
+    port URLs that reached a different core, or nothing."""
+    from domovoi.config import settings
+
+    try:
+        return int(settings.core_port)
+    except (AttributeError, TypeError, ValueError):
+        return CORE_PORT
 
 
 @dataclass(frozen=True)
@@ -53,7 +67,7 @@ class PlayerRoute:
 
     host: str
     peer: str
-    port: int = CORE_PORT
+    port: int = field(default_factory=core_port)
 
     def url(self, path: str) -> str:
         """``http://host:port/path`` (an IPv6 host bracketed)."""

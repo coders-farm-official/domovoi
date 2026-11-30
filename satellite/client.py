@@ -3454,17 +3454,90 @@ class Satellite(pc_engine.SpareDeviceEngine):
     def _music_holds_ring(self) -> bool:
         """Whether the ring at rest should show music: a stream playing, or
         one this satellite is still trying to play (`_music_run` lives
-        through `_supervise_music`'s retry gap, when no mpg123 runs). The
-        room player counts while its output is open — which, briefly, also
-        covers a spoken answer; the next hand-back settles it. False when
-        it can't tell."""
+        through `_supervise_music`'s retry gap, when no mpg123 runs), or
+        the room player's music (`RoomPlayer.music_playing`: audio queued
+        past the end of any spoken sound, so an answer alone on the synced
+        playout is not music; while one still plays it can't tell, and
+        `_settle_ring` asks again once it has ended). Before the room
+        player can tell (a fresh connection), its output being open
+        counts. False when it can't tell."""
         try:
             with self._music_lock:
                 if self._music_run is not None:
                     return True
-            return self._is_music_playing()
+                if self._music_proc is not None and self._music_proc.poll() is None:
+                    return True
+            rp = getattr(self, "_room_player", None)
+            if rp is None:
+                return False
+            music = rp.music_playing() if hasattr(rp, "music_playing") else None
+            return bool(rp.playing) if music is None else bool(music)
         except Exception:  # noqa: BLE001 — a ring decision, never fatal
             return False
+
+    def _ring_at_rest(self) -> str:
+        """The ring's resting state now: "music" while the music holds the
+        ring (`_music_holds_ring`), "idle" otherwise."""
+        return "music" if self._music_holds_ring() else "idle"
+
+    #: How often the ring's re-check polls for the room's spoken answer to
+    #: end, how long after it ends it looks, and the most it waits.
+    RING_RECHECK_POLL_SEC = 0.1
+    RING_RECHECK_SETTLE_SEC = 0.2
+    RING_RECHECK_MAX_SEC = 180.0
+
+    def _settle_ring(self) -> None:
+        """End of a turn (a reply played out, an answer with no speech, an
+        error, a turn given up on): back to the resting state, unless the
+        next capture already shows "listening". Every end-of-turn path goes
+        through here: going straight to "idle" turned the ring off over the
+        room's music after "what time is it" said over it (SAT-21).
+
+        An answer on the room's synced playout is often still playing when
+        its turn ends (the core streams it faster than it plays), and music
+        under it can't be told from the answer until the answer is over:
+        the ring is looked at again then (`_recheck_ring_after_room_speech`)."""
+        self._leds.set_state_unless("listening", self._ring_at_rest())
+        self._recheck_ring_after_room_speech()
+
+    def _rest_ring(self) -> None:
+        """`_settle_ring` for a path that owns the ring outright (the mic
+        thread giving up on a follow-up, a call or a chat ending): the
+        resting state even over "listening"."""
+        self._leds.set_state(self._ring_at_rest())
+        self._recheck_ring_after_room_speech()
+
+    def _recheck_ring_after_room_speech(self) -> None:
+        """While the room's synced playout is speaking, wait for it to end
+        and then match the resting ring (idle or music) to the room's
+        player. Only the resting states are touched, so a turn begun
+        meanwhile keeps its ring; a newer end of turn replaces this wait."""
+        rp = getattr(self, "_room_player", None)
+        if rp is None or not self._room_speech_playing():
+            return
+        gen = self._ring_recheck_gen = getattr(self, "_ring_recheck_gen", 0) + 1
+
+        def wait() -> None:
+            deadline = time.monotonic() + self.RING_RECHECK_MAX_SEC
+            while self._room_speech_playing():
+                if (self.shutdown_event.wait(self.RING_RECHECK_POLL_SEC)
+                        or self._ring_recheck_gen != gen
+                        or time.monotonic() > deadline):
+                    return
+            if self.shutdown_event.wait(self.RING_RECHECK_SETTLE_SEC):
+                return
+            if self._ring_recheck_gen == gen:
+                self._match_resting_ring()
+
+        threading.Thread(target=wait, daemon=True, name="ring-recheck").start()
+
+    def _match_resting_ring(self) -> None:
+        """A resting ring (idle or music) matched to the player; any other
+        state is left to its owner."""
+        if self._music_holds_ring():
+            self._leds.set_state_if("idle", "music")
+        else:
+            self._leds.set_state_if("music", "idle")
 
     def _repaint_ring(self) -> None:
         """Repaint the ring when it is handed back (a session accepted, the
@@ -3475,10 +3548,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         room stayed dark while its music played. Only the resting states
         (idle, music) are judged; anything else (a call, a turn) is left to
         its owner."""
-        if self._music_holds_ring():
-            self._leds.set_state_if("idle", "music")
-        else:
-            self._leds.set_state_if("music", "idle")
+        self._match_resting_ring()
         self._leds.resync()
 
     def _is_music_playing(self) -> bool:
@@ -3965,7 +4035,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 if pending == "listening":
                     self._leds.set_state("listening")
                 else:
-                    self._leds.set_state_unless("listening", "idle")
+                    self._settle_ring()
                 self.response_done.set()
 
         def open_stream(src_sr: int) -> bool:
@@ -6274,7 +6344,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         finally:
             # Drop back to the appropriate idle state — _wait_for_wake
             # caller will set "listening" again on the next attempt.
-            self._leds.set_state_unless("listening", "idle")
+            self._settle_ring()
 
     def _deferred_pi_action(self, action: str, arg: str | None = None) -> None:
         """Wait for TTS playback to drain, then run the requested
@@ -7423,7 +7493,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             capture_dbfs, self.cfg.noise_gate_dbfs,
                         ),
                     )
-                    self._leds.set_state("idle")
+                    self._rest_ring()
                     return False
         if self.shutdown_event.is_set():
             exit_reason = "shutdown"
@@ -7560,7 +7630,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 "at the source, returning to wake-word listen without "
                 "waiting for a reply"
             )
-            self._leds.set_state("idle")
+            self._rest_ring()
         return delivered
 
     # ── The reply deadline ([listen] response_deadline_sec) ──────────────
@@ -7698,7 +7768,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         else:
             self._leds.set_state("error")
             self.shutdown_event.wait(REPLY_DEADLINE_ERROR_HOLD_SEC)
-        self._leds.set_state_unless("listening", "idle")
+        self._settle_ring()
         self.response_done.set()
         # Whatever the mic heard meanwhile (the clip's own sound most of
         # all) must not prime the wake word.
@@ -8047,7 +8117,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # the ALSA card once the queue empties (the chime + any sub-100 ms
         # relay tail). The server sends a fresh music_start after this if
         # the room had music suppressed, so we don't resume it here.
-        self._leds.set_state("idle")
+        self._rest_ring()
 
     # ── Conversational chat mode (Feature #8) ─────────────────────────────
 
@@ -8121,7 +8191,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             return
         log.info("conversational chat mode ended (reason=%s)", payload.get("reason"))
         self.chat_active.clear()
-        self._leds.set_state("idle")
+        self._rest_ring()
 
     def _chat_loop(self, oww) -> None:
         """Mic-thread loop for a conversational chat session (Feature #8).
@@ -8693,7 +8763,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                          self._owner_claim)
                 self._owner_claim = None
                 self._pre_wake_dbfs = None
-                self._leds.set_state("idle")
+                self._rest_ring()
                 continue
             self._begin_utterance("wake_word")
             prefix: list[bytes] = []
@@ -9215,7 +9285,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 else:
                     # If the mic thread already moved us to "listening" via
                     # barge-in, don't downgrade — the next capture is in progress.
-                    self._leds.set_state_unless("listening", "idle")
+                    self._settle_ring()
                 self.response_done.set()
             # Pi-local side-effect requested by the server (e.g.
             # WifiHandler asked us to reassociate after speaking
@@ -9465,14 +9535,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # response_end that's never coming. Mirror what response_end
             # does: drain the playback queue, clear playback state, set
             # response_done so `_await_response_with_barge` returns, and
-            # park the LED in "idle" rather than leaving it red. The LED
+            # park the LED at rest (idle, or music while it plays) rather
+            # than leaving it red. The LED
             # transition lets the next wake-word capture flip it back to
             # "listening" cleanly.
             self.stop_playback.set()
             self._drain_playback_q()
             self.playback_active.clear()
             self._post_playback_state = None
-            self._leds.set_state_unless("listening", "idle")
+            self._settle_ring()
             self.response_done.set()
         elif t == "upgrade":
             # The server asked this satellite to self-upgrade (Feature 10):
