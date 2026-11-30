@@ -268,6 +268,10 @@ class Hub:
         self.rooms: dict[str, Room] = {}
         self.seat_of: dict[str, str] = {}      # player id → room code ("@house|code": a friend's table)
         self.keys: dict[str, str] = {}         # our player id → hash of their key (R7-PLG-4)
+        # By-mail tables put aside after failing (their saved rows are kept):
+        # code → {"host", "source"}; they still count toward the table limits
+        # and their codes aren't handed out again until a restart reloads them.
+        self.paused: dict[str, dict] = {}
         self._ids = itertools.count(1)
         self.link: Any = None                  # Play Online (link/link.py), when Friend Houses is there
 
@@ -486,7 +490,7 @@ class Hub:
     def _new_code(self) -> str:
         for _ in range(CODE_TRIES):
             code = "".join(self.rng.choice(CODE_ALPHABET) for _ in range(4))
-            if code not in self.rooms:
+            if code not in self.rooms and code not in self.paused:   # a paused table's row still has its code
                 return code
         raise GameError("there are too many tables right now; try again later")
 
@@ -531,17 +535,18 @@ class Hub:
         # A live table the player sits at is left by the create: it doesn't count.
         here = self.seat_of.get(pid, "")
         leaving = 1 if here in self.rooms and self.rooms[here].mode == "live" else 0
-        if len(self.rooms) - leaving >= ROOMS_MAX:
+        if len(self.rooms) + len(self.paused) - leaving >= ROOMS_MAX:
             raise GameError("there are too many tables right now; try again later")
         if mode != "mail":
             return
-        mine = [r for r in self.rooms.values()
+        mine = [(r.host, r.source) for r in self.rooms.values()
                 if r.mode == "mail" and r.state != "finished" and pid not in r.resigned
                 and (r.host == pid or (source is not None and r.source == source))]
-        if sum(1 for r in mine if r.host == pid) >= MAIL_TABLES_PER_PLAYER:
+        mine += [(p["host"], p["source"]) for p in self.paused.values()]       # paused tables still count
+        if sum(1 for host, _ in mine if host == pid) >= MAIL_TABLES_PER_PLAYER:
             raise GameError(f"you already have {MAIL_TABLES_PER_PLAYER} by-mail tables going; "
                             "finish or leave one first")
-        if source is not None and sum(1 for r in mine if r.source == source) >= MAIL_TABLES_PER_SOURCE:
+        if source is not None and sum(1 for _, src in mine if src == source) >= MAIL_TABLES_PER_SOURCE:
             raise GameError("this device already has a lot of by-mail tables going; "
                             "finish or leave one first")
 
@@ -995,6 +1000,7 @@ class Hub:
             log.warning("games: pausing by-mail table %s: its tick failed %d times in a row",
                         room.code, room.tick_fails)
             self._unload_room(room)
+            self.paused[room.code] = {"host": room.host, "source": room.source}
             message = f"This {room.game.name} game hit a problem and is paused until Domovoi is updated"
         else:
             log.warning("games: closing table %s: its tick failed %d times in a row", room.code, room.tick_fails)

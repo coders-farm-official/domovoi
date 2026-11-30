@@ -442,6 +442,12 @@ class Link:
     def _remote_act(self, house: str, code: str, player: str, payload: dict) -> None:
         rid = remote_id(house, player)
         room = self.hub.rooms.get(code)
+        if room is None and code in self.hub.paused:
+            # Kept here, just not running: the friend's house keeps it too.
+            self.send(house, {"t": "error", "room": code, "player": player,
+                              "message": "that game is paused at the host's house until it is updated"},
+                      ttl=TTL_MAIL)
+            return
         if room is None or rid not in room.seats:
             self.send(house, {"t": "bye", "room": code, "reason": "gone"})
             return

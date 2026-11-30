@@ -259,3 +259,39 @@ def test_a_restored_table_without_its_info_asks_the_host_again(monkeypatch) -> N
     sent.clear()
     link.restore_guest(HOUSE, "GHJK", {"mode": "mail", "players": ["p-alex-0001"], "info": _info("spades", "cards")})
     assert sent == []
+
+
+def test_paused_tables_still_count_toward_the_limits_and_keep_their_codes(monkeypatch) -> None:
+    from domovoi_plugin_games import hub as hubmod
+
+    h = make_hub()
+    conn = h.connect(source="192.168.1.50")
+    h.receive(conn, {"t": "hello", "profile": {"id": "p-alex-0001", "name": "Alex"}, "key": "key-of-p-alex-0001"})
+    for n in range(hubmod.MAIL_TABLES_PER_PLAYER):
+        room = _failing_room(h, f"Q{n:03d}"[:4], "mail")
+        room.source = "192.168.1.50"
+    for _ in range(hubmod.TICK_FAILS_MAX):
+        h.tick()
+    assert not h.rooms and len(h.paused) == hubmod.MAIL_TABLES_PER_PLAYER
+    while not conn.outbox.empty():
+        conn.outbox.get_nowait()
+    h.receive(conn, {"t": "create", "game": "spades", "mode": "mail"})
+    assert not h.rooms                                   # the paused ones still count
+    h2 = make_hub()
+    h2.paused = {"BBBB": {"host": "x", "source": None}}
+    monkeypatch.setattr(hubmod, "CODE_ALPHABET", "B")
+    import pytest
+
+    with pytest.raises(hubmod.GameError):
+        h2._new_code()                                   # BBBB is a paused table's code
+
+
+def test_a_friends_move_for_a_paused_table_is_told_paused_not_gone(monkeypatch) -> None:
+    h, link = _guest()
+    sent = []
+    monkeypatch.setattr(link, "send", lambda house, msg, **kw: sent.append(msg))
+    h.paused["BBBB"] = {"host": "p-alex-0001", "source": None}
+    link._remote_act(HOUSE, "BBBB", "p-sam-00001", {"card": "AS"})
+    assert sent and sent[-1]["t"] == "error" and "paused" in sent[-1]["message"]
+    link._remote_act(HOUSE, "CCCC", "p-sam-00001", {"card": "AS"})
+    assert sent[-1] == {"t": "bye", "room": "CCCC", "reason": "gone"}
