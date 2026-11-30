@@ -110,13 +110,20 @@ class ArtiTransport internal constructor(
      *  with: a new enrolment for the same onion (a new key) starts it again. */
     @Volatile private var runningFor: String? = null
 
-    /** [stopsAsked] when the running Tor started, with no stop in flight. */
+    /** [stopsAsked] when the [open] that started the running Tor began
+     *  (no stop in flight then, and none asked before it was up). */
     private var runningSince = 0L
 
     override suspend fun open(e: AwayEnrolment): AwayStream = withContext(Dispatchers.IO) {
+        // Every check below is against this one reading: a stop asked (and
+        // even sent) after it, before the start or the open, still counts.
         val asked = stopsAsked.get()
+        // A stop already on its way (asked, its library call maybe still to
+        // come) would end whatever this starts or opens: begin nothing.
+        if (stopsSent.get() != asked) throw TorStopped()
         val fd = synchronized(lock) {
-            if (runningFor != startKey(e)) startFor(e)
+            if (runningFor != startKey(e)) startFor(e, asked)
+            if (stopsAsked.get() != asked) throw TorStopped()
             native.open(e.onion, e.port)
         }
         if (stopsAsked.get() != asked) {
@@ -146,8 +153,8 @@ class ArtiTransport internal constructor(
     private fun startKey(e: AwayEnrolment): String =
         e.onionHost + ":" + AwayWire.sha256Hex(e.torPrivateBytes()).take(16)
 
-    /** Under [lock]. */
-    private fun startFor(e: AwayEnrolment) {
+    /** Under [lock]. [asked]: [stopsAsked] when the [open] asking began. */
+    private fun startFor(e: AwayEnrolment, asked: Long) {
         stopNative()
         private0700(root); private0700(state); private0700(cache)
         auth.deleteRecursively()
@@ -159,20 +166,19 @@ class ArtiTransport internal constructor(
         key.writeText(AwayKeys.authPrivateLine(e.onionHost, e.torPrivateBytes()) + "\n")
         Log.i(TAG, "starting Tor for away chat")
         val started = System.nanoTime()
-        // A stop already on its way (asked, its library call maybe still to
-        // come) would end this start whenever it lands: don't begin one.
-        val since = stopsAsked.get()
-        val inFlight = stopsSent.get() != since
+        // A stop asked since the open began (it may have been sent already
+        // and found nothing running): don't begin a start it was meant to end.
+        val overtaken = stopsAsked.get() != asked
         // Arti checks that only this app can write its folders, up the whole
         // path; the system's folders above the app's own fail that on
         // Android, so the check stops at filesDir (everything under it is
         // still checked; native/domovoi-tor/src/lib.rs says the same).
-        val r = if (inFlight) ArtiTor.ERR_STOPPED
+        val r = if (overtaken) ArtiTor.ERR_STOPPED
         else native.start(state.absolutePath, cache.absolutePath, auth.absolutePath, root.parentFile?.absolutePath)
         // 0 is the only "started": any other code (an error, or stopped
         // while starting) is a Tor that isn't running. A stop asked while it
         // started may have landed just after: not running either.
-        if (r != 0 || stopsAsked.get() != since) {
+        if (r != 0 || stopsAsked.get() != asked) {
             val why = AwayText.scrub(native.lastError())
             auth.deleteRecursively()
             runCatching { native.stop() }
@@ -182,7 +188,7 @@ class ArtiTransport internal constructor(
         }
         Log.i(TAG, "Tor ready in ${(System.nanoTime() - started) / 1_000_000} ms")
         runningFor = startKey(e)
-        runningSince = since
+        runningSince = asked
     }
 
     private fun private0700(dir: File) {

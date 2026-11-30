@@ -177,13 +177,17 @@ class AwaySessionTest {
     class Tor(private val house: FakeHouse, private val startMs: Long = 0, private val stopMs: Long = 0) : AwayTransport {
         @Volatile var running = false
         val stops = AtomicInteger()
+        /** "open" (once Tor is up) and "stop", in order. */
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
         override suspend fun open(e: AwayEnrolment): AwayStream = withContext(Dispatchers.IO) {
             Thread.sleep(startMs)
             running = true
+            events += "open"
             house.stream()
         }
         override fun stop() {
             running = false
+            events += "stop"
             stops.incrementAndGet()
             Thread.sleep(stopMs)
         }
@@ -243,6 +247,51 @@ class AwaySessionTest {
             assertTrue(t.running)
             s.stopNow().join()
             assertFalse(t.running)
+        }
+    }
+
+    @Test fun aHardStopQueuedWhileAConnectionWaitsIsNeverLost() = runBlocking {
+        // A server switch (or an unpair, or the household lock) queued while
+        // a connection waits behind an earlier stop: both resume from the
+        // same wait. The chat is still open, so only the hard stop says the
+        // connection is stale; it must not connect to the house just left.
+        FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+            val t = Tor(house, startMs = 100, stopMs = 400)
+            val s = AwaySession(t, { enrolment(house) }, "1.5.0", scope)
+            s.acquire()
+            s.connection()
+            s.stopNow() // a stop that takes a while
+            val next = async(Dispatchers.IO) { runCatching { s.connection() } } // waits for it
+            delay(50)
+            s.stopNow() // the hard stop, queued behind the first
+            val r = withTimeout(5_000) { next.await() }
+            assertTrue("kept a connection a hard stop overtook: $r", r.exceptionOrNull() is AwayDropped)
+            delay(1_000) // every queued stop has run
+            assertFalse("Tor left running after the hard stop", t.running)
+            assertEquals("a stop after the last open", "stop", t.events.last())
+            assertEquals(AwayLink.Idle, s.link.value)
+        }
+    }
+
+    @Test fun aHardStopDuringTheOpenStopsWhatItOpened() = runBlocking {
+        // The hard stop ends before Tor is up (it found nothing to stop):
+        // what the connection then opened is stopped, not kept.
+        FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+            val t = Tor(house, startMs = 300)
+            val s = AwaySession(t, { enrolment(house) }, "1.5.0", scope)
+            s.acquire()
+            val next = async(Dispatchers.IO) { runCatching { s.connection() } }
+            delay(100)
+            s.stopNow().join() // done while the open is still on its way
+            val r = withTimeout(5_000) { next.await() }
+            assertTrue("kept a connection a hard stop overtook: $r", r.exceptionOrNull() is AwayDropped)
+            delay(500)
+            assertFalse("Tor left running after the hard stop", t.running)
+            assertEquals(listOf("stop", "open", "stop"), t.events.toList())
+            // The chat is still open: the next request connects afresh.
+            val conn = withTimeout(5_000) { s.connection() }
+            assertTrue(conn.isOpen)
+            s.stopNow().join()
         }
     }
 

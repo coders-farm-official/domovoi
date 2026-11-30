@@ -67,6 +67,12 @@ class AwaySession(
      *  connection waits for it, so an old stop never ends a new Tor. */
     @Volatile private var stopping: Job? = null
 
+    /** Hard stops so far ([stopNow]: a server switch, an unpair, the
+     *  household lock), under this object's monitor with [current]. A
+     *  connection that one overtook is never kept: it may be to the house
+     *  the person just left. */
+    private var hardStops = 0L
+
     val client = AwayClient(heardAiOff = { noteAiOff(it.off, it.notice) }) { connection() }
 
     private val _aiOff = MutableStateFlow(false)
@@ -162,6 +168,7 @@ class AwaySession(
     private fun stopNow(unlessInUse: Boolean): Job {
         val conn: AwayConnection?
         synchronized(this) {
+            if (!unlessInUse) hardStops++
             stopJob?.cancel()
             stopJob = null
             conn = current
@@ -199,6 +206,10 @@ class AwaySession(
     suspend fun connection(): AwayConnection = lock.withLock {
         current?.takeIf { it.isOpen }?.let { return it }
         if (!inUse) throw AwayDropped(null)
+        // Before the enrolment is read: a hard stop after this point may
+        // have ended (or never seen) what this connection is about to start.
+        val since = synchronized(this) { hardStops }
+        fun overtaken() = synchronized(this) { hardStops != since }
         val e = enrolment() ?: run {
             _link.value = AwayLink.Failed(AwayText.NOT_SET_UP)
             throw AwayDropped("revoked")
@@ -207,9 +218,11 @@ class AwaySession(
         _link.value = AwayLink.Connecting(starting)
         stopping?.join()
         // R7-TOR-4: the chat may have closed while an earlier stop ran, and
-        // its own grace stop, queued behind that one, found nothing to stop.
-        // Starting Tor now would leave it running with nobody to stop it.
-        if (!inUse) {
+        // its own grace stop, queued behind that one, found nothing to stop;
+        // or a hard stop (queued behind the same one) already ran. Starting
+        // Tor now would leave it running with nobody to stop it, or for the
+        // enrolment the person just left.
+        if (!inUse || overtaken()) {
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
             throw AwayDropped(null)
         }
@@ -219,8 +232,10 @@ class AwaySession(
                 opener(stream, e)
             } catch (x: Throwable) {
                 // Tor may be up though the handshake failed: with the chat
-                // closed meanwhile, nobody else would stop it (R7-TOR-4).
-                if (!inUse) queueStop(null, unlessInUse = true)
+                // closed meanwhile, or a hard stop already done, nobody else
+                // would stop it (R7-TOR-4).
+                if (overtaken()) queueStop(null, unlessInUse = false)
+                else if (!inUse) queueStop(null, unlessInUse = true)
                 throw x
             }
         } catch (x: AwaySilence) {
@@ -251,23 +266,33 @@ class AwaySession(
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         }
-        // Again once Tor is up: a chat that closed while it started (its
-        // grace stop may have come and gone meanwhile) stops it here. A
-        // stopIf, so a chat that comes straight back keeps it.
-        if (!inUse) {
+        // Again once Tor is up, and kept only in the same breath as the
+        // check (stopNow takes [current] under the same monitor). A hard
+        // stop meanwhile: this Tor and connection may be for the enrolment
+        // just left, so both stop, whatever the chat does. A chat that closed
+        // while Tor started (its grace stop may have come and gone): a
+        // stopIf, so a chat that comes straight back keeps Tor.
+        val kept = synchronized(this) {
+            when {
+                hardStops != since -> false.also { queueStop(conn, unlessInUse = false) }
+                users == 0 -> false.also { queueStop(conn, unlessInUse = true) }
+                else -> true.also {
+                    current = conn
+                    _link.value = AwayLink.Connected
+                }
+            }
+        }
+        if (!kept) {
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
-            queueStop(conn, unlessInUse = true)
             throw AwayDropped(null)
         }
-        current = conn
-        _link.value = AwayLink.Connected
         if (starting) {
             _readyAt.value = null
             runCatching { onReady() }
         }
         scope.launch {
             val c = conn.closed.first { it != null } ?: return@launch
-            if (current === conn) current = null
+            synchronized(this@AwaySession) { if (current === conn) current = null }
             when (c.code) {
                 "revoked", "away_off" -> {
                     onSilence(c.code)

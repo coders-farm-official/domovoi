@@ -65,8 +65,16 @@ class ArtiTransportTest {
             return if (holdUntilStopped()) ArtiTor.ERR_STOPPED else openResult
         }
 
+        /** Runs once, inside the next library stop (the one a start makes
+         *  first, under the transport's lock, before the key file). */
+        @Volatile var onNextStop: (() -> Unit)? = null
+
         override fun stop() {
             stops.incrementAndGet()
+            onNextStop?.let { hook ->
+                onNextStop = null
+                hook()
+            }
         }
 
         override fun lastError(): String? = null
@@ -141,5 +149,34 @@ class ArtiTransportTest {
         assertTrue(tor.stops.get() > stopsBefore)
         assertEquals(emptyList<String>(), authFiles(root))
         assertFalse(File(root, "auth/${e.onionHost}.auth_private").exists())
+    }
+
+    @Test fun aStopAskedAndSentAfterAnOpenBeganStartsNothing() = runBlocking {
+        // A stop that comes and goes after open() began but before its start
+        // found nothing running; the start it was meant to end must not run.
+        val root = tmp.newFolder("away-tor")
+        val tor = FakeTor()
+        val t = ArtiTransport(root, tor)
+        val stopper = arrayOfNulls<Thread>(1)
+        tor.onNextStop = {
+            // Inside open(), under its lock, before the start: a stop from
+            // elsewhere is asked and its library call goes out (its
+            // bookkeeping then waits for the lock).
+            val before = tor.stops.get()
+            stopper[0] = Thread { t.stop() }.also { it.start() }
+            val until = System.nanoTime() + 5_000_000_000L
+            while (tor.stops.get() == before && System.nanoTime() < until) Thread.sleep(2)
+            Thread.sleep(50) // and counted as sent
+        }
+        val r = withContext(Dispatchers.IO) { runCatching { t.open(enrolment()) } }
+        assertTrue("an open a stop overtook is quiet: $r", r.exceptionOrNull() is TorStopped)
+        assertEquals("Tor started after the stop that was meant to end it", 0, tor.starts.get())
+        stopper[0]!!.join(5_000)
+        assertFalse(stopper[0]!!.isAlive)
+        assertEquals(emptyList<String>(), authFiles(root))
+        // Nothing stale is left: the next open starts Tor.
+        val again = runCatching { t.open(enrolment()) }
+        assertTrue("$again", again.exceptionOrNull() is OnionRefused)
+        assertEquals(1, tor.starts.get())
     }
 }
