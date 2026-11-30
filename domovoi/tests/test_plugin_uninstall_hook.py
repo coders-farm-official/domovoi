@@ -838,19 +838,39 @@ async def test_a_disabled_plugin_whose_code_never_ran_gets_no_cleanup(
     assert not plugin_dir.exists()
 
 
-async def test_a_load_in_this_process_counts_as_having_run(runtime) -> None:
-    """Enabled, then disabled, in this process: its code has run, even
-    before the registry row records it."""
+async def test_only_the_registry_record_counts_as_having_run(runtime) -> None:
+    """R7F-PLUGRUN-2: the dashboard's dialog reads the registry row only, so
+    the core does too. Loaded in this process but with no record on the row
+    (a failed upgrade's rollback, a record that failed to write): the
+    dialog says no code runs, and none does."""
     slug = _slug("ranhere")
     plugin_dir = _make_plugin(runtime["installed"], slug)
     await _load(plugin_dir)
     await LOADER.unload_plugin(slug)               # disabled
     runtime["row"] = _row_for(plugin_dir, enabled=False, ran=False)
+    log_before = runtime["log"]()
 
     out = await installer.uninstall_plugin(slug, data="keep")
 
-    assert out["cleanup"] == {"ok": True, "error": None, "skipped": False}
-    assert runtime["log"]()[-2:] == ["register cleanup_only=True", "hook keep files=True"]
+    assert out["cleanup"]["skipped"] is True and out["cleanup"]["error"] == "it never ran"
+    assert runtime["log"]() == log_before
+
+
+async def test_files_of_another_version_than_ran_are_never_loaded_for_cleanup(runtime) -> None:
+    """R7F-PLUGRUN-1: the row says 1.0.0 ran, but the files on disk are
+    another version (pulled before the restart that syncs the row): their
+    code never ran here, so the cleanup-only load is refused."""
+    slug = _slug("otherfiles")
+    plugin_dir = _make_plugin(runtime["installed"], slug)
+    import dataclasses
+
+    row = _row_for(plugin_dir, enabled=False, ran=True)
+    runtime["row"] = dataclasses.replace(row, ran_version="0.9.0", version="0.9.0")
+
+    out = await installer.uninstall_plugin(slug, data="keep")
+
+    assert out["cleanup"]["skipped"] is True and out["cleanup"]["error"] == "it never ran"
+    assert "register cleanup_only=True" not in runtime["log"]()
 
 
 async def test_a_successful_load_records_the_version_that_ran(tmp_path, monkeypatch) -> None:
@@ -1019,3 +1039,7 @@ def test_the_dialog_offers_removal_without_running_the_code() -> None:
     assert "Remove without running its code" in body
     assert "body.cleanup = 'skip'" in body
     assert "notes.has_run" in body
+    # R7F-PLUGRUN-2: an enabled plugin that isn't loaded (its load failed)
+    # is worded like a disabled one: its code would be loaded just for this.
+    assert "['ok', 'degraded'].includes(plugin.status)" in body
+    assert "isn't running." in body

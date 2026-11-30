@@ -729,6 +729,7 @@ class PluginLoader:
         install_dir: Path,
         load_error: str | None = None,
         has_run: bool = False,
+        ran_version: str | None = None,
     ) -> UninstallCleanup | None:
         """Run ``slug``'s uninstall hook (SDK 1.22) and, when it is loaded,
         unload it. None when the plugin has no hook: nothing of it runs and
@@ -775,7 +776,7 @@ class PluginLoader:
                 "plugin %s uninstall cleanup skipped: its code never ran here", slug,
             )
             return UninstallCleanup(error="it never ran", skipped=True)
-        return await self._cleanup_only_hook(slug, data, install_dir)
+        return await self._cleanup_only_hook(slug, data, install_dir, ran_version=ran_version)
 
     def failed_to_load(self, slug: str, load_error: str | None = None) -> bool:
         """Whether ``slug``'s code failed to import or register: in this
@@ -790,7 +791,7 @@ class PluginLoader:
         return text.startswith(_CODE_FAILURE_PREFIXES) or text.endswith(_NO_REGISTER_SUFFIX)
 
     async def _cleanup_only_hook(
-        self, slug: str, data: str, install_dir: Path
+        self, slug: str, data: str, install_dir: Path, *, ran_version: str | None = None,
     ) -> UninstallCleanup:
         """A disabled plugin's uninstall hook: import it (cached if this
         process imported it before), run ``register()`` against a
@@ -808,6 +809,15 @@ class PluginLoader:
             return UninstallCleanup(error="its files could not be read")
         if manifest.slug != slug:
             return UninstallCleanup(error="its files belong to another plugin")
+        if ran_version is not None and manifest.version != ran_version:
+            # The files on disk are not the version whose code ran here (a
+            # bundled plugin's files pulled before the restart that syncs
+            # its row, say): never their first run (R7F-PLUGRUN-1).
+            log.warning(
+                "plugin %s uninstall cleanup skipped: its files are %s, but %s is what ran",
+                slug, manifest.version, ran_version,
+            )
+            return UninstallCleanup(error="it never ran", skipped=True)
 
         try:
             sdk = build_sdk(
@@ -1126,6 +1136,8 @@ class PluginLoader:
                 name=manifest.name, version=manifest.version,
                 domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
                 license=manifest.license, manifest=manifest.raw,
+                # Other code than the zip copy that ran (R7F-PLUGRUN-1).
+                ran_version=None,
             )
         except BaseException:
             if parked is not None and not old_dir.exists():
@@ -1218,6 +1230,12 @@ class PluginLoader:
                 domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
                 license=manifest.license, manifest=manifest.raw,
             )
+            if manifest.raw != (row.manifest or {}) or manifest.version != row.version:
+                # The checkout brought other code: it hasn't run until it
+                # loads (R7F-PLUGRUN-1).
+                fields["ran_version"] = None
+        if "install_dir" in fields:
+            fields["ran_version"] = None
         if fields:
             await reg.update_plugin(slug, **fields)
 

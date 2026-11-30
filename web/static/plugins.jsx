@@ -429,9 +429,11 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
   // uninstall hook (plain text, shown as text), else, for a plugin that
   // runs containers, that uninstalling leaves them running.
   const notes = plugin.uninstall && plugin.uninstall.hook ? plugin.uninstall : null;
-  // A disabled plugin's cleanup is its own code, loaded once just for this;
-  // the core runs it only when this version's code has run here before.
-  const disabled = !plugin.enabled;
+  // A plugin that isn't loaded (disabled, or enabled but its load failed)
+  // has its cleanup code loaded once just for this; the core runs it only
+  // when this version's code has run here before (R7F-PLUGRUN-2).
+  const disabled = !plugin.enabled
+    || (typeof plugin.status === 'string' && !['ok', 'degraded'].includes(plugin.status));
   const cleanupCanRun = !!notes && (!disabled || !!notes.has_run);
   const cleanupWillRun = cleanupCanRun && !skipCleanup;
   const containers = (plugin.containers || []).map((c) => c.name).filter(Boolean);
@@ -479,7 +481,7 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
           </div>
           {cleanupCanRun && disabled && (
             <div style={{ fontSize: 13 }}>
-              {plugin.name} is disabled. Uninstalling runs its cleanup code once
+              {plugin.enabled ? `${plugin.name} isn't running.` : `${plugin.name} is disabled.`} Uninstalling runs its cleanup code once
               (Domovoi loads it just for this), unless you remove it without running its code.
             </div>
           )}

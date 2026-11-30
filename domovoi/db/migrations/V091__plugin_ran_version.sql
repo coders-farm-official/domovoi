@@ -14,11 +14,10 @@
 --                exists. The cleanup-only load runs only when it equals
 --                the row's version.
 --
--- Rows loaded now (enabled, ok or degraded) have run the code they hold;
--- anything else is unknown and stays NULL until its next load.
+-- No backfill: every row starts NULL. An enabled plugin loads at the boot
+-- that applies this and writes its own record then. A status of 'ok' is no
+-- proof of a load (an install or upgrade waiting for its restart is 'ok'
+-- too), so guessing from it could mark code that never ran (security
+-- review R7F-PLUGRUN-1).
 
 ALTER TABLE plugins ADD COLUMN ran_version TEXT;
-
-UPDATE plugins
-   SET ran_version = version
- WHERE enabled AND status IN ('ok', 'degraded');

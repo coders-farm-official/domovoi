@@ -1392,6 +1392,8 @@ async def _confirm_install_locked(
                 install_dir=str(dest), manifest=manifest.raw,
                 pip_report=pip_report, install_source=staged.install_source,
                 source_ref=staged.source_ref, bundled=False, last_error=None,
+                # Other code than the one that ran (R7F-PLUGRUN-1).
+                ran_version=None,
             )
         else:
             await reg.insert_plugin(
@@ -1616,6 +1618,7 @@ async def _revive_bundled(row: Any) -> Any:
         name=manifest.name, version=manifest.version,
         domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
         license=manifest.license, manifest=manifest.raw,
+        ran_version=None,  # the bundled copy's code hasn't run (R7F-PLUGRUN-1)
     )
     log.info("plugin %s: reinstalled the bundled %s", slug, manifest.version)
     if code_imported(slug):
@@ -1760,6 +1763,7 @@ async def _uninstall_plugin_locked(
             install_dir=Path(row.install_dir),
             load_error=getattr(row, "last_error", None) if row.status == "load_error" else None,
             has_run=_has_run(row),
+            ran_version=getattr(row, "ran_version", None),
         )
     except Exception as e:  # noqa: BLE001 — a broken cleanup never blocks removal
         log.warning("uninstall %s: cleanup failed unexpectedly: %s", slug, e, exc_info=True)
@@ -1867,13 +1871,14 @@ _SKIPPED_BY_ADMIN = "you chose to remove it without running its cleanup"
 
 def _has_run(row: Any) -> bool:
     """Whether this version of the plugin's code has loaded on this house
-    before (V091 ``ran_version``, or a load in this process): the uninstall
-    hook's cleanup-only load is never the first time its code runs."""
+    before (V091 ``ran_version``): the uninstall hook's cleanup-only load is
+    never the first time its code runs. The row only, never this process's
+    memory: the dashboard's dialog reads the same row, so what it says
+    (cleanup runs, or not, and whether "skip" is offered) is what the core
+    does (R7F-PLUGRUN-2). A record that failed to write reads as "never
+    ran", the side that runs nothing."""
     version = getattr(row, "version", None)
-    return bool(version) and (
-        getattr(row, "ran_version", None) == version
-        or LOADER.ran_versions.get(row.slug) == version
-    )
+    return bool(version) and getattr(row, "ran_version", None) == version
 
 
 def _declares_uninstall_hook(manifest: dict[str, Any] | None) -> bool:
@@ -2000,6 +2005,10 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
                 source_ref=old_row.source_ref, install_dir=old_row.install_dir,
                 manifest=old_row.manifest, pip_report=old_row.pip_report,
             )
+            # The version put back is the one that ran: keep its record, so
+            # the uninstall dialog and the core agree (R7F-PLUGRUN-2).
+            if getattr(old_row, "ran_version", None):
+                await reg.update_plugin(slug, ran_version=old_row.ran_version)
             # Not while an earlier upgrade waits for its restart: the cached
             # module is older still than the version just put back.
             if old_row.enabled and slug not in LOADER.pending_restart:
