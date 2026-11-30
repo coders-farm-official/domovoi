@@ -53,6 +53,33 @@ def test_the_player_runs_confined_and_not_as_root() -> None:
     assert "--privileged" not in joined and "--network host" not in joined
 
 
+def test_the_player_joins_the_core_s_groups() -> None:
+    """A NAS or USB library the core reads through a group plays in the
+    rooms too: each supplementary group is added (review of bb215d42)."""
+    args = mpd_provisioner.hardening_args("1000:1000", [27, 1001])
+    pairs = [args[i + 1] for i, a in enumerate(args) if a == "--group-add"]
+    assert pairs == ["27", "1001"]
+    assert "--group-add" not in mpd_provisioner.hardening_args("1000:1000")
+
+
+def test_the_groups_are_the_core_s_supplementary_ones(monkeypatch) -> None:
+    import os
+
+    if not hasattr(os, "getgroups"):
+        assert mpd_provisioner.run_groups() == []
+        return
+    monkeypatch.setattr(os, "getgid", lambda: 1000)
+    monkeypatch.setattr(os, "getgroups", lambda: [1000, 27, 1001, 27])
+    assert mpd_provisioner.run_groups() == [27, 1001]
+
+
+def test_the_fingerprint_follows_the_groups(monkeypatch) -> None:
+    monkeypatch.setattr(mpd_provisioner, "run_groups", lambda: [])
+    before = mpd_provisioner.conf_fingerprint()
+    monkeypatch.setattr(mpd_provisioner, "run_groups", lambda: [1001])
+    assert mpd_provisioner.conf_fingerprint() != before
+
+
 def test_the_player_runs_as_the_core_s_own_account() -> None:
     import os
 
@@ -69,6 +96,7 @@ class FakeDocker:
         self.fail_chown = False
         monkeypatch.setattr(mpd_provisioner, "_run_docker", self.run)
         monkeypatch.setattr(mpd_provisioner, "run_user", lambda: "1000:1000")
+        monkeypatch.setattr(mpd_provisioner, "run_groups", lambda: [1001])
 
     async def run(self, *args: str, timeout: float = 60.0):
         self.calls.append(args)
@@ -107,9 +135,10 @@ async def test_the_data_volume_is_handed_over_before_the_player_is_made(monkeypa
     assert "--name" not in chown and "-p" not in chown
     # The player: confined, as that account, with the volume it was handed.
     assert make[:2] == ("run", "-d")
-    for a in mpd_provisioner.hardening_args("1000:1000"):
+    for a in mpd_provisioner.hardening_args("1000:1000", [1001]):
         assert a in make
     assert make[make.index("--user") + 1] == "1000:1000"
+    assert make[make.index("--group-add") + 1] == "1001"
     assert "domovoi-mpd-office-data:/var/lib/mpd" in make
 
 

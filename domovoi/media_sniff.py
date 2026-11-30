@@ -48,13 +48,16 @@ _FIRST_RUN_MARKERS = (
     b"#extm3u", b"#ext-x-", b"#extinf", b"[playlist]", b"ffconcat",
     b"<?xml", b"<!doctype", b"<html", b"<head", b"<body", b"<mpd",
     b"<smil", b"<asx", b"<playlist", b"<compositionplaylist", b"<rss",
-    b"<feed", b"<svg", b"c=in ip", b"dash:profile", b"<script",
+    b"<feed", b"<svg", b"c=in ip", b"dash:profile", b"3gpp:pss:profile:dash1", b"<script",
 )
 # Looked for in every NUL-free run of the window: long enough that random
 # audio bytes don't spell them.
 _ANY_RUN_MARKERS = (
     b"#extm3u", b"#ext-x-", b"[playlist]", b"ffconcat version", b"<?xml",
-    b"<!doctype", b"<compositionplaylist", b"dash:profile", b"c=in ip",
+    b"<!doctype", b"<compositionplaylist", b"c=in ip",
+    # Every profile string libavformat's DASH probe accepts (dashdec.c):
+    # "dash:profile" covers the isoff-* ones; the 3GPP one doesn't contain it.
+    b"dash:profile", b"3gpp:pss:profile:dash1", b"urn:mpeg:dash:schema:mpd",
 )
 
 _V1_BITRATES = {
@@ -87,14 +90,19 @@ def deinterleave_icy(data: bytes, metaint: int) -> bytes:
     return bytes(out)
 
 
-def _id3_end(data: bytes) -> int | None:
-    """Where the leading ID3v2 tags end (0 for none); None when a tag's
-    header is cut off or broken (read more, or refuse)."""
+def _id3_bounds(data: bytes) -> list[int] | None:
+    """Where each leading ID3v2 tag ends, after a 0 for the start:
+    ``[0]`` for none, ``[0, end1, end2]`` for two. None when a tag's header
+    is cut off or broken (read more, or refuse), or when there are more
+    than :data:`_MAX_ID3_TAGS` (refused: nothing real stacks that many)."""
+    bounds = [0]
     pos = 0
-    for _ in range(_MAX_ID3_TAGS):
+    for _ in range(_MAX_ID3_TAGS + 1):
         head = data[pos:pos + 10]
         if len(head) < 3 or head[:3] != b"ID3":
-            return pos
+            return bounds
+        if len(bounds) > _MAX_ID3_TAGS:
+            return None
         if len(head) < 10:
             return None
         size_bytes = head[6:10]
@@ -104,7 +112,15 @@ def _id3_end(data: bytes) -> int | None:
         for b in size_bytes:
             size = (size << 7) | b
         pos += 10 + size + (10 if head[5] & 0x10 else 0)
-    return pos
+        bounds.append(pos)
+    return None
+
+
+def _id3_end(data: bytes) -> int | None:
+    """Where the leading ID3v2 tags end (0 for none); None as for
+    :func:`_id3_bounds`."""
+    bounds = _id3_bounds(data)
+    return bounds[-1] if bounds is not None else None
 
 
 def wanted_bytes(data: bytes) -> int:
@@ -130,10 +146,12 @@ def _runs(window: bytes) -> list[bytes]:
 def manifest_marker(data: bytes) -> bytes | None:
     """The playlist or manifest marker found in ``data``'s probe window, or
     None (module docstring)."""
-    end = _id3_end(data)
-    starts = [0]
-    if end:
-        starts.append(min(end, len(data)))
+    bounds = _id3_bounds(data)
+    end = bounds[-1] if bounds is not None else None
+    # From EVERY tag boundary: libavformat skips only the first tag before
+    # it probes, so a probe can start at a later tag's header, and a header
+    # with no NUL byte runs straight into that tag's body.
+    starts = sorted({min(b, len(data)) for b in (bounds or [0])})
     for s in starts:
         first = data[s:s + MAX_HEAD].split(b"\x00", 1)[0].lower()
         bare = first.lstrip(b"\xef\xbb\xbf \t\r\n")
@@ -142,8 +160,10 @@ def manifest_marker(data: bytes) -> bytes | None:
         for m in _FIRST_RUN_MARKERS:
             if m in first:
                 return m
+    # The rest of the window from where the tags end: words inside ID3
+    # frames (a comment, lyrics) are the tag's, never probed as a format.
     window_end = min(len(data), (end or 0) + PROBE_WINDOW, MAX_HEAD)
-    for run in _runs(data[:window_end]):
+    for run in _runs(data[(end or 0):window_end]):
         for m in _ANY_RUN_MARKERS:
             if m in run:
                 return m

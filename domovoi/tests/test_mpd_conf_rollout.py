@@ -254,8 +254,43 @@ async def test_a_playing_room_is_left_alone_and_done_once_it_stops(monkeypatch, 
     assert mpd_provisioner.conf_pending() == {}
     assert await mpd_provisioner.retry_conf_pending() is None
     msgs = [r.getMessage() for r in caplog.records if "room=office" in r.getMessage()]
-    assert len(msgs) == 2                       # "made again once ...", "made again"
+    # "made again once ...", once an hour "isn't updated yet" (for Health's
+    # recent problems) while it plays, then "made again".
+    assert len(msgs) == 3, msgs
     assert "once it stops playing" in msgs[0]
+    assert "isn't updated yet: it is playing" in msgs[1]
+
+
+async def test_a_room_that_never_goes_quiet_is_made_again_after_the_deadline(
+        monkeypatch, tmp_path, caplog) -> None:
+    """A room that always plays would keep an older mpd.conf (and the
+    player's older run arguments, R7-SUPPLY2-3) for ever: past
+    CONF_DEADLINE_SEC since it was first left for later, the sweeper makes
+    it again while it plays (its music stops once)."""
+    docker = FakeDocker(monkeypatch, tmp_path, label="old", playing=True)
+    await ensure(tmp_path)
+    assert docker.verbs() == [] and "office" in mpd_provisioner.conf_pending()
+    mpd_provisioner._WARNED_AT.pop("conf-wait:office", None)
+    with caplog.at_level(logging.WARNING, logger="domovoi.mpd_provisioner"):
+        assert await mpd_provisioner.retry_conf_pending() is None      # before the deadline
+    # Not silent while it waits: a line for Health's recent problems.
+    assert any("isn't updated yet: it is playing" in r.getMessage() and "6 hour" in r.getMessage()
+               for r in caplog.records)
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC + 1
+    with caplog.at_level(logging.WARNING, logger="domovoi.mpd_provisioner"):
+        assert await mpd_provisioner.retry_conf_pending() == "office"
+    assert docker.verbs() == ["stop", "rm", "run"]
+    assert mpd_provisioner.conf_pending() == {} and mpd_provisioner._conf_pending_since == {}
+    assert any("its music stops once" in r.getMessage() for r in caplog.records)
+
+
+async def test_the_deadline_never_overrides_a_freeze(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label="old", playing=True)
+    await ensure(tmp_path)
+    docker.frozen = "a tamper incident"
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC + 1
+    assert await mpd_provisioner.retry_conf_pending() is None
+    assert docker.verbs() == []
 
 
 async def test_the_sweeper_waits_for_a_minute_of_quiet(monkeypatch, tmp_path) -> None:

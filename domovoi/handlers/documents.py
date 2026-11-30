@@ -309,6 +309,13 @@ class DocumentsHandler(Handler):
     def _reply(self, ctx: Context, text: str, *, ask: bool = False) -> Response:
         return Response(text=text, session_id=ctx.session_id, matched_handler=self.name, expect_followup=ask)
 
+    def _read_reply(self, ctx: Context, text: str, *, ask: bool = False) -> Response:
+        """A reply that reads a document's own words (a letter, a scan's
+        text): the chat model's history keeps a stand-in (R7-FH-1)."""
+        return Response(text=text, session_id=ctx.session_id, matched_handler=self.name,
+                        expect_followup=ask, history_text="I read part of a document aloud.",
+                        outside_text=True)
+
     async def _park(self, ctx: Context, session: AsyncSession, kind: str, prompt: str, *,
                     ttl: float | None = None) -> None:
         """Park a question; its answer is taken for ``ttl`` seconds (review
@@ -402,7 +409,7 @@ class DocumentsHandler(Handler):
         await self._set(session, ctx, LAST_KEY, {"rel": sp.rel, "title": sp.title})
         if sp.is_short():
             await self._set(session, ctx, READING_KEY, None)
-            return self._reply(ctx, " ".join(sp.sentences))
+            return self._read_reply(ctx, " ".join(sp.sentences))
         if ctx.session_id is None or not ctx.answerable:
             # Nobody can answer a question here (the dashboard's play box):
             # the start, said as the start.
@@ -430,7 +437,7 @@ class DocumentsHandler(Handler):
         left = sum(len(s.split()) for s in sentences[end:])
         if not left:
             await self._set(session, ctx, READING_KEY, None)
-            return self._reply(ctx, text + " That's the end." if pos else text)
+            return self._read_reply(ctx, text + " That's the end." if pos else text)
         state = {"rel": sp.rel, "title": sp.title, "mtime": sp.mtime, "pos": end, "last": pos,
                  "size": reading.PART_WORDS}
         await self._set(session, ctx, READING_KEY, state)
@@ -438,12 +445,12 @@ class DocumentsHandler(Handler):
             tail = " That's the start. There's about %s more: say continue reading to hear it." % _minutes(left)
             if ctx.session_id is not None and ctx.answerable:
                 await self._park(ctx, session, DOC_PAUSED, tail, ttl=_play_sec(words) + CHOICE_TTL_SEC)
-            return self._reply(ctx, text + tail)
+            return self._read_reply(ctx, text + tail)
         tail = " There's about %s more. Should I go on?" % _minutes(left)
         # The question comes at the end of the part: its window opens once
         # the part has played.
         await self._park(ctx, session, DOC_MORE, tail, ttl=_play_sec(words) + CHOICE_TTL_SEC)
-        return self._reply(ctx, asking.ask(ctx, text + tail), ask=True)
+        return self._read_reply(ctx, asking.ask(ctx, text + tail), ask=True)
 
     async def _resume(self, state: dict, ctx: Context, session: AsyncSession, *, at: int | None = None) -> Response:
         try:

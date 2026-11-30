@@ -288,11 +288,18 @@ class CalendarHandler(Handler):
             ctx,
             "I can only read the calendar, not change it. Add or change "
             "events on the Calendar page, on the dashboard or in the app.",
+            outside=False,
         )
 
     # ─── Reading ──────────────────────────────────────────────────────
-    def _reply(self, ctx: Context, text_: str) -> Response:
-        return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name)
+    def _reply(self, ctx: Context, text_: str, *, outside: bool = True) -> Response:
+        """A reply about the calendar. Its events' titles can come from a
+        subscribed feed or an invitation someone else wrote: the chat
+        model's history keeps a stand-in (R7-FH-1, review of bb215d42)."""
+        if not outside:
+            return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name)
+        return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name,
+                        history_text="I said what's on the calendar.", outside_text=True)
 
     async def _events(
         self, session: AsyncSession, start: datetime, end: datetime | None, *, limit: int = 50

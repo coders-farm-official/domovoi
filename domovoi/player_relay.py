@@ -147,6 +147,9 @@ _FORWARDING_HEADERS = (
     "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
 )
 
+#: The closest ICY title blocks may be (bytes of audio between them).
+ICY_METAINT_MIN = 512
+
 #: Station headers passed to the player for ``radio``.
 _ICY_HEADERS = ("icy-metaint", "icy-name", "icy-genre", "icy-description", "icy-br")
 _RANGE = re.compile(r"bytes=(\d{1,18})?-(\d{1,18})?")
@@ -693,6 +696,10 @@ async def _open_now(url: str, headers: dict[str, str], kind: str, ranged: bool) 
             if kind == "radio" and headers.get("Icy-MetaData") == "1":
                 value = _clean(resp.headers.get("icy-metaint"))
                 metaint = int(value) if value.isdigit() and 0 < len(value) < 7 else 0
+                if 0 < metaint < ICY_METAINT_MIN:
+                    # Stations send 8192 or 16000; a tiny spacing only makes
+                    # the sniff redo its work after every chunk.
+                    raise _Refused(502, "upstream's title blocks come too close together")
             await _read_head(up, chunks, metaint)
             _sniff(up, kind, metaint)
         else:

@@ -460,6 +460,26 @@ async def test_a_handler_that_blocks_past_the_deadline_is_charged_though_it_retu
     assert [e[1:] for e in (await _pair())["fault_events"]] == [[iso.W_HANDLER, iso.KIND_HANDLER]]
 
 
+async def test_an_honest_handler_is_not_charged_for_something_else_holding_the_loop(
+        house, tmp_path, monkeypatch) -> None:
+    """Security delta on bb215d42: only the handler's OWN steps count. Here
+    it returns at once, and other code then holds the loop past the
+    deadline before the dispatcher looks: the wall time is long, the
+    handler's own time is not, and nothing is charged."""
+    monkeypatch.setattr(pm, "HANDLER_DEADLINE_SEC", 0.1)
+    friend = await add_friend(tmp=tmp_path)
+    loop = asyncio.get_running_loop()
+
+    async def honest(*a):
+        loop.call_soon(time.sleep, 0.3)        # someone else blocks the loop
+
+    house.api.mail_handler = honest
+    await pm.store_mail(inbound(friend, house.keys, {"a": "b"})[0])
+    await settle()
+    assert await _inbox() == []
+    assert (await _pair())["fault_events"] == []
+
+
 async def test_a_quick_handler_is_not_charged(house, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(pm, "HANDLER_DEADLINE_SEC", 5.0)
     friend = await add_friend(tmp=tmp_path)

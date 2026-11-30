@@ -3389,8 +3389,13 @@ happen:
   lookup the *model* proposes: a page it wants to read goes without a card
   only when that exact address (not just its site) was typed in the chat
   or allowed on a card, and in a chat holding words from outside the house
-  (a friend house's message, news headlines read out) every lookup the
-  model proposes shows its card. Internet
+  (a friend house's message or list, news headlines, what's playing, a
+  book's or episode's title, a document read out, the calendar, a
+  plugin's reply, or an answer written from a page or search results)
+  every lookup the model proposes shows its card. So in a chat with
+  "Allow in this chat" on, the model's own lookups after its first
+  answer from the web ask again; a "look up …" the person types still
+  goes without one. Internet
   `never` closes it all: `POST /v1/phone/lookup` answers the standard 409
   for anything but a local-only search.
 * **Where the words go:** the local SearXNG (which forwards them to
@@ -3653,7 +3658,11 @@ with **every piece of text as `FriendText`**, on every delivery.
 - **One friend can't break an app for the others.** Each (friend, app)
   has a breaker kept in the database: a decoder fault while that friend's
   own request was in flight, a reply that fails the core's re-check, or a
-  plugin handler that raises or runs past 10 seconds weighs 1; three in an
+  plugin handler that raises or runs past 10 seconds (also one that
+  returns but whose own steps held the core longer than that, counted
+  step by step so time something else held the core isn't charged to
+  it) weighs 1; a sequence number above 2^53 is refused unstored and
+  counted as a refusal; three in an
   hour pause that friend's mail to that app for an hour, doubling up to a
   day; 150 refusals of malformed mail in an hour pause it for an hour (the
   two houses may run different versions). A mail that faults twice is
@@ -3870,7 +3879,9 @@ or a shared list. The same holds in a chat on the phone or the dashboard
 shows the person the words, and is marked as words from outside the house,
 so the chat model's history (and a chat's title) gets the stand-in, or
 "[a message from outside the house was read out]", never the words. News
-headlines read out in a chat are kept from the chat model the same way.
+headlines, what's playing (a song's tags, a station's title), a book's or
+episode's title, a document read out, the calendar's events and a
+plugin's reply are kept from the chat model the same way.
 In a chat that holds such a row, a page read or a lookup the chat model
 proposes always shows its permission card first, even for a site already
 allowed.

@@ -39,7 +39,7 @@ FILE = b"fLaC" + bytes(range(256)) * 64
 
 # Audio around one ICY title block every 16 bytes: what the player probes
 # (the audio, title blocks taken out) starts with an MPEG frame header.
-ICY_BODY = AUDIO[:16] + bytes([2]) + b"StreamTitle='x';" + b"\0" * 16 + AUDIO[16:32]
+ICY_BODY = AUDIO[:512] + bytes([2]) + b"StreamTitle='x';" + b"\0" * 16 + AUDIO[512:1024]
 
 
 def _mp3_body(n: int) -> bytes:
@@ -271,8 +271,18 @@ async def test_a_seek_on_an_unsniffed_file_looks_at_its_start_first(app, remote)
 async def test_a_title_block_cannot_hide_a_manifest(app, remote) -> None:
     """ICY title blocks are taken out before the sniff, as the player's
     input takes them out before its decoder probes."""
-    body = DASH_MPD[:16] + bytes([1]) + b"StreamTitle='';" + b"\0" + DASH_MPD[16:]
-    remote.plan["good.example/live"] = [_audio(body, **{"icy-metaint": "16"})]
+    padded = DASH_MPD + b" " * 600
+    body = padded[:512] + bytes([1]) + b"StreamTitle='';" + b"\0" + padded[512:]
+    remote.plan["good.example/live"] = [_audio(body, **{"icy-metaint": "512"})]
+    r = await _get(app, _radio(), **{"Icy-MetaData": "1"})
+    assert r.status_code == 502
+
+
+@pytest.mark.parametrize("metaint", ["1", "16", "511"])
+async def test_title_blocks_too_close_together_are_refused(app, remote, metaint) -> None:
+    """Security delta on bb215d42: a tiny spacing makes the sniff redo its
+    work after every chunk; stations send 8192 or 16000."""
+    remote.plan["good.example/live"] = [_audio(AUDIO, **{"icy-metaint": metaint})]
     r = await _get(app, _radio(), **{"Icy-MetaData": "1"})
     assert r.status_code == 502
 
@@ -328,10 +338,10 @@ async def test_radio_ignores_a_range(app, remote) -> None:
 
 
 async def test_icy_metadata_passes_through_when_the_player_asks(app, remote) -> None:
-    remote.plan["good.example/live"] = [_audio(ICY_BODY, **{"icy-metaint": "16", "icy-name": "Good FM"})]
+    remote.plan["good.example/live"] = [_audio(ICY_BODY, **{"icy-metaint": "512", "icy-name": "Good FM"})]
     r = await _get(app, _radio(), **{"Icy-MetaData": "1", "User-Agent": "Music Player Daemon"})
     assert r.status_code == 200
-    assert r.headers["icy-metaint"] == "16"
+    assert r.headers["icy-metaint"] == "512"
     assert r.headers["icy-name"] == "Good FM"
     assert r.content == ICY_BODY   # the title blocks, byte for byte
     (_, sent), = remote.seen
@@ -339,7 +349,7 @@ async def test_icy_metadata_passes_through_when_the_player_asks(app, remote) -> 
 
 
 async def test_no_icy_metaint_unless_the_player_asked(app, remote) -> None:
-    remote.plan["good.example/live"] = [_audio(**{"icy-metaint": "16"})]
+    remote.plan["good.example/live"] = [_audio(**{"icy-metaint": "512"})]
     r = await _get(app, _radio())
     assert "icy-metaint" not in r.headers
     (_, sent), = remote.seen
@@ -400,7 +410,7 @@ async def test_a_malformed_range_serves_the_whole_file(app, remote) -> None:
 
 
 async def test_a_file_sends_no_icy(app, remote) -> None:
-    remote.plan["files.example/song.mp3"] = [_audio(**{"icy-metaint": "16", "icy-name": "X"})]
+    remote.plan["files.example/song.mp3"] = [_audio(**{"icy-metaint": "512", "icy-name": "X"})]
     r = await _get(app, _file("http://files.example/song.mp3"), **{"Icy-MetaData": "1"})
     assert r.status_code == 200
     assert not any(h.startswith("icy-") for h in r.headers)

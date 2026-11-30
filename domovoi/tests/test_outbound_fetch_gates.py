@@ -737,14 +737,47 @@ async def test_an_enclosure_that_is_not_audio_is_never_kept(monkeypatch, dns, tm
         transport=httpx.MockTransport(lambda request: httpx.Response(
             200, headers={"content-type": "audio/mp4"}, content=body)), **kw))
 
+    monkeypatch.setattr(poller, "_not_audio", {})
+    episode = {"id": 11, "subscription_id": 1, "guid": "ep-11", "title": "Episode 11",
+               "sub_title": "Show", "enclosure_url": "https://feeds.example.com/ep11.m4a"}
+    # A host's passing page is tried again later, further apart each time,
+    # and only then failed (review of bb215d42).
+    for tries in range(1, poller.NOT_AUDIO_TRIES):
+        session = _RecordingSession()
+        assert await poller.download_episode(session, dict(episode)) is False
+        assert any("download_status='pending'" in sql for sql in session.statements)
+        assert not any("download_status='failed'" in sql for sql in session.statements)
+        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+        # Not before its time: nothing fetched, nothing written.
+        quiet = _RecordingSession()
+        assert await poller.download_episode(quiet, dict(episode)) is False
+        assert quiet.statements == []
+        n, _at = poller._not_audio[11]
+        assert n == tries
+        poller._not_audio[11] = (n, 0.0)          # its wait is over
     session = _RecordingSession()
-    ok = await poller.download_episode(session, {
-        "id": 11, "subscription_id": 1, "guid": "ep-11", "title": "Episode 11", "sub_title": "Show",
-        "enclosure_url": "https://feeds.example.com/ep11.m4a",
-    })
-    assert ok is False
-    assert any("failed" in sql for sql in session.statements)
+    assert await poller.download_episode(session, dict(episode)) is False
+    assert any("download_status='failed'" in sql for sql in session.statements)
+    assert 11 not in poller._not_audio
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+def test_a_stale_part_file_is_removed(tmp_path) -> None:
+    import os
+    import time as _time
+
+    from domovoi.workers import podcast_feed_poller as poller
+
+    show = tmp_path / "show"
+    show.mkdir()
+    old, fresh, kept = show / "a.mp3.part", show / "b.mp3.part", show / "c.mp3"
+    for f in (old, fresh, kept):
+        f.write_bytes(b"x")
+    past = _time.time() - poller.STALE_PART_SEC - 10
+    os.utime(old, (past, past))
+    os.utime(kept, (past, past))
+    assert poller._sweep_stale_parts(tmp_path) == 1
+    assert not old.exists() and fresh.exists() and kept.exists()
 
 
 class _RecordingSession:

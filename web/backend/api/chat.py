@@ -1925,6 +1925,10 @@ async def _answer(
                 proposal = lookup_answer.Proposal("search", earlier)
         if model_lookups:
             system["content"] += "\n\n" + lookup_answer.tool_prompt(internet=not egress.internet_turned_off())
+    # A lookup taken from the person's own words ("look up …", or "how
+    # about now?" repeating the earlier one) is theirs, not the model's.
+    person_proposal = proposal is not None
+    if lookups_offered:
         async with session_scope() as s:
             thread_allowed = bool((await s.execute(
                 text("SELECT internet_allowed FROM chat_threads WHERE id = :id"), {"id": thread_id},
@@ -2115,7 +2119,7 @@ async def _answer(
             async for event in _lookup_turn(
                 request, thread_id=thread_id, question=question, proposal=proposal,
                 model=model, history=history, thread_allowed=thread_allowed,
-                from_model=lookup_answer.fast_path(question) is None,
+                from_model=not person_proposal,
             ):
                 yield event
             schedule_title_job(thread_id)
@@ -2467,6 +2471,9 @@ async def _lookup_turn(
         earlier = await _previous_lookup_query(thread_id)
         if earlier:
             proposal = lookup_answer.Proposal("search", earlier)
+            # The words sent are the earlier lookup's, already sent once
+            # with the person's allow: nothing of the model's goes out.
+            from_model = False
     live_only = proposal.kind == "search" and (
         uncertainty.needs_internet(question) or uncertainty.needs_internet(proposal.query))
     if live_only and not internet_on:
@@ -2597,19 +2604,25 @@ def _site_of(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
-def _same_url(url: str) -> str:
-    """A page address as compared for a model's proposal: as written, less
-    surrounding space, a trailing slash or sentence punctuation, and with a
-    lower-case scheme and host (the rest is matched exactly)."""
-    from urllib.parse import urlsplit, urlunsplit
-
-    u = (url or "").strip().rstrip(".,;:!?")
-    try:
-        p = urlsplit(u)
-        u = urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path, p.query, p.fragment))
-    except ValueError:
-        return ""
-    return u.rstrip("/")
+def _same_url(url: str, *, typed: bool = False) -> str:
+    """A page address as compared for a model's proposal: exactly what
+    would be fetched, with only the scheme and host lower-cased (they name
+    the same page either way). ``typed``: an address found in a person's
+    message, which loses the sentence punctuation after it, as the
+    person's own "read this page" does. The model's address is compared
+    as it will be fetched (its trailing slash and punctuation included),
+    so no difference between the two can carry anything (R7-CHAT-4)."""
+    u = (url or "").strip()
+    if typed:
+        u = u.rstrip(".,;:!?")
+    # By hand, not urlsplit/urlunsplit: those drop an empty "?" or "#",
+    # which the fetch would still send.
+    scheme, sep, rest = u.partition("://")
+    if not sep:
+        return u
+    cut = min((i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0),
+              default=len(rest))
+    return f"{scheme.lower()}://{rest[:cut].lower()}{rest[cut:]}"
 
 
 async def _allowed_sites(thread_id: int) -> tuple[set[str], bool]:
@@ -2624,7 +2637,8 @@ async def _allowed_sites(thread_id: int) -> tuple[set[str], bool]:
                 text(
                     "SELECT role, content, stats FROM chat_messages WHERE thread_id = :t "
                     "AND (role = 'user' OR COALESCE(stats ? 'lookup_card', false) "
-                    "OR (role = 'assistant' AND stats->>'outside_text' = 'true')) "
+                    "OR (role = 'assistant' AND (stats->>'outside_text' = 'true' "
+                    "OR COALESCE(stats ? 'lookup', false)))) "
                     "ORDER BY id DESC LIMIT 200"
                 ),
                 {"t": thread_id},
@@ -2634,7 +2648,7 @@ async def _allowed_sites(thread_id: int) -> tuple[set[str], bool]:
     outside = False
     for role, content, stats in rows:
         if role == "user":
-            out |= {_same_url(u) for u in _URL_IN_TEXT_RE.findall(content or "")}
+            out |= {_same_url(u, typed=True) for u in _URL_IN_TEXT_RE.findall(content or "")}
             continue
         if isinstance(stats, str):
             try:
@@ -2642,6 +2656,14 @@ async def _allowed_sites(thread_id: int) -> tuple[set[str], bool]:
             except ValueError:
                 continue
         if (stats or {}).get("outside_text") is True:
+            outside = True
+            continue
+        found = (stats or {}).get("lookup")
+        if isinstance(found, dict) and found.get("sources"):
+            # An answer written from a page or search results: those words
+            # steered the model's reply, so its next proposals ask. The
+            # answer itself stays in the model's history (it is the
+            # model's own summary; the fetched text never is).
             outside = True
             continue
         card = (stats or {}).get("lookup_card") or {}

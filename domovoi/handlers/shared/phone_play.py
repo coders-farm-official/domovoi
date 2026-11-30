@@ -128,12 +128,20 @@ def phone_now_playing(handler_name: str, ctx: Context) -> Response:
     artist = player.get("artist")
     what = f"{title} by {artist}" if artist else title
     paused = player.get("playing") is False
+    # A song's title and artist are its file's tags or a station's title:
+    # words from outside the house, kept from the chat model (R7-FH-1).
     return Response(
         text=f"This is {what}." if not paused else f"{what} is paused on this phone.",
         session_id=ctx.session_id,
         matched_handler=handler_name,
         data={"song": {"title": title, "artist": artist}},
+        history_text=NOW_PLAYING_STAND_IN,
+        outside_text=True,
     )
+
+
+#: What the chat model is given for a "what's playing" reply.
+NOW_PLAYING_STAND_IN = "I said which song is playing."
 
 
 async def playlist_queue(

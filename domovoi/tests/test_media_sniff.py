@@ -80,6 +80,73 @@ def test_manifests_playlists_pages_and_unknowns_are_refused(name) -> None:
     assert ms.classify(NOT_AUDIO[name]) is None
 
 
+def _id3_with_comment(text: bytes) -> bytes:
+    """An ID3v2.4 tag holding one COMM frame (UTF-8) whose text is ``text``."""
+    def syncsafe(n: int) -> bytes:
+        return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+
+    body = b"\x03" + b"eng" + b"\x00" + text
+    frame = b"COMM" + syncsafe(len(body)) + b"\x00\x00" + body
+    return b"ID3\x04\x00\x00" + syncsafe(len(frame)) + frame
+
+
+@pytest.mark.parametrize("words", [
+    b'<?xml version="1.0"?><note>liner notes</note>',
+    b"#EXTM3U and dash:profile and ffconcat version 1.0 in a lyric",
+])
+def test_words_inside_the_tags_never_refuse_a_real_file(words) -> None:
+    """Review of bb215d42: a comment or lyrics frame is the tag's text,
+    never probed as a format (libavformat skips the tag before probing)."""
+    data = _id3_with_comment(words) + MP3
+    assert ms.manifest_marker(data) is None
+    assert ms.classify(data) == "mp3"
+
+
+def test_a_manifest_right_after_the_tags_is_still_refused() -> None:
+    data = _id3_with_comment(b"a harmless comment") + DASH + MP3
+    assert ms.classify(data) is None
+    hidden = _id3_with_comment(b"x") + FRAME[:4] + DASH + MP3
+    assert ms.classify(hidden) is None
+
+
+def _syncsafe(n: int) -> bytes:
+    return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+
+
+GPP = b'<MPD profiles="urn:3GPP:PSS:profile:DASH1"><BaseURL>http://192.168.1.1/</BaseURL></MPD>'
+
+
+def test_a_manifest_inside_a_second_tag_with_no_nul_in_its_header_is_refused() -> None:
+    """Security delta on bb215d42: libavformat skips only the FIRST tag,
+    so its probe starts at the second tag's header; with no NUL byte there
+    (revision and flags set, every size byte non-zero) the first run goes
+    straight into that tag's body, where a 3GPP DASH manifest waits."""
+    first = b"ID3\x04\x00\x00" + _syncsafe(16) + bytes(16)
+    size = (1 << 21) + (1 << 14) + (1 << 7) + 1      # every size byte non-zero
+    assert all(_syncsafe(size))
+    second = b"ID3\x04\x01\x01" + _syncsafe(size) + GPP + b" " * 64
+    data = first + second + MP3
+    assert ms.classify(data) is None
+    assert ms.manifest_marker(data) is not None
+    # The same with a tag body libavformat would never see past (no NUL in
+    # the header is what makes it a probe start): still refused when the
+    # whole head is read.
+    assert ms.classify(data + bytes(ms.MAX_HEAD)) is None
+
+
+def test_the_3gpp_dash_profile_is_refused_anywhere_in_the_window() -> None:
+    data = MP3[:417] + b"\x00" + GPP + b"\x00" + MP3
+    assert ms.manifest_marker(data) == b"3gpp:pss:profile:dash1"
+    assert ms.classify(data) is None
+
+
+def test_more_than_eight_tags_are_refused() -> None:
+    tag = b"ID3\x04\x00\x00" + _syncsafe(4) + bytes(4)
+    assert ms.classify(tag * 8 + MP3) == "mp3"
+    assert ms.classify(tag * 9 + MP3) is None
+    assert ms.classify(tag * 9 + DASH) is None
+
+
 def test_video_containers_only_for_a_file() -> None:
     ts = (b"\x47" + bytes(187)) * 4
     avi = b"RIFF\x00\x10\x00\x00AVI LIST" + bytes(2000)

@@ -1504,6 +1504,59 @@ async def _decode_step(row_id: int, friend_id: str, slug: str) -> bool:
     return False
 
 
+class _Held:
+    """How long a handler's own steps held the event loop, in seconds."""
+
+    __slots__ = ("sec",)
+
+    def __init__(self) -> None:
+        self.sec = 0.0
+
+
+class _Timed:
+    """Awaits ``coro`` step by step, adding the time each of ITS steps
+    takes (from being resumed to its next await) to ``held``.
+
+    Why its own steps and not the wall time of the wait (R7-FHMAIL-2,
+    security delta on bb215d42): the wait's timer can't fire while a
+    handler that never awaits holds the loop, so a deadline on the wait
+    misses exactly that handler; the wall time, though, also counts what
+    ELSE held the loop meanwhile (another handler, any slow code in the
+    core), and would charge an honest handler for it. A handler's own
+    steps are what it alone decides."""
+
+    def __init__(self, coro: Any, held: _Held) -> None:
+        self._coro = coro
+        self._held = held
+
+    def __await__(self):
+        it = self._coro.__await__()
+        value: Any = None
+        exc: BaseException | None = None
+        while True:
+            began = time.monotonic()
+            try:
+                step = it.throw(exc) if exc is not None else it.send(value)
+            except StopIteration as done:
+                self._held.sec += time.monotonic() - began
+                return done.value
+            except BaseException:
+                self._held.sec += time.monotonic() - began
+                raise
+            self._held.sec += time.monotonic() - began
+            try:
+                value, exc = (yield step), None
+            except GeneratorExit:
+                it.close()
+                raise
+            except BaseException as e:  # noqa: BLE001 - handed on to the handler (a cancel)
+                value, exc = None, e
+
+
+async def _held_run(coro: Any, held: _Held) -> Any:
+    return await _Timed(coro, held)
+
+
 async def _handle_step(row_id: int, friend_id: str, slug: str) -> None:
     from domovoi.sdk.friend_houses import registered
 
@@ -1527,14 +1580,11 @@ async def _handle_step(row_id: int, friend_id: str, slug: str) -> None:
     house_id = keys.plugin_house_id(slug, friend["house_key"])
     key = (friend_id, slug)
     _CLOSED.discard(key)
+    held = _Held()
     task = asyncio.get_running_loop().create_task(
-        api.mail_handler(house_id, bytes(row[1]).hex(), int(row[2]), value),
+        _held_run(api.mail_handler(house_id, bytes(row[1]).hex(), int(row[2]), value), held),
         name=f"friend-houses-plugin-handler-{slug}")
     _HANDLERS[key] = (task, row_id, attempt)
-    # Wall time, not the wait's timer (R7-FHMAIL-2): a handler that never
-    # awaits holds the event loop, so the timer can't fire while it runs,
-    # and the task is "done" by the time the wait looks.
-    began = time.monotonic()
     try:
         done, _ = await asyncio.wait({task}, timeout=HANDLER_DEADLINE_SEC)
     finally:
@@ -1564,9 +1614,10 @@ async def _handle_step(row_id: int, friend_id: str, slug: str) -> None:
         await s.execute(text(
             "DELETE FROM friend_houses_plugin_inbox WHERE id = :i AND state = 'handling' "
             "AND attempt_id = CAST(:a AS uuid)"), {"i": row_id, "a": attempt})
-    if time.monotonic() - began > HANDLER_DEADLINE_SEC:
-        # It returned, but held the core past the deadline: its result
-        # stands (the row is handled), and it is a fault all the same.
+    if held.sec > HANDLER_DEADLINE_SEC:
+        # It returned, but its own steps held the core past the deadline:
+        # its result stands (the row is handled), and it is a fault all
+        # the same (R7-FHMAIL-2).
         await iso.charge(slug, friend_id, str(row_id), iso.W_HANDLER,
                          "the handler held the core longer than 10 s", kind=iso.KIND_HANDLER)
 

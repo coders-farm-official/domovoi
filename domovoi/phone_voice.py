@@ -850,6 +850,17 @@ async def _route_phone_turn(
     return response, error
 
 
+def _plugin_of(handler_name: str | None) -> str | None:
+    """The slug of the plugin whose handler is ``handler_name``, or None
+    for a core handler (or a name not registered)."""
+    if not handler_name:
+        return None
+    from domovoi.handlers import HANDLER_BY_NAME
+
+    slug = getattr(HANDLER_BY_NAME.get(handler_name), "plugin_slug", None)
+    return str(slug)[:60] if slug else None
+
+
 def _turn_stats(
     stages: dict[str, int], started: float, role: str, response: Response | None,
     error: dict[str, str] | None,
@@ -880,6 +891,14 @@ def _turn_stats(
             stats["history_text"] = response.history_text[:2000]
         if response.outside_text:
             stats["outside_text"] = True
+        elif response.history_text is None:
+            slug = _plugin_of(response.matched_handler)
+            if slug:
+                # A plugin's reply carries whatever the plugin fetched or
+                # was sent (a video's title, a station's name): marked, with
+                # a stand-in naming only the plugin (R7-FH-1).
+                stats["outside_text"] = True
+                stats["history_text"] = f"I answered with the {slug} plugin's reply."
     if error is not None:
         stats["error_code"] = error["code"]
     return {k: v for k, v in stats.items() if v is not None}

@@ -496,7 +496,8 @@ class FriendHousesHandler(Handler):
                 if found is None or found[1]:
                     return None  # not a friend house: route on
                 return self._reply(
-                    ctx, f"You haven't sent {messages.safe_name(found[0].local_name, phrases)} any messages.")
+                    ctx, f"You haven't sent {messages.safe_name(found[0].local_name, phrases)} any messages.",
+                    history_text="I said nothing was sent to that friend house yet.")
         last = await messages.last_sent(house)
         if last is None:
             return self._reply(ctx, "You haven't sent any friend house messages.")

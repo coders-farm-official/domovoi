@@ -327,6 +327,29 @@ async def test_a_friend_s_words_are_shown_but_never_given_to_the_chat_model(db_s
 
 @requires_db
 @pytest.mark.asyncio
+async def test_after_an_answer_from_the_web_the_model_s_next_lookup_asks(db_session, world, model) -> None:
+    """Security delta on bb215d42: an answer written from a page or search
+    results was steered by those words, so in an allowed chat the model's
+    next proposal shows its card too. The answer stays in the history."""
+    async with _web() as web:
+        tid = await _thread(web)
+        await web.patch(f"/api/chat/threads/{tid}", json={"internet_allowed": True})
+        model.replies = [["Hello."]]
+        await _send(web, tid, "hi")
+        await chat_api._insert_assistant_row(
+            tid, content="Red pandas eat bamboo.", model="m", error=None,
+            stats={"model_role": "lookup", "lookup": {"kind": "search", "query": "red panda",
+                                                      "internet_used": True,
+                                                      "sources": [{"site": "en.wikipedia.org"}]}})
+        model.replies = [["LOOK_UP: red panda habitat\n"]]
+        events = await _send(web, tid, "where do they live?")
+        assert [d["query"] for e, d in events if e == "lookup_permission"] == ["red panda habitat"]
+        assert world.net.sent == []
+        assert "Red pandas eat bamboo." in json.dumps(model.calls[-1])
+
+
+@requires_db
+@pytest.mark.asyncio
 async def test_with_a_friend_s_words_in_the_chat_every_model_lookup_asks(db_session, world, model) -> None:
     """R7-CHAT-4 with R7-FH-1: "Allow in this chat" no longer covers a
     lookup the model proposes once the chat holds words from outside the
