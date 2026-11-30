@@ -142,38 +142,51 @@ final class InstallerTests: XCTestCase {
         case "cp":
             let n = a.count, src = a[n - 2], dst = a[n - 1], fm = FileManager.default
             // As the role account (the system install): it can write only in
-            // a folder that is already its own (review delta item 2).
-            if system {
-                var p = URL(fileURLWithPath: dst)
-                if !fm.fileExists(atPath: p.path) { p = p.deletingLastPathComponent() }
-                var own = false
-                while p.path != "/" && p.path.count > 1 {
-                    if fileOps.trees[p.path] == "_domovoi" || fileOps.owners[p.path] == "_domovoi" { own = true; break }
-                    p = p.deletingLastPathComponent()
-                }
-                if !own { return CommandResult(status: 1, stderr: "cp: \(dst): Permission denied") }
+            // a folder that is its own, and replace only what is its own
+            // (review delta item 2): the nearest thing on disk at or above
+            // the destination must be the role account's (given to it, or
+            // written by it). A folder root made in its tree is not.
+            func roleCanWrite(_ path: String) -> Bool {
+                guard system else { return true }
+                var p = URL(fileURLWithPath: path)
+                while !fm.fileExists(atPath: p.path) && p.path.count > 1 { p = p.deletingLastPathComponent() }
+                return fileOps.trees[p.path] == "_domovoi" || fileOps.owners[p.path] == "_domovoi"
             }
+            func wrote(_ u: URL) { if system { fileOps.owners[u.path] = "_domovoi" } }
+            if !roleCanWrite(dst) { return CommandResult(status: 1, stderr: "cp: \(dst): Permission denied") }
             if a.contains("-R") {
                 // BSD cp -R SRC/ DST: SRC's contents merged into DST.
                 XCTAssertTrue(src.hasSuffix("/"), "the contents, not the folder")
                 let s = URL(fileURLWithPath: src), d = URL(fileURLWithPath: dst)
                 let e = fm.enumerator(atPath: s.path)
-                try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+                if !fm.fileExists(atPath: d.path) {
+                    try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+                    wrote(d)
+                }
                 while let rel = e?.nextObject() as? String {
                     var isDir: ObjCBool = false
                     fm.fileExists(atPath: s.appendingPathComponent(rel).path, isDirectory: &isDir)
                     let to = d.appendingPathComponent(rel)
-                    if isDir.boolValue { try? fm.createDirectory(at: to, withIntermediateDirectories: true); continue }
+                    guard roleCanWrite(to.path) else { return CommandResult(status: 1, stderr: "cp: \(to.path): Permission denied") }
+                    if isDir.boolValue {
+                        if !fm.fileExists(atPath: to.path) { try? fm.createDirectory(at: to, withIntermediateDirectories: true); wrote(to) }
+                        continue
+                    }
                     try? fm.removeItem(at: to)
                     guard (try? fm.copyItem(at: s.appendingPathComponent(rel), to: to)) != nil else { return CommandResult(status: 1) }
+                    wrote(to)
                 }
                 return CommandResult(status: 0)
             }
             try? fm.removeItem(atPath: dst)
-            return (try? fm.copyItem(atPath: src, toPath: dst)) != nil ? CommandResult(status: 0) : CommandResult(status: 1)
+            guard (try? fm.copyItem(atPath: src, toPath: dst)) != nil else { return CommandResult(status: 1) }
+            wrote(URL(fileURLWithPath: dst))
+            return CommandResult(status: 0)
         case "mv":
             let n = a.count
-            return rename(a[n - 2], a[n - 1]) == 0 ? CommandResult(status: 0) : CommandResult(status: 1)
+            guard rename(a[n - 2], a[n - 1]) == 0 else { return CommandResult(status: 1) }
+            if system { fileOps.owners[a[n - 1]] = fileOps.owners.removeValue(forKey: a[n - 2]) }
+            return CommandResult(status: 0)
         case "rm":
             for p in a where p.hasPrefix("/") { try? FileManager.default.removeItem(atPath: p) }
             return CommandResult(status: 0)

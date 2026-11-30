@@ -423,7 +423,7 @@ final class OfflineKitTests: XCTestCase {
 
     // ─── R7-HOSTKIT-2/3: what the stick may be, and reading it ─────────
 
-    func testOnlyAPluggedInDeviceCountsAsAKit() {
+    func testOnlyAPluggedInDeviceCountsAsAKit() throws {
         XCTAssertNotNil(KitDevice.problem(protocolName: "Virtual Interface", model: "Disk Image", local: true), "an attached disk image")
         XCTAssertNotNil(KitDevice.problem(protocolName: "Disk Image", model: nil, local: true))
         XCTAssertNotNil(KitDevice.problem(protocolName: "USB", model: nil, local: false), "a network share")
@@ -431,6 +431,8 @@ final class OfflineKitTests: XCTestCase {
         XCTAssertNil(KitDevice.problem(protocolName: "USB", model: "SanDisk", local: true))
         XCTAssertNil(KitDevice.problem(protocolName: "Secure Digital", model: nil, local: true))
         XCTAssertNotNil(KitDevice.problem(URL(fileURLWithPath: "/no/such/volume")))
+        // A plain folder is not a volume's mount point.
+        XCTAssertEqual(KitDevice.problem(try realTempDir()), "a folder, not a volume mounted there")
     }
 
     func testAPieceThatIsALinkAFIFOOrTheWrongSizeIsRefusedWithoutBlocking() throws {

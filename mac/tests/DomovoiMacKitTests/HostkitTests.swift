@@ -88,6 +88,86 @@ extension InstallerTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: l.cache.appendingPathComponent("kit-models").path), "the staging folder is gone")
     }
 
+    /// The seed folder's models (--seed-models) go in as the role account,
+    /// like the kit's: root never writes in the role account's models
+    /// folder, so Ollama can pull over or delete what is there.
+    func testASystemInstallSeedsTheModelsAsTheRoleAccount() throws {
+        _ = try systemRoot()
+        let fm = FileManager.default
+        let seed = prefix.deletingLastPathComponent().appendingPathComponent("seed-models")
+        try fm.createDirectory(at: seed.appendingPathComponent("blobs"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: seed.appendingPathComponent("manifests/registry.ollama.ai/library/m"), withIntermediateDirectories: true)
+        try Data("blob".utf8).write(to: seed.appendingPathComponent("blobs/sha256-aa"))
+        try Data("{}".utf8).write(to: seed.appendingPathComponent("manifests/registry.ollama.ai/library/m/latest"))
+        var o = try options()
+        o.seedModels = seed
+        try installer(o).run()
+        let l = layout
+        let cps = runner.calls.filter { $0.executable == Lima.sudo && $0.arguments.contains("/bin/cp") }
+        XCTAssertEqual(cps.map { $0.arguments.last! }, [l.ollamaModels.appendingPathComponent("blobs").path, l.ollamaModels.appendingPathComponent("manifests").path])
+        XCTAssertTrue(cps.allSatisfy { Array($0.arguments.prefix(3)) == ["-n", "-u", "_domovoi"] && $0.arguments.contains("-c") })
+        XCTAssertEqual(try Data(contentsOf: l.ollamaModels.appendingPathComponent("blobs/sha256-aa")), Data("blob".utf8))
+        // Everything in the models folder is the role account's: none of it root's.
+        let e = fm.enumerator(atPath: l.ollamaModels.path)
+        var all: [String] = []
+        while let rel = e?.nextObject() as? String { all.append(rel) }
+        XCTAssertEqual(all.count, 7, "\(all)")
+        for rel in all { XCTAssertEqual(fileOps.owners[l.ollamaModels.appendingPathComponent(rel).path], "_domovoi", rel) }
+    }
+
+    /// The role account's stand-in cp refuses a folder root made in its
+    /// tree (a root-owned result): what the seed check above relies on.
+    func testTheRoleAccountsCopyCantWriteInAFolderRootMade() throws {
+        _ = try systemRoot()
+        try installer(try options()).run()
+        let l = layout
+        let src = prefix.deletingLastPathComponent().appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: src.appendingPathComponent("f"))
+        // Made by root after the tree was given: not the role account's.
+        let rootMade = l.ollamaModels.appendingPathComponent("blobs")
+        try FileManager.default.createDirectory(at: rootMade, withIntermediateDirectories: true)
+        let r = try runner.run(Command(Lima.sudo, ["-n", "-u", "_domovoi", "/usr/bin/env", "PATH=/usr/bin", "/bin/cp", "-c", "-R", "--", src.path + "/", rootMade.path],
+                                       currentDirectory: "/"))
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.stderr.contains("Permission denied"), r.stderr)
+    }
+
+    /// A second account's Repair (its own --for-uid) on the first account's
+    /// install: the recorded media owner is kept, the repair passes, and so
+    /// does every later repair (which runs without --for-uid).
+    func testARepairByAnotherAccountKeepsTheRecordedMediaOwner() throws {
+        _ = try systemRoot()
+        let l = layout
+        let me = String(cString: getpwuid(getuid())!.pointee.pw_name)
+        let other = try XCTUnwrap(["nobody", "daemon"].first { (n: String) -> Bool in
+            guard let pw = getpwnam(n) else { return false }
+            return pw.pointee.pw_uid != getuid()
+        })
+        var o = try options()
+        o.mediaOwner = me
+        try installer(o).run()
+        XCTAssertEqual(try RecordStore.load(l.installRecord)?.mediaOwnerUID, Int(getuid()))
+
+        // The other account clicks Repair; a kind folder gone meanwhile is
+        // made again, and given to the recorded owner, not to the clicker.
+        let videos = l.defaultMediaRoot.appendingPathComponent("Videos")
+        try FileManager.default.removeItem(at: videos)
+        fileOps.owners[videos.path] = nil
+        var b = try options()
+        b.mediaOwner = other
+        b.isRepair = true
+        try installer(b).run()
+        XCTAssertEqual(try RecordStore.load(l.installRecord)?.mediaOwnerUID, Int(getuid()), "the record is unchanged")
+        XCTAssertEqual(fileOps.owners[videos.path], me)
+
+        // A later repair (an update's: no --for-uid) still passes.
+        var later = try options()
+        later.isRepair = true
+        try installer(later).run()
+        XCTAssertEqual(try RecordStore.load(l.installRecord)?.mediaOwnerUID, Int(getuid()))
+    }
+
     func testTheUninstallLeavesALinkPutInForAMediaFolderAlone() throws {
         _ = try systemRoot()
         try installer(options()).run()

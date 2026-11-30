@@ -155,10 +155,14 @@ final class TestFileOps: FileOps {
         aclsRemoved[path] = account
     }
     /// The trees given to an account (path -> account): the walk itself is
-    /// RoleTree's, tested on its own.
+    /// RoleTree's, tested on its own. What is in the tree then is written
+    /// down as that account's too (`owners`); what root puts in it later is
+    /// not, so the role account's stand-in cp can't write over it.
     var trees: [String: String] = [:]
     func giveTree(_ url: URL, owner: String, mode: Int) throws -> RoleTree.Report {
         trees[url.path] = owner
+        let e = FileManager.default.enumerator(atPath: url.path)
+        while let rel = e?.nextObject() as? String { owners[url.appendingPathComponent(rel).path] = owner }
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
         return RoleTree.Report()
     }

@@ -367,10 +367,17 @@ public final class Installer {
         return layout.appSupport.path
     }
 
-    /// The account that ran Setup, as a UID (MediaGuard's owner rules): this
-    /// run's --for-uid, else (a repair) the one the record kept.
+    /// The account that ran Setup, as a UID (MediaGuard's owner rules). A
+    /// first install: this run's --for-uid (else the one a kept record
+    /// holds). A repair: the one the record kept, whoever clicks Repair: a
+    /// second account's repair never makes that account the media folders'
+    /// trusted owner (else every later repair or update, which run without
+    /// --for-uid, would refuse the first account's folders). Its own
+    /// --for-uid only when the record has none.
     var setupUID: uid_t? {
-        options.mediaOwner.flatMap { getpwnam($0)?.pointee.pw_uid } ?? store.record.mediaOwnerUID.map { uid_t($0) }
+        let clicked = options.mediaOwner.flatMap { getpwnam($0)?.pointee.pw_uid }
+        let kept = store.record.mediaOwnerUID.map { uid_t($0) }
+        return options.isRepair ? kept ?? clicked : clicked ?? kept
     }
 
     /// The media root and its kind folders, opened with no link on the way
@@ -384,22 +391,26 @@ public final class Installer {
     }
 
     func stepMedia() throws -> String {
-        if layout.mode == .system, let uid = options.mediaOwner.flatMap({ getpwnam($0)?.pointee.pw_uid }) {
-            try store.update { $0.mediaOwnerUID = Int(uid) }
-        }
+        let owner = setupUID
         let media = try openMedia { path, isMedia in
             try self.record(.init(kind: .dir, path: path, keep: isMedia ? .data : .program, step: "media"))
         }
+        // Recorded once the folders passed, for the repairs, which run
+        // without --for-uid (a repair keeps the one recorded: setupUID).
+        if layout.mode == .system, let uid = owner, store.record.mediaOwnerUID != Int(uid) {
+            try store.update { $0.mediaOwnerUID = Int(uid) }
+        }
         if layout.mode == .system {
-            // A folder Setup made belongs to whoever ran Setup. The kind
-            // folders are writable by the Mac's other accounts (group
-            // staff), so the household can put files in them; the root is
-            // not, so no other account can rename a kind folder away and put
-            // something else in its place. A folder that was there is left
-            // as it was.
-            if let owner = options.mediaOwner {
+            // A folder Setup made belongs to whoever ran Setup (on a repair,
+            // the account recorded then). The kind folders are writable by
+            // the Mac's other accounts (group staff), so the household can
+            // put files in them; the root is not, so no other account can
+            // rename a kind folder away and put something else in its
+            // place. A folder that was there is left as it was.
+            if let uid = owner, let pw = getpwuid(uid) {
+                let name = String(cString: pw.pointee.pw_name)
                 for f in media.all where f.made {
-                    try fileOps.chown(fd: f.fd, path: f.path, owner: owner, group: "staff")
+                    try fileOps.chown(fd: f.fd, path: f.path, owner: name, group: "staff")
                     guard fchmod(f.fd, f.mount == nil ? 0o755 : 0o775) == 0 else { throw HelperError("can't set the mode of \(f.path)") }
                 }
             }
@@ -681,12 +692,23 @@ public final class Installer {
         progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
     }
 
+    /// The seed folder's models (--seed-models) into an empty models
+    /// folder. The system install's folder is the role account's (R7-HOSTKIT-5):
+    /// the role account copies them in (cp -c, an APFS clone), so what lands
+    /// there is its own and Ollama can pull over or delete it; root never
+    /// writes there.
     func seedModelsIfEmpty() throws {
         guard let seed = options.seedModels else { return }
         let fm = FileManager.default
         guard (try? fm.contentsOfDirectory(atPath: layout.ollamaModels.path).isEmpty) == true else { return }
-        for name in try fm.contentsOfDirectory(atPath: seed.path) where name == "blobs" || name == "manifests" {
-            try fm.copyItem(at: seed.appendingPathComponent(name), to: layout.ollamaModels.appendingPathComponent(name))
+        for name in ["blobs", "manifests"] where fm.fileExists(atPath: seed.appendingPathComponent(name).path) {
+            let to = layout.ollamaModels.appendingPathComponent(name)
+            if let role = options.role {
+                try runner.check(asRole(role, "/bin/cp", ["-c", "-R", "--", seed.appendingPathComponent(name).path + "/", to.path], timeout: 3600),
+                                 "copying the seed models' \(name) in as \(role)")
+            } else {
+                try fm.copyItem(at: seed.appendingPathComponent(name), to: to)
+            }
         }
         progress.log("copied the models in \(seed.path) (an APFS clone)")
     }

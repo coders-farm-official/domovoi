@@ -997,10 +997,14 @@ public enum KitDevice {
         return nil
     }
 
-    /// The same for the volume mounted at `root`.
+    /// The same for the volume mounted at `root`, which must be a volume's
+    /// own mount point (not a folder someone made in /Volumes, or a link
+    /// such as the startup disk's).
     public static func problem(_ root: URL) -> String? {
         var fs = statfs()
         guard statfs(root.path, &fs) == 0 else { return "a volume that can't be looked at" }
+        let mountedOn = withUnsafeBytes(of: fs.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        guard mountedOn == root.standardizedFileURL.path else { return "a folder, not a volume mounted there" }
         let local = fs.f_flags & UInt32(MNT_LOCAL) != 0
         guard local else { return problem(protocolName: nil, model: nil, local: false) }
         guard let session = DASessionCreate(kCFAllocatorDefault),
