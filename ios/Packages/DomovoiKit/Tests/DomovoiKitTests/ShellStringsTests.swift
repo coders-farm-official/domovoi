@@ -1037,7 +1037,6 @@ final class ShellStringsTests: XCTestCase {
         // (`ConnectionPanel.kt:188`).
         assertKotlinSays("pinned ")
         assertKotlinSaysAround(ShellStrings.deviceRenamed(to: sentinel))
-        assertKotlinSaysAround(ShellStrings.renameFailed(sentinel))
         // The answer to a claim, not the pick (`ThisPhone.kt` `claimHere`):
         // "this phone belongs to X" is retired with the local-only owner.
         assertKotlinSaysAround(ShellStrings.thisPhoneIsNow(sentinel))

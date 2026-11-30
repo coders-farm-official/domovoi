@@ -436,7 +436,6 @@ public enum ShellStrings {
     public static let couldNotSwitch = "couldn't switch to that server"
 
     public static func deviceRenamed(to name: String) -> String { "this device is now \"\(name)\"" }
-    public static func renameFailed(_ message: String) -> String { "rename failed: \(message)" }
     public static let nameCannotBeBlank = "name can't be blank"
 
     // ---- "This phone belongs to" and "Listening as" (2026-11-12) ----------

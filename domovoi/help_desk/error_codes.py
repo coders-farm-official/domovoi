@@ -484,6 +484,19 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "Open the app at home so it registers again, then set Chat from away up.",
         "chat",
     ),
+    "bad_challenge": _e(
+        "The app's setup request couldn't be signed",
+        "The app asked the house to sign something it can't sign, so nothing was set up. Update "
+        "the app, then set Chat from away up again; if it keeps happening, use Report a problem.",
+        "chat",
+    ),
+    "identity_unavailable": _e(
+        "The house can't confirm who it is right now",
+        "The house couldn't read its own identity key, so it couldn't sign its answer and nothing "
+        "was set up. Try again in a minute. If it keeps happening, restart Domovoi from "
+        "Settings → System, or use Report a problem.",
+        "chat",
+    ),
 }
 
 

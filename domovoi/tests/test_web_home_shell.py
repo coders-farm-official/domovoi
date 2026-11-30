@@ -258,7 +258,7 @@ def test_the_default_and_fallback_routes_are_home() -> None:
     # before any fallback, so #music opens Music. The page is the address's
     # first segment (#settings/configuration opens Settings).
     assert "const page = routePage(route);" in html
-    assert "const coreGetter = window.DomovoiCore.pages[page];" in html
+    assert "const coreGetter = ownEntry(window.DomovoiCore.pages, page);" in html
 
 
 def test_home_script_loads_after_the_pages_it_borrows_from() -> None:
