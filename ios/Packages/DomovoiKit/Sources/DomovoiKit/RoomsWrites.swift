@@ -39,6 +39,10 @@ public enum RoomsApi {
     /// `GET` — device read, the core's own SHA (`config.py:258`).
     public static let version = "/api/config/version"
 
+    /// `GET` — device read: the rooms, each with its satellites and their
+    /// health (1.5.0, domovoi/room_health.py).
+    public static let houseRooms = "/api/rooms"
+
     /// `GET` — open (``Capabilities/fetch(using:)``).
     public static let capabilities = "/api/capabilities"
 
@@ -383,11 +387,19 @@ extension RoomsModel {
     /// ``RoomsStrings/timerAlreadyFinished``, which is the judgement
     /// ``CancelOutcome/gone`` already records for Home's timers. The row goes
     /// either way, which is why the double-tap guard above matters.
+    ///
+    /// **Sent only to the house the timer was read from** (`onlyTo`, as
+    /// Home's ``HomeApi/cancelTimer(_:timer:shared:onlyTo:)``): the timers
+    /// read's ``ApiRead/dataBase``, else the address at the tap. The epoch
+    /// guard only stops the answer being drawn; without this, a switch
+    /// between the read and the tap sent the old house's timer id as a
+    /// DELETE to the new one, where it can name somebody else's timer.
     public func cancelTimer(_ room: RoomsSatellite, _ timer: RoomsTimer) {
         let reads = reads(for: room.roomID)
         guard !reads.cancelling.contains(timer.id) else { return }
         reads.cancelling.insert(timer.id)
         let client = container.client
+        let readFrom = reads.timers.dataBase ?? container.store.serverURL
         let roomID = room.roomID
         let timerID = timer.id
         let path = RoomsApi.timer(roomID, timerID)
@@ -396,7 +408,7 @@ extension RoomsModel {
         Task { @MainActor [weak self] in
             var said: String
             do {
-                try await client.send(method: "DELETE", path: path)
+                try await client.send(method: "DELETE", path: path, onlyTo: readFrom)
                 said = RoomsStrings.cancelled(kind: kind, id: timerID)
             } catch {
                 said = (error as? DomovoiError)?.failure?.status == 404

@@ -71,6 +71,15 @@ final class RoomPlayErrorTextTests: XCTestCase {
                        QueueStrings.addFailure("\"Hey Jude\"", http(403, #"{"detail":"this room is not taking requests"}"#)))
         XCTAssertEqual(fallback,
                        QueueStrings.addFailure("\"Hey Jude\"", http(502, #"{"detail":"MPD error: No such song"}"#)))
-        XCTAssertEqual(#"Couldn't add "Hey Jude": try again"#, QueueStrings.addFailure("\"Hey Jude\"", http(500, "")))
+        XCTAssertEqual(#"Couldn't add "Hey Jude". Try again."#, QueueStrings.addFailure("\"Hey Jude\"", http(500, "")))
+    }
+
+    /// No raw error, ever: a failure that never reached the house says the
+    /// same plain line, without the transport's reason.
+    func testAFailedAddNeverShowsTheRawError() {
+        let offline = QueueStrings.addFailure("Abbey Road", .unreachable("Could not connect to the server."))
+        XCTAssertEqual("Couldn't add Abbey Road. Try again.", offline)
+        XCTAssertFalse(offline.contains("connect"))
+        XCTAssertEqual("Couldn't add Abbey Road. Try again.", QueueStrings.addFailed("Abbey Road"))
     }
 }

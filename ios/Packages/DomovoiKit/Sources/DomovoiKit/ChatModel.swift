@@ -247,11 +247,15 @@ public final class ChatModel {
         let client = container.client
         let scope = self.scope
         let away = self.awayBox
-        self.threads = ApiRead(in: container, eventTypes: Self.listEvents) {
+        // Keyed by who asks, person included: a private chat belongs to the
+        // device AND its person (core-0133: no owner sees shared chats only,
+        // and a re-claim brings them back), so any identity change empties
+        // the lists at once (``PersonScope``).
+        self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
             if let link = away.link { return try await link.threads(archived: false) }
             return try await client.get(ChatPrivacyRules.threadsPath(archived: false, all: scope.showingAll), as: ChatThreadList.self)
         }
-        self.archivedThreads = ApiRead(in: container, eventTypes: Self.listEvents) {
+        self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
             if let link = away.link { return try await link.threads(archived: true) }
             return try await client.get(ChatPrivacyRules.threadsPath(archived: true, all: scope.showingAll), as: ChatThreadList.self)
         }
@@ -262,6 +266,9 @@ public final class ChatModel {
             if away.link != nil { throw AwayClosed.closedHere }
             return try await client.get(ChatPath.models, as: ChatModelsInfo.self)
         }
+        // Last, because it captures `self`: who asks moved, and nothing read
+        // as the last asker may be drawn again.
+        container.personScope.observe(self, on: .person) { chat in chat.identityChanged() }
     }
 
     // MARK: - the house, and this phone's own address for it
@@ -395,6 +402,10 @@ public final class ChatModel {
         guard awayBox.link == nil else { return }
         let client = container.client
         let path = ChatRules.threadSearchPath(query: trimmed)
+        // Another house or asking device by the time it answers: the hits
+        // are the old one's (``identityChanged()``), whatever the cancel did.
+        let epoch = houseEpoch
+        let asked = container.store.serverURL
         do {
             let found = try await client.get(path, as: ChatThreadList.self)
             // **The hits are sorted by date and nothing else.** `?q=` with no
@@ -402,11 +413,12 @@ public final class ChatModel {
             // (`chat.py:235`), so running them through `orderChats` would
             // silently drop every archived match. `ChatHome.kt:320` does the
             // same, deliberately.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, stillHome(epoch) else { return }
             hits = ChatRules.searchHits(withPins(ChatRules.rows(of: found)))
+            hitsBase = asked
             searchFailed = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, stillHome(epoch) else { return }
             hits = []
             searchFailed = true
         }
@@ -453,7 +465,7 @@ public final class ChatModel {
         // instead of the rejected one in the header for as long as the chat is
         // open. Android gets the same for free from `titleOf`.
         write(verb: ChatStrings.verbRename, method: "PATCH", path: ChatPath.thread(id),
-              body: ChatPath.patchBody(title: name))
+              body: ChatPath.patchBody(title: name), onlyTo: rowServer)
     }
 
     /// `PATCH /threads/{id}` with `archived`. The server's, so it shows on
@@ -465,7 +477,8 @@ public final class ChatModel {
             method: "PATCH",
             path: ChatPath.thread(id),
             body: ChatPath.patchBody(archived: archived),
-            said: archived ? ChatStrings.archivedToast : ChatStrings.movedBackToast
+            said: archived ? ChatStrings.archivedToast : ChatStrings.movedBackToast,
+            onlyTo: rowServer
         )
     }
 
@@ -486,7 +499,8 @@ public final class ChatModel {
         guard row.canDelete, let id = row.threadID else { return }
         setPinned(row, false)
         if openThread == id { closeChat() }
-        write(verb: ChatStrings.verbDelete, method: "DELETE", path: ChatPath.thread(id), body: nil)
+        write(verb: ChatStrings.verbDelete, method: "DELETE", path: ChatPath.thread(id), body: nil,
+              onlyTo: rowServer)
     }
 
     /// One write, its refusal worded, and both lists read again afterwards.
@@ -494,12 +508,25 @@ public final class ChatModel {
     /// Both: an archive moves a thread from one view to the other, so reading
     /// only the one the row came from leaves the other stale (Android's
     /// `refresh()` does the same, `ServerChatPlace.kt:95`).
+    /// The server the rows on screen were read from (the lists', or the
+    /// search's): a write a row drives goes only there (R7-APP2-1). With
+    /// nothing read, the active server: a list read from another one is
+    /// dropped the moment the address changes (``ApiRead/refresh()``), so no
+    /// row of it can be on screen to drive a write.
+    private var rowServer: String {
+        threads.dataBase ?? archivedThreads.dataBase ?? hitsBase ?? container.store.serverURL
+    }
+
+    /// Where ``hits`` were read from.
+    private var hitsBase: String?
+
     private func write(
         verb: String,
         method: String,
         path: String,
         body: Data?,
-        said: String? = nil
+        said: String? = nil,
+        onlyTo: String
     ) {
         // Away, the house takes no writes but a send (§6).
         guard awayBox.link == nil else { return }
@@ -508,7 +535,7 @@ public final class ChatModel {
         Task { @MainActor [weak self] in
             var said: String? = said
             do {
-                try await client.send(method: method, path: path, body: body)
+                try await client.send(method: method, path: path, body: body, onlyTo: onlyTo)
             } catch let trouble as DomovoiError {
                 said = isAiOffRefusal(trouble) ? aiChatOffText : failureText(verb, trouble)
             } catch {
@@ -1168,6 +1195,35 @@ public final class ChatModel {
     /// The app moved house. Everything here is the old house's — the thread
     /// ids, which two houses can both have, most of all.
     public func serverChanged() {
+        forgetConversations()
+        threads.serverChanged()
+        archivedThreads.serverChanged()
+        models.serverChanged()
+    }
+
+    /// Who asks changed (``PersonScope``, ``PersonScope/Part/person``): "this
+    /// is me" or "not me" from any screen, the house saying the phone changed
+    /// hands, another server, a forget, the token or the device key coming or
+    /// going, a shared-screen answer, an admin grant. A private chat belongs
+    /// to the device and its person (core-0133). Run synchronously in the
+    /// same turn as the change, so the chats, open conversation, search,
+    /// share text, pictures and unsent away messages read as the old asker
+    /// are gone before SwiftUI draws again; the two lists empty themselves on
+    /// the same signal and read again if Chat is in use. Every task in flight
+    /// is dropped (``houseEpoch``).
+    public func identityChanged() {
+        forgetConversations()
+        identityTick += 1
+    }
+
+    /// Bumped by ``identityChanged()``: what a view watches to drop what it
+    /// holds itself for the conversation (the away composer's words and the
+    /// picture held for the next send).
+    public private(set) var identityTick = 0
+
+    /// Everything this model holds about conversations, dropped, and every
+    /// task in flight for them made stale.
+    private func forgetConversations() {
         // **First**, so that every task already in flight for the old house
         // fails ``stillHome(_:)`` from here on, whatever order its continuation
         // runs in.
@@ -1180,6 +1236,7 @@ public final class ChatModel {
         transcript.clear()
         filter = ""
         hits = nil
+        hitsBase = nil
         searchFailed = false
         showArchived = false
         renaming = nil
@@ -1202,9 +1259,6 @@ public final class ChatModel {
         // other house's are simply not matched, and coming home finds them
         // where they were.
         pinKeys = book.all
-        threads.serverChanged()
-        archivedThreads.serverChanged()
-        models.serverChanged()
     }
 
     public func stop() {

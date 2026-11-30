@@ -10,11 +10,18 @@ final class AwayCalls: @unchecked Sendable {
     let lock = NSLock()
     var seen: [String] = []
     var answers: [String: Result<Data, DomovoiError>] = [:]
+    /// Signs the answers as the house does (R7-TOR-1); `house.signs = false`
+    /// for an unsigned one.
+    let house = AwaySigningHouse()
 
-    func call(_ m: String, _ p: String) throws(DomovoiError) -> Data {
-        lock.lock(); defer { lock.unlock() }
-        seen.append("\(m) \(p)")
-        return try (answers["\(m) \(p)"] ?? .success(Data("{}".utf8))).get()
+    /// Seen and answered by route (the status's `?challenge=` aside).
+    func call(_ m: String, _ p: String, _ b: Data? = nil, _ h: [String: String] = [:]) throws(DomovoiError) -> Data {
+        let route = AwaySigningHouse.query(p).path
+        lock.lock()
+        seen.append("\(m) \(route)")
+        let answer = answers["\(m) \(route)"] ?? .success(Data("{}".utf8))
+        lock.unlock()
+        return house.process(m, p, b, h, answer: try answer.get())
     }
 
     func answer(_ key: String, _ json: String) {
@@ -27,7 +34,9 @@ func awayModel(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), call
                stopDelay: Double = 0.05, readyRetry: Double = 0.02,
                directories: AwayTorDirectories? = nil) -> (AwayModel, FakeAwayTransport) {
     let transport = FakeAwayTransport(house: house)
-    let api = AwayEnrolApi(deviceID: { "ios-1" }) { m, p, _, _ throws(DomovoiError) in try calls.call(m, p) }
+    let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in
+        try calls.call(m, p, b, h)
+    }
     let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { home },
                       stopDelay: stopDelay, directories: directories, readyRetry: readyRetry)
     return (m, transport)
@@ -795,6 +804,24 @@ final class AwayOfferTests: XCTestCase {
         XCTAssertFalse(m.offerUp)
     }
 
+    /// A claim at a house where this phone is already enrolled never offers
+    /// again: by its own keys, or by the house's word.
+    func testNotOfferedAgainAfterAClaimWhenAlreadyEnrolledThere() async {
+        let house = FakeAwayHouse()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":"ready"}"#)
+        let keys = AwayKeyStore()
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.offer(after: .profileClaimed)
+        XCTAssertFalse(m.offerUp, "the house says it is enrolled: no offer")
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        for _ in 0..<3 {
+            await m.offer(after: .profileClaimed)
+            XCTAssertFalse(m.offerUp, "enrolled here: no offer after a claim")
+        }
+    }
+
     func testOncePerClaimAndNotNowLeavesSettingsAsTheWayIn() async {
         let house = FakeAwayHouse()
         let calls = AwayCalls()
@@ -988,5 +1015,528 @@ final class AwayChatExtrasTests: XCTestCase {
         XCTAssertTrue(m.answerYesNo(false))
         _ = await awayEventually { !m.sending }
         XCTAssertEqual(link.sent.last?.1, "no")
+    }
+}
+
+// MARK: - R7-TOR-4: a stop that found nothing running still wins
+
+/// A gate a test opens once; every waiter, before or after, goes on.
+private final class AwayTestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if opened {
+                lock.unlock()
+                c.resume()
+            } else {
+                waiters.append(c)
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        opened = true
+        let all = waiters
+        waiters = []
+        lock.unlock()
+        all.forEach { $0.resume() }
+    }
+}
+
+/// A transport that holds each open at a gate (the moment between a
+/// session's cancellation check and the transport's own open), then hands it
+/// to `inner`, or to a fake house when there is no inner one. Notes stops.
+private final class GatedTransport: AwayTransport, @unchecked Sendable {
+    let gate = AwayTestGate()
+    let entered = AwayTestGate()
+    private let inner: (any AwayTransport)?
+    private let house: FakeAwayHouse?
+    private let lock = NSLock()
+    private var _stops = 0
+    var stops: Int { lock.lock(); defer { lock.unlock() }; return _stops }
+
+    init(inner: any AwayTransport) { self.inner = inner; house = nil }
+    init(house: FakeAwayHouse) { inner = nil; self.house = house }
+
+    var available: Bool { true }
+
+    func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
+        entered.open()
+        await gate.wait()
+        if let inner { return try await inner.open(endpoint, clientAuth: clientAuth) }
+        let (phone, houseEnd) = AwayPipeEnd.pair()
+        await house!.serve(houseEnd)
+        return phone
+    }
+
+    private func countStop() { lock.lock(); _stops += 1; lock.unlock() }
+
+    func stop() async {
+        countStop()
+        await inner?.stop()
+    }
+}
+
+final class AwayStopRaceTests: XCTestCase {
+
+    private func dirs() -> AwayTorDirectories {
+        AwayTorDirectories(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("away-tor-\(UUID().uuidString)", isDirectory: true))
+    }
+
+    private let endpoint = AwayEndpoint(onion: String(repeating: "c", count: 56) + ".onion", port: 80)
+    private let key = AwayClientAuthKey(privateKey: Data(count: 32))
+
+    /// An open still queued behind a bootstrap when the stop came: the stop
+    /// found only the first start to stop, and the queued open must not
+    /// bootstrap a second Tor afterwards.
+    func testAnOpenQueuedBeforeAStopStartsNothingAfterIt() async throws {
+        let engine = SlowEngine()
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let transport = EngineAwayTransport(engine: engine, directories: d)
+        let endpoint = endpoint, key = key
+        let first = Task { try await transport.open(endpoint, clientAuth: key) }
+        await withCheckedContinuation { c in DispatchQueue.global().async { engine.started.wait(); c.resume() } }
+        let queued = Task { try await transport.open(endpoint, clientAuth: key) }
+        try await Task.sleep(for: .milliseconds(50))
+        await transport.stop()
+        engine.release.signal()
+        for task in [first, queued] {
+            do {
+                _ = try await task.value
+                XCTFail("an open from before the stop opened a stream")
+            } catch {
+                XCTAssertEqual(error as? AwayTransportError, .stopped)
+            }
+        }
+        XCTAssertEqual(engine.log, ["start", "stop", "started", "stop"],
+                       "one Tor started and stopped; the queued open started none")
+        // A later open starts Tor as usual.
+        engine.blockStart = false
+        let stream = try await transport.open(endpoint, clientAuth: key)
+        await stream.close()
+        XCTAssertEqual(engine.log.suffix(3), ["start", "started", "open"])
+        await transport.stop()
+    }
+
+    /// The generation an open took before it queued moved on: the start
+    /// does nothing and says stopped.
+    func testAMovedGenerationMakesStartAndOpenStop() async throws {
+        let engine = SlowEngine()
+        engine.blockStart = false
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let transport = EngineAwayTransport(engine: engine, directories: d)
+        let asked = transport.currentGeneration()
+        await transport.stop()
+        XCTAssertEqual(transport.startAndOpen(engine: engine, dirs: d, endpoint: endpoint, asked: asked), .stopped)
+        XCTAssertEqual(engine.log, [], "nothing started for an open from before the stop")
+        // The generation as it is now: Tor starts and the stream opens.
+        guard case .fd(let fd) = transport.startAndOpen(engine: engine, dirs: d, endpoint: endpoint,
+                                                        asked: transport.currentGeneration()) else {
+            return XCTFail("the current generation didn't open")
+        }
+        await FdAwayByteStream(fileDescriptor: fd).close()
+        XCTAssertEqual(engine.log, ["start", "started", "open"])
+        await transport.stop()
+    }
+
+    /// A caller already cancelled (its session stopped) opens nothing.
+    func testACancelledOpenStartsNothing() async {
+        let engine = SlowEngine()
+        engine.blockStart = false
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let transport = EngineAwayTransport(engine: engine, directories: d)
+        let endpoint = endpoint, key = key
+        let task = Task { () throws -> any AwayByteStream in
+            try? await Task.sleep(for: .seconds(5))
+            return try await transport.open(endpoint, clientAuth: key)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("a cancelled open opened")
+        } catch {
+            XCTAssertEqual(error as? AwayTransportError, .stopped)
+        }
+        XCTAssertEqual(engine.log, [])
+    }
+
+    /// The reviewer's case: a session's connect waits for the previous
+    /// session's stop; this session is stopped meanwhile, and its stop
+    /// reaches the transport before the connect's open does, so it finds
+    /// nothing running. The open that follows must leave Tor stopped.
+    func testAStopDuringTheWaitForAnEarlierStopLeavesTheTransportStopped() async throws {
+        let engine = SlowEngine()
+        engine.blockStart = false
+        let d = dirs()
+        defer { try? FileManager.default.removeItem(at: d.root) }
+        let gated = GatedTransport(inner: EngineAwayTransport(engine: engine, directories: d))
+        let house = FakeAwayHouse()
+        let earlierStop = AwayTestGate()
+        let earlier = Task { await earlierStop.wait() }
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: gated,
+                                  version: "1.5.0", handshakeTimeout: 1, after: earlier)
+        let connecting = Task { try await session.connection() }
+        // The earlier stop finishes; the connect is past its cancellation
+        // check and on its way into the transport.
+        earlierStop.open()
+        await gated.entered.wait()
+        // Now this session is stopped: the transport has nothing to stop.
+        // (The session's stop then waits for the connect, so it runs on.)
+        let stopping = Task { await session.stop() }
+        let reached = await awayEventuallyOff { gated.stops == 1 }
+        XCTAssertTrue(reached)
+        XCTAssertEqual(engine.log, [], "the stop found nothing running")
+        gated.gate.open()
+        await stopping.value
+        do {
+            _ = try await connecting.value
+            XCTFail("a stopped session connected")
+        } catch {}
+        XCTAssertFalse(engine.log.contains("start"), "Tor wasn't started after the stop: \(engine.log)")
+    }
+
+    /// A connect whose open finished after its session was stopped closes
+    /// what it opened and stops the transport.
+    func testAConnectThatLandsAfterTheStopStopsTheTransport() async throws {
+        let house = FakeAwayHouse()
+        let gated = GatedTransport(house: house)
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: gated, version: "1.5.0")
+        let connecting = Task { try await session.connection() }
+        await gated.entered.wait()
+        let stopping = Task { await session.stop() }
+        let reached = await awayEventuallyOff { gated.stops == 1 }
+        XCTAssertTrue(reached)
+        gated.gate.open()
+        await stopping.value
+        XCTAssertEqual(gated.stops, 2, "the session's stop waited for the late open and stopped the transport again")
+        do {
+            _ = try await connecting.value
+            XCTFail("a stopped session handed back a connection")
+        } catch {
+            XCTAssertEqual(error as? AwayClosed, .closedHere)
+        }
+    }
+
+    /// The old session's open lands late, after the next session was made:
+    /// the late stop comes before the new session's open, so the new
+    /// session's Tor keeps running (the coordinator's R7-TOR-4 follow-up).
+    func testALateOpenOfTheOldSessionNeverStopsTheNewSessionsTor() async throws {
+        let house = FakeAwayHouse()
+        let transport = LateFirstOpenTransport(house: house)
+        let enrolment = await fakeEnrolment(house: house)
+        let old = AwaySession(enrolment: enrolment, transport: transport, version: "1.5.0")
+        let oldConnect = Task { try await old.connection() }
+        await transport.firstEntered.wait()
+        // The controller's hard stop: the old session's stop, and a new
+        // session that waits for it.
+        let oldStop = Task { await old.stop() }
+        let new = AwaySession(enrolment: enrolment, transport: transport, version: "1.5.0", after: oldStop)
+        let newConnect = Task { try await new.connection() }
+        let firstStop = await awayEventuallyOff { transport.log == ["open", "stop"] }
+        XCTAssertTrue(firstStop, "\(transport.log)")
+        // The old open lands now.
+        transport.firstGate.open()
+        let connection = try await newConnect.value
+        let isOpen = await connection.isOpen
+        XCTAssertTrue(isOpen, "the new session connected")
+        XCTAssertEqual(transport.log, ["open", "stop", "stop", "open"],
+                       "the old session's late stop came before the new session's open")
+        XCTAssertTrue(transport.running, "the new session's Tor is still running")
+        do {
+            _ = try await oldConnect.value
+            XCTFail("the old session connected")
+        } catch {}
+        await new.stop()
+        XCTAssertFalse(transport.running)
+    }
+}
+
+/// Polls off the main actor until `condition` holds or a few seconds pass.
+private func awayEventuallyOff(_ timeout: Double = 3, _ condition: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(timeout)
+    while Date() < end {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+/// A stand-in Tor that is "running" from an open until a stop. Its first
+/// open waits at a gate (an old session's open that lands late); later ones
+/// go straight through. Every stream goes to a fake house.
+private final class LateFirstOpenTransport: AwayTransport, @unchecked Sendable {
+    let house: FakeAwayHouse
+    let firstGate = AwayTestGate()
+    let firstEntered = AwayTestGate()
+    private let lock = NSLock()
+    private var _log: [String] = []
+    private var _running = false
+    private var opens = 0
+
+    init(house: FakeAwayHouse) { self.house = house }
+
+    var log: [String] { lock.lock(); defer { lock.unlock() }; return _log }
+    var running: Bool { lock.lock(); defer { lock.unlock() }; return _running }
+    var available: Bool { true }
+
+    private func begin() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        opens += 1
+        _log.append("open")
+        return opens == 1
+    }
+
+    private func set(running: Bool, note: String?) {
+        lock.lock(); defer { lock.unlock() }
+        _running = running
+        if let note { _log.append(note) }
+    }
+
+    func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
+        if begin() {
+            firstEntered.open()
+            await firstGate.wait()
+        }
+        set(running: true, note: nil)
+        let (phone, houseEnd) = AwayPipeEnd.pair()
+        await house.serve(houseEnd)
+        return phone
+    }
+
+    func stop() async { set(running: false, note: "stop") }
+}
+
+/// The Android delta pass's question for the iPhone: a hard stop (a server
+/// switch or forget, keysChanged) while a connect is on its way into the
+/// transport. Here the enrolment belongs to the session (read once, when the
+/// controller made it) and a hard stop drops the session and its link at
+/// once, so nothing can reach the old house's connection afterwards; this
+/// checks the old connect, landing late, is closed and Tor is stopped.
+@MainActor
+final class AwayHardStopTests: XCTestCase {
+
+    private final class Box { var server = home }
+
+    func testAServerSwitchDuringAConnectLeavesNothingOfTheOldHouse() async {
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore()
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        let gated = GatedTransport(house: house)
+        let box = Box()
+        let c = AwayChatController(keys: keys, transport: gated, version: "1.5.0", server: { box.server })
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        await gated.entered.wait()
+        // The person switches to a house this phone has no away keys for.
+        box.server = "http://192.168.1.30:6369"
+        c.keysChanged()
+        XCTAssertNil(c.link, "the old house's link is gone at once")
+        XCTAssertFalse(c.running)
+        let stopped = await awayEventually { gated.stops == 1 }
+        XCTAssertTrue(stopped, "the old session's stop reached the transport")
+        // Now the old connect's open lands.
+        gated.gate.open()
+        let late = await awayEventually { gated.stops == 2 }
+        XCTAssertTrue(late, "what the late open started is stopped again: \(gated.stops)")
+        XCTAssertNil(c.link)
+        XCTAssertEqual(c.phase, .off, "the old connect never says ready for the new house")
+    }
+}
+
+// MARK: - Security's R7 delta: a stop between a connection's checks, and a
+// BYE stuck behind a write (R7-TOR-5)
+
+final class AwayStopDeltaTests: XCTestCase {
+
+    /// A stop while ``AwaySession/connection()`` asks the current
+    /// connection whether it is open: the stop never sees a connect started
+    /// after that, so none starts.
+    func testAStopWhileAskingTheConnectionStartsNoConnect() async throws {
+        let house = FakeAwayHouse()
+        let transport = FakeAwayTransport(house: house)
+        let held = AwayTestGate()
+        let release = DispatchSemaphore(value: 0)
+        // The connection's close sink runs on its actor: holding it there
+        // keeps the connection busy, so a caller asking `isOpen` waits.
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport,
+                                  version: "1.5.0", handshakeTimeout: 1, closed: { _ in
+                                      held.open()
+                                      release.wait()
+                                  })
+        _ = try await session.connection()
+        XCTAssertEqual(transport.opens, 1)
+        await house.hangUp()
+        await held.wait()
+        let asking = Task { try await session.connection() }
+        try? await Task.sleep(for: .milliseconds(150))
+        let stopping = Task { await session.stop() }
+        try? await Task.sleep(for: .milliseconds(150))
+        release.signal()
+        await stopping.value
+        do {
+            _ = try await asking.value
+            XCTFail("a stopped session connected")
+        } catch {
+            XCTAssertEqual(error as? AwayClosed, .closedHere)
+        }
+        XCTAssertEqual(transport.opens, 1, "no connect started after the stop")
+    }
+
+    /// A second caller waiting on the same pending connect gets the stop
+    /// too, never the connection.
+    func testASecondCallerOnThePendingConnectGetsTheStop() async throws {
+        let house = FakeAwayHouse()
+        let gated = GatedTransport(house: house)
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: gated, version: "1.5.0")
+        let first = Task { try await session.connection() }
+        await gated.entered.wait()
+        let second = Task { try await session.connection() }
+        try? await Task.sleep(for: .milliseconds(150))
+        let stopping = Task { await session.stop() }
+        let reached = await awayEventuallyOff { gated.stops == 1 }
+        XCTAssertTrue(reached)
+        gated.gate.open()
+        await stopping.value
+        for caller in [first, second] {
+            do {
+                _ = try await caller.value
+                XCTFail("a stopped session handed back a connection")
+            } catch {
+                XCTAssertEqual(error as? AwayClosed, .closedHere)
+            }
+        }
+    }
+
+    /// A write stuck on the wire (a slow onion): the stop stops the
+    /// transport first, which ends the stream, so neither Tor's stop nor
+    /// the stop itself waits behind the BYE.
+    func testAStopWithAWriteStuckOnTheWireStopsTheTransportAtOnce() async throws {
+        let house = FakeAwayHouse()
+        let transport = StuckWireTransport(house: house)
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport, version: "1.5.0")
+        let connection = try await session.connection()
+        transport.stickWrites()
+        let request = Task { try await connection.request(.cancel(chatID: 1)) }
+        await transport.stuck.wait()
+        let started = Date()
+        let done = DoneFlag()
+        let stopping = Task { await session.stop(); done.set() }
+        let quick = await awayEventuallyOff(1.5) { done.value }
+        XCTAssertTrue(quick, "the stop waited behind the stuck write")
+        XCTAssertEqual(transport.stops, 1)
+        await stopping.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), AwayConnection.byeWaitSec)
+        let open = await connection.isOpen
+        XCTAssertFalse(open)
+        _ = try? await request.value
+    }
+
+    /// Without the transport's stop, a BYE stuck behind a write is cut
+    /// short after ``AwayConnection/byeWaitSec``: the close never hangs.
+    func testACloseWithAWriteStuckOnTheWireIsCutShort() async throws {
+        let house = FakeAwayHouse()
+        let transport = StuckWireTransport(house: house)
+        let enrolment = await fakeEnrolment(house: house)
+        let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
+        let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
+                                        housePublicKey: enrolment.houseNoisePublic, version: "1.5.0")
+        _ = try await connection.open()
+        transport.stickWrites()
+        let request = Task { try await connection.request(.cancel(chatID: 1)) }
+        await transport.stuck.wait()
+        let started = Date()
+        await connection.close()
+        let took = Date().timeIntervalSince(started)
+        XCTAssertGreaterThanOrEqual(took, AwayConnection.byeWaitSec - 0.2)
+        XCTAssertLessThan(took, AwayConnection.byeWaitSec + 2)
+        let open = await connection.isOpen
+        XCTAssertFalse(open)
+        XCTAssertEqual(transport.stops, 0)
+        _ = try? await request.value
+    }
+}
+
+private final class DoneFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return done }
+    func set() { lock.lock(); done = true; lock.unlock() }
+}
+
+/// A stand-in Tor whose streams go to a fake house and whose stop ends
+/// every stream it opened, as Arti's does. Once ``stickWrites()`` is
+/// called, every write hangs on the wire until its stream closes.
+private final class StuckWireTransport: AwayTransport, @unchecked Sendable {
+    let house: FakeAwayHouse
+    let stuck = AwayTestGate()
+    private let lock = NSLock()
+    private var streams: [StuckStream] = []
+    private var _stops = 0
+    private var _sticking = false
+
+    init(house: FakeAwayHouse) { self.house = house }
+
+    var available: Bool { true }
+    var stops: Int { lock.lock(); defer { lock.unlock() }; return _stops }
+    var sticking: Bool { lock.lock(); defer { lock.unlock() }; return _sticking }
+    func stickWrites() { lock.lock(); _sticking = true; lock.unlock() }
+
+    private func keep(_ stream: StuckStream) { lock.lock(); streams.append(stream); lock.unlock() }
+
+    private func takeAll() -> [StuckStream] {
+        lock.lock(); defer { lock.unlock() }
+        _stops += 1
+        let all = streams
+        streams = []
+        return all
+    }
+
+    func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
+        let (phone, houseEnd) = AwayPipeEnd.pair()
+        await house.serve(houseEnd)
+        let stream = StuckStream(inner: phone, owner: self)
+        keep(stream)
+        return stream
+    }
+
+    func stop() async {
+        for stream in takeAll() { await stream.close() }
+    }
+}
+
+private final class StuckStream: AwayByteStream, @unchecked Sendable {
+    let inner: AwayPipeEnd
+    weak var owner: StuckWireTransport?
+    private let closedGate = AwayTestGate()
+
+    init(inner: AwayPipeEnd, owner: StuckWireTransport) {
+        self.inner = inner
+        self.owner = owner
+    }
+
+    func read() async throws -> Data { try await inner.read() }
+
+    func write(_ data: Data) async throws {
+        if let owner, owner.sticking {
+            owner.stuck.open()
+            await closedGate.wait()
+            throw AwayTransportError.unreachable("closed")
+        }
+        try await inner.write(data)
+    }
+
+    func close() async {
+        closedGate.open()
+        await inner.close()
     }
 }

@@ -598,7 +598,7 @@ final class ListeningHistoryTests: XCTestCase {
         b = thisPhoneBlock(personID: alex, name: "Alex", owner: DeviceOwner(id: 5, name: "Priya"), shared: false, keyHeld: true, deviceCount: 2)
         XCTAssertEqual("This phone is Priya’s.", b.line)
         XCTAssertEqual(.itsTheirsInstead, b.action)
-        XCTAssertEqual("2 phones or browsers are Alex’s · an admin has to say yes to add this one", b.small)
+        XCTAssertEqual("2 phones or browsers are Alex’s · one of Alex’s devices or an admin has to say yes to add this one", b.small)
         b = thisPhoneBlock(personID: alex, name: "Alex", owner: nil, shared: true, keyHeld: false, deviceCount: 1)
         XCTAssertEqual("This is a shared screen, so it isn’t anyone’s: what plays here counts for the whole household.", b.line)
         XCTAssertNil(b.action, "no button on a shared screen")

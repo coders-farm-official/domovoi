@@ -30,6 +30,13 @@ public final class HomeModel {
     public let config: ApiRead<HomeConfig>
     public let health: ApiRead<HomeHealth>
     public let rooms: ApiRead<[HomeRoom]>
+
+    /// The rooms and the satellites in each, with their health (1.5.0,
+    /// `GET /api/rooms`): each room's satellite icons and accent come from
+    /// here, the server's words. Read again every time ``rooms`` lands (the
+    /// dashboard's Home does the same), so it follows every push, focus and
+    /// poll the rooms read does, through the one refresh table.
+    public let houseRooms: ApiRead<HouseRoomsDoc>
     public let timers: ApiRead<HomeTimerList>
     public let plugins: ApiRead<HomePlugins>
     public let acquisitions: ApiRead<HomeAcquisitions>
@@ -201,6 +208,9 @@ public final class HomeModel {
         rooms = ApiRead(in: container, clock: clock) {
             try await HomeApi.rooms(client)
         }
+        houseRooms = ApiRead(in: container, clock: clock) {
+            try await client.get(RoomsApi.houseRooms, as: HouseRoomsDoc.self)
+        }
         timers = ApiRead(in: container, clock: clock) {
             try await HomeApi.timers(client)
         }
@@ -228,6 +238,7 @@ public final class HomeModel {
         // called it, so `serverNowMs` was `nowMs` for ever. One mechanism,
         // wired by having been built.
         timers.onValue = { [weak self] in self?.refreshServerOffset() }
+        rooms.onValue = { [weak self] in self?.houseRooms.refresh() }
     }
 
     /// `Date().timeIntervalSince1970` in milliseconds —
@@ -301,6 +312,7 @@ public final class HomeModel {
             self.eventSink = nil
         }
         for read in reads.values { read.stopReading() }
+        houseRooms.stop()
     }
 
     /// Back on screen — §2.3 item 8. Called on a route return **and** on the

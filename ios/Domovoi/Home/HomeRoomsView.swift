@@ -122,6 +122,14 @@ struct HomeRoomsView: View {
     var groupsShown = false
     var onGroup: (HomeRoom, GroupChoice) -> Void = { _, _ in }
 
+    /// The rooms and their satellites' health (1.5.0, `GET /api/rooms`), or
+    /// nil while that read has not answered (then no icons and no accent).
+    var houseRooms: [HouseRoom]?
+
+    /// A satellite icon (the room, the satellite) or the "+N" (the room,
+    /// nil) was tapped: open the room's Satellites tab on it.
+    var onOpenSatellite: (String, String?) -> Void = { _, _ in }
+
     @State private var queueRoom: RoomQueueSheetItem?
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -260,6 +268,12 @@ struct HomeRoomsView: View {
     private func roomRow(_ room: HomeRoom) -> some View {
         let pill = roomPill(room, stale: stale)
         let verbs = roomTransport(room, stale: stale)
+        // The room's satellites (1.5.0): one icon each, a row of their own at
+        // the bottom (the dashboard's `.home-room-sats`), each opening the
+        // room on it; the row's accent is the room's health. Not while the
+        // core is down: the last known health would be a guess.
+        let house: HouseRoom? = stale ? nil : houseRooms.flatMap { roomForRow(room.roomID, rooms: $0) }
+        let accented = house?.health?.roomState.accent != nil
         return VStack(alignment: .leading, spacing: 6) {
             if typeSize.isAccessibilitySize {
                 // The transport buttons move under the room rather than
@@ -282,7 +296,12 @@ struct HomeRoomsView: View {
                     if !verbs.isEmpty { transport(room, verbs: verbs) }
                 }
             }
+            if let house, RoomSatIcons.drawn(house) {
+                RoomSatelliteIconsRow(room: house) { sat in onOpenSatellite(house.roomID, sat) }
+            }
         }
+        .padding(.leading, accented ? 10 : 0)
+        .roomHealthAccent(house?.health)
         // `alpha 0.6` for an offline, waiting or last-known room
         // (`HomeSections.kt:700`): Android's, and the thing on this screen
         // most likely to cost a contrast finding.

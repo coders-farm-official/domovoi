@@ -105,7 +105,10 @@ Run it like this:
   DOMOVOI_TEAM_ID=ABCDE12345 ios/scripts/install-on-phone.sh"
 fi
 bundle_id="${DOMOVOI_BUNDLE_ID:-org.codersfarm.domovoi.dev}"
-case "$bundle_id" in
+# Bundle ids compare without case on Apple's side: COM.Domovoi.App is the
+# App Store id too.
+bundle_id_lc=$(printf '%s' "$bundle_id" | tr '[:upper:]' '[:lower:]')
+case "$bundle_id_lc" in
 	com.domovoi.app|com.domovoi.app.*)
 		die "DOMOVOI_BUNDLE_ID must not be com.domovoi.app: that id is kept for the
 App Store build. Pick one of your own, such as com.yourname.domovoi." ;;

@@ -75,6 +75,13 @@ struct AwayChatView: View {
             // A new session (the engine started again): the chat follows it.
             if let link = controller.link { chat?.useAway(link) }
         }
+        // The asking device changed (``PersonScope``): the words and the
+        // picture held for the next send were for the old one.
+        .onChange(of: chat?.identityTick) { _, _ in
+            typed = ""
+            picture = nil
+            photoItem = nil
+        }
         .onChange(of: chat?.toast) { _, said in
             guard let said else { return }
             model.showToast(said)

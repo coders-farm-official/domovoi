@@ -28,6 +28,16 @@ struct AppShellView: View {
 
     var body: some View {
         content
+            // A change of whose phone this is rebuilds every screen
+            // (core-0133): nothing a view or its model held for the previous
+            // owner survives (``ShellModel/rebuildEpoch``).
+            .id(model.rebuildEpoch)
+            // And while it runs, nothing else is drawn or takes input.
+            .overlay {
+                if let text = model.clearingText {
+                    OwnerClearingView(text: text)
+                }
+            }
             // The toast is here for the same reason the sheets are: it is
             // raised by the picker, by the pairing screen and by Settings,
             // and the shell underneath any of them can swap while it is up
@@ -164,5 +174,31 @@ extension ShellPhase {
         case .background: self = .background
         @unknown default: self = .background
         }
+    }
+}
+
+/// "Clearing <Name>'s things from this phone…" (core-0133): over everything,
+/// opaque, taking every touch, while whose the phone is changes and every
+/// screen and cache is rebuilt (``ShellModel/clearingText``). No way out of
+/// it but the refresh finishing.
+struct OwnerClearingView: View {
+    let text: String
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground).ignoresSafeArea()
+            VStack(spacing: 16) {
+                ProgressView()
+                Text(text)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {}
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isModal)
     }
 }

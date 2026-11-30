@@ -81,8 +81,19 @@ public actor AwaySession {
     /// The open connection, or a new one.
     public func connection() async throws -> AwayConnection {
         if stopped { throw AwayClosed.closedHere }
-        if let current, await current.isOpen { return current }
-        if let opening { return try await opening.value }
+        if let current {
+            let open = await current.isOpen
+            // A stop that came while this asked the connection never sees a
+            // connect started now: nothing starts (Tor nobody would stop).
+            if stopped { throw AwayClosed.closedHere }
+            if open { return current }
+        }
+        if let opening {
+            let connection = try await opening.value
+            // Stopped while that connect ran: its first caller closes it.
+            if stopped { throw AwayClosed.closedHere }
+            return connection
+        }
         let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
@@ -97,6 +108,8 @@ public actor AwaySession {
         defer { opening = nil }
         let connection = try await task.value
         if stopped {
+            // Stopped while this connect ran: ``stop()`` waits for this
+            // connect and stops the transport after it (R7-TOR-4).
             await connection.close()
             throw AwayClosed.closedHere
         }
@@ -118,12 +131,31 @@ public actor AwaySession {
 
     /// Close the connection and stop the engine. The session opens nothing
     /// after this.
+    ///
+    /// A connect already under way may still land after the transport's
+    /// stop (R7-TOR-4): this waits for it and, when it opened something,
+    /// closes that and stops the transport again, all before this stop
+    /// counts as done. The next session waits for this stop before it opens
+    /// anything (`after`), so that late stop can never reach a newer
+    /// session's Tor. The wait is short: the connect was cancelled, the
+    /// transport's stop ends its open and the streams it had.
+    ///
+    /// The transport stops before the BYE (R7-TOR-5): Tor going takes the
+    /// stream with it, so the BYE never waits behind a write stuck on a slow
+    /// onion, and neither does Tor or the next session's connect.
+    /// ``AwayConnection/close()`` doesn't wait long for one either.
     public func stop() async {
         stopped = true
-        opening?.cancel()
-        if let current { await current.close() }
+        let pending = opening
+        pending?.cancel()
+        let open = current
         current = nil
         await transport.stop()
+        if let open { await open.close() }
+        if let pending, let late = try? await pending.value {
+            await transport.stop()
+            await late.close()
+        }
     }
 }
 
@@ -329,6 +361,39 @@ enum AwayLog {
     static func refused(_ code: String) {
         let said = known.contains(code) ? code : "other"
         logger.notice("away chat: the house answered ERR \(said, privacy: .public)")
+    }
+
+    /// The house's signed checks (R7-TOR-1): ``AwaySigned/Failure``'s codes
+    /// only, never a key, an onion or an id.
+    private static func failure(_ code: String) -> String {
+        AwaySigned.Failure(rawValue: code)?.rawValue ?? "other"
+    }
+
+    /// An enrolment's answer didn't hold up and nothing was kept.
+    static func setUpRefused(_ code: String) {
+        let said = failure(code)
+        logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// A status couldn't be checked: not a pass, asked again later.
+    static func statusNotChecked(_ code: String) {
+        let said = failure(code)
+        logger.notice("away chat: the house's status wasn't checked (\(said, privacy: .public)); asked again later")
+    }
+
+    /// The house's signed status holds keys this phone didn't make.
+    static func statusNotOurs() {
+        logger.error("away chat: the house held keys that aren't this phone's; dropped and set up again")
+    }
+
+    /// An enrolment landed after a wipe signal, and wasn't kept.
+    static func setUpOvertaken() {
+        logger.notice("away chat: an enrolment landed after the keys were wiped; nothing kept")
+    }
+
+    /// The signed `issued_at` is far from this phone's clock: a warning only.
+    static func clockFarOff() {
+        logger.notice("away chat: the house's signed time is more than 10 minutes from this phone's clock")
     }
 }
 

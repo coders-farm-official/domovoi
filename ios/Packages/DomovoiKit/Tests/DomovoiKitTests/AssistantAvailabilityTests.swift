@@ -10,8 +10,22 @@ import XCTest
 /// milestone invisible).
 final class AssistantAvailabilityTests: XCTestCase {
 
+    /// Owner decision 2026-11-30: the on-phone chat is off on every iPhone
+    /// for 1.0, Apple Intelligence phones included: even an available model
+    /// is not a place to chat.
+    func testThePhoneIsNeverAPlaceToChatIn1_0() {
+        XCTAssertFalse(AssistantSupport.phoneChatOffered, "the owner switched the on-phone chat off for 1.0")
+        XCTAssertFalse(AssistantSupport.phoneCanChat(.available))
+        XCTAssertFalse(AssistantSupport.phoneEngine(.available))
+        XCTAssertFalse(AssistantSupport.phoneCapable(.available))
+        XCTAssertEqual(AssistantSupport.phoneReady(.available), false)
+        XCTAssertEqual(
+            assistantListedPlaces(AssistantPlaceFacts(availability: .available, away: false, serverChatOn: true)),
+            [.server], "the phone listed as a place"
+        )
+    }
+
     func testOnlyAnAvailableModelCanChat() {
-        XCTAssertTrue(AssistantSupport.phoneCanChat(.available))
         XCTAssertFalse(AssistantSupport.phoneCanChat(.checking))
         for reason in AssistantUnavailableReason.allCases {
             XCTAssertFalse(
@@ -25,8 +39,8 @@ final class AssistantAvailabilityTests: XCTestCase {
     /// after Chat opens is better than one that appears and is taken away.
     func testCheckingIsNotAPlaceButIsNotAnAnswerEither() {
         XCTAssertFalse(AssistantSupport.phoneEngine(.checking))
-        XCTAssertNil(AssistantSupport.phoneReady(.checking))
-        XCTAssertEqual(AssistantSupport.phoneReady(.available), true)
+        // Off for 1.0: never "not known yet" either, so nothing waits on it.
+        XCTAssertEqual(AssistantSupport.phoneReady(.checking), false)
         XCTAssertEqual(AssistantSupport.phoneReady(.unavailable(.notEnabled)), false)
     }
 
@@ -35,8 +49,8 @@ final class AssistantAvailabilityTests: XCTestCase {
     /// agreeing — which is what M4 means to do deliberately.
     func testBothPlaceFactsComeFromTheOneAnswer() {
         let on = AssistantPlaceFacts(availability: .available, away: false, serverChatOn: true)
-        XCTAssertTrue(on.phoneEngine)
-        XCTAssertTrue(on.phoneCapable)
+        XCTAssertEqual(on.phoneEngine, on.phoneCapable)
+        XCTAssertEqual(on.phoneEngine, AssistantSupport.phoneChatOffered)
 
         let off = AssistantPlaceFacts(availability: .unavailable(.deviceNotEligible), away: false, serverChatOn: true)
         XCTAssertFalse(off.phoneEngine)

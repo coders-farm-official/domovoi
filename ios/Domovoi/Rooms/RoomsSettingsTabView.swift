@@ -25,13 +25,21 @@ import SwiftUI
 ///
 /// Quiet hours are the exception and are fully drawn: `PUT …/quiet-hours` is
 /// device tier (`:1425-1432`).
+///
+/// 1.5.0: quiet hours are the room's and stay on the room's Settings tab
+/// (`part: .room`); the configuration is a satellite's own and is drawn on
+/// that satellite's view in the Satellites tab (`part: .device`), read and
+/// saved by the satellite's own id, as the dashboard splits them.
 struct RoomsSettingsTabView: View {
+
+    enum Part { case room, device }
 
     /// For admin: its state, whether this is a shared screen, the session.
     let shell: ShellModel
     let model: RoomsModel
     let reads: RoomsRoomModel
     let room: RoomsSatellite
+    var part: Part = .room
 
     @State private var roomAdmin: RoomAdminModel?
     /// What has been changed and not saved, by field name.
@@ -46,8 +54,10 @@ struct RoomsSettingsTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            quietHours
-            config
+            switch part {
+            case .room: quietHours
+            case .device: config
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: adminHeld) {

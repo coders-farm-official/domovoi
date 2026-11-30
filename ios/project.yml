@@ -104,6 +104,21 @@ targets:
         product: DomovoiKit
       - package: DomovoiPhonemizer
         product: DomovoiPhonemizer
+    # Away chat's Tor is the published, checksummed build (R7-TOR-6):
+    # `DOMOVOI_TOR_XCFRAMEWORK` (a local Tor build, checked by nothing) fails a
+    # Release build, and the libdomovoi_tor.a Xcode linked must hash to its
+    # line in Vendor/domovoi-tor/SHA256SUMS. Debug only warns, so a local
+    # build still works. After the compile, so the package's xcframework has
+    # been processed; every build, since the variable isn't a file Xcode can
+    # watch. The inputs are what the script sandbox lets it read.
+    postCompileScripts:
+      - name: Check the Tor library
+        script: '"${SRCROOT}/scripts/check-tor-binary.sh"'
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/scripts/check-tor-binary.sh
+          - $(SRCROOT)/Vendor/domovoi-tor/SHA256SUMS
+          - $(BUILT_PRODUCTS_DIR)/libdomovoi_tor.a
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(DOMOVOI_BUNDLE_ID)

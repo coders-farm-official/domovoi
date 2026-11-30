@@ -34,6 +34,14 @@ import XCTest
 /// previous case's data (`AssistantStoreSeam` says so where it is written).
 extension StubHouseUITests {
 
+    /// The on-phone chat is OFF on every iPhone for 1.0 (owner decision
+    /// 2026-11-30; `AssistantSupport.phoneChatOffered` in the package, which
+    /// this target does not import). Every case that needs the phone as a
+    /// place is skipped while it is; `testAssistant_NoPlaceWithoutTheModel`
+    /// still runs, because "nothing is drawn" is what every phone shows now.
+    static let phoneChatOffered = false
+    static let phoneChatOffSkip = "the on-phone chat is off in 1.0 (owner decision 2026-11-30)"
+
     // MARK: - the audit findings this item has measured
 
     /// One audit finding this item has **measured and found to be wrong**,
@@ -346,6 +354,7 @@ extension StubHouseUITests {
     /// place — or a one-place phone with a picker that does nothing.
     @MainActor
     func testAssistant_PlacePickerOffersBothPlaces() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the picker case")
         let app = assistantLaunch(model: "fake")
         let runs = startingWith(app, AssistantUnderTest.runs)
@@ -417,6 +426,7 @@ extension StubHouseUITests {
     /// `chat.changed` events, nothing pushed, and the place still answers.
     @MainActor
     func testAssistant_PhoneChatAnswersWithNoHouse() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         let app = assistantLaunch(model: "fake", port: Self.silentSocketPort)
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew against the silent house")
         XCTAssertTrue(phoneAsk(app, "How do I keep mushrooms"), "the composer would not send")
@@ -435,6 +445,7 @@ extension StubHouseUITests {
     /// and the only thing on screen that says which.
     @MainActor
     func testAssistant_ReplyStreamsAndStops() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the stop case")
         let app = assistantLaunch(model: "fake", script: "slow")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -471,6 +482,7 @@ extension StubHouseUITests {
     /// offered on it — a failed reply is exactly the one that should be.
     @MainActor
     func testAssistant_ReplyFailureSaysWhy() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the failure case")
         let app = assistantLaunch(model: "fake", script: "fail")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -496,6 +508,7 @@ extension StubHouseUITests {
     /// leave the divider off the screen that earned it.
     @MainActor
     func testAssistant_WindowDividerShowsWhenTheModelForgets() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the overflow case")
         let app = assistantLaunch(model: "fake", script: "overflow")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -533,6 +546,7 @@ extension StubHouseUITests {
     /// it is opened again.
     @MainActor
     func testAssistant_ReplyLandsInTheChatThatAskedIt() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the switching case")
         let app = assistantLaunch(model: "fake", script: "switcher")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -586,6 +600,7 @@ extension StubHouseUITests {
     /// to this composer later.
     @MainActor
     func testAssistant_ComposerHasNoLyingSendKey() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the composer case")
         let app = assistantLaunch(model: "fake")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -644,6 +659,7 @@ extension StubHouseUITests {
     /// this chat and no other.
     @MainActor
     func testAssistant_ChatsAreKeptOnThePhone() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the kept case")
         let app = assistantLaunch(model: "fake")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -686,6 +702,7 @@ extension StubHouseUITests {
     /// is what tells a row that found the word from a row that merely exists.
     @MainActor
     func testAssistant_SearchFindsTheMessageNotTheTitle() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the search case")
         let app = assistantLaunch(model: "fake")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -732,6 +749,7 @@ extension StubHouseUITests {
     /// household's, which is the opposite of what the house's delete says.
     @MainActor
     func testAssistant_RowMenuRenamesArchivesDeletes() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the row menu case")
         let app = assistantLaunch(model: "fake")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -832,6 +850,7 @@ extension StubHouseUITests {
     /// and the alert's button share Android's word.
     @MainActor
     func testAssistant_ClearAllEmptiesThePhone() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the clear-all case")
         let app = assistantLaunch(model: "fake")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")
@@ -1244,6 +1263,7 @@ extension StubHouseUITests {
     /// catches exactly that.
     @MainActor
     func testAssistant_DynamicTypeHoldsAtAccessibilityXXXL() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
 
         /// The empty list: the picker, the header and the empty state.
         func onEmptyList(_ mode: String, _ tag: String) -> [String: CGFloat] {
@@ -1387,6 +1407,7 @@ extension StubHouseUITests {
     /// by `testAssistant_DynamicTypeHoldsAtAccessibilityXXXL`.
     @MainActor
     func testAssistant_Audit() throws {
+        try XCTSkipUnless(Self.phoneChatOffered, Self.phoneChatOffSkip)
         control("reset-fixtures", "{}", port: 6601, what: "the fixtures before the audit case")
         let app = assistantLaunch(model: "fake")
         XCTAssertTrue(reachPhonePlace(app), "the phone's place never drew")

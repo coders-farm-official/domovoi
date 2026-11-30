@@ -83,6 +83,26 @@ public final class ChatPinBook: @unchecked Sendable {
         return next
     }
 
+    /// Unpin every chat of `server` (``ChatRules/pinKey(id:server:)``'s
+    /// `server:<address>#<id>`, the address compared normalised). Whose the
+    /// phone is changed there (core-0133): the pins were the previous
+    /// owner's choice, and none of it may stay on the phone for the next
+    /// person. Other houses' pins are untouched.
+    @discardableResult
+    public func forget(server: String) -> Set<String> {
+        let target = ServerCredentials.normalize(server)
+        let next = state.withLock { pins -> Set<String> in
+            pins = pins.filter { key in
+                guard key.hasPrefix("server:"), let hash = key.lastIndex(of: "#") else { return true }
+                let address = key[key.index(key.startIndex, offsetBy: "server:".count)..<hash]
+                return ServerCredentials.normalize(String(address)) != target
+            }
+            return pins
+        }
+        save(next)
+        return next
+    }
+
     private func save(_ pins: Set<String>) {
         guard let blob = try? JSONEncoder().encode(Saved(pins: pins)) else { return }
         place.write(blob)

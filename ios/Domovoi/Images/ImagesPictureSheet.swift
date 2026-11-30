@@ -164,7 +164,7 @@ struct ImagesPictureSheet: View {
     /// APIs.
     static func write(_ data: Data, named name: String) -> URL? {
         let folder = FileManager.default.temporaryDirectory
-            .appending(path: "imagegen-share", directoryHint: .isDirectory)
+            .appending(path: SharedTempFiles.imageShare, directoryHint: .isDirectory)
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

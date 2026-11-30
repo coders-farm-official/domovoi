@@ -192,6 +192,11 @@ struct PersonDetailView: View {
                 Divider()
                 PersonThisPhoneSection(person: person, model: thisPhone, onPeopleChanged: onPeopleChanged)
             }
+            // Their phones and browsers and how each was linked (claim
+            // approval, 1.5.0): for their own phone or an admin.
+            if let shell {
+                PersonDevicesSection(person: person, claims: shell.claims)
+            }
             // Their own music mix (1.3.0), after listening history: theirs
             // to change from their phone (`PersonDetail.kt` ProfileTab).
             if let shell {

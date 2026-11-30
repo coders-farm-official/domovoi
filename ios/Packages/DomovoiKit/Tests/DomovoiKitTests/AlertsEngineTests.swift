@@ -546,6 +546,94 @@ final class AlertsEngineTests: XCTestCase {
         XCTAssertEqual(5, books.helpSeen(Self.keyA))
     }
 
+    // MARK: - help: the owner it was read for (R7-APP2-3)
+
+    /// A centre that runs `during` while the engine waits on the permission
+    /// state: the await inside ``AlertsHelpEngine``'s apply step.
+    private final class CentreChangingOwner: AlertsNotificationCentre {
+        let inner = FakeAlertsCentre()
+        let during: @Sendable () -> Void
+        init(during: @escaping @Sendable () -> Void) { self.during = during }
+        func authorizationState() async -> AlertsPermissionState {
+            during()
+            return await inner.authorizationState()
+        }
+        func requestAuthorization() async -> AlertsPermissionState { await inner.requestAuthorization() }
+        func add(_ request: AlertsRequest) async { await inner.add(request) }
+        func pendingIdentifiers() async -> [String] { await inner.pendingIdentifiers() }
+        func deliveredIdentifiers() async -> [String] { await inner.deliveredIdentifiers() }
+        func removePending(_ identifiers: [String]) async { await inner.removePending(identifiers) }
+        func removeDelivered(_ identifiers: [String]) async { await inner.removeDelivered(identifiers) }
+    }
+
+    /// "This is not me" (or a claim by someone else) lands while the read for
+    /// person 3 is out: what it brings back is person 3's, and none of it
+    /// posts on what is now person 8's phone, nor moves person 8's mark.
+    func testHelpReadForAnOwnerWhoLeftDuringTheReadIsDropped() async {
+        let owner = Shared<String?>("3")
+        let reader = FakeAlertsReader(help: { _ in
+            owner.set("8")
+            return AlertsHelpDeliveryList(deliveries: [
+                AlertsHelpDelivery(id: 9, personID: 3, threadID: 13, title: "Help: add a camera"),
+            ])
+        })
+        let books = MemoryAlertsBooks()
+        books.setHelpSeen(Self.keyA, id: 6)
+        let centre = FakeAlertsCentre()
+        let engine = AlertsHelpEngine(
+            reader: reader, books: books, centre: centre,
+            serverKey: { Self.keyA }, owner: { owner.current }
+        )
+        await engine.refresh()
+        XCTAssertEqual(["/api/help/deliveries?person_id=3&since_id=6"], reader.paths.current, "it was asked for 3")
+        XCTAssertTrue(centre.added.isEmpty, "person 3's step posted on person 8's phone")
+        XCTAssertEqual(6, books.helpSeen(Self.keyA), "and the mark did not move for rows nobody here owns")
+
+        // The same with the owner going altogether ("not me" with nobody
+        // named next).
+        owner.set("3")
+        let gone = FakeAlertsReader(help: { _ in
+            owner.set(nil)
+            return AlertsHelpDeliveryList(deliveries: [
+                AlertsHelpDelivery(id: 9, personID: 3, threadID: 13, title: "Help: add a camera"),
+            ])
+        })
+        let engine2 = AlertsHelpEngine(
+            reader: gone, books: books, centre: centre,
+            serverKey: { Self.keyA }, owner: { owner.current }
+        )
+        await engine2.refresh()
+        XCTAssertTrue(centre.added.isEmpty)
+        XCTAssertEqual(6, books.helpSeen(Self.keyA))
+    }
+
+    /// The owner changes during the apply step's own await (the permission
+    /// state): still dropped, nothing posted and no mark moved. With no
+    /// change the same rows post, so the guard is not satisfied by doing
+    /// nothing.
+    func testHelpAppliedAfterTheOwnerChangedMidApplyIsDropped() async {
+        let owner = Shared<String?>("3")
+        let flip = Shared(true)
+        let rows = [AlertsHelpDelivery(id: 9, personID: 3, threadID: 13, title: "Help: add a camera")]
+        let reader = FakeAlertsReader(help: { _ in AlertsHelpDeliveryList(deliveries: rows) })
+        let books = MemoryAlertsBooks()
+        books.setHelpSeen(Self.keyA, id: 6)
+        let centre = CentreChangingOwner(during: { if flip.current { owner.set("8") } })
+        let engine = AlertsHelpEngine(
+            reader: reader, books: books, centre: centre,
+            serverKey: { Self.keyA }, owner: { owner.current }
+        )
+        await engine.refresh()
+        XCTAssertTrue(centre.inner.added.isEmpty, "posted for an owner who had gone by the apply")
+        XCTAssertEqual(6, books.helpSeen(Self.keyA))
+
+        flip.set(false)
+        owner.set("3")
+        await engine.refresh()
+        XCTAssertEqual(["help_delivery:\(Self.keyA):9"], centre.inner.added.map(\.identifier))
+        XCTAssertEqual(9, books.helpSeen(Self.keyA))
+    }
+
     // MARK: - container incidents
 
     /// One notification per incident, taken back when it closes.

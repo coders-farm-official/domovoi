@@ -273,6 +273,23 @@ public struct BookPositionStore: Sendable {
         all().first { $0.isFor(bookID: bookID, server: server) }
     }
 
+    /// Drop every place held for `server` (``BookServerKey/isSame(_:)``).
+    ///
+    /// Whose the phone is changed there (core-0133). The phone's place is not
+    /// keyed by listener (one place per book, the owner's decision of
+    /// 2026-10-20), so it is shown to whoever uses the phone next and pushed
+    /// to the server row of whoever listens next: after "This is not me" it
+    /// would be the previous owner's listening, on screen and written into
+    /// someone else's row. Their places on the house (keyed by device and
+    /// person) stay there for when they claim the phone again; a place not
+    /// yet sent is lost with the rest, which is the rule's price.
+    public func forget(server: BookServerKey) {
+        let all = all()
+        let kept = all.filter { !$0.server.isSame(server) }
+        guard kept.count != all.count, let blob = try? JSONEncoder().encode(kept) else { return }
+        place.write(blob)
+    }
+
     /// `p` in place of whatever was held for the same book and server.
     public func put(_ p: LocalBookPosition) {
         let kept = all().filter { !$0.isFor(bookID: p.bookID, server: p.server) }

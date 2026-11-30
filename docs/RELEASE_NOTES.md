@@ -57,6 +57,31 @@ a way that would otherwise get reported as a bug.
   `kit_files` into both signed manifests by itself (`KIT_FILES`); a kit
   made for 1.5.0 needs a 1.5.0 release that carries it.
 
+## 1.5.0 (unreleased) — Chat from away in the phone apps
+
+- **What changed.** The Android and iPhone apps chat with the house from
+  away, over the house's away onion ("Chat from away", above): offered at
+  home right after pairing and when someone claims the phone, and in
+  Settings → Chat & AI → Chat. Tor is Arti, built into each app from the
+  repository's new `native/domovoi-tor` crate, and runs only while Chat is
+  open away from home. Both apps' chat also gains a failed send marked
+  under its message ("Not sent. Tap to retry"), the house's "AI is off"
+  notice at the top of a chat, and Yes / No buttons under a reply that
+  asks and waits (`stats.yes_no` and `stats.expect_followup` both true);
+  away, a "May I look this up online?" card says lookups work at home
+  instead of offering its buttons, and "getting ready" counts down the
+  house's `seconds_left`. Phone-side only: nothing on the server changed.
+- **What to know.** The app builds now download the Tor library: Gradle
+  fetches `libdomovoi_tor.so` for each ABI and SwiftPM the
+  `DomovoiTor.xcframework` zip from the domovoi-models release
+  `domovoi-tor-arti-0.48.0`, and each stops on any SHA-256 other than the
+  one the repository records (`android/native/domovoi-tor/SHA256SUMS`,
+  `ios/Vendor/domovoi-tor/Package.swift`). An offline Android build takes a
+  local build of the crate instead (`-Pdomovoi.tor.fromSource`, after
+  `native/domovoi-tor/build-android.sh`), as F-Droid does. LICENSES.md
+  lists Arti, the crates inside it and Bouncy Castle; INTERNET.md lists
+  the phones' Tor connection. The apps ship separately.
+
 ## 1.5.0 (unreleased) — "This is me" on a second device, asked of your own devices
 
 - **What changed.**
@@ -544,6 +569,7 @@ a way that would otherwise get reported as a bug.
   for a bind of `/run` or `/var/run`, with a `permissions.warnings` entry
   saying why (docs/PLUGIN_DEVELOPMENT.md). The amber incident names the
   word. A later release will treat an undeclared one as tampering.
+
 
 ## 1.5.0 (unreleased) — Chat from away in the phone apps
 

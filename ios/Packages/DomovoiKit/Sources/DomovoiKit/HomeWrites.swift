@@ -24,15 +24,21 @@ extension HomeApi {
     /// room that does not exist. `addingPercentEncoding` with a path-segment
     /// character set gets there directly, and ``encodedRoomPathSegment(_:)``
     /// is where that is spelt out and tested.
+    ///
+    /// `onlyTo`: the server the room's row was read from
+    /// (``ApiRead/dataBase``), so a tap on the last house's row is never sent
+    /// to the house that is active now (R7-APP2-1).
     public static func roomAction(
         _ client: DomovoiClient,
         room: String,
-        verb: String
+        verb: String,
+        onlyTo: String? = nil
     ) async throws(DomovoiError) {
         try await client.send(
             method: "POST",
             path: "/api/music/\(verb)/\(encodedRoomPathSegment(room))",
-            body: DomovoiClient.emptyObject
+            body: DomovoiClient.emptyObject,
+            onlyTo: onlyTo
         )
     }
 
@@ -52,12 +58,12 @@ extension HomeApi {
     /// explicitly before its catch-all, and Swift's structured concurrency
     /// does the equivalent by not having a catch-all here — a cancelled batch
     /// is not a batch of failures.
-    public static func stopRooms(_ client: DomovoiClient, rooms: [String]) async -> StopOutcome {
+    public static func stopRooms(_ client: DomovoiClient, rooms: [String], onlyTo: String? = nil) async -> StopOutcome {
         await withTaskGroup(of: (String, DomovoiError?).self) { group in
             for room in rooms {
                 group.addTask {
                     do {
-                        try await roomAction(client, room: room, verb: "stop")
+                        try await roomAction(client, room: room, verb: "stop", onlyTo: onlyTo)
                         return (room, nil)
                     } catch let error as DomovoiError {
                         return (room, error)
@@ -96,13 +102,17 @@ extension HomeApi {
     /// else cancelled it, between the read and the tap. So it has an outcome
     /// of its own and a toast of its own, and it is why the double-tap guard
     /// matters — see ``TimerBook/beginCancel(_:)``.
+    ///
+    /// `onlyTo`: the server the timer's row was read from, for
+    /// ``roomAction(_:room:verb:onlyTo:)``'s reason.
     public static func cancelTimer(
         _ client: DomovoiClient,
         timer: HomeTimer,
-        shared: Bool
+        shared: Bool,
+        onlyTo: String? = nil
     ) async -> CancelOutcome {
         do {
-            try await client.send(method: "DELETE", path: "/api/timers/\(timer.id)")
+            try await client.send(method: "DELETE", path: "/api/timers/\(timer.id)", onlyTo: onlyTo)
             return .cancelled(HomeToastStrings.cancelledPrefix + timerNoun(timer, shared: shared))
         } catch {
             if error.failure?.status == 404 { return .gone(HomeToastStrings.alreadyFinished) }

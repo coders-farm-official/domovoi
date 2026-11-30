@@ -240,23 +240,13 @@ final class AwayModelTests: XCTestCase {
 
     private let server = "http://192.168.1.20:6369"
 
-    final class Calls: @unchecked Sendable {
-        let lock = NSLock()
-        var seen: [String] = []
-        var answers: [String: Result<Data, DomovoiError>] = [:]
-
-        func call(_ m: String, _ p: String) throws(DomovoiError) -> Data {
-            lock.lock(); defer { lock.unlock() }
-            seen.append("\(m) \(p)")
-            return try (answers["\(m) \(p)"] ?? .success(Data("{}".utf8))).get()
-        }
-    }
+    typealias Calls = AwayCalls
 
     private func model(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), calls: Calls = Calls(),
                        available: Bool = true, stopDelay: Double = 0.05,
                        directories: AwayTorDirectories? = nil) -> (AwayModel, FakeAwayTransport) {
         let transport = FakeAwayTransport(house: house, available: available)
-        let api = AwayEnrolApi(deviceID: { "ios-1" }) { m, p, _, _ throws(DomovoiError) in try calls.call(m, p) }
+        let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in try calls.call(m, p, b, h) }
         let server = self.server
         let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { server },
                           stopDelay: stopDelay, directories: directories)
@@ -347,6 +337,39 @@ final class AwayModelTests: XCTestCase {
             ((try? FileManager.default.contentsOfDirectory(atPath: dirs.auth.path)) ?? ["x"]).isEmpty
         }
         XCTAssertTrue(gone)
+    }
+
+    /// TOR-3: once the last enrolment is gone, Tor's own state and cache go
+    /// too, after Tor has stopped; while keys remain they stay.
+    func testTorsStateAndCacheGoWithTheLastEnrolment() async throws {
+        let house = FakeAwayHouse()
+        let dirs = AwayTorDirectories(root: FileManager.default.temporaryDirectory
+            .appendingPathComponent("away-tor-\(UUID().uuidString)", isDirectory: true))
+        defer { try? FileManager.default.removeItem(at: dirs.root) }
+        let keys = await enrolled(house)
+        let (m, _) = model(house, keys: keys, directories: dirs)
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        XCTAssertTrue(c.running)
+        let fm = FileManager.default
+        try Data("consensus".utf8).write(to: dirs.cache.appendingPathComponent("consensus"))
+        try Data("state".utf8).write(to: dirs.state.appendingPathComponent("state"))
+
+        // Stopped with the keys kept: Tor's state and cache stay.
+        c.activeChanged(false)
+        _ = await awayEventually { !c.running }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertTrue(fm.fileExists(atPath: dirs.state.appendingPathComponent("state").path))
+
+        // The last keys go: so do they.
+        keys.wipe()
+        c.keysChanged()
+        let gone = await awayEventually {
+            !fm.fileExists(atPath: dirs.state.path) && !fm.fileExists(atPath: dirs.cache.path)
+                && !fm.fileExists(atPath: dirs.auth.path)
+        }
+        XCTAssertTrue(gone, "Tor's state or cache outlived the last enrolment")
     }
 
     func testNoEngineIsCantReachAndNoKeysIsNoAwayPath() async {

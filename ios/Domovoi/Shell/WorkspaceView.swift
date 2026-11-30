@@ -157,6 +157,10 @@ struct WorkspaceView: View {
                     AdminBadgeView(model: model)
                 }
             }
+            // Claim approval's notices (1.5.0), above every screen as the
+            // web's ClaimApprovalHost: the yes/no cards for this phone's
+            // person, and the device key that needs a yes.
+            ClaimNoticesView(model: model)
             NavigationStack(path: $model.path) {
                 stackRoot
                     // Applied to the stack's root here rather than inside

@@ -45,7 +45,7 @@ import Synchronization
 ///  - ``prepare(_:)`` is `async` and **takes or refreshes the proof**. The
 ///    client calls it once, in the async entry point, before the task
 ///    starts — ``DomovoiClient/perform(_:mode:wsUpgrade:)`` and
-///    ``DomovoiClient/checkDeviceToken(_:)`` both do — and only for a
+///    ``DomovoiClient/checkDeviceToken(_:onlyTo:)`` both do — and only for a
 ///    request aimed at the ACTIVE SERVER, so a sweep, a radio stream and a
 ///    room still probe nothing. Note "the active server" and not "a request
 ///    carrying a token": an unpaired phone's bare request prepares too,

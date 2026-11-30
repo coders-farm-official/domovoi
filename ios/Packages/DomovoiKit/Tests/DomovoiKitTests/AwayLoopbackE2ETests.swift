@@ -31,8 +31,9 @@ final class AwayLoopbackE2ETests: XCTestCase {
 
     /// The enrolment routes over plain URLSession, with the headers the app's
     /// client adds for `/api/away` (the household token and the device key).
-    private func api(_ c: Config) -> AwayEnrolApi {
-        AwayEnrolApi(deviceID: { c.device_id }) { method, path, body, headers throws(DomovoiError) in
+    private func api(_ c: Config) async throws -> AwayEnrolApi {
+        let identity = try await awayHouseIdentity(web: c.web)
+        return AwayEnrolApi(deviceID: { c.device_id }, identity: { identity }) { method, path, body, headers throws(DomovoiError) in
             var request = URLRequest(url: URL(string: c.web + path)!)
             request.httpMethod = method
             request.httpBody = body
@@ -86,7 +87,7 @@ final class AwayLoopbackE2ETests: XCTestCase {
     func testTheIPhoneChatsWithARealHouseOverLoopback() async throws {
         let (c, configURL) = try config()
         var said: [String] = []
-        let api = api(c)
+        let api = try await api(c)
 
         // 1. Enrolment at home, over HTTP. The house's onion is "publishing"
         // until its first request (B1: anything but ready is getting ready).
@@ -338,7 +339,7 @@ final class AwayLoopbackE2ETests: XCTestCase {
     /// Off from away (§4.7) through the app's own model: away.leave, RESP {},
     /// the keys wiped, and the house says not enrolled.
     private func leaveFromAway(_ c: Config, said: inout [String]) async throws {
-        let api = api(c)
+        let api = try await api(c)
         let keys = AwayKeyStore()
         let model = await MainActor.run {
             AwayModel(keys: keys, api: api, transport: DirectAwayTransport(host: "127.0.0.1", port: c.listener_port),
@@ -361,7 +362,7 @@ final class AwayLoopbackE2ETests: XCTestCase {
     /// ERR rate with retry_after: its own text, and nothing more goes to the
     /// house until it has run out.
     private func rate(_ c: Config, chat: Int64, said: inout [String]) async throws {
-        let api = api(c)
+        let api = try await api(c)
         let enrolment = try await api.enroll(server: c.web)
         try await Task.sleep(for: .milliseconds(600))
         let session = AwaySession(enrolment: enrolment, transport: DirectAwayTransport(host: "127.0.0.1", port: c.listener_port),

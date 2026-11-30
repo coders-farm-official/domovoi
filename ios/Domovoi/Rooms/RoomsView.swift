@@ -143,6 +143,14 @@ struct RoomsView: View {
     /// times the two callbacks arrive for one appearance.
     @State private var held = false
 
+    /// A room opened from outside a card's own link (1.5.0): a satellite
+    /// icon, the "+N", or a link from Home. Pushed with
+    /// `navigationDestination(item:)`, which presents and needs no path
+    /// element (the shell's path stays `[Route]`).
+    @State private var pushed: RoomsOpenRoom?
+
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         content
             // **Both halves in `onAppear`/`onDisappear`, which is a change
@@ -222,6 +230,40 @@ struct RoomsView: View {
                 guard visible else { return }
                 rooms?.serverChanged()
             }
+            // On focus (contract §1): the rooms and their satellites' health.
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { rooms?.cameToFront() }
+            }
+            // A link from Home's satellite icons: taken once both reads have
+            // answered, resolved by contract §7's rule, then pushed.
+            .onChange(of: model.roomsLink) { _, _ in followLink() }
+            .onChange(of: rooms?.canResolveLinks) { _, _ in followLink() }
+            .onAppear { followLink() }
+            .navigationDestination(item: $pushed) { open in
+                if let rooms {
+                    RoomsRoomScreen(shell: model, model: rooms, open: open)
+                }
+            }
+    }
+
+    /// Open a room a link asked for, once the rooms are known. A link that
+    /// resolves to nothing leaves the Rooms list on screen.
+    private func followLink() {
+        guard let rooms, model.roomsLink != nil, rooms.canResolveLinks,
+              let link = model.takeRoomsLink() else { return }
+        let target = rooms.resolve(satelliteID: link.satelliteID, roomID: link.roomID)
+        if link.satellitesTab, case .room(let id, nil) = target {
+            pushed = RoomsOpenRoom(id, satellitesTab: true)
+        } else {
+            pushed = RoomsOpenRoom(target)
+        }
+    }
+
+    /// An icon on a card: its room on that satellite, or (+N) on its
+    /// Satellites tab.
+    private func openFromCard(_ card: RoomsCard, satellite: String?) {
+        guard rooms != nil, let room = card.room else { return }
+        pushed = RoomsOpenRoom(room.roomID, satellite: satellite, satellitesTab: satellite == nil)
     }
 
     @ViewBuilder
@@ -310,7 +352,10 @@ struct RoomsView: View {
             }
         case .rooms(let list):
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(list) { room in
+                // 1.5.0: one card per ROOM (``RoomsModel/cards``): a second
+                // device's own row is inside its room, and a room with no
+                // row yet still has a card.
+                ForEach(rooms.cards) { card in
                     // A link and not a `Button`: this is what gives the
                     // pushed screen the system back button and the
                     // swipe-back gesture for nothing (D56). The card is
@@ -334,20 +379,20 @@ struct RoomsView: View {
                     // taken in its `onAppear` (`RoomsDetailView.swift:267`),
                     // which is what makes one of these per row per clock
                     // tick free.
-                    NavigationLink {
-                        RoomsRoomScreen(
-                            shell: model,
-                            model: rooms,
-                            open: RoomsOpenRoom(room.roomID)
-                        )
-                    } label: {
-                        RoomsCardView(
-                            room: room,
-                            extraSec: rooms.extraSec,
-                            nowMs: rooms.clockMs
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    RoomsCardView(
+                        card: card,
+                        extraSec: rooms.extraSec,
+                        nowMs: rooms.clockMs,
+                        destination: {
+                            RoomsRoomScreen(
+                                shell: model,
+                                model: rooms,
+                                open: RoomsOpenRoom(rooms.target(of: card))
+                                    ?? RoomsOpenRoom(card.id)
+                            )
+                        },
+                        onOpenSatellite: { openFromCard(card, satellite: $0) }
+                    )
                 }
                 RoomsBroadcastCard(model: rooms)
                 if let groups {

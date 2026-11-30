@@ -53,6 +53,14 @@ struct PhonesAndBrowsersPanel: View {
     @State private var typedURL = ""
     @State private var saving = false
     @State private var seededFor = ""
+    /// "Start fresh on this phone" pressed: its confirm is up.
+    @State private var confirmingStartFresh = false
+    /// An owner picked, waiting on its warning (core-0133).
+    @State private var warnedPick: ListenerOption?
+    /// A warned pick waiting on the on-phone chats question (owner decision).
+    @State private var chatsPick: ListenerOption?
+    /// "Start fresh" confirmed, waiting on the on-phone chats question.
+    @State private var chatsBeforeStartFresh = false
 
     /// The household, for the Listening as dropdown. Built in `.task` and not
     /// in an initialiser, for ``HomeView``'s reason: the model needs the
@@ -92,6 +100,60 @@ struct PhonesAndBrowsersPanel: View {
     @ViewBuilder
     private var phoneOwnerCard: some View {
         PanelCard(title: ShellStrings.phoneBelongsToCard, sub: ShellStrings.phoneBelongsToCardSub) {
+            // The house doesn't recognise this phone's device key
+            // (core-0131): the id and key are kept and an admin reconnects
+            // it. Starting fresh is the person's own choice, behind a confirm
+            // that says what it costs.
+            if model.needsAdminToReconnect {
+                Text(ShellStrings.needsAdminToReconnect)
+                    .font(.footnote)
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                // The way back under the same id: ask the person's devices or
+                // an admin for a yes (`device_key_pending`).
+                if model.claims.keyRequestOffered {
+                    Button(ClaimStrings.askToConfirmThisPhone) { Task { _ = await model.claims.askForKey() } }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                }
+            }
+            // Starting over under a new id only when the house says nothing
+            // hangs on this one (`via` holds "new_id").
+            if model.needsAdminToReconnect, model.startFreshOffered {
+                Button(ShellStrings.startFreshOnThisPhone) { confirmingStartFresh = true }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .alert(ShellStrings.startFreshConfirm, isPresented: $confirmingStartFresh) {
+                        Button(ShellStrings.startFresh, role: .destructive) {
+                            // A phone that was someone's stops being theirs:
+                            // the on-phone chats question too, when it holds any.
+                            if model.asksAboutPhoneChats(to: nil) {
+                                Task { @MainActor in chatsBeforeStartFresh = true }
+                            } else {
+                                model.startFreshOnThisPhone()
+                            }
+                        }
+                        Button(ShellStrings.startFreshCancel, role: .cancel) {}
+                    } message: {
+                        // The same warning as "This is not me" when the phone
+                        // is someone's.
+                        if let warning = model.ownerChangeWarning(to: nil) { Text(warning) }
+                    }
+                    .background(
+                        Color.clear.alert(
+                            ShellStrings.startFreshOnThisPhone,
+                            isPresented: $chatsBeforeStartFresh
+                        ) {
+                            Button(ShellStrings.phoneChatsKeep) { model.startFreshOnThisPhone(phoneChats: .keep) }
+                            Button(ShellStrings.phoneChatsDelete, role: .destructive) {
+                                model.startFreshOnThisPhone(phoneChats: .delete)
+                            }
+                            Button(ShellStrings.phoneChatsCancel, role: .cancel) {}
+                        } message: {
+                            Text(ShellStrings.phoneChatsQuestion)
+                        }
+                    )
+            }
             if let listeners {
                 if listeners.shared {
                     Text(ShellStrings.sharedScreenIsNobodys)
@@ -118,7 +180,12 @@ struct PhonesAndBrowsersPanel: View {
         return Menu {
             ForEach(listeners.ownerOptions) { option in
                 Button {
-                    listeners.pickOwner(option, shell: model)
+                    // The previous owner's things will be hidden: said first.
+                    if model.ownerChangeWarning(to: option.personID.flatMap(Int.init)) != nil {
+                        warnedPick = option
+                    } else {
+                        listeners.pickOwner(option, shell: model)
+                    }
                 } label: {
                     if option.personID == chosen.personID {
                         Label(option.label, systemImage: "checkmark")
@@ -133,6 +200,40 @@ struct PhonesAndBrowsersPanel: View {
         .disabled(listeners.claiming)
         .accessibilityLabel(ShellStrings.phoneBelongsToCard)
         .accessibilityValue(chosen.label)
+        .alert(
+            ShellStrings.ownerChangeTitle(to: warnedPick?.personID == nil ? nil : warnedPick?.name),
+            isPresented: Binding(get: { warnedPick != nil }, set: { if !$0 { warnedPick = nil } }),
+            presenting: warnedPick
+        ) { option in
+            Button(ShellStrings.ownerChangeContinue, role: .destructive) {
+                if model.asksAboutPhoneChats(to: option.personID.flatMap(Int.init)) {
+                    // The next question once this alert has gone.
+                    Task { @MainActor in chatsPick = option }
+                } else {
+                    listeners.pickOwner(option, shell: model)
+                }
+            }
+            Button(ShellStrings.ownerChangeCancel, role: .cancel) {}
+        } message: { option in
+            Text(model.ownerChangeWarning(to: option.personID.flatMap(Int.init)) ?? "")
+        }
+        .background(
+            // A view of its own for the second question, so the two alerts
+            // never share a modifier.
+            Color.clear.alert(
+                ShellStrings.ownerChangeTitle(to: chatsPick?.personID == nil ? nil : chatsPick?.name),
+                isPresented: Binding(get: { chatsPick != nil }, set: { if !$0 { chatsPick = nil } }),
+                presenting: chatsPick
+            ) { option in
+                Button(ShellStrings.phoneChatsKeep) { listeners.pickOwner(option, shell: model, phoneChats: .keep) }
+                Button(ShellStrings.phoneChatsDelete, role: .destructive) {
+                    listeners.pickOwner(option, shell: model, phoneChats: .delete)
+                }
+                Button(ShellStrings.phoneChatsCancel, role: .cancel) {}
+            } message: { _ in
+                Text(ShellStrings.phoneChatsQuestion)
+            }
+        )
     }
 
     /// The closed dropdown, shared by the two pickers.
@@ -459,14 +560,16 @@ struct PhonesAndBrowsersPanel: View {
             })
             .id(paired)
             if paired {
-                Button(ShellStrings.forgetTheToken) {
+                Button(model.forgettingToken ? ShellStrings.forgettingTheToken : ShellStrings.forgetTheToken) {
                     // **Only the token.** Not the trust, not the pin, not the
                     // server — which is the difference between this button
-                    // and the forget X two cards down.
-                    model.container.store.setToken(nil, for: model.inputs.serverURL)
-                    model.showToast(ShellStrings.noLongerPaired)
-                    model.refresh()
+                    // and the forget X two cards down. Away chat's keys go
+                    // first, then the house is told briefly, while the token
+                    // still works (R7-TOR-2); busy until the token is gone
+                    // (``ShellModel/forgetTheTokenAfterParting()``).
+                    Task { await model.forgetTheTokenAfterParting() }
                 }
+                .disabled(model.forgettingToken)
                 // Android's filled `Button` (`ConnectionPanel.kt:229`), for
                 // the pin button's reason above (unit mx-ink).
                 .buttonStyle(BrandFillButtonStyle())

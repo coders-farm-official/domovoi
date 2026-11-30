@@ -50,8 +50,9 @@ final class AwayTorE2ETests: XCTestCase {
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 
-    private func api(_ house: House, deviceID: String, deviceKey: String) -> AwayEnrolApi {
-        AwayEnrolApi(deviceID: { deviceID }) { method, path, body, headers throws(DomovoiError) in
+    private func api(_ house: House, deviceID: String, deviceKey: String) async throws -> AwayEnrolApi {
+        let identity = try await awayHouseIdentity(web: house.web_url)
+        return AwayEnrolApi(deviceID: { deviceID }, identity: { identity }) { method, path, body, headers throws(DomovoiError) in
             let answer: (Int, Data)
             do {
                 answer = try await Self.http(house, method, path, body: body,
@@ -110,7 +111,7 @@ final class AwayTorE2ETests: XCTestCase {
                                             headers: [AwayEnrolApi.deviceIDHeader: deviceID])
         XCTAssertEqual(status, 200, String(decoding: body, as: UTF8.self))
         let deviceKey = try XCTUnwrap((try JSONSerialization.jsonObject(with: body) as? [String: Any])?["device_key"] as? String)
-        let api = api(house, deviceID: deviceID, deviceKey: deviceKey)
+        let api = try await api(house, deviceID: deviceID, deviceKey: deviceKey)
         let enrolment = try await api.enroll(server: house.web_url)
         XCTAssertEqual(enrolment.onion, house.onion)
         XCTAssertEqual(enrolment.port, 80)

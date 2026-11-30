@@ -1,6 +1,7 @@
 import DomovoiKit
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// The household app: the container, the shell model and the alerts —
 /// what ``DomovoiApp`` used to build in its `init`, now built on first need
@@ -75,6 +76,19 @@ final class HouseholdRoot {
         )
         self.model = model
         self.container = container
+        // Whose the phone is changed (core-0133): the notifications the
+        // system still shows were the previous owner's, and go with the rest
+        // of the full refresh.
+        model.onOwnerRefresh = {
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        }
+        // And what the phone keeps of them by server rather than by person:
+        // their chat pins and the phone's audiobook places there.
+        model.leftovers = .app()
+        // The phone's own chats: asked about, never deleted unasked.
+        model.phoneChats = AssistantConversationStore()
+        // "Who's using this phone?"'s "Not now", kept on this phone.
+        model.whoSnoozePlace = UserDefaultsSavedState(key: WhoSnoozeBook.key)
         // **Subscribed before the socket is opened**, in this order and not
         // in a view's `.task`, which runs later: a connect that landed in
         // between would be a connect whose capability refresh and device

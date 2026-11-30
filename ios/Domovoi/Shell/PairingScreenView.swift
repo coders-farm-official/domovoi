@@ -21,7 +21,7 @@ import SwiftUI
 /// ``pairingOffersTheField(verdict:)`` over the active verdict, and a verdict
 /// that does not admit the token gets the warning instead of a field. The two
 /// other places that ask are the refusal that raises the screen and
-/// ``DomovoiClient/checkDeviceToken(_:)``, which refuses to send a candidate
+/// ``DomovoiClient/checkDeviceToken(_:onlyTo:)``, which refuses to send a candidate
 /// the gate does not admit.
 ///
 /// ### Back, and the keyboard

@@ -155,8 +155,29 @@ public final class AwayChatController {
 
     /// The keys came or went (turned off, wiped, set up again).
     public func keysChanged() {
-        if session != nil { stopNow() }
+        if session != nil {
+            stopNow()
+        } else if keys.enrolment == nil {
+            // Nothing running, and the last keys gone: Tor's state and cache
+            // go too, once any stop still under way has finished (TOR-3).
+            cleanUpAfterStops()
+        }
         reconcile()
+    }
+
+    /// After every stop so far: the key files go, and with no enrolment
+    /// left at all, Tor's own state and cache too (TOR-3). Not while a new
+    /// session runs (its key is the file).
+    private func cleanUpAfterStops() {
+        let directories = directories
+        let keys = keys
+        let previous = lastStop
+        lastStop = Task { @MainActor [weak self] in
+            await previous?.value
+            guard self?.session == nil else { return }
+            directories?.removeAuth()
+            if keys.enrolment == nil { directories?.removeTorData() }
+        }
     }
 
     // MARK: the rule
@@ -336,8 +357,9 @@ public final class AwayChatController {
         link = nil
         phase = .off
         let directories = directories
+        let keys = keys
         guard let s else {
-            directories?.removeAuth()
+            cleanUpAfterStops()
             return
         }
         let previous = lastStop
@@ -347,7 +369,11 @@ public final class AwayChatController {
             await previous?.value
             await s.stop()
             // Not when a new session started meanwhile: its key is the file.
-            if self?.session == nil { directories?.removeAuth() }
+            // With no enrolment left, Tor's state and cache go too (TOR-3).
+            if self?.session == nil {
+                directories?.removeAuth()
+                if keys.enrolment == nil { directories?.removeTorData() }
+            }
         }
     }
 }
@@ -380,6 +406,14 @@ public final class AwayModel {
     public private(set) var status: AwayStatus?
     /// Bumped when the keys come or go, so a view re-reads ``enrolled``.
     public private(set) var keysTick = 0
+    /// The house enrolled keys that weren't this phone's (and was asked to
+    /// drop them): Settings' button says "Try again".
+    public private(set) var retryOffered = false
+    /// The server whose signed status (or enrolment) proved, in this run of
+    /// the app, that the house holds this phone's own keys. Until then each
+    /// visit home asks again (R7-TOR-1 §4): an answer that couldn't be
+    /// checked is never a pass.
+    private var keysChecked: String?
 
     public init(keys: AwayKeyStore, api: AwayEnrolApi, transport: any AwayTransport, version: String,
                 server: @MainActor @escaping () -> String, clock: AwayClock = .system,
@@ -435,8 +469,9 @@ public final class AwayModel {
     /// Offer away chat, once for this moment: only while it isn't set up,
     /// at home, and only when the house says it is available
     /// (`GET /api/away/status` answers `house: on`; not `away_off` or
-    /// `internet_off`). "Not now" leaves the Settings switch as the way in;
-    /// the next claim offers it again.
+    /// `internet_off`), and only when this phone isn't enrolled there, by
+    /// its own keys or the house's word (`enrolled`). "Not now" leaves the
+    /// Settings switch as the way in; the next claim offers it again.
     public func offer(after moment: OfferMoment) async {
         let at = server()
         guard !enrolled, atHome, !offerUp, !ServerCredentials.isBlank(at) else { return }
@@ -450,7 +485,10 @@ public final class AwayModel {
         }
         guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at), atHome, !enrolled else { return }
         status = s
-        guard s.house == "on" else { return }
+        // Offered only to a phone the house doesn't already have enrolled:
+        // a claim (or a second pairing) at a house where away chat is set
+        // up never asks again.
+        guard s.house == "on", !s.enrolled else { return }
         offerUp = true
     }
 
@@ -473,29 +511,51 @@ public final class AwayModel {
         busy = true
         line = nil
         defer { busy = false }
+        _ = await enrol(at: at)
+    }
+
+    /// One enrolment at `at`, kept only once the house's signed answer has
+    /// checked out (``AwayEnrolApi/enrollment(server:)``) and nothing wiped
+    /// the keys while it was on its way. True when it was kept.
+    private func enrol(at: String) async -> Bool {
+        retryOffered = false
+        // Read BEFORE the request (R7-TOR-1 delta item 5): the token going,
+        // a start-over or a server switch while it is on its way moves this,
+        // and then nothing is kept.
+        let wipes = keys.wipeCount
         do {
             let answer = try await api.enrollment(server: at)
             let enrolment = answer.enrolment
             // The person moved to another house meanwhile: nothing is kept
             // (the house's copy is replaced by the next enrolment there).
-            if enrolment.server != ServerCredentials.normalize(server()) { return }
+            if enrolment.server != ServerCredentials.normalize(server()) { return false }
+            if keys.wipeCount != wipes {
+                AwayLog.setUpOvertaken()
+                return false
+            }
             if !keys.keep(enrolment) {
                 line = AwayStrings.somethingWrong
-                return
+                return false
             }
+            // Ours, signed just now.
+            keysChecked = enrolment.server
             // The answer's own state (B1): the first "starting" or
             // "publishing" window is said, here and in the chat away.
             keys.noteState(answer.state, server: at)
-            let s = AwayStatus(house: "on", enrolled: true, state: answer.state, secondsLeft: answer.secondsLeft)
+            let s = AwayStatus(house: "on", enrolled: true, state: answer.state, secondsLeft: answer.secondsLeft,
+                               keys: .ours)
             controller.noteSecondsLeft(s.gettingReady ? s.secondsLeft : nil)
             status = s
             keysMoved()
             line = statusLine(s)
+            return true
         } catch {
             line = error.line
+            if case .notOurKeys = error { retryOffered = true }
             if error == .awayOff || error == .internetOff {
                 status = AwayStatus(house: error == .awayOff ? "away_off" : "internet_off", enrolled: false, state: nil)
             }
+            return false
         }
     }
 
@@ -534,24 +594,50 @@ public final class AwayModel {
 
     /// The forget-this-server parting: off at the house while the token still
     /// works, then the keys go (the store's forget signal wipes them too).
+    /// The DELETE goes only to `forgotten`, the server captured when the
+    /// person asked, never to one switched to meanwhile.
     public func parting(_ forgotten: String) async {
         guard keys.enrolment(for: forgotten) != nil else { return }
-        try? await api.unenroll()
+        try? await api.unenroll(onlyTo: forgotten, timeout: Self.partingTimeout)
         keys.wipe(server: forgotten)
         keysMoved()
     }
 
+    /// "Forget the token": the keys for `server` go **first**, at once, so
+    /// nothing of away chat is left on the phone while the house is asked;
+    /// then the house is told, briefly (`timeout`), and only `server`. The
+    /// house answering late or not at all changes nothing here.
+    public func forgetKeysThenPart(_ server: String, timeout: Double = AwayModel.quickPartingTimeout) async {
+        let held = keys.enrolment(for: server) != nil
+        keys.wipe(server: server)
+        keysMoved()
+        guard held else { return }
+        try? await api.unenroll(onlyTo: server, timeout: timeout)
+    }
+
+    /// How long the forget-the-server parting waits for the house.
+    public static let partingTimeout: Double = 20
+    /// How long "forget the token" waits for the house, the keys already gone.
+    public static let quickPartingTimeout: Double = 5
+
     // MARK: the house's word
 
-    /// The phone is home: when a connect met silence since, or Settings is
-    /// open, ask the house why (§8 item 8). Not enrolled any more: the keys
-    /// go, and Settings says so and offers it again.
+    /// The phone is home: when a connect met silence since, Settings is
+    /// open, or the house's signed status hasn't yet shown, in this run of
+    /// the app, that it holds this phone's own keys, ask the house (§8 item 8,
+    /// R7-TOR-1 §4). Not enrolled any more: the keys go, and Settings says so
+    /// and offers it again. Enrolled with keys that aren't this phone's,
+    /// signed by the house: they are dropped at the house and away chat is
+    /// set up again. Enrolled but not signed, or not checking out: not
+    /// checked, asked again next time, and never set up again on that alone.
     public func checkAtHome(force: Bool = false) async {
         let at = server()
         guard atHome, !ServerCredentials.isBlank(at) else { return }
-        guard force || keys.needsRecheck(at) else { return }
+        let mine = keys.enrolment(for: at)
+        let unchecked = mine != nil && keysChecked != ServerCredentials.normalize(at)
+        guard force || keys.needsRecheck(at) || unchecked else { return }
         do {
-            let s = try await api.status()
+            let s = try await api.status(mine: mine)
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
             keys.clearRecheck()
@@ -562,9 +648,46 @@ public final class AwayModel {
                 keysMoved()
             }
             line = statusLine(s)
+            switch s.keys {
+            case .ours:
+                keysChecked = ServerCredentials.normalize(at)
+            case .notOurs:
+                guard mine != nil, keys.enrolment(for: at) == mine else { return }
+                await setUpAgain(at: at)
+            case .notChecked:
+                // Never a pass, whatever an earlier answer proved: asked
+                // again at the next visit home.
+                keysChecked = nil
+            case .none:
+                break
+            }
         } catch {
             // Not answered: asked again next time.
         }
+    }
+
+    /// The house's signed status holds keys this phone didn't make (an
+    /// impostor's, R7-TOR-1 §4): drop them at the house, wipe this phone's
+    /// (the house no longer holds them), and enrol again.
+    private func setUpAgain(at: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        AwayLog.statusNotOurs()
+        keysChecked = nil
+        do {
+            // Only to `at`, the house whose status said so, like every other
+            // parting: never to a server switched to meanwhile.
+            try await api.unenroll(onlyTo: at, timeout: Self.partingTimeout)
+        } catch {
+            // Asked again at the next visit home: the keys stay until the
+            // house has dropped the impostor's.
+            return
+        }
+        keys.wipe(server: at)
+        keysMoved()
+        guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at), atHome else { return }
+        if await enrol(at: at) { line = AwayStrings.setUpAgainForPhone }
     }
 
     /// What Settings runs while it is on screen: the house's word now, and
@@ -596,6 +719,8 @@ public final class AwayModel {
         line = nil
         status = nil
         offerUp = false
+        retryOffered = false
+        keysChecked = nil
         keysMoved()
     }
 }
