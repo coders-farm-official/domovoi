@@ -246,9 +246,11 @@ async def handle(device_id: str, noise_hex: str, raw_request: dict[str, Any], pi
         if why is not None:
             yield line("bye", {"code": why}, end=True)
             return
-        viewer = Viewer(device_id=device_id)
         async with session_scope() as s:
             household = await admin_auth.get_device_token(s)
+            # Its person now, too: a private chat is the device's while it
+            # is still the person it was created under (chat_access.is_mine).
+            viewer = await chat_access.viewer_for_device(s, device_id)
         if request.op == "chat.list":
             yield await _list(viewer, request)
         elif request.op == "chat.history":
@@ -575,7 +577,8 @@ async def _start_send(viewer: Viewer, request: wire.Request, picture_b64: str, h
                 raise _Refused("busy", f"chat {busy.chat_id} is still answering", chat_id=busy.chat_id)
             if request.admin_grant is not None:
                 admin_token = await _admin_session(device_id, request.admin_grant)
-                viewer = Viewer(device_id=device_id, admin=True)
+                async with session_scope() as s:
+                    viewer = await chat_access.viewer_for_device(s, device_id, admin=True)
             # AI off: a picture is refused before it is stored; words go to
             # the home send, which does a house command and refuses the
             # rest (chat.send_message), as at home.

@@ -87,6 +87,8 @@ const SHELL_ASSETS = [
   '/library_tools.jsx',
   '/music.jsx',
   '/people.jsx',
+  '/claim_approval.jsx',
+  '/img/who-cat.svg',
   '/support_session.jsx',
   '/satellites.jsx',
   '/calendar.jsx',

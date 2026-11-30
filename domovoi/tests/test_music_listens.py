@@ -379,8 +379,10 @@ async def test_each_person_clears_their_own(_db, clean) -> None:
 @pytest.mark.asyncio
 async def test_a_claim_from_before_keys_says_this_is_me_again(_db, clean) -> None:
     """A V035 claim (owner set, no key hash): acting as the person is refused
-    with "say this is me again"; saying it again for the same person mints a
-    key; switching or releasing first is refused."""
+    with "say this is me again"; switching or releasing first is refused;
+    and since 1.5.0 (R7-CHAT-1) saying it again from the self-asserted id
+    alone mints no key either (``claim_needs_approval``): the row's device
+    key, confirmed by a yes, comes first (test_claim_approval.py)."""
     ids = await _seed()
     _, token = await _setup_household()
     async with _dev(token, "android-old") as phone:
@@ -396,8 +398,12 @@ async def test_a_claim_from_before_keys_says_this_is_me_again(_db, clean) -> Non
         assert r.status_code == 403 and "this is me" in r.json()["detail"]
         r = await phone.put("/api/devices/android-old/person", json={"person_id": ids["sam"]})
         assert r.status_code == 403
-        again = (await phone.put("/api/devices/android-old/person", json={"person_id": ids["alex"]})).json()
-        assert again["claim_key"] and again["owner_person_id"] == ids["alex"]
+        again = await phone.put("/api/devices/android-old/person", json={"person_id": ids["alex"]})
+        assert again.status_code == 403 and again.json()["code"] == "claim_needs_approval"
+        async with engine.begin() as conn:
+            kept = (await conn.execute(text(
+                "SELECT claim_key_hash, owner_person_id FROM devices WHERE device_id = 'android-old'"))).one()
+        assert kept[0] is None and kept[1] == ids["alex"]
 
 
 @requires_db
@@ -582,11 +588,14 @@ async def test_claim_rules_matrix(_db, clean) -> None:
         # Another device's person, claiming or releasing: an admin's.
         assert (await a.put("/api/devices/browser-b/person", json={"person_id": sam})).status_code == 403
         assert (await a.put("/api/devices/browser-b/person", json={"person_id": None})).status_code == 403
-        # b was set by an admin, so it holds no key: it says "this is me"
-        # again before it can let go.
+        # b was set by an admin, so it holds no claim key, and (registered as
+        # an app from before 1.5.0) no device key either: it can't let go,
+        # and since 1.5.0 (R7-CHAT-1) "this is me" again from its id alone
+        # mints nothing: that needs its device key, confirmed by a yes.
         assert (await b.put("/api/devices/browser-b/person", json={"person_id": None})).status_code == 403
-        kb = (await b.put("/api/devices/browser-b/person", json={"person_id": alex})).json()["claim_key"]
-        r = await b.put("/api/devices/browser-b/person", json={"person_id": None}, headers=_k(kb))
+        r = await b.put("/api/devices/browser-b/person", json={"person_id": alex})
+        assert r.status_code == 403 and r.json()["code"] == "claim_needs_approval"
+        r = await adm.put("/api/devices/browser-b/person", json={"person_id": None})
         assert r.json()["owner_person_id"] is None
         # Its own, with its key: switching to someone unclaimed.
         r = await a.put("/api/devices/browser-a/person", json={"person_id": sam}, headers=_k(ka))

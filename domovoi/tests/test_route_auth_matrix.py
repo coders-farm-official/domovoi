@@ -602,6 +602,11 @@ HOUSEHOLD_STATE_READS: dict[tuple[str, str], str] = {
     ("web", "/api/faces/groups/{group_id}"): "one group's faces: which photos, where in them",
     ("web", "/api/faces/people/{person_id}/items"): "every photo and video a person is in",
     ("web", "/api/faces/denylist"): "the forgotten faces' ids and dates; admin inside",
+    # Claim approval (1.5.0): names of asking devices and of a person's
+    # devices; the person's own proven devices and admins only, inside.
+    ("web", "/api/people/{person_id}/claim-requests"): "a person's waiting asks: device names; approvers inside",
+    ("web", "/api/people/{person_id}/devices"): "a person's phones and browsers and who approved them; inside",
+    ("web", "/api/people/self-add"): "whether new people can add themselves",
 }
 
 # Faces training (1.5.0): every write is the device tier at the gate, with

@@ -158,6 +158,7 @@ Day to day, the product talks like a competent, slightly dry sysadmin who knows 
 
 - **Lucide** is the default icon set. 16 px stroke-1.5 inside chrome (sidebar, buttons, table cells); 18 px stroke-1.5 in headers; 20 px stroke-1.5 only in empty-state illustrations and the play/pause transport. Stroke color follows the surrounding text color. Plugin pages may supply their own nav icon SVG via the manifest; it renders at the same size and inherits the same stroke color.
 - The only custom icon in the system is the **domovoi cat glyph** (`web/static/assets/domovoi.svg` and `domovoi-sleeping.svg`). It appears in exactly three places: the top-left wordmark, next to Domovoi's own lines in conversation feeds (the "from the domovoi" mark, 12 px), and in empty-state illustrations. **Nowhere else.**
+- One onboarding illustration besides it: the **curious cat** on Home's "Who's using this browser?" card (`web/static/img/who-cat.svg`, owner decision 2026-11-30), line art in the text colour like the glyph, peeking over the card's edge with its head tilted. Its parts are named groups (`head`, `ear-left`, `ear-right`, `eyes`, `tail`) and it moves now and then by its own CSS (a tilt, an ear twitch, a blink), never under reduced motion. The phone apps draw the same file.
 - No emoji. No Unicode glyphs as icons. Status is communicated by the `<StatusDot/>` component, never by an emoji circle.
 - Album / artist artwork, when present, is treated as user-content imagery, not iconography — see the Cards rules.
 

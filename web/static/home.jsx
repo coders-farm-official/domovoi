@@ -1738,6 +1738,9 @@ const HomePage = ({ counts, badges }) => {
       <HomeHeader name={name} nowMs={now} line={line} lineReady={HomeAnswered(sats)} live={live}
                   viewer={viewer} onPair={onPair}/>
       {firstRun && HomeAnswered(manual) && <HomeFirstRun manual={manual.data}/>}
+      {/* "Who's using this browser?" (claim_approval.jsx): a paired device
+          that is nobody's, not a shared screen and not a guest. */}
+      {!guest && !shared && window.WhoIsUsingCard && <window.WhoIsUsingCard/>}
       <div className="home-cols">
         <div className="home-col">
           {guest ? (

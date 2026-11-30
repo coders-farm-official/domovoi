@@ -374,14 +374,34 @@ const PersonThisBrowser = ({ person, fire, onChanged }) => {
   const owner = usePeopleDeviceOwner();
   const shared = useSharedScreen();
   const [busy, setBusy] = React.useState(false);
+  // Claim approval (claim_approval.jsx): "ask Alex's devices" after a
+  // refusal for a person another device has, and "This is not me"'s warning.
+  const [offer, setOffer] = React.useState(null);
+  // Every owner change AWAY from a person ("not me", or someone else
+  // instead) warns first (owner decisions 2026-11-30): { pid } once asked.
+  const [moving, setMoving] = React.useState(null);
   const mine = !!owner && owner.id === person.id;
   const proven = mine && peopleHoldsClaimKey();
   const elsewhere = Math.max(0, (person.device_count || 0) - (mine ? 1 : 0));
 
-  const claim = async (pid) => {
+  const claim = async (pid, confirmed = false) => {
+    const away = !!owner && owner.id !== pid;
+    if (away && !confirmed) { setMoving({ pid }); return; }
     setBusy(true);
+    setOffer(null);
     try {
-      await DeviceIdentity.setPerson(pid);
+      if (pid != null && window.claimTry && !peopleSignedInAsAdmin()) {
+        const r = await window.claimTry(person);
+        if (r.offer) { setOffer(r.offer); return; }
+      } else {
+        await DeviceIdentity.setPerson(pid);
+      }
+      if (away && window.claimBlockingReload) {
+        // The former owner's private chats and personal things are hidden
+        // here now, and admin ends: a full reload clears what pages hold.
+        window.claimBlockingReload(owner.name);
+        return;
+      }
       fire(pid == null ? 'this browser isn’t anyone’s now' : `this browser is ${person.name}’s now`);
       onChanged();
     } catch (e) {
@@ -419,8 +439,18 @@ const PersonThisBrowser = ({ person, fire, onChanged }) => {
         {elsewhere === 0
           ? `no ${mine ? 'other ' : ''}phone or browser is ${person.name}’s`
           : `${elsewhere} ${mine ? 'other ' : ''}phone${elsewhere === 1 ? '' : 's'} or browser${elsewhere === 1 ? '' : 's'} ${elsewhere === 1 ? 'is' : 'are'} ${person.name}’s`}
-        {!shared && !mine && elsewhere > 0 && ' · an admin has to say yes to add this one'}
+        {!shared && !mine && elsewhere > 0 && ` · one of ${person.name}’s devices or an admin has to say yes to add this one`}
       </div>
+      {offer && window.ClaimOffer && <window.ClaimOffer offer={offer} fire={fire} onDone={() => { setOffer(null); onChanged(); }}/>}
+      {window.ClaimAskStatus && <window.ClaimAskStatus noun="browser"/>}
+      {moving && owner && (
+        <PeopleChoiceDialog title={moving.pid == null ? 'This is not me' : `It’s ${person.name}’s instead`} icon="user-x"
+                            onCancel={() => setMoving(null)}
+                            actions={<Button variant="primary" icon="user-x"
+                                             onClick={() => { const pid = moving.pid; setMoving(null); claim(pid, true); }}>Continue</Button>}>
+          {`This browser will stop being ${owner.name}’s. ${owner.name}’s private chats and other personal things will be hidden on it until ${owner.name} claims it again. Continue?`}
+        </PeopleChoiceDialog>
+      )}
     </div>
   );
 };
@@ -744,6 +774,9 @@ const ProfileTab = ({ person, lastTurn, samples, voiceRooms, voiceMatches, voice
       <PersonVoiceMatches person={person} matches={voiceMatches}/>
 
       <PersonThisBrowser person={person} fire={fire} onChanged={onDeviceChanged}/>
+      {/* The person's phones and browsers and how each was linked: for the
+          person's own devices and admins (claim_approval.jsx). */}
+      {window.PersonDevicesSection && <window.PersonDevicesSection person={person} fire={fire}/>}
 
       <PersonListening person={person} listens={listens} fire={fire} onChanged={onDeviceChanged}/>
 
@@ -1521,10 +1554,23 @@ const PeoplePage = ({ embedded = false } = {}) => {
   return (
     <div className={embedded ? 'people-embedded' : 'page'}>
       {embedded
-        ? <div className="people-count">{`${people.length} enrolled · ${liveCount} heard in the last 5 min`}</div>
+        ? <div className="people-count" style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span>{`${people.length} enrolled · ${liveCount} heard in the last 5 min`}</span>
+            {window.WhoIsUsing && (
+              <Button icon="user-check" onClick={() => { window.WhoIsUsing.reopen(); window.location.hash = '#home'; }}>
+                who’s using this?
+              </Button>
+            )}
+          </div>
         : <PageHeader
             title="People"
             sub={`${people.length} enrolled · ${liveCount} heard in the last 5 min`}
+            actions={window.WhoIsUsing && (
+              // "Who's using this?": Home's card again, after a "not now".
+              <Button icon="user-check" onClick={() => { window.WhoIsUsing.reopen(); window.location.hash = '#home'; }}>
+                who’s using this?
+              </Button>
+            )}
           />}
 
       <VoiceIdNotice status={voiceId.data}/>

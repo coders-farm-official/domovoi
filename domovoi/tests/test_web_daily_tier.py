@@ -76,6 +76,11 @@ DEVICE_TIER = [
     # devices: a client introducing itself, and renaming itself
     ("POST", "/api/devices/register"),
     ("PATCH", "/api/devices/{device_id}"),
+    # claim approval (1.5.0): the asker and the approvers prove themselves
+    # by their device keys inside; an admin Bearer passes the gate too
+    ("POST", "/api/devices/{device_id}/claim-requests"),
+    ("DELETE", "/api/devices/{device_id}/claim-requests/{request_id}"),
+    ("POST", "/api/claim-requests/{request_id}/answer"),
     # people: a person's own memories, favorites and preferences
     ("POST", "/api/people/{person_id}/memories"),
     ("PATCH", "/api/people/{person_id}/memories/{memory_id}"),
@@ -185,6 +190,10 @@ ADMIN_TIER = [
     # answer to, and is where two people with one name get told apart
     # (one name, one person, 2026-10-15) — beside deleting one.
     ("PATCH", "/api/people/{person_id}"),
+    # claim approval (1.5.0): lifting a "no"'s wait, moving an old id's
+    # chats to a device's new one, and letting new people add themselves.
+    ("DELETE", "/api/admin/claim-blocks/{person_id}/{device_id}"),
+    ("PUT", "/api/people/self-add"),
 ]
 
 # FE-3: the video satellite's kiosk renders unattended, so its transport
@@ -266,6 +275,9 @@ SECURITY_TIER = [
     # (2026-11-28): library-wide rewrites the owner approves.
     ("POST", "/api/music/library/enrich/rematch"),
     ("POST", "/api/music/library/tag-changes/undo"),
+    # Moving an old id's private chats to a device's new one (claim
+    # approval, review of 3eaa34a6): never the pre-setup grace.
+    ("POST", "/api/admin/devices/move"),
 ]
 
 # Their reads: the batches of name changes, and the re-match job.

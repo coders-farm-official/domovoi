@@ -5150,14 +5150,30 @@ const QueueAccessCard = ({ fire, deviceList }) => {
   // a device says "this is me" itself on the People page.
   const [owning, setOwning] = React.useState(null);     // device_id mid-change
   const { items: peopleRoster } = useApiList('/api/people', { quiet: true });
-  const setOwnerOf = async (d, personId) => {
+  // Every owner change AWAY from a person warns first (owner decision
+  // 2026-11-30): that person's private chats and personal things are
+  // hidden on the device, and an admin sign-in on it ends. A first person
+  // for a device that is nobody's doesn't ask.
+  const [ownerMove, setOwnerMove] = React.useState(null);   // { d, personId }
+  const setOwnerOf = async (d, personId, confirmed = false) => {
+    if (!confirmed && d.owner_person_id != null && d.owner_person_id !== personId) {
+      setOwnerMove({ d, personId });
+      return;
+    }
     setOwning(d.device_id);
     try {
       await apiPut(`/api/devices/${encodeURIComponent(d.device_id)}/person`, { person_id: personId });
       const who = personId == null ? null : (peopleRoster.find((p) => p.id === personId) || {}).name;
       fire(who ? `${d.name} is ${who}’s now` : `${d.name} isn’t anyone’s now`);
       refreshDevices();
-      if (d.device_id === DeviceIdentity.id() && DeviceIdentity.refresh) DeviceIdentity.refresh();
+      if (d.device_id === DeviceIdentity.id()) {
+        // This browser itself: the former owner's things, and admin, go.
+        if (d.owner_person_id != null && window.claimBlockingReload) {
+          window.claimBlockingReload(d.owner_person_name);
+          return;
+        }
+        if (DeviceIdentity.refresh) DeviceIdentity.refresh();
+      }
     } catch (e) {
       reportMutationFailure(fire, 'change', e);
     } finally { setOwning(null); }
@@ -5366,6 +5382,24 @@ const QueueAccessCard = ({ fire, deviceList }) => {
           </Button>
         </div>
       </Card>
+
+      {ownerMove && (() => {
+        const { d, personId } = ownerMove;
+        const was = d.owner_person_name || 'its person';
+        const noun = String(d.platform || '').toLowerCase() === 'browser' ? 'browser' : 'phone';
+        const go = () => { setOwnerMove(null); setOwnerOf(d, personId, true); };
+        return (
+          <PeopleChoiceDialog title={`${d.name}: whose it is`} icon="user-x" onCancel={() => setOwnerMove(null)}
+                              actions={<Button variant="primary" icon="user-x" onClick={go}>Continue</Button>}>
+            {`This ${noun} will stop being ${was}’s. ${was}’s private chats and other personal things will be hidden on it until ${was} claims it again. An admin sign-in on it ends too. Continue?`}
+          </PeopleChoiceDialog>
+        );
+      })()}
+      {/* "This is me" approvals waiting, the one-hour waits after a "no",
+          "New people can add themselves" (claim_approval.jsx). */}
+      {window.ClaimAdminCard && <window.ClaimAdminCard fire={fire}/>}
+      {/* "This phone has earlier chats under an old id. Move them to it." */}
+      {window.DeviceMovesCard && <window.DeviceMovesCard fire={fire} devices={devices}/>}
     </>
   );
 };

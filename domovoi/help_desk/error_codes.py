@@ -65,6 +65,84 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "(Settings → Household → People), or ask an admin to make the change.",
         "people",
     ),
+    # ── "this is me" on a second device: claim approval (1.5.0) ─────────
+    "claimed_elsewhere": _e(
+        "Someone's other phone or browser already says it's them",
+        "That person is linked to another phone or browser already. Press \"Ask their devices\" "
+        "and say yes on one of their phones or browsers, or an admin can add this one on the "
+        "dashboard (Settings → Household → People), or sign in as admin on this phone.",
+        "people",
+    ),
+    "claim_needs_admin": _e(
+        "Only an admin can add this phone or browser",
+        "This one can't ask the person's devices: it can't prove which device it is yet (an app "
+        "from before 1.5.0), or none of the person's phones or browsers can say yes. An admin can "
+        "add it on the dashboard (Settings → Household → People), or sign in as admin on this phone.",
+        "people",
+    ),
+    "claim_needs_approval": _e(
+        "This phone or browser needs a yes first",
+        "It said \"this is me\" before claims had keys, so it can't prove it's that device. Ask "
+        "the person's other phones or browsers, or an admin, to confirm it, then say \"this is "
+        "me\" again.",
+        "people",
+    ),
+    "claim_blocked": _e(
+        "The person's device said no",
+        "One of their phones or browsers answered no, so this one can't ask again for an hour. An "
+        "admin can add it on the dashboard, or clear the wait under Settings → Phones & browsers.",
+        "people",
+    ),
+    "claim_request_closed": _e(
+        "That request isn't waiting any more",
+        "It was already answered (on another device, or by an admin), cancelled, or it ran out "
+        "after 5 minutes. Nothing more to do here; ask again if it's still needed.",
+        "people",
+    ),
+    "claim_request_pending": _e(
+        "Another ask for this phone or browser is waiting",
+        "Something else asked to confirm this phone or browser a moment ago. If it wasn't you, "
+        "don't say yes to it. Try again in 5 minutes, or ask an admin.",
+        "people",
+    ),
+    "claim_not_needed": _e(
+        "No need to ask",
+        "This phone or browser is that person's already, or nobody else has them yet (then "
+        "\"this is me\" works on its own), or it already has its key.",
+        "people",
+    ),
+    "claim_not_approver": _e(
+        "Only that person's own devices can answer",
+        "Requests to be someone's phone or browser are shown to, and answered by, that person's "
+        "own phones and browsers and the house's admins.",
+        "people",
+    ),
+    "claim_code_mismatch": _e(
+        "That isn't the code the phone shows",
+        "A yes that gives a phone or browser a new key (and signs out whatever uses its old one) "
+        "needs the 4-digit code shown on the asking device, typed. Look at that phone or browser "
+        "and type its code; if nothing near you is asking, say no.",
+        "people",
+    ),
+    "person_exists": _e(
+        "Someone here already has that name",
+        "\"Someone new\" was given a name a person in the household already has. If that's you, "
+        "pick your name instead; if it's someone else with the same name, add a surname or a "
+        "nickname so voice ID can tell you apart.",
+        "people",
+    ),
+    "too_many_requests": _e(
+        "Too many asks",
+        "This phone or browser asked three times in 10 minutes. Wait 10 minutes and try again, or "
+        "ask an admin.",
+        "people",
+    ),
+    "shared_screen": _e(
+        "This is a shared screen",
+        "A shared screen is the whole household's, so it can't be anyone's and its chats are "
+        "shared. An admin can unmark it in Settings → Phones & browsers.",
+        "people",
+    ),
     # ── chat replies (stats.error_code) ──────────────────────────────────
     "chat_failed": _e(
         "Something went wrong with that message",
