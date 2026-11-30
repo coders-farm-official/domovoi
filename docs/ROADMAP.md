@@ -30,6 +30,8 @@ Built for 1.5.0 so far:
   goes online, and for adding rooms and updating later.
 - **Typed house commands** in chat, and questions you can hear are
   questions.
+- **Who's using this phone or browser,** and a person's own devices
+  approving a second one.
 - **The round 7 security fixes.**
 
 ## Next
