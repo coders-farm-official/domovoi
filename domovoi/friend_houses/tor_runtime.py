@@ -223,6 +223,15 @@ async def state() -> str:
     return "running" if out.strip() == "true" else "stopped"
 
 
+async def image_current() -> bool:
+    """Whether the container exists and was made from the image :func:`start`
+    would run now (building it first when needed, as start does). False
+    means a start would recreate it, so it reads its config afresh."""
+    image_id = await ensure_image()
+    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", CONTAINER, timeout=15.0)
+    return rc == 0 and out.strip() == image_id
+
+
 async def start(*, data: Path, run: Path) -> None:
     """Start the daemon on the current image, recreating the container when
     it was made from another one."""

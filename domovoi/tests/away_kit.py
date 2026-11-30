@@ -27,13 +27,23 @@ KEY = chat_access.DEVICE_KEY_HEADER
 async def clean_away() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("TRUNCATE away_phones, away_sends"))
-        await conn.execute(text("DELETE FROM household_settings WHERE key = 'away_chat'"))
+        await conn.execute(text("DELETE FROM household_settings WHERE key IN ('away_chat', 'away_chat_log')"))
+
+
+def house_identity():
+    """The house's server identity in this test's config dir, made as the
+    core makes it at boot: the web signs enrolments with it and never
+    creates one itself (server_identity.load_existing)."""
+    from domovoi import server_identity
+
+    return server_identity.load_or_create()
 
 
 @pytest.fixture
 async def away_db(_db):  # noqa: F811 — auth_testkit's fixture, imported by the test module
     from web.backend import away_bridge
 
+    house_identity()
     await clean_away()
     away_bridge.reset()
     yield
@@ -73,6 +83,7 @@ def b64url(raw: bytes) -> str:
 
 
 async def enroll(c, p: dict[str, Any]) -> dict[str, Any]:
+    house_identity()  # in the config dir the test has now
     r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
     assert r.status_code == 200, r.text
     return r.json()

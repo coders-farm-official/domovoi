@@ -18,8 +18,9 @@ no database, a read-only root), with a key set of its own:
 
 It refuses in the cheapest order, and silently (a stranger who somehow has
 the address learns nothing): the slots, the preface, the frame size, the
-house-wide handshake budget, the Noise handshake, "is this a current
-phone?", then the hello's shape. After that every message goes through
+Noise handshake, "is this a current phone?", that phone's handshake budget
+(its own, then the house's or the quiet phones' reserve: charged only once
+the caller is known, review R7-AWAY-2), then the hello's shape. After that every message goes through
 :mod:`domovoi.away.wire` (header, strict JSON, the closed request set,
 picture reassembly with its sha256) and the per-device limits
 (:data:`LIMITS`). A request that survives is handed to core as one JSON
@@ -58,7 +59,15 @@ PHONES_FILE = "phones.json"
 MAX_CONNECTIONS = 16        # authenticated, over all phones
 MAX_PER_DEVICE = 2          # a third closes the oldest (BYE replaced)
 MAX_HANDSHAKING = 8         # before the handshake; the oldest makes room
-HANDSHAKES_PER_MINUTE = 60  # house-wide; over it: silence
+# Handshakes are charged only once the Noise check says which current phone
+# sent message 1 (review R7-AWAY-2): a stranger, or a removed phone Tor still
+# lets in, spends nothing a current phone needs. Each phone has its own
+# budget; the house-wide one is shared by the current phones, and past it a
+# phone that hasn't handshaken in the last minute still gets in from a small
+# reserve, so one busy phone can't lock a quiet one out.
+HANDSHAKES_PER_DEVICE = 12  # a minute, per current phone; over it: silence
+HANDSHAKES_PER_MINUTE = 60  # house-wide, current phones only
+HANDSHAKE_RESERVE = 16      # a minute, for phones not seen in the last minute
 HANDSHAKE_DEADLINE_SEC = 30.0
 IDLE_SEC = 120.0
 PICTURE_DEADLINE_SEC = 120.0  # a picture's pieces, and a refused one's, from its REQ
@@ -264,6 +273,8 @@ class AwayState:
     _sockets: int = 0
     _handshaking: deque = field(default_factory=deque)
     _handshakes: Window = field(default_factory=lambda: Window(60.0, HANDSHAKES_PER_MINUTE))
+    _reserve: Window = field(default_factory=lambda: Window(60.0, HANDSHAKE_RESERVE))
+    _device_handshakes: dict[str, Window] = field(default_factory=dict)
     conns: dict[int, Conn] = field(default_factory=dict)
     devices: dict[str, Device] = field(default_factory=dict)
 
@@ -416,10 +427,6 @@ class AwayState:
             raise wire.ProtocolError("unknown preface")
         size = wire.frame_size(await reader.readexactly(2), max_size=wire.MSG1_MAX, min_size=wire.MSG1_MIN)
         msg1 = await reader.readexactly(size)
-        now = time.monotonic()
-        if self._handshakes.wait(now) > 0:
-            raise wire.ProtocolError("handshake budget spent")
-        self._handshakes.take(now)
         phones = self.phones()
         if not phones.on or self.key is None:
             raise wire.ProtocolError("away chat is off")
@@ -429,6 +436,8 @@ class AwayState:
         device = phones.by_key.get(caller) if caller is not None else None
         if device is None:
             raise wire.ProtocolError("not a current phone")
+        if not self._handshake_budget(device, time.monotonic()):
+            raise wire.ProtocolError("handshake budget spent")
         wire.parse_phone_hello(payload)
         # A phone already holding its two connections replaces its own
         # oldest, so it gets in even when every slot is taken.
@@ -447,6 +456,31 @@ class AwayState:
         dev.conns.append(conn)
         self.conns[conn.id] = conn
         return conn
+
+    def _handshake_budget(self, device: str, now: float) -> bool:
+        """Charge one handshake to a current phone (its key already proved
+        by message 1), or False: its own budget is spent, or the house's
+        is and it isn't a quiet phone the reserve still has room for."""
+        mine = self._device_handshakes.get(device)
+        if mine is None:
+            if len(self._device_handshakes) >= 4 * MAX_CONNECTIONS:
+                # Forget phones with nothing in their window (a removed or
+                # long-quiet one): the dict stays the size of the busy set.
+                for d, win in list(self._device_handshakes.items()):
+                    if win.wait(now) == 0 and not win.items:
+                        del self._device_handshakes[d]
+            mine = self._device_handshakes[device] = Window(60.0, HANDSHAKES_PER_DEVICE)
+        if mine.wait(now) > 0:
+            return False
+        quiet = not mine.items  # wait() trimmed it: nothing in the last minute
+        if self._handshakes.wait(now) == 0:
+            self._handshakes.take(now)
+        elif quiet and self._reserve.wait(now) == 0:
+            self._reserve.take(now)
+        else:
+            return False
+        mine.take(now)
+        return True
 
     async def _write_loop(self, conn: Conn) -> None:
         """Writes what :meth:`Conn.push` queued, in order. A closed

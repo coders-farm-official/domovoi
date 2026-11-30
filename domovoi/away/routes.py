@@ -3,9 +3,12 @@
 The web's ``/api/away`` routes (``web/backend/api/away.py``) own the
 enrolments and the setting (rows in the shared database); the core owns
 Tor and the listener. These let the web say "the phones changed" and ask
-"is the away onion up for this phone?". Device tier: the web calls them
-with the household token (``service_auth_headers``); neither reveals a
-key, and reconciling twice is harmless.
+"is the away onion up for this phone?". Device tier WITHOUT the
+pre-setup grace (``require_device_after_setup``, review R7-AWAY-5): the
+web calls them with the household token (``service_auth_headers``), and
+after ``--reset-admin`` they answer 501 like the web's enrol route rather
+than open to the LAN. Neither reveals a key, and reconciling twice is
+harmless (a reconcile that changed nothing doesn't reload Tor).
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from domovoi.admin_auth import require_device
+from domovoi.admin_auth import require_device_after_setup
 
 router = APIRouter(prefix="/v1/away", tags=["away-chat"])
 
@@ -39,7 +42,7 @@ def kick() -> None:
         _KICK["task"].add_done_callback(service._PENDING.discard)
 
 
-@router.post("/reconcile", dependencies=[Depends(require_device)])
+@router.post("/reconcile", dependencies=[Depends(require_device_after_setup)])
 async def away_reconcile() -> dict[str, Any]:
     """Apply the enrolled phones and "Chat from away" now: the listener's
     phone list at once, Tor's keys in the next batched reload (the first
@@ -49,7 +52,7 @@ async def away_reconcile() -> dict[str, Any]:
     return {"ok": True}
 
 
-@router.get("/state", dependencies=[Depends(require_device)])
+@router.get("/state", dependencies=[Depends(require_device_after_setup)])
 async def away_state(device: str | None = Query(None, max_length=64)) -> dict[str, Any]:
     """``ready`` once Tor runs the away onion (and has ``device``'s key) and
     has had time to publish it, ``publishing`` while the onion's descriptor

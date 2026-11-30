@@ -43,6 +43,7 @@ or "Chat from away" turned off removes it.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import re
 import secrets
@@ -281,6 +282,50 @@ class TorFolder:
         except OSError:
             return None
         return fid.parse_onion(text.strip())
+
+    # What Tor was last given (review R7-AWAY-3/-5). The digest covers every
+    # file a reload or restart makes Tor read that core writes: the torrc,
+    # the client keys of both onions, the keys this house holds for its
+    # friends, and the away onion's own key. It is kept beside the data
+    # folder (never inside it: the Tor container mounts only data/ and
+    # run/), and written only after a start, restart or reload worked, so
+    # a core that comes back to a Tor still running knows whether that Tor
+    # already has exactly what is on disk.
+
+    APPLIED_NAME = "applied-config.sha256"
+
+    def config_digest(self) -> str:
+        h = hashlib.sha256()
+        files = [self.data / "torrc", self.data / "hs-away" / "hs_ed25519_secret_key"]
+        for folder, pattern in ((self.data / "hs-main" / "authorized_clients", "*.auth"),
+                                (self.data / "hs-away" / "authorized_clients", "*.auth"),
+                                (self.data / "clientauth", "*.auth_private")):
+            if folder.is_dir():
+                files += sorted(folder.glob(pattern))
+        for path in files:
+            try:
+                body = path.read_bytes()
+            except OSError:
+                body = None
+            name = path.relative_to(self.data).as_posix().encode("utf-8")
+            h.update(len(name).to_bytes(4, "big") + name)
+            h.update(b"\x00" if body is None else b"\x01" + len(body).to_bytes(8, "big") + body)
+        return h.hexdigest()
+
+    def applied_digest(self) -> str | None:
+        try:
+            text = (self.root / self.APPLIED_NAME).read_text(encoding="ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            return None
+        return text if re.fullmatch(r"[0-9a-f]{64}\Z", text) else None
+
+    def set_applied(self, digest: str | None) -> None:
+        """Record what Tor now has (None: Tor isn't running our config)."""
+        path = self.root / self.APPLIED_NAME
+        if digest is None:
+            path.unlink(missing_ok=True)
+        else:
+            _write_private(path, digest + "\n")
 
     def forget_onion(self, service: str) -> None:
         """Delete an onion's keys so the next start makes a new address (the

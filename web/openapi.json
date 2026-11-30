@@ -21732,7 +21732,7 @@
           "away-chat"
         ],
         "summary": "Enroll",
-        "description": "Set away chat up for this phone, or replace both of its keys. The\nphone sends the public halves of two X25519 keys it made (Tor client\nauthorization: 52 characters of upper-case base32; Noise static: 43\ncharacters of base64url); the answer is the away onion, its port, the\nhouse's away Noise key, the protocol number and whether the onion is\n``ready``, still ``starting`` (the first phone's enrolment restarts\nTor; later ones ride a batched reload) or ``publishing`` (Tor has the\nnew key, and the onion's descriptor carrying it is on its way: about a\nminute; ``seconds_left`` then estimates how long, else null).",
+        "description": "Set away chat up for this phone, or replace both of its keys. The\nphone sends the public halves of two X25519 keys it made (Tor client\nauthorization: 52 characters of upper-case base32; Noise static: 43\ncharacters of base64url); the answer is the away onion, its port, the\nhouse's away Noise key, the protocol number and whether the onion is\n``ready``, still ``starting`` (the first phone's enrolment restarts\nTor; later ones ride a batched reload) or ``publishing`` (Tor has the\nnew key, and the onion's descriptor carrying it is on its way: about a\nminute; ``seconds_left`` then estimates how long, else null).\n\n``signed`` (design note AWAY-ENROLL-SIGNING): the server identity\nkey's signature over what the house now holds for this phone (its two\nkeys as stored, the onion, port, house key, protocol, ``issued_at``,\nand the phone's ``challenge`` when it sent one). The app checks it\nagainst the identity it pinned before it keeps anything.",
         "operationId": "enroll_api_away_enroll_post",
         "requestBody": {
           "content": {
@@ -21756,7 +21756,7 @@
             }
           },
           "400": {
-            "description": "{\"code\": \"bad_key\"}: a key has the wrong shape or length, or the two are the same"
+            "description": "{\"code\": \"bad_key\"}: a key has the wrong shape or length, or the two are the same; {\"code\": \"bad_challenge\"}: the challenge has characters that can't be signed"
           },
           "401": {
             "description": "{\"code\": \"device_key_required\"}, or the device tier's own answer"
@@ -21766,6 +21766,9 @@
           },
           "409": {
             "description": "{\"code\": \"away_off\" | \"internet_off\" | \"guest\"}"
+          },
+          "503": {
+            "description": "{\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
           },
           "422": {
             "description": "Validation Error",
@@ -21806,17 +21809,49 @@
           "away-chat"
         ],
         "summary": "Status",
-        "description": "Why the away onion can or can't be reached, for the app at home\n(the onion itself never says): the house's state (``on``,\n``away_off``, ``internet_off``), whether this phone is enrolled, and\nwhether its onion is ``ready``, ``publishing`` or ``starting`` (null\nwhen it isn't enrolled or the house has it off). ``seconds_left``:\nwhile ``publishing``, about how many seconds are left (an int, never\nnegative); null otherwise.",
+        "description": "Why the away onion can or can't be reached, for the app at home\n(the onion itself never says): the house's state (``on``,\n``away_off``, ``internet_off``), whether this phone is enrolled, and\nwhether its onion is ``ready``, ``publishing`` or ``starting`` (null\nwhen it isn't enrolled or the house has it off). ``seconds_left``:\nwhile ``publishing``, about how many seconds are left (an int, never\nnegative); null otherwise.\n\n``signed``, only while this phone is enrolled (design note\nAWAY-ENROLL-SIGNING \u00a74): the server identity key's signature over what\nthe house holds for it NOW (kind ``away_status``), so the app catches\nkeys that aren't its own and enrols again. With ``?challenge=`` the\ndocument carries it, so an old answer can't be replayed as this one.",
         "operationId": "status_api_away_status_get",
+        "parameters": [
+          {
+            "name": "challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "the phone's nonce, echoed inside ``signed.doc``",
+              "title": "Challenge"
+            },
+            "description": "the phone's nonce, echoed inside ``signed.doc``"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
                   "title": "Response Status Api Away Status Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "{\"code\": \"bad_challenge\"}: the challenge has characters that can't be signed"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -21830,7 +21865,7 @@
           "away-chat"
         ],
         "summary": "List Phones",
-        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when, and whether it counts now (``current``: false once the\ndevice lost the key it enrolled with, or became a shared screen).",
+        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when it first did (``enrolled_at``), when it last enrolled\nor replaced its keys (``last_enrolled_at``), and whether it counts now\n(``current``: false once the device lost the key it enrolled with, or\nbecame a shared screen). ``log``: one line per enrolment and key\nreplacement, newest first (``{at, device_id, name, kind}``, ``kind``\n``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.",
         "operationId": "list_phones_api_away_phones_get",
         "responses": {
           "200": {
@@ -30595,6 +30630,9 @@
           },
           "noise_pub": {
             "title": "Noise Pub"
+          },
+          "challenge": {
+            "title": "Challenge"
           }
         },
         "type": "object",

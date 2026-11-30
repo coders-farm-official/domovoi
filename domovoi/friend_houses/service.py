@@ -69,6 +69,7 @@ _LOCK = asyncio.Lock()
 _PENDING: set[asyncio.Task] = set()
 _STATE: dict[str, Any] = {
     "applied": None,        # the last Wanted put into effect
+    "applied_digest": None,  # tc.TorFolder.config_digest() of what Tor was last given
     "last_reload": 0.0,
     "status": "off",        # off | starting | on | stopped | unavailable | error
     "detail": None,
@@ -394,6 +395,8 @@ async def _reconcile() -> None:
                 await rt.stop()
         if _folder().root.exists():
             _folder().forget_onion("hs-pairing")  # the next friend file gets a new address
+            _folder().set_applied(None)
+        _STATE["applied_digest"] = None
         _STATE.update(applied=w, onion=None, pairing=None, was_on=False,
                       status="off" if not enabled else "stopped",
                       detail=None if not enabled else _why_stopped(policy, len(peers)))
@@ -410,6 +413,9 @@ async def _reconcile() -> None:
     if not fh_wanted:
         _stop_retries()  # Tor runs for away chat alone: no friends' work
     folder = _folder()
+    # A Tor container can only be running from before if a torrc was ever
+    # written; an untouched house never asks Docker (the tests' fake too).
+    had_torrc = (folder.data / "torrc").exists()
     folder.ensure()
     if w.away_onion:
         _ensure_away_keys(folder)
@@ -432,11 +438,21 @@ async def _reconcile() -> None:
     # The client keys first, then the torrc that names the onions: a write
     # that fails leaves Tor's config as it was (review L2).
     _sync_key_files(folder, peers)
-    _sync_phone_files(folder, phones if w.away_onion else [])
-    if w.away_onion and not folder.phones_authorized():
-        raise RuntimeError("the phones' Tor keys aren't on disk; the away onion isn't configured")
-    folder.write_torrc(w)
+    if w.away_onion:
+        _sync_phone_files(folder, phones)
+        if not folder.phones_authorized():
+            raise RuntimeError("the phones' Tor keys aren't on disk; the away onion isn't configured")
+        folder.write_torrc(w)
+    else:
+        # The other way round when hs-away goes (the last phone left, or
+        # "Chat from away" off): the torrc without it first (an atomic
+        # replace), THEN the phones' keys, so a failure in between never
+        # leaves a torrc naming hs-away over an empty client folder that a
+        # Tor restarting by itself would serve open (review R7-AWAY-4).
+        folder.write_torrc(w)
+        _sync_phone_files(folder, [])
     _AWAY["phones"] = _away_fingerprint(away_on, phones)
+    digest = folder.config_digest()
 
     if _firewall_blocks_start():
         log.warning("Friend Houses: not starting its Tor container without the firewall rules "
@@ -444,7 +460,8 @@ async def _reconcile() -> None:
         if await rt.state() == "running":
             with holds.holding(GUARD_HOLD, "Friend Houses is stopping", settle_sec=60):
                 await rt.stop()
-        _STATE.update(applied=None, onion=None, pairing=None, was_on=False,
+        folder.set_applied(None)
+        _STATE.update(applied=None, applied_digest=None, onion=None, pairing=None, was_on=False,
                       status="error" if enabled else "off",
                       detail="The firewall rules that keep Friend Houses away from your home network "
                              "aren't in place. Update Domovoi, or run its installer again."
@@ -454,8 +471,22 @@ async def _reconcile() -> None:
         return
     if enabled:
         _STATE.update(status="starting", detail=None)
+    if action == "start" and before is None and had_torrc and await rt.state() == "running":
+        # The core restarted and left Tor running (shutdown keeps it up).
+        # "docker start" on a running container applies nothing, so it is
+        # never recorded as applied (review R7-AWAY-3): unchanged since the
+        # last apply, it already has this; otherwise it restarts (an onion
+        # may have come or gone). A new image still goes through start,
+        # which recreates the container.
+        if await rt.image_current():
+            action = "none" if folder.applied_digest() == digest else "restart"
+    elif action == "reload" and digest == _STATE.get("applied_digest"):
+        # Nothing Tor reads changed: no SIGHUP for a reconcile that only
+        # re-said the same thing (review R7-AWAY-5).
+        action = "none"
     if w.away_onion and _AWAY["state"] != "ready":
         _AWAY["state"] = "starting"
+    folder.set_applied(None)  # until the action below has worked
     with holds.holding(GUARD_HOLD, "Friend Houses is starting its connection", settle_sec=120):
         if action == "start":
             await rt.start(data=folder.data, run=folder.run)
@@ -468,6 +499,8 @@ async def _reconcile() -> None:
             await rt.reload()
             _STATE["last_reload"] = time.monotonic()
     _STATE["applied"] = w
+    _STATE["applied_digest"] = digest
+    folder.set_applied(digest)
     if w.away_onion:
         _away_applied(phones, action)
         _start_away_watch()

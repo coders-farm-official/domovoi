@@ -3452,6 +3452,38 @@ device proving itself with its device key (V086). A shared screen is the
 household's, never a member's, and can't set it up. The answer is the away
 onion's address and the house's away Noise key; both stay on the phone.
 
+**The setup answer is signed, and checked again at home.** That request
+and its answer cross the home network over plain HTTP, so someone else on
+the network at that moment could otherwise swap the answer (the phone
+would then talk to them from away) or the request (the house would enrol
+their keys as that phone). The answer therefore carries a signature by
+the house's server identity key, the key each app pinned at pairing and
+checks on `/api/health`: over the phone's two keys exactly as the house
+stored them, its device id, the onion, its port, the house's away key,
+the protocol and the time (context `domovoi-away-enroll-v1`, used for
+nothing else; the request may add a nonce of the phone's, which the
+signature then covers too). The app keeps nothing unless the key is its
+pinned one, the signature holds and the keys signed are the ones it made;
+an unsigned answer is refused. A swapped answer fails the signature; a
+swapped request shows keys that aren't the phone's, and the app removes
+that enrolment and tries again. **At home, the status check signs too**
+(`domovoi-away-status-v1`, what the house holds for that phone now, with
+the phone's nonce): the apps ask on every start at home and before
+opening away chat, and a phone whose house holds other keys for it turns
+that enrolment off and sets away chat up again. And **every enrolment and
+every key replacement writes a line** admins see on System → Chat from
+away ("Away chat was turned on for Pixel 8, 21:31", "…set up again"),
+with each phone's last setup time, so a surprise one is seen and removed.
+What's left, accepted for 1.5.0: someone on the home network at setup
+who also intercepts every later status check at home can keep keys of
+their own enrolled for that phone until its first clean check (or an
+admin's Remove). The household token and the device key are bearer
+secrets over plain HTTP, so the same person can already act as that phone
+while on the network; what the signature, the status re-check and the
+admin line close is the step from there to lasting access from the
+internet. Encrypting the setup itself to a house key the phone already
+trusts is on the list after 1.5.0.
+
 **Who can find the house, and who gets in.** The away onion (`hs-away`)
 uses Tor client authorization with its own key folder: only enrolled
 phones can find it, a friend's key can never reach it, and a phone's key
@@ -3459,7 +3491,15 @@ can never reach friend messaging. As Tor's rules require, the onion isn't
 configured at all until the first phone has enrolled (an onion with no
 authorized clients would be open), and that first change restarts Tor;
 later changes are batched, and the last phone leaving takes the onion
-away with a restart (or stops Tor), never a reload. Tor's authorization only decides who can find
+away with a restart (or stops Tor), never a reload; the torrc without the
+onion is written before the last phone's key is deleted, so a failure in
+between never leaves an onion with no clients configured. A reconcile
+that changed nothing Tor reads doesn't reload it. Tor keeps running when
+the core restarts; the core records what Tor was last given (outside
+Tor's own folder), and on coming back restarts Tor if what's on disk
+differs, so a phone added or removed while the core was down takes
+effect, and a phone is never told its onion is ready before Tor has its
+key. Tor's authorization only decides who can find
 it: every connection then runs a Noise IK handshake against the house's
 away key (never the Friend Houses session key), and the listener refuses
 any phone key that isn't on the **current** list core rewrites on every
@@ -3499,9 +3539,14 @@ before anything reads it.
 **Limits.** Per phone: two connections (a third closes the oldest, even
 when every house slot is taken), four open requests on one, one reply
 being written, 10 messages a minute and 200 an hour, 60 other requests a
-minute, 30 pictures and 20 MB an hour. Across the house: 16 phone
-connections, 60 handshakes a minute and 12 MiB of pictures being received
-at once. A connection that says nothing for two minutes is closed, and so
+minute, 30 pictures and 20 MB an hour, 12 handshakes a minute. Across the
+house: 16 phone connections, 60 handshakes a minute, and past that a
+reserve of 16 a minute for phones that haven't connected in the last
+minute, so one busy phone can't lock a quiet one out. A handshake is
+counted only once the Noise check says which current phone sent it: a
+lost or removed phone, or any key not on the list, is refused without
+using up anything a current phone needs. 12 MiB of pictures may be
+received at once. A connection that says nothing for two minutes is closed, and so
 is one whose request in pieces, or whose picture, isn't finished within
 two minutes. The listener's container is capped at 192 MB of memory.
 
