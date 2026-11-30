@@ -149,6 +149,48 @@ async def test_the_house_wide_handshake_budget(house, monkeypatch) -> None:
         await house.phone(house.key).connect(house.port)
 
 
+async def test_strangers_spend_no_handshake_budget(house, monkeypatch) -> None:
+    """R7-AWAY-2: a lost or removed phone (any key not on the list) sending
+    message 1 over and over is refused without spending what a current
+    phone needs: the budget is charged only once the key is known."""
+    monkeypatch.setattr(house.state, "_handshakes", al.Window(60.0, 1))
+    for _ in range(5):
+        with pytest.raises(asyncio.IncompleteReadError):
+            await house.phone().connect(house.port)                    # a fresh unknown key each time
+    (await _phone(house)).close()
+
+
+async def test_one_phone_over_its_own_budget_doesnt_lock_another_out(house, monkeypatch) -> None:
+    monkeypatch.setattr(al, "HANDSHAKES_PER_DEVICE", 2)
+    other = X25519PrivateKey.generate()
+    house.set_phones({_pub(house.key): "android-alex", _pub(other): "android-sam"})
+    for _ in range(2):
+        (await _phone(house)).close()
+    with pytest.raises(asyncio.IncompleteReadError):
+        await house.phone(house.key).connect(house.port)              # its own budget: spent
+    sam = house.phone(other)
+    assert await sam.connect(house.port) == (1, 1_048_576)
+    sam.close()
+
+
+async def test_a_quiet_phone_gets_in_from_the_reserve(house, monkeypatch) -> None:
+    """The house-wide budget spent by busy phones: a phone not seen in the
+    last minute still gets in (the reserve); a busy one doesn't."""
+    monkeypatch.setattr(house.state, "_handshakes", al.Window(60.0, 1))
+    monkeypatch.setattr(house.state, "_reserve", al.Window(60.0, 1))
+    quiet, late = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    house.set_phones({_pub(house.key): "android-alex", _pub(quiet): "android-sam",
+                      _pub(late): "android-kit"})
+    (await _phone(house)).close()                                      # the house-wide one
+    sam = house.phone(quiet)
+    assert await sam.connect(house.port) == (1, 1_048_576)             # the reserve
+    sam.close()
+    with pytest.raises(asyncio.IncompleteReadError):
+        await house.phone(house.key).connect(house.port)              # busy: no reserve for it
+    with pytest.raises(asyncio.IncompleteReadError):
+        await house.phone(late).connect(house.port)                   # the reserve is spent too
+
+
 # ─── requests ────────────────────────────────────────────────────────────
 
 
@@ -194,6 +236,39 @@ async def test_after_the_handshake_a_malformed_message_closes(house, plain: byte
     await phone.send_plain(plain)
     assert await phone.closed()
     await _events(house, "away_closed")
+
+
+@pytest.mark.parametrize("how", ["close", "reset"])
+async def test_a_connection_ended_without_bye_leaves_nothing_behind(house, how: str) -> None:
+    """Phones stop Tor before closing, so the house rarely sees a BYE: a
+    stream that just ends (EOF, a reset, a Tor circuit dropping) frees the
+    phone's connection slot and its open requests at once, the core is told
+    (``away_closed``: its relays for it are cancelled), a late answer for
+    it goes nowhere, and the phone's next connection starts clean, not
+    busy."""
+    phone = await _phone(house)
+    for req in range(1, al.OPEN_REQUESTS + 1):
+        await phone.request(req, {"op": "chat.stream", "chat_id": req})
+    forwarded = await _events(house, n=al.OPEN_REQUESTS)
+    assert phone.writer is not None
+    if how == "close":
+        phone.close()                                                  # FIN, no BYE
+    else:
+        phone.writer.transport.abort()                                 # RST, no BYE
+    (closed,) = await _events(house, "away_closed")
+    assert closed["conn"] == forwarded[0]["conn"]
+    assert house.state.conns == {}
+    assert house.state.devices["android-alex"].conns == []
+    _core(house, forwarded[0], "resp", {"messages": []})               # late: dropped, nothing raised
+    again = await _phone(house)
+    for req in range(1, al.OPEN_REQUESTS + 1):
+        await again.request(req, {"op": "chat.stream", "chat_id": req})
+    events = await _events(house, n=2 * al.OPEN_REQUESTS)
+    assert {e["conn"] for e in events[al.OPEN_REQUESTS:]} != {closed["conn"]}
+    assert len(house.state.conns) == 1
+    (conn,) = house.state.conns.values()
+    assert len(conn.forwarded) == al.OPEN_REQUESTS                      # its own four, none inherited
+    again.close()
 
 
 async def test_four_open_requests_then_busy(house) -> None:

@@ -38,11 +38,11 @@ import ipaddress
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from domovoi import admin_auth, chat_access
+from domovoi import admin_auth, chat_access, server_identity
 from domovoi.admin_auth import (
     require_admin_read,
     require_admin_security,
@@ -159,6 +159,44 @@ class EnrollBody(BaseModel):
     # key back out.
     tor_auth_pub: Any = None
     noise_pub: Any = None
+    # Optional: the phone's nonce, echoed inside the signed document
+    # (server_identity.away_doc) so an old signed answer can't be replayed
+    # as this one. The health challenge's alphabet and cap.
+    challenge: Any = None
+
+
+def _identity() -> server_identity.ServerIdentity | None:
+    """The house's server identity, the key the core made and proves on
+    ``/api/health?challenge`` (both processes read the same
+    ``<config dir>/server-identity.json``, as they do the away keys). Read
+    fresh, never created here: a web process that can't read it signs
+    nothing rather than sign with a key nobody pinned."""
+    try:
+        return server_identity.load_existing()
+    except Exception as e:  # noqa: BLE001 — answered as "can't sign now"
+        log.warning("away chat: the server identity couldn't be read (%s)", type(e).__name__)
+        return None
+
+
+def _bad_challenge(challenge: Any) -> bool:
+    return challenge is not None and not (isinstance(challenge, str)
+                                          and server_identity.valid_challenge(challenge))
+
+
+def _signed(identity: server_identity.ServerIdentity, kind: str, device_id: str,
+            keys: tuple[str, bytes], onion: str, house_noise_pub: str,
+            challenge: str | None) -> dict[str, Any]:
+    """The ``signed`` envelope over what the house holds for this phone
+    (design note AWAY-ENROLL-SIGNING §3/§4): its keys as stored, the
+    onion, the port, the house's away key, the protocol and now."""
+    import time
+
+    tor_auth_pub, noise_pub = keys
+    doc = server_identity.away_doc(
+        kind, device_id=device_id, noise_pub=away_keys.b64url(noise_pub), tor_auth_pub=tor_auth_pub,
+        onion=onion, port=PORT, house_noise_pub=house_noise_pub, proto=wire.PROTO,
+        issued_at=int(time.time()), challenge=challenge)
+    return identity.signed_away(doc)
 
 
 @router.post(
@@ -167,10 +205,13 @@ class EnrollBody(BaseModel):
     # on a house nobody has claimed (501 until an admin exists).
     dependencies=[Depends(require_device_after_setup)],
     responses={
-        400: {"description": '{"code": "bad_key"}: a key has the wrong shape or length, or the two are the same'},
+        400: {"description": '{"code": "bad_key"}: a key has the wrong shape or length, or the two are the '
+                             'same; {"code": "bad_challenge"}: the challenge has characters that can\'t be signed'},
         401: {"description": '{"code": "device_key_required"}, or the device tier\'s own answer'},
         403: {"description": '{"code": "lan_only"}: not called from the home network'},
         409: {"description": '{"code": "away_off" | "internet_off" | "guest"}'},
+        503: {"description": '{"code": "identity_unavailable"}: the server identity key can\'t be read, '
+                             'so nothing was enrolled (the answer must be signed)'},
     },
 )
 async def enroll(body: EnrollBody, request: Request) -> Any:
@@ -182,13 +223,27 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
     ``ready``, still ``starting`` (the first phone's enrolment restarts
     Tor; later ones ride a batched reload) or ``publishing`` (Tor has the
     new key, and the onion's descriptor carrying it is on its way: about a
-    minute; ``seconds_left`` then estimates how long, else null)."""
+    minute; ``seconds_left`` then estimates how long, else null).
+
+    ``signed`` (design note AWAY-ENROLL-SIGNING): the server identity
+    key's signature over what the house now holds for this phone (its two
+    keys as stored, the onion, port, house key, protocol, ``issued_at``,
+    and the phone's ``challenge`` when it sent one). The app checks it
+    against the identity it pinned before it keeps anything."""
     if not lan_caller(request):
         return _refused(403, "lan_only", "away chat is set up on the home network only")
     tor_raw = away_store.tor_auth_raw(body.tor_auth_pub) if isinstance(body.tor_auth_pub, str) else None
     noise = away_keys.unb64url(body.noise_pub, 32) if isinstance(body.noise_pub, str) else None
     if tor_raw is None or noise is None or tor_raw == noise or noise == bytes(32):
         return _refused(400, "bad_key", "a key has the wrong shape or length, or the two keys are the same")
+    if _bad_challenge(body.challenge):
+        return _refused(400, "bad_challenge", "the challenge is too long or has characters that can't be signed")
+    # Before anything is stored: an answer the app can't verify is one it
+    # refuses, and the house would be left holding keys nobody confirmed.
+    identity = _identity()
+    if identity is None:
+        return _refused(503, "identity_unavailable",
+                        "the house can't sign the answer right now; nothing was set up, try again")
     async with session_scope() as s:
         caller = await _caller(request, s)
         if isinstance(caller, JSONResponse):
@@ -201,20 +256,29 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
             return _refused(409, state, detail)
         if await away_store.noise_taken(s, noise, device_id):
             return _refused(400, "bad_key", "that key is already in use")
-        await away_store.enroll(s, device_id, key_hash, body.tor_auth_pub, noise)
+        replaced = await away_store.enroll(s, device_id, key_hash, body.tor_auth_pub, noise)
+        line = await away_store.note_enrolment(s, device_id, replaced)
+        # Read back: the signature covers the keys as the house stored them.
+        stored = await away_store.stored_keys(s, device_id, current=False)
+    assert stored is not None  # written just above, in this transaction
     house_key = away_keys.noise_key(create=True)
     seed = away_keys.onion_seed(create=True)
     assert house_key is not None and seed is not None
-    log.info("away chat: device %r enrolled", device_id)
+    log.info("away chat: device %r %s", device_id,
+             "set it up again (new keys)" if line["kind"] == "set_up_again" else "turned it on")
     await tell_core(request)
     state, left = await core_state(device_id)
+    onion = away_keys.onion_address(seed)
+    house_pub = away_keys.b64url(away_keys.noise_public(house_key))
     return {
-        "onion": away_keys.onion_address(seed),
+        "onion": onion,
         "port": PORT,
-        "house_noise_pub": away_keys.b64url(away_keys.noise_public(house_key)),
+        "house_noise_pub": house_pub,
         "proto": wire.PROTO,
         "state": state if state in ("ready", "publishing") else "starting",
         "seconds_left": left if state == "publishing" else None,
+        "signed": _signed(identity, server_identity.AWAY_ENROLL_KIND, device_id, stored, onion, house_pub,
+                          body.challenge),
     }
 
 
@@ -236,19 +300,36 @@ async def unenroll(request: Request) -> Any:
     return {"ok": True}
 
 
-@router.get("/status", dependencies=DEVICE)
-async def status(request: Request) -> dict[str, Any]:
+@router.get(
+    "/status",
+    dependencies=DEVICE,
+    responses={400: {"description": '{"code": "bad_challenge"}: the challenge has characters that can\'t be signed'}},
+)
+async def status(
+    request: Request,
+    challenge: str | None = Query(None, max_length=server_identity.CHALLENGE_MAX_LEN,
+                                  description="the phone's nonce, echoed inside ``signed.doc``"),
+) -> Any:
     """Why the away onion can or can't be reached, for the app at home
     (the onion itself never says): the house's state (``on``,
     ``away_off``, ``internet_off``), whether this phone is enrolled, and
     whether its onion is ``ready``, ``publishing`` or ``starting`` (null
     when it isn't enrolled or the house has it off). ``seconds_left``:
     while ``publishing``, about how many seconds are left (an int, never
-    negative); null otherwise."""
+    negative); null otherwise.
+
+    ``signed``, only while this phone is enrolled (design note
+    AWAY-ENROLL-SIGNING §4): the server identity key's signature over what
+    the house holds for it NOW (kind ``away_status``), so the app catches
+    keys that aren't its own and enrols again. With ``?challenge=`` the
+    document carries it, so an old answer can't be replayed as this one."""
+    if _bad_challenge(challenge):
+        return _refused(400, "bad_challenge", "the challenge is too long or has characters that can't be signed")
     async with session_scope() as s:
         house = await away_store.house_state(s)
         found = await chat_access.device_for_key(s, chat_access.presented_device_key(request))
-        enrolled = bool(found) and await away_store.is_enrolled(s, found[0])
+        stored = await away_store.stored_keys(s, found[0]) if found else None
+        enrolled = stored is not None
     state: str | None = None
     left: int | None = None
     if enrolled and house == "on":
@@ -257,8 +338,22 @@ async def status(request: Request) -> dict[str, Any]:
         if state not in ("ready", "publishing"):
             await tell_core(request)  # nudge: a word that didn't arrive
             state = "starting"
-    return {"house": house, "enrolled": enrolled, "state": state,
-            "seconds_left": left if state == "publishing" else None}
+    answer: dict[str, Any] = {"house": house, "enrolled": enrolled, "state": state,
+                              "seconds_left": left if state == "publishing" else None}
+    if enrolled:
+        assert found is not None and stored is not None
+        identity = _identity()
+        house_key = away_keys.noise_key()
+        seed = away_keys.onion_seed()
+        # Enrolled means both were made at its enrolment; should either be
+        # unreadable (or the identity), the answer goes unsigned, which the
+        # app treats as "can't check": never a signature over a guess.
+        if identity is not None and house_key is not None and seed is not None:
+            answer["signed"] = _signed(
+                identity, server_identity.AWAY_STATUS_KIND, found[0], stored,
+                away_keys.onion_address(seed), away_keys.b64url(away_keys.noise_public(house_key)),
+                challenge)
+    return answer
 
 
 # ─── System → Chat from away ─────────────────────────────────────────────
@@ -267,13 +362,18 @@ async def status(request: Request) -> dict[str, Any]:
 @router.get("/phones", dependencies=ADMIN_READ)
 async def list_phones() -> dict[str, Any]:
     """The house setting and every phone that set away chat up: its name,
-    platform, when, and whether it counts now (``current``: false once the
-    device lost the key it enrolled with, or became a shared screen)."""
+    platform, when it first did (``enrolled_at``), when it last enrolled
+    or replaced its keys (``last_enrolled_at``), and whether it counts now
+    (``current``: false once the device lost the key it enrolled with, or
+    became a shared screen). ``log``: one line per enrolment and key
+    replacement, newest first (``{at, device_id, name, kind}``, ``kind``
+    ``enrolled`` or ``set_up_again``), so a surprise enrolment is seen."""
     async with session_scope() as s:
         on = await away_store.setting_on(s)
         house = await away_store.house_state(s)
         phones = await away_store.list_for_admin(s)
-    return {"on": on, "house": house, "phones": phones}
+        lines = await away_store.enrolment_log(s)
+    return {"on": on, "house": house, "phones": phones, "log": lines}
 
 
 @router.delete("/phones/{device_id}", dependencies=ADMIN_WRITE)

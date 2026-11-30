@@ -4,6 +4,40 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Away chat's setup is signed, and every setup is shown to admins
+
+- **What changed.** `POST /api/away/enroll` answers with `signed`: the
+  server identity key's signature (context `domovoi-away-enroll-v1`) over
+  the phone's two keys as the house stored them, its device id, the onion,
+  port, house key, protocol and `issued_at`. `GET /api/away/status` adds
+  the same envelope (`domovoi-away-status-v1`) while the phone is enrolled,
+  over what the house holds for it now. Both take an optional `challenge`
+  (a body field on enroll, `?challenge=` on status) that the signed
+  document then carries. The apps refuse an unsigned or wrong answer, and
+  a phone whose house holds other keys for it sets away chat up again.
+  Every enrolment and key replacement adds a line on System → Chat from
+  away ("Away chat was turned on for …", "…set up again"), and each phone
+  shows its last setup time (`/api/away/phones`: `log`,
+  `last_enrolled_at`). Security review round 7 (R7-TOR-1, R7-AWAY-1); the
+  test vector is `domovoi/tests/data/away_enroll_vector.json`.
+- **Also from that review.** The away listener counts a handshake only
+  after the Noise check says which current phone it is (12 a minute per
+  phone, 60 across the house, and a reserve of 16 for phones not seen in
+  the last minute), so a lost or removed phone can't lock the others out
+  (R7-AWAY-2). A core restart over a still-running Tor restarts it when
+  what's on disk differs from what Tor was last given, instead of a
+  `docker start` that applied nothing (R7-AWAY-3; the record is
+  `~/.domovoi/friend-houses/tor/applied-config.sha256`). The last phone
+  leaving rewrites the torrc before deleting its key (R7-AWAY-4). The
+  core's `/v1/away/reconcile` and `/v1/away/state` answer 501 before an
+  admin exists, and a reconcile that changed nothing no longer reloads Tor
+  (R7-AWAY-5).
+- **What to know.** A web process that can't read
+  `~/.domovoi/server-identity.json` (the core makes it at its first start)
+  answers enroll `503 identity_unavailable` and enrols nothing. The first
+  core start after this update restarts a running Tor container once (no
+  record of what it was given exists yet).
+
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 
 - **What changed.** A spoken question no longer hears "Just a moment, I'm

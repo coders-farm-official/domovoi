@@ -776,6 +776,31 @@ def test_device_reads_are_on_the_device_tier(method, path) -> None:
 FRIEND_HOUSES_HOUSEHOLD = [mp for mp in DEVICE_READS if "/friend-houses" in mp[1]] + FRIEND_HOUSES_DEVICE_WRITES
 
 
+# The core's away chat routes the web calls (review R7-AWAY-5): the device
+# tier without the pre-setup grace, like the web's own enrol route.
+AWAY_CORE = [("POST", "/v1/away/reconcile"), ("GET", "/v1/away/state")]
+
+
+@pytest.mark.parametrize(("method", "path"), AWAY_CORE, ids=[f"{m} {p}" for m, p in AWAY_CORE])
+def test_the_core_away_routes_have_no_pre_setup_grace(method, path) -> None:
+    gates = _gates_for(method, path)
+    assert admin_auth.require_device_after_setup in gates
+    assert admin_auth.require_device in gates
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path"), AWAY_CORE, ids=[f"{m} {p}" for m, p in AWAY_CORE])
+async def test_the_core_away_routes_are_closed_before_setup(method, path, monkeypatch) -> None:
+    """After --reset-admin, enrolled phones and the away onion carry on:
+    nobody on the LAN may reload Tor in a loop or read which devices have
+    away chat."""
+    install_fake_db(monkeypatch, admin=False, device_token=DEVICE_TOKEN)
+    async with _client() as c:
+        for headers in ({}, {HEADER: DEVICE_TOKEN}):
+            r = await c.request(method, path, headers=headers)
+            assert r.status_code == 501, (path, r.status_code, r.text)
+
+
 @pytest.mark.parametrize(("method", "path"), FRIEND_HOUSES_HOUSEHOLD,
                          ids=[f"{m} {p}" for m, p in FRIEND_HOUSES_HOUSEHOLD])
 def test_friend_houses_household_routes_have_no_pre_setup_grace_gate(method, path) -> None:

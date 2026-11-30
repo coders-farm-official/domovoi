@@ -49,6 +49,11 @@ class _Docker:
     async def reload(self) -> None:
         self.calls.append("reload")
 
+    async def image_current(self) -> bool:
+        return self.container != "absent" and self.image_ok
+
+    image_ok = True
+
 
 def _friend(n: int) -> store.FriendRow:
     return store.FriendRow(f"f{n}", bytes([n]) * 32, bytes([n + 1]) * 32, bytes(range(32)),
@@ -66,7 +71,7 @@ def house(tmp_path, monkeypatch):
     listener = {"running": False}
     monkeypatch.setattr(svc, "_root", lambda: tmp_path / "friend-houses")
     monkeypatch.setattr(fid, "keys_path", lambda: tmp_path / "friend-houses" / "house-keys.json")
-    for name in ("state", "start", "stop", "restart", "reload"):
+    for name in ("state", "start", "stop", "restart", "reload", "image_current"):
         monkeypatch.setattr(rt, name, getattr(docker, name))
 
     @asynccontextmanager
@@ -134,6 +139,7 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 0.0)
     monkeypatch.setattr(svc, "firewall_state", lambda: "in_place")
     monkeypatch.setitem(svc._STATE, "applied", None)
+    monkeypatch.setitem(svc._STATE, "applied_digest", None)
     monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
     # "Came online" is read from was_on: a test that ran earlier in this
     # worker (any order under xdist) must not leave the house already on.

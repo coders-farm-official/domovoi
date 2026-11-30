@@ -105,8 +105,12 @@ _CURRENT_SQL = f"FROM away_phones a JOIN devices d ON d.device_id = a.device_id 
 
 
 async def enroll(s: Any, device_id: str, device_key_hash: str, tor_auth_pub: str,
-                 noise_pub: bytes) -> None:
-    """Enrol a device, or replace both of its keys."""
+                 noise_pub: bytes) -> bool:
+    """Enrol a device, or replace both of its keys. True when it replaced
+    an enrolment the device already had (current or not)."""
+    had = (await s.execute(
+        text("SELECT 1 FROM away_phones WHERE device_id = :d FOR UPDATE"), {"d": device_id},
+    )).first() is not None
     await s.execute(
         text(
             "INSERT INTO away_phones (device_id, device_key_hash, tor_auth_pub, noise_pub) "
@@ -116,6 +120,74 @@ async def enroll(s: Any, device_id: str, device_key_hash: str, tor_auth_pub: str
         ),
         {"d": device_id, "h": device_key_hash, "t": tor_auth_pub, "n": noise_pub},
     )
+    return had
+
+
+async def stored_keys(s: Any, device_id: str, *, current: bool = True) -> tuple[str, bytes] | None:
+    """``(tor_auth_pub, noise_pub)`` exactly as stored, or None: what the
+    signed enrolment answer and the signed status echo (design note
+    AWAY-ENROLL-SIGNING). With ``current`` (the status) only for a phone
+    whose enrolment counts now (:data:`_CURRENT_SQL`); without it (the
+    enrolment just written, in the same transaction) the row as it is."""
+    sql = (f"SELECT a.tor_auth_pub, a.noise_pub {_CURRENT_SQL} AND a.device_id = :d" if current
+           else "SELECT tor_auth_pub, noise_pub FROM away_phones WHERE device_id = :d")
+    row = (await s.execute(text(sql), {"d": device_id})).first()
+    return (str(row[0]), bytes(row[1])) if row is not None else None
+
+
+# ─── the enrolment lines admins see ───────────────────────────────────────
+#
+# Every enrolment, and every replacement of a phone's keys, adds one line
+# to System → Chat from away (design note AWAY-ENROLL-SIGNING §5), so a
+# surprise enrolment (someone on the home network replaying a phone's
+# credentials with keys of their own) is seen and can be removed. Kept as
+# a household setting of its own, newest last, at most LOG_KEEP lines.
+
+LOG_KEY = "away_chat_log"
+LOG_KEEP = 50
+LOG_NAME_MAX = 64
+
+
+async def note_enrolment(s: Any, device_id: str, replaced: bool) -> dict[str, Any]:
+    """Add the line for an enrolment (``kind`` ``enrolled``) or a key
+    replacement (``set_up_again``) and return it: ``{at, device_id, name,
+    kind}``, ``name`` being the device's name now. In the caller's
+    transaction; the row lock makes two enrolments at once two lines."""
+    name_row = (await s.execute(text("SELECT name FROM devices WHERE device_id = :d"),
+                                {"d": device_id})).first()
+    at_row = (await s.execute(text("SELECT now()"))).first()
+    line = {
+        "at": at_row[0].isoformat(),
+        "device_id": device_id,
+        # Cut so LOG_KEEP lines stay well inside the setting's 32 KiB cap.
+        "name": (str(name_row[0]) if name_row is not None and name_row[0] else device_id)[:LOG_NAME_MAX],
+        "kind": "set_up_again" if replaced else "enrolled",
+    }
+    await s.execute(
+        text("INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+             "ON CONFLICT (key) DO NOTHING"),
+        {"k": LOG_KEY, "v": json.dumps({"lines": []})},
+    )
+    row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k FOR UPDATE"),
+                           {"k": LOG_KEY})).first()
+    held = row[0].get("lines") if row is not None and isinstance(row[0], dict) else None
+    lines = [x for x in held if isinstance(x, dict)] if isinstance(held, list) else []
+    lines = (lines + [line])[-LOG_KEEP:]
+    await s.execute(
+        text("UPDATE household_settings SET value = CAST(:v AS jsonb), updated_at = now() WHERE key = :k"),
+        {"k": LOG_KEY, "v": json.dumps({"lines": lines})},
+    )
+    return line
+
+
+async def enrolment_log(s: Any) -> list[dict[str, Any]]:
+    """The enrolment lines, newest first."""
+    row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
+                           {"k": LOG_KEY})).first()
+    held = row[0].get("lines") if row is not None and isinstance(row[0], dict) else None
+    if not isinstance(held, list):
+        return []
+    return [x for x in reversed(held) if isinstance(x, dict)]
 
 
 async def noise_taken(s: Any, noise_pub: bytes, device_id: str) -> bool:
@@ -183,6 +255,8 @@ async def list_for_admin(s: Any) -> list[dict[str, Any]]:
     return [
         {"device_id": r["device_id"], "name": r["name"], "platform": r["platform"],
          "enrolled_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat(),
+         # Its last enrolment (or key replacement): only enrolling writes the row.
+         "last_enrolled_at": r["updated_at"].isoformat(),
          "current": bool(r["current"])}
         for r in rows
     ]
