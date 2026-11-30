@@ -113,6 +113,61 @@ final class MediaGuardTests: XCTestCase {
         chmod(at("Users/Shared").path, 0o755)
     }
 
+    /// R7F-HOSTS-3: an access entry that lets another account add, remove
+    /// or rename names in the root or a folder above it is refused like a
+    /// group-writable mode. A real entry, on a real folder: an owner may put
+    /// one on its own folder for any account, here `nobody`.
+    func testAnAccessEntryForAnotherAccountIsRefused() throws {
+        let rootURL = at("Users/Shared/Domovoi")
+        try fm.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        let other = try XCTUnwrap(getpwnam("nobody")).pointee.pw_uid
+        XCTAssertNotEqual(other, getuid())
+        func onFolder(_ u: URL, _ body: (Int32) throws -> Void) throws {
+            let fd = Darwin.open(u.path, O_RDONLY | O_DIRECTORY)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            defer { close(fd) }
+            try body(fd)
+        }
+        XCTAssertNoThrow(try open("Users/Shared/Domovoi", setupUID: getuid()))
+        // On the root: refused, unless it is the role account's own entry.
+        try onFolder(rootURL) { try MediaACL.set(fd: $0, uid: other) }
+        try onFolder(rootURL) { XCTAssertEqual(MediaGuard.aclWriters(fd: $0), [MediaGuard.ACLWriter(uid: other, who: "UID \(other)")], "read back") }
+        XCTAssertThrowsError(try open("Users/Shared/Domovoi", setupUID: getuid())) {
+            XCTAssertTrue("\($0)".contains("has an access entry that lets UID \(other)"), "\($0)")
+        }
+        XCTAssertNoThrow(try MediaGuard.open(root: rootURL.path, kinds: kinds, layout: layout, setupUID: getuid(), roleUID: other, make: nil),
+                         "the role account's own entry on the root")
+        try onFolder(rootURL) { try MediaACL.remove(fd: $0, uid: other) }
+        XCTAssertNoThrow(try open("Users/Shared/Domovoi", setupUID: getuid()))
+        // On a folder above it: refused, the role account's too.
+        try onFolder(at("Users/Shared")) { try MediaACL.set(fd: $0, uid: other) }
+        XCTAssertThrowsError(try MediaGuard.open(root: rootURL.path, kinds: kinds, layout: layout, setupUID: getuid(), roleUID: other, make: nil)) {
+            XCTAssertTrue("\($0)".contains("a folder on the way to"), "\($0)")
+        }
+        try onFolder(at("Users/Shared")) { try MediaACL.remove(fd: $0, uid: other) }
+        // The Setup account's own entry is its business.
+        try onFolder(rootURL) { try MediaACL.set(fd: $0, uid: getuid()) }
+        XCTAssertNoThrow(try open("Users/Shared/Domovoi", setupUID: getuid()))
+        try onFolder(rootURL) { try MediaACL.remove(fd: $0, uid: getuid()) }
+        // No list at all: no writers.
+        try onFolder(rootURL) { XCTAssertEqual(MediaGuard.aclWriters(fd: $0), []) }
+    }
+
+    /// A group's entry, or one that can't be told, is never trusted.
+    func testAGroupOrUnknownWriterIsRefused() throws {
+        try fm.createDirectory(at: at("Users/Shared/Domovoi"), withIntermediateDirectories: true)
+        let fd = Darwin.open(at("Users/Shared/Domovoi").path, O_RDONLY | O_DIRECTORY)
+        defer { close(fd) }
+        var st = stat()
+        XCTAssertEqual(fstat(fd, &st), 0)
+        for w in [MediaGuard.ACLWriter(uid: nil, who: "group 20"), MediaGuard.ACLWriter(uid: nil, who: "an entry for an unknown account")] {
+            let why = MediaGuard.ownershipProblem(root: "/m", rootStat: st, above: [], trusted: getuid(), rootFD: fd, rootWriters: [w], roleUID: 0)
+            XCTAssertTrue(why?.contains("lets \(w.who) change") == true, why ?? "nil")
+        }
+        XCTAssertNil(MediaGuard.ownershipProblem(root: "/m", rootStat: st, above: [], trusted: getuid(), rootFD: fd,
+                                                 rootWriters: [MediaGuard.ACLWriter(uid: 0, who: "UID 0")]))
+    }
+
     func testARootInAnotherAccountsHomeIsRefused() throws {
         try fm.createDirectory(at: at("Users/bob/Media"), withIntermediateDirectories: true)
         // The home (and the root) are this test's account's.

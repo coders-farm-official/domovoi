@@ -212,6 +212,9 @@ public enum SetupCommands {
         o.stopAfter = a.value("stop-after")
         if let s = o.stopAfter, !Installer.steps.contains(s) { throw HelperError("--stop-after: no step \(s)") }
         o.isRepair = repair
+        // An update's repair runs with no account (HelperUpdate): it warns
+        // about a refused media folder instead of stopping (R7F-HOSTS-4).
+        o.mediaRefusalWarns = repair && forUID == nil
         if repair, let rec = try RecordStore.load(layout.installRecord) { o.tier = rec.answers.tier }
         o.kitRequest = try kitRequest(&a, repair: repair)
         return o

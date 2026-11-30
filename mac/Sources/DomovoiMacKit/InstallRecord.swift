@@ -124,6 +124,12 @@ public struct InstallRecord: Codable, Equatable {
     /// The account that ran Setup, as a UID: the media folders' trusted
     /// owner for a repair, which runs without it (MediaGuard, R7-SUPPLY2-1).
     public var mediaOwnerUID: Int?
+    /// Why the media folder was refused by an update's repair, with the fix
+    /// (R7F-HOSTS-4, owner decision 2026-11-30): that repair finished
+    /// without the media step's changes and left the VM's settings (and so
+    /// the folders it shares) as they were. Shown on Setup's installed page
+    /// and in the menu; cleared by the next run whose media step passes.
+    public var mediaProblem: String?
     /// The offline kit's folder while the VM's settings share it in
     /// (LimaTemplate kitMount), nil otherwise. A run that ends with it still
     /// set (provisioning stopped, then taking it out failed) has the next

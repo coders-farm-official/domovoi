@@ -30,7 +30,11 @@ import Foundation
 ///   each folder above it must belong to root or that account and not be
 ///   writable by group or others, or be sticky with the next name owned by
 ///   root or that account (/Users/Shared); a volume that ignores ownership
-///   is refused (anyone can change anything on it);
+///   is refused (anyone can change anything on it); and no access-list
+///   entry on the root or a folder above it may let anyone else add,
+///   remove or rename a name in it, or change its access list (R7F-HOSTS-3:
+///   macOS decides a rename from the list as well as the mode), except the
+///   role account's own entry on the root;
 /// - what root then changes (owner, mode, the access entry) is changed on
 ///   the open descriptors, never by path, and Lima's mounts are rendered
 ///   only from folders that passed.
@@ -101,7 +105,8 @@ public enum MediaGuard {
     /// `closeRoot`: the root is one an earlier Setup made: a group- or
     /// world-writable mode on it (an older Setup's 0775) is closed as soon
     /// as it is open, before anything else is checked (`log` says so).
-    public static func open(root: String, kinds: [MediaMount], layout: Layout, setupUID: uid_t?,
+    /// `roleUID`: the role account, whose own access entry the root may carry.
+    public static func open(root: String, kinds: [MediaMount], layout: Layout, setupUID: uid_t?, roleUID: uid_t? = nil,
                             closeRoot: Bool = false, log: (String) -> Void = { _ in },
                             make: ((_ path: String, _ isMedia: Bool) throws -> Void)?) throws -> Opened {
         if layout.mode == .system, let why = pathProblem(root, layout: layout) { throw HelperError(why) }
@@ -115,12 +120,13 @@ public enum MediaGuard {
         var homeOwner: uid_t?
         var rootMade = false
         // The folders on the way, for the system install's rules below.
-        var above: [(path: String, st: stat)] = []
+        var above: [Above] = []
         for (i, c) in rel.enumerated() {
             guard c != ".", c != ".." else { close(cur); throw HelperError("\(root): no . or .. in the media folder's path") }
             var dst = stat()
             guard fstat(cur, &dst) == 0 else { close(cur); throw HelperError("can't look at \(path.isEmpty ? "/" : path)") }
-            above.append((path.isEmpty ? "/" : path, dst))
+            // Its access list is read while it is open (R7F-HOSTS-3).
+            above.append(Above(path: path.isEmpty ? "/" : path, st: dst, writers: layout.mode == .system ? aclWriters(fd: cur) : []))
             path += "/" + c
             let last = i == rel.count - 1
             let next: (fd: Int32, made: Bool)
@@ -155,7 +161,8 @@ public enum MediaGuard {
         }
         if layout.mode == .system {
             let trusted = setupUID ?? rst.st_uid
-            if let why = ownershipProblem(root: path, rootStat: rst, above: above, trusted: trusted, rootFD: cur) {
+            if let why = ownershipProblem(root: path, rootStat: rst, above: above, trusted: trusted, rootFD: cur,
+                                          rootWriters: aclWriters(fd: cur), roleUID: roleUID) {
                 close(cur)
                 throw HelperError(why)
             }
@@ -202,10 +209,65 @@ public enum MediaGuard {
         return cur
     }
 
+    /// A folder on the way to the root, as the walk saw it while it was open.
+    struct Above {
+        let path: String
+        let st: stat
+        /// Its access list's writers (aclWriters).
+        let writers: [ACLWriter]
+    }
+
+    /// One access-list entry that lets someone add, remove or rename a name
+    /// in a folder, or change its access list: `uid` for an account, nil for
+    /// a group, an unknown entry or a list that can't be read.
+    struct ACLWriter: Equatable {
+        let uid: uid_t?
+        let who: String
+    }
+
+    /// The permissions that let an entry's holder change what a folder holds
+    /// (add, remove or rename a name), or the folder's access list or owner.
+    static let writePerms: [acl_perm_t] = [ACL_ADD_FILE, ACL_ADD_SUBDIRECTORY, ACL_DELETE_CHILD, ACL_WRITE_SECURITY, ACL_CHANGE_OWNER]
+
+    /// The allow entries on the open folder `fd` (its own and inherited)
+    /// with a permission in `writePerms`. No list: none. A list that can't
+    /// be read counts as one unknown writer.
+    static func aclWriters(fd: Int32) -> [ACLWriter] {
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
+            if errno == ENOENT || errno == ENOTSUP || errno == EOPNOTSUPP { return [] }
+            return [ACLWriter(uid: nil, who: "an access list that can't be read (\(String(cString: strerror(errno))))")]
+        }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var out: [ACLWriter] = []
+        var entry: acl_entry_t?
+        var which = ACL_FIRST_ENTRY.rawValue
+        while acl_get_entry(acl, which, &entry) == 0, let e = entry {
+            which = ACL_NEXT_ENTRY.rawValue
+            var tag = acl_tag_t(0)
+            guard acl_get_tag_type(e, &tag) == 0, tag == ACL_EXTENDED_ALLOW else { continue }
+            var permset: acl_permset_t?
+            guard acl_get_permset(e, &permset) == 0, let ps = permset,
+                  writePerms.contains(where: { acl_get_perm_np(ps, $0) == 1 }) else { continue }
+            guard let q = acl_get_qualifier(e) else { out.append(ACLWriter(uid: nil, who: "an entry for no one known")); continue }
+            var id = id_t(0)
+            var type: Int32 = 0
+            let r = mbr_uuid_to_id(q.assumingMemoryBound(to: UInt8.self), &id, &type)
+            acl_free(q)
+            if r != 0 { out.append(ACLWriter(uid: nil, who: "an entry for an unknown account")) }
+            else if type == ID_TYPE_UID { out.append(ACLWriter(uid: uid_t(id), who: "UID \(id)")) }
+            else { out.append(ACLWriter(uid: nil, who: "group \(id)")) }
+        }
+        return out
+    }
+
     /// Why the root, or a folder above it, could be changed by an account
     /// other than root and `trusted` (see the type's comment), or nil.
-    static func ownershipProblem(root: String, rootStat rst: stat, above: [(path: String, st: stat)], trusted: uid_t, rootFD: Int32) -> String? {
+    static func ownershipProblem(root: String, rootStat rst: stat, above: [Above], trusted: uid_t, rootFD: Int32,
+                                 rootWriters: [ACLWriter] = [], roleUID: uid_t? = nil) -> String? {
         let ok: Set<uid_t> = [0, trusted]
+        func stranger(_ w: [ACLWriter], allowing: Set<uid_t>) -> ACLWriter? {
+            w.first { $0.uid.map { !allowing.contains($0) } ?? true }
+        }
         var fs = statfs()
         if fstatfs(rootFD, &fs) == 0, fs.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 {
             return "\(root) is on a drive that ignores ownership, where any account on this Mac can change anything: Domovoi won't share it. Turn off \"Ignore ownership on this volume\" in the drive's Get Info window, or choose another folder."
@@ -216,7 +278,13 @@ public enum MediaGuard {
         guard rst.st_mode & 0o022 == 0 else {
             return "\(root) can be changed by the Mac's other accounts (mode \(String(rst.st_mode & 0o7777, radix: 8))): Domovoi won't share it until only its owner can (chmod go-w \"\(root)\")."
         }
+        if let w = stranger(rootWriters, allowing: ok.union(roleUID.map { [$0] } ?? [])) {
+            return "\(root) has an access entry that lets \(w.who) change what is in it: Domovoi won't share it until only its owner can. Remove that entry in the folder's Get Info window (Sharing & Permissions), or with chmod -N \"\(root)\"."
+        }
         for (i, a) in above.enumerated() {
+            if let w = stranger(a.writers, allowing: ok) {
+                return "\(a.path), a folder on the way to \(root), has an access entry that lets \(w.who) change what is in it: Domovoi won't share a folder in it."
+            }
             if ok.contains(a.st.st_uid) && a.st.st_mode & 0o022 == 0 { continue }
             // Sticky (/Users/Shared): only the next name's owner can rename it.
             let nextOwner = i + 1 < above.count ? above[i + 1].st.st_uid : rst.st_uid

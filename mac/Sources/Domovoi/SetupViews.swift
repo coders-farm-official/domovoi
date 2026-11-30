@@ -480,6 +480,11 @@ struct InstalledPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Domovoi is installed on this Mac. Its dashboard is at http://localhost:6369.")
+            if let p = m.report?.mediaProblem {
+                // An update's repair left the media folder as it was (R7F-HOSTS-4).
+                Label("The media folder needs attention: \(p) Then choose Repair.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             HStack {
                 Button("Open Domovoi") { m.openDashboard() }
                 Button("Show Setup Code...") { m.showSetupCode() }.disabled(m.busy)

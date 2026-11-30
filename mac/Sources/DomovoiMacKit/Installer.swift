@@ -58,6 +58,13 @@ public struct InstallOptions {
     public var kit: KitSource? = nil
     /// `install --repair`: the saved answers (the words of a kit refusal).
     public var isRepair = false
+    /// An update's repair (`--repair` with no --for-uid): a media folder
+    /// MediaGuard refuses doesn't stop it (R7F-HOSTS-4, owner decision
+    /// 2026-11-30). The media step's changes and the VM settings' rewrite
+    /// are skipped (the VM keeps the folders it shares now), the rest runs,
+    /// and the refusal is kept in the record for the installed page and the
+    /// menu. A first install and a Setup-page Repair still refuse.
+    public var mediaRefusalWarns = false
 
     public init(layout: Layout, ports: Ports, ollama: OllamaChoice, internet: String, tier: Tier, size: VMSize,
                 mediaRoot: String, mediaNames: [String], timezone: String?, share: URL, provision: ProvisionSource?,
@@ -178,6 +185,9 @@ public final class Installer {
     /// This run put a new limactl in place (a newer Lima pin): the VM's job
     /// is restarted so it runs it (stepVMStart).
     var limaReplaced = false
+    /// This run's media step was skipped (mediaRefusalWarns): the VM's
+    /// settings are left as they are.
+    var mediaSkipped = false
 
     public static let steps = ["account", "folders", "media", "lima", "ollama", "stt", "vm-config", "vm-create", "vm-start", "provision", "host-files",
                                "lan", "menu-bar", "power", "health"]
@@ -380,26 +390,63 @@ public final class Installer {
         return options.isRepair ? kept ?? clicked : clicked ?? kept
     }
 
+    /// The record says an earlier Setup made the media root.
+    var mediaRootIsOurs: Bool {
+        let root = URL(fileURLWithPath: options.mediaRoot).standardized.path
+        return store.record.created.contains { $0.kind == .dir && $0.path == root && $0.step == "media" }
+    }
+
     /// The media root and its kind folders, opened with no link on the way
     /// and checked (MediaGuard, R7-SUPPLY2-1); `make`: made when missing. A
     /// root an earlier Setup made is closed to other accounts first.
+    ///
+    /// A repair with no Setup account at all (an update's, on a record from
+    /// before mediaOwnerUID) trusts the root's own owner only for a root
+    /// Setup made (R7F-HOSTS-2): another account's folder would otherwise
+    /// vouch for itself.
     func openMedia(make: ((String, Bool) throws -> Void)?) throws -> MediaGuard.Opened {
-        let root = URL(fileURLWithPath: options.mediaRoot).standardized.path
-        let ours = store.record.created.contains { $0.kind == .dir && $0.path == root && $0.step == "media" }
-        return try MediaGuard.open(root: options.mediaRoot, kinds: options.media, layout: layout, setupUID: setupUID,
-                                   closeRoot: ours, log: progress.log, make: make)
+        let ours = mediaRootIsOurs
+        let uid = setupUID
+        if layout.mode == .system, options.isRepair, uid == nil, !ours,
+           FileManager.default.fileExists(atPath: options.mediaRoot) {
+            throw HelperError("Domovoi doesn't know which account the media folder \(options.mediaRoot) belongs to (it was installed before it kept that, and Setup didn't make the folder): open Domovoi from Applications and choose Repair, so it is checked against your account.")
+        }
+        return try MediaGuard.open(root: options.mediaRoot, kinds: options.media, layout: layout, setupUID: uid,
+                                   roleUID: store.record.roleUID.map { uid_t($0) }, closeRoot: ours, log: progress.log, make: make)
     }
 
     func stepMedia() throws -> String {
         let owner = setupUID
-        let media = try openMedia { path, isMedia in
-            try self.record(.init(kind: .dir, path: path, keep: isMedia ? .data : .program, step: "media"))
+        let ours = mediaRootIsOurs
+        let media: MediaGuard.Opened
+        do {
+            media = try openMedia { path, isMedia in
+                try self.record(.init(kind: .dir, path: path, keep: isMedia ? .data : .program, step: "media"))
+            }
+        } catch {
+            // An update's repair finishes (R7F-HOSTS-4): nothing here is
+            // changed, vm-config leaves the VM's settings alone, and the
+            // refusal waits on the installed page and in the menu.
+            guard layout.mode == .system, options.mediaRefusalWarns else { throw error }
+            let problem = "\(error)"
+            mediaSkipped = true
+            try store.update { $0.mediaProblem = problem }
+            progress.log("warning: the media folder was refused, so this update leaves it and the folders the VM shares as they were: \(problem)")
+            return "skipped (the media folder was refused; the VM keeps the folders it shares now): \(problem)"
         }
         // Recorded once the folders passed, for the repairs, which run
         // without --for-uid (a repair keeps the one recorded: setupUID).
-        if layout.mode == .system, let uid = owner, store.record.mediaOwnerUID != Int(uid) {
+        // With no Setup account, a root Setup made (earlier or now) gives
+        // its owner (R7F-HOSTS-2), so later updates have one.
+        var keep = owner
+        if keep == nil, layout.mode == .system, ours || media.root.made {
+            var st = stat()
+            if fstat(media.root.fd, &st) == 0 { keep = st.st_uid }
+        }
+        if layout.mode == .system, let uid = keep, store.record.mediaOwnerUID != Int(uid) {
             try store.update { $0.mediaOwnerUID = Int(uid) }
         }
+        if store.record.mediaProblem != nil { try store.update { $0.mediaProblem = nil } }
         if layout.mode == .system {
             // A folder Setup made belongs to whoever ran Setup (on a repair,
             // the account recorded then). The kind folders are writable by
@@ -728,17 +775,28 @@ public final class Installer {
         let image = try cacheFile(pins.ubuntuImage, dl)
         // limactl reads it as the VM's account.
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: image.path)
-        // The mounts only from media folders that pass MediaGuard now (no
-        // link anywhere on the way, the owner rules): checked again here,
-        // not taken from the answers as written (R7-SUPPLY2-1).
-        let mounts = try openMedia(make: nil).mounts
-        let yaml = try LimaTemplate.render(template: template("vm/domovoi.yaml"), size: options.size, imagePath: image.path,
-                                           imageSHA256: pins.ubuntuImage.sha256, mounts: mounts, ports: options.ports,
-                                           kitMount: options.kit?.root.path)
-        if !store.record.has(.file, path: layout.renderedVMConfig.path) {
-            try record(.init(kind: .file, path: layout.renderedVMConfig.path, keep: .data, step: "vm-config"))
+        if mediaSkipped {
+            // The media step was skipped (an update's repair, R7F-HOSTS-4):
+            // the settings are not rendered again. An existing VM keeps the
+            // folders it shares; without one there is nothing to keep, and
+            // no VM is made with folders that weren't checked.
+            guard try lima.status(Names.instance) != nil else {
+                throw HelperError(store.record.mediaProblem ?? "the media folder was refused")
+            }
+            progress.log("the VM's settings are left as they are: the media folder was refused this time")
+        } else {
+            // The mounts only from media folders that pass MediaGuard now (no
+            // link anywhere on the way, the owner rules): checked again here,
+            // not taken from the answers as written (R7-SUPPLY2-1).
+            let mounts = try openMedia(make: nil).mounts
+            let yaml = try LimaTemplate.render(template: template("vm/domovoi.yaml"), size: options.size, imagePath: image.path,
+                                               imageSHA256: pins.ubuntuImage.sha256, mounts: mounts, ports: options.ports,
+                                               kitMount: options.kit?.root.path)
+            if !store.record.has(.file, path: layout.renderedVMConfig.path) {
+                try record(.init(kind: .file, path: layout.renderedVMConfig.path, keep: .data, step: "vm-config"))
+            }
+            try fileOps.writeAtomically(Data(yaml.utf8), to: layout.renderedVMConfig, mode: 0o644)
         }
-        try fileOps.writeAtomically(Data(yaml.utf8), to: layout.renderedVMConfig, mode: 0o644)
         if !FileManager.default.fileExists(atPath: layout.limaHome.path) {
             try record(.init(kind: .tree, path: layout.limaHome.path, keep: .data, step: "vm-config"))
             try FileManager.default.createDirectory(at: layout.limaHome, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -746,6 +804,7 @@ public final class Installer {
         // LIMA_HOME is the VM account's alone (PLAN 3.2: 0700).
         try giveToRole(layout.limaHome, mode: 0o700, tree: true)
         excludeFromBackup(layout.limaHome)
+        if mediaSkipped { return "left as they are (the media folder was refused)" }
         try lima.validate(layout.renderedVMConfig)
         return layout.renderedVMConfig.path
     }
