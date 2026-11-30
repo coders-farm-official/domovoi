@@ -41,19 +41,30 @@ names songs from the file name and from song recognition, and it keeps no
 "where did this name come from" for title, artist or album. Each missing
 name is put in one of three groups, only on evidence:
 
-* ``lost``: the tag had it. Proof is the kept original tag holding it; a
-  year or genre the library read from this file's tag (``year_source`` /
-  ``genre_source`` ``tag``); an album (the indexer reads albums only from
-  tags) on a row song recognition, a person or a plugin never named; or a
-  title or artist that the file name doesn't contain, on such a row.
-* ``never``: the tag didn't have it. Proof is the kept original tag
-  lacking it, or the snapshot saying the file had no ID3 tag at all
-  before Domovoi's first write (``created_tag``).
+* ``lost``: the ID3v2 tag had it. Proof is the kept original tag holding
+  it; a year or genre the library read from this file's tag
+  (``year_source`` / ``genre_source`` ``tag``); or, on a row nothing but
+  the indexer ever named (no song recognition outcome that can rename:
+  ``matched``, ``reviewed``, ``manual``, ``disagreed``, ``recheck``; no
+  ``library_tag_changes`` history; not a plugin's song), an album (the
+  indexer reads albums only from tags; any MusicBrainz recording or
+  release id on the row rules this out, as the cover-art worker, the year
+  fetch and the re-match fill an empty album from MusicBrainz), or a
+  title or artist that the file name doesn't contain. A name the file's
+  old ID3v1 tag (the 128 bytes at its end, which the library's reader
+  falls back to) also holds is never put here: the library may have read
+  it from there.
+* ``never``: the ID3v2 tag didn't have it. Proof is the kept original tag
+  lacking it, or the snapshot saying the file had no ID3v2 tag at all
+  before Domovoi's first write (``created_tag``). The library got the name
+  from somewhere else: the file name, song recognition, a person, or an
+  ID3v1 tag.
 * ``unknown``: no proof either way, with the reason: the name is in the
-  file name too (the indexer may have read it from either), song
-  recognition or a person may have set it (``enrich_outcome`` ``matched``,
-  ``reviewed`` or ``manual``: whatever the tag said before is not kept), a
-  plugin added the song with its own names, or the tag doesn't read now.
+  file name too (the indexer may have read it from either), in the file's
+  ID3v1 tag, song recognition or a person may have set it (an outcome
+  above, or a ``library_tag_changes`` row: whatever the tag said before is
+  not kept), the album with a MusicBrainz id on the row, a plugin added
+  the song with its own names, or the tag doesn't read now.
 
 A file is in ``lost`` when any of its names (or a frame of its kept
 original tag) was lost, in ``never`` when every missing name was never
@@ -106,7 +117,11 @@ GROUPS = ("lost", "never", "unknown")
 #: name); anything else is a plugin's (registered_values ``library_source``).
 _INDEXED_SOURCES = (None, "", "manual", "indexed", "upload")
 #: Outcomes after which song recognition or a person may have set the names.
-_RENAMED_OUTCOMES = ("matched", "reviewed", "manual")
+_RENAMED_OUTCOMES = ("matched", "reviewed", "manual", "disagreed", "recheck")
+#: The ID3v1 fields (offset, length in the 128-byte block) the reader falls back to.
+#: The frame each name the repair writes goes into (cover_art_names.WRITTEN).
+_ONE_FRAME = {"title": "TIT2", "artist": "TPE1", "album": "TALB"}
+_V1_FIELDS = {"title": (3, 30), "artist": (33, 30), "album": (63, 30)}
 
 _SNAPSHOT_NAME = re.compile(r"(\d{1,10})-([0-9a-f]{16})\.json\Z")
 
@@ -125,6 +140,8 @@ class Row:
     enrich_outcome: str | None = None
     source: str | None = None
     added_via: str | None = None
+    has_mbid: bool = False       # a MusicBrainz recording or release id on the row
+    tag_changes: bool = False    # library_tag_changes has a row for it
 
     def library(self) -> dict[str, str | None]:
         return {"title": self.title, "artist": self.artist, "album": self.album,
@@ -161,6 +178,9 @@ _ROWS_SQL = """
            CASE WHEN t.year_source = 'tag' THEN t.year END AS year,
            CASE WHEN t.genre_source = 'tag' THEN t.genre END AS genre,
            t.enrich_outcome, t.source, t.added_via,
+           (t.musicbrainz_recording_id IS NOT NULL OR t.musicbrainz_release_id IS NOT NULL
+            OR t.musicbrainz_release_group_id IS NOT NULL) AS has_mbid,
+           EXISTS (SELECT 1 FROM library_tag_changes h WHERE h.track_id = t.id) AS tag_changes,
            c.state, c.snapshot_path, c.written_at
     FROM library_tracks t
     LEFT JOIN library_cover_art c ON c.track_id = t.id
@@ -186,7 +206,8 @@ async def load_rows(session: Any, folder: Path | None = None) -> list[Row]:
             continue     # a snapshot left from a file that has moved since
         out.append(Row(tid, str(r.file_path), r.title, r.artist, r.album, r.state, r.snapshot_path,
                        None if r.year is None else str(r.year), r.genre,
-                       r.enrich_outcome, r.source, r.added_via))
+                       r.enrich_outcome, r.source, r.added_via,
+                       bool(r.has_mbid), bool(r.tag_changes)))
     return out
 
 
@@ -266,16 +287,43 @@ def _in_file_name(value: str | None, path: Path) -> bool:
     return not v or v in _fold(path.stem)
 
 
+def id3v1_names(path: Path) -> dict[str, str]:
+    """The title, artist and album of the file's ID3v1 tag (the 128-byte
+    ``TAG`` block at its end), as the library's reader reads them; empty
+    when it has none. Blocking."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            if f.tell() < 128:
+                return {}
+            f.seek(-128, 2)
+            block = f.read(128)
+    except OSError:
+        return {}
+    if block[:3] != b"TAG":
+        return {}
+    out = {}
+    for name, (at, n) in _V1_FIELDS.items():
+        text = block[at:at + n].split(b"\x00", 1)[0].decode("latin-1").strip()
+        if text:
+            out[name] = text
+    return out
+
+
 def provenance(row: Row, name: str, path: Path, *, readable: bool,
-               original: set[str] | None, created_tag: bool) -> tuple[str, str]:
+               original: set[str] | None, created_tag: bool,
+               v1: dict[str, str] | None = None) -> tuple[str, str]:
     """``(group, reason)`` for one name the file's tag lacks (module
     docstring, "Lost, or never there"). ``original``: the names the kept
     original tag holds (None: no kept tag); ``created_tag``: the snapshot
     says the file had no ID3 tag before Domovoi's first write.
 
+    ``v1``: the file's ID3v1 names (:func:`id3v1_names`).
+
     Reasons: ``original_tag``, ``no_tag``, ``read_from_tag`` (year, genre,
     album), ``not_file_name`` (title, artist); for ``unknown``:
-    ``unreadable``, ``plugin``, ``renamed``, ``file_name``."""
+    ``unreadable``, ``plugin``, ``renamed``, ``musicbrainz`` (album),
+    ``id3v1``, ``file_name``."""
     if not readable:
         return "unknown", "unreadable"
     if original is not None:
@@ -287,9 +335,13 @@ def provenance(row: Row, name: str, path: Path, *, readable: bool,
         return "lost", "read_from_tag"
     if row.source not in _INDEXED_SOURCES or row.added_via == "voice":
         return "unknown", "plugin"
-    if row.enrich_outcome in _RENAMED_OUTCOMES:
+    if row.enrich_outcome in _RENAMED_OUTCOMES or row.tag_changes:
         return "unknown", "renamed"
+    if name in (v1 or {}):
+        return "unknown", "id3v1"
     if name == "album":
+        if row.has_mbid:
+            return "unknown", "musicbrainz"
         return "lost", "read_from_tag"
     value = row.title if name == "title" else row.artist
     if _in_file_name(value, path):
@@ -356,10 +408,11 @@ def check(rows: list[Row], *, music_root: Path | None = None,
         if not lacking and not lost:
             continue
         original, created = _original_names(row.snapshot_path)
+        v1 = id3v1_names(path) if frames is not None else {}
         names = {}
         for n in lacking:
             g, why = provenance(row, n, path, readable=present is not None,
-                                original=original, created_tag=created)
+                                original=original, created_tag=created, v1=v1)
             names[n] = {"group": g, "reason": why}
             reasons[f"{g}:{why}"] += 1
         group = _file_group(names, lost or [])
@@ -375,6 +428,10 @@ def check(rows: list[Row], *, music_root: Path | None = None,
         items.append({
             "track_id": row.track_id, "path": rel, "folder": folder, "group": group,
             "missing": lacking, "names": names,
+            # Names whose frame is there but empty: the repair never
+            # replaces a frame, so it can't fill these.
+            "empty_frames": [n for n in lacking if n in _ONE_FRAME and frames is not None
+                             and any(fr.fid == _ONE_FRAME[n] for fr in frames)],
             "lost_frames": lost or [], "problem": problem,
             "library": {n: db[n] for n in lacking}, "state": row.state,
             "picture_snapshot": has_pictures, "original_tag": has_tag,

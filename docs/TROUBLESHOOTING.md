@@ -204,12 +204,15 @@ the library still has, or a year or genre the library once read from that
 file, with a count per folder and the names the library has for each. It
 changes nothing. The list is split by what Domovoi can prove: **Lost from
 the tag** (the kept original tag had the name, the library read it from
-that file's tag, or the name isn't in the file name and song recognition
-never renamed the song), **Never in the tag** (the file had no tag before
-Domovoi's write, or the kept original tag lacked the name), and **Can't
-tell** (the name is also in the file name, or song recognition, an edit or
-a plugin may have set it: Domovoi never recorded where a title, artist or
-album came from). Each group is listed by folder; open a folder to see its
+that file's tag, or nothing but the file's own tag can have given it: not
+the file name, not song recognition, MusicBrainz or an edit),
+**Never in the tag** (the file had no ID3v2 tag before Domovoi's write, or
+the kept original tag lacked the name; the library got the name from the
+file name, song recognition, an edit or an old ID3v1 tag at the end of the
+file), and **Can't tell** (the name is also in the file name or in the
+file's ID3v1 tag, or song recognition, MusicBrainz, an edit or a plugin
+may have set it: Domovoi never recorded where a title, artist or album
+came from). Each group is listed by folder; open a folder to see its
 files. On the server you can run the same check:
 `python -m domovoi.cover_art_check` (add `--json` for everything; inside
 the WSL distro on Windows).

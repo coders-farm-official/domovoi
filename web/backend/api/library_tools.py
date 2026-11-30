@@ -563,6 +563,19 @@ class NamesBody(BaseModel):
 
 
 _RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+class NamesStartBody(NamesBody):
+    #: The preview's ``digest``: the run writes exactly what was confirmed.
+    digest: str = Field(..., min_length=64, max_length=64)
+
+    @field_validator("digest")
+    @classmethod
+    def _digest(cls, v: str) -> str:
+        if not _DIGEST.match(v):
+            raise ValueError("not a plan digest")
+        return v
 
 
 class NamesUndoRunBody(BaseModel):
@@ -611,10 +624,17 @@ async def _names_pause() -> None:
     await anyio.sleep(cover_art_names.PACE_SEC)
 
 
-async def _names_one(f: dict[str, Any], row: Any, run_id: str) -> dict[str, Any]:
+async def _names_one(f: dict[str, Any], run_id: str) -> dict[str, Any]:
     out = {"track_id": f["track_id"], "path": f["path"], "fields": []}
+    # The row as it is now (a run is paced: minutes can pass between files).
+    async with session_scope() as s:
+        row = (await s.execute(text(
+            "SELECT id, file_path, title, artist, album FROM library_tracks WHERE id = :id"
+        ), {"id": f["track_id"]})).first()
     if row is None:
         return {**out, "outcome": "skipped", "reason": "the song isn't in the library any more"}
+    if _rel(row.file_path) != f["path"]:
+        return {**out, "outcome": "skipped", "reason": "the song's file moved since the check"}
     library = {"title": row.title, "artist": row.artist, "album": row.album}
     if any(cover_art_names.clean_value(library[n]) != v for n, v in f["names"].items()):
         return {**out, "outcome": "skipped", "reason": "the library's names changed since the check"}
@@ -634,15 +654,10 @@ async def _run_names(job: _NamesJob, files: list[dict[str, Any]]) -> None:
     import time
 
     try:
-        ids = [f["track_id"] for f in files]
-        async with session_scope() as s:
-            rows = {int(r.id): r for r in (await s.execute(text(
-                "SELECT id, file_path, title, artist, album FROM library_tracks WHERE id = ANY(:ids)"
-            ), {"ids": ids})).all()}
         for i, f in enumerate(files):
             if i:
                 await _names_pause()
-            job.results.append(await _names_one(f, rows.get(f["track_id"]), job.run_id or ""))
+            job.results.append(await _names_one(f, job.run_id or ""))
             job.done = i + 1
         job.state = "done"
     except Exception as e:  # noqa: BLE001 — reported on the job, never raised into the loop
@@ -693,6 +708,10 @@ def _start_names_job(kind: str, run_id: str, total: int, coro_fn: Any) -> dict[s
     return job.view()
 
 
+#: The refusal when the confirmed plan isn't what a run would write now.
+PLAN_CHANGED = "the list changed; review it again"
+
+
 def _checked_result() -> dict[str, Any]:
     if _check_job.state != "done" or not _check_job.result:
         raise HTTPException(status_code=409, detail="run Check files first; names are put back "
@@ -710,11 +729,13 @@ async def preview_cover_art_names(body: NamesBody) -> dict[str, Any]:
 
 
 @router.post("/cover-art/names", dependencies=ADMIN)
-async def start_cover_art_names(body: NamesBody) -> dict[str, Any]:
+async def start_cover_art_names(body: NamesStartBody) -> dict[str, Any]:
     """Put the library's title, artist and album back into the ticked MP3
     files the check listed (a one-off repair; ``domovoi/cover_art_names.py``):
-    appended, never replacing a frame, verified, with Undo. One paced job
-    at a time: while one runs, this answers with it."""
+    appended, never replacing a frame, verified, with Undo. ``digest`` is
+    the preview's: when the plan rebuilt now differs from the one confirmed
+    (a new check, other names), ``409``. One paced job at a time: while one
+    runs, this answers with it."""
     import uuid
 
     if _names_job.state == "running":
@@ -722,6 +743,8 @@ async def start_cover_art_names(body: NamesBody) -> dict[str, Any]:
     p = cover_art_names.plan(_checked_result(), body.track_ids)
     if not p["files"]:
         raise HTTPException(status_code=400, detail="none of those files has a name to put back")
+    if p["digest"] != body.digest:
+        raise HTTPException(status_code=409, detail=PLAN_CHANGED)
     files = p["files"]
     return _start_names_job("write", uuid.uuid4().hex, len(files),
                             lambda job: _run_names(job, files))
@@ -744,6 +767,8 @@ async def undo_cover_art_names_run(body: NamesUndoRunBody) -> dict[str, Any]:
         return _names_job.view()
     snaps = [x for x in await anyio.to_thread.run_sync(cover_art_names.run_snapshots, body.run_id)
              if not x[1].get("undone")]
+    if _names_job.state == "running":
+        return _names_job.view()          # another press started one meanwhile
     if not snaps:
         raise HTTPException(status_code=404, detail="nothing from that run is left to undo")
     return _start_names_job("undo", body.run_id, len(snaps),
@@ -753,7 +778,10 @@ async def undo_cover_art_names_run(body: NamesUndoRunBody) -> dict[str, Any]:
 @router.post("/cover-art/names/{track_id}/undo", dependencies=ADMIN)
 async def undo_cover_art_names(track_id: int) -> dict[str, Any]:
     """Take the names the repair added out of one file: its tag as it was
-    before, when nobody changed it since; else only the added frames."""
+    before, when nobody changed it since; else only the added frames.
+    ``409`` while a run or an undo job is going."""
+    if _names_job.state == "running":
+        raise HTTPException(status_code=409, detail="wait for the running names job to finish")
     async with session_scope() as s:
         r = (await s.execute(text("SELECT file_path FROM library_tracks WHERE id = :id"),
                              {"id": track_id})).first()

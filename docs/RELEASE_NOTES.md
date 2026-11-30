@@ -40,15 +40,19 @@ a way that would otherwise get reported as a bug.
 - **Lost, or never there.** The library keeps no record of where a title,
   artist or album came from (the tag, the file name or song recognition),
   so the list is split by what Domovoi can prove: **Lost from the tag**,
-  **Never in the tag** (the file had no tag before Domovoi's write, or the
-  kept original tag lacked the name) and **Can't tell**, each with a count
+  **Never in the tag** (the file had no ID3v2 tag before Domovoi's write,
+  or the kept original tag lacked the name) and **Can't tell** (among
+  others: a name also in the file name or the file's ID3v1 tag, or one
+  song recognition or MusicBrainz may have set), each with a count
   and grouped by folder (folders open on demand). One line says which
   snapshots exist instead of a line per file.
 - **Put names back (a one-off repair).** Tick files in the list (**Select
   all**, a folder's box, or single rows) and press **Put names back**: one
   confirmation lists every name per file, with counts per folder, per
   group and in total, and says plainly when some names were never (or
-  maybe never) in the file's tag. It runs on the server as one paced job
+  maybe never) in the file's tag. The run writes exactly what was
+  confirmed: if the list changed in between, it asks you to review it
+  again. It runs on the server as one paced job
   with progress, appending only the missing title, artist and album
   (nothing in a tag is replaced; a tag that doesn't read cleanly is
   skipped; every write is verified and rolled back on any difference).

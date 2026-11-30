@@ -66,6 +66,12 @@ def _row(p: Path, **kw) -> cc.Row:
     ({"source": "someplugin"}, "title", ("unknown", "plugin")),
     ({"added_via": "voice"}, "album", ("unknown", "plugin")),
     ({"year": "1999"}, "year", ("lost", "read_from_tag")),
+    ({"enrich_outcome": "disagreed"}, "title", ("unknown", "renamed")),
+    ({"enrich_outcome": "recheck"}, "album", ("unknown", "renamed")),
+    ({"tag_changes": True}, "title", ("unknown", "renamed")),
+    ({"tag_changes": True}, "album", ("unknown", "renamed")),
+    ({"has_mbid": True}, "album", ("unknown", "musicbrainz")),
+    ({"has_mbid": True}, "title", ("lost", "not_file_name")),
 ])
 def test_provenance_from_the_library_row(tmp_path, kw, name, want) -> None:
     p = tmp_path / "alex - Track_01 (Official Video).mp3"
@@ -413,7 +419,8 @@ def test_the_repair_runs_as_one_paced_job_with_undo(tmp_path, monkeypatch) -> No
     try:
         with _client() as c:
             # Only from the check's list.
-            assert c.post(f"{base}/names", json={"track_ids": ids}).status_code == 409
+            assert c.post(f"{base}/names", json={"track_ids": ids, "digest": "0" * 64}).status_code == 409
+            assert c.post(f"{base}/names/preview", json={"track_ids": ids}).status_code == 409
             c.post(f"{base}/check")
             done = _wait(c, f"{base}/check")
             assert done["result"]["suspects"] == 3
@@ -421,9 +428,13 @@ def test_the_repair_runs_as_one_paced_job_with_undo(tmp_path, monkeypatch) -> No
             assert prev["total"] == 3 and prev["names"] == 6
             assert prev["folders"] == [{"folder": "alex", "count": 3}]
             # One job; a second press answers with the running one.
-            first = c.post(f"{base}/names", json={"track_ids": ids}).json()
+            # A start must carry the confirmed plan's digest, and the same plan.
+            assert c.post(f"{base}/names", json={"track_ids": ids}).status_code == 422
+            wrong = c.post(f"{base}/names", json={"track_ids": ids[:2], "digest": prev["digest"]})
+            assert wrong.status_code == 409 and wrong.json()["detail"] == library_tools.PLAN_CHANGED
+            first = c.post(f"{base}/names", json={"track_ids": ids, "digest": prev["digest"]}).json()
             assert first["state"] == "running" and first["kind"] == "write" and first["total"] == 3
-            again = c.post(f"{base}/names", json={"track_ids": ids[:1]}).json()
+            again = c.post(f"{base}/names", json={"track_ids": ids[:1], "digest": prev["digest"]}).json()
             assert again["run_id"] == first["run_id"] and again["total"] == 3
             for _ in range(200):                                   # the first file, then the pause
                 mid = c.get(f"{base}/names").json()["job"]
@@ -431,6 +442,9 @@ def test_the_repair_runs_as_one_paced_job_with_undo(tmp_path, monkeypatch) -> No
                     break
                 time.sleep(0.05)
             assert mid["state"] == "running" and mid["done"] == 1 and pauses == [1]
+            # No per-file Undo while the run goes.
+            busy = c.post(f"{base}/names/{ids[0]}/undo")
+            assert busy.status_code == 409 and "running" in busy.json()["detail"]
             gate.set()
             d = _wait(c, f"{base}/names", key=lambda d: d["job"]["state"])
             job = d["job"]
@@ -471,10 +485,15 @@ def test_a_name_changed_since_the_check_is_skipped(tmp_path, monkeypatch) -> Non
     monkeypatch.setattr(cn, "PACE_SEC", 0)
     run("TRUNCATE library_tracks RESTART IDENTITY CASCADE")
     f = stripped(music / "a.mp3")
+    g = stripped(music / "b.mp3")
     before = f.read_bytes()
     tid = int(run("INSERT INTO library_tracks (file_path, title, artist) VALUES (:p, 'Song', 'alex') "
                   "RETURNING id", {"p": str(f)})[0][0])
-    run("INSERT INTO library_cover_art (track_id, state, written_at) VALUES (:t, 'written', now())", {"t": tid})
+    tid2 = int(run("INSERT INTO library_tracks (file_path, title, artist) VALUES (:p, 'Other', 'alex') "
+                   "RETURNING id", {"p": str(g)})[0][0])
+    for t in (tid, tid2):
+        run("INSERT INTO library_cover_art (track_id, state, written_at) VALUES (:t, 'written', now())",
+            {"t": t})
     base = "/api/music/library-tools/cover-art"
     app.dependency_overrides[admin_auth.require_admin_read] = lambda: None
     app.dependency_overrides[admin_auth.require_admin_mutation] = lambda: None
@@ -482,13 +501,137 @@ def test_a_name_changed_since_the_check_is_skipped(tmp_path, monkeypatch) -> Non
         with _client() as c:
             c.post(f"{base}/check")
             _wait(c, f"{base}/check")
+            prev = c.post(f"{base}/names/preview", json={"track_ids": [tid, tid2]}).json()
+            # Between the confirmation and each file: a rename, a move.
             run("UPDATE library_tracks SET title = 'Renamed' WHERE id = :t", {"t": tid})
-            c.post(f"{base}/names", json={"track_ids": [tid]})
+            moved = music / "moved" / "b.mp3"
+            moved.parent.mkdir()
+            g.replace(moved)
+            run("UPDATE library_tracks SET file_path = :p WHERE id = :t", {"p": str(moved), "t": tid2})
+            c.post(f"{base}/names", json={"track_ids": [tid, tid2], "digest": prev["digest"]})
             job = _wait(c, f"{base}/names", key=lambda d: d["job"]["state"])["job"]
     finally:
         app.dependency_overrides.pop(admin_auth.require_admin_read, None)
         app.dependency_overrides.pop(admin_auth.require_admin_mutation, None)
-    assert job["counts"] == {"skipped": 1}
-    assert job["results"][0]["reason"] == "the library's names changed since the check"
-    assert f.read_bytes() == before
+    assert job["counts"] == {"skipped": 2}
+    reasons = {r["track_id"]: r["reason"] for r in job["results"]}
+    assert reasons == {tid: "the library's names changed since the check",
+                       tid2: "the song's file moved since the check"}
+    assert f.read_bytes() == before and names_of(music / "moved" / "b.mp3")[0] is None
 
+
+
+# ─── 6. Review fixes ─────────────────────────────────────────────────────
+
+
+def v1_block(title: str = "", artist: str = "", album: str = "") -> bytes:
+    def f(s: str) -> bytes:
+        return s.encode("latin-1")[:30].ljust(30, b"\x00")
+    return b"TAG" + f(title) + f(artist) + f(album) + b"1999" + b"\x00" * 30 + b"\xff"
+
+
+def test_a_name_in_the_id3v1_tag_is_never_called_lost(tmp_path) -> None:
+    p = stripped(tmp_path / "music" / "x.mp3")
+    p.write_bytes(p.read_bytes() + v1_block(title="Song", album="Live"))
+    assert cc.id3v1_names(p) == {"title": "Song", "album": "Live"}
+    doc = cc.check([_row(p)], music_root=(tmp_path / "music").resolve())
+    names = doc["items"][0]["names"]
+    assert names == {"title": {"group": "unknown", "reason": "id3v1"},
+                     "album": {"group": "unknown", "reason": "id3v1"}}
+    assert doc["items"][0]["group"] == "unknown"
+
+
+def test_the_check_names_empty_frames_and_the_plan_leaves_them_out(tmp_path) -> None:
+    p = mp3(tmp_path / "music" / "x.mp3", [frame(b"APIC", apic(NEW)), frame(b"TIT2", b"\x03"),
+                                          frame(b"TPE1", txt("alex"))])
+    doc = cc.check([_row(p)], music_root=(tmp_path / "music").resolve())
+    it = doc["items"][0]
+    assert it["missing"] == ["title", "album"] and it["empty_frames"] == ["title"]
+    plan = cn.plan(doc, [it["track_id"]])
+    assert plan["files"][0]["names"] == {"album": "Live"}           # the title can't be written
+    only_title = dict(it, missing=["title"])
+    p2 = cn.plan({"items": [only_title]}, [it["track_id"]])
+    assert p2["files"] == [] and "empty frame" in p2["left_out"][0]["reason"]
+
+
+def test_the_plan_digest_binds_the_names() -> None:
+    a = cn.plan(_result(), [1, 2])
+    b = cn.plan(_result(), [1, 2])
+    assert a["digest"] == b["digest"] and len(a["digest"]) == 64
+    changed = _result()
+    changed["items"][0]["library"]["title"] = "Other"
+    assert cn.plan(changed, [1, 2])["digest"] != a["digest"]
+    assert cn.plan(_result(), [1])["digest"] != a["digest"]
+
+
+def test_a_record_left_by_a_crash_before_the_rename_is_stale(tmp_path) -> None:
+    p = stripped(tmp_path / "a.mp3")
+    before = p.read_bytes()
+    snap = snap_for(tmp_path, 1, p)
+    snap.parent.mkdir(parents=True)
+    raw = cw._parse(p, "id3").raw
+    stale = {"kind": "names", "track_id": 1, "file_path": str(p), "run_id": "a" * 32, "at": 1.0,
+             "fields": ["title"], "added": [], "before_tag_sha256": cw._sha(raw), "pending": True}
+    snap.write_text(json.dumps(stale))
+    # Undo has nothing to take out: the record goes.
+    with pytest.raises(cw.CoverWriteSkipped, match="stopped first"):
+        cn.undo_names(p, snap)
+    assert not snap.exists() and p.read_bytes() == before
+    # And a new repair isn't blocked by one.
+    snap.write_text(json.dumps(stale))
+    assert cn.put_names(p, {"title": "Song"}, snapshot_path=snap, run_id="b" * 32,
+                        track_id=1).fields == ["title"]
+    assert json.loads(snap.read_text())["run_id"] == "b" * 32
+
+
+def test_a_pending_record_whose_write_went_in_still_blocks(tmp_path) -> None:
+    p = stripped(tmp_path / "a.mp3")
+    snap = snap_for(tmp_path, 1, p)
+    cn.put_names(p, {"title": "Song"}, snapshot_path=snap, run_id="a" * 32, track_id=1)
+    data = json.loads(snap.read_text())
+    data["pending"] = True                  # the record after the rename wasn't saved
+    snap.write_text(json.dumps(data))
+    with pytest.raises(cw.CoverWriteSkipped, match="undo that first"):
+        cn.put_names(p, {"album": "Live"}, snapshot_path=snap, run_id="b" * 32, track_id=1)
+
+
+def test_undo_with_an_id3v1_tag_at_the_end(tmp_path) -> None:
+    p = stripped(tmp_path / "a.mp3")
+    p.write_bytes(p.read_bytes() + v1_block(title="Old title"))
+    snap = snap_for(tmp_path, 1, p)
+    cn.put_names(p, {"title": "Song"}, snapshot_path=snap, run_id="a" * 32, track_id=1)
+    assert names_of(p)[0] == "Song"
+    # A tagger adds a frame afterwards, so only the added frame can come out;
+    # the reader then falls back to the ID3v1 title, which is fine.
+    parsed = cw._parse(p, "id3")
+    rest = p.read_bytes()[parsed.head_len:]
+    p.write_bytes(cw._id3_bytes(parsed, [*parsed.frames, cw._Frame("COMM", 0, b"\x03eng\x00x")]) + rest)
+    assert cn.undo_names(p, snap) == ["title"]
+    assert [f[0] for f in frames_of(p)] == ["APIC", "TPE1", "COMM"]
+    assert names_of(p)[0] == "Old title"
+
+
+@requires_db
+def test_undo_run_rechecks_the_job_after_reading_the_records(tmp_path, monkeypatch) -> None:
+    from domovoi import admin_auth
+    from web.backend.api import library_tools
+    from web.backend.main import app
+
+    job = library_tools._NamesJob()
+    monkeypatch.setattr(library_tools, "_names_job", job)
+    started = []
+    monkeypatch.setattr(library_tools, "_start_names_job", lambda *a, **k: started.append(a) or {})
+
+    def records(run_id):
+        # Another press starts a job while this one reads the records.
+        job.state, job.kind, job.run_id = "running", "undo", run_id
+        return [(tmp_path / "x.names.json", {"track_id": 1})]
+
+    monkeypatch.setattr(library_tools.cover_art_names, "run_snapshots", records)
+    app.dependency_overrides[admin_auth.require_admin_mutation] = lambda: None
+    try:
+        with _client() as c:
+            r = c.post("/api/music/library-tools/cover-art/names/undo-run", json={"run_id": "c" * 32})
+    finally:
+        app.dependency_overrides.pop(admin_auth.require_admin_mutation, None)
+    assert r.status_code == 200 and r.json()["state"] == "running" and started == []

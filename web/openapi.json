@@ -3762,13 +3762,13 @@
           "music"
         ],
         "summary": "Start Cover Art Names",
-        "description": "Put the library's title, artist and album back into the ticked MP3\nfiles the check listed (a one-off repair; ``domovoi/cover_art_names.py``):\nappended, never replacing a frame, verified, with Undo. One paced job\nat a time: while one runs, this answers with it.",
+        "description": "Put the library's title, artist and album back into the ticked MP3\nfiles the check listed (a one-off repair; ``domovoi/cover_art_names.py``):\nappended, never replacing a frame, verified, with Undo. ``digest`` is\nthe preview's: when the plan rebuilt now differs from the one confirmed\n(a new check, other names), ``409``. One paced job at a time: while one\nruns, this answers with it.",
         "operationId": "start_cover_art_names_api_music_library_tools_cover_art_names_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NamesBody"
+                "$ref": "#/components/schemas/NamesStartBody"
               }
             }
           },
@@ -3850,7 +3850,7 @@
           "music"
         ],
         "summary": "Undo Cover Art Names",
-        "description": "Take the names the repair added out of one file: its tag as it was\nbefore, when nobody changed it since; else only the added frames.",
+        "description": "Take the names the repair added out of one file: its tag as it was\nbefore, when nobody changed it since; else only the added frames.\n``409`` while a run or an undo job is going.",
         "operationId": "undo_cover_art_names_api_music_library_tools_cover_art_names__track_id__undo_post",
         "parameters": [
           {
@@ -33841,6 +33841,31 @@
           "track_ids"
         ],
         "title": "NamesBody"
+      },
+      "NamesStartBody": {
+        "properties": {
+          "track_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Track Ids"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Digest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "track_ids",
+          "digest"
+        ],
+        "title": "NamesStartBody"
       },
       "NamesUndoRunBody": {
         "properties": {

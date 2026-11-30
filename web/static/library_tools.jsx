@@ -328,7 +328,7 @@ const LT_CC_GROUPS = [
   { id: 'lost', label: 'Lost from the tag',
     sub: 'The file’s tag had these names and doesn’t now.' },
   { id: 'never', label: 'Never in the tag',
-    sub: 'The tag didn’t have these names before Domovoi’s cover write: they came from the file name or song recognition.' },
+    sub: 'The file’s ID3v2 tag didn’t have these names before Domovoi’s cover write. The library got them elsewhere: the file name, song recognition, an edit, or an old ID3v1 tag at the end of the file.' },
   { id: 'unknown', label: 'Can’t tell',
     sub: 'Domovoi didn’t record where these names came from: the tag, the file name or song recognition.' },
 ];
@@ -344,6 +344,8 @@ const LT_CC_REASON = {
   'unknown:file_name': 'also in the file name',
   'unknown:renamed': 'set by song recognition or an edit',
   'unknown:plugin': 'from a plugin',
+  'unknown:id3v1': 'also in the file’s ID3v1 tag',
+  'unknown:musicbrainz': 'albums MusicBrainz may have filled in',
   'unknown:unreadable': 'in tags that don’t read',
 };
 
@@ -351,7 +353,8 @@ const ltPlural = (n, one, many) => `${n} ${n === 1 ? one : (many || `${one}s`)}`
 const ltBase = (path) => String(path || '').split('/').pop();
 const ltFolderName = (f) => (f === '.' ? 'top of the music folder' : f);
 const ltCcPickable = (it) => /\.mp3$/i.test(it.path) && !it.problem
-  && it.missing.some(n => LT_CC_WRITTEN.includes(n) && String(it.library[n] || '').trim());
+  && it.missing.some(n => LT_CC_WRITTEN.includes(n) && String(it.library[n] || '').trim()
+                          && !(it.empty_frames || []).includes(n));
 
 /* A checkbox that can show "some" (aria-checked mixed). */
 const LtTick = ({ checked, some, disabled, onChange, label }) => {
@@ -613,9 +616,13 @@ const LtCoverCheck = ({ fire, confirm }) => {
       body: <LtCcPlan p={plan}/>,
       run: async () => {
         try {
-          await apiPost(LT_NAMES, { track_ids: plan.files.map(f => f.track_id) });
+          await apiPost(LT_NAMES, { track_ids: plan.files.map(f => f.track_id), digest: plan.digest });
           setSel(new Set());
-        } catch (e) { reportMutationFailure(fire, 'put names back', e); }
+        } catch (e) {
+          // The server rebuilt the plan and it isn't the one confirmed.
+          if (e && e.status === 409 && /list changed/.test(String(e.message))) fire('The list changed; review it again.');
+          else reportMutationFailure(fire, 'put names back', e);
+        }
         loadNames();
       },
     });

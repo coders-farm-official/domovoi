@@ -660,13 +660,14 @@ def _put_back(path: Path, raw: bytes, written_len: int, audio_hash: str) -> None
 
 def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before: tuple[int, int],
                   expect_cover: bytes | None, *, head: bytes | None = None,
-                  expect_names: tuple[str | None, str | None, str | None] | None = None,
+                  expect_names: tuple[Any, Any, Any] | None = None,
                   ) -> tuple[int, int]:
     """Write ``frames`` as the file's tag / metadata (or, with ``head``,
     exactly those bytes: Undo's whole original tag) through a verified copy
     and an atomic rename; returns the new (size, mtime_ns). The library's
     reader must find the same title, artist and album after as before, or
-    ``expect_names`` when given (the names repair, ``cover_art_names``)."""
+    ``expect_names`` when given (the names repair, ``cover_art_names``;
+    :data:`ANY_NAME` in it skips that one: the frame check alone decides)."""
     from domovoi import media_tags
 
     exact = head is not None
@@ -704,7 +705,8 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
             # A second opinion: the library's own reader must find the same
             # title, artist and album in the copy as in the file (or the
             # names a repair means to write).
-            if (expect_names if expect_names is not None else _names(before)) != _names(after):
+            if not _names_match(expect_names if expect_names is not None else _names(before),
+                                _names(after)):
                 raise CoverWriteSkipped("the written copy's names read differently; "
                                         "the file was left as it was")
         if expect_cover is not None and current_cover(tmp, parsed.kind) != expect_cover:
@@ -728,7 +730,8 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
                 raise
             except Exception as e:  # noqa: BLE001
                 raise CoverWriteSkipped("the written file's tags don't read") from e
-            if (expect_names if expect_names is not None else _names(before)) != _names(now):
+            if not _names_match(expect_names if expect_names is not None else _names(before),
+                                _names(now)):
                 raise CoverWriteSkipped("the written file's names read differently")
         except CoverWriteSkipped as e:
             _put_back(path, parsed.raw, len(head), audio_hash)
@@ -740,6 +743,15 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
         return _stat_key(path)
     except OSError:
         return stat_before[0] - parsed.head_len + len(head), stat_before[1]
+
+
+#: In ``expect_names``: any value (a field the reader may fill from an
+#: ID3v1 tag at the end of the file once its ID3v2 frame is gone).
+ANY_NAME = object()
+
+
+def _names_match(expected: tuple[Any, ...], got: tuple[Any, ...]) -> bool:
+    return all(e is ANY_NAME or e == g for e, g in zip(expected, got, strict=True))
 
 
 def _names(f: Any) -> tuple[str | None, str | None, str | None]:

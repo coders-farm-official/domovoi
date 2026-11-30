@@ -43,7 +43,10 @@ names never collide with). :func:`undo_names` puts the kept tag back
 exactly when the file's tag is still what the repair wrote; otherwise
 (a tagger changed it since) it takes out only the frames the repair added
 whose bytes still match, and keeps everything else; when neither is
-possible it refuses. Every file of one run shares a run id, so a whole run
+possible it refuses. A record still marked pending whose file's tag is
+the one it was about to replace (a run that stopped between the record and
+the rename) is stale: it blocks nothing, and Undo drops it. Every file of
+one run shares a run id, so a whole run
 can be undone (:func:`run_snapshots`). Cover Undo and names Undo are
 independent: each restores a whole tag only when the file's tag is
 exactly what it wrote. (The library's own ``library_tag_changes`` history
@@ -121,10 +124,10 @@ def put_names(path: Path, names: dict[str, str], *, snapshot_path: Path,
         raise cw.CoverWriteSkipped("Domovoi puts names back only into MP3 files it can write")
     cw._check_writable(path)
     old = cw.read_snapshot(snapshot_path)
-    if old is not None and not old.get("undone"):
-        raise cw.CoverWriteSkipped("names were put back into this file already; undo that first")
     stat_before = cw._stat_key(path)
     parsed = cw._parse(path, "id3")          # the strict walk, or skipped
+    if old is not None and not old.get("undone") and not _stale(old, parsed):
+        raise cw.CoverWriteSkipped("names were put back into this file already; undo that first")
     try:
         before = cw._names(media_tags.read(path))
     except Exception as e:  # noqa: BLE001 — TagError, a budget: not read safely
@@ -182,6 +185,13 @@ def put_names(path: Path, names: dict[str, str], *, snapshot_path: Path,
     return NamesResult(fields, size, mtime, str(snapshot_path))
 
 
+def _stale(snap: dict[str, Any], parsed: Any) -> bool:
+    """A record left by a run that stopped between the record and the
+    rename (a crash, a power cut): still ``pending``, and the file's tag is
+    exactly the one it was about to replace, so nothing was written."""
+    return bool(snap.get("pending")) and snap.get("before_tag_sha256") == cw._sha(parsed.raw)
+
+
 def _kept_tag(snapshot_path: Path, snap: dict[str, Any]) -> bytes | None:
     try:
         data = cw.tag_snapshot_path(snapshot_path).read_bytes()
@@ -207,6 +217,11 @@ def undo_names(path: Path, snapshot_path: Path) -> list[str]:
     cw._check_writable(path)
     stat_before = cw._stat_key(path)
     parsed = cw._parse(path, "id3")
+    if _stale(snap, parsed):
+        # Nothing was written: the record goes, and so does the run's claim.
+        cw._unlink(snapshot_path)
+        cw._unlink(cw.tag_snapshot_path(snapshot_path))
+        raise cw.CoverWriteSkipped("Domovoi put no names into this file (its run stopped first)")
     added = [(str(a["id"]), base64.b64decode(a["body"])) for a in snap.get("added") or []]
     kept = _kept_tag(snapshot_path, snap)
     fields = list(snap.get("fields") or [])
@@ -229,9 +244,12 @@ def undo_names(path: Path, snapshot_path: Path) -> list[str]:
         except Exception as e:  # noqa: BLE001
             raise cw.CoverWriteSkipped("Domovoi can't read the file's tags") from e
         # The reader takes a field's first frame; ours came last, so with
-        # another frame of that id still there its value stays.
-        expected = [v if not (fid in removed and not any(f.fid == fid for f in keep)) else None
-                    for v, fid in zip(before, ("TIT2", "TPE1", "TALB"))]
+        # another frame of that id still there its value stays. With none
+        # left the reader may fall back to an ID3v1 tag at the end of the
+        # file, so that field is left to the frame check (every frame, ids
+        # and bytes, exactly as meant).
+        expected = [cw.ANY_NAME if (fid in removed and not any(f.fid == fid for f in keep)) else v
+                    for v, fid in zip(before, ("TIT2", "TPE1", "TALB"), strict=True)]
         if not keep and kept == b"":
             parsed.created = True             # the file had no tag: none again
         cw._replace_head(path, parsed, keep, stat_before, None,
@@ -286,6 +304,15 @@ def list_runs(folder: Path | None = None) -> list[dict[str, Any]]:
 # ─── the plan (what the confirmation shows, and what a run writes) ───────
 
 
+def plan_digest(files: list[dict[str, Any]]) -> str:
+    """A hash of exactly what a run would write (file, path, names): the
+    confirmation sends it back, and a run whose plan differs is refused."""
+    import json
+
+    body = [[f["track_id"], f["path"], sorted(f["names"].items())] for f in files]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def plan(result: dict[str, Any] | None, track_ids: Iterable[int]) -> dict[str, Any]:
     """What a run would write for ``track_ids``, from the check's
     ``result`` (``cover_art_check.check``): only files it listed, only
@@ -311,13 +338,15 @@ def plan(result: dict[str, Any] | None, track_ids: Iterable[int]) -> dict[str, A
             left_out.append({"track_id": tid, "path": it["path"], "reason": "its tag doesn't read"})
             continue
         names = {}
+        blocked = set(it.get("empty_frames") or [])
         for n in it.get("missing") or []:
             v = clean_value((it.get("library") or {}).get(n)) if n in WRITTEN else None
-            if v is not None:
+            if v is not None and n not in blocked:
                 names[n] = v
         if not names:
-            left_out.append({"track_id": tid, "path": it["path"],
-                             "reason": "no title, artist or album to put back"})
+            left_out.append({"track_id": tid, "path": it["path"], "reason": (
+                "its tag has an empty frame for that name, which Domovoi doesn't replace"
+                if blocked else "no title, artist or album to put back")})
             continue
         info = it.get("names") or {}
         files.append({
@@ -337,6 +366,7 @@ def plan(result: dict[str, Any] | None, track_ids: Iterable[int]) -> dict[str, A
         for g in f["name_groups"].values():
             name_groups[g] = name_groups.get(g, 0) + 1
     return {
+        "digest": plan_digest(files),
         "files": files, "total": len(files), "names": sum(len(f["names"]) for f in files),
         "folders": [{"folder": k, "count": v} for k, v in folders.items()],
         "groups": groups, "name_groups": name_groups,
@@ -356,6 +386,7 @@ __all__ = [
     "list_runs",
     "names_snapshot_path",
     "plan",
+    "plan_digest",
     "put_names",
     "run_snapshots",
     "text_body",
