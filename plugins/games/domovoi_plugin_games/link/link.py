@@ -115,20 +115,28 @@ class GuestTable:
     secret: bytes | None = None                       # our share of the seed
     heard: float = 0.0                                # last mail from the host about it
     quiet_told: bool = False
+    game: str | None = None                           # the game our player was invited to
 
     def to_store(self) -> dict:
         return {"mode": self.mode, "players": sorted(self.players), "info": self.info,
                 "views": self.views, "first": self.first, "commit": self.commit,
-                "secret": self.secret.hex() if self.secret else None, "heard": self.heard}
+                "secret": self.secret.hex() if self.secret else None, "heard": self.heard,
+                "game": self.game}
 
     @classmethod
     def from_store(cls, house: str, code: str, d: dict) -> "GuestTable":
         # A friend house chose what's in info and the views: only the shapes
         # the hub reads are kept (R7-PLG-2), so one bad row can't break the lobby.
         info = d.get("info") if _room_info_ok(d.get("info")) else None
+        game = d.get("game") if isinstance(d.get("game"), str) else None
+        if game is None and info is not None:
+            game = info["game"].get("id") if isinstance(info["game"].get("id"), str) else None
+        if game is not None and info is not None and info["game"].get("id") != game:
+            info = None
         return cls(house, code, d.get("mode") or "mail", set(d.get("players") or []), info,
                    _views_ok(d.get("views")), _views_ok(d.get("first")), d.get("commit"),
-                   bytes.fromhex(d["secret"]) if d.get("secret") else None, float(d.get("heard") or 0))
+                   bytes.fromhex(d["secret"]) if d.get("secret") else None, float(d.get("heard") or 0),
+                   game=game)
 
 
 def _views_ok(raw: Any) -> dict:
@@ -434,6 +442,12 @@ class Link:
     def _remote_act(self, house: str, code: str, player: str, payload: dict) -> None:
         rid = remote_id(house, player)
         room = self.hub.rooms.get(code)
+        if room is None and code in self.hub.paused:
+            # Kept here, just not running: the friend's house keeps it too.
+            self.send(house, {"t": "error", "room": code, "player": player,
+                              "message": "that game is paused at the host's house until it is updated"},
+                      ttl=TTL_MAIL)
+            return
         if room is None or rid not in room.seats:
             self.send(house, {"t": "bye", "room": code, "reason": "gone"})
             return
@@ -625,6 +639,20 @@ class Link:
 
     def restore_guest(self, house: str, code: str, data: dict) -> None:
         t = GuestTable.from_store(house, code, data)
+        if t.info is not None:
+            # The same rule as a room mail: one of our online games, the one
+            # it was pinned to, rendered with our copy (a row saved before
+            # 0.1.10 never went through that check).
+            game = self._online_game(t.info["game"].get("id"))
+            if game is None or (t.game is not None and game.id != t.game):
+                t.info = None
+                if not isinstance(data.get("game"), str):
+                    t.game = None          # it came from that info: pin to the next good one instead
+                # Ask the host for the table again, or it stays hidden until it sends one.
+                self.send(house, {"t": "resync", "room": code}, ttl=TTL_MAIL if t.mode == "mail" else TTL_MOVE)
+            else:
+                t.game = game.id
+                t.info = {**t.info, "game": {**t.info["game"], "plugin": game.plugin}}
         self.guest[(house, code)] = t
         keys = data.get("keys")
         if isinstance(keys, dict):
@@ -638,8 +666,15 @@ class Link:
         inv = self.in_invites.get((house, invite))
         if inv is None or inv["expires"] < self.clock():
             raise GameError("that invite has expired")
+        if self._online_game(inv["game"]) is None:
+            raise GameError("that game can't be played with friend houses here")
         profile = self.hub.profiles[pid]
+        held = self.guest.get((house, inv["room"]))
+        if held is not None and held.game is not None and held.game != inv["game"]:
+            raise GameError("that table is playing a different game now")
         t = self.guest.setdefault((house, inv["room"]), GuestTable(house, inv["room"], inv.get("mode") or "live"))
+        if t.game is None:
+            t.game = inv["game"]
         t.players.add(pid)
         t.heard = self.clock()
         self.hub.seat_of[pid] = self.focus_key(house, inv["room"])
@@ -647,6 +682,12 @@ class Link:
         self.send(house, {"t": "join", "invite": invite,
                           "player": {"id": pid, "name": profile.name, "color": profile.color}},
                   ttl=TTL_MAIL if t.mode == "mail" else TTL_MOVE)
+
+    def _online_game(self, game_id: Any) -> Any:
+        """Our own game type for ``game_id`` when it is one we play with
+        friend houses, else None."""
+        g = self.hub.game_types().get(game_id) if isinstance(game_id, str) else None
+        return g if g is not None and getattr(g, "online", False) else None
 
     def decline(self, house: str, invite: str) -> None:
         if self.in_invites.pop((house, invite), None) is not None:
@@ -802,6 +843,8 @@ class Link:
             hub.push_friends()
         elif t == "invite":
             now = self.clock()
+            if self._online_game(m["game"]) is None:
+                return                  # not a game we play with friend houses
             if m["expires"] >= now:
                 # A friend sets the expiry: held to our own invites' longest
                 # life, and at most a handful kept per friend (R7-PLG-3).
@@ -845,9 +888,17 @@ class Link:
         elif t == "room":
             if not _room_info_ok(m["info"]) or self._stale(("room", house, m["room"]), m["n"]):
                 return
+            # The table must stay the game our player was invited to, and one
+            # we play online; the page renders it with OUR copy of that game,
+            # whatever plugin the host names (R7-BRAWL-3).
+            game = self._online_game(m["info"]["game"].get("id"))
+            if game is None or (table.game is not None and game.id != table.game):
+                return
+            if table.game is None:
+                table.game = game.id
             if m["info"].get("state") == "lobby":
                 table.first.clear()                       # a new game at this table
-            table.info = m["info"]
+            table.info = {**m["info"], "game": {**m["info"]["game"], "plugin": game.plugin}}
             table.mode = m["info"].get("mode") or table.mode
             self._save(table)
             for pid in self._focused(table):

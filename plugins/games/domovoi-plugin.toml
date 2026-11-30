@@ -1,7 +1,7 @@
 [plugin]
 slug = "games"
 name = "Games"
-version = "0.1.9"
+version = "0.1.10"
 publisher = "Coders Farm"
 license = "MIT"
 description = "Household games for everyone on the network: device-only player profiles, a lobby, and live rooms for the game plugins you install."

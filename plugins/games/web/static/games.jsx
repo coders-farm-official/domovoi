@@ -600,6 +600,24 @@ function Lobby({ hub }) {
   );
 }
 
+/* One game's page failing (a bug, or a view it can't draw) shows a small
+ * note in its place instead of taking the whole Play page down. */
+class GameBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(err) { try { console.error('games: a game page failed', err); } catch (_) { /* nothing */ } }
+  componentDidUpdate(prev) { if (prev.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false }); }
+  render() {
+    if (this.state.failed) {
+      return <Card padded><Row style={{ justifyContent: 'space-between' }}>
+        <div style={{ color: 'var(--fg-muted)' }}>This game couldn't be shown.</div>
+        <Button onClick={() => this.setState({ failed: false })}>try again</Button>
+      </Row></Card>;
+    }
+    return this.props.children;
+  }
+}
+
 function RoomView({ hub }) {
   const { room, view, you } = hub;
   const me = room.me || you;          // at a friend's table the host names us its own way
@@ -664,7 +682,9 @@ function RoomView({ hub }) {
         )}
       </Card>
       {view && (Game
-        ? <Game view={view} act={act} room={room} me={me} players={room.players} />
+        ? <GameBoundary resetKey={`${room.where || room.code}:${g.id}`}>
+            <Game view={view} act={act} room={room} me={me} players={room.players} />
+          </GameBoundary>
         : <Card title="game" padded><pre style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{JSON.stringify(view, null, 2)}</pre></Card>)}
     </div>
   );
