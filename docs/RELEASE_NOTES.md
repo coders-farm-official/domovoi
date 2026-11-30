@@ -4,6 +4,43 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — "This is me" on a second device, asked of your own devices
+
+- **What changed.**
+  - A second phone or browser of someone who already has one no longer
+    needs an admin: it presses **ask Sam's devices**, and Sam's other
+    phones and browsers (and admins) get a card, "A phone wants to be
+    Sam's too: Pixel 8 (Android phone). Is it yours?", with a code to
+    compare. The first **yes** adds it; a **no** makes it wait an hour
+    (an admin can clear that in Settings → Phones & browsers). Admins can
+    still add it on People.
+  - **Who's using this browser?** on Home, for a paired browser that is
+    nobody's: pick your name, or **Someone new? Welcome!** (an admin says
+    yes, or at once with People → "New people can add themselves" on),
+    **this is a shared screen**, or **not now** (a week).
+  - A private chat is now the phone's or browser's **and** the person's it
+    was made under: **This is not me** hides that person's private chats
+    and personal things on it (nothing is deleted) until they claim it
+    again; the browser warns first and reloads.
+  - A device id alone no longer gets a device key for a phone or browser
+    that already has a person or chats (review round 7, R7-CHAT-1): it
+    asks the person's devices or an admin to confirm it, and keeps working
+    with shared chats meanwhile. A browser that lost its key does the same
+    under its own id, instead of starting over and leaving its chats
+    behind. Admins can move chats left under an old id to the device's new
+    one (Settings → Phones & browsers → Earlier chats under an old id).
+  - People → a person lists their phones and browsers and how each was
+    added ("linked by approval from Pixel 7 on 30 Nov 2026").
+- **What to know.** Migration **V090** (`claim_requests`, `claim_blocks`,
+  `device_moves`, `chat_threads.owner_person_id`, filled from each chat's
+  device's current person). A phone from before 1.5.0 that was given its
+  person by an admin, or whose chats were migrated, shows its private
+  chats again once one of that person's devices or an admin says yes on
+  the dashboard. The claim route's 403 for a person another device has
+  now carries `code: "claimed_elsewhere"` and `approval`; the
+  registration answer can carry `device_key_pending`. API_REFERENCE.md
+  lists every route.
+
 ## 1.5.0 (unreleased) — "Announce something", a room named, no raw 500 in chat
 
 - **What changed.**

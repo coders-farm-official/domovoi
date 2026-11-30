@@ -107,6 +107,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -211,6 +212,28 @@ class Device(BaseModel):
     # under a new device id (its private chats stay, for the admins).
     # Null on a database without V086.
     device_key_ok: bool | None = None
+    # A first device key that needs a yes (review round 7, R7-CHAT-1): the
+    # row already has a person, or owns chats, so the household token alone
+    # doesn't mint it. ``{reason: "person" | "chats", person_id,
+    # person_name, approval: {available}, request: {id, status,
+    # expires_at, match_code} | null}``; ``device_key`` and
+    # ``device_key_ok`` are null then, and the client works keyless (shared
+    # chats only) until one of the person's devices or an admin says yes
+    # (``POST /api/devices/{device_id}/claim-requests`` with ``kind:
+    # "device_key"``). Null otherwise.
+    device_key_pending: dict[str, Any] | None = None
+    # ``"full"`` in the answer to a change that took this device AWAY from
+    # a person ("This is not me", or a switch): its former owner's private
+    # chats and other personal things are hidden on it now, so the client
+    # clears what it shows and reloads in full (CLAIM-APPROVAL.md,
+    # "Unclaiming"). Null otherwise.
+    refresh: str | None = None
+    # True when this change ended an admin sign-in on the device (owner
+    # decision 2026-11-30: not for the first claim of a device that was
+    # nobody's): its phone admin grant is gone, and when the device made
+    # the change itself, the admin session it presented. The client drops
+    # its admin token and the reload window too. Null otherwise.
+    admin_ended: bool | None = None
 
 
 def _clean_name(raw: str | None) -> str | None:
@@ -547,14 +570,34 @@ def claim_key_matches(stored_hash: str | None, presented: str | None) -> bool:
     return hmac.compare_digest(stored_hash, claim_key_hash(presented))
 
 
+#: The person is another device's already (claim approval, 1.5.0): the
+#: words keep "already claimed by another phone or browser", which apps
+#: from before recognise.
+CLAIMED_ELSEWHERE_DETAIL = (
+    "{name} is already claimed by another phone or browser. To add this one too, an admin "
+    "can do it on the dashboard under People, or sign in as admin on this phone."
+)
+#: A row whose claim predates claim keys, named by its id alone, saying
+#: "this is me" again for the same person (review round 7, R7-CHAT-1): it
+#: can't prove it is that device, so it needs a yes first.
+RECLAIM_APPROVAL_DETAIL = (
+    "this phone or browser said it was {name}'s before claims had keys, and it can't prove "
+    "it is that device yet. Ask {name}'s devices or an admin to confirm it, then say "
+    "\"this is me\" again."
+)
+
+
 @dataclass
 class ClaimDecision:
     """What :func:`claim_decision` decided: ``refusal`` ``(status, detail)``
-    or None; on a yes, ``mint`` (hand the device a new claim key) or not
-    (the stored key is wiped)."""
+    or None, with ``code`` for the refusals the clients branch on
+    (``claimed_elsewhere``, ``claim_needs_approval``); on a yes, ``mint``
+    (hand the device a new claim key) or not (the stored key is wiped)."""
 
     refusal: tuple[int, str] | None
     mint: bool = False
+    code: str | None = None
+    person_name: str | None = None
 
 
 async def claim_decision(
@@ -608,10 +651,16 @@ async def claim_decision(
             await s.execute(text("SELECT name FROM people WHERE id = :p"), {"p": current})
         ).scalar_one_or_none() or "that person"
         if not stored:
-            # A claim from before keys: saying "this is me" again for the
-            # same person is how it gets one; anything else waits for that.
+            # A claim from before keys (or one an admin set): saying "this
+            # is me" again for the same person is how it gets one, and only
+            # from the device proven by its device key. A self-asserted id
+            # alone is refused (R7-CHAT-1): its first device key, and so
+            # this, goes through an approval (claim_requests.py).
             if person_id != current:
                 return ClaimDecision((403, RECLAIM_DETAIL.format(name=cur_name)))
+            if not key_proven:
+                return ClaimDecision((403, RECLAIM_APPROVAL_DETAIL.format(name=cur_name)),
+                                     code="claim_needs_approval", person_name=cur_name)
         elif not (key_proven or claim_key_matches(stored, key)):
             # The device key (V086) proves it as well as the claim key:
             # ``key_proven`` is the caller presenting THIS device's key.
@@ -629,10 +678,8 @@ async def claim_decision(
             )
         ).scalar_one()
         if others:
-            return ClaimDecision((403, (
-                f"{name} is already claimed by another phone or browser. "
-                "An admin can add this one too."
-            )))
+            return ClaimDecision((403, CLAIMED_ELSEWHERE_DETAIL.format(name=name)),
+                                 code="claimed_elsewhere", person_name=name)
     return ClaimDecision(None, mint=True)
 
 
@@ -660,6 +707,50 @@ async def apply_claim(
         # Marked a shared screen between the decision and the write.
         raise HTTPException(status_code=409, detail=SHARED_SCREEN_CLAIM_DETAIL)
     return key
+
+
+async def end_admin_on_owner_change(
+    s: Any, device_id: str, before: int | None, after: int | None, request: Request | None,
+    *, caller_is_device: bool,
+) -> bool:
+    """Owner decision 2026-11-30: a change of whose a device is ends an
+    admin sign-in ON that device ("This is not me", a switch, an admin
+    re-linking it), but not the first claim of a device that was nobody's.
+    Revokes the device's phone admin grant (V074; the sessions it minted
+    go with it) and, when the request comes from that device itself, the
+    admin session it presents (its Bearer, or the browser cookie's).
+    Returns whether this change ends admin there."""
+    if before is None or before == after:
+        return False
+    try:
+        async with s.begin_nested():
+            await s.execute(text("DELETE FROM admin_phone_grants WHERE device_id = :d"), {"d": device_id})
+    except Exception as e:  # noqa: BLE001 — a database before V074
+        log.info("device %s: no phone admin grant to drop (%s)", device_id, type(e).__name__)
+    if caller_is_device and request is not None:
+        from domovoi import admin_auth
+
+        bearer = admin_auth.bearer_token(request)
+        token_hash = admin_auth.token_sha256(bearer) if bearer else await admin_auth.cookie_session_hash(
+            s, admin_auth.cookie_token(request))
+        if token_hash:
+            await admin_auth.revoke_session(s, token_hash)
+    log.info("device %s: its person changed; admin sign-in on it ended", device_id)
+    return True
+
+
+async def owner_changed_event(request: Request | None, device_id: str, owner_person_id: int | None) -> None:
+    """``device_owner_changed`` ``{device_id, owner_person_id}`` (ids only)
+    to every household socket: every open screen of that device compares
+    it with what it holds and reloads when its person went away."""
+    broadcaster = getattr(request.app.state, "broadcaster", None) if request is not None else None
+    if broadcaster is None:
+        return
+    try:
+        await broadcaster.broadcast("device_owner_changed",
+                                    {"device_id": device_id, "owner_person_id": owner_person_id})
+    except Exception as e:  # noqa: BLE001 — a socket problem never fails the claim
+        log.debug("device_owner_changed not sent: %s", e)
 
 
 async def _read_device(s: Any, device_id: str) -> Any:
@@ -709,9 +800,12 @@ async def register_device(
         )
         result = row.first()
         minted: str | None = None
+        owner_change: tuple[int | None, int | None] | None = None
         # The device key first: a registration presenting it proves an
         # existing claim as the claim key does (claim_decision key_proven).
-        device_key, device_key_ok = await _device_key(s, ident, request, want=payload.want_device_key)
+        device_key, device_key_ok, key_pending = await _device_key(
+            s, ident, request, want=payload.want_device_key,
+        )
         if (
             "owner_person_id" in payload.model_fields_set
             and await _has_claim_keys(s)
@@ -731,11 +825,16 @@ async def register_device(
                 key=presented_claim_key(request), key_proven=device_key_ok is True and device_key is None,
             )
             if decision.refusal is None:
+                before = _owner_of(result)
                 try:
                     minted = await apply_claim(s, ident, owner, decision)
                 except HTTPException as e:
                     log.info("device %s: owner from its registration lost a race: %s", ident, e.detail)
                 result = await _read_device(s, ident)
+                if _owner_of(result) != before:
+                    owner_change = (before, _owner_of(result))
+                    await end_admin_on_owner_change(s, ident, before, _owner_of(result), request,
+                                                    caller_is_device=True)
             else:
                 log.info("device %s: owner %s from its registration not applied: %s",
                          ident, owner, decision.refusal[1])
@@ -750,46 +849,74 @@ async def register_device(
     out.claim_key = minted
     out.device_key = device_key
     out.device_key_ok = device_key_ok
+    out.device_key_pending = key_pending
+    if owner_change is not None:
+        await owner_changed_event(request, ident, owner_change[1])
+        if owner_change[0] is not None:
+            out.refresh = "full"
+            out.admin_ended = True
     return out
 
 
 async def _device_key(
     s: Any, ident: str, request: Request, *, want: bool = True,
-) -> tuple[str | None, bool | None]:
+) -> tuple[str | None, bool | None, dict[str, Any] | None]:
     """Mint ``ident``'s device key when its row has none and the client
     keeps one (``want``; PRIVATE-CHATS §2.1), else check the one
-    presented. A row with a claim ("this is me": a claim key, or
-    ``owner_claimed_at``) is given its first key only on a registration
-    that also presents that claim key (``X-Domovoi-Claim-Key``); without
-    it the answer is ``device_key_ok: false`` and nothing is minted. Returns ``(new key or None, presented key matches)``;
-    ``(None, None)`` without V086, or for a keyless row whose client
-    didn't ask. A repeat registration with the stored key changes
-    nothing. The mint is one conditional UPDATE, so two first
-    registrations racing mint one key, and only the winner is answered
-    with it."""
+    presented. Returns ``(new key or None, presented key matches, pending
+    approval or None)``; ``(None, None, None)`` without V086, or for a
+    keyless row whose client didn't ask. A repeat registration with the
+    stored key changes nothing. The mint is one conditional UPDATE, so two
+    first registrations racing mint one key, and only the winner is
+    answered with it.
+
+    **The first key needs a yes** (review round 7, R7-CHAT-1) when the row
+    already has a person (``owner_person_id``) or owns chats
+    (``chat_threads.owner_device_id``: migrated ones included, even when
+    this registration is what inserted the row): the household token
+    alone would hand anyone who knows the id that device's private chats
+    and its person. Minted here only for a registration that presents the
+    row's claim key (``X-Domovoi-Claim-Key``: a 1.4.x phone kept it) or
+    comes from an admin; otherwise nothing is minted, ``device_key_ok`` is
+    null (the client carries on keyless, never starts over) and the third
+    value says why and how to ask (:func:`claim_requests.key_pending`).
+    A fresh id with no person and no chats gets its key at once."""
     if not await chat_access.has_device_keys(s):
-        return None, None
+        return None, None, None
     claims = await _has_claim_keys(s)
     claim_cols = "claim_key_hash, owner_claimed_at" if claims else "NULL, NULL"
+    owner_col = "owner_person_id" if await _has_owner(s) else "NULL"
     row = (
         await s.execute(
-            text(f"SELECT device_key_hash, {claim_cols} FROM devices WHERE device_id = :id"), {"id": ident},
+            text(f"SELECT device_key_hash, {claim_cols}, {owner_col} FROM devices WHERE device_id = :id"),
+            {"id": ident},
         )
     ).first()
     stored = row[0] if row is not None else None
+    from web.backend.api import claim_requests as cr
+
     if stored:
-        return None, chat_access.key_matches(stored, chat_access.presented_device_key(request))
+        if chat_access.key_matches(stored, chat_access.presented_device_key(request)):
+            return None, True, None
+        # The row has a key this caller didn't present: lost (a reinstall,
+        # cleared storage), or another caller under its id. Recoverable,
+        # never "start over": the answer says how to get a new key under
+        # the SAME id (an approval, or an admin), so its chats stay its own.
+        return None, False, await cr.key_pending(s, ident, request, "lost", row[3])
     if not want:
-        return None, None
-    if row is not None and (row[1] or row[2] is not None):
-        # A row that said "this is me" (a 1.4.x phone keeps its claim key,
-        # never a device key): only the device holding that claim key may
-        # take the row's first device key (pre-merge review M1). Anyone
-        # else who knows the id would otherwise take its migrated private
-        # chats and its claim. The 1.5.0 apps send the claim key they kept.
-        if not claim_key_matches(row[1], presented_claim_key(request)):
-            log.info("device %s: device key not minted: the row holds a claim and no matching claim key came", ident)
-            return None, False
+        return None, None, None
+    if row is not None:
+        reason = await cr.first_key_needs_approval(s, ident, owner_person_id=row[3])
+        if reason is not None:
+            if claim_key_matches(row[1], presented_claim_key(request)):
+                log.info("device %s: first device key for a row with %s: its claim key came", ident, reason)
+            elif await check_admin_request(request) == "ok":
+                # A live admin Bearer only: never the pre-setup grace, which
+                # after a --reset-admin would hand the key to the whole LAN.
+                log.info("device %s: first device key for a row with %s: an admin registered it", ident, reason)
+            else:
+                log.info("device %s: first device key not minted: the row has %s; it needs a yes", ident, reason)
+                return None, None, await cr.key_pending(s, ident, request, reason, row[3])
     key = secrets.token_urlsafe(32)
     won = (
         await s.execute(
@@ -801,9 +928,9 @@ async def _device_key(
         )
     ).rowcount
     if not won:
-        return None, False
+        return None, False, None
     log.info("device %s: device key minted", ident)
-    return key, True
+    return key, True, None
 
 
 def _remember_device_key(response: Response, key: str) -> None:
@@ -851,8 +978,14 @@ async def rename_device(device_id: str, payload: DeviceRename) -> Device:
     return _row_to_device(result)
 
 
-@router.put("/{device_id}/person", response_model=Device, dependencies=DEVICE)
-async def set_device_person(device_id: str, payload: DevicePerson, request: Request) -> Device:
+@router.put(
+    "/{device_id}/person", response_model=Device, dependencies=DEVICE,
+    responses={403: {"description": (
+        'refused; a person another device holds is {"detail", "code": "claimed_elsewhere", '
+        '"approval": {"available"}} (ask their devices: /api/devices/{device_id}/claim-requests)'
+    )}},
+)
+async def set_device_person(device_id: str, payload: DevicePerson, request: Request, response: Response) -> Any:
     """"This is me": set the person this phone or browser is, or
     ``person_id: null`` for nobody in particular. Device tier, with the
     claim rules on top (:func:`claim_decision`, the module docstring): the
@@ -880,14 +1013,54 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
             key_proven=me is not None and me.device_id == ident and me.proof == "device_key",
         )
         if decision.refusal is not None:
+            if decision.code == "claimed_elsewhere":
+                # Claim approval (CLAIM-APPROVAL.md §2.1): whether this
+                # device may ask the person's devices instead of an admin.
+                from web.backend.api import claim_requests as cr
+
+                available = await cr.approval_available(
+                    s, int(payload.person_id), ident,
+                    asker_proven=me is not None and me.device_id == ident and me.proof == "device_key",
+                )
+                return JSONResponse(status_code=403, content={
+                    "detail": decision.refusal[1], "code": "claimed_elsewhere",
+                    "approval": {"available": available},
+                })
+            if decision.code == "claim_needs_approval":
+                return JSONResponse(status_code=403, content={
+                    "detail": decision.refusal[1], "code": "claim_needs_approval",
+                })
             raise HTTPException(status_code=decision.refusal[0], detail=decision.refusal[1])
+        before = _owner_of(await _read_device(s, ident))
         minted = await apply_claim(s, ident, payload.person_id, decision)
         result = await _read_device(s, ident)
+        after = _owner_of(result)
+        ended = await end_admin_on_owner_change(
+            s, ident, before, after, request, caller_is_device=me is not None and me.device_id == ident,
+        )
     if result is None:  # pragma: no cover — claim_decision found the row
         raise HTTPException(status_code=404, detail=f"device {ident!r} hasn't registered yet")
     out = _row_to_device(result)
     out.claim_key = minted
+    if before != after:
+        # Whose the device is decides which private chats and personal
+        # things it shows (chat_access.is_mine): every open screen of it
+        # reads again. Ids only, never a name.
+        await owner_changed_event(request, ident, after)
+    if before is not None and before != after:
+        out.refresh = "full"
+    if ended:
+        out.admin_ended = True
+        if me is not None and me.device_id == ident:
+            # This browser's admin sign-in ends with it: its cookie too.
+            response.delete_cookie(admin_auth_cookie(), path="/")
     return out
+
+
+def admin_auth_cookie() -> str:
+    from domovoi import admin_auth
+
+    return admin_auth.COOKIE_NAME
 
 
 @router.patch(
@@ -898,7 +1071,7 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
     # hide nothing from anybody standing at it.
     dependencies=[Depends(require_admin_mutation)],
 )
-async def set_shared_screen(device_id: str, payload: DeviceSharedScreen) -> Device:
+async def set_shared_screen(device_id: str, payload: DeviceSharedScreen, request: Request) -> Device:
     """Mark a device as a shared screen, or back to a personal one. Leaves
     ``last_seen_at`` alone: this is an admin's action, not the device being
     seen."""
@@ -913,6 +1086,7 @@ async def set_shared_screen(device_id: str, payload: DeviceSharedScreen) -> Devi
                 ),
             )
         columns = await _columns(s)
+        before = _owner_of(await _read_device(s, ident))
         # A shared screen is nobody's: marking one drops the person it was
         # claimed for (claim_decision keeps it that way).
         owner_reset = (
@@ -939,6 +1113,10 @@ async def set_shared_screen(device_id: str, payload: DeviceSharedScreen) -> Devi
         # (domovoi/away/store.py; the core is told below).
         dropped_away = bool(result is not None and payload.shared_screen
                             and await _drop_away(s, ident))
+        # Its person dropped: the same as any change of whose it is.
+        owner_dropped = result is not None and before is not None and _owner_of(result) is None
+        if owner_dropped:
+            await end_admin_on_owner_change(s, ident, before, None, None, caller_is_device=False)
     if result is None:
         raise HTTPException(
             status_code=404,
@@ -948,6 +1126,8 @@ async def set_shared_screen(device_id: str, payload: DeviceSharedScreen) -> Devi
         from web.backend.api import away as away_api
 
         await away_api.tell_core(None)
+    if owner_dropped:
+        await owner_changed_event(request, ident, None)
     return _row_to_device(result)
 
 

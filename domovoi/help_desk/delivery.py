@@ -235,8 +235,11 @@ async def recent(session: AsyncSession, *, person_id: int | None = None, since_i
 
         if await chat_access.has_private_columns(session):
             if viewer.device_id is not None:
-                where.append("(device_id IS NULL OR device_id = :dev)")
+                # A phone's delivery while it is still that person's (owner
+                # decision, 1.5.0: unclaimed, its former owner's are hidden).
+                where.append("(device_id IS NULL OR (device_id = :dev AND person_id = :vp))")
                 params["dev"] = viewer.device_id
+                params["vp"] = getattr(viewer, "person_id", None)
             else:
                 where.append("device_id IS NULL")
     if person_id is not None:

@@ -2509,8 +2509,8 @@ had; a registration that names the same person, or none, touches nothing):
 | A shared screen (`devices.shared_screen`) | claim anyone, even with an admin | `409` — a shared screen is nobody's; marking a device shared drops its person |
 | The device itself, claimed by nobody | claim a person **nobody** has claimed | allowed; the answer carries its **claim key**, once |
 | The device itself, claimed | claim the same person again, let go, or switch to a person nobody has claimed | allowed **with its claim key** (`X-Domovoi-Claim-Key`); a new key on a claim, none after letting go. Without the key: `403` |
-| The device itself, claimed before keys (V035, or set by an admin) | say "this is me" again for the same person | allowed, and it gets a key; letting go or switching first: `403`, "say this is me again" |
-| The device itself | claim a person **another device already has** | `403` — an admin's yes (the dashboard opens the sign-in prompt and sends it again); so a person's second phone takes an admin once |
+| The device itself, claimed before keys (V035, or set by an admin) | say "this is me" again for the same person | allowed **only with the row's device key** (1.5.0, R7-CHAT-1), and it gets a key; named by its id alone: `403 claim_needs_approval` (its first device key needs a yes, below); letting go or switching first: `403`, "say this is me again" |
+| The device itself | claim a person **another device already has** | `403 claimed_elsewhere` — one of that person's devices says yes (claim approval, below), or an admin |
 | Any device | change **another** device's person (claim or release) | `403` — an admin's |
 | An admin (Bearer) | set or clear any device's person (Settings → Phones & browsers → Known devices) | allowed, except on a shared screen; the device's claim key is wiped (it says "this is me" again to act as the person) |
 | Anyone on the LAN, **before first-run setup** | set or clear any device's person | allowed — before setup everyone is the admin, as on every surface that keeps the pre-setup grace |
@@ -2545,6 +2545,71 @@ before. And a person's own music-mix sliders (`PUT
 their history: from a device claimed as that person, the request carries
 `X-Domovoi-Claim-Key`; without a matching key it is refused `403`
 `{"detail", "code": "claim_key_required"}`. An admin skips the check.
+
+**Claim approval (1.5.0).** A second phone or browser of someone who
+already has one asks that person's devices instead of an admin
+(`web/backend/api/claim_requests.py`). The asker must BE the device in the
+path, proven by its own **device key** (a keyless app from before 1.5.0,
+or a caller that doesn't present the key, gets the admin route), may not
+be a shared screen, asks at most 3 times in 10 minutes, and has one ask
+waiting per person. An **approver** is a device linked to that person and
+proven by ITS device key (never the asker, never a shared screen), or an
+admin; the first answer wins (one conditional update), a "no" blocks the
+pair for an hour, a request lives 5 minutes and an approved one is
+collected within 10. The asker's first read after the yes links it and
+mints its claim key through the claim route's own write, returned once,
+to the asker alone (anyone else reading the request gets 404). Every
+route is device tier, so a LAN stranger sees nothing; the realtime events
+carry ids only (`claim_request`, `claim_request_answered`,
+`device_owner_changed`), and names reach only proven approvers and admins
+through their reads. Every approval is recorded (who, when) and shown on
+People → the person → Devices to the person's own devices and admins,
+where an admin can remove any device; the approval card names the asking
+device and its kind, and both screens show a four-digit code to compare.
+**The weakest case, accepted:** a person linked only on a browser that
+others in the house use and that isn't marked shared: whoever is at it can
+approve. That browser already shows the person's private chats there, so
+approving a second device reaches nothing more than it could; mark it a
+shared screen, or unlink it, to close that.
+
+**First device keys (R7-CHAT-1).** A device id is self-asserted, so the
+household token alone no longer mints a row's FIRST device key when the
+row already has a person or owns chats (migrated 1.4.x chats included, even
+when the registration is what inserts the row): someone who knew the id
+would otherwise take that device's private chats and everything that
+follows its person. Such a row gets its key only with its claim key (a
+1.4.x phone kept it), from a registration carrying a live admin Bearer (never
+the pre-setup grace), or after a yes from one
+of that person's keyed devices or an admin (the `device_key` ask: the key
+is handed to the asker at the ask, inactive, and becomes the row's on the
+yes). Until then the device works as a keyless household caller: shared
+chats only, its private chats hidden. A row whose person has no keyed
+device anywhere, or that has no person, is an admin's to confirm. A device
+that lost its key recovers the same way under the same id (a yes replaces
+exactly the key it lost); the server never takes a re-registration under a
+new id as proof the old id's chats are abandoned, and only an admin's
+"move them to it" (audited, `device_moves`) re-points them. A fresh id
+with no person and no chats still gets its key at once. **What this still
+allows:** an approver who says yes to an ask that isn't theirs (the code to
+compare is there for that); and for a row with no claim key, the first
+"Is it yours?" yes goes to whoever asked first under that id.
+
+**A private chat is the device's AND the person's (owner decision,
+1.5.0).** A private chat belongs to the device and the person it was made
+under (`chat_threads.owner_person_id`, V090). Unclaimed ("This is not me"),
+or claimed by someone else, the device sees shared chats only; claimed
+again by the same person, they come back. A chat made while the device was
+nobody's shows there only while it stays nobody's. Nothing is deleted, the
+device id and key never change, and admins see every chat as before. A
+phone's photo deliveries follow the same rule. The unclaim answer says
+`refresh: "full"` and every open screen of that device reloads. A change
+of whose a device is (not its first claim) also ends an admin sign-in on
+it (owner decision 2026-11-30): its phone admin grant and the sessions it
+minted are revoked, and so is the admin session the device presents when
+it makes the change itself; its tabs drop their admin token on the
+`device_owner_changed` event. Browser admin sessions aren't bound to a
+device id, so a browser re-linked by an admin elsewhere signs out from its
+own tabs, not from the server.
 
 **What this still allows.** Claiming a person **nobody has claimed** stays
 easy on purpose (owner decision 2026-11-12: "this is me" should just work).
@@ -2839,14 +2904,16 @@ it as the `domovoi-device-key` cookie, **HttpOnly** (no page script reads
 it) and **SameSite=Strict** (a page on another site can't make the browser
 present it); the apps keep it in their secure storage (Android Keystore,
 iPhone Keychain) and send `X-Domovoi-Device-Key`. A row that has a key is
-never given another: a client that lost its key (cleared storage, a
-reinstall) starts over under a new device id, and its old private chats
-stay, for the admins. A row that holds a claim ("this is me", with its
-claim key) is given its first device key only on a registration that also
-presents that claim key (`X-Domovoi-Claim-Key`): someone who merely knows
-a 1.4.x phone's id can't take its migrated chats or its claim (pre-merge
-review M1). A row with no claim still gets its key on first use; that
-window closes as each device's updated app or browser registers. Unlike
+never given another from the household token: a client that lost its key
+(cleared storage, a reinstall) is answered `device_key_ok: false` with how
+to get a new one under the SAME id (one of its person's devices or an
+admin says yes), so its private chats stay its own; it never starts over
+by itself. A row that has a person or owns chats is given its first device
+key only with its claim key (`X-Domovoi-Claim-Key`), from an admin, or
+after such a yes ("First device keys (R7-CHAT-1)" above): someone who
+merely knows a 1.4.x phone's id can't take its migrated chats or its claim
+(pre-merge review M1, round 7 R7-CHAT-1). A fresh id with no person and no
+chats gets its key on first use. Unlike
 the shared-screen flag or the device id, the key **is** a boundary between
 the house's devices.
 
@@ -2855,7 +2922,8 @@ both the web and the core use it):
 
 | Viewer ↓ / chat → | Private, mine | Private, another device's | Shared | Admin-only |
 |---|---|---|---|---|
-| The device that started it | everything | 404 | everything | 404 |
+| The device that started it, while it is still the person it was made under (V090) | everything | 404 | everything | 404 |
+| The same device after "This is not me", or claimed by someone else | 404 (back when that person claims it again) | 404 | read and write (no share, no delete: 403) | 404 |
 | Another paired device, or one with no key | 404 | 404 | read and write (no share, no delete: 403) | 404 |
 | A shared screen | never owns one | 404 | read and write | 404 |
 | An admin (Bearer, or the cookie on reads) | as owner | read, share, delete; **never write** | everything | read, share, delete |

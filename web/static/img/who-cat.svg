@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="who-cat" viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <!-- "Who's using this?": a curious cat peeking over the card's edge, head tilted.
+       Line art in the text colour, like the domovoi glyph. Original drawing; MIT like the rest of the repo.
+       Named parts for the apps to animate: head, ear-left, ear-right, eyes, tail. -->
+  <style>
+    .who-cat #head, .who-cat #ear-left, .who-cat #ear-right, .who-cat #eyes, .who-cat #tail { transform-box: fill-box; }
+    .who-cat #head { transform-origin: 50% 100%; animation: who-tilt 10s ease-in-out 0.4s infinite; }
+    .who-cat #ear-left { transform-origin: 80% 100%; animation: who-twitch 10s ease-in-out 1.6s infinite; }
+    .who-cat #ear-right { transform-origin: 20% 100%; animation: who-twitch 10s ease-in-out 6.2s infinite; }
+    .who-cat #eyes { transform-origin: 50% 50%; animation: who-blink 10s linear 3.4s infinite; }
+    .who-cat #tail { transform-origin: 0% 100%; animation: who-sway 10s ease-in-out 4.6s infinite; }
+    @keyframes who-tilt { 0%, 12%, 100% { transform: rotate(0deg); } 4%, 8% { transform: rotate(-7deg); } }
+    @keyframes who-twitch { 0%, 4%, 100% { transform: rotate(0deg); } 1.5% { transform: rotate(-12deg); } 3% { transform: rotate(6deg); } }
+    @keyframes who-blink { 0%, 2.4%, 100% { transform: scaleY(1); } 1.2% { transform: scaleY(0.1); } }
+    @keyframes who-sway { 0%, 10%, 100% { transform: rotate(0deg); } 3% { transform: rotate(-10deg); } 7% { transform: rotate(6deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .who-cat #head, .who-cat #ear-left, .who-cat #ear-right, .who-cat #eyes, .who-cat #tail { animation: none; }
+    }
+  </style>
+  <g transform="rotate(-12 32 39)">
+    <g id="head">
+      <path d="M18.5 38 C18.5 27 24 22 32 22 C40 22 45.5 27 45.5 38"/>
+      <g id="ear-left"><path d="M20.5 28.5 L19.5 16.5 L27 22.8 M21.4 20.6 L22.6 23.2"/></g>
+      <g id="ear-right"><path d="M43.5 28.5 L44.5 16.5 L37 22.8 M42.6 20.6 L41.4 23.2"/></g>
+      <g id="eyes">
+        <circle cx="26" cy="30.5" r="2.8"/>
+        <circle cx="38" cy="30.5" r="2.8"/>
+        <circle cx="26.8" cy="29.8" r="1.2" fill="currentColor" stroke="none"/>
+        <circle cx="38.8" cy="29.8" r="1.2" fill="currentColor" stroke="none"/>
+      </g>
+      <path d="M31 34.8 L32 35.8 L33 34.8 M32 35.8 L32 36.8"/>
+      <path d="M23 35.6 L16.5 34.6 M23 37 L17 37.6 M41 35.6 L47.5 34.6 M41 37 L47 37.6"/>
+    </g>
+  </g>
+  <path d="M4 40 L60 40"/>
+  <path d="M19.5 40 C19.5 37.4 24.5 37.4 24.5 40 M21.2 38.6 L21.2 40 M22.8 38.6 L22.8 40"/>
+  <path d="M39.5 40 C39.5 37.4 44.5 37.4 44.5 40 M41.2 38.6 L41.2 40 M42.8 38.6 L42.8 40"/>
+  <g id="tail"><path d="M51 40 C55.5 38.5 57 33.5 54 30.5 C52.5 29 50.5 30 51.5 31.5"/></g>
+</svg>

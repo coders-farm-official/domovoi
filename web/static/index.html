@@ -104,6 +104,7 @@
   <script type="text/babel" data-presets="react" src="chat_media.jsx"></script>
   <script type="text/babel" data-presets="react" src="chat.jsx"></script>
   <script type="text/babel" data-presets="react" src="people.jsx"></script>
+  <script type="text/babel" data-presets="react" src="claim_approval.jsx"></script>
   <script type="text/babel" data-presets="react" src="satellite_media.jsx"></script>
   <script type="text/babel" data-presets="react" src="support_session.jsx"></script>
   <script type="text/babel" data-presets="react" src="satellites.jsx"></script>
@@ -587,6 +588,9 @@
             {/* A timer or reminder went off somewhere in the house: a card
                 that stays until dismissed (components.jsx). */}
             <TimerFireAlerts/>
+            {/* "A phone wants to be Sam's too": the approval cards, and the
+                "ask to confirm this browser" notice (claim_approval.jsx). */}
+            {window.ClaimApprovalHost && <window.ClaimApprovalHost/>}
             {/* In the shared toast stack, above the fading toasts; stays
                 until reloaded (components.jsx ToastNotice). */}
             {pluginsStale && (

@@ -7177,6 +7177,9 @@
               }
             }
           },
+          "403": {
+            "description": "refused; a person another device holds is {\"detail\", \"code\": \"claimed_elsewhere\", \"approval\": {\"available\"}} (ask their devices: /api/devices/{device_id}/claim-requests)"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -7308,6 +7311,688 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Android App For Household Phones Api Devices Android App Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/claim-requests": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Ask",
+        "description": "Ask the person's devices (CLAIM-APPROVAL.md \u00a72.2): ``{person_id}``\nfor \"be this person too\"; ``{kind: \"device_key\"}`` to confirm this\nrow's first device key (R7-CHAT-1), whose ``201`` carries\n``device_key`` once (inactive until approved; a browser gets it as the\nHttpOnly cookie too).",
+        "operationId": "ask_api_devices__device_id__claim_requests_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimAsk"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ask Api Devices  Device Id  Claim Requests Post"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "a request for the same person is already waiting: that one"
+          },
+          "403": {
+            "description": "{\"detail\", \"code\"}: claim_needs_admin, claim_blocked, claim_key_required"
+          },
+          "409": {
+            "description": "{\"detail\", \"code\"}: claim_not_needed, shared_screen, claim_request_pending"
+          },
+          "429": {
+            "description": "{\"detail\", \"code\": \"too_many_requests\"}"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/claim-requests/{request_id}": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read Own",
+        "description": "The asker's own request (poll every 3 s while waiting, \u00a72.5). The\nfirst read after a yes collects: ``claim_key`` (and ``device``, the\nrow as the claim route answers it) in that answer only; later reads\nsay ``collected: true``. Only the asker reads it: its device key for a\nclaim, the key it was handed for a ``device_key`` ask; anyone else\ngets 404.",
+        "operationId": "read_own_api_devices__device_id__claim_requests__request_id__get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Read Own Api Devices  Device Id  Claim Requests  Request Id  Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such request, or the caller isn't its asker"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Cancel Own",
+        "description": "Cancel a waiting request (the approvers' cards go away). Cancelling\none already cancelled answers it again; one answered or run out is\n``409 claim_request_closed``.",
+        "operationId": "cancel_own_api_devices__device_id__claim_requests__request_id__delete",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Own Api Devices  Device Id  Claim Requests  Request Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/people/{person_id}/claim-requests": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "summary": "List For Person",
+        "description": "The person's WAITING requests, for the approval card: a device\nlinked to that person (proven by its device key) or an admin. Each\nnames the asking device and its kind (\u00a72.3).",
+        "operationId": "list_for_person_api_people__person_id__claim_requests_get",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List For Person Api People  Person Id  Claim Requests Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_not_approver\"}"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/people/{person_id}/devices": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Person Devices",
+        "description": "The phones and browsers linked to the person and how each was\nlinked: ``linked_by`` ``\"approval\"`` (with who said yes and when),\n``\"this_is_me\"`` (the device said it) or ``\"admin\"`` (an admin set it,\nor a claim from before keys). For the person's own proven devices and\nadmins, the same readers as the approval list (\u00a71, \"the weakest\ncase\"): a surprise is visible there, and an admin can remove it.",
+        "operationId": "person_devices_api_people__person_id__devices_get",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Person Devices Api People  Person Id  Devices Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_not_approver\"}"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/people/self-add": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Get Self Add",
+        "description": "Whether \"Someone new\" adds the person at once (``on``) or waits for an\nadmin's yes (the default).",
+        "operationId": "get_self_add_api_people_self_add_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Self Add Api People Self Add Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Put Self Add",
+        "description": "Turn \"New people can add themselves\" on or off (admin).",
+        "operationId": "put_self_add_api_people_self_add_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelfAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Put Self Add Api People Self Add Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/claim-requests/{request_id}/answer": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Answer",
+        "description": "Yes or no, from one of the person's devices (proven by its device\nkey) or an admin. The first answer wins: one conditional UPDATE, so a\nsecond answer, or one after the request ran out, is ``409``. A \"no\"\nblocks that (person, device) pair for an hour. A yes to a\n``device_key`` ask makes the key the asker holds the row's device key.",
+        "operationId": "answer_api_claim_requests__request_id__answer_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Answer Api Claim Requests  Request Id  Answer Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_not_approver\"}"
+          },
+          "409": {
+            "description": "{\"detail\", \"code\": \"claim_request_closed\"}: answered, cancelled or run out"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/claim-requests": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Admin List",
+        "description": "Every waiting request and every block still running (\u00a73).",
+        "operationId": "admin_list_api_admin_claim_requests_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Admin List Api Admin Claim Requests Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/claim-blocks/{person_id}/{device_id}": {
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Admin Clear Block",
+        "description": "Lift a \"No\"'s one-hour wait for that device and person.",
+        "operationId": "admin_clear_block_api_admin_claim_blocks__person_id___device_id__delete",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Clear Block Api Admin Claim Blocks  Person Id   Device Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/{device_id}/earlier": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Earlier Ids",
+        "description": "The ids that look like an earlier life of ``device_id`` and own\nchats: ``why`` lists ``same_person``, ``same_platform``,\n``not_seen_recently`` (two weeks) and ``no_device_row`` (chats whose id\nnever registered, from before 1.5.0). The admin decides; nothing is\nmoved by this read.",
+        "operationId": "earlier_ids_api_admin_devices__device_id__earlier_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Earlier Ids Api Admin Devices  Device Id  Earlier Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/move-preview": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Move Preview",
+        "description": "What a move would carry, by kind: shown to the admin before the\nconfirm.",
+        "operationId": "move_preview_api_admin_devices_move_preview_get",
+        "parameters": [
+          {
+            "name": "from_device_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 64,
+              "title": "From Device Id"
+            }
+          },
+          {
+            "name": "to_device_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 64,
+              "title": "To Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Move Preview Api Admin Devices Move Preview Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/move": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Move",
+        "description": "Move everything device-owned from the old id to the new one, in one\ntransaction, and write the audit line. The old row stays. ``{moved:\n{kind: count}, move: {id, from_device_id, to_device_id, from_name,\nto_name, moved_by, counts, moved_at}}``.",
+        "operationId": "move_api_admin_devices_move_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceMove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Move Api Admin Devices Move Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/device-moves": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List Moves",
+        "description": "The moves admins made, newest first.",
+        "operationId": "list_moves_api_admin_device_moves_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Moves Api Admin Device Moves Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -29306,6 +29991,63 @@
         "title": "CastTracksRequest",
         "description": "Cast an arbitrary ordered queue of library tracks into a room.\n\nThe browser music player owns the queue order (it's whatever the user\nbuilt locally), so unlike ``PlayPlaylistRequest`` this ships the exact\n``track_id`` list rather than a playlist id. Proxied to the\nDomovoi server's ``/v1/admin/music/play-tracks``.\n\nThe room starts on the first id: a client sends its CURRENT track first\n(not the top of its queue), with ``start_sec`` = how far into it the\nlistener is, so the hand-off carries on where the listener was.\n``start_paused``: the listener had it paused, so the room waits there,\npaused, until someone presses play."
       },
+      "ClaimAnswer": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Answer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "title": "ClaimAnswer"
+      },
+      "ClaimAsk": {
+        "properties": {
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "claim",
+              "device_key",
+              "new_person"
+            ],
+            "title": "Kind",
+            "default": "claim"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "title": "ClaimAsk"
+      },
       "ClaimRequest": {
         "properties": {
           "job_id": {
@@ -30020,6 +30762,40 @@
               }
             ],
             "title": "Device Key Ok"
+          },
+          "device_key_pending": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Key Pending"
+          },
+          "refresh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh"
+          },
+          "admin_ended": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Ended"
           }
         },
         "type": "object",
@@ -30028,6 +30804,28 @@
           "name"
         ],
         "title": "Device"
+      },
+      "DeviceMove": {
+        "properties": {
+          "from_device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "From Device Id"
+          },
+          "to_device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "To Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from_device_id",
+          "to_device_id"
+        ],
+        "title": "DeviceMove"
       },
       "DevicePerson": {
         "properties": {
@@ -37887,6 +38685,19 @@
           "kind"
         ],
         "title": "SearchTestRequest"
+      },
+      "SelfAdd": {
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "title": "On"
+          }
+        },
+        "type": "object",
+        "required": [
+          "on"
+        ],
+        "title": "SelfAdd"
       },
       "SendBody": {
         "properties": {

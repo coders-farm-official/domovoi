@@ -44,6 +44,8 @@ from web.backend.api import config as config_api
 from web.backend.api import containers as containers_api
 from web.backend.api import denylist as denylist_api
 from web.backend.api import devices as devices_api
+from web.backend.api import claim_requests as claim_requests_api
+from web.backend.api import device_moves as device_moves_api
 from web.backend.api import audiobooks as audiobooks_api
 from web.backend.api import documents as documents_api
 from web.backend.api import files as files_api
@@ -313,6 +315,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     await poll_loop.start()
     await listen_task.start()
+    # Claim approval's hourly sweep: what ran out, finished blocks, old asks.
+    claim_requests_api.start_sweeper(broadcaster)
 
     # The short address (web/backend/short_address.py): port 80 hands a
     # browser over to this port, when port 80 is free and the admin's
@@ -334,6 +338,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await short_address.SERVICE.stop()
         await chat_doc_jobs.shutdown()
         await chat_api.stop_unsent_sweeper()
+        await claim_requests_api.stop_sweeper()
         # Co-editing rooms: last edits to Postgres, a version kept, sockets
         # told the server is restarting (they reconnect and resync).
         from web.backend.collab import workers as collab_workers
@@ -491,6 +496,15 @@ app.include_router(music_queue_api.blocks_router)
 app.include_router(music_queue_api.guests_router)
 app.include_router(music_queue_api.guest_bans_router)
 app.include_router(devices_api.router)
+# Claim approval (1.5.0, design-notes CLAIM-APPROVAL.md): "this is me" on a
+# second device, asked of the person's devices; first and lost device keys
+# confirmed the same way (R7-CHAT-1); and the admin's move of an old id's
+# chats to the device's new one.
+app.include_router(claim_requests_api.asker_router)
+app.include_router(claim_requests_api.people_router)
+app.include_router(claim_requests_api.answer_router)
+app.include_router(claim_requests_api.admin_router)
+app.include_router(device_moves_api.router)
 app.include_router(people_api.router)
 app.include_router(denylist_api.router)
 # People → Voice history: "Keep voice history" and "Delete all voice history".
@@ -554,6 +568,14 @@ async def _chat_access_refused(request, exc):  # noqa: ANN001 — FastAPI's hand
 from domovoi.chat_access import ChatAccessRefused as _ChatAccessRefused  # noqa: E402
 
 app.add_exception_handler(_ChatAccessRefused, _chat_access_refused)
+
+
+# A claim-approval refusal: {"detail", "code"} (web/backend/api/claim_requests.py).
+async def _claim_refused(request, exc):  # noqa: ANN001 — FastAPI's handler signature
+    return claim_requests_api.refusal_response(exc)
+
+
+app.add_exception_handler(claim_requests_api.ClaimRefused, _claim_refused)
 app.include_router(help_api.router)
 # Settings → System → Health → Recent problems: this process's and the
 # core's last warnings and errors, an admin read.
