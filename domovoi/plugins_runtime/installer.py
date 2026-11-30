@@ -1700,16 +1700,26 @@ def _reprime_router() -> None:
 
 # ─── uninstall keep / purge (§3.5) ──────────────────────────────────────────
 
-async def uninstall_plugin(slug: str, *, data: str = "keep") -> dict[str, Any]:
+async def uninstall_plugin(
+    slug: str, *, data: str = "keep", cleanup: str = "run",
+) -> dict[str, Any]:
     """Uninstall ``slug``, under the lifecycle lock, so its pip uninstall
-    never runs beside another plugin's install (REV-13)."""
+    never runs beside another plugin's install (REV-13).
+
+    ``cleanup`` (SDK 1.22): ``"run"`` (default) runs the plugin's uninstall
+    hook when it has one; ``"skip"`` removes it without running it (the
+    admin's choice in the uninstall dialog), reported as skipped."""
     if data not in ("keep", "purge"):
         raise InstallError("bad_request", "data must be 'keep' or 'purge'")
+    if cleanup not in ("run", "skip"):
+        raise InstallError("bad_request", "cleanup must be 'run' or 'skip'")
     async with lifecycle_lock():
-        return await _uninstall_plugin_locked(slug, data=data)
+        return await _uninstall_plugin_locked(slug, data=data, cleanup=cleanup)
 
 
-async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
+async def _uninstall_plugin_locked(
+    slug: str, *, data: str, cleanup: str = "run",
+) -> dict[str, Any]:
     row = await reg.get_plugin(slug)
     if row is None:
         raise InstallError("not_installed", f"plugin {slug!r} is not installed")
@@ -1725,6 +1735,17 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
     #    waits for a restart: the cached code is the old version, which may
     #    not have the hook the new manifest promises.
     declared = row.status != "uninstalled" and _declares_uninstall_hook(row.manifest)
+    lp = LOADER.loaded.get(slug)
+    has_hook = declared or bool(lp and lp.context.uninstall_callbacks)
+    if cleanup == "skip":
+        # The admin chose to remove it without running its cleanup: none of
+        # its code runs for the hook (the unload below is a plain disable).
+        result: UninstallCleanup | None = (
+            UninstallCleanup(error=_SKIPPED_BY_ADMIN, skipped=True) if has_hook else None
+        )
+        if result is not None:
+            log.warning("uninstall %s: cleanup skipped at the admin's choice", slug)
+        return await _uninstall_after_cleanup(slug, row, data, result)
     if declared and slug in LOADER.pending_restart:
         raise InstallError(
             "restart_required",
@@ -1733,16 +1754,23 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
             status=409,
         )
     try:
-        cleanup = await LOADER.uninstall_cleanup(
+        cleanup_result = await LOADER.uninstall_cleanup(
             slug, data,
             declared=declared,
             install_dir=Path(row.install_dir),
             load_error=getattr(row, "last_error", None) if row.status == "load_error" else None,
+            has_run=_has_run(row),
         )
     except Exception as e:  # noqa: BLE001 — a broken cleanup never blocks removal
         log.warning("uninstall %s: cleanup failed unexpectedly: %s", slug, e, exc_info=True)
-        cleanup = UninstallCleanup(error=f"it failed unexpectedly: {_plain_reason(e)}")
+        cleanup_result = UninstallCleanup(error=f"it failed unexpectedly: {_plain_reason(e)}")
+    return await _uninstall_after_cleanup(slug, row, data, cleanup_result)
 
+
+async def _uninstall_after_cleanup(
+    slug: str, row: Any, data: str, cleanup: UninstallCleanup | None,
+) -> dict[str, Any]:
+    """Everything after the plugin's own cleanup (step 0)."""
     # 1. Full disable teardown. A staged upgrade has nothing left to finish.
     await LOADER.unload_plugin(slug)
     LOADER.pending_restart.pop(slug, None)
@@ -1822,8 +1850,8 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
         }
         if cleanup.skipped:
             out["warning"] = (
-                f"{_plugin_display_name(row)}'s cleanup was skipped because it "
-                f"failed to load; its server may still be running"
+                f"{_plugin_display_name(row)}'s cleanup was skipped because "
+                f"{cleanup.error}; its server may still be running"
             )
         elif not cleanup.ok:
             out["warning"] = (
@@ -1831,6 +1859,21 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
                 f"its server may still be running"
             )
     return out
+
+
+#: The skip reason when the admin removes a plugin without its cleanup.
+_SKIPPED_BY_ADMIN = "you chose to remove it without running its cleanup"
+
+
+def _has_run(row: Any) -> bool:
+    """Whether this version of the plugin's code has loaded on this house
+    before (V091 ``ran_version``, or a load in this process): the uninstall
+    hook's cleanup-only load is never the first time its code runs."""
+    version = getattr(row, "version", None)
+    return bool(version) and (
+        getattr(row, "ran_version", None) == version
+        or LOADER.ran_versions.get(row.slug) == version
+    )
 
 
 def _declares_uninstall_hook(manifest: dict[str, Any] | None) -> bool:
@@ -2175,7 +2218,11 @@ async def api_disable(slug: str) -> dict:
 async def api_uninstall(slug: str, body: dict | None = None) -> dict:
     try:
         with _holding_plugin(slug, "uninstalled"):
-            return await uninstall_plugin(slug, data=(body or {}).get("data", "keep"))
+            return await uninstall_plugin(
+                slug,
+                data=(body or {}).get("data", "keep"),
+                cleanup=(body or {}).get("cleanup", "run"),
+            )
     except InstallError as e:
         raise _install_error_response(e)
 

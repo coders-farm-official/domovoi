@@ -875,7 +875,7 @@
           "plugins"
         ],
         "summary": "Uninstall",
-        "description": "Body: ``{\"data\": \"keep\" | \"purge\"}`` (\u00a73.5).",
+        "description": "Body: ``{\"data\": \"keep\" | \"purge\", \"cleanup\": \"run\" | \"skip\"}``\n(\u00a73.5). ``cleanup`` (SDK 1.22, default ``run``): ``skip`` removes a\nplugin with an uninstall hook without running it; the answer's\n``cleanup.skipped`` and ``warning`` say so.",
         "operationId": "uninstall_api_plugins__slug__uninstall_post",
         "parameters": [
           {

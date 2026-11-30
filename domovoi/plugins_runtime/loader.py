@@ -441,6 +441,9 @@ class PluginLoader:
         # process (cleared by a load that succeeds). An uninstall skips the
         # cleanup-only load of such a plugin (:meth:`uninstall_cleanup`).
         self.load_failures: dict[str, str] = {}
+        # slug → the version whose code loaded successfully in this process
+        # (the registry's ran_version, V091, is the record across restarts).
+        self.ran_versions: dict[str, str] = {}
 
     def bind_app(self, app: Any) -> None:
         self._app = app
@@ -616,6 +619,7 @@ class PluginLoader:
         )
         self.loaded[slug] = lp
         self.load_failures.pop(slug, None)
+        self.ran_versions[slug] = manifest.version
         if getattr(manifest, "isolated", None) is not None:
             # Its decode-only containers (core 1.5.0): the pool is registered
             # here; the image is built and a friend's container started on
@@ -634,6 +638,13 @@ class PluginLoader:
             slug, status, "; ".join(notes) or None,
             update=update_registry_status,
         )
+        if update_registry_status:
+            # The record that this version's code has run here (V091): a
+            # later uninstall of it while disabled may load it for cleanup.
+            try:
+                await reg.update_plugin(slug, ran_version=manifest.version)
+            except Exception as e:  # noqa: BLE001 — best-effort like the status
+                log.debug("could not write plugin %s ran_version: %s", slug, e)
         log.info(
             "plugin %s v%s loaded (%d handler(s), %d worker(s)%s)",
             slug, manifest.version, len(ctx.handlers), len(ctx.workers),
@@ -717,6 +728,7 @@ class PluginLoader:
         declared: bool,
         install_dir: Path,
         load_error: str | None = None,
+        has_run: bool = False,
     ) -> UninstallCleanup | None:
         """Run ``slug``'s uninstall hook (SDK 1.22) and, when it is loaded,
         unload it. None when the plugin has no hook: nothing of it runs and
@@ -731,7 +743,10 @@ class PluginLoader:
           settings it set up are torn down after. Skipped (``skipped``)
           when the plugin's code failed to import or register before, in
           this process or as the registry row's ``load_error``: running
-          code that broke once more could hang the core.
+          code that broke once more could hang the core. Skipped too unless
+          ``has_run``: this version's code loaded before (in this process,
+          or the row's ``ran_version``), so the cleanup-only load is never
+          the first time a plugin's code runs.
 
         The installer refuses an uninstall while the plugin waits for a
         restart after an upgrade (:attr:`pending_restart`), so the code
@@ -755,6 +770,11 @@ class PluginLoader:
                 slug, self.load_failures.get(slug) or load_error,
             )
             return UninstallCleanup(error="it failed to load", skipped=True)
+        if not has_run:
+            log.warning(
+                "plugin %s uninstall cleanup skipped: its code never ran here", slug,
+            )
+            return UninstallCleanup(error="it never ran", skipped=True)
         return await self._cleanup_only_hook(slug, data, install_dir)
 
     def failed_to_load(self, slug: str, load_error: str | None = None) -> bool:

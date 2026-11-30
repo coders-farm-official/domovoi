@@ -172,6 +172,7 @@ async def list_installed(request: Request) -> dict[str, Any]:
     details = await plugin_details_visible(request)
     plugins: list[dict[str, Any]] = []
     notes = await _worker_notes(auth_forward_headers(request)) if details else {}
+    ran = await _ran_versions()
     for slug in sorted(HOST.rows):
         r = HOST.rows[slug]
         m = r["manifest"] or {}
@@ -220,10 +221,41 @@ async def list_installed(request: Request) -> dict[str, Any]:
                 # SDK 1.22: whether the plugin cleans up on uninstall, and
                 # its keep / purge lines for the uninstall confirm (plain
                 # text; None without an [uninstall] table).
-                "uninstall": uninstall_notes(m),
+                "uninstall": _uninstall_fields(m, r, ran),
             }
         )
     return {"plugins": plugins}
+
+
+async def _ran_versions() -> dict[str, str | None]:
+    """slug -> the version whose code has run on this house (V091
+    ``ran_version``). Read on its own, best effort: a database without the
+    column yet leaves it out ({}), never the plugin list."""
+    from sqlalchemy import text
+
+    from web.backend.db import session_scope
+
+    try:
+        async with session_scope() as s:
+            rows = (await s.execute(text("SELECT slug, ran_version FROM plugins"))).all()
+    except Exception as e:  # noqa: BLE001 - an older schema, a DB blip
+        log.debug("plugin ran_version read failed: %s", e)
+        return {}
+    return {r.slug: r.ran_version for r in rows}
+
+
+def _uninstall_fields(
+    manifest: dict[str, Any], row: dict[str, Any], ran: dict[str, str | None]
+) -> dict[str, Any] | None:
+    """The ``[uninstall]`` lines (SDK 1.22) plus ``has_run``: whether this
+    version's code has run here, which decides whether uninstalling a
+    DISABLED plugin runs its cleanup code (the core never runs a plugin's
+    code for the first time at an uninstall)."""
+    notes = uninstall_notes(manifest)
+    if notes is None:
+        return None
+    notes["has_run"] = bool(row.get("version")) and ran.get(row["slug"]) == row.get("version")
+    return notes
 
 
 def _container_fields(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -345,7 +377,10 @@ async def disable(request: Request, slug: str) -> JSONResponse:
 
 @router.post("/{slug}/uninstall")
 async def uninstall(request: Request, slug: str) -> JSONResponse:
-    """Body: ``{"data": "keep" | "purge"}`` (§3.5)."""
+    """Body: ``{"data": "keep" | "purge", "cleanup": "run" | "skip"}``
+    (§3.5). ``cleanup`` (SDK 1.22, default ``run``): ``skip`` removes a
+    plugin with an uninstall hook without running it; the answer's
+    ``cleanup.skipped`` and ``warning`` say so."""
     return await _proxy_post(request, f"/v1/plugins/{slug}/uninstall")
 
 
