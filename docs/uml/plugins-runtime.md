@@ -161,6 +161,8 @@ classDiagram
         +add_config(model, fields)
         +on_reapply(field_name, cb)
         +on_disable(cb)
+        +on_uninstall(cb)
+        +cleanup_only : bool
     }
     class PluginSDK {
         +slug : str

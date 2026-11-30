@@ -89,7 +89,11 @@ from __future__ import annotations
 # 1.21.0: playback.relay_file(room_id, path): a room's player plays a file
 #         from the plugin's own data folder through the core's relay, so a
 #         plugin's audio never has to live in the music library.
-API_VERSION = "1.21.0"
+# 1.22.0: ctx.on_uninstall(cb) and the manifest's [uninstall] table (hook,
+#         keep, purge): a plugin cleans up what it runs outside the core
+#         (its containers) when it is uninstalled, enabled or disabled, and
+#         the uninstall confirm says what happens to its server and data.
+API_VERSION = "1.22.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,

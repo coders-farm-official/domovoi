@@ -400,12 +400,20 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
 const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState(null);
+  // Set once the uninstall went through but the plugin's own cleanup
+  // (SDK 1.22 uninstall hook) failed: the dialog stays open to say so.
+  const [cleanupWarning, setCleanupWarning] = React.useState(null);
   const { data: purgeInfo } = useApiObject(`/api/plugins/${plugin.slug}/purge-preview`);
   const run = async (data) => {
     setBusy(true); setErr(null);
     try {
-      await apiPost(`/api/plugins/${plugin.slug}/uninstall`, { data });
+      const out = await apiPost(`/api/plugins/${plugin.slug}/uninstall`, { data });
       fire(`uninstalled ${plugin.name}${data === 'purge' ? ' — data purged' : ' — data kept'}`);
+      if (out && typeof out.warning === 'string' && out.warning) {
+        setCleanupWarning(out.warning);
+        setBusy(false);
+        return;
+      }
       onDone();
     } catch (e) {
       setErr(String(e.message || e));
@@ -413,6 +421,41 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
     }
   };
   const tables = (purgeInfo && purgeInfo.tables) || [];
+  // What happens to the plugin's server: its own words when it has an
+  // uninstall hook (plain text, shown as text), else, for a plugin that
+  // runs containers, that uninstalling leaves them running.
+  const notes = plugin.uninstall && plugin.uninstall.hook ? plugin.uninstall : null;
+  const containers = (plugin.containers || []).map((c) => c.name).filter(Boolean);
+  // The failed-cleanup view closes on Escape too (the uninstall is done).
+  React.useEffect(() => {
+    if (!cleanupWarning) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onDone(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cleanupWarning, onDone]);
+  if (cleanupWarning) {
+    return (
+      <div className="cal-modal-bg" onClick={onDone}>
+        <div className="cal-modal" role="alertdialog" aria-label={`uninstalled ${plugin.name}`}
+             onClick={(e) => e.stopPropagation()} style={{ width: 460, maxWidth: '94vw' }}>
+          <div className="cal-modal-head">
+            <div className="ttl">uninstalled “{plugin.name}”</div>
+          </div>
+          <div className="cal-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="err" role="alert">{cleanupWarning}</div>
+            {containers.length > 0 && (
+              <div style={{ fontSize: 13 }}>
+                Check Settings → System → Health, or stop these containers yourself: {containers.join(', ')}.
+              </div>
+            )}
+          </div>
+          <div className="cal-modal-foot">
+            <Button variant="primary" onClick={onDone}>close</Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="cal-modal-bg" onClick={() => !busy && onClose()}>
       <div className="cal-modal" onClick={(e) => e.stopPropagation()} style={{ width: 460, maxWidth: '94vw' }}>
@@ -425,6 +468,18 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
             Keep the plugin's data (its database schema and data directory) so a later
             reinstall picks up where it left off — or purge everything it stored.
           </div>
+          {notes && (notes.keep || notes.purge) && (
+            <div style={{ fontSize: 13, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {notes.keep && <div><b>keep data:</b> {notes.keep}</div>}
+              {notes.purge && <div><b>purge data:</b> {notes.purge}</div>}
+            </div>
+          )}
+          {!notes && containers.length > 0 && (
+            <div style={{ fontSize: 13 }}>
+              Uninstalling doesn't stop its containers ({containers.join(', ')}): they keep
+              running until you remove them.
+            </div>
+          )}
           {tables.length > 0 && (
             <div>
               <div className="label" style={{ marginBottom: 6 }}>purge would drop {purgeInfo.schema}</div>
