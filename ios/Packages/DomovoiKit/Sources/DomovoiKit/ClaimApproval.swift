@@ -887,6 +887,16 @@ public final class ClaimModel {
         ask = nil
     }
 
+    /// The asker's last result goes once whose the phone is has moved, or a
+    /// claim landed another way ("Alex's device said no." must not outlive a
+    /// later "This is me"). An ask still waiting stays, and so does the yes
+    /// that moved the owner ("This phone is Sam's now.").
+    func clearFinishedAsk() {
+        guard let ask, !ask.pending, ask.status != "approved" else { return }
+        stopPolling()
+        self.ask = nil
+    }
+
     /// Whether a `device_owner_changed` naming `owner` for this phone is the
     /// echo of this phone's own ask being collected (read it; no blocking
     /// refresh for it).
@@ -1045,6 +1055,7 @@ public final class ClaimModel {
     }
 
     func ownerMoved() {
+        clearFinishedAsk()
         approvals = []
         gone = []
         answerNote = nil

@@ -804,6 +804,24 @@ final class AwayOfferTests: XCTestCase {
         XCTAssertFalse(m.offerUp)
     }
 
+    /// A claim at a house where this phone is already enrolled never offers
+    /// again: by its own keys, or by the house's word.
+    func testNotOfferedAgainAfterAClaimWhenAlreadyEnrolledThere() async {
+        let house = FakeAwayHouse()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":"ready"}"#)
+        let keys = AwayKeyStore()
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.offer(after: .profileClaimed)
+        XCTAssertFalse(m.offerUp, "the house says it is enrolled: no offer")
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        for _ in 0..<3 {
+            await m.offer(after: .profileClaimed)
+            XCTAssertFalse(m.offerUp, "enrolled here: no offer after a claim")
+        }
+    }
+
     func testOncePerClaimAndNotNowLeavesSettingsAsTheWayIn() async {
         let house = FakeAwayHouse()
         let calls = AwayCalls()

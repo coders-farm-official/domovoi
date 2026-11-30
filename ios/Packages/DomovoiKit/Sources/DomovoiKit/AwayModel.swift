@@ -469,8 +469,9 @@ public final class AwayModel {
     /// Offer away chat, once for this moment: only while it isn't set up,
     /// at home, and only when the house says it is available
     /// (`GET /api/away/status` answers `house: on`; not `away_off` or
-    /// `internet_off`). "Not now" leaves the Settings switch as the way in;
-    /// the next claim offers it again.
+    /// `internet_off`), and only when this phone isn't enrolled there, by
+    /// its own keys or the house's word (`enrolled`). "Not now" leaves the
+    /// Settings switch as the way in; the next claim offers it again.
     public func offer(after moment: OfferMoment) async {
         let at = server()
         guard !enrolled, atHome, !offerUp, !ServerCredentials.isBlank(at) else { return }
@@ -484,7 +485,10 @@ public final class AwayModel {
         }
         guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at), atHome, !enrolled else { return }
         status = s
-        guard s.house == "on" else { return }
+        // Offered only to a phone the house doesn't already have enrolled:
+        // a claim (or a second pairing) at a house where away chat is set
+        // up never asks again.
+        guard s.house == "on", !s.enrolled else { return }
         offerUp = true
     }
 

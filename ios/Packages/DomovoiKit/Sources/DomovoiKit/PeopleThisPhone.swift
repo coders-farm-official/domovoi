@@ -64,6 +64,8 @@ public func claimHere(
         let owner = answer.owner
         // Every person-scoped cache goes here, in this turn (``PersonScope``).
         shell.ownersChanged()
+        // A claim landed: an earlier ask's result ("… said no.") is over.
+        shell.claims.clearFinishedAsk()
         // The person said to delete the phone's own chats: only now that the
         // house has taken the change, behind the blocking screen, before the
         // screens are rebuilt. (Cancel never got this far: it called the

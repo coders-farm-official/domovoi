@@ -202,6 +202,37 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertFalse(shell.claims.ask?.pending ?? true, "a closed ask is not read again")
     }
 
+    /// "Sam's device said no." goes once a later direct claim lands, and on
+    /// any change of owner; a waiting ask stays (devcore check).
+    func testAnEarlierNoGoesWhenAClaimLandsOrTheOwnerMoves() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending(status: "denied")))
+        house.on("PUT /api/devices/ios-1/person",
+                 .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":7,"owner_person_name":"Sam","claim_key":"sam-claim-AAAAAAAAAAAA"}"#))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        let denied = await awayEventually { shell.claims.ask?.status == "denied" }
+        XCTAssertTrue(denied)
+        XCTAssertEqual("Sam's device said no.", shell.claims.ask.map(ClaimStrings.line))
+        let out = await claimHere(shell, personID: 7)
+        XCTAssertTrue(out.ok, out.message)
+        XCTAssertNil(shell.claims.ask, "the earlier no outlived a claim that landed")
+
+        // Any owner change clears a finished result too; a waiting ask stays.
+        let other = House()
+        other.on("POST \(asks)", .json(Self.pending(), status: 201))
+        other.on("GET \(one)", .json(Self.pending(status: "denied")))
+        let (second, book) = self.shell(other)
+        defer { second.stop() }
+        await second.claims.submit(.claim, personID: 7, personName: "Sam")
+        _ = await awayEventually { second.claims.ask?.status == "denied" }
+        book.rememberDeviceOwner(DeviceOwner(id: 4, name: "Alex"), claimKey: "alex-claim-AAAAAAAA", for: server)
+        second.ownersChanged()
+        XCTAssertNil(second.claims.ask, "an owner change left the earlier no")
+    }
+
     func testAnAskThatRanOutSaysNoAnswer() async {
         let house = House()
         house.on("POST \(asks)", .json(Self.pending(), status: 201))
