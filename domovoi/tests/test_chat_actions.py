@@ -2000,14 +2000,19 @@ async def test_a_keyless_caller_cant_name_a_keyed_phone(db_session, open_gate) -
                         {"d": keyed, "h": uuid.uuid4().hex * 2})
         await s.commit()
     tid = await _thread()
-    for turn in (
-        phone_voice.run_phone_text_turn(core_app, phone_id=keyed, thread_id=tid, text_="what time is it",
-                                        viewer=Viewer()),
-        phone_voice.run_phone_turn(core_app, phone_id=keyed, thread_id=tid, audio=b"\\0" * 64, viewer=Viewer()),
-    ):
+    refusals = []
+    for phone_id, viewer in ((keyed, Viewer()), ("android-unkeyed", Viewer()), (keyed, Viewer(device_id="x"))):
         with pytest.raises(phone_voice.PhoneTurnRefused) as e:
-            await turn
-        assert (e.value.status, e.value.code) == (403, "not_this_phone")
+            await phone_voice.run_phone_text_turn(core_app, phone_id=phone_id, thread_id=tid,
+                                                  text_="what time is it", viewer=viewer)
+        refusals.append((e.value.status, e.value.code, e.value.detail))
+    # One refusal whatever the id: it says nothing about which ids hold a key.
+    assert set(refusals) == {(403, "not_this_phone", phone_voice.NOT_THIS_PHONE_DETAIL)}
+    # By voice, a keyless caller naming any phone speaks in its chat's own
+    # session, never the named phone's (round 7 R7-CHAT-3).
+    voiced = await phone_voice.run_phone_turn(core_app, phone_id=keyed, thread_id=tid, audio=b"\\0" * 64,
+                                              viewer=Viewer())
+    assert voiced["room_id"] == f"phone-chat-{tid}"
     # The web's own name for a keyless caller, and the phone with its key.
     ok = await phone_voice.run_phone_text_turn(core_app, phone_id=f"chat-{tid}", thread_id=tid,
                                                text_="what time is it", viewer=Viewer())
@@ -2722,10 +2727,80 @@ async def test_typed_announcements_are_paced_per_device(db_session, open_gate, r
     assert rows[-1]["stats"]["fixed_reply"] == "announce_pace"
 
 
-def test_the_typed_announce_pace_is_house_wide_too() -> None:
+def test_the_announce_pace_is_house_wide_and_one_device_spends_only_its_share() -> None:
     phone_voice.reset_for_tests()
     try:
-        allowed = [phone_voice._typed_announce_allowed(f"dev-{n}") for n in range(12)]
+        allowed = [phone_voice.announce_pace_allowed(f"dev-{n}") for n in range(12)]
+        phone_voice.reset_for_tests()
+        # One device looping: its own share, then refused, and the rest of
+        # the house still has its share left.
+        one = [phone_voice.announce_pace_allowed("device:loop") for _ in range(6)]
+        others = [phone_voice.announce_pace_allowed(f"device:other-{n}") for n in range(3)]
     finally:
         phone_voice.reset_for_tests()
     assert allowed == [True] * phone_voice.TYPED_ANNOUNCE_PER_HOUSE + [False] * 2
+    assert one == [True] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE + [False] * 3
+    assert others == [True] * 3
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_announcements_by_the_chat_mic_are_paced_too(db_session, open_gate, rooms, monkeypatch) -> None:
+    import domovoi.voice_identifier as vi
+
+    class _Whisper:
+        async def transcribe(self, pcm):
+            return SHOT
+
+        async def transcribe_wav_bytes(self, wav):
+            return SHOT
+
+    async def _identify(pcm, **kw):
+        return SimpleNamespace(person_id=None, presence_tier="low", embedding=None, best_similarity=None,
+                               denylisted=False, runner_up_similarity=None, ambiguous=False)
+
+    monkeypatch.setattr(phone_voice, "get_whisper_client", lambda: _Whisper())
+    monkeypatch.setattr(vi, "identify", _identify)
+    pcm = b"\x10\x00" * 16_000
+    tid = await _thread()
+    replies = []
+    async with _client() as c:
+        for _ in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1):
+            r = await c.post("/v1/phone/voice", data={"phone_id": PHONE, "thread_id": str(tid), "speak": "false"},
+                             files={"audio": ("t.pcm", pcm, "application/octet-stream")})
+            assert r.status_code == 200, r.text
+            replies.append(r.json()["reply"])
+    await _fanned_out()
+    assert replies[-1] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
+    assert len(rooms["kitchen"].said) == phone_voice.TYPED_ANNOUNCE_PER_DEVICE
+
+
+@pytest.mark.asyncio
+async def test_the_dashboards_announce_is_paced_for_a_household_caller(rooms, monkeypatch) -> None:
+    """POST /v1/admin/announce (the web's per-room and announce-all routes):
+    a household caller gets 429 with the plain sentence past its share."""
+    from domovoi.admin_auth import require_device
+
+    async def _not_admin(request):
+        return False
+
+    monkeypatch.setattr(admin_auth, "request_is_proven_admin", _not_admin)
+
+    async def _addr(request):
+        return "addr:192.168.1.30"
+
+    monkeypatch.setattr(phone_voice, "announce_source", _addr)
+    for name, sat in rooms.items():
+        sat.room_id = name                     # what the route reports back
+    core_app.dependency_overrides[require_device] = lambda: None
+    phone_voice.reset_for_tests()
+    try:
+        async with _client() as c:
+            codes = [(await c.post("/v1/admin/announce", json={"message": "dinner"})).status_code
+                     for _ in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1)]
+            last = await c.post("/v1/admin/announce", json={"message": "dinner"})
+    finally:
+        core_app.dependency_overrides.pop(require_device, None)
+        phone_voice.reset_for_tests()
+    assert codes == [200] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE + [429]
+    assert last.json()["detail"] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT

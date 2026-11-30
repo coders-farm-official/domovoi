@@ -68,11 +68,11 @@ R7-CHAT-2/3): only the router's fast tiers, never a model, never the
 chat's own handlers ("forget me" among them), whatever the caller asks;
 the router enforces it for any ``trigger == "typed"`` turn. A turn none
 takes comes back ``handled: false`` with nothing written, and the web's
-own chat model answers it (``Context.fast_paths_only``). A keyless typed
-caller speaks only in its thread's own session (``phone_id`` is
-``chat-<thread_id>``); a keyless voice caller may not name a phone that
-holds a device key. Typed announcements to other rooms are paced per
-device and house-wide (:data:`TYPED_ANNOUNCE_LIMITER`).
+own chat model answers it (``Context.fast_paths_only``). A keyless
+caller, typed or by voice, speaks only in its thread's own session
+(``chat-<thread_id>``; a typed one must name it so), never a named
+phone's. Announcements to other rooms are paced per device and
+house-wide (:data:`TYPED_ANNOUNCE_LIMITER`).
 
 AUTHENTICATION. The device tier with no pre-setup grace
 (``admin_auth.require_device_after_setup``), as the drop-in socket: the
@@ -477,11 +477,15 @@ async def _synthesize(response: Response) -> bytes | None:
 # ─── After the reply: what reaches other rooms ────────────────────────────
 
 
-#: Typed announcements to other rooms (round 7 R7-CHAT-6): at most this
-#: many a minute from one device (a keyless caller: its chat's session),
-#: and this many a minute from typed chat in the whole house, so a lost
-#: phone or a script with the household token can't loop announcements
-#: into every room. A person announcing dinner never comes near either.
+#: Announcements a household credential can send into every room (round 7
+#: R7-CHAT-6): typed chat, the chat mic and the dashboard's announce
+#: (``POST /v1/admin/announce``, which the web's per-room and announce-all
+#: routes use). At most this many a minute from one device (a keyless
+#: caller: its chat's session, or its address), counted first, and this
+#: many a minute in the whole house, so a lost phone or a script with the
+#: household token can't loop announcements into every room, and one
+#: device can't spend the whole house's share. A person announcing dinner
+#: never comes near either. Satellites' own spoken intercom is not counted.
 TYPED_ANNOUNCE_PER_DEVICE = 3
 TYPED_ANNOUNCE_PER_HOUSE = 10
 TYPED_ANNOUNCE_WINDOW_SEC = 60.0
@@ -491,9 +495,9 @@ TYPED_ANNOUNCE_LIMITER = SlidingWindowLimiter(
 TYPED_ANNOUNCE_HOUSE_LIMITER = SlidingWindowLimiter(
     max_per_window=TYPED_ANNOUNCE_PER_HOUSE, window_sec=TYPED_ANNOUNCE_WINDOW_SEC,
 )
-#: The reply to a typed announcement over the pace: nothing was sent.
+#: The reply to an announcement over the pace: nothing was sent.
 CHAT_ANNOUNCE_PACE_TEXT = (
-    "That's a lot of announcements from chat in a minute, so I didn't send this one. "
+    "That's a lot of announcements in a minute, so I didn't send this one. "
     "Try again in a minute."
 )
 
@@ -503,12 +507,40 @@ def _announces(response: Response) -> bool:
     return bool(getattr(response, "announce_to_rooms", None) and getattr(response, "announce_text", None))
 
 
-def _typed_announce_allowed(source: str) -> bool:
-    """One more typed announcement from ``source`` fits the pace, per device
-    and house-wide; counted when it does."""
+def announce_pace_allowed(source: str) -> bool:
+    """One more announcement from ``source`` fits the pace: the device's own
+    share first, then the house's; counted when it does."""
     if not TYPED_ANNOUNCE_LIMITER.allow(source):
         return False
     return TYPED_ANNOUNCE_HOUSE_LIMITER.allow("house")
+
+
+def _pace_source(device_id: str | None, room: str) -> str:
+    """A phone turn's announcement source: its device (as an HTTP caller's
+    key names it, :func:`announce_source`), else its routing room."""
+    return f"device:{device_id}" if device_id else f"room:{room}"
+
+
+def _over_announce_pace(response: Response | None, device_id: str | None, room: str) -> bool:
+    """The turn would announce into other rooms and is over the pace."""
+    return response is not None and _announces(response) and not announce_pace_allowed(
+        _pace_source(device_id, room))
+
+
+async def announce_source(request: Any) -> str:
+    """Who an HTTP announcement counts against: the device its key proves,
+    else the caller's address (``admin_auth.request_source``, which takes
+    the web's forwarded address for a dashboard hop)."""
+    from domovoi.admin_auth import request_source
+
+    try:
+        async with session_scope() as s:
+            found = await chat_access.device_for_key(s, chat_access.presented_device_key(request))
+    except Exception:  # noqa: BLE001 — the address still counts
+        found = None
+    if found is not None:
+        return f"device:{found[0]}"
+    return f"addr:{request_source(request)}"
 
 
 def _fan_out(app: Any, response: Response, room: str) -> None:
@@ -803,41 +835,29 @@ def _check_thread_id(thread_id: int) -> None:
         raise PhoneTurnRefused(404, "thread not found", "thread_not_found")
 
 
+#: The one refusal for a phone_id the caller may not use (round 7
+#: R7-CHAT-3): the same whatever the id is, so it says nothing about
+#: which ids hold a device key.
+NOT_THIS_PHONE_DETAIL = "phone_id isn't this caller's"
+
+
 async def _check_caller(
     thread_id: int, phone_id: str, viewer: chat_access.Viewer, *, typed: bool = False,
 ) -> None:
     """The caller may write into the thread, and a phone with a key speaks
     as itself only (``phone_id`` names the routing session, phone-<id>).
-    A keyless TYPED caller has no device to speak as: its session is the
-    thread's own, ``chat-<thread_id>`` (what the web names it), never
-    another phone's, keyed or not (round 7 R7-CHAT-3: an unkeyed 1.4.x
-    phone's parked questions are its own)."""
+    A keyless caller has no device to speak as (round 7 R7-CHAT-3): its
+    session is its chat's own, ``chat-<thread_id>``, never a named phone's,
+    keyed or not. A typed one must name it so (what the web sends); a voice
+    one (a 1.4.x app sends its own id) is routed there whatever it names
+    (:func:`run_phone_turn`). One refusal, :data:`NOT_THIS_PHONE_DETAIL`."""
     await _check_thread(thread_id, viewer)
-    if viewer.device_id is not None and phone_id != viewer.device_id:
-        raise PhoneTurnRefused(403, "phone_id isn't this phone's device id", "not_this_phone")
-    if viewer.device_id is None and typed:
-        if phone_id != f"{KEYLESS_PHONE_PREFIX}{int(thread_id)}":
-            raise PhoneTurnRefused(
-                403, "without a device key, phone_id is chat-<thread_id>", "not_this_phone",
-            )
+    if viewer.device_id is not None:
+        if phone_id != viewer.device_id:
+            raise PhoneTurnRefused(403, NOT_THIS_PHONE_DETAIL, "not_this_phone")
         return
-    if viewer.device_id is None and await _keyed_device(phone_id):
-        # A keyless caller naming a phone that holds a device key would
-        # speak in that phone's routing session (its parked questions): a
-        # keyed phone presents its key.
-        raise PhoneTurnRefused(403, "phone_id is another phone's device id", "not_this_phone")
-
-
-async def _keyed_device(phone_id: str) -> bool:
-    """Whether ``phone_id`` is a device that holds a device key (V086)."""
-    async with session_scope() as s:
-        if not await chat_access.has_device_keys(s):
-            return False
-        row = (await s.execute(
-            text("SELECT 1 FROM devices WHERE device_id = :d AND device_key_hash IS NOT NULL"),
-            {"d": phone_id},
-        )).first()
-    return row is not None
+    if typed and phone_id != f"{KEYLESS_PHONE_PREFIX}{int(thread_id)}":
+        raise PhoneTurnRefused(403, NOT_THIS_PHONE_DETAIL, "not_this_phone")
 
 
 async def _route_phone_turn(
@@ -986,6 +1006,11 @@ async def run_phone_turn(
     # a keyless household caller.
     viewer = viewer or chat_access.Viewer()
     await _check_caller(thread_id, phone_id, viewer)
+    if viewer.device_id is None:
+        # A keyless caller proves no phone, so it speaks in its chat's own
+        # session, as a keyless typed turn does (round 7 R7-CHAT-3): never a
+        # named phone's, so it can't answer that phone's parked questions.
+        room = phone_room(f"{KEYLESS_PHONE_PREFIX}{int(thread_id)}")
     if len(pcm) < MIN_CLIP_SEC * BYTES_PER_SEC:
         return _not_heard("too_short", room)
     if room in _BUSY:
@@ -1050,6 +1075,14 @@ async def _answer(
             "voice_outcome": getattr(ident, "outcome", None) if ident is not None else OUTCOME_ERROR,
         },
     )
+    if _over_announce_pace(response, device_id, room):
+        # Over the announcement pace (R7-CHAT-6), as typed: nothing reaches
+        # the rooms, and the reply says so instead of "Announced".
+        log.info("phone voice: %s announcement over the pace; not sent", room)
+        response.text = CHAT_ANNOUNCE_PACE_TEXT
+        response.announce_to_rooms = []
+        response.announce_text = None
+        response.expect_followup = False
     reply = response.text if response is not None else ""
 
     t0 = time.perf_counter()
@@ -1297,7 +1330,7 @@ async def _answer_text(
 
     reply, actions, notes = shaped
     expect_followup = bool(response is not None and response.expect_followup)
-    if response is not None and _announces(response) and not _typed_announce_allowed(device_id or room):
+    if _over_announce_pace(response, device_id, room):
         # Over the typed announcement pace (R7-CHAT-6): nothing reaches the
         # rooms, and the reply says so instead of "Announced".
         log.info("phone text: %s announcement over the pace; not sent", room)

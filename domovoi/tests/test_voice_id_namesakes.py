@@ -746,10 +746,75 @@ async def test_a_learning_collection_from_a_claim_never_deletes_the_persons_samp
         await s.commit()
     assert short in [r[0] for r in await _rows_of(priya)]
     async with SessionLocal() as s:
-        # Her own recognised voice: replaces, as designed.
-        await handler._save_learned_room({**base, _CLAIMED_BY_KEY: priya}, priya, clips, s)
+        # Her own voice: replaces, as designed.
+        mine = np.frombuffer(await _vec(PRIYA_HERE), dtype=np.float32)
+        await handler._save_learned_room({**base, _CLAIMED_BY_KEY: priya}, priya,
+                                         [[_b64_embedding(mine), 6.0]], s)
         await s.commit()
     assert short not in [r[0] for r in await _rows_of(priya)]
+
+
+async def _held(person_id: int, room_id: str) -> bool:
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        rows = await repo.all_for_model(repo.EMBEDDING_MODEL_TAG, with_claims=True)
+    return person_id in voice_identifier.held_to_room([(r[1], r[2], r[3], r[4], r[5]) for r in rows], room_id)
+
+
+async def test_a_claimant_recognised_or_checked_as_the_person_still_deletes_nothing(db_session) -> None:
+    """Round 7 delta: a voice that claimed Priya several times can come to
+    be recognised as her (her mean includes its claims) and pass "was that
+    you, Priya?". Its collection is held against her OWN samples: nothing of
+    hers is deleted, it is saved as part of its claim, and it never holds
+    her to the room."""
+    from domovoi.handlers.voice_profile import _CHECK_SCORE_KEY, _CLAIMED_BY_KEY, _LEARN_ROOM_KEY
+
+    priya = await _person("Priya", (PRIYA_OFFICE, "office"))
+    short = await _short_sample(priya, PRIYA_HERE, ROOM)
+    stranger = await _vec(STRANGER)
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        for room_id in ("garage", "office", "garage"):
+            await repo.add(person_id=priya, embedding=stranger, model=repo.EMBEDDING_MODEL_TAG,
+                           room_id=room_id, sample_seconds=2.0, claimed=True, claim_room=room_id)
+        await s.commit()
+    clips = [[_b64_embedding(np.frombuffer(stranger, dtype=np.float32)), 6.0]]
+    for passed in ({_CLAIMED_BY_KEY: priya, _CHECK_SCORE_KEY: 0.8}, {_CLAIMED_BY_KEY: priya}):
+        data = {_LEARN_ROOM_KEY: ROOM, "replace_ids": [short], "have_secs": 1.0, **passed}
+        async with SessionLocal() as s:
+            saved = await VoiceProfileHandler()._save_learned_room(data, priya, clips, s)
+            await s.commit()
+        assert saved is not None
+        async with SessionLocal() as s:
+            claim_of = (await s.execute(text("SELECT claim_of FROM voice_profiles WHERE id = :i"),
+                                        {"i": saved})).scalar_one()
+        assert claim_of is not None
+    assert short in [r[0] for r in await _rows_of(priya)]
+    assert not await _held(priya, ROOM)
+    # Her real voice still replaces her short sample there, and holds her.
+    mine = [[_b64_embedding(np.frombuffer(await _vec(PRIYA_HERE), dtype=np.float32)), 6.0]]
+    data = {_LEARN_ROOM_KEY: ROOM, "replace_ids": [short], "have_secs": 1.0,
+            _CLAIMED_BY_KEY: priya, _CHECK_SCORE_KEY: 0.8}
+    async with SessionLocal() as s:
+        await VoiceProfileHandler()._save_learned_room(data, priya, mine, s)
+        await s.commit()
+    assert short not in [r[0] for r in await _rows_of(priya)]
+    assert await _held(priya, ROOM)
+
+
+async def test_claims_on_a_person_in_one_room_are_capped(db_session) -> None:
+    priya = await _person("Priya", (PRIYA_OFFICE, "office"))
+    stranger = await _vec(STRANGER)
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        ids = [await repo.add(person_id=priya, embedding=stranger, model=repo.EMBEDDING_MODEL_TAG,
+                              room_id=ROOM, sample_seconds=2.0, claimed=True, claim_room=ROOM)
+               for _ in range(5)]
+        await s.commit()
+    rows = await _rows_of(priya)
+    kept = [r[0] for r in rows if r[1] == ROOM]
+    assert kept == ids[-VoiceProfilesRepository.ROOM_CLAIM_CAP:]   # the oldest went
+    assert [r[1] for r in rows if not r[2]] == ["office"]           # her own untouched
 
 
 async def test_a_room_learned_after_a_passed_check_holds_the_person_there(db_session) -> None:

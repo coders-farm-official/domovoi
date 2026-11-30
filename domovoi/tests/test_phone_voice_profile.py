@@ -58,10 +58,17 @@ def whisper(monkeypatch):
 
 @pytest.fixture
 def open_gate():
+    # The phone presents its device key (keyless callers speak in their
+    # chat's own session: round 7 R7-CHAT-3).
+    from domovoi import chat_access
+    from domovoi.tests.test_phone_voice import PHONE
+
     core_app.dependency_overrides[admin_auth.require_device_after_setup] = lambda: None
+    core_app.dependency_overrides[chat_access.chat_viewer] = lambda: chat_access.Viewer(device_id=PHONE)
     phone_voice.reset_for_tests()
     voice_identifier._CONFIDENT_HITS.clear()
     yield
+    core_app.dependency_overrides.pop(chat_access.chat_viewer, None)
     core_app.dependency_overrides.pop(admin_auth.require_device_after_setup, None)
     phone_voice.reset_for_tests()
     voice_identifier._CONFIDENT_HITS.clear()
@@ -378,7 +385,9 @@ async def test_a_yes_from_elsewhere_on_the_phones_session_saves_nothing(
             json={"transcript": "yes", "room_id": "kitchen", "session_id": asked["session_id"]},
         )
     assert replay.status_code == 200, replay.text
-    assert replay.json()["text"] == "I asked that somewhere else, so I won't take the answer here."
+    # Not an answer at all (round 7 R7-VOICE-2): the turn names the
+    # phone's session but proves nothing; the question stays the phone's.
+    assert replay.json()["matched_handler"] != "voice_profile"
     assert await _people_named("Ana") == 0
     async with SessionLocal() as s:
         assert (await s.execute(text("SELECT count(*) FROM voice_profiles"))).scalar_one() == 0
@@ -399,7 +408,7 @@ async def test_add_this_phones_voice_answered_from_elsewhere_saves_nothing(
             "/v1/intent",
             json={"transcript": "yes", "room_id": "kitchen", "session_id": asked["session_id"]},
         )
-    assert replay.json()["text"] == "I asked that somewhere else, so I won't take the answer here."
+    assert replay.json()["matched_handler"] != "voice_profile"   # not an answer (R7-VOICE-2)
     assert await _samples(priya) == [("satellite", "kitchen")]
 
 

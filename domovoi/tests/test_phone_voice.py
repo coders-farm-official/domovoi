@@ -38,7 +38,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from domovoi import admin_auth, phone_voice
+from domovoi import admin_auth, chat_access, phone_voice
 from domovoi.clients import mpd as mpd_mod
 from domovoi.clients.ollama import OllamaStubClient
 from domovoi.db.session import SessionLocal
@@ -115,11 +115,15 @@ def heard_as(monkeypatch):
 
 @pytest.fixture
 def open_gate():
-    """The gate has its own tests below; the rest run past it."""
+    """The gate has its own tests below; the rest run past it, as the phone
+    ``PHONE`` presenting its device key (a keyless caller speaks in its
+    chat's own session, never a named phone's: round 7 R7-CHAT-3)."""
     core_app.dependency_overrides[admin_auth.require_device_after_setup] = lambda: None
+    core_app.dependency_overrides[chat_access.chat_viewer] = lambda: chat_access.Viewer(device_id=PHONE)
     phone_voice.reset_for_tests()
     yield
     core_app.dependency_overrides.pop(admin_auth.require_device_after_setup, None)
+    core_app.dependency_overrides.pop(chat_access.chat_viewer, None)
     phone_voice.reset_for_tests()
 
 
@@ -275,8 +279,8 @@ async def test_a_turn_is_answered_and_both_rows_land_in_the_thread(
     user, assistant = await _rows(tid)
     assert (user["role"], user["content"], user["source"]) == ("user", "What time is it?", "voice")
     # The row's device is the one the caller's device KEY names (private
-    # chats, 1.5.0), never phone_id: this caller presents none.
-    assert user["device_id"] is None
+    # chats, 1.5.0), never phone_id: here the phone's own key.
+    assert user["device_id"] == PHONE
     assert user["speaker_person_id"] == ana
     assert user["speaker_confidence"] == pytest.approx(0.9)
     assert (assistant["role"], assistant["source"]) == ("assistant", "voice")
@@ -1210,6 +1214,9 @@ async def test_phone_turns_never_learn_a_voice_sample(db_session, open_gate, whi
         await s.commit()
     whisper.texts = ["what time is it"] * 5
     tid = await _thread()
+    # Keyless callers, each naming a new phone id (they all speak in the
+    # chat's own session since round 7, and still never teach a room).
+    core_app.dependency_overrides.pop(chat_access.chat_viewer, None)
     async with _client() as c:
         for i in range(5):
             r = await c.post(

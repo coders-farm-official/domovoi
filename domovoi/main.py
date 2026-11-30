@@ -3539,8 +3539,14 @@ async def admin_snapshot() -> dict[str, Any]:
     # Device tier: this speaks on every satellite in the house.
     dependencies=[Depends(require_device)],
 )
-async def admin_announce(body: _AdminAnnounceBody) -> dict[str, Any]:
+async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
     """Speak `message` on one or all connected satellites.
+
+    Paced for a household caller (round 7 R7-CHAT-6): the dashboard's
+    per-room and announce-all routes come here, and share typed chat's and
+    the chat mic's limit (``phone_voice.announce_pace_allowed``: per
+    device, then house-wide). 429 with a plain sentence when over it. An
+    admin's sign-in, and server code calling this directly, are not paced.
 
     `room_id=None` broadcasts to every active session. Reuses
     `StreamSession.announce` — the same path IntercomHandler uses for
@@ -3564,6 +3570,11 @@ async def admin_announce(body: _AdminAnnounceBody) -> dict[str, Any]:
                 detail=f"room {body.room_id!r} not connected",
             )
         targets = [target]
+    if request is not None and not await admin_auth_mod.request_is_proven_admin(request):
+        from domovoi import phone_voice
+
+        if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
+            raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
     announced: list[str] = []
     for sess in targets:

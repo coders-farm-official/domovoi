@@ -142,6 +142,7 @@ from domovoi.voice_identifier import (
     claims_by_this_voice,
     is_good_sample,
     is_own_voice,
+    learned_through_claim,
     scores_in_room,
     unheard_text,
 )
@@ -2586,10 +2587,18 @@ class VoiceProfileHandler(Handler):
         repo = VoiceProfilesRepository(session)
         try:
             replace = [int(i) for i in data.get("replace_ids") or []]
-            if replace and not _replaces_own_samples(data, person_id):
-                # Not X's own recognized voice, nor a "was that you, X?" it
-                # passed: the new sample goes beside X's, never in their
-                # place (round 7 R7-VOICE-1).
+            # Whose voice the collection is, held against the person's OWN
+            # satellite samples alone (round 7 R7-VOICE-1): a voice that
+            # matches them only through name claims (recognized as X, or
+            # passing "was that you, X?", because of its own claims) is
+            # learned as part of that claim, beside X's samples, and never
+            # holds X to the room.
+            claim_of = learned_through_claim(
+                together, await repo.person_samples(person_id, repo.EMBEDDING_MODEL_TAG),
+            )
+            if replace and (claim_of is not None or not _replaces_own_samples(data, person_id)):
+                # Not X's own voice: the new sample goes beside X's, never
+                # in their place.
                 log.info("learning a room: person_id=%d's samples kept (not their own voice)", person_id)
                 replace = []
             if replace:
@@ -2600,9 +2609,10 @@ class VoiceProfileHandler(Handler):
                 model=repo.EMBEDDING_MODEL_TAG,
                 room_id=room,
                 sample_seconds=_speech_of(clips),
-                claimed=True,
+                claimed=claim_of is None,
                 claim_room=room,
-                claimed_by=_claimed_by(data),
+                claimed_by=_claimed_by(data) if claim_of is None else None,
+                claim_of=claim_of,
             )
         except Exception as e:
             log.warning("learning a room: saving the sample failed: %s", e)

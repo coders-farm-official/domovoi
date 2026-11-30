@@ -1228,7 +1228,44 @@ class VoiceProfilesRepository:
                 "learned": bool(learned),
             },
         )
-        return int(row.scalar_one())
+        new_id = int(row.scalar_one())
+        by_claim = (claimed and claimed_by != person_id) or claim_of is not None
+        if source == self.SATELLITE and room_id is not None and by_claim:
+            await self._trim_room_claims(person_id, room_id, keep_id=claim_of)
+        return new_id
+
+    #: At most this many of a person's satellite samples in one room stand
+    #: on somebody's name claim (round 7 R7-VOICE-1); the oldest go first.
+    #: Claims can't pile up until a claimant's voice is the person's mean.
+    ROOM_CLAIM_CAP = 3
+
+    async def _trim_room_claims(self, person_id: int, room_id: str, *, keep_id: int | None = None) -> int:
+        """Drop ``person_id``'s oldest claim samples in ``room_id`` past
+        :data:`ROOM_CLAIM_CAP` (claimed by a voice not recognized as them,
+        or learned through such a claim; what rooms learned through a
+        dropped claim goes with it). Their own samples are never touched,
+        nor ``keep_id`` (the claim the new sample stands on, which would
+        take it along)."""
+        result = await self.s.execute(
+            text(
+                """
+                DELETE FROM voice_profiles
+                 WHERE id IN (
+                       SELECT id FROM voice_profiles
+                        WHERE person_id = :pid AND room_id = :room AND source = 'satellite'
+                          AND ((claimed_at IS NOT NULL
+                                AND claimed_by_person_id IS DISTINCT FROM person_id)
+                               OR claim_of IS NOT NULL)
+                        ORDER BY id DESC
+                        OFFSET :keep
+                   )
+                   AND id <> :keep_id
+                """
+            ),
+            {"pid": person_id, "room": room_id, "keep": self.ROOM_CLAIM_CAP,
+             "keep_id": -1 if keep_id is None else int(keep_id)},
+        )
+        return int(result.rowcount or 0)
 
     async def drop_learned_by(self, satellite_id: str) -> int:
         """Delete the samples a device's mic learned on its own (V076),

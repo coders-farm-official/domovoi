@@ -358,8 +358,13 @@ R7-VOICE-1): "yes, that's me" adds beside them, even in a room where all
 of theirs are short; a room learns a voice recognized only through a claim
 as part of that claim, beside the person's samples, never replacing them;
 and a claimed sample never holds the person to its room, so their own
-voice keeps matching there. Only the person's own recognized voice, or a
-"was that you?" it passed, replaces their short samples in a room.
+voice keeps matching there. Only the person's own voice replaces their
+short samples in a room: what a room learns (recognized, or after "was
+that you?") is first held against the person's OWN samples alone, and a
+voice that matches them only through claims (claims are part of the
+person's mean, so repeated claims can make a voice recognized as them) is
+saved as part of its claim, beside theirs. A person keeps at most three
+claim samples in one room; the oldest goes first.
 
 A room's question about who is speaking or about its microphone ("forget
 me"'s yes, "Is that you?", an introduction, a drop-in invitation) is
