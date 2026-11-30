@@ -948,39 +948,53 @@ class Hub:
         return min(idle, 1.0 / fastest) if fastest else idle
 
     def tick(self) -> None:
+        """One pass over every table. Each table (and the link) has its own
+        guard: one that raises (a game's bug, or a friend's move that makes
+        its view fail) is logged and skipped, and the rest still tick."""
         now = self.clock()
         if self.link is not None:
-            self.link.tick()
+            try:
+                self.link.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("games: the Play Online tick failed")
         for room in list(self.rooms.values()):
-            tick = getattr(room.session, "tick", None)
-            if tick and room.state == "playing" and tick(now):
-                self._log(room, ["tick"])
-                self._push_views(room)
-                self._after_move(room)
-            self._turn_timer(room, now)
-            if room.mode == "mail":
-                # By mail nobody needs to be connected; a finished table
-                # stays a few days to look back at. One nobody started
-                # within an invite's life goes away (R7-PLG-1), unless
-                # someone is looking at it right now.
-                quiet = self.wall() - room.last_change_wall
-                if room.state == "finished" and quiet > FINISHED_KEEP_SEC:
-                    self._close_room(room)
-                    self._broadcast_rooms()
-                elif (room.state == "lobby" and room.dealing is None and quiet > MAIL_LOBBY_SEC
-                      and not any(self.seat_of.get(s) == room.code and self._connected(s)
-                                  for s in room.seats if not _is_remote(s))):
-                    self._close_room(room)
-                    self._broadcast_rooms()
-                continue
-            if any(self._connected(s) for s in room.seats if not _is_remote(s)):
-                room.idle_since = None
-            elif room.idle_since is None:
-                room.idle_since = now
-            elif now - room.idle_since > ROOM_IDLE_SEC:
-                for s in room.seats:
-                    if not _is_remote(s) and not self._connected(s):
-                        self.profiles.pop(s, None)
+            try:
+                self._tick_room(room, now)
+            except Exception:  # noqa: BLE001
+                log.exception("games: a table (%s) failed its tick", room.code)
+        self._forget_keys()
+
+    def _tick_room(self, room: Room, now: float) -> None:
+        if room.code not in self.rooms:
+            return                           # closed earlier in this pass
+        tick = getattr(room.session, "tick", None)
+        if tick and room.state == "playing" and tick(now):
+            self._log(room, ["tick"])
+            self._push_views(room)
+            self._after_move(room)
+        self._turn_timer(room, now)
+        if room.mode == "mail":
+            # By mail nobody needs to be connected; a finished table
+            # stays a few days to look back at. One nobody started
+            # within an invite's life goes away (R7-PLG-1), unless
+            # someone is looking at it right now.
+            quiet = self.wall() - room.last_change_wall
+            if room.state == "finished" and quiet > FINISHED_KEEP_SEC:
                 self._close_room(room)
                 self._broadcast_rooms()
-        self._forget_keys()
+            elif (room.state == "lobby" and room.dealing is None and quiet > MAIL_LOBBY_SEC
+                  and not any(self.seat_of.get(s) == room.code and self._connected(s)
+                              for s in room.seats if not _is_remote(s))):
+                self._close_room(room)
+                self._broadcast_rooms()
+            return
+        if any(self._connected(s) for s in room.seats if not _is_remote(s)):
+            room.idle_since = None
+        elif room.idle_since is None:
+            room.idle_since = now
+        elif now - room.idle_since > ROOM_IDLE_SEC:
+            for s in room.seats:
+                if not _is_remote(s) and not self._connected(s):
+                    self.profiles.pop(s, None)
+            self._close_room(room)
+            self._broadcast_rooms()
