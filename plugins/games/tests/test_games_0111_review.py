@@ -121,3 +121,12 @@ def test_a_view_the_socket_drops_as_too_big_doesnt_count_as_sent(monkeypatch) ->
     finally:
         for d in (plugin_http._mounted, plugin_http._plugin_enabled, plugin_http._open_sockets):
             d.pop("games", None)
+
+
+def test_the_picture_ids_held_are_bounded_in_bytes(monkeypatch) -> None:
+    monkeypatch.setattr(hubmod, "PIC_IDS_BYTES", 3 * len(PIC) + 10)
+    h = Hub(lambda: [])
+    for n in range(10):
+        h._pic_id(PIC[:-4] + f"{n:04d}")                 # ten different pictures of the same size
+    assert len(h._pic_ids) == 3 and h._pic_bytes == sum(len(u) for u in h._pic_ids)
+    assert PIC[:-4] + "0009" in h._pic_ids               # the newest are the ones kept
