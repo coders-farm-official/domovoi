@@ -68,6 +68,9 @@ public struct RoomMaintenanceButtons: Equatable, Sendable {
 
 /// `RoomAdminWords`, word for word.
 public enum RoomAdminWords {
+    /// A satellite action whose house changed before it went (R7F-IOS-REST-1).
+    public static let houseChanged = "The house changed, so nothing was sent."
+
     /// The maintenance line, signed out (not on a shared screen).
     public static let maintenanceOrPhone =
         "restarting and upgrading a room are done from the dashboard on a computer, or sign in as admin on this phone"
@@ -369,15 +372,25 @@ public final class RoomAdminModel {
 
     /// The toast: `restarting Kitchen Pi…`, or why not. `room` is the
     /// satellite's own id (contract §8), `who` its name in sentences.
-    public func restart(_ room: String, who: String? = nil) async -> String {
+    ///
+    /// `house`: the house the id was read from (when the confirm opened). The
+    /// call goes only there: another house active by then is a
+    /// `CancellationError`, and nothing is sent (R7F-IOS-REST-1), as "Upgrade
+    /// all" does.
+    public func restart(_ room: String, who: String? = nil, house: String? = nil) async -> String {
         restarting = true
         problem = nil
         defer { restarting = false }
         let api = api
         let who = who ?? room
         do {
-            try await admin.act { h, srv in try await api.restart(room, headers: h, onlyTo: srv) }
+            try await admin.act { h, srv in
+                try Self.pinned(srv, to: house)
+                try await api.restart(room, headers: h, onlyTo: srv)
+            }
             return RoomAdminWords.restarting(who)
+        } catch is CancellationError {
+            return RoomAdminWords.houseChanged
         } catch {
             let why = Self.problem("restart", error, who: who)
             problem = why
@@ -387,15 +400,20 @@ public final class RoomAdminModel {
 
     /// The toast, and whether the room list should be read again (asked for,
     /// or a 409: one already under way).
-    public func upgrade(_ room: String, who: String? = nil) async -> (said: String, reread: Bool) {
+    public func upgrade(_ room: String, who: String? = nil, house: String? = nil) async -> (said: String, reread: Bool) {
         asking = true
         problem = nil
         defer { asking = false }
         let api = api
         let who = who ?? room
         do {
-            try await admin.act { h, srv in try await api.upgrade(room, headers: h, onlyTo: srv) }
+            try await admin.act { h, srv in
+                try Self.pinned(srv, to: house)
+                try await api.upgrade(room, headers: h, onlyTo: srv)
+            }
             return (RoomAdminWords.upgradingRoom(who), true)
+        } catch is CancellationError {
+            return (RoomAdminWords.houseChanged, false)
         } catch {
             let why = Self.problem("upgrade", error, who: who)
             problem = why
@@ -423,6 +441,12 @@ public final class RoomAdminModel {
 
     /// Admin ended (or the screen became a shared one).
     public func forget() { problem = nil }
+
+    /// The admin's house is the one the action was asked of, or nothing goes.
+    nonisolated static func pinned(_ server: String, to house: String?) throws {
+        guard let house else { return }
+        if ServerCredentials.normalize(server) != ServerCredentials.normalize(house) { throw CancellationError() }
+    }
 
     /// Why an action didn't work. A 404 for a satellite (`who`) whose detail
     /// says "not connected" is its route's word for offline: since 1.5.0 a

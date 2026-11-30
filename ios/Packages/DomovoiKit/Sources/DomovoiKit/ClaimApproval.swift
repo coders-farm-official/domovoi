@@ -169,6 +169,16 @@ public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
     /// That key was used in the last 24 hours: only an admin may say yes.
     public let adminOnly: Bool
 
+    /// Any device-key yes, a first key or a replacement, carries the code
+    /// the asking device shows, typed (owner decision, core-0196). Its
+    /// `match_code`, if a house still sends one, is never shown here.
+    public var asksForCode: Bool { kind == "device_key" }
+
+    /// Only an admin signed in on this phone now may say yes: a key used in
+    /// the last day (`admin_only`), and any replacement of a lost key (owner
+    /// decision, core-0196).
+    public var needsLiveAdmin: Bool { adminOnly || replacesKey }
+
     public init(
         id: String, kind: String = "claim", personID: Int? = nil, proposedName: String? = nil,
         askerDeviceID: String? = nil, askerName: String = "", askerKind: String = "",
@@ -420,6 +430,9 @@ public enum ClaimStrings {
     }
     public static func shouldShowCode(_ code: String) -> String { "It should show the code \(code)." }
     public static let typeTheCodeToSayYes = "To say yes, type the 4-digit code the asking device shows."
+    /// A replacement of a lost key: only an admin may say yes (core-0196).
+    public static let replaceAdminOnly =
+        "Only an admin signed in on this phone can replace a key. Say no if it isn't you."
     public static let adminOnly =
         "That key was used in the last day, so only an admin (signed in) can say yes. Say no if it isn't you."
     public static let yes = "Yes"
@@ -441,6 +454,8 @@ public enum ClaimStrings {
     public static let replaceAsked = "Someone asked to replace this phone's key."
     public static let replaceDetail = "If that wasn't you, say no: a yes would sign this phone out of its private chats."
     public static let noKeepMine = "No, keep mine"
+    /// An admin claim whose house changed while signing in.
+    public static let houseChangedTryAgain = "The house changed while you signed in. Try again."
     /// "No, keep mine" didn't reach the house.
     public static let noNotSent = "Couldn't send your no. Try again."
     public static let dismiss = "Dismiss"
@@ -454,7 +469,9 @@ public enum ClaimStrings {
     /// Settings' way back for a lost key (`device_key_ok: false`).
     public static let askToConfirmThisPhone = "Ask to confirm this phone"
     public static let keyWaiting = "Waiting for a yes for this phone…"
-    public static func keyCode(_ code: String) -> String { "The code on the yes card should be \(code)." }
+    /// The asker's code for a device-key ask: the device that says yes types
+    /// it (owner decision, core-0196).
+    public static func keyCode(_ code: String) -> String { "The device that says yes will ask for this code: \(code)." }
     public static let keyDenied = "The answer was no."
 
     /// The device-key notice's line for `ask` (``ClaimApprovalHost``).
@@ -771,7 +788,11 @@ public final class ClaimModel {
                 }
                 // A device_key 201: its key, once, kept inactive.
                 if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    if let key = headerSafeDeviceKey(object["device_key"] as? String) {
+                    // Only the POST 201 of a device-key ask hands a key: one in
+                    // a poll's answer, or another kind's, is never kept
+                    // (R7F-IOS-ID-3).
+                    if method == "POST", kind == .deviceKey,
+                       let key = headerSafeDeviceKey(object["device_key"] as? String) {
                         keys.rememberPendingKey(key, for: server)
                     }
                     // The collecting read: the device row, with its claim key.
@@ -1037,7 +1058,7 @@ public final class ClaimModel {
     /// Whether the card offers Yes: an `admin_only` key replacement (that key
     /// was used in the last day) only to a live admin; No always.
     public func offersYes(_ row: ClaimApproverRow) -> Bool {
-        !row.adminOnly || adminLive
+        !row.needsLiveAdmin || adminLive
     }
 
     /// Answer a card (`POST /api/claim-requests/{id}/answer`). A yes that
@@ -1050,16 +1071,16 @@ public final class ClaimModel {
         answerNote = nil
         defer { answering = nil }
         var object: [String: Any] = ["answer": yes ? "yes" : "no"]
-        if yes, row.replacesKey { object["code"] = (code ?? "").trimmingCharacters(in: .whitespaces) }
+        if yes, row.asksForCode { object["code"] = (code ?? "").trimmingCharacters(in: .whitespaces) }
         guard let body = try? JSONSerialization.data(withJSONObject: object) else { return }
         let path = "/api/claim-requests/\(DeviceRegistry.pathEscaped(row.id))/answer"
         let client = shell.container.client
         do {
-            if yes, row.adminOnly {
+            if yes, row.needsLiveAdmin {
                 // Only a live admin may say yes here (never the day's grant
                 // unasked): no session, no yes.
                 guard adminLive else {
-                    answerNote = ClaimStrings.adminOnly
+                    answerNote = row.adminOnly ? ClaimStrings.adminOnly : ClaimStrings.replaceAdminOnly
                     return
                 }
                 _ = try await shell.container.admin.call { headers, server in
@@ -1353,14 +1374,17 @@ public final class ClaimModel {
     /// on this phone opens to sign in. Answers what to say, or nil.
     public func claimAsAdmin(_ offer: ClaimOffer) async -> ClaimOutcome? {
         guard let shell else { return nil }
-        let headers: [String: String]
+        let signed: (headers: [String: String], server: String)
         do {
-            headers = try await shell.container.admin.act { headers, _ in headers }
+            // The block's server too: the session's house, proved by act().
+            signed = try await shell.container.admin.act { headers, server in (headers, server) }
         } catch {
             shell.openSettingsTab("admin-on-phone")
             return nil
         }
-        let out = await claimHere(shell, personID: offer.personID, admin: headers)
+        // The admin's Bearer goes only to the house it belongs to: claimHere
+        // refuses when the active house moved meanwhile (R7F-IOS-ID-2).
+        let out = await claimHere(shell, personID: offer.personID, admin: signed.headers, onlyAt: signed.server)
         if out.ok {
             cardOffer = nil
             shell.showToast(out.message)

@@ -848,6 +848,54 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertEqual(4, shell.owners.deviceOwner(for: server)?.id)
     }
 
+    /// R7F-IOS-ID-4: a phone that was someone's and is now said to be a
+    /// shared screen (a chat read) gets the full refresh, admin ending.
+    func testAnOwnedPhoneTurnedSharedRunsTheFullRefresh() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let epoch = shell.rebuildEpoch
+        shell.sharedScreenAnswered(true, for: server)
+        let done = await awayEventually { shell.rebuildEpoch == epoch + 1 && shell.clearingText == nil }
+        XCTAssertTrue(done, "a shared-screen answer on an owned phone ran no full refresh")
+        // Said again: nothing more.
+        shell.sharedScreenAnswered(true, for: server)
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertEqual(epoch + 1, shell.rebuildEpoch)
+    }
+
+    /// R7F-IOS-ID-4: a registration that moves the owner while our claim is
+    /// behind the blocking screen marks it, so a refused claim still
+    /// refreshes.
+    func testARegistrationMoveDuringAClaimIsKeptForItsEnd() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        house.registerAnswer = #"{"device_id":"ios-1","name":"iPhone","owner_person_id":4,"owner_person_name":"Sam","shared_screen":false,"device_key_ok":true}"#
+        let epoch = shell.rebuildEpoch
+        XCTAssertTrue(shell.beginOwnerChange(to: nil))
+        await shell.register()
+        XCTAssertEqual(epoch, shell.rebuildEpoch, "no second refresh beside the claim's")
+        await shell.finishOwnerChange(changed: false, registerAgain: false)
+        XCTAssertEqual(epoch + 1, shell.rebuildEpoch, "the house's move was lost when the claim was refused")
+    }
+
+    /// R7F-IOS-ID-5: deleting the on-phone chats that leaves some behind says so.
+    func testAFailedDeleteOfPhoneChatsIsSaid() async throws {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("phone-chats-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("a.json"))
+        // A folder nothing can be removed from.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        shell.phoneChats = AssistantConversationStore(directory: dir)
+        shell.deletePhoneChats()
+        XCTAssertEqual(ShellStrings.someChatsNotDeleted, shell.toast?.text)
+    }
+
     // MARK: - what an owner change ends
 
     /// Owner decision: an owner change ends the admin sign-in, the day's

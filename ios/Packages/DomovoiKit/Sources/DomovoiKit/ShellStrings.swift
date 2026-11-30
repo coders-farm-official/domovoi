@@ -468,6 +468,8 @@ public enum ShellStrings {
     // (`device_key_ok: false`, core-0131). The phone keeps its id and key and
     // says so; only the person may start fresh. The same words as Android.
     public static let needsAdminToReconnect = "This phone needs an admin to reconnect it to its chats."
+    /// Deleting the on-phone chats left some behind (R7F-IOS-ID-5).
+    public static let someChatsNotDeleted = "Some chats couldn't be deleted."
     public static let startFreshOnThisPhone = "Start fresh on this phone"
     public static let startFreshConfirm = "Private chats on this phone will be out of reach. Start fresh?"
     public static let startFresh = "Start fresh"

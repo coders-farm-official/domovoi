@@ -438,6 +438,13 @@ public final class AwayModel {
         return keys.enrolment(for: server()) != nil
     }
 
+    /// An unsigned status said this phone isn't enrolled there any more; the
+    /// keys are kept (R7F-IOS-ID-1). Settings offers "Set up again".
+    public var maybeLapsed: Bool {
+        _ = keysTick
+        return enrolled && keys.maybeLapsed(server())
+    }
+
     /// The house said this phone isn't enrolled any more.
     public var lapsed: Bool {
         _ = keysTick
@@ -514,6 +521,20 @@ public final class AwayModel {
         _ = await enrol(at: at)
     }
 
+    /// "Set up again", after an unsigned "not enrolled" (R7F-IOS-ID-1): the
+    /// person's choice, so the kept keys go now and new ones are enrolled.
+    public func setUpAgainHere() async {
+        guard !busy else { return }
+        let at = server()
+        guard !ServerCredentials.isBlank(at), atHome else { return }
+        busy = true
+        line = nil
+        defer { busy = false }
+        keys.wipe(server: at)
+        keysMoved()
+        _ = await enrol(at: at)
+    }
+
     /// One enrolment at `at`, kept only once the house's signed answer has
     /// checked out (``AwayEnrolApi/enrollment(server:)``) and nothing wiped
     /// the keys while it was on its way. True when it was kept.
@@ -575,7 +596,7 @@ public final class AwayModel {
             // reached, nothing happened: the keys stay, and that is said.
             switch await controller.leave() {
             case .left:
-                keys.wipe(server: at)
+                if !keys.wipe(server: at) { line = AwayStrings.keysNotRemoved }
                 keys.clearRecheck()
                 keysMoved()
             case .kept:
@@ -588,7 +609,7 @@ public final class AwayModel {
         } catch {
             line = error == .lanOnly ? AwayStrings.homeNetworkOnly : nil
         }
-        keys.wipe(server: at)
+        if !keys.wipe(server: at) { line = AwayStrings.keysNotRemoved }
         keysMoved()
     }
 
@@ -609,7 +630,7 @@ public final class AwayModel {
     /// house answering late or not at all changes nothing here.
     public func forgetKeysThenPart(_ server: String, timeout: Double = AwayModel.quickPartingTimeout) async {
         let held = keys.enrolment(for: server) != nil
-        keys.wipe(server: server)
+        if !keys.wipe(server: server) { line = AwayStrings.keysNotRemoved }
         keysMoved()
         guard held else { return }
         try? await api.unenroll(onlyTo: server, timeout: timeout)
@@ -641,10 +662,17 @@ public final class AwayModel {
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
             keys.clearRecheck()
-            if s.enrolled { keys.noteState(s.state, server: at) }
+            if s.enrolled {
+                keys.noteState(s.state, server: at)
+                keys.clearMaybeLapsed()
+            }
             controller.noteSecondsLeft(s.enrolled && s.gettingReady ? s.secondsLeft : nil)
             if !s.enrolled && keys.enrolment(for: at) != nil {
-                keys.markLapsed(at)
+                // Unsigned: the house signs nothing for an unenrolled phone,
+                // so this answer can't be believed enough to destroy the
+                // keys (R7F-IOS-ID-1). Noted and said; the person's "Set up
+                // again" or "Turn off" decides.
+                keys.markMaybeLapsed(at)
                 keysMoved()
             }
             line = statusLine(s)
@@ -707,7 +735,10 @@ public final class AwayModel {
         case "away_off": return AwayStrings.awayOff
         case "internet_off": return AwayStrings.internetOff
         default:
-            if !s.enrolled { return lapsed ? AwayStrings.notSetUpAnyMore : nil }
+            if !s.enrolled {
+                if maybeLapsed { return AwayStrings.mayNotBeSetUp }
+                return lapsed ? AwayStrings.notSetUpAnyMore : nil
+            }
             // Anything but `ready` is "getting ready" (B1): `starting`,
             // `publishing` and any state a later house adds.
             return s.gettingReady ? AwayStrings.gettingReady : (engineAvailable ? nil : AwayStrings.engineMissing)
