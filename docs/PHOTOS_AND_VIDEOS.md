@@ -32,15 +32,19 @@ descriptions and summaries need them on.
 An admin turns on **Understand photos and videos** in Settings → Chat & AI →
 Photos and videos. A new install starts with it on; a house that upgraded
 from 1.4.x starts with it off until an admin turns it on. The same card
-shows progress (done, left, failed), an estimate in nights, and has
+shows progress (done, left, failed), how many are waiting and when they
+are done, an estimate in nights, the folders it looks in, and has
 **Pause**, **Run now**, **Rescan** (all three for an admin) and a list of
-excluded folders.
+excluded folders. It says "Up to date" only when nothing is left.
 
 Descriptions need the house's own vision model. If the vision model is an
 Ollama cloud model, or the model server is not on your network, Domovoi
 skips that part rather than sending your photos out.
 
-Until something has been looked at, the Photos page says so. While a
+The Photos page lists every photo and video Domovoi has found straight
+away, newest first, before any has been looked at; a tile not looked at
+yet says so, and a line on top says how many are done. Descriptions,
+places, people and search by what is in them fill in as it goes. While a
 backlog is left, Home shows a small chip, "Understanding your photos: 3,210
 of 20,000", that opens the same card.
 
@@ -59,7 +63,11 @@ already worked out there.
   only after 10 minutes with nobody talking to Domovoi, resting as long as
   each item took. A photo uploaded from a phone is searchable within
   minutes; an old library is never worked through in the daytime.
-- **Run now** ignores the night window until the backlog is done.
+- **Run now** ignores the night window until the backlog is done. It
+  starts within a few seconds (the card says "Starting soon" until it
+  does), with the same limits as at night: it pauses for voice, waits for
+  memory, reads at most 20 MB a second and runs its helpers at the lowest
+  priority.
 - **Voice always comes first.** Every step pauses the moment someone speaks
   to Domovoi and carries on afterwards. It waits for enough free memory
   before using the picture model, reads files slowly (at most 20 MB a
@@ -97,7 +105,8 @@ More frames find more detail in a long video and cost more time.
   search box. Open one to see what it might show, its tags, the text found
   in it and its date. A video found by a moment opens at that moment.
 - **Details** (the dashboard; the phone apps later): tap a photo, or a
-  video's **Info** button on its tile or in the player, for everything
+  video's **Info** button on its tile (on the Photos and Videos pages) or
+  in the player, for everything
   Domovoi worked out about the file: its name, folder, size and date, the
   place (with locations on), the people in it (with faces on; never on a
   shared screen, and a hidden group's faces only for an admin), whether it

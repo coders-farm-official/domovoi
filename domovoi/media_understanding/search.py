@@ -482,6 +482,9 @@ def hit(r: Any) -> dict[str, Any]:
         "name": r["rel_path"].rsplit("/", 1)[-1],
         "kind": r["kind"],
         "analysed": r["state"] == "done",
+        # pending | running | done | failed | skipped: the Photos grid's
+        # "not looked at yet" on a tile.
+        "state": r["state"],
         "taken_at": taken.isoformat() if taken is not None else None,
         "date_from": "photo" if r["taken_at"] is not None else "file",
         "might_show": (r["caption"] or None),

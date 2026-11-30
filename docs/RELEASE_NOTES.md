@@ -155,6 +155,20 @@ a way that would otherwise get reported as a bug.
   update with Domovoi, so the Plugins page no longer offers a zip or
   GitHub upgrade for these two. Nothing to do; no core migration.
 
+## 1.5.0 (unreleased) — Photos and videos on first use
+
+- **What changed.** Media ▸ Photos lists every photo and video the house
+  has found straight away, newest first, before any has been looked at;
+  a tile not looked at yet says so, and a line on top says how many are
+  done. Settings → Chat & AI → Photos and videos says how many are waiting
+  and when they are done ("Up to date" only when nothing is left), says
+  "Starting soon" after **Run now** until the work begins, and lists the
+  folders it looks in. Media ▸ Videos has an **Info** button on each tile
+  and in the player.
+- **What to know.** Nothing to do; no migration. `/api/media/search`
+  items carry `state`, and `GET /api/media/items/details?library_id=&path=`
+  answers a file's details by its path.
+
 ## 1.5.0 (unreleased) — Fixes from the code scan
 
 - **What changed.** GitHub's code scanning (CodeQL) flagged these; each

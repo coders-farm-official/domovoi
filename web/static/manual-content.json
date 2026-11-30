@@ -3543,11 +3543,11 @@
        "only": "app"
       },
       {
-       "text": "[Photos](route:photos) shows every photo and video, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". A video found by a moment opens there. A description reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos); until it has looked at some, Photos says so.",
+       "text": "[Photos](route:photos) shows every photo and video, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". A video found by a moment opens there. A description reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos). Photos lists them all straight away; a tile it hasn't looked at yet says so, and descriptions, places and people fill in as it goes.",
        "only": "dashboard"
       },
       {
-       "text": "Tap a photo, or a video's **Info** button (on its tile or in the player), for everything Domovoi knows about it: the file's name, folder and size, when it was taken, the place (with **Use photo locations** on), the people in it (with **Recognize faces** on, not on a shared screen), whether it has been looked at yet and with which model, and for a video what its frames might show, what is said in it and a summary. Tap a time to play the video from there.",
+       "text": "Tap a photo, or a video's **Info** button (on its tile in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's name, folder and size, when it was taken, the place (with **Use photo locations** on), the people in it (with **Recognize faces** on, not on a shared screen), whether it has been looked at yet and with which model, and for a video what its frames might show, what is said in it and a summary. Tap a time to play the video from there.",
        "only": "dashboard"
       },
       {

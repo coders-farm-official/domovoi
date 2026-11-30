@@ -1379,10 +1379,11 @@ Podcasts, Audiobooks, and plugged-in drives.
   there. A description reads "Might show: …": it's a computer's guess,
   sometimes wrong. Domovoi looks at your photos on this server, at night,
   once **Understand photos and videos** is on in
-  [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos);
-  until it has looked at some, Photos says so.
+  [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos).
+  Photos lists them all straight away; a tile it hasn't looked at yet
+  says so, and descriptions, places and people fill in as it goes.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
-  or in the player), for everything Domovoi knows about it: the file's
+  in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo
   locations** on), the people in it (with **Recognize faces** on, not on
   a shared screen), whether it has been looked at yet and with which
