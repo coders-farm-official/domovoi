@@ -88,6 +88,31 @@ final class MediaGuardTests: XCTestCase {
         XCTAssertNoThrow(try open("Volumes/Real/Domovoi"))
     }
 
+    func testTheRootAndTheFoldersAboveItAreOnlyRootsOrTheSetupAccounts() throws {
+        let rootURL = at("Users/Shared/Domovoi")
+        try fm.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        func mode(_ u: URL) -> mode_t { var st = stat(); lstat(u.path, &st); return st.st_mode & 0o7777 }
+        // A root that isn't the Setup account's (nor root's).
+        XCTAssertThrowsError(try open("Users/Shared/Domovoi", setupUID: getuid() + 1)) { XCTAssertTrue("\($0)".contains("belongs to another account"), "\($0)") }
+        XCTAssertNoThrow(try open("Users/Shared/Domovoi", setupUID: getuid()))
+        // A root other accounts can change.
+        chmod(rootURL.path, 0o775)
+        XCTAssertThrowsError(try open("Users/Shared/Domovoi", setupUID: getuid())) { XCTAssertTrue("\($0)".contains("can be changed by the Mac's other accounts"), "\($0)") }
+        // ... unless it is one an earlier Setup made: closed first, then fine.
+        var notes: [String] = []
+        XCTAssertNoThrow(try MediaGuard.open(root: rootURL.path, kinds: kinds, layout: layout, setupUID: getuid(), closeRoot: true,
+                                             log: { notes.append($0) }, make: nil))
+        XCTAssertEqual(mode(rootURL), 0o755)
+        XCTAssertTrue(notes.contains { $0.contains("no longer writable") }, "\(notes)")
+        // A folder above it that anyone can change: refused...
+        chmod(at("Users/Shared").path, 0o777)
+        XCTAssertThrowsError(try open("Users/Shared/Domovoi", setupUID: getuid())) { XCTAssertTrue("\($0)".contains("a folder on the way"), "\($0)") }
+        // ... unless it is sticky and the next name is the account's, as /Users/Shared is.
+        chmod(at("Users/Shared").path, 0o1777)
+        XCTAssertNoThrow(try open("Users/Shared/Domovoi", setupUID: getuid()))
+        chmod(at("Users/Shared").path, 0o755)
+    }
+
     func testARootInAnotherAccountsHomeIsRefused() throws {
         try fm.createDirectory(at: at("Users/bob/Media"), withIntermediateDirectories: true)
         // The home (and the root) are this test's account's.
@@ -192,6 +217,14 @@ extension InstallerTests {
         XCTAssertThrowsError(try installer(try options()).run())
         XCTAssertNil(fileOps.acls[videos.path])
         XCTAssertEqual(try String(contentsOf: l.renderedVMConfig, encoding: .utf8), yaml, "the VM's settings were not rewritten")
+
+        // An older Setup's 0775 root is closed even when a kind folder is
+        // then refused (delta item 4): before the kind folders are opened.
+        chmod(l.defaultMediaRoot.path, 0o775)
+        XCTAssertThrowsError(try installer(try options()).run())
+        XCTAssertEqual(mode(l.defaultMediaRoot), 0o755)
+        // The Setup account was recorded for the repairs, which run without it.
+        XCTAssertEqual(try RecordStore.load(l.installRecord)?.mediaOwnerUID, Int(getuid()))
     }
 
     func testTheSpeechModelIsFetchedIntoTheCacheAndCopiedInByTheRoleAccount() throws {

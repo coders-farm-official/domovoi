@@ -22,6 +22,15 @@ import Foundation
 ///   account that owns the root); each kind folder is opened the same way
 ///   below the root's descriptor and must belong to root, the account that
 ///   ran Setup or the root's owner;
+/// - system install, on the open descriptors (security review delta,
+///   item 1: Lima resolves each mount's path again at every VM start, so
+///   nothing on the way may be another account's to change): the root must
+///   belong to root or the trusted account (the one that ran Setup; on a
+///   repair the one recorded then) and not be writable by group or others;
+///   each folder above it must belong to root or that account and not be
+///   writable by group or others, or be sticky with the next name owned by
+///   root or that account (/Users/Shared); a volume that ignores ownership
+///   is refused (anyone can change anything on it);
 /// - what root then changes (owner, mode, the access entry) is changed on
 ///   the open descriptors, never by path, and Lima's mounts are rendered
 ///   only from folders that passed.
@@ -86,10 +95,14 @@ public enum MediaGuard {
 
     /// Opens the media root and its kind folders with no link anywhere on
     /// the way (see above). `make`: called with each missing folder's path
-    /// (and whether it is the root or a kind folder, not a parent) just
-    /// before it is made with mkdirat below its parent's descriptor, 0755
+    /// (and whether it is the root or a kind folder, not a parent) once this
+    /// call has made it with mkdirat below its parent's descriptor, 0755
     /// (the umask applies); nil: a missing folder is an error.
+    /// `closeRoot`: the root is one an earlier Setup made: a group- or
+    /// world-writable mode on it (an older Setup's 0775) is closed as soon
+    /// as it is open, before anything else is checked (`log` says so).
     public static func open(root: String, kinds: [MediaMount], layout: Layout, setupUID: uid_t?,
+                            closeRoot: Bool = false, log: (String) -> Void = { _ in },
                             make: ((_ path: String, _ isMedia: Bool) throws -> Void)?) throws -> Opened {
         if layout.mode == .system, let why = pathProblem(root, layout: layout) { throw HelperError(why) }
         guard let rel = relative(root, layout: layout) else { throw HelperError("\(root) is not inside \(layout.root.path)") }
@@ -101,8 +114,13 @@ public enum MediaGuard {
         var path = layout.root.path == "/" ? "" : layout.root.path
         var homeOwner: uid_t?
         var rootMade = false
+        // The folders on the way, for the system install's rules below.
+        var above: [(path: String, st: stat)] = []
         for (i, c) in rel.enumerated() {
             guard c != ".", c != ".." else { close(cur); throw HelperError("\(root): no . or .. in the media folder's path") }
+            var dst = stat()
+            guard fstat(cur, &dst) == 0 else { close(cur); throw HelperError("can't look at \(path.isEmpty ? "/" : path)") }
+            above.append((path.isEmpty ? "/" : path, dst))
             path += "/" + c
             let last = i == rel.count - 1
             let next: (fd: Int32, made: Bool)
@@ -118,11 +136,28 @@ public enum MediaGuard {
         }
         var rst = stat()
         guard fstat(cur, &rst) == 0 else { close(cur); throw HelperError("can't look at \(root)") }
+        // An earlier Setup's root: closed first (delta item 4), so a kind
+        // folder refused below doesn't leave it open to other accounts.
+        if closeRoot, layout.mode == .system, rst.st_mode & 0o022 != 0 {
+            if fchmod(cur, rst.st_mode & 0o7755) == 0 {
+                log("the media folder \(path) is no longer writable by the Mac's other accounts (its kind folders still are)")
+                rst.st_mode &= 0o7755
+            } else {
+                log("note: the media folder \(path) couldn't be closed to the Mac's other accounts: \(String(cString: strerror(errno)))")
+            }
+        }
         if let home = homeOwner {
             let who = setupUID ?? rst.st_uid
             guard home == who else {
                 close(cur)
                 throw HelperError("\(root) is inside another account's home folder: Domovoi won't share it (choose a folder in /Users/Shared or in your own home folder)")
+            }
+        }
+        if layout.mode == .system {
+            let trusted = setupUID ?? rst.st_uid
+            if let why = ownershipProblem(root: path, rootStat: rst, above: above, trusted: trusted, rootFD: cur) {
+                close(cur)
+                throw HelperError(why)
             }
         }
         let rootFolder = Folder(fd: cur, path: path.isEmpty ? "/" : path, made: rootMade, mount: nil)
@@ -149,6 +184,30 @@ public enum MediaGuard {
         return Opened(root: rootFolder, kinds: kindFolders)
     }
 
+    /// Why the root, or a folder above it, could be changed by an account
+    /// other than root and `trusted` (see the type's comment), or nil.
+    static func ownershipProblem(root: String, rootStat rst: stat, above: [(path: String, st: stat)], trusted: uid_t, rootFD: Int32) -> String? {
+        let ok: Set<uid_t> = [0, trusted]
+        var fs = statfs()
+        if fstatfs(rootFD, &fs) == 0, fs.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 {
+            return "\(root) is on a drive that ignores ownership, where any account on this Mac can change anything: Domovoi won't share it. Turn off \"Ignore ownership on this volume\" in the drive's Get Info window, or choose another folder."
+        }
+        guard ok.contains(rst.st_uid) else {
+            return "\(root) belongs to another account (UID \(rst.st_uid)), not to root or the account that ran Setup (UID \(trusted)): Domovoi won't share it. Choose a folder of your own."
+        }
+        guard rst.st_mode & 0o022 == 0 else {
+            return "\(root) can be changed by the Mac's other accounts (mode \(String(rst.st_mode & 0o7777, radix: 8))): Domovoi won't share it until only its owner can (chmod go-w \"\(root)\")."
+        }
+        for (i, a) in above.enumerated() {
+            if ok.contains(a.st.st_uid) && a.st.st_mode & 0o022 == 0 { continue }
+            // Sticky (/Users/Shared): only the next name's owner can rename it.
+            let nextOwner = i + 1 < above.count ? above[i + 1].st.st_uid : rst.st_uid
+            if a.st.st_mode & S_ISVTX != 0 && ok.contains(nextOwner) { continue }
+            return "\(a.path), a folder on the way to \(root), can be changed by an account other than root and the one that ran Setup (owner UID \(a.st.st_uid), mode \(String(a.st.st_mode & 0o7777, radix: 8))): Domovoi won't share a folder in it."
+        }
+        return nil
+    }
+
     /// `name` below `dir`, a plain folder (never a link), made when missing
     /// and `make` allows it.
     static func step(_ dir: Int32, _ name: String, _ path: String, isMedia: Bool,
@@ -156,8 +215,12 @@ public enum MediaGuard {
         var made = false
         var fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0, errno == ENOENT, let make {
-            try make(path, isMedia)
-            if mkdirat(dir, name, 0o755) == 0 { made = true } else if errno != EEXIST {
+            if mkdirat(dir, name, 0o755) == 0 {
+                // Recorded only when this call made it: a folder that
+                // appeared meanwhile (EEXIST) is found, not Setup's.
+                made = true
+                try make(path, isMedia)
+            } else if errno != EEXIST {
                 throw HelperError("can't make \(path): \(String(cString: strerror(errno)))")
             }
             fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
