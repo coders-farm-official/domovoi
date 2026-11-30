@@ -54,8 +54,9 @@ class PersonScopeTest {
         )
         for (v in variants) {
             val scope = PersonScope(claimed)
+            val start = scope.generation.value
             assertTrue("$v is not a change", scope.update(v))
-            assertEquals(1L, scope.generation.value)
+            assertEquals(start + 1, scope.generation.value)
         }
     }
 
@@ -63,19 +64,21 @@ class PersonScopeTest {
         // A registration that answers the same owner (every app start).
         var clears = 0
         val scope = PersonScope(claimed)
+        val start = scope.generation.value
         scope.onChange { _, _ -> clears++ }
         assertFalse(scope.update(key()))
         assertEquals(0, clears)
-        assertEquals(0L, scope.generation.value)
+        assertEquals(start, scope.generation.value)
     }
 
     @Test fun clearsRunBeforeTheChangeReturns() {
         val scope = PersonScope(claimed)
         val seen = mutableListOf<String>()
-        scope.onChange { old, new -> seen += "clear ${old.personId}->${new.personId} at ${scope.generation.value}" }
+        val start = scope.generation.value
+        scope.onChange { old, new -> seen += "clear ${old.personId}->${new.personId} at +${scope.generation.value - start}" }
         scope.update(unclaimed)
         seen += "returned"
-        assertEquals(listOf("clear 7->null at 1", "returned"), seen)
+        assertEquals(listOf("clear 7->null at +1", "returned"), seen)
     }
 
     @Test fun aClearThatThrowsDoesNotStopTheOthers() {
@@ -325,10 +328,11 @@ class PersonScopeTest {
         assertFalse("a server switch", PersonScope.personLeft(sam, key(server = "http://192.168.1.30:6369", person = null)))
         assertFalse("a new token", PersonScope.personLeft(sam, key(token = "new")))
         val scope = PersonScope(sam)
+        val start = scope.personObserved
         scope.update(key(token = "new"))
-        assertEquals("Settings stays on a token change", 0L, scope.personObserved)
+        assertEquals("Settings stays on a token change", start, scope.personObserved)
         scope.update(key(token = "new", person = null))
-        assertEquals("Settings is rebuilt on not me", 1L, scope.personObserved)
+        assertEquals("Settings is rebuilt on not me", start + 1, scope.personObserved)
     }
 
     @Test fun theWordsAreTheIphones() {

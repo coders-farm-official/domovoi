@@ -38,7 +38,13 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected
 
+    @Volatile
     private var ws: WebSocket? = null
+
+    /** Bumped for each socket opened, and on stop: a callback from any but
+     *  the latest is ignored. */
+    @Volatile
+    private var socketGen = 0
     private var reconnectJob: Job? = null
     private var delayMs = 1000L
     private var started = false
@@ -67,6 +73,7 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
     fun stop() {
         started = false
         reconnectJob?.cancel()
+        socketGen++
         ws?.cancel()
         ws = null
         _connected.value = false
@@ -82,6 +89,7 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
 
     @Synchronized
     private fun restart() {
+        socketGen++
         ws?.cancel()
         ws = null
         reconnectJob?.cancel()
@@ -95,22 +103,32 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
         return base.replaceFirst("http://", "ws://").replaceFirst("https://", "wss://") + "/ws/state"
     }
 
+    @Synchronized
     private fun connect() {
         val base = prefs.serverUrl.value
         // The identity this socket is opened as: what it hears after a
         // change is the old identity's, and is dropped.
         val asIdentity = prefs.personScope.ticket()
         val url = wsUrl() ?: run { scheduleReconnect(); return }
+        // One socket at a time: the one being replaced is cancelled first,
+        // and every callback below from any socket but the current one is
+        // ignored (a late frame from the old identity's socket included).
+        ws?.cancel()
+        // Which socket this is: compared, not the WebSocket itself, since a
+        // callback may come before newWebSocket's answer is stored in [ws].
+        val gen = ++socketGen
         // The household device token rides on the upgrade request, like it
         // does on every other call (ApiClient.wsRequest).
         ws = api.http.newWebSocket(api.wsRequest(url), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (gen != socketGen) return
                 delayMs = 1000L
                 _connected.value = true
                 webSocket.send("""{"subscribe": []}""")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (gen != socketGen) return
                 if (!prefs.personScope.isCurrent(asIdentity)) return
                 runCatching {
                     val obj = DomovoiJson.parseToJsonElement(text).jsonObject
@@ -119,8 +137,12 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
                 }
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (gen != socketGen) return
+                dropped()
+            }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (gen != socketGen) return
                 // A refused upgrade is the only way this socket hears "pair
                 // first": there is no body to read, just the status.
                 response?.let { api.notePossiblePairingRefusal(it.code, it.message) }

@@ -52,10 +52,11 @@ class OwnerChangeTest {
         assertFalse("a server switch", PersonScope.refreshes(sam, key(s = "http://192.168.1.30:6369", deviceId = "x")))
         // What Settings (and every screen) is rebuilt on.
         val scope = PersonScope(nobody)
+        val start = scope.personObserved
         scope.update(key(person = null, name = "", shared = true))
-        assertEquals(1L, scope.personObserved)
+        assertEquals(start + 1, scope.personObserved)
         scope.update(key(person = null, name = "", shared = true, deviceId = "android-0123456789ab"))
-        assertEquals(2L, scope.personObserved)
+        assertEquals(start + 2, scope.personObserved)
     }
 
     @Test fun aRegistrationAnswerThatMarksSharedAndDropsThePersonKeepsTheScreenUpUntilBothAreDone() = runBlocking {
@@ -180,7 +181,14 @@ class OwnerChangeTest {
         assertTrue(body.contains("app.ownerFrames.claimStarted()"))
         assertTrue(body.contains("app.claimEnded(refused = out?.ok != true)"))
         val app = repoFile("android/app/src/main/java/com/domovoi/app/AppContainer.kt").readText()
-        assertTrue(app.contains("ownerFrames.frame() && !com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.payload, held)"))
+        val frames = app.substringAfter("ownerChangedForThisDevice(ev.type").substringBefore("\n        }\n")
+        assertTrue(frames.contains("if (!ownerFrames.frame()) return@collect"))
+        // Item 9 (Core's rule): the held owner named again re-reads (no cover,
+        // no registration); anything else re-reads and asks again, retried.
+        val invalidate = frames.indexOf("prefs.personScope.invalidate()")
+        val ask = frames.indexOf("if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.payload, held)) askWhoseAgain()")
+        assertTrue(invalidate in 0 until ask)
+        assertTrue(app.substringAfter("private fun askWhoseAgain()").contains("withRetries(com.domovoi.app.net.OWNER_ASK_RETRY_MS)"))
     }
 
     // ── 4. "Forget the token" lets go first ─────────────────────────────

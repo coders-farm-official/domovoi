@@ -71,7 +71,7 @@ internal data class ClaimOutcome(val ok: Boolean, val message: String, val refus
  * active server. What it says is the SERVER's answer: whose the phone is
  * now, or the server's own sentence for a refusal.
  */
-internal suspend fun claimHere(app: AppContainer, personId: Long?): ClaimOutcome {
+internal suspend fun claimHere(app: AppContainer, personId: Long?, deleteChats: Boolean = false): ClaimOutcome {
     val server = ServerCredentials.normalize(app.prefs.serverUrl.value)
     // The phone stops being someone's ("not me", or someone else's now): the
     // blocking refresh goes up first, and comes down once everything is
@@ -84,7 +84,14 @@ internal suspend fun claimHere(app: AppContainer, personId: Long?): ClaimOutcome
     var out: ClaimOutcome? = null
     try {
         out = if (before != null && before.id != personId) {
-            app.refreshForPerson(before.name) { claimNow(app, server, personId) }
+            app.refreshForPerson(before.name) {
+                claimNow(app, server, personId).also {
+                    // The person here answered "Delete" to the on-phone chats
+                    // question: they go once the change is taken, behind the
+                    // blocking screen (never when it is refused).
+                    if (it.ok && deleteChats) app.deletePhoneChats()
+                }
+            }
         } else {
             claimNow(app, server, personId)
         }
@@ -118,21 +125,6 @@ internal fun notMeWarning(name: String): String {
     val who = name.ifBlank { "this person" }
     return "This phone will stop being $who's. $who's private chats and other personal things will be hidden on it " +
         "until $who claims it again. Continue?"
-}
-
-/** The warning before "not me" (and before choosing nobody in Settings →
- *  Phones & browsers): [name] is whose the phone is now. */
-@Composable
-internal fun NotMeConfirm(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    com.domovoi.app.ui.components.ConfirmDialog(
-        title = NOT_ME_TITLE,
-        body = notMeWarning(name),
-        confirmLabel = NOT_ME_CONTINUE,
-        dismissLabel = NOT_ME_CANCEL,
-        destructive = true,
-        onConfirm = onConfirm,
-        onDismiss = onDismiss,
-    )
 }
 
 internal fun openInBrowser(context: Context, url: String?): Boolean =
@@ -172,18 +164,30 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
     // Unpaired, a claim would only be refused: no button (no misleading controls).
     val paired = !deviceToken.isNullOrBlank()
 
-    var askNotMe by remember(person.id) { mutableStateOf(false) }
+    /** A change away from the person whose phone this is, waiting on the
+     *  warning (and the on-phone chats question): OwnerChange.kt. */
+    var ask by remember(person.id) { mutableStateOf<OwnerChangeRequest?>(null) }
 
-    fun press(pid: Long?) {
+    fun press(pid: Long?, deleteChats: Boolean = false) {
         busy = true
         refused = null
         // In the app's scope: a claim that changes whose the phone is
         // rebuilds this screen behind the blocking refresh.
         app.scope.launch {
-            val out = claimHere(app, pid)
+            val out = claimHere(app, pid, deleteChats)
             busy = false
             if (out.ok) toast(out.message) else refused = out
             if (out.ok || out.refusal == ClaimRefusal.Gone || out.refusal == ClaimRefusal.TakenByAnother) onPeopleChanged()
+        }
+    }
+
+    /** Every change away from a person is warned; a first claim is not. */
+    fun change(pid: Long?, toName: String?) {
+        val from = owner
+        if (from != null && ownerChangeWarned(from, pid)) {
+            ask = OwnerChangeRequest(from.name, toName) { delete -> press(pid, delete) }
+        } else {
+            press(pid)
         }
     }
 
@@ -195,22 +199,20 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
         if (paired && block.action != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 when (block.action) {
-                    PhoneAction.NotMe -> OutlinedButton(enabled = !busy, onClick = { askNotMe = true }) { Text("not me") }
-                    PhoneAction.ItsTheirsInstead -> OutlinedButton(enabled = !busy, onClick = { press(person.id) }) {
+                    PhoneAction.NotMe -> OutlinedButton(enabled = !busy, onClick = { change(null, null) }) { Text("not me") }
+                    PhoneAction.ItsTheirsInstead -> OutlinedButton(enabled = !busy, onClick = { change(person.id, person.name) }) {
                         Text("it’s ${person.name}’s instead")
                     }
                     PhoneAction.ThisIsMe -> Button(
                         enabled = !busy,
-                        onClick = { press(person.id) },
+                        onClick = { change(person.id, person.name) },
                         modifier = Modifier.semantics { contentDescription = "this is me: this phone is ${person.name}’s" },
                     ) { Text("this is me") }
                 }
             }
         }
         Text(block.small, style = MaterialTheme.typography.labelSmall, color = Domovoi.colors.fgMuted)
-        if (askNotMe) {
-            NotMeConfirm(owner?.name ?: person.name, onConfirm = { press(null) }, onDismiss = { askNotMe = false })
-        }
+        ask?.let { OwnerChangeDialogs(it) { ask = null } }
         refused?.let { r ->
             Text(r.message, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.err)
             // An admin's yes (another phone has them, or this phone can't
@@ -237,6 +239,8 @@ internal fun ListeningHistorySection(person: Person) {
     var ask by remember(person.id) { mutableStateOf<ClearCheck?>(null) }
     var busy by remember(person.id) { mutableStateOf(false) }
     var refusedText by remember(person.id) { mutableStateOf<String?>(null) }
+    /** "this is me" on someone else's phone: warned like "not me". */
+    var ownerAsk by remember(person.id) { mutableStateOf<OwnerChangeRequest?>(null) }
     val data = summary.data
     val count = data?.countFor(person.id) ?: 0
 
@@ -330,9 +334,17 @@ internal fun ListeningHistorySection(person: Person) {
                     if (ClearOffer.ThisIsMe in a.offers) {
                         TextButton(onClick = {
                             ask = null
-                            app.scope.launch {
-                                val out = claimHere(app, person.id)
-                                toast(out.message)
+                            fun claim(delete: Boolean) {
+                                app.scope.launch {
+                                    val out = claimHere(app, person.id, delete)
+                                    toast(out.message)
+                                }
+                            }
+                            val from = owner
+                            if (from != null && ownerChangeWarned(from, person.id)) {
+                                ownerAsk = OwnerChangeRequest(from.name, person.name) { delete -> claim(delete) }
+                            } else {
+                                claim(false)
                             }
                         }) { Text("this is me", color = Domovoi.colors.brand) }
                     }
@@ -341,4 +353,5 @@ internal fun ListeningHistorySection(person: Person) {
             dismissButton = { TextButton(onClick = { ask = null }) { Text("cancel", color = Domovoi.colors.fgMuted) } },
         )
     }
+    ownerAsk?.let { OwnerChangeDialogs(it) { ownerAsk = null } }
 }

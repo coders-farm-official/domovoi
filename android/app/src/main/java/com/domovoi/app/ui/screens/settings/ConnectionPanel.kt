@@ -83,7 +83,8 @@ internal fun ConnectionPanel() {
     val owner = deviceOwners[ServerCredentials.normalize(serverUrl)]
     val sharedHere = ServerCredentials.sharedAnswerFor(sharedAnswers, serverUrl) == true
     var claiming by remember { mutableStateOf(false) }
-    var notMeFor by remember { mutableStateOf<(() -> Unit)?>(null) }
+    /** A change away from the phone's person, waiting on the warning. */
+    var ownerAsk by remember { mutableStateOf<com.domovoi.app.ui.screens.people.OwnerChangeRequest?>(null) }
     val connected by app.bus.connected.collectAsState()
     val deviceToken by app.prefs.deviceToken.collectAsState()
     val trusted by app.prefs.trustedServers.collectAsState()
@@ -377,30 +378,31 @@ internal fun ConnectionPanel() {
                         label = { it?.name ?: "nobody in particular" },
                         enabled = !claiming,
                         onSelect = { person ->
-                            fun claim() {
+                            fun claim(deleteChats: Boolean) {
                                 claiming = true
                                 // In the app's scope: a change of whose the phone is
                                 // rebuilds this screen behind the blocking refresh.
                                 app.scope.launch {
                                     // The toast says the server's answer, not the pick.
-                                    val out = com.domovoi.app.ui.screens.people.claimHere(app, person?.id)
+                                    val out = com.domovoi.app.ui.screens.people.claimHere(app, person?.id, deleteChats)
                                     claiming = false
                                     toast(out.message)
                                 }
                             }
-                            // "Nobody in particular" on a phone that is someone's
-                            // is "not me": warned first (core-0133).
-                            if (person == null && owner != null) notMeFor = { claim() } else claim()
+                            // Away from the person whose phone this is (someone
+                            // else, or nobody in particular): warned first, with
+                            // the on-phone chats question (people/OwnerChange.kt).
+                            // A first claim on a nobody's phone is not.
+                            val from = owner
+                            if (from != null && com.domovoi.app.ui.screens.people.ownerChangeWarned(from, person?.id)) {
+                                ownerAsk = com.domovoi.app.ui.screens.people.OwnerChangeRequest(from.name, person?.name) { delete -> claim(delete) }
+                            } else {
+                                claim(false)
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    notMeFor?.let { go ->
-                        com.domovoi.app.ui.screens.people.NotMeConfirm(
-                            owner?.name ?: selectedOwner?.name.orEmpty(),
-                            onConfirm = go,
-                            onDismiss = { notMeFor = null },
-                        )
-                    }
+                    ownerAsk?.let { com.domovoi.app.ui.screens.people.OwnerChangeDialogs(it) { ownerAsk = null } }
                 }
             }
         }

@@ -85,6 +85,9 @@ fun apiErrorMessage(status: Int, reason: String, body: String): String =
  * "{status} {reason}: {body}" message; only a real transport failure is blamed
  * on the connection.
  */
+/** What a read dropped by a change of identity says ([failureText]). */
+const val IDENTITY_CHANGED_TEXT = "This phone's sign-in changed. Reading again."
+
 fun failureText(action: String, e: Throwable): String {
     val detail = e.message?.trim()?.takeIf { it.isNotEmpty() }
     return when {
@@ -101,6 +104,9 @@ fun failureText(action: String, e: Throwable): String {
         // asking us to wait, and an address that has not proved it is the
         // Domovoi we paired with, each say so in their own message (found
         // 2026-10-29 while porting this layer to iOS).
+        // A read dropped because who the phone is changed while it loaded
+        // (net/PersonScope.kt): not a failure, the screen reads again.
+        e is IdentityChangedException -> IDENTITY_CHANGED_TEXT
         e is TokenThrottledException -> "$action failed: ${detail ?: "waiting before the next try"}"
         e is ServerIdentityException -> "$action failed: ${detail ?: "the server has not proved who it is"}"
         e is IOException -> "$action failed (offline?)"

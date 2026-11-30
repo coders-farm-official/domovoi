@@ -578,8 +578,9 @@ internal fun ConversationPane(
         }
     // A create the server refused with a code (ChatPrivacy.kt): a shared
     // screen it now is (the chip and switch follow), or a key it doesn't
-    // know (register again, which starts over if the key is lost). True
-    // when [e] was one of those.
+    // know (register again: a key lost keeps the id and key and says the
+    // phone needs an admin, net/DeviceRegistry.kt; it never starts over by
+    // itself). True when [e] was one of those.
     fun createRefused(e: Throwable): Boolean {
         when (chatRefusal(e)) {
             ChatRefusal.SharedScreen -> {

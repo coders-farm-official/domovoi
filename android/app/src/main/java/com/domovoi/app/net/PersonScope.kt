@@ -98,18 +98,22 @@ class PersonScope(initial: Key = Key.NONE, private val log: (String) -> Unit = {
     var key: Key = initial
         private set
 
-    private val _generation = MutableStateFlow(0L)
+    /** Both counters start from a number drawn once per process, never 0:
+     *  state saved by one process (a screen's saved instance, say) can't
+     *  be restored into another identity that happens to be at the same
+     *  generation. */
+    private val _generation = MutableStateFlow(PROCESS_START)
 
     /** Bumped on every identity change; the latest value, from any thread. */
     val generation: StateFlow<Long> = _generation
 
-    private val observedCell = mutableLongStateOf(0L)
+    private val observedCell = mutableLongStateOf(PROCESS_START)
 
     /** [generation] as Compose state: a composable that reads it is
      *  recomposed in the frame after a change. */
     val observed: Long get() = observedCell.longValue
 
-    private val personCell = mutableLongStateOf(0L)
+    private val personCell = mutableLongStateOf(PROCESS_START)
 
     /** Bumped only when the phone stops being a person's on the same
      *  server ([personLeft]: "not me", or someone else's now), as Compose
@@ -130,9 +134,19 @@ class PersonScope(initial: Key = Key.NONE, private val log: (String) -> Unit = {
      * The identity is [next] now. Returns true when it changed (and
      * everything above happened), false when it is the same one.
      */
-    fun update(next: Key): Boolean {
+    fun update(next: Key): Boolean = update { next }
+
+    /**
+     * [update] with the identity read by [read] INSIDE the lock that compares
+     * and swaps it: two writers on two threads can't each read, then land
+     * the older identity last. [read] must take no lock of its own that a
+     * writer may hold while it calls this. The clears run outside the lock.
+     */
+    fun update(read: () -> Key): Boolean {
         val old: Key
+        val next: Key
         synchronized(this) {
+            next = read()
             if (next == key) return false
             old = key
             key = next
@@ -151,7 +165,33 @@ class PersonScope(initial: Key = Key.NONE, private val log: (String) -> Unit = {
         return true
     }
 
+    /**
+     * The identity is the same, but what was read for it may not be (the
+     * house said whose this phone is changed, and asking it again takes a
+     * moment): [generation] moves and every clear runs with the key as it
+     * is, so the screens read again. No blocking refresh (old == new).
+     */
+    fun invalidate() {
+        val now: Key
+        synchronized(this) {
+            now = key
+            _generation.value = _generation.value + 1
+        }
+        log("identity unchanged; per-person data read again")
+        for (clear in clears) {
+            try {
+                clear(now, now)
+            } catch (e: Exception) {
+                log("a clear failed: ${e.javaClass.simpleName}")
+            }
+        }
+        observedCell.longValue = _generation.value
+    }
+
     companion object {
+        /** Where this process's counters start ([generation]). */
+        internal val PROCESS_START: Long = (java.security.SecureRandom().nextLong() ushr 2) + 1
+
         /** The phone stopped being a person's on the server it stays on:
          *  "not me", or claimed as (or set by an admin to) someone else, or
          *  released by the house. A first claim on a phone that was nobody's

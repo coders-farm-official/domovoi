@@ -469,7 +469,7 @@ class Prefs(
             }
         }
         // Who the phone is at start: nothing is cached yet, nothing to clear.
-        personScope.update(identityNow())
+        personScope.update { identityNow() }
     }
 
     // ── Who the requests are made as (net/PersonScope.kt) ─────────────
@@ -498,7 +498,9 @@ class Prefs(
      * this returns (net/PersonScope.kt); otherwise nothing happens.
      */
     fun identityTouched() {
-        personScope.update(identityNow())
+        // Read inside the scope's lock: two writers can't each read, then
+        // land the older identity last.
+        personScope.update { identityNow() }
     }
 
     /**
@@ -990,6 +992,12 @@ class Prefs(
     @Synchronized
     override fun startOverAt(server: String): String {
         val clean = ServerCredentials.normalize(server)
+        if (clean.isNotBlank()) {
+            // The old device's away keys, owner and claim key belong to the
+            // old id: they go before the id changes.
+            forgetAway(clean)
+            rememberDeviceOwner(clean, null, null)
+        }
         rememberDeviceKey(clean, null)
         val id = newDeviceId()
         if (clean.isBlank()) return id
@@ -1046,11 +1054,16 @@ class Prefs(
     override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return false
+        // An enrolment that lands after the token went (an unpair, a forget)
+        // is not kept: the away keys belong to a paired phone.
+        if (e != null && ServerCredentials.tokenFor(deviceTokens, clean) == null) return false
         val next = ServerCredentials.withToken(awayRecords, clean, e?.let { com.domovoi.app.away.AwayKeys.encode(it) })
         if (next != awayRecords) {
-            if (e == null) com.domovoi.app.away.AwayLinks.stopAll()
             awayRecords = next
             _awayChanged.value += 1
+            // The record first, then the link: a session that starts in
+            // between finds no enrolment.
+            if (e == null) com.domovoi.app.away.AwayLinks.stopAll()
             if (e == null) awayKeysGone()
         }
         // Set up again, or turned off here: what was said before is over.
@@ -1079,9 +1092,10 @@ class Prefs(
         val clean = ServerCredentials.normalize(url)
         if (clean.isBlank()) return
         if (clean in awayRecords) {
-            com.domovoi.app.away.AwayLinks.stopAll()
+            // The record first, then the link (as above).
             awayRecords = awayRecords - clean
             _awayChanged.value += 1
+            com.domovoi.app.away.AwayLinks.stopAll()
             val snapshot = awayRecords
             scope.launch { awayVault.write(snapshot) }
             awayKeysGone()

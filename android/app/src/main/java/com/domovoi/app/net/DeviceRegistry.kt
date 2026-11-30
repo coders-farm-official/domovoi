@@ -298,8 +298,9 @@ fun registerPayload(deviceId: String, name: String, userAgent: String): JsonObje
 suspend fun renameDevice(app: AppContainer, name: String): DeviceRow {
     val server = app.prefs.serverUrl.value
     val answer = app.api.patch(
-        "/api/devices/${android.net.Uri.encode(app.prefs.deviceId)}",
+        "/api/devices/${android.net.Uri.encode(app.prefs.deviceIdFor(server))}",
         buildJsonObject { put("name", name) },
+        onlyTo = server,
     )
     (answer as? JsonObject)?.let { rememberDeviceAnswer(app.prefs, server, it) }
     return answer.decode()
@@ -323,7 +324,9 @@ suspend fun claimThisPhone(
     server: String,
     deviceId: String,
     personId: Long?,
-): DeviceOwner? {
+): DeviceOwner? = registering.withLock {
+    // Under the registration's lock: a registration answered just before
+    // the claim can't land after it and put the old owner back.
     val path = "/api/devices/${encodePathSegment(deviceId)}/person"
     val body = buildJsonObject { if (personId == null) put("person_id", JsonNull) else put("person_id", personId) }
     val answer = try {
@@ -336,7 +339,7 @@ suspend fun claimThisPhone(
     }
     val obj = answer as? JsonObject ?: throw java.io.IOException("unexpected claim answer")
     rememberDeviceAnswer(book, server, obj)
-    return book.deviceOwnerFor(server)
+    book.deviceOwnerFor(server)
 }
 
 /** The server's refusals of a claim (the hand-off's table), by what the app
@@ -463,4 +466,19 @@ class OwnerFrames {
         if (claims == 0 || ask) heard = false
         return ask
     }
+}
+
+/** The waits between tries when the house said whose this phone is
+ *  changed and the registration that asks failed (offline for a moment). */
+val OWNER_ASK_RETRY_MS: List<Long> = listOf(2_000L, 5_000L, 15_000L)
+
+/** Run [attempt] until it says true, waiting [waits] between tries (one
+ *  try, plus one per wait). True when one succeeded. */
+suspend fun withRetries(waits: List<Long>, attempt: suspend () -> Boolean): Boolean {
+    if (runCatching { attempt() }.getOrDefault(false)) return true
+    for (w in waits) {
+        kotlinx.coroutines.delay(w)
+        if (runCatching { attempt() }.getOrDefault(false)) return true
+    }
+    return false
 }
