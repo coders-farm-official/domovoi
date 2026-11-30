@@ -47,6 +47,18 @@ class AwayChatFixesTest {
         assertFalse("room mode", awayOfferShown(true, false, true, true, false, "on"))
         assertFalse("no device key yet", awayOfferShown(true, false, false, false, false, "on"))
         assertFalse("set up already", awayOfferShown(true, false, false, true, true, "on"))
+        // Dev-core run: the house says this phone is set up there: no offer.
+        assertFalse("the house says set up", awayOfferShown(true, false, false, true, false, "on", houseEnrolled = true))
+        // A claim raises it only where this phone isn't set up yet.
+        assertTrue(com.domovoi.app.ui.screens.settings.awayOfferOnClaim(enrolledHere = false))
+        assertFalse(com.domovoi.app.ui.screens.settings.awayOfferOnClaim(enrolledHere = true))
+        val root = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val app = java.io.File(root, "com/domovoi/app/AppContainer.kt").readText()
+        assertTrue(app.contains("if (newId != null) offerAwayAfterClaim(server)"))
+        assertTrue(app.substringAfter("fun offerAwayAfterClaim(").contains("awayOfferOnClaim(prefs.holdsAway(server))"))
+        val claim = java.io.File(root, "com/domovoi/app/ui/screens/people/ThisPhone.kt").readText()
+        assertTrue(claim.contains("if (owner != null) app.offerAwayAfterClaim(server)"))
+        assertFalse(claim.contains("app.awayOffer.value = server"))
     }
 
     @Test fun aSendFailureIsSaidUnderItsMessageNotAtTheTop() {

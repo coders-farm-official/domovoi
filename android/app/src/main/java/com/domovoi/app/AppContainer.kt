@@ -333,7 +333,7 @@ class AppContainer(context: Context) {
                 } else {
                     store()
                 }
-                if (newId != null) awayOffer.value = server
+                if (newId != null) offerAwayAfterClaim(server)
                 // No row in the answer: the registration says whose it is.
                 if (answer["device"] !is kotlinx.serialization.json.JsonObject) askWhoseAgain()
             } finally {
@@ -457,6 +457,8 @@ class AppContainer(context: Context) {
                 prefs.setWhoSnooze(old.server, null)
             }
             clearPersonCaches(appContext)
+            // A finished ask's line ("This phone is Alex's now") is over.
+            claimAsk.ownerChanged()
             // The phone stopped being someone's without a "not me" here (an
             // admin, another device's claim, the house's event): the same
             // blocking refresh, up before anything can draw.
@@ -679,6 +681,12 @@ class AppContainer(context: Context) {
      *  theirs ("this is me", core-0092): the shell offers away chat once for
      *  it (ui/screens/settings/AwayChatCard.kt). Carries the server's address. */
     val awayOffer = MutableStateFlow<String?>(null)
+
+    /** Someone claimed this phone at [server]: offer chat from away, unless
+     *  it is set up there already (awayOfferOnClaim). */
+    fun offerAwayAfterClaim(server: String) {
+        if (com.domovoi.app.ui.screens.settings.awayOfferOnClaim(prefs.holdsAway(server))) awayOffer.value = server
+    }
 
     /** Developer options (data/DeveloperOptions.kt): the benchmark and the
      *  assistant's timings, off for a household until the app version is

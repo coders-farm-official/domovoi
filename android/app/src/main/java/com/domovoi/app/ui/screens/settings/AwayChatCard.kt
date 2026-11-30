@@ -78,8 +78,25 @@ internal fun awayCardLine(
  *  isn't set up for away chat yet, and only while the house says away chat
  *  is on (`GET /api/away/status` house `on`; not `away_off` or
  *  `internet_off`, nor no answer). */
-internal fun awayOfferShown(atHome: Boolean, shared: Boolean, roomMode: Boolean, hasKey: Boolean, enrolled: Boolean, house: String?): Boolean =
-    atHome && !shared && !roomMode && hasKey && !enrolled && house == "on"
+internal fun awayOfferShown(
+    atHome: Boolean,
+    shared: Boolean,
+    roomMode: Boolean,
+    hasKey: Boolean,
+    enrolled: Boolean,
+    house: String?,
+    /** The house's own word that this phone is set up there (the status's
+     *  `enrolled`): never offered then either. */
+    houseEnrolled: Boolean = false,
+): Boolean = atHome && !shared && !roomMode && hasKey && !enrolled && !houseEnrolled && house == "on"
+
+/**
+ * Whether a claim ("this is me", an approved ask, Settings' person) should
+ * raise the offer at [server]: only when this phone isn't set up for away
+ * chat there already ([enrolledHere]). A dev-core run saw it come back after
+ * every claim on a phone already set up.
+ */
+internal fun awayOfferOnClaim(enrolledHere: Boolean): Boolean = !enrolledHere
 
 /** How often the card re-reads the status while the house's away link is
  *  still coming up. */
@@ -333,9 +350,14 @@ internal fun AwayHomeHost(atHome: Boolean) {
     }
     // The house's answer for this offer (null until it is in, or none).
     var house by remember(asking) { mutableStateOf<String?>(null) }
+    var houseEnrolled by remember(asking) { mutableStateOf(false) }
     LaunchedEffect(asking, atHome, hasKey) {
         if (asking == null || !atHome || !hasKey) return@LaunchedEffect
-        house = AwayEnroll.status(app.awayHttp())?.house
+        val st = AwayEnroll.status(app.awayHttp())
+        // Set up there already, as the house says: nothing to offer (only
+        // for a pairing or a claim; a re-check is what it says it is).
+        houseEnrolled = st?.enrolled == true && again == null
+        house = st?.house
         android.util.Log.i("AwayChat", "offer for a ${if (again != null) "re-check" else "pairing or claim"}: house ${house ?: "no answer"}")
     }
     val dismiss = {
@@ -346,12 +368,12 @@ internal fun AwayHomeHost(atHome: Boolean) {
     // Set up already (on the switch meanwhile): nothing to offer. Nor when
     // the house has away chat off, or its internet setting doesn't allow it
     // (no misleading offer); the next pairing or claim asks again.
-    LaunchedEffect(asking, enrolled, house) {
+    LaunchedEffect(asking, enrolled, house, houseEnrolled) {
         if (asking == null) return@LaunchedEffect
-        if (enrolled) dismiss()
+        if (enrolled || houseEnrolled) dismiss()
         else if (house != null && house != "on") { app.awayOffer.value = null; again = null }
     }
-    if (asking != null && awayOfferShown(atHome, shared, HouseholdLock.roomModeActive, hasKey, enrolled, house)) {
+    if (asking != null && awayOfferShown(atHome, shared, HouseholdLock.roomModeActive, hasKey, enrolled, house, houseEnrolled)) {
         AlertDialog(
             onDismissRequest = dismiss,
             // A tap beside it isn't an answer: only Yes / Not now (or back)

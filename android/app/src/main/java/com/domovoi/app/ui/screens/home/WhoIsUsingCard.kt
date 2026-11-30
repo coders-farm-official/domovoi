@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.data.ServerCredentials
-import com.domovoi.app.net.AskKind
 import com.domovoi.app.net.AskOutcome
 import com.domovoi.app.net.ElsewhereOffer
 import com.domovoi.app.net.HouseholdLock
@@ -105,7 +104,7 @@ internal fun WhoIsUsingCard() {
     var newName by remember { mutableStateOf("") }
     var dup by remember { mutableStateOf<AskOutcome.PersonExists?>(null) }
     val here = ServerCredentials.normalize(server)
-    val asking = ask?.takeIf { it.server == here && it.kind != AskKind.DeviceKey }
+    val asking = com.domovoi.app.net.whoCardAsk(ask?.takeIf { it.server == here })
 
     fun pick(id: Long, name: String) {
         busy = true
@@ -133,7 +132,7 @@ internal fun WhoIsUsingCard() {
                 }
             }
             if (asking != null) {
-                ClaimAskLine()
+                ClaimAskLine(onlyUnfinishedYes = true)
                 return@Column
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

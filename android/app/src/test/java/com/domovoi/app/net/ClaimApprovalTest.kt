@@ -519,8 +519,36 @@ class ClaimApprovalTest {
         val asking = AskState(server, AskKind.Claim, rid, 7, "Sam")
         assertTrue("its own ask stays to say how it went", shown(owner = DeviceOwner(7, "Sam"), ask = asking))
         assertFalse("a device-key ask is the note's", shown(owner = DeviceOwner(7, "Sam"), ask = asking.copy(kind = AskKind.DeviceKey)))
+        // Dev-core run: an approved ask never holds the card up, nor stands in
+        // for the names after a later "not me".
+        val approved = asking.copy(status = AskStatus.Approved)
+        assertFalse("This phone is Sam's now: the card goes", shown(owner = DeviceOwner(7, "Sam"), ask = approved))
+        assertTrue("not me later: the card, with the names", shown(owner = null, ask = approved))
+        assertNull(whoCardAsk(approved))
+        assertEquals(asking, whoCardAsk(asking))
+        assertEquals("a no stays to be read", asking.copy(status = AskStatus.Denied), whoCardAsk(asking.copy(status = AskStatus.Denied)))
         assertEquals("Who’s using this phone?", WHO_TITLE)
         assertEquals("Pick your name so your chats, music and reminders are yours.", WHO_SUB)
+    }
+
+    @Test fun aFinishedAsksLineGoesOnAnyOwnerChange() = runBlocking {
+        val api = FakeApi(); val hooks = FakeHooks()
+        val asker = ClaimAsker(api, hooks)
+        api.asks += { req("pending") }
+        asker.askClaim(server, 7, "Sam")
+        asker.ownerChanged()
+        assertEquals("one still waiting stays", AskStatus.Pending, asker.state.value?.status)
+        api.reads += { req("approved").with("claim_key" to JsonPrimitive("ck"), "device" to buildJsonObject { put("owner_person_id", 7) }) }
+        assertEquals(AskStatus.Approved, asker.poll()!!.status)
+        // "This phone is Sam's now. ok", then "not me" (or any owner change).
+        asker.ownerChanged()
+        assertNull(asker.state.value)
+        // The app wires it into every identity change.
+        val app = repoFile("android/app/src/main/java/com/domovoi/app/AppContainer.kt").readText()
+        val hook = app.substringAfter("prefs.personScope.onChange { old, new ->").substringBefore("personRefresh.onIdentityChange(old, new)")
+        assertTrue(hook.contains("claimAsk.ownerChanged()"))
+        val card = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/home/WhoIsUsingCard.kt").readText()
+        assertTrue(card.contains("whoCardAsk(") && card.contains("ClaimAskLine(onlyUnfinishedYes = true)"))
     }
 
     @Test fun notNowHidesItForSevenDays() {

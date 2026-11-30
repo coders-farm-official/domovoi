@@ -198,11 +198,13 @@ internal fun ClaimOfferBlock(offer: ElsewhereOffer, deleteChats: Boolean = false
  * (the device-key one has its own note).
  */
 @Composable
-internal fun ClaimAskLine(kinds: Set<AskKind> = setOf(AskKind.Claim, AskKind.NewPerson)) {
+internal fun ClaimAskLine(kinds: Set<AskKind> = setOf(AskKind.Claim, AskKind.NewPerson), onlyUnfinishedYes: Boolean = false) {
     val app = LocalApp.current
     val s by app.claimAsk.state.collectAsState()
     val server by app.prefs.serverUrl.collectAsState()
-    val ask = s?.takeIf { it.kind in kinds && it.server == ServerCredentials.normalize(server) } ?: return
+    val ask = s?.takeIf { it.kind in kinds && it.server == ServerCredentials.normalize(server) }
+        // The Who's-using card: never an approved ask's line (whoCardAsk).
+        ?.let { if (onlyUnfinishedYes) com.domovoi.app.net.whoCardAsk(it) else it } ?: return
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(

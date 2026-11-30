@@ -425,6 +425,14 @@ class ClaimAsker(
         }
     }
 
+    /** Whose the phone is changed (a claim, "not me", the house's word): a
+     *  finished ask's line ("This phone is Alex's now", "said no") is
+     *  over. One still waiting stays. */
+    fun ownerChanged() {
+        val s = _state.value ?: return
+        if (s.status != AskStatus.Pending) clear()
+    }
+
     /** "ok" on an outcome: the line goes. */
     fun clear() {
         loop++
@@ -754,9 +762,19 @@ fun whoCardShown(
     snoozed: Boolean,
     ask: AskState? = null,
 ): Boolean {
-    if (ask != null && ask.kind != AskKind.DeviceKey) return true
+    if (whoCardAsk(ask) != null) return true
     return paired && owner == null && !shared && !roomMode && !snoozed
 }
+
+/**
+ * The ask the "Who's using this phone?" card shows in place of the names:
+ * a claim or "someone new" still waiting, or one that ended without a yes
+ * (said no, ran out, closed). Never an approved one: "This phone is Alex's
+ * now" is over once the phone is Alex's, and a later "not me" shows the
+ * names again, not that line (a dev-core run, 2026-11-30).
+ */
+fun whoCardAsk(ask: AskState?): AskState? =
+    ask?.takeIf { it.kind != AskKind.DeviceKey && it.status != AskStatus.Approved }
 
 // ─── People → the person → Devices ───────────────────────────────────────
 
