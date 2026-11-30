@@ -75,7 +75,19 @@ def test_the_who_cat_is_small_plain_and_named() -> None:
     assert 'stroke="currentColor"' in src and 'aria-hidden="true"' in src
     for part in ("head", "ear-left", "ear-right", "eyes", "tail"):
         assert f'id="{part}"' in src, part
+    # Still under reduced motion (the owner's condition for the animation):
+    # every animation is declared inside a no-preference block, and the
+    # reduce block turns them off again for good measure.
+    styles_all = src.split("<style>")[1].split("</style>")[0]
+    blocks = re.findall(r"@media \(prefers-reduced-motion: no-preference\) \{(.*?)\n    \}", styles_all, re.S)
+    assert len(blocks) == 1 and blocks[0].count("animation:") == 5, blocks
+    outside = styles_all.replace(blocks[0], "")
+    assert re.findall(r"animation:(?!\s*none)", outside) == [], "an animation outside the no-preference block"
     assert "prefers-reduced-motion: reduce" in src
+    # Nothing in the dashboard moves the cat from script (no JS twitch or blink).
+    page = (REPO / "web" / "static" / "claim_approval.jsx").read_text(encoding="utf-8")
+    for driver in ("requestAnimationFrame", ".animate(", "setInterval(() => setBlink", "who-tilt", "who-blink"):
+        assert driver not in page, driver
     # Its CSS reaches only its own parts once it is in the page.
     styles = src.split("<style>")[1].split("</style>")[0]
     for line in styles.splitlines():

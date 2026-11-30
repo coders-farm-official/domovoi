@@ -4,11 +4,19 @@
        Named parts for the apps to animate: head, ear-left, ear-right, eyes, tail. -->
   <style>
     .who-cat #head, .who-cat #ear-left, .who-cat #ear-right, .who-cat #eyes, .who-cat #tail { transform-box: fill-box; }
-    .who-cat #head { transform-origin: 50% 100%; animation: who-tilt 10s ease-in-out 0.4s infinite; }
-    .who-cat #ear-left { transform-origin: 80% 100%; animation: who-twitch 10s ease-in-out 1.6s infinite; }
-    .who-cat #ear-right { transform-origin: 20% 100%; animation: who-twitch 10s ease-in-out 6.2s infinite; }
-    .who-cat #eyes { transform-origin: 50% 50%; animation: who-blink 10s linear 3.4s infinite; }
-    .who-cat #tail { transform-origin: 0% 100%; animation: who-sway 10s ease-in-out 4.6s infinite; }
+    .who-cat #head { transform-origin: 50% 100%; }
+    .who-cat #ear-left { transform-origin: 80% 100%; }
+    .who-cat #ear-right { transform-origin: 20% 100%; }
+    .who-cat #eyes { transform-origin: 50% 50%; }
+    .who-cat #tail { transform-origin: 0% 100%; }
+    /* It moves only for a viewer who hasn't asked for reduced motion. */
+    @media (prefers-reduced-motion: no-preference) {
+      .who-cat #head { animation: who-tilt 10s ease-in-out 0.4s infinite; }
+      .who-cat #ear-left { animation: who-twitch 10s ease-in-out 1.6s infinite; }
+      .who-cat #ear-right { animation: who-twitch 10s ease-in-out 6.2s infinite; }
+      .who-cat #eyes { animation: who-blink 10s linear 3.4s infinite; }
+      .who-cat #tail { animation: who-sway 10s ease-in-out 4.6s infinite; }
+    }
     @keyframes who-tilt { 0%, 12%, 100% { transform: rotate(0deg); } 4%, 8% { transform: rotate(-7deg); } }
     @keyframes who-twitch { 0%, 4%, 100% { transform: rotate(0deg); } 1.5% { transform: rotate(-12deg); } 3% { transform: rotate(6deg); } }
     @keyframes who-blink { 0%, 2.4%, 100% { transform: scaleY(1); } 1.2% { transform: scaleY(0.1); } }
