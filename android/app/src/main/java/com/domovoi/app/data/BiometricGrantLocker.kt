@@ -42,7 +42,12 @@ class BiometricGrantLocker(private val appContext: Context) : GrantLocker {
     @RequiresApi(Build.VERSION_CODES.R)
     private fun strongBiometricsR(): Boolean {
         val bm = appContext.getSystemService(BiometricManager::class.java) ?: return false
-        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+        // A refusal (a SecurityException, say) means no biometric seal here,
+        // never a crash of the screen that asked: the admin signs in for
+        // the session only.
+        return runCatching {
+            bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+        }.getOrDefault(false)
     }
 
     private fun strongBiometrics(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && strongBiometricsR()
