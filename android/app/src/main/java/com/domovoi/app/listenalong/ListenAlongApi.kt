@@ -5,12 +5,14 @@ import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.houseDetail
 import com.domovoi.app.net.houseErrorCode
+import com.domovoi.app.roommode.RoomProtocol
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /*
  * Listen along (1.5.0, design-notes LISTEN-ALONG.md; core-0082/0083/0095/0096):
@@ -72,6 +74,11 @@ interface ListenAlongApi {
      *  bar; null when it can't be read. */
     suspend fun nowPlaying(hostRoom: String): ListenNowPlaying?
 
+    /** The house the listening is pinned to (its address, as the app
+     *  reached it for the join); null before a join. A stream plays only
+     *  from this host ([isHouseStream]). */
+    val pinned: String?
+
     companion object {
         const val DEFAULT_HEARTBEAT_SEC = 15
         const val JOIN = "/api/music/listen/join"
@@ -104,6 +111,22 @@ data class ListenNowPlaying(
     val listeners: List<ListenerRow> = emptyList(),
 )
 
+/**
+ * Whether [url] is a stream this phone may play for the house at [house]
+ * (R7-APP-2): http or https, no whitespace or control characters (room
+ * mode's own rule, [RoomProtocol.isStreamUrl]), and the same host as the
+ * house (its port may differ: a room's stream is its music player's). The
+ * house hands each phone its stream on the address the phone dialed, so a
+ * stream anywhere else (another host, the internet, a file on the phone)
+ * is never the house's, and a hostile answer can't make the phone fetch it.
+ */
+fun isHouseStream(url: String?, house: String?): Boolean {
+    if (url == null || !RoomProtocol.isStreamUrl(url)) return false
+    val host = url.toHttpUrlOrNull()?.host ?: return false
+    val houseHost = house?.toHttpUrlOrNull()?.host ?: return false
+    return host == houseHost
+}
+
 /** The plain line for a join the house refused without a sentence. */
 internal fun joinFailedText(room: String): String = "Couldn't listen along in $room."
 
@@ -115,7 +138,7 @@ internal fun joinFailedText(room: String): String = "Couldn't listen along in $r
  */
 class HttpListenAlongApi(private val api: ApiClient) : ListenAlongApi {
     /** The server the listening began on. */
-    @Volatile var pinned: String? = null
+    @Volatile override var pinned: String? = null
         private set
 
     private fun server(): String? = pinned

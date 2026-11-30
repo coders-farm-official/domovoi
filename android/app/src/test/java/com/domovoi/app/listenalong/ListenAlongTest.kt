@@ -10,7 +10,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -59,10 +61,12 @@ class ListenAlongTest {
                 }
             }
         }
-        start()
+        // On 127.0.0.1 by number: a stream plays only from the house's own
+        // host (isHouseStream), so the streams below name the same one.
+        start(java.net.InetAddress.getByName(HOST), 0)
     }
 
-    @Volatile private var base = server.url("/").toString().trimEnd('/')
+    @Volatile private var base = "http://$HOST:${server.port}"
     private val api = HttpListenAlongApi(ApiClient({ base }))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val engine = FakeEngine()
@@ -127,6 +131,72 @@ class ListenAlongTest {
         assertEquals("den", on().hostRoom)
         assertEquals("kitchen", on().room)
         assertEquals(1, engine.calls.count { it == "play $STREAM_B" })
+    }
+
+    // ---- only the house's streams play (R7-APP-2) -------------------------------
+
+    @Test fun onlyAStreamOnTheHousesOwnHostPlays() {
+        val house = "http://$HOST:6369"
+        for (ok in listOf(
+            "http://$HOST:8051",
+            "https://$HOST:8051/stream",
+            "http://$HOST/stream.mp3",
+        )) assertTrue(ok, isHouseStream(ok, house))
+        // BAD_STREAMS has the control characters on the house's own host.
+        for (bad in BAD_STREAMS + listOf(
+            "http://$HOST:8051/a b",
+            "http://$HOST@192.168.1.99:8051/",
+            "ftp://$HOST:8051/",
+            "",
+        )) assertFalse(bad, isHouseStream(bad, house))
+        assertFalse("nothing", isHouseStream(null, house))
+        assertFalse("no house pinned", isHouseStream("http://192.168.1.20:8051", null))
+        // A house reached by name: its streams come on that name.
+        assertTrue(isHouseStream("http://DOMOVOI.local:8051", "http://domovoi.local:6369"))
+        assertFalse(isHouseStream("http://192.168.1.20:8051", "http://domovoi.local:6369"))
+    }
+
+    @Test fun aJoinAnsweredWithAnotherStreamPlaysNothing() = runBlocking {
+        for ((i, bad) in BAD_STREAMS.withIndex()) {
+            joinAnswer = ok(answer(bad, listening = null))
+            assertNull(listen.join("kitchen"))
+            assertEquals(bad, ListenState.Off, listen.state.value)
+            until("said ($bad)") { notices.size == i + 1 }
+            assertEquals(bad, "Couldn't listen along in kitchen.", notices.last())
+        }
+        assertTrue(engine.calls.toString(), engine.calls.none { it.startsWith("play") })
+        assertEquals(0, handOvers)
+    }
+
+    @Test fun aHeartbeatWithAnotherStreamDoesNotSwitchThePlayer() = runBlocking {
+        for (bad in BAD_STREAMS) heartbeats += answer(bad, hostRoom = "den")
+        lastHeartbeat = answer(STREAM_B, hostRoom = "den")
+        listen.join("kitchen")
+        until("every bad answer heard") { requests.count { it == "POST ${ListenAlongApi.HEARTBEAT}" } > BAD_STREAMS.size }
+        until("the good hand-off after them") { engine.calls.contains("play $STREAM_B") }
+        // Only the house's two streams ever reached the player.
+        assertEquals(listOf("play $STREAM_A", "play $STREAM_B"), engine.calls.toList())
+        assertEquals(STREAM_B, on().streamUrl)
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test fun aBadHeartbeatKeepsTheMusicAsItWas() = runBlocking {
+        lastHeartbeat = answer("https://192.168.1.99/stream", hostRoom = "den")
+        listen.join("kitchen")
+        until("three heartbeats") { requests.count { it == "POST ${ListenAlongApi.HEARTBEAT}" } >= 3 }
+        assertEquals(listOf("play $STREAM_A"), engine.calls.toList())
+        assertEquals(STREAM_A, on().streamUrl)
+        assertEquals("kitchen", on().hostRoom)
+    }
+
+    @Test fun aReJoinAnsweredWithAnotherStreamStops() = runBlocking {
+        lastHeartbeat = """{"listening":false,"reason":"not_listening","message":"This phone isn't listening along any more."}"""
+        joinAgain = ok(answer("file:///sdcard/Music/song.mp3", listening = null))
+        listen.join("kitchen")
+        until("off") { listen.state.value == ListenState.Off }
+        until("said") { notices.isNotEmpty() }
+        assertEquals(listOf("This phone isn't listening along any more."), notices.toList())
+        assertEquals(listOf("play $STREAM_A", "stop"), engine.calls.toList())
     }
 
     @Test fun theHouseStoppingTheMusicStopsThePhoneAndSaysSo() = runBlocking {
@@ -295,11 +365,39 @@ class ListenAlongTest {
     }
 
     private companion object {
-        const val STREAM_A = "http://192.168.1.20:8051"
-        const val STREAM_B = "http://192.168.1.20:8052"
+        const val HOST = "127.0.0.1"
+        const val STREAM_A = "http://$HOST:8051"
+        const val STREAM_B = "http://$HOST:8052"
         const val JOINED = """{"room_id":"kitchen","host_room":"kitchen","stream_url":"$STREAM_A","state":"play","group":null,
             "listeners":[{"device_id":"phone-1234","name":"Sam's phone"}],"heartbeat_sec":15}"""
         const val LISTENING = """{"listening":true,"room_id":"kitchen","host_room":"kitchen","stream_url":"$STREAM_A","state":"play","heartbeat_sec":15}"""
+
+        /** Streams that aren't the house's (its host is [HOST]). */
+        val BAD_STREAMS = listOf(
+            "http://192.168.1.99:8051",
+            "https://192.168.1.99:8051/stream",
+            "https://example.com/stream.mp3",
+            "file:///sdcard/Music/song.mp3",
+            "content://media/external/audio/media/1",
+            "android.resource://com.domovoi.app/raw/x",
+            "asset:///x.mp3",
+            "data:audio/mpeg;base64,AAAA",
+            "javascript:alert(1)",
+            "http://$HOST:8051/a\nb",
+            "http://$HOST:8051/\u0000",
+            "http://$HOST:8051/\u007f",
+        )
+
+        /** A join (or, with [listening] true, a heartbeat) answer playing [stream];
+         *  built as JSON, so a control character in it travels escaped. */
+        fun answer(stream: String, hostRoom: String = "kitchen", listening: Boolean? = true): String = buildJsonObject {
+            listening?.let { put("listening", it) }
+            put("room_id", "kitchen")
+            put("host_room", hostRoom)
+            put("stream_url", stream)
+            put("state", "play")
+            put("heartbeat_sec", 15)
+        }.toString()
 
         fun ok(body: String) = MockResponse().setBody(body).setHeader("Content-Type", "application/json")
         fun refusal(status: Int, code: String, message: String) =

@@ -7,7 +7,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -34,7 +33,10 @@ class ExoListenEngine(private val context: Context, private val http: OkHttpClie
     val player: ExoPlayer get() = built ?: build().also { built = it }
 
     private fun build(): ExoPlayer {
-        val source = DefaultDataSource.Factory(context, OkHttpDataSource.Factory(http))
+        // OkHttp alone, as room mode's player (RoomAudio): only http(s)
+        // opens. A DefaultDataSource would also open file:, content:,
+        // asset:, data: and android.resource: URLs (R7-APP-2).
+        val source = OkHttpDataSource.Factory(http)
         return ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(source))
             .setLoadControl(

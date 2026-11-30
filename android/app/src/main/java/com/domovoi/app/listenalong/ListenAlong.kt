@@ -240,7 +240,8 @@ class ListenAlong(
     private fun start(room: String, answer: ListenAnswer, gen: Int) {
         val url = answer.streamUrl
         val hostRoom = answer.hostRoom ?: room
-        if (url.isNullOrBlank()) {
+        // No stream, or not one of the house's (R7-APP-2): a failed join.
+        if (url == null || !playable(url)) {
             stopHere()
             _notices.tryEmit(joinFailedText(room))
             return
@@ -293,13 +294,19 @@ class ListenAlong(
 
     private suspend fun heard(answer: ListenAnswer, gen: Int) {
         if (answer.listening == true) {
-            val url = answer.streamUrl
+            val url = answer.streamUrl?.takeIf { it.isNotBlank() }
             val before = _state.value as? ListenState.On ?: return
-            val moved = !url.isNullOrBlank() && url != before.streamUrl
+            val moved = url != null && url != before.streamUrl
+            if (url != null && moved && !playable(url)) {
+                // Not one of the house's streams (R7-APP-2): taken as a
+                // heartbeat with no answer, so the music here plays on as
+                // it was and nothing of this answer is kept.
+                return
+            }
             update {
                 it.copy(
                     hostRoom = answer.hostRoom ?: it.hostRoom,
-                    streamUrl = url?.takeIf { u -> u.isNotBlank() } ?: it.streamUrl,
+                    streamUrl = url ?: it.streamUrl,
                     state = answer.state ?: it.state,
                     listeners = answer.listeners,
                 )
@@ -322,23 +329,32 @@ class ListenAlong(
             if (room != null) {
                 val again = runCatching { api.join(room, deviceId()) }.getOrNull()
                 if (gen != generation) return
-                if (again != null && !again.streamUrl.isNullOrBlank()) {
+                // A re-join whose stream isn't the house's failed like one
+                // with no stream at all.
+                val againUrl = again?.streamUrl?.takeIf { it.isNotBlank() && playable(it) }
+                if (again != null && againUrl != null) {
                     val before = _state.value as? ListenState.On ?: return
                     update {
                         it.copy(
                             hostRoom = again.hostRoom ?: it.hostRoom,
-                            streamUrl = again.streamUrl,
+                            streamUrl = againUrl,
                             state = again.state ?: it.state,
                             listeners = again.listeners,
                         )
                     }
-                    if (again.streamUrl != before.streamUrl) engine.play(again.streamUrl)
+                    if (againUrl != before.streamUrl) engine.play(againUrl)
                     return
                 }
             }
         }
         end(answer.message?.takeIf { it.isNotBlank() } ?: "This phone isn't listening along any more.")
     }
+
+    /** Whether [url] may play here: the one check ([isHouseStream]) against
+     *  the house the listening is pinned to. Every URL the player is given
+     *  passed it (a reconnect replays the state's, which did). */
+    private fun playable(url: String): Boolean =
+        isHouseStream(url, api.pinned).also { if (!it) log("stream refused: not the house's") }
 
     /** The house ended it: stop here and say its sentence. */
     private fun end(message: String) {
