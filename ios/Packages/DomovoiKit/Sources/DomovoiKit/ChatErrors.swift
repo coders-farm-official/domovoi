@@ -111,6 +111,14 @@ public let aiOffRefusal = "ai-off"
 /// dropped.
 public let aiOffDetail = "AI features are turned off for this home"
 
+/// The chat send's own AI-off sentences (core-0100's, then core-0103's,
+/// which is also the notice): the fallback looks for these too, though the
+/// header and the away code are what it relies on.
+public let aiOffChatDetails = [
+    "AI is off on this house",
+    "The AI is turned off on this house",
+]
+
 /// `AiOffRefusal.kt:15`. What a person reads instead of "409 Conflict".
 public let aiChatOffText = "AI chat is turned off on your home server"
 
@@ -128,7 +136,8 @@ public func isAiOffRefusal(status: Int, refusal: String?, body: String?) -> Bool
         .caseInsensitiveCompare(aiOffRefusal) == .orderedSame {
         return true
     }
-    return status == 409 && (body?.contains(aiOffDetail) ?? false)
+    guard status == 409, let body else { return false }
+    return body.contains(aiOffDetail) || aiOffChatDetails.contains { body.contains($0) }
 }
 
 /// The same question of a ``DomovoiError``.

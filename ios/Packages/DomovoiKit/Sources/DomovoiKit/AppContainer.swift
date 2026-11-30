@@ -169,6 +169,16 @@ public protocol ShellStore: IdentityGate.PinStore, TokenHealth.RejectedBook {
     ///
     /// One sink, last one wins; called outside the store's lock.
     func notifyServerForgotten(to sink: @escaping @Sendable (String) -> Void)
+
+    /// Who to tell when the household token held for a server is **removed
+    /// or replaced** ("forget the token", a re-pair with another token) —
+    /// not when a first token arrives. Away chat's keys were enrolled under
+    /// the old token's pairing and must not outlive it (security review
+    /// R7-TOR-2); the container wipes that server's, and only that server's.
+    ///
+    /// Required, with no default, for ``notifyServerForgotten(to:)``'s reason.
+    /// One sink, last one wins; called outside the store's lock.
+    func notifyTokenDropped(to sink: @escaping @Sendable (String) -> Void)
 }
 
 public extension ShellStore {
@@ -203,6 +213,7 @@ public final class InMemoryShellStore: ShellStore {
         var localNetworkHasAnswered = false
         var onSelectionChange: (@Sendable () -> Void)?
         var onServerForgotten: (@Sendable (String) -> Void)?
+        var onTokenDropped: (@Sendable (String) -> Void)?
     }
 
     private let state = Mutex(State())
@@ -272,7 +283,16 @@ public final class InMemoryShellStore: ShellStore {
     }
 
     public func setToken(_ token: String?, for url: String) {
-        state.withLock { $0.book.setToken(token, for: url) }
+        let (dropped, sink) = state.withLock { s -> (Bool, (@Sendable (String) -> Void)?) in
+            let before = s.book.token(for: url)
+            s.book.setToken(token, for: url)
+            return (before != nil && before != s.book.token(for: url), s.onTokenDropped)
+        }
+        if dropped { sink?(url) }
+    }
+
+    public func notifyTokenDropped(to sink: @escaping @Sendable (String) -> Void) {
+        state.withLock { $0.onTokenDropped = sink }
     }
 
     public func pinFor(_ key: String) -> ServerIdentity.Pin? { state.withLock { $0.book.pins[key] } }
@@ -493,9 +513,22 @@ public final class AppContainer: Sendable {
     /// The device keys and the per-server device ids (1.5.0, ``DeviceKeyStore``):
     /// the app hands the Keychain's; a test's container keeps them in memory.
     public let deviceKeys: DeviceKeyStore
+    /// Away chat's keys (1.5.0, ``AwayKeyStore``): the app hands the
+    /// Keychain's; a test's container keeps them in memory. Wiped here when
+    /// the active server switches away from the one they were made at or is
+    /// forgotten, and when the phone starts over at it under a new device id.
+    public let awayKeys: AwayKeyStore
+    /// Away chat's Tor engine (``AwayTransports/forApp()``) and its folders.
+    public let awayTransport: any AwayTransport
+    public let awayDirectories: AwayTorDirectories?
     public let network: NetworkWatch
     public let tokenHealth: TokenHealth
     public let identity: IdentityGate
+
+    /// Who the requests are made as (``PersonScope``): the key every
+    /// per-person cache is held under, and the one signal that clears them
+    /// all at once when it moves. Not ``identity``, which is the SERVER's key.
+    public let personScope = PersonScope()
 
     /// The app's client: the only one that carries the household token.
     public let client: DomovoiClient
@@ -574,6 +607,9 @@ public final class AppContainer: Sendable {
         clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
         configuration: URLSessionConfiguration = DomovoiClient.defaultConfiguration(),
         deviceKeys: DeviceKeyStore = DeviceKeyStore(),
+        awayKeys: AwayKeyStore = AwayKeyStore(),
+        awayTransport: any AwayTransport = TorAwayTransport(),
+        awayDirectories: AwayTorDirectories? = nil,
         log: @Sendable @escaping (String, String) -> Void = { _, _ in },
         adminGrants: (any GrantShelf)? = nil,
         adminLocker: (any GrantLocker)? = nil,
@@ -582,6 +618,12 @@ public final class AppContainer: Sendable {
         self.store = store
         self.vault = vault
         self.deviceKeys = deviceKeys
+        self.awayKeys = awayKeys
+        self.awayTransport = awayTransport
+        self.awayDirectories = awayDirectories
+        // No client-authorization key on disk at launch: Tor isn't running,
+        // and a crash or a kill mid-chat mustn't leave one behind.
+        awayDirectories?.removeAuth()
         let observers = SinkRegistry()
         self.networkObservers = observers
         let healthSinks = SinkRegistry()
@@ -591,7 +633,12 @@ public final class AppContainer: Sendable {
         // registry, and because a picker that writes the store has no way to
         // reach the shell otherwise.
         let selectionSinks = self.selectionObservers
-        store.notifySelectionChanges(to: { selectionSinks.fire() })
+        store.notifySelectionChanges(to: {
+            // Away chat's keys belong to the server they were made at: a
+            // switch to another one, or a forget, wipes them first.
+            awayKeys.activeServerIs(store.serverURL)
+            selectionSinks.fire()
+        })
 
         let book = ServerBook(
             activeServer: { store.serverURL },
@@ -648,14 +695,25 @@ public final class AppContainer: Sendable {
             grants: adminGrants,
             locker: adminLocker,
             // The id this phone uses at the ACTIVE server, which the grant
-            // is bound to: the install's own, unless it lost its device key
-            // there and started over under a new one (``DeviceKeyStore``).
+            // is bound to: the install's own, unless the person started fresh
+            // there under a new one (``DeviceKeyStore``).
             deviceID: { deviceKeys.startedOverID(for: store.serverURL) ?? deviceID() }
         )
         // A phone that starts over at a server under a new id drops a grant
         // kept there (it was issued to the old id).
         self.admin = adminSession
-        deviceKeys.startedOver = { server in adminSession.startedOver(server) }
+        deviceKeys.startedOver = { server in
+            adminSession.startedOver(server)
+            // The house revokes away chat on a device-key change.
+            awayKeys.wipe(server: server)
+        }
+        // The household token for a server removed or replaced (R7-TOR-2):
+        // away chat's keys for THAT server go with it — never another's
+        // (``AwayKeyStore/wipe(server:)`` checks whose they are). The device
+        // key and the device id stay: the private chats are the device's.
+        store.notifyTokenDropped { server in
+            awayKeys.wipe(server: server)
+        }
 
         // The socket, built from the client that was just made rather than
         // from `self.client`, because not every stored property is set yet.

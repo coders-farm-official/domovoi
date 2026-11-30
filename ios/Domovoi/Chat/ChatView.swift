@@ -84,7 +84,7 @@ import SwiftUI
 /// ``ChatModel/content`` gives the list's four states,
 /// ``ChatModel/actions(for:)`` a row's menu in order, ``ChatModel/composerOffered``
 /// and ``ChatModel/canSend`` whether a composer is offered and whether it may
-/// send, ``ChatModel/aiOffNote`` and ``ChatModel/visionRefusal`` the two
+/// send, ``ChatModel/aiOffNotice`` and ``ChatModel/visionRefusal`` the two
 /// refusals, and ``ChatModel/deleteText(_:)`` the confirmation's sentence.
 /// Nothing in this folder recomputes one: part 1 is where they are tested, and
 /// a view cannot be asked whether it got them right.
@@ -122,7 +122,9 @@ struct ChatView: View {
                 // feature flag. Everything it needs is in new files.
                 AssistantPlaceSwitch(
                     model: model,
-                    serverChatOn: chat.aiEnabled,
+                    // The house's chat is always there (1.5.0): with its AI
+                    // off it still runs house commands (core-0100).
+                    serverChatOn: true,
                     serverHasModel: assistantServerHasChatModel(chat.models.data),
                     houseConversationOpen: chat.conversationOpen
                 ) {

@@ -69,6 +69,23 @@ final class TokenPasteFieldTests: XCTestCase {
         XCTAssertEqual(8, request.timeoutInterval, "Android's 8 s call timeout")
     }
 
+    /// R7-APP2-4: the check is made only to the server the caller will file
+    /// an accepted token under. When the active server is another one (a
+    /// switch landed between the caller's read and the client's), nothing is
+    /// sent and the answer is never `.accepted`; the same server under
+    /// another spelling is still that server.
+    func testTheCheckGoesOnlyToTheTargetItWillBeFiledUnder() async {
+        let elsewhere = await makeClient().checkDeviceToken(candidate, onlyTo: "http://10.0.0.99:6369")
+        XCTAssertEqual(.unavailable, elsewhere)
+        XCTAssertEqual(0, StubURLProtocol.requestCount, "house B was never offered house A's paste")
+
+        StubURLProtocol.enqueue(.json(#"{"satellites":[]}"#))
+        let same = await makeClient().checkDeviceToken(candidate, onlyTo: server + "/")
+        XCTAssertEqual(.accepted, same)
+        XCTAssertEqual(1, StubURLProtocol.requestCount)
+        XCTAssertEqual("10.0.0.9", StubURLProtocol.recorded[0].url?.host)
+    }
+
     // ---- the five refusals, before anything is sent -------------------------
 
     func testRoomModeRefusesBeforeSendingAnything() async {

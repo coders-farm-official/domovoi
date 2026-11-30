@@ -95,7 +95,14 @@ internal fun cardStateText(state: String): String = when (state) {
 /** The permission card: the exact words, where they go, and three answers. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun LookupCardView(card: LookupCard, enabled: Boolean, onDecide: (String) -> Unit) {
+internal fun LookupCardView(
+    card: LookupCard,
+    enabled: Boolean,
+    /** Shown in place of the answers: an away chat can't answer the card
+     *  over the away link (core-0099), so it says when it can. */
+    unanswerable: String? = null,
+    onDecide: (String) -> Unit,
+) {
     val page = card.kind == Proposal.PAGE
     Column(
         Modifier.widthIn(max = 480.dp).fillMaxWidth()
@@ -110,7 +117,9 @@ internal fun LookupCardView(card: LookupCard, enabled: Boolean, onDecide: (Strin
         }
         Text(if (page) card.query else "“${card.query}”", style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg)
         Text("goes to ${card.destination}", style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
-        if (card.state == LookupCard.PENDING) {
+        if (card.state == LookupCard.PENDING && unanswerable != null) {
+            Text(unanswerable, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+        } else if (card.state == LookupCard.PENDING) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onDecide("once") }, enabled = enabled) { Text("Allow once") }
                 OutlinedButton(onClick = { onDecide("chat") }, enabled = enabled) { Text("Allow in this chat") }

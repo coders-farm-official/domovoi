@@ -288,6 +288,14 @@ public final class JoinRequestsModel {
         }
     }
 
+    /// Admin lapsed from signed in (to kept, or out): the requests go
+    /// (R7-APP3-8). The next load reads them again.
+    public func forget() {
+        requests = nil
+        rooms = []
+        error = nil
+    }
+
     /// How a write went: a sentence for the shell's toast (the row may leave
     /// the list on the next read), or a note under the row.
     public enum Outcome: Equatable, Sendable {

@@ -24,6 +24,8 @@ final class AdminSessionTests: XCTestCase {
     private static let bearerA = "Bearer " + String(repeating: "a", count: 64)
     private static let bearerB = "Bearer " + String(repeating: "b", count: 64)
     private static let restartPath = "/api/satellites/kitchen/restart"
+    private static let heldPath = "/api/satellites/hall/restart"
+    private static let held = DispatchSemaphore(value: 0)
 
     private var active: Shared<String>!
     private var verdict: Shared<IdentityVerdict>!
@@ -118,6 +120,11 @@ final class AdminSessionTests: XCTestCase {
                 )
             case "/api/auth/phone-grant/revoke":
                 return .json(#"{"ok":true}"#)
+            case Self.heldPath:
+                // Held until the test lets it go, then the house says the
+                // session is gone (it ended it on an owner change).
+                _ = Self.held.wait(timeout: .now() + 5)
+                return .json(#"{"detail":"admin session required"}"#, status: 401)
             case Self.restartPath:
                 let auth = request.value(forHTTPHeaderField: "Authorization")
                 if sessionLive.current, auth == Self.bearerA || auth == Self.bearerB {
@@ -194,7 +201,70 @@ final class AdminSessionTests: XCTestCase {
         for path in ["/api/auth/phone-grant", "/api/auth/phone-grant/exchange", "/api/auth/phone-grant/revoke"] {
             XCTAssertEqual(Self.deviceKey, sent(path).last?.value(forHTTPHeaderField: "X-Domovoi-Device-Key"), path)
         }
-        XCTAssertNil(sent("/api/auth/login").last?.value(forHTTPHeaderField: "X-Domovoi-Device-Key"), "not one of its routes")
+        // The password sign-in is bound to this phone too (core-0189).
+        XCTAssertEqual(Self.deviceKey, sent("/api/auth/login").last?.value(forHTTPHeaderField: "X-Domovoi-Device-Key"))
+    }
+
+    /// core-0189: the session is bound to the phone signing in: its id in
+    /// the body and its device key in the header.
+    func testThePasswordSignInNamesThisPhone() async {
+        let keys = DeviceKeyStore()
+        XCTAssertTrue(keys.rememberDeviceKey(Self.deviceKey, for: server))
+        let s = keeping(client: keyedClient(keys))
+        let out = await signIn(s, label: "phone: iPhone")
+        XCTAssertEqual(.ok, out)
+        XCTAssertEqual("ios-test", Self.sentBody("/api/auth/login")["device_id"])
+        XCTAssertEqual("phone: iPhone", Self.sentBody("/api/auth/login")["label"])
+        XCTAssertEqual(Self.deviceKey, sent("/api/auth/login").last?.value(forHTTPHeaderField: "X-Domovoi-Device-Key"))
+    }
+
+    /// No device id known (a test's session): the body names none.
+    func testASignInWithoutAnIdSendsNone() async {
+        let s = session()
+        _ = await signIn(s)
+        XCTAssertNil(Self.sentBody("/api/auth/login")["device_id"])
+    }
+
+    /// core-0189: an admin call the house refuses right after whose the
+    /// phone is changed is "signed out" (``AdminSession/NotSignedIn``), not
+    /// an error to show.
+    func testA401RightAfterAnOwnerChangeReadsAsSignedOut() async {
+        let s = session()
+        _ = await signIn(s)
+        let session: AdminSession = s
+        let call: Task<Data, any Error> = Task.detached { [session] in
+            try await AdminSessionTests.held(session)
+        }
+        for _ in 0..<300 where sent(Self.heldPath).isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(sent(Self.heldPath).isEmpty)
+        // The owner change (its sign-out's own request queues behind the held
+        // one at the stub, so it runs beside it); the held answer is let go
+        // once the phone has marked it and dropped the session.
+        let ending = Task.detached { [session] in await session.ownerChanged() }
+        for _ in 0..<300 where s.signedIn { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(s.signedIn)
+        Self.held.signal()
+        do {
+            _ = try await call.value
+            XCTFail("the refused call answered")
+        } catch {
+            XCTAssertTrue(error is AdminSession.NotSignedIn, "shown as an error: \(error)")
+        }
+        await ending.value
+    }
+
+    /// Without an owner change the same refusal is the house's, as before.
+    func testA401WithoutAnOwnerChangeIsTheHousesRefusal() async {
+        let s = session()
+        _ = await signIn(s)
+        Self.held.signal()
+        do {
+            _ = try await Self.held(s)
+            XCTFail("the refused call answered")
+        } catch {
+            XCTAssertTrue(error is DomovoiError, "\(error)")
+        }
+        XCTAssertFalse(s.signedIn, "the session the house ended is still held")
     }
 
     func testAMissingKeyOnIssueIsSaidInPlainWords() async {
@@ -280,6 +350,15 @@ final class AdminSessionTests: XCTestCase {
         let client = s.client
         return try await s.call { headers, server in
             try await client.raw(method: "POST", path: Self.restartPath, headers: headers, onlyTo: server)
+        }
+    }
+
+    /// The held admin call (``heldPath``), as a static so a `Task` holds only
+    /// the session.
+    private static func held(_ s: AdminSession) async throws -> Data {
+        let client = s.client
+        return try await s.call { headers, server in
+            try await client.raw(method: "POST", path: heldPath, headers: headers, onlyTo: server)
         }
     }
 

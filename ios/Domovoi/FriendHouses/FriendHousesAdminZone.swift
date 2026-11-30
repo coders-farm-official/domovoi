@@ -58,7 +58,9 @@ struct FhConnectionsTab: View {
         }
         .task(id: live) {
             if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin) }
-            if live { await zone?.load(viaAct: false) }
+            // Signed in: read. Lapsed to kept (or out): nothing admin-only
+            // stays drawn (R7-APP3-8).
+            if live { await zone?.load(viaAct: false) } else { zone?.forget() }
         }
         .alert(
             Text(verbatim: ask?.title ?? ""),

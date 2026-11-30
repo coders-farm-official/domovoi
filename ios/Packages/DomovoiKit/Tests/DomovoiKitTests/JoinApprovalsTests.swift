@@ -157,6 +157,18 @@ final class JoinApprovalsTests: XCTestCase {
         XCTAssertNil(StubURLProtocol.recorded.last { $0.url?.path == "/api/rooms" }?.value(forHTTPHeaderField: "Authorization"))
     }
 
+    /// R7-APP3-8: admin lapsed to kept, the requests go.
+    @MainActor
+    func testForgetClearsTheRequests() async {
+        let joins = JoinRequestsModel(admin: await signedIn(listing: sample))
+        await joins.load(viaAct: false)
+        XCTAssertNotNil(joins.requests)
+        joins.forget()
+        XCTAssertNil(joins.requests)
+        XCTAssertTrue(joins.rooms.isEmpty)
+        XCTAssertNil(joins.error)
+    }
+
     @MainActor
     func testWithNoSessionThereIsNoList() async {
         let session = await signedIn(listing: sample)

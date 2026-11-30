@@ -112,25 +112,64 @@ public enum PlayerArtwork {
 
     // MARK: - the lock screen's fetch
 
-    /// The request the lock screen's artwork is fetched with.
+    /// The path the lock screen may fetch for `coverPath`, or nil
+    /// (R7-APP2-5).
     ///
-    /// That fetch goes through `URLSession.shared`, which (unlike
-    /// ``DomovoiClient``) keeps an HTTP cache, and the cover route answers
-    /// `Cache-Control: max-age=86400` with a strong `ETag`. A cover can change
-    /// inside its file with the URL unchanged (V058), so a kept copy is never
-    /// used without asking: the cache is told to revalidate (its stored
-    /// `ETag` goes as `If-None-Match`, and a `304` hands back the kept
-    /// bytes), and `Cache-Control: no-cache` says the same to the cache in
-    /// case the policy alone is not honoured. Android's media-session loader
-    /// has no cache at all, so it always asks; this asks too, for less.
+    /// **Only the house's own paths**: one that starts with a single `/`,
+    /// which ``DomovoiClient`` resolves against the active server. A full
+    /// URL (`http(s)://…`, `file://…`), a protocol-relative `//host/…`, a
+    /// backslash or a control character is nil, so a cover value can never
+    /// make the phone contact another host. Unlike ``model(coverPath:absolute:)``,
+    /// which hands a non-`/` value on as a whole URL: no production queue
+    /// entry carries one (a phone song has no art, ``PlayerItem/fromDeviceAudio(id:title:artist:album:durationSec:uri:artURI:)``),
+    /// and the lock screen must not start trusting one if that changes.
+    public static func lockScreenPath(_ coverPath: String?) -> String? {
+        guard let coverPath, coverPath.hasPrefix("/"), !coverPath.hasPrefix("//"),
+              !coverPath.contains("\\"),
+              !coverPath.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+        else { return nil }
+        return coverPath
+    }
+
+    /// What the lock screen's fetch came back with: the bytes and the
+    /// status, or nil when nothing usable answered.
+    public struct Fetched: Sendable, Equatable {
+        public let data: Data
+        public let status: Int
+    }
+
+    /// The lock screen's fetch, through the app's own client (R7-APP2-5).
     ///
-    /// When the lock screen asks: each time a different song's artwork is
-    /// attached (``PlayerNowPlaying``), as on Android. The song already on
-    /// the lock screen is not asked about again until it changes.
-    public static func request(_ url: URL) -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData)
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        return request
+    /// It used to be `URLSession.shared`, which follows any redirect with
+    /// the platform's proposal, keeps cookies and keeps an HTTP cache. The
+    /// client builds every hop itself (``RedirectPolicy``: no house header
+    /// and no token off the active server, no downgrade, the cleartext and
+    /// scope rules per hop), keeps no cookies and no cache (so a changed
+    /// cover is always asked for afresh, V058), and resolves the path
+    /// against the active server only. A path that is not the house's own
+    /// (``lockScreenPath(_:)``) is never sent at all.
+    public struct Fetcher: Sendable {
+        public typealias Call = @Sendable (_ path: String) async throws(DomovoiError) -> (body: Data, response: HTTPURLResponse)
+
+        private let call: Call
+
+        public init(call: @escaping Call) { self.call = call }
+
+        /// Over the app's client: a GET that says nothing about pairing, a
+        /// 404 handed back as an answer so it can be remembered as a miss.
+        public init(client: DomovoiClient) {
+            self.init { path throws(DomovoiError) in
+                try await client.rawAnswer(method: "GET", path: path, trackPairing: false, alsoAccept: [404])
+            }
+        }
+
+        /// Fetch `coverPath` when it is the house's own; nil otherwise, or
+        /// when the call failed.
+        public func fetch(_ coverPath: String) async -> Fetched? {
+            guard let path = PlayerArtwork.lockScreenPath(coverPath) else { return nil }
+            guard let (body, response) = try? await call(path) else { return nil }
+            return Fetched(data: body, status: response.statusCode)
+        }
     }
 
     // MARK: - the miss memo

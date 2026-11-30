@@ -75,6 +75,24 @@ if [ -n "${SSH_CONNECTION:-}" ]; then
 logged-in session, so run it in a Terminal window at the Mac itself."
 fi
 
+# ---- no local binaries in a release ------------------------------------------
+#
+# Each of these swaps a vendored binary for whatever file the variable names,
+# with no checksum: ORT_POD_LOCAL_PATH and ORT_EXTENSIONS_POD_LOCAL_PATH in
+# ios/Vendor/onnxruntime-swift-package-manager/Package.swift, and
+# DOMOVOI_TOR_XCFRAMEWORK for the away chat's Tor framework. They exist for
+# trying a build of those libraries locally. A release is built from the
+# pinned, checksummed copies only, so the archive and the export below never
+# run with one set (R7-APP3-4).
+for override in ORT_POD_LOCAL_PATH ORT_EXTENSIONS_POD_LOCAL_PATH DOMOVOI_TOR_XCFRAMEWORK; do
+	if [ -n "${!override+set}" ]; then
+		die "$override is set in this shell. It replaces a library in the app with a local file,
+and a release is built only from the pinned, checksummed copies. Run
+'unset $override' (or open a new Terminal window) and start again."
+	fi
+done
+# ---- end of the local-binary check -------------------------------------------
+
 ios_dir="$(cd "$(dirname "$0")/.." && pwd)"
 repo_dir="$(cd "$ios_dir/.." && pwd)"
 spec="$ios_dir/project.yml"

@@ -39,3 +39,22 @@ domovoi/doc_qa/chat-weak-spots.json text eol=lf
 domovoi/drafts/templates/** text eol=lf
 # Offline kit fixture for the Windows tests (KitTests.cs): checked byte for byte.
 windows/tests/kit-fixture/** -text
+
+# Away chat's Tor crate (native/domovoi-tor): its Rust sources, Cargo.lock
+# and the build scripts are built and run on Linux and macOS
+# (build-android.sh, build-ios.sh, release-assets.sh), and a CR breaks a
+# shell script there. The builds are reproducible from this text, so LF on
+# every checkout, and Cargo.lock's line endings never churn.
+native/** text eol=lf
+# The vendored crate stays upstream's bytes (one of its files has CRLF lines).
+native/domovoi-tor/vendor/** -text
+# What the apps hold the published Tor libraries to (Gradle's domovoiTorLibs,
+# SwiftPM's checksum, release-assets.sh) and what built them: LF, so every
+# checkout reads the same lines.
+android/native/domovoi-tor/** text eol=lf
+ios/Vendor/domovoi-tor/** text eol=lf
+# The iPhone's copy of the Tor crates' notices: published byte for byte on the
+# domovoi-tor release (release-assets.sh), as android/licences/** above.
+ios/licences/notices/domovoi-tor/** -text
+# The away chat helper scripts the iPhone tests run on the Mac.
+ios/scripts/*.py text eol=lf

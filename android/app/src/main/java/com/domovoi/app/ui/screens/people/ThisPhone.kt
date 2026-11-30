@@ -75,6 +75,9 @@ internal suspend fun claimHere(app: AppContainer, personId: Long?): ClaimOutcome
     val server = ServerCredentials.normalize(app.prefs.serverUrl.value)
     return try {
         val owner = claimThisPhone(app.api, app.prefs, server, app.prefs.deviceId, personId)
+        // Someone claimed this phone as theirs: offer chat from away right
+        // here (core-0092; the shell decides whether it can be offered).
+        if (owner != null) app.awayOffer.value = server
         ClaimOutcome(true, if (owner == null) "this phone isn’t anyone’s now" else "this phone is ${owner.name}’s now")
     } catch (e: ApiException) {
         val detail = apiDetail(e)

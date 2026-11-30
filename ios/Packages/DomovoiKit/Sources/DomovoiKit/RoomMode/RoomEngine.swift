@@ -77,6 +77,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         var responseEndSeen = false
         var expectFollowup = false
         var pendingMusic: String?
+        /// The host this session dialed (the enrolled core's address,
+        /// looked up): the core points music streams at it.
+        var dialedHost: String?
         var inCall = false
         /// The speaker is on the call's 16 kHz track (not a reply's).
         var callTrack = false

@@ -309,7 +309,43 @@ public final class DomovoiClient: Sendable {
         let raw = book.activeServer()
         guard let base = TokenScope.baseOf(raw), TokenScope.sameServer(base, url) else { return nil }
         guard DeviceKeyRoutes.carries(path) else { return nil }
+        // A claim ask's own calls present the INACTIVE key it was handed
+        // (``presenting(pendingKey:under:_:)``), in place of the active one,
+        // and only under that ask's own path.
+        if let shown = Self.presented, path == shown.path || path.hasPrefix(shown.path + "/") {
+            return headerSafeDeviceKey(shown.key)
+        }
         return headerSafeDeviceKey(book.deviceKeyForServer(raw))
+    }
+
+    /// The inactive key a `device_key` claim ask presents, and the one path
+    /// (and what is under it) it is presented on.
+    struct PresentedKey: Sendable {
+        let key: String
+        let path: String
+    }
+
+    @TaskLocal static var presented: PresentedKey?
+
+    /// Run `body` presenting `pendingKey` as the device key on the calls
+    /// under `path` (`/api/devices/{id}/claim-requests`): claim approval's
+    /// `device_key` ask proves itself by the key it was handed, which is not
+    /// yet this phone's key anywhere else (claim_requests.py `_asker_proven`).
+    /// Every other call, inside or outside `body`, carries the active key as
+    /// always; the same-server rule is unchanged.
+    public static func presenting<T: Sendable>(
+        pendingKey: String,
+        under path: String,
+        _ body: @Sendable () async throws(DomovoiError) -> T
+    ) async throws(DomovoiError) -> T {
+        let result: Result<T, DomovoiError> = await $presented.withValue(PresentedKey(key: pendingKey, path: path)) {
+            do throws(DomovoiError) {
+                return .success(try await body())
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try result.get()
     }
 
     func tokenOutcome(for url: ServerURL, wsUpgrade: Bool) -> TokenOutcome {
@@ -752,8 +788,10 @@ public final class DomovoiClient: Sendable {
 
     /// A call whose answer is not read. Android's verbs all parse; a Swift
     /// caller that wants nothing back should not have to name a type.
-    public func send(method: String, path: String, body: Data? = nil) async throws(DomovoiError) {
-        _ = try await raw(method: method, path: path, body: body)
+    /// `onlyTo`: as ``raw``'s — a write driven by a row goes only to the
+    /// server that row was read from (R7-APP2-1).
+    public func send(method: String, path: String, body: Data? = nil, onlyTo: String? = nil) async throws(DomovoiError) {
+        _ = try await raw(method: method, path: path, body: body, onlyTo: onlyTo)
     }
 
     static let emptyObject = Data("{}".utf8)
@@ -845,9 +883,19 @@ public final class DomovoiClient: Sendable {
     /// here retries. The candidate goes only to the active server, after the
     /// identity gate admits it, and not at all while the server makes this
     /// address wait.
-    public func checkDeviceToken(_ candidate: String) async -> TokenCheck {
+    ///
+    /// `onlyTo` (R7-APP2-4): the server the caller will file an accepted
+    /// token under. The active server is read once, here, and the candidate
+    /// goes only to that address; when it is not `target` (a switch landed
+    /// between the caller's read and this one), nothing is sent and the
+    /// answer is ``TokenCheck/unavailable`` — never another house's
+    /// `.accepted` for the caller to save under the wrong key.
+    public func checkDeviceToken(_ candidate: String, onlyTo target: String? = nil) async -> TokenCheck {
         if lock.roomModeActive { return .unavailable }
         let raw = baseURL
+        if let target, ServerCredentials.normalize(raw) != ServerCredentials.normalize(target) {
+            return .unavailable
+        }
         guard let base = TokenScope.baseOf(raw) else { return .unavailable }
         guard let token = headerSafeToken(candidate) else { return .refused }
         if let health {

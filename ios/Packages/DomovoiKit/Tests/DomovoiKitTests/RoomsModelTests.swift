@@ -956,6 +956,29 @@ final class RoomsModelTests: XCTestCase {
         XCTAssertEqual(1, house.wrote(to: "/api/satellites/kitchen/timers/1").count)
     }
 
+    /// A timer read from one house is cancelled only there: after a switch
+    /// that nothing has re-read yet, the tap sends no DELETE to the new
+    /// house (whose `#1` is a different timer), and the double-tap guard is
+    /// released when the epoch says so (gap left beside Home's onlyTo).
+    func testATimerIsCancelledOnlyAtTheHouseItWasReadFrom() async {
+        let house = House()
+        let (model, _, _, store) = rig(house: house)
+        await loaded(model)
+        model.open("kitchen")
+        model.select(.timers)
+        await settleUntil({ model.openReads?.timers.data?.isEmpty == false }, "the timers read")
+        let timer = (model.openReads?.timers.data ?? [])[0]
+        let before = StubURLProtocol.recorded.count
+
+        store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(store.setServerURL(otherServer))
+        model.cancelTimer(model.rooms[0], timer)
+        await everythingLands()
+        let deletes = StubURLProtocol.recorded.dropFirst(before).filter { $0.httpMethod == "DELETE" }
+        XCTAssertEqual([], deletes.map { $0.url?.absoluteString ?? "" }, "the old house's timer id went to the new house")
+        XCTAssertEqual(0, house.wrote(to: "/api/satellites/kitchen/timers/\(timer.id)").count)
+    }
+
     // MARK: - drop in
 
     func testHangUpIsTheOneDropInWriteAndItReReadsTheRoster() async {

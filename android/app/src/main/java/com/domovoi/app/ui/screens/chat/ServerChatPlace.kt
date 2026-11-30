@@ -173,6 +173,7 @@ private class ServerChatPlace(
             thread, frame, titleOf = titleOf,
             rowOf = { id -> id?.let { i -> rows.firstOrNull { it.id == i } } },
             onCreated = { threads.refresh() },
+            onDropped = { threads.refresh() },
         )
     }
 }

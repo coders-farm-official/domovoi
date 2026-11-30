@@ -140,7 +140,14 @@ public final class AdminModel {
         reread()
     }
 
-    private func reread() { state = session.state }
+    private func reread() {
+        state = session.state
+        stateChanged?()
+    }
+
+    /// Run after every re-read of the session's state: the shell's hook for
+    /// who the requests are made as (``ShellModel/personIdentityMayHaveMoved()``).
+    @ObservationIgnored public var stateChanged: (@MainActor () -> Void)?
 
     /// Sign in with `password`, and keep admin for the day when `keep` and
     /// the phone can. A day that could not be kept still leaves the hour.

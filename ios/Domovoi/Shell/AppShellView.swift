@@ -28,6 +28,16 @@ struct AppShellView: View {
 
     var body: some View {
         content
+            // A change of whose phone this is rebuilds every screen
+            // (core-0133): nothing a view or its model held for the previous
+            // owner survives (``ShellModel/rebuildEpoch``).
+            .id(model.rebuildEpoch)
+            // And while it runs, nothing else is drawn or takes input.
+            .overlay {
+                if let text = model.clearingText {
+                    OwnerClearingView(text: text)
+                }
+            }
             // The toast is here for the same reason the sheets are: it is
             // raised by the picker, by the pairing screen and by Settings,
             // and the shell underneath any of them can swap while it is up
@@ -71,6 +81,27 @@ struct AppShellView: View {
                 // call: with no sender the cadence slot is not consumed at
                 // all (``ShellModel/registerSender``, and I1-C part 2's F9).
                 model.scenePhaseChanged(to: ShellPhase(phase), sendRegister: model.registerSender)
+                // Away chat's engine never runs in the background (1.5.0).
+                model.away.controller.activeChanged(phase != .background)
+            }
+            // Away chat (1.5.0): at home is the shell's own reckoning; the
+            // engine stops at once there, and a silent close since is asked
+            // about (§8 item 8).
+            .onChange(of: model.screen, initial: true) { _, screen in
+                let home = !awayIsAway(screen)
+                model.away.controller.homeChanged(atHome: home)
+                if home { Task { await model.away.checkAtHome() } }
+            }
+            .onChange(of: model.inputs.serverURL) { _, _ in model.away.serverChanged() }
+            // The offer right after pairing.
+            .alert(AwayStrings.settingsTitle, isPresented: Binding(
+                get: { model.away.offerUp },
+                set: { shown in if !shown && model.away.offerUp { model.away.offerAnswered(false) } }
+            )) {
+                Button(AwayStrings.offerYes) { model.away.offerAnswered(true) }
+                Button(AwayStrings.offerNo, role: .cancel) { model.away.offerAnswered(false) }
+            } message: {
+                Text(AwayStrings.offer)
             }
             .task {
                 // The socket is subscribed to in `DomovoiApp.init`, before it
@@ -143,5 +174,31 @@ extension ShellPhase {
         case .background: self = .background
         @unknown default: self = .background
         }
+    }
+}
+
+/// "Clearing <Name>'s things from this phone…" (core-0133): over everything,
+/// opaque, taking every touch, while whose the phone is changes and every
+/// screen and cache is rebuilt (``ShellModel/clearingText``). No way out of
+/// it but the refresh finishing.
+struct OwnerClearingView: View {
+    let text: String
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground).ignoresSafeArea()
+            VStack(spacing: 16) {
+                ProgressView()
+                Text(text)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {}
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isModal)
     }
 }

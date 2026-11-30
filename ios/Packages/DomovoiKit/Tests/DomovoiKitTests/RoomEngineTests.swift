@@ -126,6 +126,30 @@ final class RoomEngineTests: XCTestCase {
         XCTAssertEqual("den", r.engine.status.place?.roomID)
     }
 
+    /// R7-APP3-6: the room plays only the core's own stream. A stream on
+    /// another home-network host is refused with `music_failed`.
+    func testMusicPlaysOnlyFromTheCoresOwnHost() throws {
+        let r = rig { s in s.say(Self.readyFrame) }
+        XCTAssertTrue(r.engine.start())
+        waitFor("ready") { r.engine.status.link == .ready }
+        let socket = try XCTUnwrap(r.transport.last)
+        socket.say(#"{"type":"music_start","stream_url":"http://192.168.1.40:8051/stream.mp3"}"#)
+        waitFor("refused") { socket.first("music_failed") != nil }
+        XCTAssertEqual(.string("not_core_host"), socket.first("music_failed")?["reason"])
+        XCTAssertEqual(.string("http://192.168.1.40:8051/stream.mp3"), socket.first("music_failed")?["stream_url"])
+        XCTAssertEqual([], r.music.started.withLock { $0 })
+        socket.say(#"{"type":"music_start","stream_url":"http://192.168.1.30:8051/stream.mp3"}"#)
+        waitFor("playing") { r.music.started.withLock { $0 } == ["http://192.168.1.30:8051/stream.mp3"] }
+        XCTAssertEqual(1, socket.all("music_failed").count)
+    }
+
+    func testTheHostOfAURLIsLowerCasedWithoutBrackets() {
+        XCTAssertEqual("192.168.1.30", RoomEngine.host(of: "http://192.168.1.30:8051/stream.mp3"))
+        XCTAssertEqual("core.local", RoomEngine.host(of: "http://Core.Local:6370"))
+        XCTAssertEqual("fd00::20", RoomEngine.host(of: "http://[fd00::20]:8051/stream.mp3"))
+        XCTAssertNil(RoomEngine.host(of: "not a url"))
+    }
+
     func testAMismatchedIdIsARefusalInHouseholdWords() {
         let r = rig { s in
             s.say(#"{"type":"error","reason":"satellite_id_mismatch","message":"the hello's satellite_id is not the one in the path"}"#)

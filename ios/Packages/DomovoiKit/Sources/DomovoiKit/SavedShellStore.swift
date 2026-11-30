@@ -152,6 +152,7 @@ public final class SavedShellStore: ShellStore {
         var saved = Saved()
         var onSelectionChange: (@Sendable () -> Void)?
         var onServerForgotten: (@Sendable (String) -> Void)?
+        var onTokenDropped: (@Sendable (String) -> Void)?
     }
 
     private let state: Mutex<State>
@@ -312,8 +313,18 @@ public final class SavedShellStore: ShellStore {
     }
 
     public func setToken(_ token: String?, for url: String) {
-        state.withLock { $0.saved.book.setToken(token, for: url) }
+        let (dropped, sink) = state.withLock { s -> (Bool, (@Sendable (String) -> Void)?) in
+            let before = s.saved.book.token(for: url)
+            s.saved.book.setToken(token, for: url)
+            return (before != nil && before != s.saved.book.token(for: url), s.onTokenDropped)
+        }
         persistAndToken(for: url)
+        // After the Keychain write, outside the lock.
+        if dropped { sink?(url) }
+    }
+
+    public func notifyTokenDropped(to sink: @escaping @Sendable (String) -> Void) {
+        state.withLock { $0.onTokenDropped = sink }
     }
 
     public func pin(_ key: String, _ pin: ServerIdentity.Pin) {

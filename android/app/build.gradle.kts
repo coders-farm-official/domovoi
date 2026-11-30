@@ -5,7 +5,9 @@ import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.maven.MavenModule
 import org.gradle.maven.MavenPomArtifact
 import org.gradle.process.CommandLineArgumentProvider
+import java.io.IOException
 import java.io.RandomAccessFile
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -189,6 +191,11 @@ android {
     // comes from the onnxruntime-android dependency below.
     sourceSets["main"].jniLibs.srcDir("../native/sherpa-onnx/jniLibs")
     sourceSets["main"].java.srcDir("../native/sherpa-onnx/kotlin")
+    // Away chat's Tor: Arti with the app's JNI calls (libdomovoi_tor.so),
+    // built from the repository's native/domovoi-tor crate by its
+    // build-android.sh, the same crate the iPhone app builds. Not in git:
+    // the domovoiTorLibs task below fetches the published copies (or takes
+    // a from-source build) and holds each to android/native/domovoi-tor/SHA256SUMS.
     // ONNX Runtime's Java API (and so its JNI bridge, libonnxruntime4j_jni.so)
     // is used since the phone's own voice: the phonemizer's out-of-dictionary
     // model and the Piper voice run on it (phonemizer/, assistant/PiperVoice.kt).
@@ -229,6 +236,12 @@ android {
             // resources/models) and skip otherwise.
             (findProperty("domovoi.oww.dir") as String?)?.let { test.systemProperty("domovoi.oww.dir", it) }
             (findProperty("domovoi.room.clips") as String?)?.let { test.systemProperty("domovoi.room.clips", it) }
+            // Away chat against a running house (away/AwayLoopbackE2ETest): its
+            // house.json, from a maintainer's local harness; skipped without.
+            (findProperty("domovoi.away.house") as String?)?.let {
+                test.systemProperty("domovoi.away.house", it)
+                test.outputs.upToDateWhen { false }
+            }
             test.systemProperty("domovoi.repo.dir", rootProject.file("..").absolutePath)
             // The variant's open-source list (openSource, below), as the APK
             // carries it: OpenSourceLicencesTest holds it to the licences
@@ -419,6 +432,173 @@ val sherpaJniLibsCheck = tasks.register<SherpaJniLibsCheck>("checkSherpaJniLibs"
     jniLibs.set(rootProject.layout.projectDirectory.dir("native/sherpa-onnx/jniLibs"))
 }
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(sherpaJniLibsCheck) }
+
+/**
+ * Away chat's Tor library (libdomovoi_tor.so: Arti, built from the
+ * repository's native/domovoi-tor crate), one per ABI this build packages,
+ * into build/domovoi-tor/jniLibs/<abi>/, which every variant's native
+ * libraries are merged from. The binaries aren't in git: each comes from
+ * the pinned release on coders-farm-official/domovoi-models (plain HTTPS,
+ * no account; kept under the Gradle home's caches/domovoi-tor/<sha256>/, so
+ * it is fetched once), or, with -Pdomovoi.tor.fromSource, from a build of
+ * the crate on this machine (F-Droid's way: build-android.sh, never a
+ * download). Either way each file must have the SHA-256 that
+ * android/native/domovoi-tor/SHA256SUMS records for it, or the build stops:
+ * a release built without its tests still checks what it ships.
+ *
+ *   -Pdomovoi.tor.url=<base>        fetch <base>/libdomovoi_tor-<abi>.so
+ *                                   instead (a mirror, or a local copy of the
+ *                                   release's files: http://127.0.0.1:<port>,
+ *                                   file:///...); still hash-checked
+ *   -Pdomovoi.tor.fromSource[=<dir>]  take <dir>/jniLibs/<abi>/libdomovoi_tor.so
+ *                                   (relative to android/; with no value,
+ *                                   ../native/domovoi-tor/target/android, where
+ *                                   build-android.sh writes them)
+ *
+ * native/domovoi-tor/README.md says more.
+ */
+abstract class DomovoiTorLibsTask : DefaultTask() {
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val sums: RegularFileProperty
+
+    /** Where the release's files are (no trailing slash). */
+    @get:Input
+    abstract val baseUrl: Property<String>
+
+    /** A from-source build's folder (holding jniLibs/<abi>/), if one is used. */
+    @get:Input
+    @get:Optional
+    abstract val fromSource: Property<String>
+
+    /** The from-source build's libraries, so a rebuild there runs the check again. */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceLibs: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val cacheDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    private fun sha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** [url] into [dest], three tries; true when it arrived. */
+    private fun download(url: String, dest: File): Boolean {
+        for (attempt in 1..3) {
+            try {
+                val conn = URI(url).toURL().openConnection()
+                conn.connectTimeout = 30_000
+                conn.readTimeout = 120_000
+                conn.setRequestProperty("User-Agent", "domovoi-android-build")
+                conn.getInputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+                return true
+            } catch (e: IOException) {
+                logger.warn("domovoi-tor: $url: try $attempt of 3 failed: $e")
+                if (attempt < 3) Thread.sleep(attempt * 5_000L)
+            }
+        }
+        return false
+    }
+
+    @TaskAction
+    fun fetch() {
+        val sumsFile = sums.get().asFile
+        val want = sumsFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            .associate { line -> line.substringAfter("  ").trim() to line.substringBefore("  ").trim().lowercase() }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        val source = fromSource.orNull
+        for (abi in abis.get()) {
+            val path = "jniLibs/$abi/libdomovoi_tor.so"
+            val hash = want[path] ?: throw GradleException("$sumsFile has no line for $path")
+            val dest = File(out, "$abi/libdomovoi_tor.so").also { it.parentFile.mkdirs() }
+            if (source != null) {
+                val built = File(source, path)
+                if (!built.isFile) {
+                    throw GradleException(
+                        "domovoi.tor.fromSource: $built is missing: run native/domovoi-tor/build-android.sh " +
+                            "(ABIS=$abi for this one) first",
+                    )
+                }
+                val got = sha256(built)
+                if (got != hash) {
+                    throw GradleException(
+                        "domovoi.tor.fromSource: $built has SHA-256 $got, but $sumsFile records $hash. " +
+                            "This build of the crate differs from the published one: check the pinned toolchain " +
+                            "(native/domovoi-tor/README.md).",
+                    )
+                }
+                built.copyTo(dest, overwrite = true)
+                continue
+            }
+            val cached = File(cacheDir.get().asFile, "$hash/libdomovoi_tor.so")
+            if (!cached.isFile || sha256(cached) != hash) {
+                cached.parentFile.mkdirs()
+                val url = "${baseUrl.get()}/libdomovoi_tor-$abi.so"
+                val part = File(cached.parentFile, "libdomovoi_tor.so.part")
+                if (!download(url, part)) {
+                    throw GradleException(
+                        "domovoi-tor: couldn't download $url. Offline? Build the library from source instead: " +
+                            "native/domovoi-tor/build-android.sh, then -Pdomovoi.tor.fromSource",
+                    )
+                }
+                val got = sha256(part)
+                if (got != hash) {
+                    part.delete()
+                    throw GradleException("domovoi-tor: $url has SHA-256 $got, but $sumsFile records $hash: refusing it")
+                }
+                if (!part.renameTo(cached)) part.copyTo(cached, overwrite = true).also { part.delete() }
+            }
+            cached.copyTo(dest, overwrite = true)
+        }
+    }
+}
+
+/** The release of coders-farm-official/domovoi-models that holds this
+ *  Arti's libraries (native/domovoi-tor/README.md, "Releases"). */
+val domovoiTorRelease = "domovoi-tor-arti-0.48.0"
+val domovoiTorUrl = ((findProperty("domovoi.tor.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "https://github.com/coders-farm-official/domovoi-models/releases/download/$domovoiTorRelease").trimEnd('/')
+val domovoiTorSource: File? = (findProperty("domovoi.tor.fromSource") as String?)?.trim()?.let { p ->
+    rootProject.file(if (p.isEmpty() || p == "true") "../native/domovoi-tor/target/android" else p)
+}
+val domovoiTorCache = File(gradle.gradleUserHomeDir, "caches/domovoi-tor")
+val domovoiTorLibs = tasks.register<DomovoiTorLibsTask>("domovoiTorLibs") {
+    abis.set(appAbis)
+    sums.set(rootProject.layout.projectDirectory.file("native/domovoi-tor/SHA256SUMS"))
+    baseUrl.set(domovoiTorUrl)
+    domovoiTorSource?.let { dir ->
+        fromSource.set(dir.absolutePath)
+        sourceLibs.from(appAbis.map { File(dir, "jniLibs/$it/libdomovoi_tor.so") }.filter { it.isFile })
+    }
+    cacheDir.set(domovoiTorCache)
+    outputDir.set(layout.buildDirectory.dir("domovoi-tor/jniLibs"))
+}
+// NativeTorLibraryTest reads what this task verified, when it ran in the
+// same build (CI's testDebugUnitTest assembleDebug); otherwise it skips.
+val domovoiTorLibsDir = domovoiTorLibs.flatMap { it.outputDir }
+tasks.withType<Test>().configureEach {
+    mustRunAfter(domovoiTorLibs)
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf("-Ddomovoi.tor.libs=${domovoiTorLibsDir.get().asFile.absolutePath}")
+    })
+}
 
 /**
  * Every 64-bit native library in the built APKs loads on a phone with 16 KB
@@ -722,6 +902,7 @@ androidComponents {
             val digit = if (abi == null) 0 else abiVersionDigit[abi] ?: throw GradleException("no versionCode digit for ABI $abi")
             output.versionCode.set(base * 10 + digit)
         }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(domovoiTorLibs, DomovoiTorLibsTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(voiceAssets, VoiceAssetsTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(manualAssets, ManualAssetsTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(draftAssets, DraftAssetsTask::outputDir)
@@ -801,6 +982,9 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
+    // Away chat (away/): the Noise handshake's X25519 and ChaCha20-Poly1305
+    // (AwayNoise). Its Tor is native/domovoi-tor's Arti library (above).
+    implementation(libs.bouncycastle.bcprov)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

@@ -407,6 +407,8 @@ public enum ShellStrings {
     /// It forgets **only** the token — not the trust, not the pin, not the
     /// server.
     public static let forgetTheToken = "forget the token"
+    /// The same button while it runs.
+    public static let forgettingTheToken = "forgetting the token…"
 
     public static let identityLabel = "identity"
     public static let pinThisIdentity = "pin this identity"
@@ -430,6 +432,46 @@ public enum ShellStrings {
     public static func forgot(address: String) -> String { "forgot \(address)" }
 
     public static let noLongerPaired = "this phone is no longer paired"
+
+    // "This is not me", claiming someone else, or the house saying this phone
+    // changed hands (core-0133): the warning first, then a blocking refresh.
+    // The same words as Android.
+    public static func ownerChangeWarning(_ name: String) -> String {
+        "This phone will stop being \(name)'s. \(name)'s private chats and other personal things will be hidden "
+            + "on it until \(name) claims it again. Continue?"
+    }
+    /// The warning's title, as Android's shared warning has it: "This is not
+    /// me" when the phone goes to nobody, "Make this phone <Name>'s" when it
+    /// goes to another person (`to`). The warning is the body.
+    public static func ownerChangeTitle(to name: String?) -> String {
+        guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "This is not me" }
+        return "Make this phone \(name)'s"
+    }
+    public static let ownerChangeContinue = "Continue"
+    // The on-phone chats question, after the warning, when the phone holds
+    // any (owner decision; the same words as Android).
+    public static let phoneChatsQuestion =
+        "This phone has chats saved only on it. Whoever uses this phone next can read them. "
+            + "Keep them, or delete them for good?"
+    public static let phoneChatsKeep = "Keep"
+    public static let phoneChatsDelete = "Delete"
+    public static let phoneChatsCancel = "Cancel"
+    public static let ownerChangeCancel = "Cancel"
+    public static func clearingThings(_ name: String?) -> String {
+        guard let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Clearing personal things from this phone…"
+        }
+        return "Clearing \(name)'s things from this phone…"
+    }
+
+    // The house said this phone's device key isn't its row's
+    // (`device_key_ok: false`, core-0131). The phone keeps its id and key and
+    // says so; only the person may start fresh. The same words as Android.
+    public static let needsAdminToReconnect = "This phone needs an admin to reconnect it to its chats."
+    public static let startFreshOnThisPhone = "Start fresh on this phone"
+    public static let startFreshConfirm = "Private chats on this phone will be out of reach. Start fresh?"
+    public static let startFresh = "Start fresh"
+    public static let startFreshCancel = "Cancel"
     public static func pinned(fingerprint: String) -> String { "pinned \(fingerprint)" }
     /// **em dash.**
     public static let serverSaved = "server saved — reconnecting"

@@ -138,11 +138,13 @@ yet:
   `NSAllowsLocalNetworking` plus exceptions for `.home.arpa`, `.lan`,
   `.internal` and `.home`, and the app enforces its own `CleartextPolicy` on
   top, because `NSAllowsLocalNetworking` admits public IP addresses too.
-- **Chat is answered by the home server only.** The phone does not offer
-  itself as a place to chat in this version, and Apple's on-device model is
-  not used (owner answer Q11, 2026-11-14: `AppleAssistantEngine` is compiled
-  but unreachable in a shipping build; `AssistantEngineHost`). The phone's own
-  chat comes back with a model file of our own.
+- **Chat is answered by the home server only** (and away chat). The phone
+  is never a place to chat in 1.0, on any iPhone, Apple Intelligence phones
+  included: one gate, `AssistantSupport.phoneChatOffered = false` (owner
+  decision 2026-11-30), which every phone-place check reads, a debug build's
+  fake engine included. Apple's model is not used either (owner answer Q11,
+  2026-11-14: `AppleAssistantEngine` is compiled but unreachable;
+  `AssistantEngineHost`).
 - **No speech-recognition permission.** Apple's speech recognition is not
   used, so that prompt never appears (`DomovoiAppTests` checks the key is
   absent).
@@ -182,6 +184,119 @@ beside Lists with the inbox's unread count as its badge
   links, no previews, line breaks kept), never logged, and never in a URL: a
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
+
+## Away chat
+
+Chat with your house when the phone is away from home (1.5.0), over Tor to
+the house's own away onion, with the same chats and answers as at home
+(`Away*.swift` in DomovoiKit, `Domovoi/Chat/AwayChatView.swift`). The wire is
+Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
+
+- **Set up at home only**: when someone claims their profile on the phone
+  ("this is me", "this phone belongs to") and right after pairing, the app
+  offers it ("Chat with your house when you're away? You can turn this off
+  any time.", Yes / Not now), but only at home and only when
+  `GET /api/away/status` says the house has it on; Settings → Chat & AI →
+  Chat has it for everyone else. Turning it off away from home (this phone's
+  own settings) sends `away.leave` over the Noise channel and wipes the keys
+  once the house has removed the phone. Two X25519
+  keys (Tor client authorization, Noise static) are made on the phone; the
+  private halves stay in the Keychain, `WhenUnlockedThisDeviceOnly`, never
+  synchronised, and are wiped when it is turned off, the server is forgotten
+  or switched, the household token for that server is forgotten or replaced
+  ("forget the token" turns it off at the house first), the person chooses
+  "Start fresh on this phone", or the house says it isn't enrolled any more.
+- **A private chat belongs to the device AND the person it was made under.**
+  "This is me", "not me" and a re-claim never touch the device id, the
+  device key or the away keys. A registration the house answers with
+  `device_key_ok: false` keeps the id and the key and says "This phone needs
+  an admin to reconnect it to its chats."; only "Start fresh on this phone"
+  (behind a confirm) or forgetting the server starts over under a new id.
+  Registration sends the claim key this phone holds, which the house needs
+  before it mints a claimed row's first device key. When the answer carries
+  `device_key_pending`, the phone says why and offers to ask the person's
+  devices (or an admin) to confirm it (`kind: "device_key"`); the key that
+  ask is handed is kept apart, inactive, in its own Keychain service, and
+  becomes the phone's device key only after the yes.
+- **Claim approval** (1.5.0, `ClaimModel`). "This is me" for a person
+  another device holds offers "Ask <Name>'s devices" (and "Sign in as
+  admin"): the ask is read every 3 s and on `claim_request_answered`, and a
+  yes is collected once, stored as after "This is me". A phone that is a
+  person's, holding its device key, shows "A phone wants to be <Name>'s
+  too: … Is it yours?" from `claim_request`. Home shows "Who's using this
+  phone?" on a paired phone that is nobody's; its "Not now" hides it for 7
+  days on this phone, and goes when the phone stops being someone's. The
+  cat on it moves now and then, never in a loop, and is still under Reduce
+  Motion.
+- **Caches keyed by who asks are cleared at once** (``PersonScope``): the
+  chat lists, the open conversation and away chat's state when the asking
+  device moves (server, pinned key, household token, device id or key,
+  shared screen, admin grant), and person-scoped answers when whose phone it
+  is moves (a claim from any screen, or the house's `device_owner_changed`).
+  A request started under the old identity is dropped when it lands.
+- **A change of owner leaves nothing of the previous owner on the phone**
+  (``PersonLeftovers``). Behind the blocking screen, at that server: the
+  "listening as" pick they made goes (the listener follows the new owner),
+  so do the chats they pinned and the phone's audiobook places (one place
+  per book, not per listener, so it would show their listening and be sent
+  into the next listener's row; their places on the house stay there).
+  The admin sign-in ends too, the hour's session and the day's grant (owner
+  decision), unless the phone was nobody's. The same blocking refresh runs
+  however the owner moves: a claim or "not me", the house's
+  `device_owner_changed` naming another owner, a registration answering
+  another owner or a shared screen, or "Start fresh on this phone".
+  Every path a person takes to move the owner away from someone ("not me",
+  claiming the phone for someone else from People, the clear dialog or
+  Settings' "This phone belongs to", "Start fresh") is warned first; a first
+  claim of a nobody's phone is not. Kept: the listening-history outbox (each
+  row names its listener and is only sent, never shown). The warning's
+  "Keep" / "Delete" / "Cancel" question about chats kept only on the phone
+  (`ShellModel.asksAboutPhoneChats`) is asked only when there are any, so it
+  never shows in 1.0, where the phone is never a place to chat; it is kept
+  for when it is. A change nobody at the phone made never deletes them.
+- **A reinstall starts away chat over.** Deleting the app leaves its
+  Keychain items, so the first launch of an install (no mark in
+  `UserDefaults`) wipes away chat's keys before anything reads them. The
+  device key, the claim keys and the household token are left as they are.
+- **Tor runs only while the chat screen is open and the phone is away** (the
+  shell's out-of-reach screen), never in the background, and stops shortly
+  after the chat closes (``AwayChatController``). At home chat is today's
+  path. Start, open and stop of the engine are serialised, and a new session
+  opens nothing until the previous one's stop has finished. Any onion state
+  but `ready` ("starting", "publishing", or one this build doesn't know) is
+  "Your house is getting ready. This can take a minute or two.", and the
+  chat keeps connecting. Tor's folders are never in a backup (the cache is
+  under Caches) and the client-authorization file never outlives a launch.
+- **What the chat says**: one sentence per refusal code, shared with
+  Android (busy, rate, unavailable, internal, ai_off); a send the house never
+  answered is marked "Not sent. Tap to retry" under the message, and the
+  retry reuses its `client_id`. `retry_after` and HOUSE_HELLO's
+  `max_picture` are honoured. With the house's AI off, chat keeps its box
+  and says so at the top; Yes / No buttons go under a reply that asks
+  (`stats.yes_no`).
+- **The engine** is Arti 2.8.0, from the shared Rust crate
+  `native/domovoi-tor` (Android's too), linked in as
+  `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;
+  about 4.8 MB of the arm64 binary). Not in git: the local package
+  `Vendor/domovoi-tor` downloads it from the domovoi-models release and
+  checks its SHA-256 (`Vendor/README.md`; `DOMOVOI_TOR_XCFRAMEWORK` builds
+  against a local build instead). ``DomovoiTorEngine`` is its
+  three C calls and ``EngineAwayTransport`` runs it; that is what
+  ``AwayTransports/forApp()`` returns. A DEBUG build launched with
+  `-domovoi-away-direct 127.0.0.1:PORT` talks plain TCP to a loopback house
+  instead.
+- **Noise** is `Noise_IK_25519_ChaChaPoly_SHA256` on CryptoKit, checked
+  against cacophony's vector and bytes the house's own `noise.py` wrote
+  (`scripts/make-away-noise-fixture.py`).
+- **End to end against a real house**: `scripts/away_loopback_house.py` serves
+  the dashboard API and the real away listener on loopback (it says how), and
+  `AwayLoopbackE2ETests` enrols ("publishing", then ready), chats, sends a
+  picture, resends a send cut off before its answer, meets ERR busy, ERR
+  rate and AI off, answers a yes/no question, is cut off by a turn-off and
+  leaves from away, over the direct transport. `AwayTorE2ETests` does it over real
+  Tor on a Simulator (`xcodebuild test` with
+  `TEST_RUNNER_AWAY_TOR_E2E_HOUSE`), against a maintainer's house behind a C
+  tor onion with client authorization; it says what it needs.
 
 ## Building and testing
 
