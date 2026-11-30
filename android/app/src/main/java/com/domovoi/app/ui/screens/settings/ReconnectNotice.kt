@@ -100,3 +100,35 @@ internal fun ReconnectNeededNotice() {
         )
     }
 }
+
+/** The unsaved-key notice's words (Settings → Phones & browsers). */
+const val DEVICE_KEY_UNSAVED =
+    "This phone can't save its key right now. It keeps it until the app closes; try again before then."
+const val DEVICE_KEY_UNSAVED_RETRY = "Try again"
+const val DEVICE_KEY_SAVED = "Saved."
+const val DEVICE_KEY_STILL_UNSAVED = "Still can't save it. Try again in a moment."
+
+/**
+ * A device key held in memory that couldn't be saved (the key vault can't
+ * be read yet, or the write failed; data/HeldDeviceKeys.kt): said plainly,
+ * with a retry, instead of nothing. The key stays in memory meanwhile.
+ */
+@Composable
+internal fun DeviceKeyUnsavedNotice() {
+    val app = LocalApp.current
+    val toast = LocalToast.current
+    val unsaved by app.prefs.deviceKeysUnsaved.collectAsState()
+    if (!unsaved) return
+    var busy by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(DEVICE_KEY_UNSAVED, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.err)
+        OutlinedButton(enabled = !busy, onClick = {
+            busy = true
+            app.scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.prefs.retrySaveDeviceKeys() }
+                busy = false
+                toast(if (ok) DEVICE_KEY_SAVED else DEVICE_KEY_STILL_UNSAVED)
+            }
+        }) { Text(DEVICE_KEY_UNSAVED_RETRY) }
+    }
+}

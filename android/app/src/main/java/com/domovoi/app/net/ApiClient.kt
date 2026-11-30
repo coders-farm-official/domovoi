@@ -457,6 +457,9 @@ class ApiClient(
          *  claim key ONCE (net/ClaimApproval.kt), and the change it makes
          *  is itself the identity change. */
         dropIfIdentityChanged: Boolean = true,
+        /** The whole call's limit (OkHttp's callTimeout), for a call that
+         *  must not hang without end; null: the client's own timeouts. */
+        callTimeoutMs: Long? = null,
     ): String =
         withContext(Dispatchers.IO) {
             // The server read ONCE: the onlyTo check and the URL are built from
@@ -496,7 +499,8 @@ class ApiClient(
                 .apply { if (pendingKey != null) tag(PendingDeviceKey::class.java, pendingKey) }
                 .method(method, body)
                 .build()
-            http.newCall(req).await().use { resp ->
+            val client = callTimeoutMs?.let { http.newBuilder().callTimeout(it, TimeUnit.MILLISECONDS).build() } ?: http
+            client.newCall(req).await().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val pairing = isPairingRefusalFromOurServer(resp.code, text)
@@ -538,8 +542,9 @@ class ApiClient(
         body: JsonElement? = null,
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
+        callTimeoutMs: Long? = null,
     ): JsonElement =
-        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo))
+        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo, callTimeoutMs = callTimeoutMs))
     suspend fun patch(
         path: String,
         body: JsonElement? = null,

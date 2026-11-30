@@ -109,6 +109,12 @@ object RoomUpgradeRuns {
     val runs: StateFlow<Map<RoomUpgradeKey, RoomUpgradeRun>> = _runs
     private val jobs = mutableMapOf<RoomUpgradeKey, Job>()
 
+    /** The runs under way, observable: the button greys out while its
+     *  room's run is in here and comes back the moment it leaves (the run
+     *  ended, or the house changed). */
+    private val _active = MutableStateFlow<Set<RoomUpgradeKey>>(emptySet())
+    val active: StateFlow<Set<RoomUpgradeKey>> = _active
+
     fun set(key: RoomUpgradeKey, run: RoomUpgradeRun) { _runs.value = _runs.value + (key to run) }
     fun clear(key: RoomUpgradeKey) { _runs.value = _runs.value - key }
 
@@ -132,10 +138,16 @@ object RoomUpgradeRuns {
                 clear(key)
                 throw e
             } finally {
-                synchronized(this@RoomUpgradeRuns) { if (jobs[key] === coroutineContext[Job]) jobs.remove(key) }
+                synchronized(this@RoomUpgradeRuns) {
+                    if (jobs[key] === coroutineContext[Job]) {
+                        jobs.remove(key)
+                        _active.value = jobs.keys.toSet()
+                    }
+                }
             }
         }
         jobs[key] = job
+        _active.value = jobs.keys.toSet()
         job.start()
         return true
     }
@@ -146,6 +158,7 @@ object RoomUpgradeRuns {
     fun stopAllBut(server: String) {
         val here = ServerCredentials.normalize(server)
         jobs.filterKeys { it.server != here }.forEach { (k, j) -> j.cancel(); jobs.remove(k) }
+        _active.value = jobs.keys.toSet()
         _runs.value = _runs.value.filterKeys { it.server == here }
     }
 }
@@ -233,3 +246,8 @@ class RoomUpgradeSequencer(
         return results
     }
 }
+
+/** Whether "Upgrade all" can be pressed: not while this house's room has a
+ *  run under way ([active], [busy] its line), and again as soon as it ended
+ *  or the app moved to another house. */
+fun roomUpgradeAllowed(busy: Boolean, key: RoomUpgradeKey, active: Set<RoomUpgradeKey>): Boolean = !busy && key !in active

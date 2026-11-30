@@ -59,6 +59,17 @@ class AwayChatFixesTest {
         val claim = java.io.File(root, "com/domovoi/app/ui/screens/people/ThisPhone.kt").readText()
         assertTrue(claim.contains("if (owner != null) app.offerAwayAfterClaim(server)"))
         assertFalse(claim.contains("app.awayOffer.value = server"))
+        // Main (Low): the house has it set up but the phone lost its keys: no
+        // pop-up, and not hidden for good either: Settings' way to set it up.
+        val step = { here: Boolean, house: Boolean -> com.domovoi.app.ui.screens.settings.awayOfferStep(here, house) }
+        assertEquals(com.domovoi.app.ui.screens.settings.AwayOfferStep.Offer, step(false, false))
+        assertEquals(com.domovoi.app.ui.screens.settings.AwayOfferStep.Nothing, step(true, true))
+        assertEquals(com.domovoi.app.ui.screens.settings.AwayOfferStep.Nothing, step(true, false))
+        assertEquals(com.domovoi.app.ui.screens.settings.AwayOfferStep.SetUpAgainInSettings, step(false, true))
+        val card = java.io.File(root, "com/domovoi/app/ui/screens/settings/AwayChatCard.kt").readText()
+        val again = card.substringAfter("AwayOfferStep.SetUpAgainInSettings -> {").substringBefore("}")
+        assertTrue(again.contains("app.prefs.setAwayNote(clean, AwayText.SET_UP_AGAIN)") && again.contains("toast(AWAY_SET_UP_AGAIN_IN_SETTINGS)"))
+        assertTrue(com.domovoi.app.ui.screens.settings.AWAY_SET_UP_AGAIN_IN_SETTINGS.contains("Settings → Chat & AI → Chat"))
     }
 
     @Test fun aSendFailureIsSaidUnderItsMessageNotAtTheTop() {

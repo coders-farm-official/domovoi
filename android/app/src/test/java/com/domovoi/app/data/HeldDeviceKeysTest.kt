@@ -103,6 +103,54 @@ class HeldDeviceKeysTest {
         assertEquals(mapOf(cabin to "cabin-key", home to "home-key"), vault.readOrNull())
     }
 
+    @Test fun aKeyThatCantBeSavedIsSaidAndSavedOnRetry() {
+        // Main (Medium): a vault that stays unreadable must not save nothing
+        // in silence: `unsaved` is what Settings shows, with a retry.
+        val (vault, _, sealer) = vaultWith(mapOf(cabin to "cabin-key"))
+        sealer.broken = true
+        val held = HeldDeviceKeys(vault)
+        held.load()
+        assertFalse("nothing changed yet", held.unsaved)
+        held.set(held.keys + (home to "home-key"))
+        assertFalse(held.write())
+        assertTrue("held in memory, not on disk: said", held.unsaved)
+        // Still unreadable: the retry fails and says so again.
+        assertFalse(held.write())
+        assertTrue(held.unsaved)
+        // The Keystore answers: the retry saves it all, and the notice goes.
+        sealer.broken = false
+        assertTrue(held.write())
+        assertFalse(held.unsaved)
+        assertEquals(mapOf(cabin to "cabin-key", home to "home-key"), vault.readOrNull())
+        // A readable vault whose write fails is unsaved too.
+        val store = MemoryStore()
+        val failing = TokenVault(object : TokenVault.Store {
+            override fun load() = store.load()
+            override fun save(sealed: String?) = false
+        }, FlakySealer())
+        val h2 = HeldDeviceKeys(failing)
+        h2.load()
+        h2.set(mapOf(home to "k"))
+        assertFalse(h2.write())
+        assertTrue(h2.unsaved)
+    }
+
+    @Test fun settingsShowsTheUnsavedKeyWithARetry() {
+        fun src(rel: String) = (File("src/main/java/com/domovoi/app/$rel").takeIf { it.exists() }
+            ?: File("app/src/main/java/com/domovoi/app/$rel")).readText()
+        val prefs = src("data/Prefs.kt")
+        assertTrue(prefs.contains("val deviceKeysUnsaved: StateFlow<Boolean>"))
+        assertTrue(prefs.substringAfter("fun retrySaveDeviceKeys()").contains("writeDeviceKeys()"))
+        val panel = src("ui/screens/settings/ConnectionPanel.kt")
+        assertTrue(panel.contains("DeviceKeyUnsavedNotice()"))
+        val notice = src("ui/screens/settings/ReconnectNotice.kt").substringAfter("internal fun DeviceKeyUnsavedNotice()")
+        assertTrue(notice.contains("app.prefs.deviceKeysUnsaved.collectAsState()") && notice.contains("retrySaveDeviceKeys()"))
+        assertEquals(
+            "This phone can't save its key right now. It keeps it until the app closes; try again before then.",
+            com.domovoi.app.ui.screens.settings.DEVICE_KEY_UNSAVED,
+        )
+    }
+
     @Test fun prefsWritesTheDeviceKeysOnlyThroughTheGuard() {
         val prefs = File("src/main/java/com/domovoi/app/data/Prefs.kt").takeIf { it.exists() }
             ?: File("app/src/main/java/com/domovoi/app/data/Prefs.kt")

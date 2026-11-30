@@ -123,6 +123,20 @@ class DeviceRegistryTest {
         assertFalse(nameCode, "Build." in nameCode)
     }
 
+    @Test fun aRegistrationThatHangsEndsAtItsCallTimeout() = runBlocking {
+        // Main (Low): registerWith runs not cancellable under the lock, so
+        // each call has an overall limit; a house that never answers fails it.
+        assertEquals(20_000L, REGISTER_CALL_TIMEOUT_MS)
+        web.enqueue(json(200, row(null)).setHeadersDelay(3, java.util.concurrent.TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        val failed = runCatching { api.post("/api/devices/register", kotlinx.serialization.json.buildJsonObject { }, onlyTo = base, callTimeoutMs = 300) }.exceptionOrNull()
+        assertTrue("$failed", failed is java.io.IOException)
+        assertTrue("ended at the limit", (System.nanoTime() - t0) / 1_000_000 < 2_500)
+        val src = java.io.File(listOf("src/main/java", "app/src/main/java").first { java.io.File(it).isDirectory },
+            "com/domovoi/app/net/DeviceRegistry.kt").readText()
+        assertTrue(src.substringAfter("private suspend fun registerLocked(").contains("callTimeoutMs = REGISTER_CALL_TIMEOUT_MS"))
+    }
+
     @Test fun theRegisterBodyHasNoOwner() = runBlocking {
         val b = registerPayload("android-1a2b", "Pixel 8", "Android 15; Pixel 8")
         assertFalse("left out, so the server keeps the person it has", "owner_person_id" in b)

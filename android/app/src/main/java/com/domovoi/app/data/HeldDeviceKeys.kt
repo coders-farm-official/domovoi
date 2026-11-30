@@ -22,17 +22,26 @@ class HeldDeviceKeys(private val vault: TokenVault) {
     /** Slots forgotten while the vault was unread. */
     private var forgotten: Set<String> = emptySet()
 
+    /** What is held is not all on disk: a change made while the vault
+     *  couldn't be read (or a write that failed). The phone says so and
+     *  offers a retry (Settings, DeviceKeyUnsavedNotice). */
+    @Volatile
+    var unsaved: Boolean = false
+        private set
+
     /** The first read (Prefs' init). */
     fun load() {
         val read = vault.readOrNull()
         keys = read ?: emptyMap()
         unread = read == null
         forgotten = emptySet()
+        unsaved = false
     }
 
     /** Holds [next] in memory (not written: [write]). */
     fun set(next: Map<String, String>) {
         if (unread) forgotten = forgotten + (keys.keys - next.keys) - next.keys
+        if (next != keys) unsaved = true
         keys = next
     }
 
@@ -49,13 +58,15 @@ class HeldDeviceKeys(private val vault: TokenVault) {
         val merged = (again - forgotten) + keys
         forgotten = emptySet()
         keys = merged
-        if (merged != again) vault.write(merged)
+        unsaved = merged != again && !vault.write(merged)
         return false
     }
 
     /** True once [keys] are ON DISK; never writes while the vault is unread. */
     fun write(): Boolean {
         if (unreadable()) return false
-        return vault.write(keys)
+        val ok = vault.write(keys)
+        unsaved = !ok
+        return ok
     }
 }

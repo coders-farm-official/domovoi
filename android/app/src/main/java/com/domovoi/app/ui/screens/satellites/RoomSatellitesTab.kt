@@ -326,6 +326,7 @@ private fun RoomUpgradeAllCard(room: RoomInfo, onRefresh: () -> Unit) {
     // The run is this house's room's: another house's "kitchen" is not this one.
     val runKey = RoomUpgradeKey.of(server, room.room_id)
     val runs by RoomUpgradeRuns.runs.collectAsState()
+    val active by RoomUpgradeRuns.active.collectAsState()
     val run = runs[runKey]
     val targets = roomUpgradeTargets(room)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -351,7 +352,7 @@ private fun RoomUpgradeAllCard(room: RoomInfo, onRefresh: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             if (targets.isNotEmpty()) {
-                Button(enabled = !busy && !RoomUpgradeRuns.running(runKey), onClick = { confirm = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Button(enabled = roomUpgradeAllowed(busy, runKey, active), onClick = { confirm = true }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (busy) RoomAdminWords.UPGRADING else "Upgrade all")
                 }
             }

@@ -721,6 +721,15 @@ internal fun sameServer(a: String, b: String): Boolean {
 const val KEY_REPLACE_TITLE = "Someone asked to replace this phone’s key."
 const val KEY_REPLACE_DETAIL = "If that wasn’t you, say no: a yes would sign this phone out of its private chats."
 
+/** "No, keep mine" didn't reach the house (the iPhone's words). */
+const val KEEP_MINE_FAILED = "Couldn't send your no. Try again."
+
+/** Whether the "someone asked to replace this phone's key" card goes after
+ *  "No, keep mine" ([failure] null: sent). A 409 (answered, cancelled or
+ *  run out) also ends it; any other failure keeps the card to try again. */
+fun keepMineCardGoes(failure: Throwable?): Boolean =
+    failure == null || (failure is ApiException && failure.status == 409)
+
 // ─── The device row's owner-change flags ─────────────────────────────────
 
 /** A device row's `refresh: "full"` / `admin_ended: true` (a change away

@@ -350,13 +350,19 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
             NoticeCard(text = KEY_REPLACE_TITLE, detail = KEY_REPLACE_DETAIL) {
                 OutlinedButton(onClick = {
                     app.scope.launch {
-                        runCatching {
+                        val failure = runCatching {
                             app.api.post(
                                 "/api/claim-requests/$rid/answer", answerBody(false),
                                 headers = mapOf(com.domovoi.app.net.DEVICE_ID_HEADER to app.prefs.deviceId), onlyTo = server,
                             )
+                        }.exceptionOrNull()
+                        // Sent, or already over (409): the card goes. Else it
+                        // stays, and says so (the iPhone's words).
+                        if (com.domovoi.app.net.keepMineCardGoes(failure)) {
+                            app.keyReplaceAsks.value = app.keyReplaceAsks.value - rid
+                        } else {
+                            toast(com.domovoi.app.net.KEEP_MINE_FAILED)
                         }
-                        app.keyReplaceAsks.value = app.keyReplaceAsks.value - rid
                     }
                 }) { Text("No, keep mine") }
                 TextButton(onClick = { app.keyReplaceAsks.value = app.keyReplaceAsks.value - rid }) {

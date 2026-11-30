@@ -231,6 +231,13 @@ class Prefs(
     private val _deviceKeysChanged = MutableStateFlow(0)
     val deviceKeysChanged: StateFlow<Int> = _deviceKeysChanged
 
+    /** True while a device key this phone holds couldn't be saved (the key
+     *  vault can't be read yet, or a write failed): it is kept in memory
+     *  until the app closes, and Settings says so with a retry
+     *  ([retrySaveDeviceKeys]). */
+    private val _deviceKeysUnsaved = MutableStateFlow(false)
+    val deviceKeysUnsaved: StateFlow<Boolean> = _deviceKeysUnsaved
+
     /** Away chat's enrolments by server (JSON records; never logged). */
     @Volatile
     private var awayRecords: Map<String, String> = emptyMap()
@@ -986,11 +993,23 @@ class Prefs(
      *  other servers' keys on disk; the key stays in memory). True once
      *  on disk. */
     private fun writeDeviceKeys(): Boolean {
-        if (deviceKeysUnreadable()) {
+        val ok = if (deviceKeysUnreadable()) {
             Log.w(TAG, "device key vault still unreadable: the key is kept in memory, not written")
-            return false
+            false
+        } else {
+            heldDeviceKeys.write()
         }
-        return heldDeviceKeys.write()
+        _deviceKeysUnsaved.value = heldDeviceKeys.unsaved
+        return ok
+    }
+
+    /** "Try again" on the unsaved-key notice: the vault read and the write
+     *  once more. True once everything held is on disk. */
+    @Synchronized
+    fun retrySaveDeviceKeys(): Boolean {
+        if (!heldDeviceKeys.unsaved) return true
+        writeDeviceKeys()
+        return !heldDeviceKeys.unsaved
     }
 
     /** Tries the read again first: a Keystore that failed once (at boot,
@@ -1001,6 +1020,7 @@ class Prefs(
     override fun deviceKeysUnreadable(): Boolean {
         val before = heldDeviceKeys.keys
         if (heldDeviceKeys.unreadable()) return true
+        _deviceKeysUnsaved.value = heldDeviceKeys.unsaved
         if (heldDeviceKeys.keys != before) {
             _deviceKeysChanged.value += 1
             identityTouched()

@@ -237,6 +237,9 @@ suspend fun registerWith(
     userAgent: String,
 ): DeviceRow = registering.withLock { withContext(NonCancellable) { registerLocked(api, book, keys, server, name, userAgent) } }
 
+/** The most one registration call may take, end to end. */
+const val REGISTER_CALL_TIMEOUT_MS = 20_000L
+
 /** [registerWith]'s body, under its lock and not cancellable. */
 private suspend fun registerLocked(
     api: ApiClient,
@@ -246,8 +249,14 @@ private suspend fun registerLocked(
     name: String,
     userAgent: String,
 ): DeviceRow {
+    // Each registration call has an overall limit (REGISTER_CALL_TIMEOUT_MS):
+    // it runs not cancellable under the lock, so one that hung would hold
+    // every later registration and claim behind it.
     suspend fun post(deviceId: String, headers: Map<String, String> = emptyMap()): JsonObject =
-        api.post("/api/devices/register", registerPayload(deviceId, name, userAgent), headers = headers, onlyTo = server)
+        api.post(
+            "/api/devices/register", registerPayload(deviceId, name, userAgent), headers = headers, onlyTo = server,
+            callTimeoutMs = REGISTER_CALL_TIMEOUT_MS,
+        )
             as? JsonObject ?: throw java.io.IOException("unexpected registration answer")
     // The claim key this phone holds there goes with the registration
     // (devices.py `_device_key`, pre-merge review M1): a row that says
