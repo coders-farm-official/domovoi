@@ -104,6 +104,7 @@ struct ClaimNoticesView: View {
                 notice(text: ClaimStrings.replaceAsked, detail: ClaimStrings.replaceDetail, tone: Color.warnInk) {
                     Button(ClaimStrings.noKeepMine) { Task { await claims.refuseReplace(rid) } }
                         .buttonStyle(.bordered)
+                        .disabled(claims.refusing == rid)
                     Button(ClaimStrings.dismiss) { claims.dismissReplace(rid) }
                         .buttonStyle(.bordered)
                 }

@@ -247,6 +247,79 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertNil(shell.owners.deviceOwner(for: otherServer), "the new house got the old house's owner")
     }
 
+    /// The echo of our own yes can arrive while a read sent before the yes
+    /// is in flight: it awaits that read and reads again, so the collected
+    /// answer is seen and no blocking refresh runs.
+    func testTheEchoAwaitsAReadInFlightAndRunsNoRefresh() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending()), .json(Self.collectedFor7))
+        let (shell, book) = shell(house)
+        defer { shell.stop(); house.release() }
+        shell.claims.pollInterval = .seconds(60)
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        house.hold = "GET \(one)"
+        let early = Task { await shell.claims.poll() }
+        let sent = await awayEventually { house.count("GET \(one)") == 1 }
+        XCTAssertTrue(sent)
+        let epoch = shell.rebuildEpoch
+        shell.deviceOwnerEventArrived(StateEvent(type: "device_owner_changed",
+            frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":7}"#))
+        house.hold = nil
+        house.release()
+        await early.value
+        let collected = await awayEventually { book.deviceOwner(for: server)?.id == 7 }
+        XCTAssertTrue(collected, "the echo never read the ask again")
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertEqual(epoch, shell.rebuildEpoch, "our own yes ran a blocking refresh")
+        XCTAssertEqual(2, house.count("GET \(one)"))
+    }
+
+    /// A waiting ask stops being read at another house and is read again
+    /// once its house is active again.
+    func testAWaitingAskIsReadAgainBackAtItsHouse() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending()))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        _ = await awayEventually { house.count("GET \(one)") >= 1 }
+        // Both known, so switching away keeps the first one's trust.
+        shell.container.store.upsertKnownServer(url: server, name: "Home")
+        shell.container.store.upsertKnownServer(url: otherServer, name: "Cabin")
+        shell.container.store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(shell.container.store.setServerURL(otherServer))
+        shell.personIdentityMayHaveMoved()
+        for _ in 0..<10 { try? await Task.sleep(for: .milliseconds(20)) }
+        let stopped = house.count("GET \(one)")
+        for _ in 0..<10 { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(stopped, house.count("GET \(one)"), "read at another house")
+        XCTAssertTrue(shell.claims.ask?.pending ?? false)
+        XCTAssertTrue(shell.container.store.setServerURL(server))
+        shell.personIdentityMayHaveMoved()
+        let again = await awayEventually { house.count("GET \(one)") >= stopped + 2 }
+        XCTAssertTrue(again, "the waiting ask was never read again back home")
+    }
+
+    /// Settings' "Ask to confirm this phone" keeps the house's refusal for
+    /// the place that asked.
+    func testAKeyAskRefusalIsKeptForSettings() async {
+        let house = House()
+        house.on("POST /api/devices/register", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":null,"shared_screen":false,"device_key":null,"device_key_ok":false,"device_key_pending":{"reason":"lost","person_id":null,"person_name":null,"has_chats":true,"via":["admin"],"approval":{"available":false},"request":null}}"#))
+        house.on("POST \(asks)", .json(#"{"detail":"an ask is already waiting","code":"claim_request_pending"}"#, status: 409),
+                 .json(Self.pending(kind: "device_key", person: "null"), status: 201))
+        house.on("GET \(one)", .json(Self.pending(kind: "device_key", person: "null")))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        await shell.register()
+        _ = await shell.claims.askForKey()
+        XCTAssertEqual("an ask is already waiting", shell.claims.keyAskRefusal)
+        _ = await shell.claims.askForKey()
+        XCTAssertNil(shell.claims.keyAskRefusal, "a later ask that went out still shows the old refusal")
+        XCTAssertEqual(.deviceKey, shell.claims.ask?.kind)
+    }
+
     func testADeniedAskSaysSo() async {
         let house = House()
         house.on("POST \(asks)", .json(Self.pending(), status: 201))
@@ -618,6 +691,32 @@ final class ClaimApprovalTests: XCTestCase {
         await shell.claims.refuseReplace("cr_5")
         XCTAssertEqual(0, house.count("POST /api/claim-requests/cr_5/answer"), "answered at the wrong house")
     }
+
+    /// "No, keep mine" has its own slot: an approver's answer in flight
+    /// never blocks it.
+    func testNoKeepMineIsNotBlockedByAnAnswerInFlight() async {
+        let house = House()
+        house.on("GET /api/people/3/claim-requests", .json(Self.approverRow3))
+        house.on("POST /api/claim-requests/cr_bbbbbbbbbbbbbbbbbbbbbbbb/answer", .json(#"{"id":"cr_bbbbbbbbbbbbbbbbbbbbbbbb","status":"approved"}"#))
+        house.on("POST /api/claim-requests/cr_6/answer", .json(#"{"id":"cr_6","status":"denied"}"#))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop(); house.release() }
+        await shell.claims.refreshApprovals()
+        guard let row = shell.claims.cards.first else { return XCTFail("no card") }
+        house.hold = "POST /api/claim-requests/cr_bbbbbbbbbbbbbbbbbbbbbbbb/answer"
+        let answer = Task { await shell.claims.answer(row, yes: true) }
+        _ = await awayEventually { shell.claims.answering != nil }
+        shell.claims.eventArrived(StateEvent(type: "device_key_replace_requested",
+            frame: #"{"type":"device_key_replace_requested","device_id":"ios-1","request_id":"cr_6"}"#))
+        await shell.claims.refuseReplace("cr_6")
+        XCTAssertEqual(1, house.count("POST /api/claim-requests/cr_6/answer"), "the no was dropped while an answer was out")
+        XCTAssertTrue(shell.claims.replaceAsks.isEmpty)
+        house.hold = nil
+        house.release()
+        await answer.value
+    }
+
+    private static let approverRow3 = #"[{"id":"cr_bbbbbbbbbbbbbbbbbbbbbbbb","kind":"claim","person_id":3,"proposed_name":null,"asker_device_id":"android-9","asker_name":"Pixel 8","asker_kind":"Android phone","created_at":"2026-11-30T03:10:00+00:00","expires_at":"2099-01-01T00:00:00.5+00:00","match_code":"4821","replaces_key":false,"admin_only":false}]"#
 
     /// A shared screen, or a phone without its device key, can't approve:
     /// nothing is read.
