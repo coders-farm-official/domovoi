@@ -238,6 +238,15 @@ def image_verdict(e: Expected, obs: Observed, view: DockerView) -> str:
         if e.image_id_previous and obs.image_id == e.image_id_previous:
             return OK
         return FOREIGN
+    if e.recorded_only:
+        # Nothing on record yet (a house from before the record): "no data"
+        # only while the container runs the image its tag names now (the
+        # one the runtime will adopt and record at its next start:
+        # tor_runtime / listener_runtime ensure_image); anything else, or a
+        # tag that can't be read, is foreign, as before the record existed.
+        # From the record on, only that ID passes (review round 7, G1).
+        tag_id = view.tag_ids.get(e.image_ref or "")
+        return NO_DATA if tag_id and obs.image_id == tag_id else FOREIGN
     if not (e.image_digests or e.image_ref):
         return OK
     if e.image_digests and obs.image_id in e.image_digests:

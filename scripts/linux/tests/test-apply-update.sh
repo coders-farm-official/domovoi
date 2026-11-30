@@ -283,6 +283,13 @@ case "${1-}" in
     exit 0
     ;;
   image)
+    # image ls: the tags in image-tags ("TAG ID" a line); image-ls-fail:
+    # Docker can't list them.
+    if [ "${2-}" = ls ]; then
+      [ ! -f "$SHIM_STATE/image-ls-fail" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+      cat "$SHIM_STATE/image-tags" 2>/dev/null
+      exit 0
+    fi
     # image inspect [-f FORMAT] NAME: an image a build above left (image-<tag>,
     # its ID), or the trainer image, named in trainer-image, with the label
     # in trainer-label (none: no file).
@@ -889,6 +896,7 @@ run_update() {
     DOMOVOI_ALLOWED_SIGNERS="${SIGNERS:-$CASE/no-allowed-signers}" \
     DOMOVOI_UPDATE_DIR="$UPD" \
     DOMOVOI_OFFLINE_KIT_DIR="${OFFLINE_KIT_DIR:-$CASE/no-offline-kit}" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$CASE/release-key.pub" 2>/dev/null)" \
     DOMOVOI_USER=tester \
     DOMOVOI_CORE_STATE_DIR="$CORE_STATE" \
     DOMOVOI_CORE_DROPIN_DIR="$CASE/dropins" \
@@ -6400,6 +6408,11 @@ CASES=(
   case_offline_kit_link_refuses_the_run
   case_offline_kit_rollback_puts_the_venv_copy_back
   case_offline_kit_rooms_go_in_after_a_good_update
+  case_offline_kit_loads_only_the_pinned_images
+  case_offline_kit_image_with_another_name_refuses_the_run
+  case_offline_kit_needs_root_s_own_release_check
+  case_offline_kit_image_hiding_its_names_refuses_the_run
+  case_offline_kit_unlisted_tags_refuse_the_load
 )
 
 # An update from an offline kit (1.5.0, P5): the core uploaded the kit into
@@ -6407,12 +6420,28 @@ CASES=(
 # Under never, a dependency change then installs from the lock with no
 # index, from root's copy of the kit's wheels; the venv is copied first and
 # the copy goes after a good update, and so does root's copy of the kit.
-offline_kit_folder() {  # SHA: a kit folder with one wheel and a request for SHA
+offline_kit_folder() {  # SHA: a kit folder with one wheel, a signed release manifest and a request for SHA
   local kit=$CASE/kit
   mkdir -p "$kit/files/python/cp314-$(uname -m)"
   printf 'wheel' >"$kit/files/python/cp314-$(uname -m)/numpy-2.4.7-cp314-cp314-manylinux_2_28_x86_64.whl"
+  offline_kit_manifest "$kit" "$1"
   printf 'commit=%s\n' "$1" >"$kit/request"
   printf '%s' "$kit"
+}
+
+# offline_kit_manifest KIT SHA [KEY]: the release's manifest naming SHA,
+# signed (namespace domovoi-windows-setup-manifest) with this case's
+# throwaway release key, which run_update hands the script as
+# DOMOVOI_TEST_RELEASE_KEY (KEY: sign with another key instead).
+offline_kit_manifest() {
+  local kit=$1 sha=$2 key=${3:-$CASE/release-key}
+  [ -f "$CASE/release-key" ] || ssh-keygen -q -t ed25519 -N '' -C release -f "$CASE/release-key" >/dev/null
+  [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -C other -f "$key" >/dev/null
+  mkdir -p "$kit/files/release"
+  printf '{\n  "commit": "%s",\n  "file": "DomovoiSetup.exe",\n  "kind": "domovoi-windows-setup",\n  "schema": 1\n}\n' \
+    "$sha" >"$kit/files/release/DomovoiSetup.manifest.json"
+  rm -f "$kit/files/release/DomovoiSetup.manifest.json.sig"
+  ssh-keygen -q -Y sign -f "$key" -n domovoi-windows-setup-manifest "$kit/files/release/DomovoiSetup.manifest.json" >/dev/null 2>&1
 }
 
 case_offline_kit_deps_from_the_kit_under_never() {
@@ -6443,9 +6472,142 @@ case_offline_kit_deps_from_the_kit_under_never() {
   end_case
 }
 
+# offline_image_tar FILE NAME...: a `docker save` archive whose
+# manifest.json names NAME... (all the image-name check reads).
+offline_image_tar() {
+  local d; d=$(mktemp -d)
+  python3 -I -c 'import json, sys; json.dump([{"Config": "c.json", "RepoTags": sys.argv[2:], "Layers": []}], open(sys.argv[1], "w"))' \
+    "$d/manifest.json" "${@:2}"
+  tar -C "$d" -cf "$1" manifest.json
+  rm -rf -- "$d"
+}
+
+# An update from a kit loads only the image archives the compose file pins
+# (review round 7, R7-SUPPLY-2): one it doesn't name stays unloaded and is
+# named in the journal, the pinned one loads and is held to its digest.
+case_offline_kit_loads_only_the_pinned_images() {
+  new_case offline_kit_loads_only_the_pinned_images
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit with images")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16
+  offline_image_tar "$kit/files/images/evil_latest.tar" domovoi-mpd:latest
+  echo "sha256:$(printf 'a%.0s' {1..64})" >"$STATE/image-postgres@sha256_$(printf 'a%.0s' {1..64})"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "exit 0" eq "$RC" 0
+  check "the offline-kit step" grep -q '"name": "offline-kit", "status": "ok"' "$RESULT"
+  check "the pinned image loads" called "docker load -q -i $UPD/offline-kit/images/postgres_16.tar"
+  check "and is held to its digest" called "docker image inspect postgres@sha256:$(printf 'a%.0s' {1..64})"
+  check "the unpinned one never" not_called "evil_latest.tar"
+  check "said why" grep -qF "skipped evil_latest.tar: not an image this release pins" "$CASE/output.log"
+  end_case
+}
+
+# A pinned archive that would also load another of the house's names
+# refuses the run before anything is loaded.
+case_offline_kit_image_with_another_name_refuses_the_run() {
+  new_case offline_kit_image_with_another_name_refuses_the_run
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a changed kit")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16 domovoi-mpd:latest
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "names the other name" eq "$(field error | grep -c "is not just postgres:16 (it names: domovoi-mpd:latest")" 1
+  check "nothing loaded" not_called "docker load"
+  check "nothing stopped" not_called "systemctl stop"
+  end_case
+}
+
+# An archive that hides a second manifest behind x/../ (or names images in
+# an old-format repositories file) is refused before docker load (review
+# round 7, M1).
+case_offline_kit_image_hiding_its_names_refuses_the_run() {
+  new_case offline_kit_image_hiding_its_names_refuses_the_run
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit with a hidden name")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  python3 -I -c 'import io, json, sys, tarfile
+def add(t, name, doc):
+    data = json.dumps(doc).encode()
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    t.addfile(info, io.BytesIO(data))
+with tarfile.open(sys.argv[1], "w") as t:
+    add(t, "manifest.json", [{"Config": "c.json", "RepoTags": ["postgres:16"], "Layers": []}])
+    add(t, "x/../manifest.json", [{"Config": "c.json", "RepoTags": ["domovoi-tor:latest"], "Layers": []}])' \
+    "$kit/files/images/postgres_16.tar"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "says it is not just the pinned image" eq "$(field error | grep -c "is not just postgres:16")" 1
+  check "nothing loaded" not_called "docker load"
+  check "nothing stopped" not_called "systemctl stop"
+  end_case
+}
+
+# Docker can't list its images before a load: nothing is loaded (an empty
+# "before" would have the undo remove every tag the house has).
+case_offline_kit_unlisted_tags_refuse_the_load() {
+  new_case offline_kit_unlisted_tags_refuse_the_load
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit, Docker can't list")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16
+  : >"$STATE/image-ls-fail"
+  printf 'domovoi-wake-trainer:latest sha256:trainer\n' >"$STATE/image-tags"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "says why" eq "$(field error | grep -c "Docker can't list its images, so postgres_16.tar wasn't loaded")" 1
+  check "nothing loaded" not_called "docker load"
+  check "no tag removed" not_called "docker rmi"
+  end_case
+}
+
+# Root uses nothing from the kit's folder until the release's signed
+# manifest there verifies with the release key and names HEAD (review round
+# 7, R7-OPS-6): the folder and its request are the service account's word.
+# Signed by another key, naming another commit, or missing: the run stops
+# before anything is touched.
+case_offline_kit_needs_root_s_own_release_check() {
+  local how
+  for how in other-key other-commit no-manifest; do
+    new_case "offline_kit_needs_root_s_own_release_check_$how"
+    mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+    echo never >"$STATE/internet-policy"
+    write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+    local sha_b kit; sha_b=$(commit_all "B: a new lock, from an unsigned kit")
+    kit=$(offline_kit_folder "$sha_b")
+    case $how in
+      other-key) offline_kit_manifest "$kit" "$sha_b" "$CASE/stranger-key" ;;
+      other-commit) offline_kit_manifest "$kit" "$SHA_A" ;;
+      no-manifest) rm -rf -- "$kit/files/release" ;;
+    esac
+    OFFLINE_KIT_DIR=$kit run_update
+    check "$how: status aborted" eq "$(field status)" '"aborted"'
+    check "$how: says why" eq "$(field error | grep -c "no release manifest signed with Domovoi's release key")" 1
+    check "$how: nothing stopped" not_called "systemctl stop"
+    check "$how: no pip" not_called "pip "
+    check "$how: nothing loaded" not_called "docker load"
+    check "$how: applied_sha untouched" file_is "$UPD/applied_sha" "$SHA_A"
+    end_case
+  done
+}
+
 # A kit made with Rooms ticked (P6): after the good update, the new
 # release's kit_rooms takes root's copy of the kit (its rooms/, kit.json,
-# the release's checksums and the wake models) as the service user.
+# the release's signed manifests and the wake models) as the service user.
 case_offline_kit_rooms_go_in_after_a_good_update() {
   new_case offline_kit_rooms_go_in_after_a_good_update
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
@@ -6462,7 +6624,10 @@ case_offline_kit_rooms_go_in_after_a_good_update() {
   check "exit 0" eq "$RC" 0
   check "status ok" eq "$(field status)" '"ok"'
   check "the rooms step" step_is rooms ok
-  check "kit_rooms on root's copy of the kit" called "python -m domovoi.kit_rooms install $UPD/offline-kit"
+  check "kit_rooms on root's copy of the kit, for this commit" \
+    called "python -m domovoi.kit_rooms install $UPD/offline-kit --commit $sha_b --code-dir $REPO"
+  check "the signed manifest comes along" grep -qF "release/DomovoiSetup.manifest.json.sig" "$CASE/output.log"
+  check "the stick's checksum file doesn't" not_said "release/SHA256SUMS"
   check "after the update is healthy" before "pip " "domovoi.kit_rooms"
   check "root's copy of the kit goes" test ! -e "$UPD/offline-kit"
   check "the core's upload is left to the core" test -f "$kit/files/rooms/linux-wheels/tqdm-4.67.1-py3-none-any.whl"

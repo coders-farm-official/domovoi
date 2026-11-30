@@ -276,6 +276,14 @@ if [ -n "$KIT_IMG" ]; then
   say "AI: $KIT_AI"
 
   phase "the install from the kit"
+  # Known limit (review round 7): since provision.sh checks the kit's
+  # release signature itself (kit_release_check), with the release key it
+  # carries, a kit signed with a throwaway --release-key stops there.
+  # install.sh's DOMOVOI_INSTALL_* harness key is never handed on, and
+  # provision.sh takes DOMOVOI_TEST_RELEASE_KEY only in its own hermetic
+  # harness (DOMOVOI_PROVISION_ROOT + DOMOVOI_PROVISION_TEST_HARNESS), never
+  # on a real system like this VM. Run phase K with a kit of a published
+  # release (signed by the real key) and --release-key set to that key.
   KIT_ENV="DOMOVOI_INSTALL_TEST_HARNESS=1 DOMOVOI_INSTALL_REPO_URL=file:///nonexistent DOMOVOI_INSTALL_RELEASES_URL=file:///nonexistent DOMOVOI_INSTALL_RELEASE_KEY='$KIT_KEY'"
   set +e
   vm "sudo env $KIT_ENV bash /media/alex/DOMOVOIKIT/linux/install.sh --kit --yes --timezone Etc/UTC $KIT_AI --health-timeout 900 </dev/null" 2>&1 | tee "$LOGS/install-kit.log"
