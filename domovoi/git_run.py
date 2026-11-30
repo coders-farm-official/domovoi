@@ -120,6 +120,7 @@ def run(
     env: Mapping[str, str] | None = None,
     binary: bool = False,
     stop: Callable[[], bool] | None = None,
+    input: bytes | None = None,  # noqa: A002 — subprocess.run's name for it
     **_ignored: object,
 ) -> subprocess.CompletedProcess:
     """Run ``cmd`` (``cmd[0]`` is git) and capture its text output, like
@@ -129,16 +130,20 @@ def run(
 
     ``env`` is added to this process's environment; the no-prompt settings
     (:func:`no_prompt_env`) always win. ``binary`` gives the output as
-    bytes (a blob's content, git_lock), not text. Raises ``FileNotFoundError`` with
+    bytes (a blob's content, git_lock), not text. ``input`` is written to
+    git's stdin (bytes, so ``binary`` must be set: text mode on Windows
+    would write CRLF); without it git reads no stdin. Raises ``FileNotFoundError`` with
     no git, and ``subprocess.TimeoutExpired`` once ``timeout`` has passed:
     by then git and everything it started have been killed, and the locks
     it left in ``cwd`` removed. ``stop``, when given, is asked about once a
     second; when it answers True, git is stopped the same way."""
+    if input is not None and not binary:
+        raise ValueError("git_run.run: input is bytes, so binary=True")
     started_at = time.time()
     proc = subprocess.Popen(
         list(cmd),
         cwd=cwd,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}),
@@ -147,12 +152,16 @@ def run(
     )
     try:
         if stop is None:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(input=input, timeout=timeout)
         else:
             deadline = time.monotonic() + timeout
             while True:
                 try:
-                    out, err = proc.communicate(timeout=max(0.01, min(1.0, deadline - time.monotonic())))
+                    # input goes out on the first call only (communicate
+                    # ignores it once started).
+                    out, err = proc.communicate(
+                        input=input, timeout=max(0.01, min(1.0, deadline - time.monotonic())),
+                    )
                     break
                 except subprocess.TimeoutExpired:
                     if stop() or time.monotonic() >= deadline:
