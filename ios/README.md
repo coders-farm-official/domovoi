@@ -24,7 +24,7 @@ and the core-signed identity answers.
 | `DomovoiTests/`, `DomovoiUITests/` | The app's own tests: the Info.plist keys pairing depends on, a launch with Apple's accessibility audit, and the Simulator UI tests that run against a throwaway "stub" server. |
 | `Packages/DomovoiKit/` | The logic the screens sit on (client, pairing, identity, protocol, models, room mode), tested with `swift test`. |
 | `Packages/DomovoiPhonemizer/` | Empty on purpose: the Swift port of the phonemizer has not started (its README says what it will be). |
-| `scripts/` | `pkgtest.sh`, `remote.sh`, `build-sim.sh`, `test.sh`, `install-on-phone.sh`, and the owner's `release.sh` (below). |
+| `scripts/` | `pkgtest.sh`, `remote.sh`, `build-sim.sh`, `test.sh`, `mac-lock.sh`, `seed-sim.sh`, `pack-results.sh`, `fetch-results.sh`, `install-on-phone.sh`, and the owner's `release.sh` (below). |
 | `store/` | The App Store listing text, review notes and questionnaire answers. |
 | `licences/` | The licence rule and the per-package table. |
 
@@ -110,11 +110,61 @@ elsewhere, as for the rest of the repo.
   ```
 
 - **`scripts/test.sh`** (through `scripts/remote.sh`, as the Mac's build
-  user) also builds the app and runs the unit and UI tests on a Simulator with
-  `CODE_SIGNING_ALLOWED=NO`; `--packages-only` runs only `swift test`. Every
-  screen gets Apple's accessibility audit (`performAccessibilityAudit`), the
-  twin of Android's TalkBack scan. The stub server the UI tests use is part of
-  the maintainers' test tooling, which lives outside this repository.
+  user) runs DomovoiKit's tests with `xcodebuild test -scheme DomovoiKit` on
+  the Simulator (not `swift test` on macOS, whose test process reaches the
+  login keychain and hangs over SSH; `--packages-macos` is that path, for a
+  person at the Mac), then builds the app and runs the unit and UI tests on
+  the same Simulator with `CODE_SIGNING_ALLOWED=NO`. Every screen gets
+  Apple's accessibility audit (`performAccessibilityAudit`), the twin of
+  Android's TalkBack scan. The stub server the UI tests use is part of the
+  maintainers' test tooling, which lives outside this repository.
+
+  ```
+  test.sh --destination id=<UDID>                         # everything
+  test.sh --only-testing DomovoiKitTests/PairingTests     # one DomovoiKit class
+  test.sh --only-testing DomovoiUITests/LaunchUITests/testLaunch --seed --destination id=<UDID>
+  ```
+
+  `--only-testing` and `--skip-testing` (repeatable) take
+  `Target[/Class[/method]]`; the target picks the step, and a step none of
+  the IDs names is skipped. Each test has a time limit (`--test-timeout`,
+  default 120 s), so a hung test fails rather than holding the Mac. Each run
+  keeps its `.xcresult` bundles, xcodebuild logs, the app's log and a
+  `run.txt` in `~/domovoi-test-results/<run-id>/` (`latest` points at the
+  newest; the newest 10 are kept).
+- **`scripts/mac-lock.sh`** is the Mac's one lock, shared by every session
+  and both accounts (the build user and the owner's): the file
+  `/Users/Shared/.domovoi-mac-busy`, which records pid, host, user, label and
+  start time. `test.sh` and `seed-sim.sh` take it themselves; wrap anything
+  else heavy in `mac-lock.sh run --label L [--wait S] -- cmd ...`. A lock
+  whose process and command are gone, or that is older than `--max-age`
+  (default 2 h), is taken over and logged in `.domovoi-mac-busy.log`, so a
+  killed run no longer blocks everyone. `mac-lock.sh status` shows it;
+  `mac-lock.sh clear --stale-only` removes a stale one. A bare-label lock
+  from the older private scripts is still honoured, and is stale by age
+  only. Sharing between accounts needs no system change: `/Users/Shared` is
+  world-writable with the sticky bit, so only a file's creator can delete
+  it; the lock is created mode 0666, another account that finds it stale
+  writes its own record over it and at release leaves a `state=free` record,
+  and a kernel lock (`lockf`) on `.domovoi-mac-busy.guard` serialises
+  takeovers and dies with its holder.
+- **`scripts/seed-sim.sh <UDID>`** readies a Simulator for the functional
+  tests and leaves it booted: `simctl privacy grant` for microphone, photos,
+  photos-add and calendar (what the app's Info.plist asks for), four small
+  made-up photos via `simctl addmedia` (once per Simulator), and Face ID
+  enrolled. `seed-sim.sh <UDID> --face match|nomatch` answers a Face ID
+  prompt on screen. Face ID enrollment does not survive a shutdown, so seed
+  after each boot (`test.sh --seed` does it). simctl cannot add calendar
+  events: a DomovoiTests test (hosted in the app) creates them with
+  EKEventStore once calendar is granted. Simulator only: it refuses any UDID
+  that is not one of the account's Simulators.
+- **`scripts/fetch-results.sh`** (from the PC, through `remote.sh`) runs
+  `scripts/pack-results.sh` on the Mac and streams back one tarball of a run:
+  the `.xcresult` bundles, the screenshots and other attachments exported
+  from them, the logs and any Domovoi crash report. `--no-xcresult` leaves
+  the bundles out; `--list` lists the runs; `--mac-repo` names the Mac's
+  checkout (default `domovoi`). On the Mac, `pack-results.sh --output FILE`
+  does the packing alone.
 - A Simulator test that needs a throwaway server reaches it through
   `remote.sh --forward PORT`, which allows ports 6600–6699 only and refuses
   6369, 6370, 6432 and 11434 outright, so a live Domovoi is never reachable
