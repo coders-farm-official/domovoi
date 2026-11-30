@@ -40,6 +40,24 @@ WALK_DEPTH = 12
 #: (R7-FHMAIL-1: each one is filled in with a whole picture). A drawing
 #: game's round shows a handful; more is refused before anything is filled.
 MAX_REFS = 8
+#: Bytes of pictures one move or view may be filled in with in all (each
+#: picture is core's PNG fitted to one mail, so 8 of them are far below).
+MAX_FILLED_BYTES = 2 * 1024 * 1024
+
+
+def filled_bytes(value: Any, size_of: Callable[[str], int]) -> int:
+    """What filling every reference in ``value`` would add, counting each
+    occurrence; ``size_of(ref)`` is that picture's data URL length (0 for
+    one not here). Only called on a value already within MAX_REFS."""
+    total = 0
+
+    def see(s: str) -> str:
+        nonlocal total
+        if REF_RE.match(s):
+            total += size_of(s[len(PREFIX):])
+        return s
+    swap(value, see)
+    return total
 
 
 def ref_of(data_url: str) -> str:

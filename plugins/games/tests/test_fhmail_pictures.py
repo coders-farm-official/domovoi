@@ -175,3 +175,42 @@ def test_an_outgoing_message_too_big_for_the_page_becomes_an_error(monkeypatch) 
     finally:
         for d in (plugin_http._mounted, plugin_http._plugin_enabled, plugin_http._open_sockets):
             d.pop("games", None)
+
+
+def test_a_mail_repeating_one_reference_thousands_of_times_is_quick_and_small(host) -> None:
+    import time
+    import tracemalloc
+
+    h, link, acts, sent, built = host
+    image = Image(1)
+    link._picture_arrived(HOUSE, image)
+    payload = {"strokes": [pix.PREFIX + image.ref] * 2700}
+    tracemalloc.start()
+    t0 = time.perf_counter()
+    act(link, payload)
+    took = time.perf_counter() - t0
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert acts == [] and took < 0.5 and peak < 1024 * 1024
+
+
+def test_the_filled_bytes_of_one_move_are_capped(host, monkeypatch) -> None:
+    h, link, acts, sent, built = host
+    images = [Image(n) for n in range(3)]
+    for im in images:
+        link._picture_arrived(HOUSE, im)
+    one = len(link.pic_url[(HOUSE, CODE, images[0].ref)][0])
+    monkeypatch.setattr(pix, "MAX_FILLED_BYTES", one * 3)
+    act(link, {"strokes": [pix.PREFIX + im.ref for im in images]})
+    assert len(acts) == 1                                  # exactly at the cap: fine
+    act(link, {"strokes": [pix.PREFIX + im.ref for im in images] + [pix.PREFIX + images[0].ref]})
+    assert len(acts) == 1 and "too big" in sent[-1]["message"]
+
+
+def test_a_view_over_the_byte_cap_shows_gaps(monkeypatch) -> None:
+    h, link, t = _guest()
+    im = Image(1)
+    link._picture_arrived(HOUSE, im)
+    monkeypatch.setattr(pix, "MAX_FILLED_BYTES", 10)
+    t.views["p-alex-0001"] = {"cards": [pix.PREFIX + im.ref] * 2}
+    assert link._view_for(t, "p-alex-0001") == {"cards": ["", ""]}

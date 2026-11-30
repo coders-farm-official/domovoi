@@ -436,6 +436,10 @@ class Link:
             self.send(house, {"t": "error", "room": code, "player": player,
                               "message": "that move has too many pictures in it"}, ttl=self._ttl(room))
             return
+        if pix.filled_bytes(payload, lambda r: len(self.pic_url.get((house, code, r), ("",))[0])) > pix.MAX_FILLED_BYTES:
+            self.send(house, {"t": "error", "room": code, "player": player,
+                              "message": "the pictures in that move are too big"}, ttl=self._ttl(room))
+            return
         if any(r not in self.pic_in.get((house, code), {}) for r in pix.refs_in(payload)):
             self.parked.append({"house": house, "room": code, "player": player, "payload": payload,
                                 "until": self.clock() + PICTURE_WAIT_SEC})
@@ -480,8 +484,8 @@ class Link:
         ("" for one still on its way)."""
         have = self.pic_have.get((t.house, t.code), {})
         view = t.views[pid]
-        if pix.too_many_refs(view):
-            # A stored view from before the check: shown with gaps, never filled (R7-FHMAIL-1).
+        if pix.too_many_refs(view) or pix.filled_bytes(view, lambda r: len(have.get(r, ""))) > pix.MAX_FILLED_BYTES:
+            # Over the limits (a stored view from before the check): shown with gaps, never filled (R7-FHMAIL-1).
             return pix.swap(view, lambda s: "" if pix.REF_RE.match(s) else s)
         return pix.swap(view, lambda s: have.get(s[len(pix.PREFIX):], "") if pix.REF_RE.match(s) else s)
 
