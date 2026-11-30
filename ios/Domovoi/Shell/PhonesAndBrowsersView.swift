@@ -116,6 +116,19 @@ struct PhonesAndBrowsersPanel: View {
                         .font(.subheadline)
                         .frame(minHeight: 44)
                 }
+                // The ask's line once it is out, or the house's refusal, here
+                // where it was asked.
+                if let ask = model.claims.ask, ask.kind == .deviceKey {
+                    Text(ClaimStrings.keyLine(ask))
+                        .font(.footnote)
+                        .foregroundStyle(Color.fgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let refused = model.claims.keyAskRefusal {
+                    Text(refused)
+                        .font(.footnote)
+                        .foregroundStyle(Color.errInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             // Starting over under a new id only when the house says nothing
             // hangs on this one (`via` holds "new_id").

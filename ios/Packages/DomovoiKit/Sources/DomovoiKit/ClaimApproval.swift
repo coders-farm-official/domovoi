@@ -621,6 +621,9 @@ public final class ClaimModel {
     private var gone: Set<String> = []
     /// An answer on its way (its card's buttons are off).
     public private(set) var answering: String?
+    /// A "No, keep mine" on its way: its own slot, so it is never blocked
+    /// (silently) by an approver's answer in flight.
+    public private(set) var refusing: String?
     /// What the last answer came to, when it needs saying (a 409, a wrong code).
     public private(set) var answerNote: String?
 
@@ -666,7 +669,9 @@ public final class ClaimModel {
     @ObservationIgnored public var now: @Sendable () -> Date = { Date() }
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private var polling = false
+    /// The read of the ask in flight, which a second ``poll()`` awaits
+    /// rather than skipping (the echo of our own yes must see its answer).
+    @ObservationIgnored private var pollRun: Task<Void, Never>?
     @ObservationIgnored private var approvalsAsked = 0
 
     init(shell: ShellModel, snoozes: WhoSnoozeBook) {
@@ -847,16 +852,30 @@ public final class ClaimModel {
         }
     }
 
-    /// Read the ask now (every 3 s, and on the house's word).
+    /// Read the ask now (every 3 s, and on the house's word). A read already
+    /// in flight is awaited first, never skipped: it may have been sent
+    /// before the yes, so when the ask is still waiting after it, it is read
+    /// again. The house's echo of our own yes therefore always sees the
+    /// collected answer before it decides anything (no needless refresh).
     public func poll() async {
-        guard !polling, let current = ask, current.pending, let shell, let deviceID,
+        if let running = pollRun {
+            await running.value
+        }
+        guard ask?.pending == true else { return }
+        let run = Task { @MainActor [weak self] () -> Void in await self?.readAsk() }
+        pollRun = run
+        await run.value
+        if pollRun == run { pollRun = nil }
+    }
+
+    /// One read of the ask.
+    private func readAsk() async {
+        guard let current = ask, current.pending, let shell, let deviceID,
               let path = asksPath(current.id) else { return }
         guard ServerCredentials.normalize(shell.container.store.serverURL) == current.server else {
             stopPolling()
             return
         }
-        polling = true
-        defer { polling = false }
         let before = shell.owners.deviceOwner(for: current.server)
         let answer = await call(method: "GET", path: path, kind: current.kind, at: current.server, deviceID: deviceID)
         // Still the house it was asked of? A read that lands after a switch
@@ -889,6 +908,16 @@ public final class ClaimModel {
                 await self.poll()
             }
         }
+    }
+
+    /// A waiting ask stops being read while the app is at another house;
+    /// once its house is the active one again (any identity move runs
+    /// ``ownerMoved()``), it is read again, at once and every 3 s.
+    private func resumePollingIfHome() {
+        guard let ask, ask.pending, pollTask == nil, let shell,
+              ask.server == ServerCredentials.normalize(shell.container.store.serverURL) else { return }
+        startPolling()
+        Task { @MainActor [weak self] in await self?.poll() }
     }
 
     private func stopPolling() {
@@ -1079,9 +1108,9 @@ public final class ClaimModel {
     /// says so plainly; a 409 (already answered or closed) takes it away.
     /// Sent only to the house that asked.
     public func refuseReplace(_ requestID: String) async {
-        guard let shell, let at = replaceServer, replaceAsks.contains(requestID), answering == nil else { return }
-        answering = requestID
-        defer { answering = nil }
+        guard let shell, let at = replaceServer, replaceAsks.contains(requestID), refusing == nil else { return }
+        refusing = requestID
+        defer { refusing = nil }
         answerNote = nil
         let body = Data(#"{"answer":"no"}"#.utf8)
         do {
@@ -1106,6 +1135,8 @@ public final class ClaimModel {
 
     func ownerMoved() {
         clearFinishedAsk()
+        keyAskRefusal = nil
+        resumePollingIfHome()
         approvals = []
         gone = []
         answerNote = nil
@@ -1180,19 +1211,25 @@ public final class ClaimModel {
         return shell.container.deviceKeys.keyPending(at: shell.container.store.serverURL) != nil
     }
 
+    /// What the house said to the last device-key ask it refused, for the
+    /// place that asked (Settings' "Ask to confirm this phone").
+    public private(set) var keyAskRefusal: String?
+
     public func askForKey() async -> ClaimAskResult {
         let pending = shell.flatMap { $0.container.deviceKeys.keyPending(at: $0.container.store.serverURL) }
         let out = await submit(.deviceKey, personID: pending?.personID, personName: pending?.personName ?? "")
         switch out {
         case .refused(let said):
             // The house's own sentence (a 429, a 409 claim_request_pending,
-            // a block), said where the notice was.
+            // a block), said where the notice was, and in Settings.
             keyNoticeDismissed = true
             answerNote = said
+            keyAskRefusal = said
         case .personExists(let dup):
             answerNote = dup.detail
+            keyAskRefusal = dup.detail
         case .asked:
-            break
+            keyAskRefusal = nil
         }
         return out
     }
