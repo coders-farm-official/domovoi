@@ -55,6 +55,12 @@ class Track(BaseModel):
     # realtime event names the tracks whose version moved.
     cover_v: int = 0
     cover_url: str | None = None
+    # The file's genre tag as written (V050; several genres stay in one
+    # string, as the file has them) and its year (the tag's, else
+    # MusicBrainz's); null when the library has neither. The track drawer
+    # shows them (MUS-23).
+    genre: str | None = None
+    year: int | None = None
 
 
 class Playlist(BaseModel):

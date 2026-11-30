@@ -4,6 +4,25 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — One calm notice at the update for the music player image
+
+- **What changed.** The first update into 1.5.0 rebuilds the music player
+  image under the update verifier installed before it, which didn't yet
+  copy `domovoi/Dockerfile.mpd`, so that one build reads the checkout. The
+  container guard used to open an amber "image to check" failure for it
+  on every house. Now, when the update unit's record names exactly that
+  image for the code the core runs, it is one calm notice at the update:
+  the Health line "Updated the music player for this version. Nothing to
+  do unless you changed its files yourself", nothing to acknowledge.
+- **What to know.** A rebuild from anywhere else (a rollback, the
+  installer without a verified copy, an unreadable record) and any image
+  no record names still get the amber incident or the tamper report, as
+  before ([CONTAINER_GUARD.md](CONTAINER_GUARD.md)). Once a verified build
+  has been recorded for the house, the calm line is closed for good: a
+  later update build that didn't read the verified copy is amber again.
+  A house that already has the amber incident from this update can
+  acknowledge it.
+
 ## 1.5.0 (unreleased) — offline kits: everything checked against the signed release
 
 - **What changed.**
@@ -707,7 +726,7 @@ a way that would otherwise get reported as a bug.
 ## 1.5.0 (unreleased) — Play: games and cards for the household, built in
 
 - **What changed.** Domovoi now ships two Coders Farm plugins (MIT) the
-  way it ships Radio: **Games** 0.1.11, the dashboard's **Play** page
+  way it ships Radio: **Games** 0.1.12, the dashboard's **Play** page
   (device-only player profiles, a lobby, rooms with a join code), and
   **Cards** 0.2.3 (Countdown, Go Fish and Spades, played on that page).
   A new server registers both on first boot, switched on. Either can be
@@ -720,7 +739,7 @@ a way that would otherwise get reported as a bug.
   tables, profiles, saved by-mail games and on/off state carry over; only
   migrations newer than the installed ones run. The Plugins page then
   shows the bundled version with the **bundled** badge, and the log says
-  "plugin games: using the bundled 0.1.11 (was installed from a zip,
+  "plugin games: using the bundled 0.1.12 (was installed from a zip,
   0.1.5)". The old zip's files move to
   `~/.domovoi/plugins/.previous/<slug>-<version>` and can be deleted. A
   zip that is newer than the bundled copy stays as it is, and one you

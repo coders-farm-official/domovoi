@@ -1374,6 +1374,19 @@ final class RoomsModelTests: XCTestCase {
     /// instead of nothing polling until some other list happens to arrive.
     /// "Upgrade all" is kept per house and room (core-0190 #2): another
     /// house's `kitchen` is another run, and moving house drops the old one.
+    /// `satellites.health.changed` (a satellite's connected / version /
+    /// upgrade moved) re-reads the rooms doc: the cards turn green after an
+    /// upgrade without a reload (owner's house, 2026-12).
+    func testAHealthPushReReadsTheRoomsDoc() async {
+        XCTAssertTrue(RoomsModel.houseRoomEvents.contains("satellites.health.changed"))
+        let (model, _, _, _) = rig()
+        await loaded(model)
+        await settleUntil({ model.houseRooms.fetches >= 1 && !model.houseRooms.loading }, "the rooms doc")
+        let before = model.houseRooms.fetches
+        model.received(StateEvent(type: "satellites.health.changed", frame: "{}"))
+        XCTAssertEqual(before + 1, model.houseRooms.fetches, "the health push did not re-read the rooms doc")
+    }
+
     func testUpgradeAllIsKeyedByHouseAndRoom() async {
         let (model, _, _, store) = rig()
         let here = model.upgradeAll(for: "kitchen")

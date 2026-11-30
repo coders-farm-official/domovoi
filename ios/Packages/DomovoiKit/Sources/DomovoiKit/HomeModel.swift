@@ -96,6 +96,7 @@ public final class HomeModel {
 
     public private(set) var onScreen = false
     private var roomsDirty = false
+    private var roomsDocDirty = false
     private var focusAt: Int64 = 0
 
     private let container: AppContainer
@@ -137,6 +138,7 @@ public final class HomeModel {
     private var pollLoop: Task<Void, Never>?
     private var healthLoop: Task<Void, Never>?
     private var roomsDebounce: Task<Void, Never>?
+    private var roomsDocDebounce: Task<Void, Never>?
 
     /// The triggers this model has applied, newest last, **capped at 64**, so
     /// a test can say which ones fired and a wall tablet left on this screen
@@ -307,6 +309,7 @@ public final class HomeModel {
         pollLoop?.cancel(); pollLoop = nil
         healthLoop?.cancel(); healthLoop = nil
         roomsDebounce?.cancel(); roomsDebounce = nil
+        roomsDocDebounce?.cancel(); roomsDocDebounce = nil
         if let eventSink {
             container.removeStateEventSink(eventSink)
             self.eventSink = nil
@@ -383,10 +386,17 @@ public final class HomeModel {
         if plan.recordsFocus { focusAt = clock() }
         if plan.marksRoomsDirty { roomsDirty = true }
         if plan.clearsRoomsDirty { roomsDirty = false }
+        if plan.marksRoomsDocDirty { roomsDocDirty = true }
+        // A resume's plan reads the doc (alone, or after the rooms read): the
+        // mark is spent either way.
+        if case .cameBackOnScreen = trigger, plan.recordsFocus, plan.debouncedRoomsDoc || plan.clearsRoomsDirty {
+            roomsDocDirty = false
+        }
         for read in HomeRead.allCases where plan.now.contains(read) {
             reads[read]?.refreshNow()
         }
         if plan.debouncedRooms { scheduleRoomsRead() }
+        if plan.debouncedRoomsDoc { scheduleRoomsDocRead() }
     }
 
     /// What the table is given.
@@ -396,6 +406,7 @@ public final class HomeModel {
             live: live,
             onScreen: onScreen,
             roomsDirty: roomsDirty,
+            roomsDocDirty: roomsDocDirty,
             sinceRoomsReadMs: rooms.dataAgeMs(now: now),
             sinceTimersReadMs: timers.dataAgeMs(now: now),
             sinceFocusMs: max(0, now - focusAt)
@@ -411,6 +422,19 @@ public final class HomeModel {
             try? await wait(homeRoomDebounceMs)
             guard !Task.isCancelled else { return }
             self?.rooms.refresh()
+        }
+    }
+
+    /// The rooms doc alone, debounced (``homeRoomsDocEvents``): a burst of
+    /// health pushes is one `GET /api/rooms`, and `/api/satellites` is not
+    /// read for it.
+    private func scheduleRoomsDocRead() {
+        roomsDocDebounce?.cancel()
+        roomsDocDebounce = Task { @MainActor [weak self] in
+            guard let wait = self?.wait else { return }
+            try? await wait(homeRoomDebounceMs)
+            guard !Task.isCancelled, let self, self.onScreen else { return }
+            self.houseRooms.refresh()
         }
     }
 

@@ -496,6 +496,28 @@ final class HomeModelTests: XCTestCase {
         )
     }
 
+    /// A burst of `satellites.health.changed` (an upgrade finishing) is ONE
+    /// re-read of the rooms doc, so the cards turn green without a reload;
+    /// `/api/satellites` is not read for it.
+    func testHealthPushesReReadTheRoomsDocOnce() async {
+        answerEveryPath()
+        let waits = Waits()
+        waits.passThrough.set([homeRoomDebounceMs])
+        let (model, container, _, _) = rig(waits: waits)
+        model.start()
+        defer { model.stop() }
+        await settleUntil { model.rooms.fetches == 1 && model.houseRooms.fetches >= 1 }
+        let docReads = model.houseRooms.fetches
+        for _ in 0..<5 {
+            container.stateEventArrived(StateEvent(type: "satellites.health.changed", frame: "{}"))
+        }
+        container.stateEventArrived(StateEvent(type: "room_battery.changed", frame: "{}"))
+        await settleUntil { model.houseRooms.fetches == docReads + 1 }
+        for _ in 0..<2_000 { await Task.yield() }
+        XCTAssertEqual(docReads + 1, model.houseRooms.fetches, "six pushes, one doc read")
+        XCTAssertEqual(1, model.rooms.fetches, "a health push read /api/satellites")
+    }
+
     /// A frame reaches the reads through ``AppContainer/onStateEvent(_:)``,
     /// and the model **leaves** that registry when the screen does.
     ///

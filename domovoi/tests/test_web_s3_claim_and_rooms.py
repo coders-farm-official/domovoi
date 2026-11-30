@@ -35,7 +35,9 @@ def test_the_rooms_empty_state_opens_the_sd_card_builder() -> None:
     rooms = _read("satellites.jsx")
     empty = rooms[rooms.index('title="no rooms set up yet"'):]
     empty = empty[:empty.index("</Card>")]
-    assert "action={<Button" in empty
+    # Offered to an admin only: a household browser makes no admin-only
+    # SD-card reads (SAT-19).
+    assert "action={adminIn ? <Button" in empty
     assert "window.openPrepareMediaCard()" in empty
 
     card = _read("satellite_media.jsx")

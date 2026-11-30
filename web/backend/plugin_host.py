@@ -51,9 +51,11 @@ import asyncio
 import importlib
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -895,10 +897,43 @@ class PluginHost:
             )
         self._manifest_cache = {
             "domovoi_api": "1.0.0",
+            # Where a page opens the core's own sockets (the games hub's
+            # live connection carries the household token there).
+            "core_port": browser_core_port(),
             "core_nav": CORE_NAV,
             "plugins": plugins,
         }
         return self._manifest_cache
+
+
+#: The core's port when nothing says otherwise.
+DEFAULT_CORE_PORT = 6370
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def browser_core_port() -> int:
+    """The port a browser reaches this house's core on, for the frontend
+    manifest's ``core_port``: the core's own ``core_port`` setting (env
+    CORE_PORT, same .env as the core) when it moved off the default; else
+    the port of ``DOMOVOI_URL`` when that names a core on this same
+    machine (a second core started on another port with no CORE_PORT);
+    else 6370."""
+    port = DEFAULT_CORE_PORT
+    try:
+        from domovoi.config import settings as core_settings
+
+        port = int(core_settings.core_port)
+    except Exception:  # noqa: BLE001 - a stripped-down process: the default
+        port = DEFAULT_CORE_PORT
+    if port != DEFAULT_CORE_PORT:
+        return port
+    try:
+        u = urlsplit(os.environ.get("DOMOVOI_URL", ""))
+        if (u.hostname or "").lower() in _LOOPBACK_HOSTS and u.port:
+            return int(u.port)
+    except ValueError:  # a malformed port in the address
+        pass
+    return port
 
 
 #: What an open read says in place of a web module's load error.

@@ -265,13 +265,14 @@ async def test_a_running_core_takes_on_the_tag_the_installer_rebuilt(guard_env, 
 
 
 @requires_db
-async def test_an_adoption_without_a_verified_build_input_is_flagged(guard_env, record) -> None:  # noqa: F811
+async def test_an_adoption_without_a_verified_build_input_is_flagged(guard_env, record, monkeypatch) -> None:  # noqa: F811
     """MAINREV G2: a record that doesn't say the build read root's verified
     copy (an older provision.sh, an offline kit's image) is still taken on,
     with no freeze, but opens an amber incident until an admin acknowledges
     it."""
     guard, docker, clock, expected = guard_env
     write_record(record, input=None)
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "1" * 7)  # QUIET_UPDATE's to_sha
     assert cg_engine.built_from_verified_copy("provision", NEW) is False
     expected["set"] = _rooms_expected()
     docker.view = _room_view(NEW)
@@ -285,6 +286,9 @@ async def test_an_adoption_without_a_verified_build_input_is_flagged(guard_env, 
         ("failure", "adopted", "warn", None)]
     assert "not from a verified copy" in rows[0]["summary"]
     assert "flagged" in (guard.mpd_note or "")
+    # Not the update's routine build: the calm line is the update unit's
+    # alone, even when the core runs the commit an update record names.
+    assert guard.mpd_note != cg_engine.ROUTINE_UPDATE_NOTE
     # Still open at the next checks; acknowledged, it closes.
     await _checks(guard, clock, n=2)
     async with session_scope() as s:

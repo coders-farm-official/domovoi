@@ -143,7 +143,7 @@ _TRACK_COLUMN_NAMES = (
     "id", "file_path", "title", "artist", "album", "duration_sec",
     "source", "source_id", "musicbrainz_recording_id",
     "added_at", "added_via", "enriched_at", "favorited",
-    "artist_credits", "cover_rev",
+    "artist_credits", "cover_rev", "genre", "year",
 )
 
 
@@ -422,6 +422,19 @@ async def library_matching() -> dict[str, Any]:
         "needs_review": int(review),
         "last_run_at": row[6].isoformat() if row[6] is not None else None,
     }
+
+
+# Declared before /library/{track_id}, which would otherwise catch it:
+# GET /library/tag-changes answered 422 ("tag-changes" is not an int, MUS-21).
+# Every GET /library/<word> route belongs above that one.
+@router.get("/library/tag-changes", dependencies=SECURITY_READ)
+async def tag_changes(request: Request, limit: int = Query(50, ge=1, le=500)):
+    """The most recent batches of song-recognition name changes, for the
+    undo. Security read at both hops."""
+    status, payload = await get_admin(
+        f"/v1/admin/library/tag-changes?limit={int(limit)}", headers=auth_forward_headers(request)
+    )
+    return bridge_response(status, payload)
 
 
 @router.get("/library/{track_id}", response_model=Track)
@@ -1520,16 +1533,6 @@ async def tag_changes_undo(request: Request, body: TagChangesUndoBody):
     return bridge_response(status, payload)
 
 
-@router.get("/library/tag-changes", dependencies=SECURITY_READ)
-async def tag_changes(request: Request, limit: int = Query(50, ge=1, le=500)):
-    """The most recent batches of song-recognition name changes, for the
-    undo. Security read at both hops."""
-    status, payload = await get_admin(
-        f"/v1/admin/library/tag-changes?limit={int(limit)}", headers=auth_forward_headers(request)
-    )
-    return bridge_response(status, payload)
-
-
 # ─── Browser music player (client-side playback) ────────────────────────────
 # These back the dashboard's in-browser Web-Audio player. Unlike the action
 # endpoints above (which drive server-side MPD in a room), these stream the
@@ -2326,6 +2329,10 @@ def credited_artists(credits: Any, artist: str | None) -> list[str]:
 
 def _row_to_track(r: Any) -> Track:
     cover_v = int(r[14] or 0)
+    # genre and year (columns 15 and 16) came last; a row read without them
+    # (an older caller's own SELECT) leaves them null.
+    genre = r[15] if len(r) > 16 else None
+    year = r[16] if len(r) > 16 else None
     return Track(
         id=int(r[0]),
         file_path=public_track_path(r[1]),
@@ -2343,6 +2350,8 @@ def _row_to_track(r: Any) -> Track:
         artists=credited_artists(r[13], r[3]),
         cover_v=cover_v,
         cover_url=cover_url(int(r[0]), cover_v),
+        genre=genre or None,
+        year=int(year) if year is not None else None,
     )
 
 

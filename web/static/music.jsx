@@ -587,6 +587,9 @@ const Drawer = ({ track, rooms, onClose, onDelete, onEdit, onPlayInRoom, onQueue
         <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '10px 12px', fontSize: 12 }}>
           {[
             ['duration',  <div className="mono">{fmtDur(track.duration_sec)}</div>],
+            // Genre and year only when the library has them (MUS-23).
+            ...(track.genre ? [['genre', <div style={{ wordBreak: 'break-word' }}>{track.genre}</div>]] : []),
+            ...(track.year != null ? [['year', <div className="mono">{track.year}</div>]] : []),
             ['added',     <div className="mono">{relTime(track.added_at)}</div>],
             ['added via', <div><Pill tone={track.added_via === 'voice' ? 'live' : 'idle'}>{track.added_via || '—'}</Pill></div>],
             ['source',    trackSource(track.source)

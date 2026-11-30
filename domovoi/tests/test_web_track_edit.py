@@ -202,6 +202,20 @@ SCENARIOS = {
           return { headers, albumInRow, openBefore, texts: h.text() };
         """,
     },
+    # MUS-23: genre and year in the drawer when the library has them, and
+    # no empty rows when it hasn't.
+    "genre_year": {
+        "files": FILES, "component": "Drawer",
+        "props": {"track": {**TRACK, "genre": "Soul; Jazz", "year": 1971}, "rooms": ["office"]},
+        "fnProps": ["onClose", "onDelete", "onPlayInRoom", "onBrowserPlay", "onQueueTrack"],
+        "script": "h.render(); return { texts: h.text() };",
+    },
+    "no_genre_year": {
+        "files": FILES, "component": "Drawer",
+        "props": {"track": {**TRACK, "genre": None, "year": None}, "rooms": ["office"]},
+        "fnProps": ["onClose", "onDelete", "onPlayInRoom", "onBrowserPlay", "onQueueTrack"],
+        "script": "h.render(); return { texts: h.text() };",
+    },
     # A drawer without an editor (no onEdit) shows no pencil — plugin
     # embeds and the old call shape keep working.
     "no_editor": {
@@ -272,3 +286,11 @@ def test_info_button_opens_the_track_drawer(driven):
     assert "track · #6" in r["texts"]
     for label in ("added", "added via", "source", "source id", "enriched", "path"):
         assert label in r["texts"]
+
+
+def test_the_drawer_shows_genre_and_year_when_the_library_has_them(driven):
+    t = driven["genre_year"]["texts"]
+    assert "genre" in t and "Soul; Jazz" in t
+    assert "year" in t and "1971" in t
+    bare = driven["no_genre_year"]["texts"]
+    assert "genre" not in bare and "year" not in bare

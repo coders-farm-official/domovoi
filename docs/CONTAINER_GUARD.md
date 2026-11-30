@@ -182,6 +182,26 @@ image was rebuilt and taken on as Domovoi's (…), but not from a verified
 copy of Domovoi's code…"), which stays open until an admin acknowledges
 it, and the Health line says "flagged for an admin to check".
 
+One case is routine and gets no incident: the update unit's own image
+record names exactly the new image, without the verified-copy line, for
+the commit this core runs (its `to_sha`). Every house sees it once, at its
+first update into 1.5.0: that run is driven by the update verifier
+installed before it, whose verified copy didn't hold `Dockerfile.mpd` yet,
+so rebuild-mpd built from the checkout. Later updates run the new
+verifier and build from the verified copy. The image is taken on, the log
+says why at info level, and the Health line reads "Updated the music
+player for this version. Nothing to do unless you changed its files
+yourself (…)": if you did edit `domovoi/Dockerfile.mpd` by hand, check it
+with `git diff` in the checkout. A rollback's rebuild (its record names
+the commit that failed, not the one running), an installer build without
+the line, the unit's run record and an unverified adoption still open the
+amber "image to check". The calm line is honoured only until a verified
+build has been recorded once for the house (an update's or the
+installer's record saying `"input": "verified-copy"`): the guard then
+keeps the marker `mpd_verified_build_seen` in `container_guard_baselines`
+for good, and any later update build that didn't read the verified copy
+opens the amber incident again.
+
 **Anything else stays tampering.** Someone with Docker access running
 `docker build -t domovoi-mpd:latest` (or `docker tag`) makes an image no
 record names: the tag and every room's player made from it are reported,
