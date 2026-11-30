@@ -26,6 +26,15 @@ import kotlinx.coroutines.launch
  *  the iPhone's words are the same). */
 const val START_FRESH_LABEL = "Start fresh on this phone"
 
+/**
+ * Whether "Start fresh on this phone" is offered (core-0190/0191): only when
+ * the house's `device_key_pending.via` lists `new_id`; with no
+ * `device_key_pending` at all (a house older than claim approval) for a
+ * lost key ([lost]), as before. Never because a key is merely pending.
+ */
+fun startFreshOffered(lost: Boolean, pending: com.domovoi.app.net.KeyPending?): Boolean =
+    if (pending != null) "new_id" in pending.via else lost
+
 /** Its warning, and the warning's two answers. */
 const val START_FRESH_WARNING = "Private chats on this phone will be out of reach. Start fresh?"
 const val START_FRESH_CONFIRM = "Start fresh"
@@ -61,8 +70,10 @@ internal fun ReconnectNeededNotice() {
         } else {
             Text(RECONNECT_NEEDED, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.err)
         }
-        // Starting over stays the person's own choice, for a lost key only.
-        if (lost) OutlinedButton(enabled = !busy, onClick = { ask = true }) { Text(START_FRESH_LABEL) }
+        // Starting over stays the person's own choice: for a lost key the
+        // house says can be started over (`via` has `new_id`), or, from a
+        // house older than claim approval, a lost key at all.
+        if (startFreshOffered(lost, pending)) OutlinedButton(enabled = !busy, onClick = { ask = true }) { Text(START_FRESH_LABEL) }
     }
     if (ask) {
         ConfirmDialog(

@@ -389,6 +389,9 @@ enum class ClaimRefusal {
     NotThisDevice,
     /** No claim key, or the wrong one: drop it, offer "this is me". */
     CantProve,
+    /** Only an admin can do this one (`claim_needs_admin`): the dashboard
+     *  or admin on this phone. */
+    NeedsAdmin,
     /** An admin marked this phone a shared screen. */
     SharedScreen,
     /** The person (or the device row) is gone: refresh People. */
@@ -398,13 +401,21 @@ enum class ClaimRefusal {
 
 fun claimRefusal(status: Int, detail: String?, code: String? = null): ClaimRefusal {
     val d = detail.orEmpty()
-    // The house's `code` first (1.5.0); the words for an older one.
+    // The house's `code` first (1.5.0); the words for an older one. Any
+    // other code (claim_blocked, too_many_requests, a 409 that isn't the
+    // shared screen's...) is its own refusal, said in the house's words:
+    // never read as a shared screen by its status alone (core-0191).
     when (code) {
         ClaimCodes.CLAIMED_ELSEWHERE -> return ClaimRefusal.TakenByAnother
         ClaimCodes.NEEDS_APPROVAL -> return ClaimRefusal.NeedsApproval
         ClaimCodes.SHARED_SCREEN -> return ClaimRefusal.SharedScreen
+        ClaimCodes.KEY_REQUIRED -> return ClaimRefusal.CantProve
+        ClaimCodes.NEEDS_ADMIN -> return ClaimRefusal.NeedsAdmin
+        null -> Unit
+        else -> return if (status == 404) ClaimRefusal.Gone else ClaimRefusal.Other
     }
     return when {
+        // A 409 without a code: an older server's shared screen.
         status == 409 -> ClaimRefusal.SharedScreen
         status == 404 -> ClaimRefusal.Gone
         status != 403 -> ClaimRefusal.Other
@@ -434,11 +445,13 @@ internal fun encodePathSegment(s: String): String =
 const val DEVICE_OWNER_CHANGED_EVENT = "device_owner_changed"
 
 /**
- * Whether a state-socket message ([frame], the whole message) says THIS
- * phone's person changed at the active server. [eventServer]: the server the
- * socket that heard it was open to. Only a frame naming this phone's
- * `device_id` counts; another device's, or one without the field, is not
- * this phone's.
+ * Whether a state-socket message says THIS phone's person changed at the
+ * active server. [frame]: the event's fields, `{device_id,
+ * owner_person_id}` at the top level of the message (WsEvent.payload, which
+ * is the message itself when it has no `data`). [eventServer]: the server
+ * the socket that heard it was open to. Only a frame naming this phone's
+ * `device_id` counts; another device's, one without the field, or no frame
+ * at all (null) is never this phone's.
  */
 fun ownerChangedForThisDevice(
     type: String,
@@ -447,7 +460,7 @@ fun ownerChangedForThisDevice(
     activeServer: String,
     deviceId: String,
 ): Boolean {
-    if (type != DEVICE_OWNER_CHANGED_EVENT) return false
+    if (type != DEVICE_OWNER_CHANGED_EVENT || deviceId.isBlank()) return false
     val active = com.domovoi.app.data.ServerCredentials.normalize(activeServer)
     if (active.isBlank() || com.domovoi.app.data.ServerCredentials.normalize(eventServer) != active) return false
     val obj = frame as? JsonObject ?: return false
@@ -472,6 +485,25 @@ fun ownerFrameNamesHeldOwner(frame: kotlinx.serialization.json.JsonElement?, hel
     }
     return named == heldOwnerId
 }
+
+/**
+ * Whether a state-socket event ([type], [payload]: WsEvent.payload, the
+ * message's top-level fields) is a change of whose THIS phone is that it
+ * must act on: one naming this phone ([ownerChangedForThisDevice]) and an
+ * owner other than the one it holds ([heldOwnerId], null for nobody). The
+ * held owner named again (the phone's own claim echoed back) is ignored
+ * before anything is read again (claim approval, section 11).
+ */
+fun ownerFrameNeedsAsk(
+    type: String,
+    payload: kotlinx.serialization.json.JsonElement?,
+    eventServer: String,
+    activeServer: String,
+    deviceId: String,
+    heldOwnerId: Long?,
+): Boolean =
+    ownerChangedForThisDevice(type, payload, eventServer, activeServer, deviceId) &&
+        !ownerFrameNamesHeldOwner(payload, heldOwnerId)
 
 /**
  * `device_owner_changed` frames for this phone while a claim made here is

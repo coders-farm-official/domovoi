@@ -255,7 +255,9 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
                         val at = ServerCredentials.normalize(server)
                         startAsk(app, toast) { app.claimAsk.askDeviceKey(at, person.name) }
                     }) { Text(askDevicesLabel(person.name)) }
-                } else if (r.refusal == ClaimRefusal.TakenByAnother || r.refusal == ClaimRefusal.CantProve) {
+                } else if (r.refusal == ClaimRefusal.TakenByAnother || r.refusal == ClaimRefusal.CantProve ||
+                    r.refusal == ClaimRefusal.NeedsAdmin
+                ) {
                     TextButton(onClick = {
                         if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")
                     }) { Text("open the dashboard", color = Domovoi.colors.brand) }

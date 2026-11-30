@@ -464,21 +464,26 @@ class AppContainer(context: Context) {
         }
         com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
         // The house says whose this phone is changed (an admin, another
-        // device's claim). What was read for the person is read again at
-        // once (PersonScope.invalidate: no blocking screen); a frame naming
-        // another owner than the one held (or none, or no field) also asks
-        // again whose the phone is, retried a few times, and that answer
-        // goes through the identity clear (the full refresh if the owner
-        // moved). One heard while a claim made here is in flight waits for
-        // it ([ownerFrames]: asked about only if the claim is refused).
+        // device's claim): `{type, device_id, owner_person_id}`, the fields
+        // at the frame's top level (ev.payload, StateBus). A frame naming
+        // the owner this phone already holds changes nothing and is ignored
+        // BEFORE anything is read again (claim approval, section 11): the
+        // phone's own claim echo does nothing. Any other frame for this
+        // phone reads what was read for the person again at once
+        // (PersonScope.invalidate: no blocking screen) and asks again whose
+        // the phone is, retried a few times; that answer goes through the
+        // identity clear (the full refresh if the owner moved). One heard
+        // while a claim made here is in flight waits for it ([ownerFrames]:
+        // asked about only if the claim is refused).
         scope.launch {
             bus.events.collect { ev ->
-                if (com.domovoi.app.net.ownerChangedForThisDevice(ev.type, ev.frame, ev.server, prefs.serverUrl.value, prefs.deviceId)) {
-                    if (!ownerFrames.frame()) return@collect
-                    val held = prefs.deviceOwnerFor(prefs.serverUrl.value)?.id
-                    prefs.personScope.invalidate()
-                    if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.frame, held)) askWhoseAgain()
-                }
+                if (ev.type != com.domovoi.app.net.DEVICE_OWNER_CHANGED_EVENT) return@collect
+                val active = prefs.serverUrl.value
+                val held = prefs.deviceOwnerFor(active)?.id
+                if (!com.domovoi.app.net.ownerFrameNeedsAsk(ev.type, ev.payload, ev.server, active, prefs.deviceId, held)) return@collect
+                if (!ownerFrames.frame()) return@collect
+                prefs.personScope.invalidate()
+                askWhoseAgain()
             }
         }
         // Claim approval's frames (ids only, top level): this phone's own

@@ -20,10 +20,18 @@ import okhttp3.WebSocketListener
 
 /** One pushed event. [server] is the server URL the socket was opened to,
  *  so a consumer can drop an event from a server the app has since left
- *  ("" where nobody set it). [payload] is the message's `data`; [frame] is
- *  the whole message, for the events whose fields sit at its top level
- *  (`{type, device_id, owner_person_id}`: the web's realtime hub spreads
- *  the payload into the message, web/backend/realtime.py). */
+ *  ("" where nobody set it). [payload] is the message's `data`, or, when
+ *  the message has no `data`, the message itself ([eventPayload]); [frame]
+ *  is always the whole message. The events whose fields sit at the top
+ *  level (`{type, device_id, owner_person_id}`: the web's realtime hub
+ *  spreads the payload into the message, web/backend/realtime.py) are read
+ *  either way. */
+/** What a state-socket message carries: its `data` when it has one (a
+ *  channel's `{type, data}`), else the message itself, whose fields sit at
+ *  the top level (`{type, device_id, owner_person_id}`). */
+fun eventPayload(message: kotlinx.serialization.json.JsonObject): JsonElement =
+    message["data"] ?: message
+
 data class WsEvent(
     val type: String,
     val payload: JsonElement?,
@@ -141,7 +149,7 @@ class StateBus(private val api: ApiClient, private val prefs: Prefs) {
                 runCatching {
                     val obj = DomovoiJson.parseToJsonElement(text).jsonObject
                     val type = obj["type"]?.jsonPrimitive?.content ?: return
-                    _events.tryEmit(WsEvent(type, obj["data"], base, obj))
+                    _events.tryEmit(WsEvent(type, eventPayload(obj), base, obj))
                 }
             }
 

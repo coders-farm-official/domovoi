@@ -176,12 +176,35 @@ class PartingToken(val server: String, val token: String) :
 }
 
 /** The [PartingToken] tagged on [request], when it is for the active
- *  server [raw] and the request goes to that server itself. */
+ *  server [raw], the request goes to that server itself, and it is one of
+ *  the goodbye calls ([PartingRoutes]: a DELETE on its two paths). */
 internal fun partingToken(request: Request, raw: String?, base: okhttp3.HttpUrl?): String? {
     val parting = request.tag(PartingToken::class.java) ?: return null
     if (raw == null || !TokenScope.sameServer(base, request.url)) return null
+    if (!PartingRoutes.carries(request.method, request.url.encodedPath, base)) return null
     val norm = com.domovoi.app.data.ServerCredentials::normalize
     return parting.token.takeIf { norm(parting.server) == norm(raw) }
+}
+
+/**
+ * The only calls a [PartingToken] goes on (core-0191 hardening): the two
+ * goodbyes "forget the token" sends, each a DELETE: the away keys revoked
+ * (`/api/away/enroll`) and this phone's calendars withdrawn
+ * (`/api/calendar/phones/{device_id}`). Paths are read after the saved
+ * server's own path, if it has one.
+ */
+internal object PartingRoutes {
+    private val PATHS = listOf(
+        Regex("^/api/away/enroll$"),
+        Regex("^/api/calendar/phones/[A-Za-z0-9._:%-]+$"),
+    )
+
+    fun carries(method: String, encodedPath: String, base: okhttp3.HttpUrl? = null): Boolean {
+        if (!method.equals("DELETE", ignoreCase = true)) return false
+        val prefix = base?.encodedPath?.trimEnd('/').orEmpty()
+        val path = if (prefix.isNotEmpty() && encodedPath.startsWith("$prefix/")) encodedPath.removePrefix(prefix) else encodedPath
+        return PATHS.any { it.matches(path) }
+    }
 }
 
 /** The [PendingDeviceKey] tagged on [request], when it is for the active

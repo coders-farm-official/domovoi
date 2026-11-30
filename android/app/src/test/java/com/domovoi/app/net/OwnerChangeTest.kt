@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -161,6 +162,46 @@ class OwnerChangeTest {
         }, server, server, "android-1a2b"))
     }
 
+    /** A state-socket message exactly as the house sends it
+     *  (web/backend/realtime.py: `{"type": ..., **payload}`), parsed the way
+     *  StateBus parses it. */
+    private fun wire(text: String): WsEvent {
+        val obj = DomovoiJson.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
+        return WsEvent((obj["type"] as JsonPrimitive).content, eventPayload(obj), server, obj)
+    }
+
+    @Test fun theRealDeviceOwnerChangedFrameIsReadAtTheTopLevel() {
+        // core-0191 #1, with the REAL frame: fields at the top level, no `data`.
+        val moved = wire("""{"type": "device_owner_changed", "device_id": "android-1a2b", "owner_person_id": 8}""")
+        assertTrue("the top-level fields are the payload when there is no data", moved.payload is kotlinx.serialization.json.JsonObject)
+        assertTrue(ownerChangedForThisDevice(moved.type, moved.payload, moved.server, server, "android-1a2b"))
+        assertTrue("held 7, now 8: act", ownerFrameNeedsAsk(moved.type, moved.payload, moved.server, server, "android-1a2b", 7L))
+        assertTrue("held nobody, now 8: act", ownerFrameNeedsAsk(moved.type, moved.payload, moved.server, server, "android-1a2b", null))
+        // The phone's own claim echoed back: the owner it already holds. Nothing.
+        assertFalse(ownerFrameNeedsAsk(moved.type, moved.payload, moved.server, server, "android-1a2b", 8L))
+        // Released (a person deleted, an admin's change): act unless nobody was held.
+        val released = wire("""{"type":"device_owner_changed","device_id":"android-1a2b","owner_person_id":null}""")
+        assertTrue(ownerFrameNeedsAsk(released.type, released.payload, released.server, server, "android-1a2b", 7L))
+        assertFalse(ownerFrameNeedsAsk(released.type, released.payload, released.server, server, "android-1a2b", null))
+        // Every socket hears every device's change: another device's is never ours.
+        val other = wire("""{"type":"device_owner_changed","device_id":"browser-ffff","owner_person_id":3}""")
+        assertFalse(ownerFrameNeedsAsk(other.type, other.payload, other.server, server, "android-1a2b", 7L))
+        assertFalse(ownerFrameNeedsAsk(other.type, other.payload, other.server, server, "android-1a2b", null))
+        // No payload at all, or no device id: never this phone's.
+        assertFalse(ownerChangedForThisDevice(DEVICE_OWNER_CHANGED_EVENT, null, server, server, "android-1a2b"))
+        assertFalse(ownerFrameNeedsAsk(DEVICE_OWNER_CHANGED_EVENT, null, server, server, "android-1a2b", 7L))
+        val noId = wire("""{"type":"device_owner_changed","owner_person_id":3}""")
+        assertFalse(ownerFrameNeedsAsk(noId.type, noId.payload, noId.server, server, "android-1a2b", 7L))
+        // A phone with no id yet matches nothing (not even an empty id).
+        val blank = wire("""{"type":"device_owner_changed","device_id":"","owner_person_id":3}""")
+        assertFalse(ownerFrameNeedsAsk(blank.type, blank.payload, blank.server, server, "", 7L))
+        // Another server's socket: not the active server's phone.
+        assertFalse(ownerFrameNeedsAsk(moved.type, moved.payload, "http://192.168.1.30:6369", server, "android-1a2b", 7L))
+        // A channel event keeps its `data` as the payload.
+        val channel = wire("""{"type":"library.cover.changed","data":{"track_ids":[1]}}""")
+        assertEquals(DomovoiJson.parseToJsonElement("""{"track_ids":[1]}"""), channel.payload)
+    }
+
     @Test fun aFrameDuringAClaimIsAskedAboutOnlyWhenTheClaimIsRefused() {
         val frames = OwnerFrames()
         assertTrue("no claim: ask now", frames.frame())
@@ -181,12 +222,17 @@ class OwnerChangeTest {
         assertTrue(body.contains("app.ownerFrames.claimStarted()"))
         assertTrue(body.contains("app.claimEnded(refused = out?.ok != true)"))
         val app = repoFile("android/app/src/main/java/com/domovoi/app/AppContainer.kt").readText()
-        val frames = app.substringAfter("ownerChangedForThisDevice(ev.type").substringBefore("\n        }\n")
-        assertTrue(frames.contains("if (!ownerFrames.frame()) return@collect"))
-        // Item 9 (Core's rule): the held owner named again re-reads (no cover,
-        // no registration); anything else re-reads and asks again, retried.
+        val frames = app.substringAfter("if (ev.type != com.domovoi.app.net.DEVICE_OWNER_CHANGED_EVENT) return@collect")
+            .substringBefore("\n        }\n")
+        // core-0191 #1: the held owner named again (the phone's own claim
+        // echo) is ignored BEFORE anything is read again; anything else for
+        // this phone re-reads and asks again, retried.
+        val gate = frames.indexOf("if (!com.domovoi.app.net.ownerFrameNeedsAsk(ev.type, ev.payload, ev.server, active, prefs.deviceId, held)) return@collect")
+        val wait = frames.indexOf("if (!ownerFrames.frame()) return@collect")
         val invalidate = frames.indexOf("prefs.personScope.invalidate()")
-        val ask = frames.indexOf("if (!com.domovoi.app.net.ownerFrameNamesHeldOwner(ev.frame, held)) askWhoseAgain()")
+        val ask = frames.indexOf("askWhoseAgain()")
+        assertTrue(gate in 0 until wait)
+        assertTrue(wait in 0 until invalidate)
         assertTrue(invalidate in 0 until ask)
         assertTrue(app.substringAfter("private fun askWhoseAgain()").contains("withRetries(com.domovoi.app.net.OWNER_ASK_RETRY_MS)"))
     }
@@ -221,14 +267,32 @@ class OwnerChangeTest {
     }
 
     @Test fun theTokenJustDroppedNeverGoesToAnotherHost() {
-        val req = okhttp3.Request.Builder().url("http://192.168.1.99:6369/api/away/enroll")
+        val req = okhttp3.Request.Builder().url("http://192.168.1.99:6369/api/away/enroll").delete()
             .tag(PartingToken::class.java, PartingToken(base, "household-abc")).build()
         assertNull(partingToken(req, base, TokenScope.baseOf(base)))
-        val ok = okhttp3.Request.Builder().url("$base/api/away/enroll")
+        val ok = okhttp3.Request.Builder().url("$base/api/away/enroll").delete()
             .tag(PartingToken::class.java, PartingToken("$base/", "household-abc")).build()
         assertEquals("household-abc", partingToken(ok, base, TokenScope.baseOf(base)))
         assertNull("not the active server any more", partingToken(ok, "http://192.168.1.30:6369", TokenScope.baseOf("http://192.168.1.30:6369")))
         assertEquals("PartingToken(…)", PartingToken(base, "household-abc").toString())
+    }
+
+    @Test fun theTokenJustDroppedGoesOnlyOnTheTwoGoodbyeDeletes() {
+        fun req(method: String, path: String) = okhttp3.Request.Builder().url("$base$path")
+            .method(method, if (method == "GET") null else ByteArray(0).toRequestBody())
+            .tag(PartingToken::class.java, PartingToken(base, "household-abc")).build()
+        val b = TokenScope.baseOf(base)
+        assertEquals("household-abc", partingToken(req("DELETE", "/api/away/enroll"), base, b))
+        assertEquals("household-abc", partingToken(req("DELETE", "/api/calendar/phones/android-1a2b?generation=3"), base, b))
+        // Any other method on those paths, or any other path: never.
+        assertNull(partingToken(req("GET", "/api/away/enroll"), base, b))
+        assertNull(partingToken(req("POST", "/api/away/enroll"), base, b))
+        assertNull(partingToken(req("PUT", "/api/calendar/phones/android-1a2b"), base, b))
+        assertNull(partingToken(req("DELETE", "/api/devices/android-1a2b"), base, b))
+        assertNull(partingToken(req("DELETE", "/api/calendar/phones/android-1a2b/extra"), base, b))
+        assertNull(partingToken(req("DELETE", "/api/away/enroll/x"), base, b))
+        assertTrue(PartingRoutes.carries("DELETE", "/domovoi/api/away/enroll", TokenScope.baseOf("http://192.168.1.20:6369/domovoi")))
+        assertFalse(PartingRoutes.carries("DELETE", "/elsewhere/api/away/enroll", TokenScope.baseOf("http://192.168.1.20:6369/domovoi")))
     }
 
     @Test fun forgetTheTokenLetsGoBeforeItTellsTheHouse() {

@@ -255,14 +255,14 @@ class DropinCallClient(
 
 /**
  * The drop-in socket's address from the house's `phone-info` answer [info]:
- * the core's port on the saved server's own host. A `domovoi_host` naming
- * any other host is refused (null), so the call, the phone's id and its
- * audio never go wherever an answer points (R7-APP3-5).
+ * the core's port on the saved server's OWN host, always. The answer's
+ * `domovoi_host` is never followed (R7-APP3-5: the call, the phone's id and
+ * its audio never go wherever an answer points), and never a reason to
+ * refuse either: a house whose DOMOVOI_URL names its LAN address while the
+ * phone saved its host name is the same house (core-0191 Low).
  */
 internal fun dropinSocketUrl(serverUrl: String, info: kotlinx.serialization.json.JsonObject, roomId: String, deviceId: String): String? {
     val savedHost = runCatching { URI(serverUrl.trim()).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
-    val named = info["domovoi_host"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-    if (named != null && !named.equals(savedHost, ignoreCase = true)) return null
     val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
     if (port !in 1..65535) return null
     val scheme = if (serverUrl.trim().startsWith("https", ignoreCase = true)) "wss" else "ws"

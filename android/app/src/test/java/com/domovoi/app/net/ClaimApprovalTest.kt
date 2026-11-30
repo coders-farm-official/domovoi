@@ -170,6 +170,15 @@ class ClaimApprovalTest {
         assertEquals(ClaimRefusal.TakenByAnother, claimRefusal(403, "Sam is already claimed by another phone or browser."))
         assertEquals(ClaimRefusal.NeedsApproval, claimRefusal(403,
             "this phone or browser said it was Sam's before claims had keys, and it can't prove it is that device yet.", "claim_needs_approval"))
+        // core-0191: by code, not every 409 as a shared screen.
+        assertEquals(ClaimRefusal.SharedScreen, claimRefusal(409, "x", "shared_screen"))
+        assertEquals(ClaimRefusal.SharedScreen, claimRefusal(409, "an older server, no code"))
+        assertEquals(ClaimRefusal.Other, claimRefusal(409, "already waiting", "claim_request_pending"))
+        assertEquals(ClaimRefusal.Other, claimRefusal(409, "nothing to do", "claim_not_needed"))
+        assertEquals(ClaimRefusal.Other, claimRefusal(403, "blocked for an hour", "claim_blocked"))
+        assertEquals(ClaimRefusal.Other, claimRefusal(429, "slow down", "too_many_requests"))
+        assertEquals(ClaimRefusal.NeedsAdmin, claimRefusal(403, "only an admin", "claim_needs_admin"))
+        assertEquals(ClaimRefusal.CantProve, claimRefusal(403, "no key", "claim_key_required"))
     }
 
     @Test fun someoneNewWaitsForAnAdminOrIsAddedAtOnce() = runBlocking {
@@ -222,6 +231,43 @@ class ClaimApprovalTest {
         assertEquals("dk-NEW-key-handed-once-AAAAAAAAAAAAAAAAAAAA", hooks.active)
         assertNull(hooks.pending)
         assertTrue("a device key never collects a claim", hooks.collected.isEmpty())
+    }
+
+    @Test fun aReplacementClosedAfterFiveWrongCodesSaysSo() = runBlocking {
+        // core-0192: status "closed" + closed_reason "too_many_wrong_codes".
+        val api = FakeApi(); val hooks = FakeHooks()
+        val asker = ClaimAsker(api, hooks)
+        api.asks += { req("pending", "device_key").with("device_key" to JsonPrimitive("dk-replace")) }
+        asker.askDeviceKey(server, "Sam")
+        api.reads += { req("closed", "device_key").with("closed_reason" to JsonPrimitive("too_many_wrong_codes")) }
+        val closed = asker.poll()!!
+        assertEquals(AskStatus.Closed, closed.status)
+        assertEquals("Closed: the code was typed wrong five times. Ask again, or ask an admin.", askLine(closed))
+        assertNull("the held key goes with it", hooks.pending)
+        assertNull(askCodeLine(closed))
+        // Closed for a reason this app doesn't know: the plain no-answer line.
+        assertEquals(ASK_EXPIRED, askClosedText("something_new"))
+        assertEquals(ASK_EXPIRED, askClosedText(null))
+    }
+
+    @Test fun aWrongCodeShowsTheHousesDetailAsSent() {
+        val sent = "type the 4-digit code the asking phone or browser shows to say yes (3 tries left)"
+        assertEquals(
+            AnswerOutcome.WrongCode(sent),
+            answerOutcome(refusal(403, """{"detail":"$sent","code":"claim_code_mismatch"}""")),
+        )
+    }
+
+    @Test fun startFreshOnlyWhenTheHouseOffersANewId() {
+        fun pending(vararg via: String) = KeyPending("lost", 7, "Sam", true, via.toList(), true)
+        val offered = { lost: Boolean, p: KeyPending? -> com.domovoi.app.ui.screens.settings.startFreshOffered(lost, p) }
+        assertTrue(offered(true, pending("approval", "admin", "new_id")))
+        assertFalse("a lost key the house doesn't offer a new id for", offered(true, pending("approval", "admin")))
+        assertTrue("a pending key the house says may start over", offered(false, pending("new_id")))
+        assertFalse(offered(false, pending("admin")))
+        // A house older than claim approval: a lost key, as before.
+        assertTrue(offered(true, null))
+        assertFalse(offered(false, null))
     }
 
     @Test fun aDeviceKeyAskThatEndsWithoutAYesDropsTheKey() = runBlocking {

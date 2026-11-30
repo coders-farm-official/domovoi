@@ -218,14 +218,13 @@ class Prefs(
     @Volatile
     private var calendarKeys: Map<String, String> = emptyMap()
 
-    /** The device key held per server (never logged, never shown). */
-    @Volatile
-    private var deviceKeys: Map<String, String> = emptyMap()
+    /** The device keys held per server (never logged, never shown), over
+     *  a vault that may not open at first (HeldDeviceKeys): loaded in init,
+     *  so declared before it. */
+    private val heldDeviceKeys = HeldDeviceKeys(deviceKeyVault)
 
-    /** The device key vault failed to open at start (not "empty"): set in
-     *  init, so declared before it. */
-    @Volatile
-    private var deviceKeysUnread = false
+    /** The device key held per server, as held now. */
+    private val deviceKeys: Map<String, String> get() = heldDeviceKeys.keys
 
     /** Bumped whenever a device key comes or goes, so Chat redraws what it
      *  says about privacy. Carries no key. */
@@ -430,9 +429,7 @@ class Prefs(
             _deviceOwners.value = decodeDeviceOwners(p[kDeviceOwners])
             claimKeys = claimVault.read()
             calendarKeys = calendarKeyVault.read()
-            val readKeys = deviceKeyVault.readOrNull()
-            deviceKeys = readKeys ?: emptyMap()
-            deviceKeysUnread = readKeys == null
+            heldDeviceKeys.load()
             awayRecords = awayVault.read()
             _awayRecheck.value = ServerCredentials.decodeTrusted(p[kAwayRecheck])
             _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
@@ -974,29 +971,40 @@ class Prefs(
     override fun rememberDeviceKey(server: String, key: String?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return false
-        // The vault unread: one more try first, so a write never replaces
-        // the other servers' keys with what little is in memory.
-        deviceKeysUnreadable()
         val next = ServerCredentials.withToken(deviceKeys, clean, key)
-        if (next == deviceKeys) return true
-        deviceKeys = next
+        if (next == deviceKeys) return !deviceKeysUnreadable()
+        setDeviceKeys(next)
         _deviceKeysChanged.value += 1
         identityTouched()
-        return deviceKeyVault.write(next)
+        return writeDeviceKeys()
+    }
+
+    private fun setDeviceKeys(next: Map<String, String>) = heldDeviceKeys.set(next)
+
+    /** Writes the keys held to the vault, only once it has been read
+     *  (HeldDeviceKeys.write: while it can't be, a write would wipe the
+     *  other servers' keys on disk; the key stays in memory). True once
+     *  on disk. */
+    private fun writeDeviceKeys(): Boolean {
+        if (deviceKeysUnreadable()) {
+            Log.w(TAG, "device key vault still unreadable: the key is kept in memory, not written")
+            return false
+        }
+        return heldDeviceKeys.write()
     }
 
     /** Tries the read again first: a Keystore that failed once (at boot,
      *  say) often answers later, and the keys it then gives are the ones
-     *  held. True only while the vault still can't be read. */
+     *  held (with any minted meanwhile, written now). True only while the
+     *  vault still can't be read. */
     @Synchronized
     override fun deviceKeysUnreadable(): Boolean {
-        if (!deviceKeysUnread) return false
-        val again = deviceKeyVault.readOrNull() ?: return true
-        deviceKeysUnread = false
-        // A key minted meanwhile (held in memory, not on disk) stays.
-        deviceKeys = again + deviceKeys
-        _deviceKeysChanged.value += 1
-        identityTouched()
+        val before = heldDeviceKeys.keys
+        if (heldDeviceKeys.unreadable()) return true
+        if (heldDeviceKeys.keys != before) {
+            _deviceKeysChanged.value += 1
+            identityTouched()
+        }
         return false
     }
 
@@ -1070,15 +1078,14 @@ class Prefs(
     override fun rememberPendingDeviceKey(server: String, key: String?, requestId: String?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return false
-        deviceKeysUnreadable()
         val keep = key != null && requestId != null
         val next = ServerCredentials.withToken(
             ServerCredentials.withToken(deviceKeys, pendingSlot(clean), if (keep) key else null),
             pendingRequestSlot(clean), if (keep) requestId else null,
         )
-        if (next == deviceKeys) return true
-        deviceKeys = next
-        return deviceKeyVault.write(next)
+        if (next == deviceKeys) return !deviceKeysUnreadable()
+        setDeviceKeys(next)
+        return writeDeviceKeys()
     }
 
     /**
@@ -1090,19 +1097,18 @@ class Prefs(
     fun promotePendingDeviceKey(server: String): Boolean {
         val (key, _) = pendingDeviceKeyFor(server) ?: return false
         val clean = ServerCredentials.normalize(server)
-        deviceKeysUnreadable()
         val next = ServerCredentials.withToken(
             ServerCredentials.withToken(
                 ServerCredentials.withToken(deviceKeys, clean, key), pendingSlot(clean), null,
             ),
             pendingRequestSlot(clean), null,
         )
-        deviceKeys = next
+        setDeviceKeys(next)
         _deviceKeysChanged.value += 1
         setReconnectNeeded(clean, false)
         setKeyPending(clean, null)
         identityTouched()
-        return deviceKeyVault.write(next)
+        return writeDeviceKeys()
     }
 
     /** Whether "Not now" still hides the who's-using card at [server]. */
@@ -1121,17 +1127,18 @@ class Prefs(
     private fun forgetDeviceKey(url: String) {
         val clean = ServerCredentials.normalize(url)
         if (clean.isBlank()) return
+        // Never written while the vault is unread (writeDeviceKeys): the
+        // forget stays in memory, and the read that works later can't bring
+        // the key back on its own (setDeviceKeys).
         if (deviceKeys.containsKey(pendingSlot(clean)) || deviceKeys.containsKey(pendingRequestSlot(clean))) {
-            deviceKeys = deviceKeys - pendingSlot(clean) - pendingRequestSlot(clean)
-            val snapshot = deviceKeys
-            scope.launch { deviceKeyVault.write(snapshot) }
+            setDeviceKeys(deviceKeys - pendingSlot(clean) - pendingRequestSlot(clean))
+            scope.launch { synchronized(this@Prefs) { writeDeviceKeys() } }
         }
         setKeyPending(clean, null)
         if (deviceKeys.containsKey(clean)) {
-            deviceKeys = deviceKeys - clean
+            setDeviceKeys(deviceKeys - clean)
             _deviceKeysChanged.value += 1
-            val snapshot = deviceKeys
-            scope.launch { deviceKeyVault.write(snapshot) }
+            scope.launch { synchronized(this@Prefs) { writeDeviceKeys() } }
         }
         if (clean in deviceIds) setDeviceIds(deviceIds - clean)
         identityTouched()

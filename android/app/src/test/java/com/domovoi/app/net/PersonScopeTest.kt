@@ -430,6 +430,30 @@ class PersonScopeTest {
         assertEquals(3, calls)
     }
 
+    @Test fun aHouseSwitchNeverShowsTheLastHousesRooms() = composeTest {
+        // core-0190: the rooms (GET /api/rooms) of the last house are gone
+        // the moment the app switches, before the new house answers.
+        val person = PersonScope(claimed)
+        val house = androidx.compose.runtime.mutableStateOf(server)
+        val cabin = CompletableDeferred<String>()
+        val shown = mutableListOf<String?>()
+        var state: ApiState<String>? = null
+        setContent {
+            val at = house.value
+            state = rememberScopedApi(person, at, arrayOf("rooms")) { if (at == server) "home rooms" else cabin.await() }
+            shown += state!!.data
+        }
+        settle()
+        assertEquals("home rooms", state!!.data)
+        val before = shown.size
+        house.value = "http://192.168.1.30:6369"
+        settle()
+        assertTrue("the last house's rooms were drawn at the new one", shown.drop(before).all { it == null })
+        cabin.complete("cabin rooms")
+        settle()
+        assertEquals("cabin rooms", state!!.data)
+    }
+
     @Test fun aRefusalDropsTheAnswerAndAnOutageKeepsIt() {
         for ((failure, kept) in listOf(
             ApiException(403, "403 Forbidden: not yours") to false,
@@ -448,7 +472,10 @@ class PersonScopeTest {
             state!!.refresh()
             settle()
             assertEquals("${failure.message}", if (kept) "rows" else null, state!!.data)
-            assertEquals(failure.message, state!!.error)
+            // The batch's words for a failed read (the house's own sentence,
+            // never its status or body: core-0090), and its status beside it.
+            assertEquals(loadErrorText(failure), state!!.error)
+            assertEquals((failure as? ApiException)?.status, state!!.status)
         }
     }
 

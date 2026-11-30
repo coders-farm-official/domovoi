@@ -131,7 +131,10 @@ enum class AskKind(val wire: String) {
 /** Where a request stands for the asker. A collected request reads as
  *  [Approved] (`collected: true`). */
 enum class AskStatus {
-    Pending, Approved, Denied, Expired, Cancelled;
+    /** [Closed]: the house closed it ([AskState.closedReason] says why:
+     *  `too_many_wrong_codes`, a replacement whose code was typed wrong
+     *  five times; core-0192). */
+    Pending, Approved, Denied, Expired, Cancelled, Closed;
 
     companion object {
         fun of(wire: String?): AskStatus = when (wire) {
@@ -139,10 +142,19 @@ enum class AskStatus {
             "approved", "collected" -> Approved
             "denied" -> Denied
             "cancelled" -> Cancelled
+            "closed" -> Closed
             else -> Expired
         }
     }
 }
+
+/** The house's `closed_reason` for a replacement closed after five wrong codes. */
+const val CLOSED_TOO_MANY_WRONG_CODES = "too_many_wrong_codes"
+
+/** What a closed ask says (core-0192). */
+fun askClosedText(reason: String?): String =
+    if (reason == CLOSED_TOO_MANY_WRONG_CODES) "Closed: the code was typed wrong five times. Ask again, or ask an admin."
+    else ASK_EXPIRED
 
 /** This phone's own request ([ClaimAsker]): no key in it, ever. */
 data class AskState(
@@ -159,6 +171,8 @@ data class AskState(
     /** The person here answered "Delete" to the on-phone chats question
      *  before this ask (a change away from a person): applied on collection. */
     val deleteChats: Boolean = false,
+    /** Why the house closed it ([AskStatus.Closed]), as sent. */
+    val closedReason: String? = null,
 )
 
 /** A request id as the server makes them (`cr_` and 24 hex digits): never
@@ -190,6 +204,7 @@ fun askLine(s: AskState, noun: String = "phone"): String {
             else "$who’s device said no."
         AskStatus.Cancelled -> "Cancelled."
         AskStatus.Expired -> ASK_EXPIRED
+        AskStatus.Closed -> askClosedText(s.closedReason)
     }
 }
 
@@ -382,6 +397,7 @@ class ClaimAsker(
                 }
                 finish(s.copy(matchCode = code), AskStatus.Approved)
             }
+            AskStatus.Closed -> finish(s.copy(closedReason = answer.str("closed_reason")), status)
             else -> finish(s, status)
         }
     }
@@ -630,8 +646,10 @@ fun answerOutcome(e: ApiException): AnswerOutcome {
     val code = refusalCode(e.body)
     val detail = refusalDetail(e.body)
     return when {
-        e.status == 409 -> AnswerOutcome.Closed(detail?.replaceFirstChar { it.uppercase() }?.let { if (it.endsWith(".")) it else "$it." } ?: ANSWER_CLOSED)
+        // The house's own sentence, as sent: it says how many tries are left
+        // (core-0192).
         code == ClaimCodes.CODE_MISMATCH -> AnswerOutcome.WrongCode(detail ?: "That code doesn’t match.")
+        e.status == 409 -> AnswerOutcome.Closed(detail?.replaceFirstChar { it.uppercase() }?.let { if (it.endsWith(".")) it else "$it." } ?: ANSWER_CLOSED)
         else -> AnswerOutcome.Refused(detail ?: failureText("answer", e))
     }
 }

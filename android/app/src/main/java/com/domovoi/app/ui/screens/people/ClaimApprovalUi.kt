@@ -208,7 +208,7 @@ internal fun ClaimAskLine(kinds: Set<AskKind> = setOf(AskKind.Claim, AskKind.New
             Text(
                 askLine(ask),
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (ask.status == AskStatus.Denied || ask.status == AskStatus.Expired) Domovoi.colors.err else Domovoi.colors.fg,
+                color = if (ask.status == AskStatus.Denied || ask.status == AskStatus.Expired || ask.status == AskStatus.Closed) Domovoi.colors.err else Domovoi.colors.fg,
             )
             askCodeLine(ask)?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = Domovoi.colors.fgMuted)
