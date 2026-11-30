@@ -323,8 +323,12 @@ const buildInfo = {};
 const fetchBuild = (base) => buildInfo[base] || (buildInfo[base] = fetch(`${base}/build.json`, { cache: 'no-store' })
   .then((r) => (r.ok ? r.json() : null)).catch(() => null));
 
+let unityCanvasSeq = 0;
 function UnityHost({ base, onMessage, onInstance, aspect = '16 / 10' }) {
   const canvasRef = React.useRef(null);
+  // Unity 2022.3's WebGL runtime binds its input to "#" + canvas.id: an
+  // empty id is "'#' is not a valid selector" and the build never runs.
+  const canvasId = React.useMemo(() => `domovoi-unity-${++unityCanvasSeq}`, []);
   const handler = React.useRef(onMessage);
   handler.current = onMessage;
   const [progress, setProgress] = React.useState(0);
@@ -352,7 +356,7 @@ function UnityHost({ base, onMessage, onInstance, aspect = '16 / 10' }) {
   }, [base]);
   return (
     <div style={{ position: 'relative', width: '100%', aspectRatio: aspect, background: '#000', borderRadius: 10, overflow: 'hidden' }}>
-      <canvas ref={canvasRef} tabIndex={-1} style={{ width: '100%', height: '100%', display: 'block' }} />
+      <canvas ref={canvasRef} id={canvasId} tabIndex={-1} style={{ width: '100%', height: '100%', display: 'block' }} />
       {(progress < 1 || error) && (
         <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#fff', fontSize: 13 }}>
           {error ? `could not start: ${error}` : `loading ${Math.round(progress * 100)}%`}
