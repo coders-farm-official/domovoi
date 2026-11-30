@@ -114,6 +114,10 @@ public struct HomeRefreshContext: Equatable, Sendable {
     /// A room push arrived while nobody was looking (`HomeScreen.kt:168`).
     public var roomsDirty: Bool
 
+    /// A rooms-doc push (``homeRoomsDocEvents``) arrived while nobody was
+    /// looking: the doc is read once when Home is back.
+    public var roomsDocDirty: Bool
+
     /// How long ago the rooms read last returned a **new value**. Android's
     /// `satsAt` re-keys on the data object, so a failed read does not refresh
     /// it; ``ApiRead/dataAgeMs(now:)`` is the same thing.
@@ -129,6 +133,7 @@ public struct HomeRefreshContext: Equatable, Sendable {
         live: Bool = false,
         onScreen: Bool = true,
         roomsDirty: Bool = false,
+        roomsDocDirty: Bool = false,
         sinceRoomsReadMs: Int64 = .max,
         sinceTimersReadMs: Int64 = .max,
         sinceFocusMs: Int64 = .max
@@ -136,6 +141,7 @@ public struct HomeRefreshContext: Equatable, Sendable {
         self.live = live
         self.onScreen = onScreen
         self.roomsDirty = roomsDirty
+        self.roomsDocDirty = roomsDocDirty
         self.sinceRoomsReadMs = sinceRoomsReadMs
         self.sinceTimersReadMs = sinceTimersReadMs
         self.sinceFocusMs = sinceFocusMs
@@ -158,6 +164,13 @@ public struct HomeRefreshPlan: Equatable, Sendable {
     /// Remember that rooms want a read when the screen comes back.
     public var marksRoomsDirty = false
 
+    /// …and schedule a read of the rooms DOC only (``homeRoomsDocEvents``),
+    /// debounced like rooms: a burst of health pushes is one read.
+    public var debouncedRoomsDoc = false
+
+    /// Remember that the rooms doc wants a read when the screen comes back.
+    public var marksRoomsDocDirty = false
+
     /// …and forget it, because this plan is that read.
     public var clearsRoomsDirty = false
 
@@ -167,6 +180,7 @@ public struct HomeRefreshPlan: Equatable, Sendable {
 
     public var isEmpty: Bool {
         now.isEmpty && !debouncedRooms && !marksRoomsDirty && !clearsRoomsDirty && !recordsFocus
+            && !debouncedRoomsDoc && !marksRoomsDocDirty
     }
 
     public init(
@@ -174,8 +188,12 @@ public struct HomeRefreshPlan: Equatable, Sendable {
         debouncedRooms: Bool = false,
         marksRoomsDirty: Bool = false,
         clearsRoomsDirty: Bool = false,
-        recordsFocus: Bool = false
+        recordsFocus: Bool = false,
+        debouncedRoomsDoc: Bool = false,
+        marksRoomsDocDirty: Bool = false
     ) {
+        self.debouncedRoomsDoc = debouncedRoomsDoc
+        self.marksRoomsDocDirty = marksRoomsDocDirty
         self.now = now
         self.debouncedRooms = debouncedRooms
         self.marksRoomsDirty = marksRoomsDirty
@@ -219,6 +237,13 @@ public func homeRefreshPlan(for trigger: HomeTrigger, in context: HomeRefreshCon
         // is merged in. Order matters because `satellites.wifi.changed` is in
         // `homeRoomEvents` too (map §10.3).
         if type == homeWifiEvent { return HomeRefreshPlan() }
+        // A rooms-doc push: the doc alone, debounced, on screen; marked for
+        // the return otherwise. Never the `/api/satellites` read.
+        if homeRoomsDocEvents.contains(type) {
+            return context.onScreen
+                ? HomeRefreshPlan(debouncedRoomsDoc: true)
+                : HomeRefreshPlan(marksRoomsDocDirty: true)
+        }
         if homeRoomEvents.contains(type) {
             // Off screen: mark, do not read. On screen: debounce.
             return context.onScreen
@@ -254,6 +279,11 @@ public func homeRefreshPlan(for trigger: HomeTrigger, in context: HomeRefreshCon
     case .cameBackOnScreen:
         guard context.sinceFocusMs >= homeFocusGapMs else { return HomeRefreshPlan() }
         var plan = HomeRefreshPlan(now: [.config, .health, .calendar], recordsFocus: true)
+        // A rooms read re-reads the doc too (``HomeModel``'s `onValue`); the
+        // doc alone only when rooms aren't read.
+        if context.roomsDocDirty, context.live, !context.roomsDirty {
+            plan.debouncedRoomsDoc = true
+        }
         if !context.live {
             // A dead socket means nothing pushed while this was away.
             plan.now.insert(.rooms)

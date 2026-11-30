@@ -60,9 +60,31 @@ final class HomeRefreshTests: XCTestCase {
     func testConfigAndHealthAnswerToNoPushAtAll() {
         XCTAssertEqual([], HomeRead.config.eventTypes)
         XCTAssertEqual([], HomeRead.health.eventTypes)
-        for type in ["config.changed", "health.changed", "settings.changed"] {
+        for type in ["config.changed", "settings.changed"] {
             XCTAssertTrue(plan(.push(type)).isEmpty, "\(type) is not a trigger on this screen")
         }
+    }
+
+    /// `satellites.health.changed` and `room_battery.changed` change only the
+    /// rooms doc: on screen, ONE debounced doc read and never the
+    /// `/api/satellites` read; off screen, marked and read on the return.
+    func testARoomsDocPushReadsTheDocAloneDebouncedAndOnlyOnScreen() {
+        XCTAssertEqual(["satellites.health.changed", "room_battery.changed"], homeRoomsDocEvents)
+        for type in homeRoomsDocEvents {
+            let on = plan(.push(type), HomeRefreshContext(onScreen: true))
+            XCTAssertTrue(on.debouncedRoomsDoc, type)
+            XCTAssertFalse(on.debouncedRooms, "\(type) must not read /api/satellites")
+            XCTAssertEqual([], on.now, type)
+            let off = plan(.push(type), HomeRefreshContext(onScreen: false))
+            XCTAssertFalse(off.debouncedRoomsDoc, "\(type): nothing read off screen")
+            XCTAssertTrue(off.marksRoomsDocDirty, type)
+        }
+        let back = plan(.cameBackOnScreen, HomeRefreshContext(live: true, roomsDocDirty: true))
+        XCTAssertTrue(back.debouncedRoomsDoc, "the doc is read once on the return")
+        XCTAssertFalse(back.debouncedRooms)
+        let both = plan(.cameBackOnScreen, HomeRefreshContext(live: true, roomsDirty: true, roomsDocDirty: true))
+        XCTAssertTrue(both.debouncedRooms)
+        XCTAssertFalse(both.debouncedRoomsDoc, "the rooms read re-reads the doc itself")
     }
 
     /// A room push on screen is **one debounced rooms read**, never an
@@ -313,7 +335,8 @@ final class HomeRefreshTests: XCTestCase {
     /// or a channel added to the server after this app shipped, must not make
     /// Home read anything.
     func testAnUnknownPushDoesNothing() {
-        for type in ["containers.changed", "room_battery.changed", "radio.stations.changed", ""] {
+        // (`room_battery.changed` was one; it now re-reads the rooms doc.)
+        for type in ["containers.changed", "radio.stations.changed", ""] {
             XCTAssertTrue(plan(.push(type)).isEmpty, "\(type.isEmpty ? "(empty)" : type)")
         }
     }
