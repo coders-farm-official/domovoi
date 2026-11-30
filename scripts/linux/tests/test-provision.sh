@@ -1372,12 +1372,31 @@ new_case() {
 # options every case needs. Its stdin is /dev/null, so it never asks the AI
 # question (not even when the harness runs in a terminal); PROV_TTY=1 has
 # it take stdin for a terminal, and PROV_STDIN names a file to read it from.
+#
+# The fixture origin has no stable branch, and a run that asks for stable
+# (the default --ref, and the default --track-branch for a tag or SHA)
+# stops there. So against the fixture origin, without a --repo-url or
+# --offline-kit of the case's own, it asks for main by name: --ref main
+# unless the case gives a --ref, --track-branch main unless it gives a
+# --track-branch. PROV_DEFAULT_REF=0 leaves both out, for the cases about
+# the defaults themselves.
 run_prov() {
+  local a def=() ref=1 track=1
   RC=0
   : >"$STATE/calls.log"
+  for a in "$@"; do
+    case $a in
+      --ref | --ref=*) ref=0 ;;
+      --track-branch | --track-branch=*) track=0 ;;
+      --repo-url | --repo-url=* | --offline-kit | --offline-kit=*) ref=0 track=0 ;;
+    esac
+  done
+  [ "${PROV_DEFAULT_REF:-1}" = 1 ] || ref=0 track=0
+  [ "$ref" = 0 ] || def+=(--ref main)
+  [ "$track" = 0 ] || def+=(--track-branch main)
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
     ${PROV_TTY:+DOMOVOI_PROVISION_TEST_TTY=1} \
-    bash "$SCRIPT" --repo-url "$ORIGIN" --checkout-dir "$CHECKOUT" "$@" <"${PROV_STDIN:-/dev/null}" >"$CASE/output.log" 2>&1 || RC=$?
+    bash "$SCRIPT" --repo-url "$ORIGIN" --checkout-dir "$CHECKOUT" ${def[@]+"${def[@]}"} "$@" <"${PROV_STDIN:-/dev/null}" >"$CASE/output.log" 2>&1 || RC=$?
   grep '^@@DOMOVOI ' "$CASE/output.log" | sed 's/^@@DOMOVOI //' >"$CASE/progress.jsonl" || true
 }
 # No --timezone: on WSL the zone follows Windows (owner decision
@@ -1627,11 +1646,11 @@ case_full_run_wsl() {
   check "result ok" eq "$(final_field result)" '"ok"'
   check "restart required (wsl.conf changed)" eq "$(final_field restart_required)" true
   check "100% at the end" eq "$(final_field percent)" 100
-  # The fixture origin is a repository before its first release: no stable
-  # branch, so the install follows main and says so.
-  check "two warnings" eq "$(final_field warnings)" 2
-  check "one: signed updates not enforced" said "signed updates are not enforced"
-  check "the other: no release on stable yet" said "has no stable branch yet (no release has been published)"
+  # The fixture origin has no stable branch, so run_prov asks for main by
+  # name: no fallback, no warning about one.
+  check "one warning" eq "$(final_field warnings)" 1
+  check "signed updates not enforced" said "signed updates are not enforced"
+  check "no fallback to main" not_said "no stable branch"
   # GPU: what Ollama found at its last start, for the installer to show.
   check "both GPUs in the final line" grep -qF '"gpu":["NVIDIA GeForce RTX 4070 Ti SUPER","NVIDIA GeForce RTX 4070 Ti SUPER"]' "$CASE/progress.jsonl"
   check "and in result.json" grep -qF '"gpu":["NVIDIA GeForce RTX 4070 Ti SUPER","NVIDIA GeForce RTX 4070 Ti SUPER"]' "$ROOT/var/lib/domovoi-provision/result.json"
@@ -2251,7 +2270,7 @@ case_phone_app_failure_is_not_fatal() {
   check "its summary says why, plainly" grep -qF '"step":"phone-app","index":16,"total":24,"state":"done","percent":' "$CASE/progress.jsonl"
   check "in these words" grep -qF "\"message\":\"The phone app couldn't be downloaded: this server needs the internet once, at some point, to put it here (or upload it in Settings)\"" "$CASE/progress.jsonl"
   check "a warning, with fetch's own word" said "WARNING: The phone app couldn't be downloaded: this server needs the internet once, at some point, to put it here (or upload it in Settings) (2 of 2 app files failed"
-  check "counted with the warnings" eq "$(final_field warnings)" 3
+  check "counted with the warnings" eq "$(final_field warnings)" 2
   check "the end of the install repeats it" eq "$(grep -v '^@@DOMOVOI ' "$CASE/output.log" | grep -cF "The phone app couldn't be downloaded")" 2
   check "the second time in the finish step" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The phone app couldn't be downloaded: this server needs the internet once")" 1
   check "phone_app false in the final line" eq "$(final_field phone_app)" false
@@ -2352,7 +2371,7 @@ case_vision_digest_mismatch_installs_without_it() {
   check "warned, with the digests" said "WARNING: $vision has digest 111111111111 after the pull, the manifest pins $(fixture_pin tier_standard_vision_digest | cut -c1-12)"
   check "says chat can't read pictures" said "chat can't read pictures"
   check "says where to add it" said "Settings, Models"
-  check "one warning more" eq "$(final_field warnings)" 3
+  check "one warning more" eq "$(final_field warnings)" 2
   check "the step's message leaves it out"     grep -q '"step":"models".*"state":"done".*not the vision model' "$CASE/progress.jsonl"
   check ".env names it all the same" has_line "$CHECKOUT/domovoi/.env" "OLLAMA_VISION_MODEL=$vision"
   check "the core started" eq "$(state_of start)" done
@@ -3198,7 +3217,7 @@ case_debian_13_bare_metal() {
   check "result ok" eq "$(final_field result)" '"ok"'
   check "said what it is" said "Debian GNU/Linux 13 (trixie), "
   check "no warning about the system" not_said "made for 26.04"
-  check "the same system packages" called "install -y python3 python3-venv python3-dev build-essential pkg-config libasound2-dev git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools zstd ca-certificates curl gnupg tzdata sudo"
+  check "the same system packages" called "install -y python3 python3-venv python3-dev build-essential pkg-config libasound2-dev git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools zstd ca-certificates curl gnupg tzdata sudo openssh-client"
   # Docker
   check "Docker's key from its Debian repository" called "curl https://download.docker.com/linux/debian/gpg"
   check "nothing from its Ubuntu one" not_called "download.docker.com/linux/ubuntu"
@@ -3354,9 +3373,9 @@ case_wsl_zone_follows_windows() {
   run_prov --internet always --skip-models --timezone America/New_York
   check "exit 0" eq "$RC" 0
   check "warned that --timezone is ignored" said "--timezone America/New_York is ignored on WSL"
-  # With signed updates not enforced, and no stable branch yet (the fixture
-  # origin has had no release).
-  check "counted" eq "$(final_field warnings)" 3
+  # With signed updates not enforced (the fixture origin's main is asked
+  # for by name, so no fallback warning).
+  check "counted" eq "$(final_field warnings)" 2
   check "no zone set" not_called "timedatectl"
   check "/etc/localtime as WSL left it" eq "$(cat "$ROOT/etc/localtime.harness-link")" /usr/share/zoneinfo/Etc/UTC
   check "/etc/timezone as WSL left it" eq "$(cat "$ROOT/etc/timezone")" Etc/UTC
@@ -4506,7 +4525,7 @@ case_ai_models_left_out() {
   check "the models still configured" has_line "$envf" "OLLAMA_MODEL=llama3.2:3b-instruct-q4_K_M"
   check "said at the start" said "AI chat and questions: left out (--no-ai-models)"
   check "said at the end" said "AI chat and questions: off (turn them on later on the dashboard: Settings, Models)"
-  check "no warning of its own (the fixture's two)" eq "$(final_field warnings)" 2
+  check "no warning of its own (the fixture's one)" eq "$(final_field warnings)" 1
   check "never asked" not_said "Include AI chat and questions?"
   end_case
 }
@@ -4705,7 +4724,7 @@ case_ai_features_on_an_older_core() {
   check "exit 0" eq "$RC" 0
   check ".env: AI_FEATURES=false all the same" has_line "$CHECKOUT/domovoi/.env" "AI_FEATURES=false"
   check "warns what that means" said "AI_FEATURES=false is written, but the core of this checkout has no such setting yet"
-  check "one warning more than the fixture's two" eq "$(final_field warnings)" 3
+  check "one warning more than the fixture's one" eq "$(final_field warnings)" 2
   end_case
 }
 
@@ -5187,15 +5206,28 @@ case_new_install_follows_stable() {
   end_case
 }
 
-case_before_the_first_release_installs_follow_main() {
-  new_case before_the_first_release_installs_follow_main
-  run_prov "${wsl_args[@]}"
+# No stable branch on origin: a run that asked for stable (the default)
+# stops before the checkout, and never falls back to main (not signed).
+case_without_stable_the_default_install_stops() {
+  new_case without_stable_the_default_install_stops
+  PROV_DEFAULT_REF=0 run_prov "${wsl_args[@]}"
+  check "exit 1" eq "$RC" 1
+  check "says why" said "has no stable branch, so there is no signed release to install; Domovoi was not installed"
+  check "and how to get main on purpose" said "run again with --ref main"
+  check "no checkout" test ! -e "$CHECKOUT"
+  check "not installed as main" not_said "this box follows main"
+  end_case
+}
+
+# main asked for by name installs main, without stable on origin.
+case_main_by_name_installs_without_stable() {
+  new_case main_by_name_installs_without_stable
+  PROV_DEFAULT_REF=0 run_prov "${wsl_args[@]}" --ref main
   check "exit 0" eq "$RC" 0
   check "HEAD is main's" eq "$(git -C "$CHECKOUT" rev-parse HEAD)" "$FIXTURE_B"
   check "on main, tracking origin/main" tracks main
-  check "says why" said "has no stable branch yet (no release has been published): installing main"
-  check "and how to move later" said "switch to stable in Settings > About & updates after the first release"
-  check "the checkout keeps what was asked for" eq "$(git -C "$CHECKOUT" config domovoi.intendedChannel)" stable
+  check "no fallback" not_said "no stable branch"
+  check "nothing to remember" eq "$(git -C "$CHECKOUT" config domovoi.intendedChannel || echo unset)" unset
   check "the channel pin written (main is one)" has_line "$ROOT/etc/default/domovoi-update" "$PIN_LINE"
   end_case
 }
@@ -5245,25 +5277,36 @@ case_a_commit_off_main_never_follows_stable() {
   end_case
 }
 
-# The installer's arguments before the first release: its pinned commit,
-# following main instead, with the same warning.
-case_the_installer_before_the_first_release_follows_main() {
-  new_case the_installer_before_the_first_release_follows_main
+# The Windows and Mac Setup's arguments (a pinned commit or tag,
+# following stable) without a stable branch on origin: they stop, and the
+# box never follows main.
+case_the_installer_without_stable_stops() {
+  new_case the_installer_without_stable_stops
   run_prov "${wsl_args[@]}" --ref "$FIXTURE_A" --track-branch stable
-  check "exit 0" eq "$RC" 0
-  check "HEAD is the pinned commit" eq "$(git -C "$CHECKOUT" rev-parse HEAD)" "$FIXTURE_A"
-  check "on main" tracks main
-  check "says why" said "has no stable branch yet (no release has been published): this box follows main"
-  check "the checkout keeps what was asked for" eq "$(git -C "$CHECKOUT" config domovoi.intendedChannel)" stable
+  check "sha: exit 1" eq "$RC" 1
+  check "sha: says why" said "has no stable branch, so there is no signed release to install; Domovoi was not installed"
+  check "sha: no checkout" test ! -e "$CHECKOUT"
+  check "sha: not installed as main" not_said "this box follows main"
+  local o=$CASE/no-stable.git
+  git clone -q --bare "$ORIGIN" "$o"
+  git -C "$o" tag v1.0.0 "$FIXTURE_A"
+  run_prov "${wsl_args[@]}" --repo-url "$o" --ref v1.0.0 --track-branch stable
+  check "tag: exit 1" eq "$RC" 1
+  check "tag: says why" said "has no stable branch, so there is no signed release to install"
+  check "tag: no checkout" test ! -e "$CHECKOUT"
+  # Following main is fine when asked for by name.
+  run_prov "${wsl_args[@]}" --ref "$FIXTURE_A" --track-branch main
+  check "main by name: exit 0" eq "$RC" 0
+  check "main by name: on main" tracks main
   end_case
 }
 
-# --ref stable asked for by name has no fallback.
+# --ref stable asked for by name stops the same way.
 case_ref_stable_without_one_stops() {
   new_case ref_stable_without_one_stops
   run_prov "${wsl_args[@]}" --ref stable
   check "exit 1" eq "$RC" 1
-  check "says why" said "has no branch stable (--ref takes a branch, a tag such as v1.0.0, or a full commit SHA)"
+  check "says why" said "has no stable branch, so there is no signed release to install"
   end_case
 }
 
@@ -5810,7 +5853,7 @@ owner_origin() {
   printf 'SELECT 1;\n' >"$o/domovoi/db/migrations/V001__a.sql"
   git -C "$o" add -A && git -C "$o" commit -q -m "SX_A"
   SX_A=$(git -C "$o" rev-parse HEAD)
-  run_prov "${wsl_args[@]}" --repo-url "$o" --ref "$SX_A"
+  run_prov "${wsl_args[@]}" --repo-url "$o" --ref "$SX_A" --track-branch main
   printf 'use_default_settings: true\nsearch:\n  formats: [html, json]\n' >"$o/domovoi/searxng/settings.yml"
   printf 'services:\n  searxng:\n    volumes:\n      - ./searxng:/etc/searxng:ro\n' >"$o/domovoi/docker-compose.yml"
   printf 'SELECT 2;\n' >"$o/domovoi/db/migrations/V002__b.sql"
@@ -6329,11 +6372,12 @@ CASES=(
   case_ref_sha_follows_the_track_branch
   case_ref_off_the_track_branch_stops
   case_new_install_follows_stable
-  case_before_the_first_release_installs_follow_main
+  case_without_stable_the_default_install_stops
+  case_main_by_name_installs_without_stable
   case_a_release_on_stable_by_tag_or_sha
   case_a_commit_newer_than_stable_waits_for_the_next_release
   case_a_commit_off_main_never_follows_stable
-  case_the_installer_before_the_first_release_follows_main
+  case_the_installer_without_stable_stops
   case_ref_stable_without_one_stops
   case_a_branch_of_its_own_gets_no_channel_pin
   case_the_channel_pin_respects_the_administrator

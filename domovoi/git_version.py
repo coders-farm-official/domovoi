@@ -458,8 +458,9 @@ def tracking() -> dict:
     upstream), ``channel``, the upstream's branch name when the remote is
     origin, and ``intended``, the channel the box was set up for when that
     was not possible yet (``git config domovoi.intendedChannel``:
-    provision.sh writes "stable" when origin had no stable branch, the
-    switch writes the channel it moves to). Never raises."""
+    provision.sh before 1.5.0 wrote "stable" when origin had no stable
+    branch; it now refuses such an install. The switch writes the channel
+    it moves to). Never raises."""
     out: dict = {"branch": None, "remote": None, "merge": None, "channel": None, "intended": None,
                  # True when git couldn't be asked at all (no git, a timeout):
                  # then nothing above is known, which is not "no channel".
@@ -586,11 +587,25 @@ def _switch_channel(channel: str, pin: list[str] | None = None) -> dict:
     # To signed releases only while pulled code waits for its restart: the
     # restart would then need that commit to be a signed release (or the
     # one applied), and a development commit isn't, so the house would be
-    # stuck between the two. Restart first, then switch.
+    # stuck between the two. Restart first, then switch. What counts is
+    # the commit the update unit applied (root's applied_sha, what root's
+    # check compares with), not the one running: a core that restarted
+    # outside the update unit (a reboot) runs HEAD, but root never applied
+    # it. Without an update unit, the running commit stands in.
     if channel == SIGNED_CHANNEL:
-        running = boot_sha().removesuffix("-dirty")
-        full_running = _full_sha(running) if _SHORT_SHA_RE.match(running) else None
-        if full_running is not None and full_running != head:
+        applied = _applied_sha()
+        if applied is not None:
+            if applied != head:
+                return _channel_answer(
+                    False,
+                    f"this server has pulled {head[:12]}, but the update service last applied "
+                    f"{applied[:12]}: restart first (Restart to apply changes), then switch to "
+                    "signed releases; nothing was changed",
+                )
+        else:
+            running = boot_sha().removesuffix("-dirty")
+            full_running = _full_sha(running) if _SHORT_SHA_RE.match(running) else None
+        if applied is None and full_running is not None and full_running != head:
             return _channel_answer(
                 False,
                 f"this server has pulled {head[:12]} but still runs {full_running[:12]}: restart first "
@@ -757,6 +772,20 @@ def record_release_manifest(manifest: bytes, sig: bytes) -> str | None:
     """Blocking. Leave a signed release manifest and its signature for the
     update unit's verifier, as blobs under :data:`RELEASE_MANIFEST_REF` and
     :data:`RELEASE_SIG_REF`. None when done, else why not."""
+    shas, problem = stage_release_manifest(manifest, sig)
+    if problem:
+        return problem
+    return publish_release_manifest(shas)
+
+
+def stage_release_manifest(manifest: bytes, sig: bytes) -> tuple[list[str], str | None]:
+    """Blocking. The first half of :func:`record_release_manifest`: write
+    the manifest and its signature as blobs, and move no ref. Returns
+    ``(blob shas, None)``, or ``([], why not)``. The refs are one slot that
+    root reads for the commit it is asked to run, so a pull writes them
+    (:func:`publish_release_manifest`) only once its fast-forward worked: a
+    pull that fails after this step leaves the slot to the release that is
+    checked out and waiting for its restart."""
     import tempfile
 
     shas: list[str] = []
@@ -771,8 +800,17 @@ def record_release_manifest(manifest: bytes, sig: bytes) -> str | None:
                 os.unlink(path)
         sha = proc.stdout.strip() if proc.returncode == 0 else ""
         if not _FULL_SHA_RE.match(sha):
-            return _git_failure(proc, "git hash-object failed")
+            return [], _git_failure(proc, "git hash-object failed")
         shas.append(sha)
+    return shas, None
+
+
+def publish_release_manifest(shas: list[str]) -> str | None:
+    """Blocking. The second half of :func:`record_release_manifest`: point
+    :data:`RELEASE_MANIFEST_REF` and :data:`RELEASE_SIG_REF` at the blobs
+    :func:`stage_release_manifest` wrote. None when done, else why not."""
+    if len(shas) != 2:
+        return "no staged release manifest"
     for ref, sha in zip((RELEASE_MANIFEST_REF, RELEASE_SIG_REF), shas):
         proc = _run("update-ref", "--no-deref", ref, sha)
         if proc.returncode != 0:
@@ -1667,11 +1705,15 @@ def _applied_sha() -> str | None:
 
 
 async def _hand_signed_release_to_root(commit: str, signature: dict | None, *,
-                                       refuse: bool) -> dict | None:
+                                       refuse: bool, staged: list | None = None) -> dict | None:
     """Find the signed release naming ``commit`` and leave its manifest for
     root (:func:`record_release_manifest`). ``refuse``: None when it is
     signed and left, else the refusal (``unsigned: True``). Not ``refuse``:
-    best effort, always None (the update unit decides at the restart)."""
+    best effort, always None (the update unit decides at the restart).
+    ``staged`` (a list): the blobs are only written
+    (:func:`stage_release_manifest`) and their shas appended to it; the
+    caller points the refs at them after its fast-forward
+    (:func:`publish_release_manifest`)."""
     from domovoi import update_notice
 
     found = await update_notice.signed_release_for(commit)
@@ -1685,7 +1727,11 @@ async def _hand_signed_release_to_root(commit: str, signature: dict | None, *,
         out = _not_pulled(f"{UNSIGNED_UPDATE_MESSAGE} ({why})", signature)
         out["unsigned"] = True
         return out
-    problem = await asyncio.to_thread(record_release_manifest, found["manifest"], found["sig"])
+    if staged is None:
+        problem = await asyncio.to_thread(record_release_manifest, found["manifest"], found["sig"])
+    else:
+        shas, problem = await asyncio.to_thread(stage_release_manifest, found["manifest"], found["sig"])
+        staged.extend(shas)
     if problem:
         log.warning("pull: the signed release %s couldn't be left for the update unit: %s", found["tag"], problem)
         if not refuse:
@@ -1698,13 +1744,16 @@ async def _hand_signed_release_to_root(commit: str, signature: dict | None, *,
     return None
 
 
-async def _signed_release_gate(target: str, signature: dict | None, track: dict) -> dict | None:
+async def _signed_release_gate(target: str, signature: dict | None, track: dict,
+                               staged: list | None = None) -> dict | None:
     """Stable = signed releases only (R7-SUPPLY-3), before the tree moves.
     Fails closed: only a checkout that follows exactly origin/main (the
     development channel) pulls unsigned; any other channel, and one that
     can't be told, needs ``target`` to be the commit a signed release names,
     whose manifest and signature are then left for root
-    (:func:`record_release_manifest`). None to go on, else the refusal.
+    (:func:`record_release_manifest`). With ``staged`` (a list), that
+    target's blobs are only written and their shas appended, for the caller
+    to publish after the fast-forward. None to go on, else the refusal.
     HEAD unreadable: refused. Nothing to install (``target`` is HEAD or
     behind it): None, and the fast-forward is a no-op; when ``target`` is
     HEAD but not the commit the update unit applied (pulled by a core from
@@ -1728,7 +1777,7 @@ async def _signed_release_gate(target: str, signature: dict | None, track: dict)
         out = _not_pulled(OFF_RELEASE_MESSAGE, signature)
         out["stays"] = True
         return out
-    return await _hand_signed_release_to_root(target, signature, refuse=True)
+    return await _hand_signed_release_to_root(target, signature, refuse=True, staged=staged)
 
 
 async def pull() -> dict:
@@ -1834,7 +1883,11 @@ async def pull() -> dict:
             "next update. docs/LINUX_HOST.md, Signed updates, says how to turn them on.",
             target[:12], signature["detail"], signature["allowed_signers"],
         )
-    refused = await _signed_release_gate(target, signature, track)
+    # The release's manifest is written now (a failure refuses, nothing
+    # moved) and handed to root only once the fast-forward worked: a failed
+    # pull must not take the slot from a release waiting for its restart.
+    staged: list[str] = []
+    refused = await _signed_release_gate(target, signature, track, staged)
     if refused is not None:
         return refused
     try:
@@ -1860,6 +1913,15 @@ async def pull() -> dict:
         out = _not_pulled(_git_failure(proc, "git pull failed"), signature)
         out["notice"] = notice
         return out
+    if staged:
+        problem = await asyncio.to_thread(publish_release_manifest, staged)
+        if problem:
+            # Rare (a git error in this checkout's own .git). The tree has
+            # moved; the next pull, a no-op, leaves the manifest again
+            # (_signed_release_gate, head == target), and until then root
+            # refuses the restart, which is the safe side.
+            log.error("pull: %s was pulled, but its signed release couldn't be handed to the update "
+                      "service (%s); press Pull again before restarting", target[:12], problem)
     invalidate_sha_cache()
     invalidate_signature_cache()
     if baseline is not None:

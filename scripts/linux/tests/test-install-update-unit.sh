@@ -1484,12 +1484,25 @@ not() { ! "$@"; }
 # checkout's own update-verifier.sh, edited or not, as root's verifier.
 # With a verifier in place, the checkout's installer makes the verified
 # copy of HEAD with it and runs that copy's installer instead.
+# follow_main: the checkout follows origin/main (a bare upstream of its
+# own), the development channel. The verifier then needs no signed release
+# manifest, which the from_the_checkout_* cases are not about (stable =
+# signed releases only has its own cases in test-apply-update.sh).
+follow_main() {
+  local bare=$CASE/upstream.git
+  git init -q --bare -b main "$bare"
+  g remote add origin "$bare"
+  g push -q origin main 2>/dev/null
+  g branch -q --set-upstream-to=origin/main main
+}
+
 case_from_the_checkout_runs_the_verified_copy() {
   new_case from_the_checkout_runs_the_verified_copy
   mkdir -p "$REPO/scripts/linux/units"
   cp "$HERE"/../*.sh "$REPO/scripts/linux/"
   cp "$HERE"/../units/* "$REPO/scripts/linux/units/"
   local sha_c; sha_c=$(commit_all "C: the real scripts")
+  follow_main
   # The core runs C (the version the installer records as the baseline).
   printf '{"running_sha":"%s"}\n' "$sha_c" >"$STATE/version.json"
   mkdir -p "$(dirname "$VERIFIER")"
@@ -1542,6 +1555,7 @@ case_from_the_checkout_stops_when_the_verifier_refuses() {
   rm "$REPO/scripts/linux/units/journald-domovoi.conf"
   ln -s /etc/shadow "$REPO/scripts/linux/units/journald-domovoi.conf"
   commit_all "D: a link" >/dev/null
+  follow_main
   cat >"$CASE/bin/runuser" <<'SH'
 #!/usr/bin/env bash
 while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done

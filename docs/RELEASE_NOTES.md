@@ -48,6 +48,22 @@ a way that would otherwise get reported as a bug.
   signature and branch checks in the verifier's mirror, isolated from any
   config, or as the service account when that mirror doesn't hold HEAD
   yet.
+- **No fallback to main.** If the repository has no `stable` branch, an
+  install that asks for `stable` (the default, and the Windows and Mac
+  Setup's) now stops with a plain message, and nothing is installed from
+  `main` instead. `install.sh --channel main` and `provision.sh --ref main`
+  still install `main`, on purpose. A hand-made install (`git clone`, then
+  `provision.sh`) checks no release signature; `install.sh` and the Setup
+  do. A house on `main` is protected by TLS to GitHub only.
+- **Smaller fixes.** `provision.sh` now installs `openssh-client`: root's
+  check needs `ssh-keygen`, and without it a refused update now says
+  "ssh-keygen is missing on this server" instead of calling the release
+  unsigned. A pull or kit update that fails no longer replaces the signed
+  release waiting for its restart (the manifest is handed to root only
+  after the move worked). "Restart first" now compares with the commit the
+  update service last applied, so a house that pulled `main` and then
+  rebooted can't switch to `stable` into a state where every restart is
+  refused.
 
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 

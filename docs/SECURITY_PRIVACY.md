@@ -1546,13 +1546,21 @@ object or a graft. Said plainly:
   What this still trusts: the release key and the release run that uses it
   ([The release pipeline](#the-release-pipeline-what-githubs-settings-bound-and-what-they-dont)),
   and an older signed release is still a release (below). The commit a box
-  last applied may restart as it is.
+  last applied may restart as it is. An install that asks for `stable`
+  when the repository has no `stable` branch is refused; it never falls
+  back to `main`.
+- **A hand-made install checks no signature.** `git clone` and then
+  `provision.sh` by hand trusts that clone, the same as running any script
+  from it. Nothing checks that the commit is a signed release. `install.sh`
+  and the Windows and Mac Setup do check it. Later updates on `stable` are
+  checked either way.
 - **The development channel is unsigned, by choice.** A box on `main`
   (Settings → Updates, **Development channel (unsigned)**, off by default,
   warned as "Development updates aren't signed. Use them only if you test
   Domovoi for Coders Farm.") updates to the tip of `main` with no release
   signature, as every box did before 1.5.0: whoever can push to `main` can
-  run code as root there at the next update. Houses that followed `main`
+  run code as root there at the next update. Only TLS to GitHub protects
+  it. Houses that followed `main`
   before 1.5.0 keep doing so, and are told once. Which channel a box is on
   is the service user's word (the checkout's upstream), as the branch pin
   is: that user is root-equivalent through Docker already (below), so the
@@ -1614,7 +1622,16 @@ partly in GitHub's settings, which no file here can change. As of round 6
 - **Known limit: `stable` has no rule of its own.** The one-line Linux
   install fetches `stable` and runs it as root. The release run moves it
   (fast-forward only, never forced), and nothing on GitHub refuses a force
-  push or a deletion there.
+  push or a deletion there. A deleted `stable` makes new installs stop;
+  they never fall back to `main`.
+- **Where the release key lives.** Releases are signed with a key held as
+  a secret of the repository's `release` environment in GitHub Actions.
+  The key is used only after the maintainer approves a release run. So
+  signed updates protect a house on `stable` from anything short of a
+  takeover of the maintainer's own GitHub account, which uses two-factor
+  sign-in. A house on `main` is not covered by signatures; it relies on
+  TLS to GitHub only. [SECURITY.md](../SECURITY.md#where-the-release-key-lives)
+  says the same.
 
 **Options for the owner** (none changed by this repository; each is a
 GitHub setting):

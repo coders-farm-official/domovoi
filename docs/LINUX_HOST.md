@@ -485,7 +485,18 @@ tag (`--ref v1.0.0`, read as a tag only, never a branch of that name; any
 other name is the tag of that name when there is one, `stable` and `main`
 always the branches) or a full commit SHA (that commit only); with a tag or a SHA, `--track-branch`
 names the channel it follows (default `stable`). After the checkout, HEAD
-must be the commit `--ref` named, or nothing is installed. On top
+must be the commit `--ref` named, or nothing is installed. If the
+repository has no `stable` branch, a run that asks for `stable` (the
+default, and the Windows and Mac Setup's) stops: it never falls back to
+`main`. Only `--ref main` (or `--track-branch main`) installs `main`.
+
+**This way checks no release signature.** A hand-made install (`git clone`
+and then `provision.sh`) trusts the clone you just made, the same as
+running any script from it. Nothing checks that the commit is a signed
+release. The one command (`install.sh`) and the Windows and Mac Setup do
+check it. To get the same check by hand, use `install.sh`, or give
+`--ref` a release tag you checked yourself. Later updates on `stable` are
+checked either way. On top
 of the manual steps it pre-downloads what the core would otherwise fetch
 at its first boot: the Ollama models for the box's memory (`--tier`), the
 Whisper model, the Piper voice and the room image; and the phone app
@@ -2424,7 +2435,16 @@ The rule fails closed: only a checkout that follows exactly `origin/main`
 updates unsigned; any other branch, and one whose channel can't be told,
 takes signed releases only. Turning development updates off while a pulled
 update waits for its restart is refused ("restart first"), so a house is
-never left between the two.
+never left between the two. "Waits for its restart" means the update
+service has not applied it yet (its `applied_sha`), even if the core
+already runs it after a reboot. Root checks the signature with `ssh-keygen`
+(`openssh-client`, which `provision.sh` installs). Without it, every
+update on `stable` is refused with "ssh-keygen is missing on this server",
+not as unsigned.
+
+**What protects a house on `main`:** only TLS to GitHub. Nothing checks a
+release signature there. Whoever can change `main` on GitHub can run code
+as root on that house at its next update.
 
 **The development channel** (`main`): turned on in Settings → Updates with
 **Development channel (unsigned)**, beside the warning "Development updates
@@ -2472,11 +2492,12 @@ step. `main` → `stable` never takes a box backwards: past the latest
 release, it waits for the next one. `stable` → `main` is a fast-forward
 away. A switch is refused, changing nothing, while an update runs, under
 **No** (it fetches), for a channel the update unit's pin doesn't allow, for
-a box whose code is on neither branch's line, and before the first release
-(`stable` doesn't exist yet). Nothing switches by itself: an install that
-asked for `stable` before there was one follows `main` (it remembers what
-was asked for, `git config domovoi.intendedChannel stable`), and the
-Version card says so once the first release is out.
+a box whose code is on neither branch's line, and when the repository has
+no `stable` branch. Nothing switches by itself. An install that asks for
+`stable` when there is no `stable` branch is refused; it never follows
+`main` instead. (Installs from before 1.5.0 that took `main` this way
+remember what was asked for, `git config domovoi.intendedChannel stable`,
+and the Version card says so.)
 
 The branches are fetched first, then the tags on their own (never
 forced). A published tag never moves; if one upstream ever did, git keeps

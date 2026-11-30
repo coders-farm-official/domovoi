@@ -5588,6 +5588,38 @@ case_verifier_stable_applied_commit_restarts() {
   end_case
 }
 
+# Without ssh-keygen root can't check the signature: it refuses, and says
+# that ssh-keygen is missing, not that the release is unsigned (review of
+# wf/signed-updates, item 5).
+case_verifier_stable_without_ssh_keygen_says_so() {
+  new_case verifier_stable_without_ssh_keygen_says_so
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  if [ "$(uname -s)" != Linux ]; then skip_case "builds a PATH of symlinks (Linux only)"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release"
+  # This PATH, minus ssh-keygen: a directory of links to everything else.
+  local d=$CASE/no-keygen dir f n
+  mkdir -p "$d"
+  local IFS=:
+  for dir in $PATH; do
+    for f in "$dir"/*; do
+      n=${f##*/}
+      [ -f "$f" ] && [ -x "$f" ] && [ "$n" != ssh-keygen ] && [ ! -e "$d/$n" ] && ln -s "$f" "$d/$n"
+    done
+  done
+  unset IFS
+  PATH=$d run_unit
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "says ssh-keygen is missing" eq "$(field error | grep -c 'ssh-keygen is missing on this server')" 1
+  check "and how to fix it" eq "$(field error | grep -c 'Install openssh-client')" 1
+  check "does not blame the release" eq "$(field error | grep -c "isn't signed")" 0
+  check "apply-update.sh never ran" not apply_ran
+  check "applied_sha still A" file_is "$UPD/applied_sha" "$SHA_A"
+  end_case
+}
+
 # The development channel (main): unsigned, as before.
 case_verifier_main_needs_no_release_signature() {
   new_case verifier_main_needs_no_release_signature
@@ -6217,6 +6249,7 @@ CASES=(
   case_verifier_stable_commit_mismatch_refused
   case_verifier_stable_edited_manifest_refused
   case_verifier_stable_applied_commit_restarts
+  case_verifier_stable_without_ssh_keygen_says_so
   case_verifier_main_needs_no_release_signature
   case_verifier_unknown_channel_needs_a_signed_release
   case_verifier_stable_never_moves_back

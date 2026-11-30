@@ -327,6 +327,46 @@ def test_switching_to_signed_releases_waits_for_a_pending_restart(world, monkeyp
     assert _run(git_version.switch_channel("stable"))["ok"] is True
 
 
+def test_a_failed_pull_keeps_the_slot_for_the_release_waiting_to_restart(world, monkeypatch):
+    """Review of wf/signed-updates (item 3): B is pulled and waits for its
+    restart (refs = B). A later pull for C fails at the fast-forward: the
+    refs still name B, so root still takes B at the restart."""
+    sha_b = _commit(world.work, "b")
+    _release(world.work, "1.0.1")
+    raw_b = world.publish("v1.0.1", sha_b)
+    assert _run(git_version.pull())["pulled"] is True and world.head() == sha_b
+    sha_c = _commit(world.work, "c")
+    _release(world.work, "1.0.2")
+    world.publish("v1.0.2", sha_c)
+
+    def failing_ff(target):
+        return subprocess.CompletedProcess(["git", "merge"], 1, "", "error: disk full"), None
+
+    monkeypatch.setattr(git_version, "_fast_forward", failing_ff)
+    res = _run(git_version.pull())
+    assert res["pulled"] is False
+    assert world.head() == sha_b
+    assert world.blob(git_version.RELEASE_MANIFEST_REF) == raw_b
+
+
+def test_switching_to_signed_releases_compares_the_applied_commit(world, monkeypatch, tmp_path):
+    """Review of wf/signed-updates (item 4): a main house pulled C and then
+    rebooted (it runs C) without the update unit applying it. Root still
+    has A as applied_sha, so the switch waits for a restart through it."""
+    assert _run(git_version.switch_channel("main"))["ok"] is True
+    _commit(world.work, "c")
+    assert _run(git_version.pull())["pulled"] is True
+    monkeypatch.setattr(git_version, "_BOOT_SHA", world.head())       # rebooted: runs C
+    monkeypatch.setattr(settings, "update_result_file", str(tmp_path / "last-result.json"))
+    (tmp_path / "applied_sha").write_text(world.sha_a + "\n")
+    res = _run(git_version.switch_channel("stable"))
+    assert res["ok"] is False and "restart first" in res["error"]
+    assert "last applied" in res["error"]
+    assert git_version.tracking()["channel"] == "main"
+    (tmp_path / "applied_sha").write_text(world.head() + "\n")       # applied through the unit
+    assert _run(git_version.switch_channel("stable"))["ok"] is True
+
+
 def test_the_migration_is_not_marked_done_when_git_could_not_say(world):
     _git(world.server, "config", "--unset", "domovoi.signedUpdatesMigrated")
     assert git_version.dev_channel_migration({"channel": None, "failed": True}) is False

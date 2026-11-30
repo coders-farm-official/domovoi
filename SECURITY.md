@@ -167,3 +167,19 @@ libraries) and, on a release that carries the Android app,
 `domovoi-android.cdx.json`. Any CycloneDX-aware scanner can check them
 against vulnerability databases. They are in `SHA256SUMS` and attested
 like every other file.
+
+## Where the release key lives
+
+- Releases are signed with a key held as a secret of the repository's
+  `release` environment in GitHub Actions. The key is used only after the
+  maintainer approves a release run.
+- So signed updates protect a house on the `stable` channel from anything
+  short of a takeover of the maintainer's own GitHub account, which uses
+  two-factor sign-in.
+- A house on the `main` channel is not covered by signatures. It relies on
+  TLS to GitHub only: whoever can change `main` can run code on that house
+  at its next update.
+- A hand-made install (`git clone`, then `provision.sh`) checks no release
+  signature. The one-command Linux install and the Windows and Mac Setup
+  do. If the repository has no `stable` branch, an install that asks for
+  `stable` stops; it never falls back to `main`.

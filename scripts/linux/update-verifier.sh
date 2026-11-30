@@ -426,6 +426,13 @@ vx_release_gate() {
     VX_RG_NOTE="the commit this box last applied, so it runs again as it is"
     return 0
   fi
+  # The manifest's signature is checked with ssh-keygen (openssh-client,
+  # which provision.sh installs). Without it nothing can be checked: say
+  # that, not "not signed", which would blame the release.
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    VX_ERROR="ssh-keygen is missing on this server, so the signed release can't be checked and the update was not installed. Nothing was changed. Install openssh-client (sudo apt-get install openssh-client), then restart again. docs/LINUX_HOST.md, Release channels"
+    return 1
+  fi
   if [ -n "$applied" ] && ! vx_git merge-base --is-ancestor "$applied" "$VX_SHA" 2>/dev/null; then
     VX_ERROR="$VX_UNSIGNED (commit $VX_SHA does not come after $applied, the commit this box last applied: on the signed release channel an update never moves back. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
     return 1

@@ -622,14 +622,17 @@ def _git(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
                        timeout=timeout, env=env)
 
 
-def _hand_release_to_root(commit: str) -> None:
+def _stage_release_for_root(commit: str) -> list[str]:
     """The kit's signed release manifest naming ``commit`` (already checked
-    by prepare_apply, _release_problem) and its signature, left for the
-    update unit's verifier as an online pull leaves them (stable = signed
-    releases only, R7-SUPPLY-3: root refuses a stable HEAD no signed
-    manifest names; git_version.record_release_manifest). With none here,
-    nothing is left and root refuses that update on stable, which is the
-    safe side. Raises :class:`Refusal` when one is here but can't be left."""
+    by prepare_apply, _release_problem) and its signature, written as blobs
+    for the update unit's verifier as an online pull leaves them (stable =
+    signed releases only, R7-SUPPLY-3: root refuses a stable HEAD no signed
+    manifest names; git_version.stage_release_manifest). Returns the blob
+    shas, for git_version.publish_release_manifest once the fast-forward
+    worked (a failed kit update must not take the slot from a release
+    waiting for its restart). With none here, ``[]``: nothing is left and
+    root refuses that update on stable, which is the safe side. Raises
+    :class:`Refusal` when one is here but can't be written."""
     from domovoi import git_version
 
     for spec in fmt.RELEASE_MANIFESTS.values():
@@ -642,11 +645,12 @@ def _hand_release_to_root(commit: str) -> None:
             continue
         if named != commit:
             continue
-        problem = git_version.record_release_manifest(manifest, sig)
+        shas, problem = git_version.stage_release_manifest(manifest, sig)
         if problem:
             raise Refusal("checkout", f"The kit's signed release couldn't be handed to the update service: {problem}")
-        return
+        return shas
     log.warning("kit update: no signed release manifest for %s to hand to the update service", commit[:12])
+    return []
 
 
 def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
@@ -688,12 +692,20 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
         elif old != commit and not git_version._ancestor(commit, old):
             raise Refusal("checkout", f"This server has seen another origin/{channel} that {tag} is not "
                                       "on, so it can't update from this kit.")
-        _hand_release_to_root(commit)
+        staged = _stage_release_for_root(commit)
         baseline = git_version._rollback_baseline()
         proc, _notice = git_version._fast_forward(commit)
         if proc.returncode != 0:
             raise Refusal("checkout", "The checkout couldn't be moved to the kit's release: "
                                       + git_version._git_failure(proc, "git merge failed"))
+        if staged:
+            problem = git_version.publish_release_manifest(staged)
+            if problem:
+                # Rare (a git error in this checkout's own .git). The tree
+                # has moved, so this is no refusal; root refuses the restart
+                # without the manifest, which is the safe side.
+                log.error("kit update: %s is checked out, but its signed release couldn't be handed "
+                          "to the update service (%s); the restart will be refused", commit[:12], problem)
         git_version.invalidate_sha_cache()
         git_version.invalidate_signature_cache()
         if baseline:

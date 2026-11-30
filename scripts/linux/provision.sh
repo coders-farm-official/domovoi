@@ -27,8 +27,8 @@
 #                /etc/fstab, mounted at /srv/media/<name>; on bare metal the
 #                directories themselves
 #   checkout     git clone of --repo-url at --ref (default: stable, the
-#                latest release, which the checkout then follows; main
-#                while the repository has no stable branch yet), as the
+#                latest release, which the checkout then follows; no stable
+#                branch stops the run, never a fall back to main), as the
 #                service user, into
 #                a directory beside --checkout-dir that is renamed into place
 #                only once the ref is checked out (and HEAD verified when
@@ -648,7 +648,6 @@ REPO_URL=https://github.com/coders-farm-official/domovoi
 REF=stable
 TRACK_BRANCH=stable
 REF_GIVEN=0
-TRACK_GIVEN=0
 CHECKOUT=/opt/domovoi
 SVC_USER=domovoi
 INTERNET=""
@@ -690,14 +689,14 @@ feeds.
                         https://github.com/coders-farm-official/domovoi; a
                         local path or git bundle works too)
   --ref REF             a branch, tag or full commit SHA to install (default:
-                        stable, the latest release; main while the
-                        repository has no stable branch yet). Read by its
+                        stable, the latest release; without a stable
+                        branch the run stops). Read by its
                         shape: a full SHA is that commit, v<digit>... and
                         tags/NAME a tag, refs/heads/NAME a branch; stable and
                         main are always the branches; any other name is the
                         tag of that name when there is one, else the branch
   --track-branch NAME   for a tag or SHA: the branch the checkout follows for
-                        updates (default: stable; main without one). REF must
+                        updates (default: stable, which must exist). REF must
                         be on its history, or newer than it on the same line
                         (then updates resume with the next release that
                         includes REF)
@@ -861,7 +860,7 @@ while [ $# -gt 0 ]; do
       case $opt in
         --repo-url) REPO_URL=$val ;;
         --ref) REF=$val; REF_GIVEN=1 ;;
-        --track-branch) TRACK_BRANCH=$val; TRACK_GIVEN=1 ;;
+        --track-branch) TRACK_BRANCH=$val ;;
         --checkout-dir) CHECKOUT=${val%/} ;;
         --user) SVC_USER=$val ;;
         --internet) INTERNET=$val ;;
@@ -1976,6 +1975,9 @@ do_preflight() {
 # dosfstools and mtools (GPL, OS packages run as separate programs, like
 # xorriso) are what the server makes an offline kit's FAT32 image with
 # (domovoi/kit_builder/fatimage.py, 1.5.0).
+# openssh-client brings ssh-keygen, which root's update verifier checks the
+# signed release manifest with (update-verifier.sh, vx_release_gate). A
+# minimal system may lack it; without it every update on stable is refused.
 # The same names on every system this installs on: each of them is a
 # package of that name in Debian 13 (trixie) and Ubuntu 24.04 (noble) too
 # (checked against both archives on 2026-11-15; Debian's pkg-config is the
@@ -1986,7 +1988,7 @@ do_preflight() {
 # list stays one list.
 APT_PACKAGES=(python3 python3-venv python3-dev build-essential pkg-config libasound2-dev
   git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools
-  zstd ca-certificates curl gnupg tzdata sudo)
+  zstd ca-certificates curl gnupg tzdata sudo openssh-client)
 
 pkgs_installed() {
   local out
@@ -2596,6 +2598,13 @@ vx_release_gate() {
   if [ -n "$applied" ] && [ "$applied" = "$VX_SHA" ]; then
     VX_RG_NOTE="the commit this box last applied, so it runs again as it is"
     return 0
+  fi
+  # The manifest's signature is checked with ssh-keygen (openssh-client,
+  # which provision.sh installs). Without it nothing can be checked: say
+  # that, not "not signed", which would blame the release.
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    VX_ERROR="ssh-keygen is missing on this server, so the signed release can't be checked and the update was not installed. Nothing was changed. Install openssh-client (sudo apt-get install openssh-client), then restart again. docs/LINUX_HOST.md, Release channels"
+    return 1
   fi
   if [ -n "$applied" ] && ! vx_git merge-base --is-ancestor "$applied" "$VX_SHA" 2>/dev/null; then
     VX_ERROR="$VX_UNSIGNED (commit $VX_SHA does not come after $applied, the commit this box last applied: on the signed release channel an update never moves back. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
@@ -3276,41 +3285,34 @@ check_tag_record() {
   fi
 }
 
+# has_stable DIR: stop unless the fresh clone DIR has origin/stable. A box
+# that asked for stable never falls back to main (main is not signed).
+has_stable() {
+  gd "$1" rev-parse -q --verify "refs/remotes/origin/stable" >/dev/null \
+    || die "$REPO_URL has no stable branch, so there is no signed release to install; Domovoi was not installed. To install the development channel instead (not signed), run again with --ref main"
+}
+
 # checkout_ref DIR: check --ref out in the fresh clone DIR, on a branch that
 # follows origin (a tag or SHA: --track-branch, which must contain it, or
 # be behind it on the same line), then make sure HEAD is the commit --ref
 # named.
 #
-# The release channel stable may not exist yet: origin has it from the
-# first release on. Until then the defaults take main (and a tag or SHA
-# given with --track-branch stable, the Windows installer's, follows main),
-# with a warning; the household can switch to stable from Settings >
-# Version once there is one. A --ref stable given on the command line has
-# no such fallback. The switch is the household's (Settings > About & updates);
-# nothing moves the box to stable by itself. The checkout keeps what was
-# asked for (git config domovoi.intendedChannel stable), and the Version
-# card says so once the first release is out.
+# The release channel is stable, and it must exist: a box that asked for it
+# (the default, and what the Windows and Mac Setup pass with
+# --track-branch stable) is never put on main instead. If origin has no
+# stable branch, the run stops before the checkout. Only an explicit
+# --ref main (or a tag or SHA with --track-branch main) installs main, the development channel, which is
+# not signed. The switch between the two is the household's (Settings >
+# About & updates); nothing moves the box by itself.
 checkout_ref() {
-  local d=$1 sha ref=$REF track=$TRACK_BRANCH kind name head intended=""
-  if ! gd "$d" rev-parse -q --verify "refs/remotes/origin/stable" >/dev/null; then
-    if [ "$ref" = stable ] && [ "$REF_GIVEN" = 0 ]; then
-      ref=main
-      [ "$TRACK_GIVEN" = 1 ] || track=main
-      intended=stable
-      warn "$REPO_URL has no stable branch yet (no release has been published): installing main, and this box follows main; switch to stable in Settings > About & updates after the first release"
-    fi
-    if [ "$track" = stable ] && [ "$ref" != stable ]; then
-      track=main
-      intended=stable
-      warn "$REPO_URL has no stable branch yet (no release has been published): this box follows main; switch to stable in Settings > About & updates after the first release"
-    fi
-  fi
+  local d=$1 sha ref=$REF track=$TRACK_BRANCH kind name head
   read -r kind name <<<"$(ref_kind "$ref")"
   if [ "$kind" = name ]; then
     if gd "$d" rev-parse -q --verify "refs/tags/$name^{commit}" >/dev/null; then kind=tag; else kind=branch; fi
   fi
   case $kind in
     branch)
+      [ "$name" != stable ] || has_stable "$d"
       sha=$(gd "$d" rev-parse -q --verify "refs/remotes/origin/$name^{commit}") \
         || die "$REPO_URL has no branch $name (--ref takes a branch, a tag such as v1.0.0, or a full commit SHA)"
       gd "$d" checkout -q -B "$name" --track "origin/$name" || die "checkout of $name failed"
@@ -3324,6 +3326,7 @@ checkout_ref() {
         check_tag_record "$name" "$sha"
         log "the tag $name is commit $sha"
       fi
+      [ "$track" != stable ] || has_stable "$d"
       gd "$d" rev-parse -q --verify "refs/remotes/origin/$track" >/dev/null \
         || die "$REPO_URL has no branch $track for updates to follow (--track-branch)"
       if ! gd "$d" merge-base --is-ancestor "$sha" "origin/$track"; then
@@ -3344,9 +3347,6 @@ checkout_ref() {
   esac
   head=$(gd "$d" rev-parse -q --verify HEAD) || die "can't read HEAD after checking $ref out"
   [ "$head" = "$sha" ] || die "HEAD is $head after checking $ref out, not $sha; nothing was installed"
-  if [ -n "$intended" ]; then
-    gd "$d" config domovoi.intendedChannel "$intended" || warn "can't record the channel asked for (git config domovoi.intendedChannel $intended)"
-  fi
   if [ "$DRY_RUN" = 0 ]; then
     mkdir -p "$STATE_DIR"
     printf '%s %s %s\n' "$kind" "$name" "$sha" >"$REF_RECORD.tmp" && mv -f "$REF_RECORD.tmp" "$REF_RECORD" \

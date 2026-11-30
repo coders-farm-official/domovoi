@@ -704,17 +704,15 @@ fetch_and_verify() {
     || die "can't reach $REPO_URL (is the internet up?)"
   stable=$(printf '%s\n' "$heads" | awk '$2 == "refs/heads/stable" {print $1}')
   main=$(printf '%s\n' "$heads" | awk '$2 == "refs/heads/main" {print $1}')
-  # The release channel, as provision.sh picks it: stable, or main while
-  # there is no release yet. provision.sh is told stable either way, so the
-  # box moves to releases once the first one is out (Settings > About &
-  # updates), and it warns about the fallback itself.
+  # The release channel: stable, the signed releases. Without a stable
+  # branch nothing is installed; main (not signed) only when asked for
+  # with --channel main.
   if [ "$CHANNEL" = main ]; then
     BRANCH=main TRACK=main want=$main
   elif [ -n "$stable" ]; then
     BRANCH=stable TRACK=stable want=$stable
   else
-    BRANCH=main TRACK=stable want=$main
-    warn "no release has been published yet: installing main, the newest code"
+    die "$REPO_URL has no stable branch, so there is no signed release to install. Nothing was changed. To install the development channel instead (not signed), run again with --channel main"
   fi
   [[ $want =~ ^[0-9a-f]{40}$ ]] || die "$REPO_URL has no $BRANCH branch"
   dir=$WORK/domovoi

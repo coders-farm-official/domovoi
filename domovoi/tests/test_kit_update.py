@@ -495,6 +495,37 @@ def test_move_checkout_hands_the_signed_manifest_to_root(checkout):
         _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
 
 
+def test_a_failed_kit_move_keeps_the_release_slot(checkout, monkeypatch):
+    """Review of wf/signed-updates (item 3): the manifest refs are moved
+    only once the fast-forward worked; a kit update that fails there leaves
+    them to the release that is waiting for its restart."""
+    import shutil as _shutil
+
+    from domovoi import git_version
+
+    co = checkout["co"]
+    before = git_version.record_release_manifest(b"waiting release", b"its signature")
+    assert before is None
+    m = kit_update.files_dir() / fmt.RELEASE_MANIFESTS["pc-x86_64"]["manifest"]
+    m.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
+    m.write_bytes(raw)
+    m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
+
+    def failing_ff(target):
+        return subprocess.CompletedProcess(["git", "merge"], 1, "", "error: disk full"), None
+
+    monkeypatch.setattr(git_version, "_fast_forward", failing_ff)
+    try:
+        with pytest.raises(kit_update.Refusal):
+            kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        got = subprocess.run(["git", "cat-file", "blob", git_version.RELEASE_MANIFEST_REF], cwd=co,
+                             capture_output=True).stdout
+        assert got == b"waiting release"
+    finally:
+        _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
+
+
 def test_move_checkout_refusals(checkout):
     co = checkout["co"]
     with pytest.raises(kit_update.Refusal) as e:
