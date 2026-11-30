@@ -24,21 +24,33 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shutil
 import subprocess
 from collections.abc import Iterable
 from typing import Any
 
-from domovoi.container_guard.model import DockerView, Listed, Observed
+from domovoi.container_guard.model import CONTAINER_NAME_RE, DockerView, Listed, Observed
 
 log = logging.getLogger(__name__)
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# One JSON object per line, every field JSON-encoded by Docker itself. The
+# compose labels are the only fields an image's author chooses, so they
+# must never be written raw: a line break in one used to forge whole rows
+# of the listing (security review round 7, R7-RUNTIME-1). The plain
+# ``{{json .}}`` row is not used because its ``Labels`` is one unescaped
+# ``k=v,k=v`` string in map order, where a value can still fake a key.
 _PS_FORMAT = (
-    '{{.ID}}\t{{.Names}}\t{{.Label "com.docker.compose.project"}}'
-    '\t{{.Label "com.docker.compose.service"}}\t{{.State}}'
+    '{"id":{{json .ID}},"names":{{json .Names}},'
+    '"project":{{json (.Label "com.docker.compose.project")}},'
+    '"service":{{json (.Label "com.docker.compose.service")}},'
+    '"state":{{json .State}}}'
 )
+# A container id as ``docker ps --no-trunc`` prints it. Anything else is
+# not passed to ``docker inspect``.
+_CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{12,64}\Z")
 
 # Repo digests by image ID. Immutable facts, so kept; bounded so a host
 # that churns images can't grow it without end.
@@ -99,7 +111,12 @@ class DockerCli:
         view = DockerView(ok=True, listed=listed)
         wanted = [c.id for c in listed.values() if claim(c)]
         if wanted:
-            rc, out, err = await self._call(["inspect", *wanted])
+            rc, out, err = await self._call(["inspect", "--type", "container", "--", *wanted])
+            # An answer that is not a JSON list is no data, never "no
+            # containers": reading it as empty would skip every claimed
+            # container quietly.
+            if _json_list(out) is None:
+                return DockerView(ok=False, error=_first_line(err) or "docker inspect gave no readable answer")
             # A container removed between ps and inspect makes inspect exit
             # non-zero but still print the rest; read what came back.
             for obs in parse_inspect(out):
@@ -110,7 +127,7 @@ class DockerCli:
         missing = [i for i in image_ids if i not in _DIGEST_CACHE]
         if missing:
             rc, out, _ = await self._call(
-                ["image", "inspect", "--format", "{{.Id}}\t{{json .RepoDigests}}", *missing]
+                ["image", "inspect", "--format", "{{.Id}}\t{{json .RepoDigests}}", "--", *missing]
             )
             for line in out.splitlines():
                 image_id, _, digests = line.partition("\t")
@@ -130,7 +147,7 @@ class DockerCli:
                 # no data, never "no repo digests" — the rules skip it.
                 view.unknown_images.add(image_id)
         for ref in sorted(set(image_refs)):
-            rc, out, _ = await self._call(["image", "inspect", "--format", "{{.Id}}", ref])
+            rc, out, _ = await self._call(["image", "inspect", "--format", "{{.Id}}", "--", ref])
             view.tag_ids[ref] = (out.strip() or None) if rc == 0 else None
         return view
 
@@ -140,7 +157,7 @@ class DockerCli:
         no); None when Docker can't say."""
         if shutil.which(self.exe) is None:
             return None
-        rc, out, err = await self._call(["image", "inspect", "--format", "{{.Id}}", ref])
+        rc, out, err = await self._call(["image", "inspect", "--format", "{{.Id}}", "--", ref])
         if rc == 0 and out.strip():
             return True
         text = (err or "").lower()
@@ -154,7 +171,7 @@ class DockerCli:
         an admin cleared (engine.adopt_cleared_tag)."""
         if not ref or shutil.which(self.exe) is None:
             return None
-        rc, out, _ = await self._call(["image", "inspect", "--format", "{{.Id}}", ref])
+        rc, out, _ = await self._call(["image", "inspect", "--format", "{{.Id}}", "--", ref])
         return (out.strip() or None) if rc == 0 else None
 
 
@@ -182,23 +199,51 @@ class Claimer:
 
 
 def parse_ps(out: str) -> dict[str, Listed]:
+    """The rows of ``docker ps`` in :data:`_PS_FORMAT`: one JSON object per
+    line, split on ``\\n`` only (``str.splitlines`` also splits on form
+    feeds, U+2028 and the like). A row that isn't an object, or whose id or
+    name isn't the shape Docker gives them, is dropped."""
     listed: dict[str, Listed] = {}
-    for line in (out or "").splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].strip():
+    for line in (out or "").split("\n"):
+        line = line.strip()
+        if not line:
             continue
-        parts += [""] * (5 - len(parts))
-        name = parts[1].split(",")[0].strip().lstrip("/")
-        if not name:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        cid = row.get("id")
+        names = row.get("names")
+        if not isinstance(cid, str) or not _CONTAINER_ID_RE.match(cid):
+            continue
+        if not isinstance(names, str):
+            continue
+        name = names.split(",")[0].strip().lstrip("/")
+        if not CONTAINER_NAME_RE.match(name):
             continue
         listed[name] = Listed(
-            id=parts[0].strip(),
+            id=cid,
             name=name,
-            compose_project=parts[2].strip(),
-            compose_service=parts[3].strip(),
-            state=parts[4].strip(),
+            compose_project=_text(row.get("project")),
+            compose_service=_text(row.get("service")),
+            state=_text(row.get("state")),
         )
     return listed
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _json_list(out: str) -> list[Any] | None:
+    """``docker inspect``'s answer as a list, or None when it isn't one."""
+    try:
+        docs = json.loads(out or "[]")
+    except ValueError:
+        return None
+    return docs if isinstance(docs, list) else None
 
 
 def _int(value: Any) -> int | None:
@@ -209,11 +254,8 @@ def _int(value: Any) -> int | None:
 
 
 def parse_inspect(out: str) -> list[Observed]:
-    try:
-        docs = json.loads(out or "[]")
-    except ValueError:
-        return []
-    if not isinstance(docs, list):
+    docs = _json_list(out)
+    if docs is None:
         return []
     result: list[Observed] = []
     for doc in docs:
@@ -227,6 +269,16 @@ def parse_inspect(out: str) -> list[Observed]:
             (str(m.get("Source") or ""), str(m.get("Destination") or ""))
             for m in (doc.get("Mounts") or [])
             if isinstance(m, dict)
+        )
+        binds = tuple(
+            str(m.get("Source") or "")
+            for m in (doc.get("Mounts") or [])
+            if isinstance(m, dict) and m.get("Type") == "bind"
+        )
+        devices = tuple(
+            str(d.get("PathOnHost") or d.get("PathInContainer") or "?")
+            for d in (host.get("Devices") or [])
+            if isinstance(d, dict)
         )
         name = str(doc.get("Name") or "").lstrip("/")
         if not name:
@@ -253,6 +305,17 @@ def parse_inspect(out: str) -> list[Observed]:
                 restart_policy=str((host.get("RestartPolicy") or {}).get("Name") or "")
                 if isinstance(host.get("RestartPolicy"), dict) else "",
                 labels={str(k): str(v) for k, v in (config.get("Labels") or {}).items()},
+                cap_add=_strings(host.get("CapAdd")),
+                devices=devices,
+                security_opt=_strings(host.get("SecurityOpt")),
+                ipc_mode=str(host.get("IpcMode") or ""),
+                uts_mode=str(host.get("UTSMode") or ""),
+                userns_mode=str(host.get("UsernsMode") or ""),
+                binds=binds,
             )
         )
     return result
+
+
+def _strings(value: Any) -> tuple[str, ...]:
+    return tuple(str(v) for v in value) if isinstance(value, list) else ()

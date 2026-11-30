@@ -54,7 +54,8 @@ def test_the_copy_holds_what_root_runs():
     units and drop-ins, the pin manifest) and the doc whose Ollama pin
     provision.sh reads; never the tests."""
     block = _block(VERIFIER)
-    assert "VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml)\n" in block
+    assert ("VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml "
+            "domovoi/Dockerfile.mpd)\n") in block
     assert "VX_SKIP=scripts/linux/tests/\n" in block
     # Plain files only: a link or a submodule refuses the copy.
     assert "100644|100755) ;;" in block

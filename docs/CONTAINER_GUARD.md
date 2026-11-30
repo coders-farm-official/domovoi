@@ -153,10 +153,12 @@ record of its last run (`UPDATE_RESULT_FILE`,
   is the code now running — or its `from_sha`, for a rollback), and that
   run recorded no image of its own (an update script from before
   2026-10-25, or one that couldn't read the ID it built, which it says in
-  its log): the new image is adopted quietly. A run that recorded the image
+  its log): the new image is adopted (and flagged: "Adoptions to check",
+  below). A run that recorded the image
   it built vouches for that image alone;
 * the update unit is installed but its record is **missing or can't be
-  read**: the new image is adopted **unverified** — no incident, a
+  read**: the new image is adopted **unverified** — no tamper incident (an
+  amber one to check, below), a
   warning in the log, the line "music player image at this start: …
   adopted unverified" on Settings → Health, and the reason in
   `container_guard_baselines.source`;
@@ -164,6 +166,21 @@ record of its last run (`UPDATE_RESULT_FILE`,
   builds the image there), a readable update record that doesn't vouch for
   a rebuild, or a record that names another image (a `docker build` by
   hand after Domovoi's) or an older build: reported as tampering (T1).
+
+**Adoptions to check** (since 1.5.0, security review round 7). A record
+says which root run built an image, not what it built it from. The
+installer and the update unit build from root's verified copy of the
+commit (`domovoi/Dockerfile.mpd` is in the copy) and say so in their
+records (`"input": "verified-copy"`): that image is taken on quietly, as
+above. Every other adoption — a record without that line (a rollback's
+rebuild of the previous commit, an image loaded from an offline kit, an
+older script's), the update
+unit's run record ("finished", "in-flight") or an "unverified" one — is
+still taken on, so nothing is frozen and no room is reported, but it also
+opens an amber failure incident, "image to check" ("The music player
+image was rebuilt and taken on as Domovoi's (…), but not from a verified
+copy of Domovoi's code…"), which stays open until an admin acknowledges
+it, and the Health line says "flagged for an admin to check".
 
 **Anything else stays tampering.** Someone with Docker access running
 `docker build -t domovoi-mpd:latest` (or `docker tag`) makes an image no
@@ -286,7 +303,16 @@ A plugin upgraded and **waiting for a restart** is held until the restart:
 its new manifest is already recorded while its old code still runs the old
 container. A plugin that says it is **busy** (recreating its container) is
 believed for 30 minutes, and past that only while the image it is moving
-to is still being pulled (not on the host yet), up to 6 hours in all. A plugin whose resolver **keeps
+to is still being pulled (not on the host yet), up to 6 hours in all; the
+clock starts over only after the plugin has said "not busy" for a minute
+(two checks) in a row, so answering busy on every other check doesn't
+extend it. What a resolver reports is held to the manifest's rules: a name
+the manifest couldn't declare (a core container's, or one under
+`domovoi-mpd-` or `domovoi-plugin-dec-`) is ignored for the manifest's
+own name; an image outside the declared repository (an admin who chose
+another build of the server, say) leaves that container **known but its
+image not checked** (its settings still are), rather than judging it
+against an image it doesn't run. Both are logged. A plugin whose resolver **keeps
 raising** holds its containers for 30 minutes; after that they are shown
 as "not watched · resolver failing" on Settings → Health and only their
 repository and settings are checked, until the resolver answers again.
@@ -363,7 +389,22 @@ Tampering:
   that (no core container does). "The whole filesystem" is `/`, or the
   system drive's root on Windows (`C:\`, as Docker Desktop shows it):
   another drive's root (`MUSIC_DIR=E:\`) is a music folder like any
-  other.
+  other. Since 1.5.0 (security review round 7) T3 also reads the other
+  root-equivalent settings: added capabilities (`--cap-add` of one
+  outside Docker's default set; adding back a default one after
+  `--cap-drop ALL` is not counted), host devices (`--device`), seccomp, AppArmor or system paths set to
+  `unconfined`, the host's IPC, UTS or user namespace, and bind mounts
+  of a host system folder (`/etc`, `/proc`, `/sys`, `/var/lib/docker`,
+  or anything under them; `/etc/localtime` and `/etc/timezone` excepted)
+  or of the folders that hold the Docker socket (`/run`, `/var/run`,
+  `/run/docker…`, `/var/run/docker…`, reported as the Docker socket).
+  Not seen: a GPU given with `--gpus`, joining another container's
+  network or process namespace, and a changed entrypoint. **In 1.5.0
+  these newer settings are an amber failure, not tampering**: nothing
+  freezes, and the incident names the plugin and the `allow` word its
+  manifest would need, so a plugin already running with one (a video
+  server given `/dev/dri`) gets a release to declare it. Only the five
+  settings above freeze.
 
 ## No false alarms
 

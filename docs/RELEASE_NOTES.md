@@ -107,6 +107,30 @@ a way that would otherwise get reported as a bug.
   `cold_start`). `sdk.speech.interim` follows the same rules (see the SDK
   1.20 entry below).
 
+## 1.5.0 (unreleased) — The container guard reads more risky settings; new `allow` words
+
+- **What changed.** The container guard's settings check (T3) also reads
+  added capabilities outside Docker's default set, host devices,
+  seccomp/AppArmor/system paths `unconfined`, the host's IPC, UTS and user
+  namespaces, and bind mounts of `/etc`, `/proc`, `/sys`,
+  `/var/lib/docker` and the folders that hold the Docker socket (security
+  review round 7). In 1.5.0 these open an amber incident ("risky
+  settings"), never a freeze; the five settings it read before still
+  freeze. A music player image taken on from a record that doesn't say it
+  was built from root's verified copy (an offline kit's, a rollback's, an
+  older script's) opens an amber "image to check" until an admin
+  acknowledges it. A plugin container whose resolver reports an image from
+  another repository than its manifest declares is known but its image is
+  no longer checked.
+- **What to know — plugin authors.** A container that runs with one of
+  these settings on purpose declares it in its `[[containers]]` entry:
+  `allow = ["devices"]` (for example `/dev/dri` for hardware video
+  decoding), `"added_capabilities"`, `"unconfined"`, `"host_ipc"`,
+  `"host_uts"`, `"host_userns"`, `"system_mount"`, or `"docker_socket"`
+  for a bind of `/run` or `/var/run`, with a `permissions.warnings` entry
+  saying why (docs/PLUGIN_DEVELOPMENT.md). The amber incident names the
+  word. A later release will treat an undeclared one as tampering.
+
 ## 1.5.0 (unreleased) — "Announce something", a room named, no raw 500 in chat
 
 - **What changed.**

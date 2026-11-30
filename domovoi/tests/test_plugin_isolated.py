@@ -783,6 +783,39 @@ def _respawn(procs, answer):
     return spawn
 
 
+async def test_two_items_that_kill_their_decoders_together_are_excused_once(docker) -> None:
+    """R7-RUNTIME-4 / R7-FHMAIL-5: two friends whose items crash their
+    decoders within the host-event window used to be excused on every try,
+    so neither item ever reached ITEM_FAULTS_MAX. The first time is a host
+    event; from the second try on each item is charged and then dropped."""
+    iso._DEATHS.clear()
+    clock = Clock()
+    pool, procs = await _pool(lambda rid, k, m, p: "crash", docker=docker, timeout=0.5, clock=clock)
+    pool._spawn = _respawn(procs, lambda rid, k, m, p: "crash")
+    pool.host_event_sec = 0.05
+
+    async def together():
+        return await asyncio.gather(pool.decode("friend-a", b"x", item_key="m1"),
+                                    pool.decode("friend-b", b"x", item_key="m2"))
+
+    first = await together()
+    assert [r.outcome for r in first] == ["unavailable", "unavailable"]
+    assert pool.item_faults == {}
+    outcomes = []
+    for _ in range(iso.ITEM_FAULTS_MAX):
+        clock.t += iso.BACKOFF_MAX_SEC + 1
+        outcomes.append([r.outcome for r in await together()])
+    assert outcomes == [["fault", "fault"]] * iso.ITEM_FAULTS_MAX
+    clock.t += iso.BACKOFF_MAX_SEC + 1
+    assert [r.outcome for r in await together()] == ["dropped", "dropped"]
+    # A third item that dies alongside a new one is still excused the first time.
+    clock.t += iso.BACKOFF_MAX_SEC + 1
+    third = await asyncio.gather(pool.decode("friend-a", b"x", item_key="m3"),
+                                 pool.decode("friend-b", b"x", item_key="m4"))
+    assert [r.outcome for r in third] == ["unavailable", "unavailable"]
+    await pool.stop()
+
+
 async def test_a_byte_written_unasked_kills_the_container(docker) -> None:
     pool, procs = await _pool(_ok(1), docker=docker)
     assert (await pool.decode("f", b"x")).ok

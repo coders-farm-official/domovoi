@@ -948,7 +948,36 @@ label = "the Jellyfin server"       # plain words for the banner
 | `image` | An image reference. **Pin by digest** (`@sha256:` + 64 hex) and the guard checks the container runs exactly that image. A **tag only** gets a weaker check: the container must have been created from that repository and tag; a different image retagged under the same name isn't detected. Either way, another image of the same repository pulled from a registry is reported as **outdated** (a failure: recreate it), another repository as tampering. While the plugin is disabled (or failed to load) a running container is checked against the repository only, any tag. |
 | `required` | Default `true`. |
 | `label` | Up to 80 characters; default `the <plugin name> container`. |
-| `allow` | Security settings this container may run with: `privileged`, `host_network`, `host_pid`, `docker_socket`, `root_mount`. Each is otherwise tampering. Declaring any needs a `permissions.warnings` entry saying why. |
+| `allow` | Security settings this container may run with: `privileged`, `host_network`, `host_pid`, `docker_socket`, `root_mount`, and since core 1.5.0 `added_capabilities` (a `--cap-add` outside Docker's default set; adding defaults back after `--cap-drop ALL` needs nothing), `devices` (any `--device`, such as `/dev/dri` for hardware video decoding), `unconfined` (seccomp, AppArmor or system paths `unconfined`), `host_ipc`, `host_uts`, `host_userns`, `system_mount` (a bind mount of `/etc`, `/proc`, `/sys` or `/var/lib/docker`, or anything under them; `/etc/localtime` and `/etc/timezone` need nothing). Each is otherwise tampering (the 1.5.0 words are reported amber, without freezing, in 1.5.0 only: declare the ones you need now). Declaring any needs a `permissions.warnings` entry saying why. |
+
+**Publish ports on `127.0.0.1`, not on every interface.** A container your
+plugin creates should publish its ports on the loopback address by
+default, so only the core (and your plugin's own pages, through the
+core) can reach it:
+
+```python
+# docker run, as your plugin's reconcile builds it
+args = ["run", "-d", "--name", "domovoi-vidsrv",
+        "-p", "127.0.0.1:8920:8920",       # not "-p 8920:8920" (all interfaces)
+        "vid/server:1.2@sha256:<64 hex>"]
+```
+
+```yaml
+# or a compose file your plugin ships
+services:
+  vidsrv:
+    ports:
+      - "127.0.0.1:8920:8920"              # not "8920:8920"
+```
+
+A bare `-p 8920:8920` (or `ports: ["8920:8920"]`) listens on every
+interface, so anyone on the LAN, a guest's phone included, reaches the
+server directly, past Domovoi's sign-in and the household tiers. Domovoi's
+round 7 security review found three plugins whose managed containers were
+published that way. Publish on another address only behind a setting the
+household turns on knowingly (for example "let TVs on the network reach
+the video server"), off by default, and say so on the install screen
+(`permissions.warnings`).
 
 A plugin that needs Docker (a `docker` system requirement) and declares no
 containers still installs and runs; it simply isn't watched, and its card
@@ -2206,9 +2235,9 @@ never call Docker. It returns a `ContainerExpectation`:
 
 | Field | Meaning |
 |---|---|
-| `name`, `image` | What you **last created** the container with (None: the manifest's values). Not a setting the household just changed: until your watchdog recreates the container it still runs the old image, and the guard would read the difference as a swapped image. |
+| `name`, `image` | What you **last created** the container with (None: the manifest's values). Not a setting the household just changed: until your watchdog recreates the container it still runs the old image, and the guard would read the difference as a swapped image. Since core 1.5.0 they are held to the manifest's rules: a name your manifest couldn't declare is ignored for the manifest's name; an image outside the repository it declares (any tag or digest of it is fine) leaves the container known but its image unchecked. |
 | `state` | `"running"` (must exist and run — every failure rule applies), `"stopped"` (you stopped it on purpose; it may be stopped or gone, and if it runs it must run your image), or `"unmanaged"` (`ContainerExpectation.unmanaged()`: you don't manage it right now; not watched at all). |
-| `busy` | You are creating, pulling or recreating it this minute. The guard waits instead of reporting it missing or swapped — for 30 minutes, then it checks anyway, so a container you can never bring up still alerts. |
+| `busy` | You are creating, pulling or recreating it this minute. The guard waits instead of reporting it missing or swapped — for 30 minutes, then it checks anyway, so a container you can never bring up still alerts. The 30 minutes start over only once you have said "not busy" for a minute in a row. |
 | `pulling` | While `busy`: the image you are moving the container TO. Past the 30 minutes the guard keeps waiting while that image (else `image`) isn't on the host yet (a long pull), up to 6 hours in all. |
 | `reason` | Shown on the guard's status while busy or unmanaged. |
 

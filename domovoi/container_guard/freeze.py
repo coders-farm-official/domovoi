@@ -28,9 +28,15 @@ the dashboard already renders (``{"detail": {"error": {code, message,
 details}}}``), naming the incident. The check runs AFTER the route's own
 credential gate, so a caller without one learns nothing here.
 
-Fail-open on a database it can't read: with no ``container_incidents``
-table (V024 not applied) or no database at all, the guard can't have
-recorded anything, and every frozen operation needs the database anyway.
+A database it can't read: the last answer read successfully stays in
+force, so a known freeze stays on while Postgres restarts. The open
+channels (``public=True``: the satellite code and payload channels, the
+Android app files, the stick images and kit downloads) are served from
+disk and need no database, so for them an unreadable state refuses too,
+until the state can be read again: on a compose install the database is
+one of the containers an incident may be about (security review round 7,
+R7-RUNTIME-3). The admin routes need the database for their own
+credential check, so for them only the last answer counts.
 """
 
 from __future__ import annotations
@@ -63,13 +69,18 @@ OPERATIONS: dict[str, str] = {
 
 # A short cache: the satellite channels answer one request per file.
 _CACHE_SEC = 2.0
-_cache: tuple[float, list[dict[str, Any]]] | None = None
+# (when, rows, readable): rows are the last answer read successfully
+# ([] before any), readable says whether this look could read it.
+_cache: tuple[float, list[dict[str, Any]], bool] | None = None
+_last_good: list[dict[str, Any]] = []
 
 
 def forget() -> None:
-    """Drop the cached answer (an incident was just cleared; tests)."""
-    global _cache
+    """Drop the cached answer (an incident was just cleared; tests). The
+    last answer read successfully is dropped too."""
+    global _cache, _last_good
     _cache = None
+    _last_good = []
 
 
 def _default_session_scope() -> Any:
@@ -79,19 +90,28 @@ def _default_session_scope() -> Any:
 
 
 async def frozen_incidents(session_scope: Callable[[], Any] | None = None) -> list[dict[str, Any]]:
-    """The open tamper incidents ([] when none, or when they can't be read)."""
-    global _cache
+    """The open tamper incidents ([] when none). When they can't be read,
+    the last answer read successfully ([] before any); :func:`last_read_ok`
+    then says False."""
+    global _cache, _last_good
     now = time.monotonic()
     if _cache is not None and now - _cache[0] < _CACHE_SEC:
         return _cache[1]
     try:
         async with (session_scope or _default_session_scope)() as s:
             rows = await store.frozen_by(s)
-    except Exception as e:  # noqa: BLE001 — fail open, see the module docstring
+    except Exception as e:  # noqa: BLE001 — see the module docstring
         log.debug("container guard freeze state unreadable: %s", e)
-        rows = []
-    _cache = (now, rows)
+        _cache = (now, _last_good, False)
+        return _last_good
+    _last_good = rows
+    _cache = (now, rows, True)
     return rows
+
+
+def last_read_ok() -> bool:
+    """Whether the latest look at the freeze state could read it."""
+    return _cache is None or _cache[2]
 
 
 def refusal_detail(operation: str, incidents: list[dict[str, Any]]) -> dict[str, Any]:
@@ -122,6 +142,10 @@ def refusal_detail(operation: str, incidents: list[dict[str, Any]]) -> dict[str,
 
 
 PUBLIC_MESSAGE = "Paused by Domovoi's container guard until an admin reviews a problem."
+UNREADABLE_MESSAGE = (
+    "Paused for now: Domovoi can't read its container guard's state "
+    "(the database isn't answering). Try again in a minute."
+)
 
 
 async def require_unfrozen(
@@ -131,9 +155,17 @@ async def require_unfrozen(
     public: bool = False,
 ) -> None:
     """Raise HTTP 423 naming the incident when ``operation`` is frozen.
-    ``public``: the route has no credential gate (the satellite channels),
-    so the refusal says only that it is paused."""
+    ``public``: the route has no credential gate and serves from disk (the
+    satellite channels, the app files, the stick images), so the refusal
+    says only that it is paused, and an unreadable freeze state refuses
+    too (fail closed)."""
     incidents = await frozen_incidents(session_scope)
+    if public and not incidents and not last_read_ok():
+        log.warning("container guard: refused %s: the freeze state can't be read", operation)
+        raise HTTPException(
+            status_code=STATUS,
+            detail={"error": {"code": CODE, "message": UNREADABLE_MESSAGE, "details": {}}},
+        )
     if incidents:
         log.warning("container guard: refused %s while incident #%s is open",
                     operation, incidents[0]["id"])

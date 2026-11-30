@@ -199,8 +199,17 @@ async def _checks(guard, clock, n=4):
 
 
 async def _open():
+    """The open incidents but the amber "image to check" an adoption opens
+    when nothing says the build read a verified copy (round 7, G2: the
+    records here are written without "input" unless a test says so;
+    test_update_rebuild_then_a_new_room_is_not_reported checks the flag)."""
     async with session_scope() as s:
-        return await store.open_incidents(s)
+        return [r for r in await store.open_incidents(s) if r["kind"] != cg_engine.ADOPTED_KIND]
+
+
+async def _adopted():
+    async with session_scope() as s:
+        return [r for r in await store.open_incidents(s) if r["kind"] == cg_engine.ADOPTED_KIND]
 
 
 async def _baseline():
@@ -230,11 +239,34 @@ async def test_update_rebuild_then_a_new_room_is_not_reported(guard_env, records
     assert guard.status["findings"] == []
     assert await _baseline() == (NEW, "update-unit:record", OLD)
     assert "update unit" in (guard.mpd_note or "")
+    # Taken on, nothing frozen, but flagged for an admin (G2): this record
+    # doesn't say its build read root's verified copy (a rollback's, or an
+    # older script's).
+    (flag,) = await _adopted()
+    assert (flag["class"], flag["severity"], flag["incident_key"]) == (
+        "failure", "warn", f"failure:mpd-adopted:{NEW}")
+    async with session_scope() as s:
+        assert await store.frozen_by(s) == []
     # The kitchen, on Domovoi's previous build, waits to be recreated: not
     # tampering. Once it is, nothing changes either.
     docker.view = _view(NEW, ("kitchen", NEW), ("dining-room", NEW))
     await _checks(guard, clock)
     assert await _open() == []
+
+
+@requires_db
+async def test_an_update_built_from_the_verified_copy_is_taken_on_quietly(guard_env, records) -> None:  # noqa: F811
+    """apply-update.sh's rebuild-mpd builds from root's verified copy since
+    round 7 and its record says so: no amber flag."""
+    guard, docker, clock, expected = guard_env
+    await _seed_baseline()
+    write_update_record(records["update"], input="verified-copy")
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(NEW, ("kitchen", OLD))
+    await _checks(guard, clock)
+    assert await _open() == [] and await _adopted() == []
+    assert await _baseline() == (NEW, "update-unit:record", OLD)
+    assert "flagged" not in (guard.mpd_note or "")
 
 
 @requires_db
@@ -291,11 +323,12 @@ async def test_an_installer_rebuild_with_the_core_running_and_a_new_room(guard_e
     await _seed_baseline()
     records["provision"].write_text(json.dumps({
         "by": "provision", "image_id": NEW, "tag": TAG, "dockerfile_sha256": "f" * 64,
-        "built_at": "2026-10-25T01:12:31Z"}), encoding="utf-8")
+        "input": "verified-copy", "built_at": "2026-10-25T01:12:31Z"}), encoding="utf-8")
     expected["set"] = _expected("dining-room")
     docker.view = _view(NEW, ("dining-room", NEW))
     await _checks(guard, clock)
     assert await _open() == []
+    assert await _adopted() == [], "built from the verified copy: quiet"
     assert await _baseline() == (NEW, "provision", None), "no room on the old build to exempt"
 
 

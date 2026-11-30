@@ -2354,7 +2354,7 @@ restore_pins() {
 # remove the room containers; the core's startup warm (warm_known_rooms)
 # recreates each from its mpd_rooms row with the same named data volume.
 rebuild_mpd() {
-  local names n built iiddir
+  local names n built iiddir ctx input
   if [ -n "$OFFLINE_MPD_TAR" ] && [ "$MPD_IMAGE_CHANGED" = 1 ]; then
     # From an offline kit: its image, loaded (or, in a rollback, the one it
     # replaced), never a build (that downloads).
@@ -2376,14 +2376,27 @@ rebuild_mpd() {
     # before; the image ID comes from --iidfile, in a directory the service
     # user makes for itself, read here by root (read_iid) and checked
     # against root's own look at the tag (record_mpd_image).
+    # From root's verified copy of the commit when this run has one (the
+    # unit's run: Dockerfile.mpd is in the copy, and it COPYs nothing), so
+    # the service user's edits to the working tree never reach an image
+    # root vouches for (security review round 7, MAINREV-1 / G2); the
+    # record then says so. A rollback builds the previous commit, which the
+    # copy isn't: from the checkout, as before, and the record says nothing
+    # about its input (the container guard flags that adoption for review).
+    ctx=$REPO_DIR/domovoi
+    input=""
+    if [ "$IN_ROLLBACK" = 0 ] && [ -n "$VERIFIED_DIR" ] && [ -f "$VERIFIED_DIR/domovoi/Dockerfile.mpd" ]; then
+      ctx=$VERIFIED_DIR/domovoi
+      input=verified-copy
+    fi
     iiddir=$(as_user mktemp -d) || return 1
-    if ! as_user docker build --iidfile "$iiddir/iid" -t "$MPD_TAG" -f "$REPO_DIR/domovoi/Dockerfile.mpd" "$REPO_DIR/domovoi"; then
+    if ! as_user docker build --iidfile "$iiddir/iid" -t "$MPD_TAG" -f "$ctx/Dockerfile.mpd" "$ctx"; then
       as_user rm -rf -- "$iiddir" || true
       return 1
     fi
     built=$(read_iid "$iiddir/iid")
     as_user rm -rf -- "$iiddir" || true
-    record_mpd_image "$built"
+    record_mpd_image "$built" "$input"
   fi
   names=$(docker ps -a --format '{{.Names}}') || return 1
   for n in $names; do
@@ -2425,8 +2438,11 @@ root_image_ids() {
   printf '%s\n%s\n' "$id" "$conf"
 }
 
-# record_mpd_image BUILT: MPD_RECORD for the image rebuild_mpd just built
-# (BUILT: the ID its --iidfile held), by rename (root's, 0644).
+# record_mpd_image BUILT [INPUT]: MPD_RECORD for the image rebuild_mpd just
+# built (BUILT: the ID its --iidfile held), by rename (root's, 0644). INPUT
+# "verified-copy": built from root's verified copy, which the record says
+# (the container guard then takes it on quietly; any other adoption it
+# flags for an admin).
 # Written here, while core and web are stopped and before the rooms' players
 # are removed, so no player can be created from the new image before the
 # record that vouches for it exists. Recorded only when root's own look at
@@ -2443,7 +2459,7 @@ root_image_ids() {
 # which image it built. run_started_at ties the record to this run's
 # last-result.json.
 record_mpd_image() {
-  local built ids id conf
+  local built ids id conf input=${2-}
   built=$(printf '%s' "${1-}" | tr -d '[:space:]')
   ids=$(root_image_ids "$MPD_TAG")
   id=$(printf '%s\n' "$ids" | sed -n 1p)
@@ -2462,6 +2478,7 @@ record_mpd_image() {
     printf '  "by": "update",\n'
     printf '  "image_id": "%s",\n' "$id"
     printf '  "tag": %s,\n' "$(json_str "$MPD_TAG")"
+    if [ "$input" = verified-copy ]; then printf '  "input": "verified-copy",\n'; fi
     printf '  "built_at": "%s",\n' "$(now_iso)"
     printf '  "run_started_at": %s,\n' "$(json_str "$STARTED_AT")"
     printf '  "to_sha": %s\n' "$(json_str_or_null "$HEAD_SHA")"

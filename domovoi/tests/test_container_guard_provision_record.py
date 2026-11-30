@@ -43,9 +43,10 @@ QUIET_UPDATE = {"status": "ok", "mpd_changed": False, "finished_at": "2026-10-21
 
 
 def write_record(path, **over) -> None:
-    """What write_mpd_record in provision.sh writes (one key a line)."""
+    """What write_mpd_record in provision.sh writes (one key a line): since
+    round 7 built from root's verified copy, which it says."""
     doc = {"by": "provision", "image_id": NEW, "tag": TAG, "dockerfile_sha256": "f" * 64,
-           "built_at": "2026-10-21T00:17:30Z"}
+           "input": "verified-copy", "built_at": "2026-10-21T00:17:30Z"}
     doc.update(over)
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8", newline="\n")
 
@@ -261,6 +262,54 @@ async def test_a_running_core_takes_on_the_tag_the_installer_rebuilt(guard_env, 
     assert "installer" in (guard.mpd_note or "")
     assert expected["set"].mpd_tag_hold is None
     holds.clear()
+
+
+@requires_db
+async def test_an_adoption_without_a_verified_build_input_is_flagged(guard_env, record) -> None:  # noqa: F811
+    """MAINREV G2: a record that doesn't say the build read root's verified
+    copy (an older provision.sh, an offline kit's image) is still taken on,
+    with no freeze, but opens an amber incident until an admin acknowledges
+    it."""
+    guard, docker, clock, expected = guard_env
+    write_record(record, input=None)
+    assert cg_engine.built_from_verified_copy("provision", NEW) is False
+    expected["set"] = _rooms_expected()
+    docker.view = _room_view(NEW)
+    await _checks(guard, clock)
+    async with session_scope() as s:
+        rows = await store.open_incidents(s)
+        b = await store.get_baseline(s, cg_engine.MPD_BASELINE_KEY)
+        assert await store.frozen_by(s) == []
+    assert (b["value"], b["source"]) == (NEW, "provision")
+    assert [(r["class"], r["kind"], r["severity"], r["container"]) for r in rows] == [
+        ("failure", "adopted", "warn", None)]
+    assert "not from a verified copy" in rows[0]["summary"]
+    assert "flagged" in (guard.mpd_note or "")
+    # Still open at the next checks; acknowledged, it closes.
+    await _checks(guard, clock, n=2)
+    async with session_scope() as s:
+        assert len(await store.open_incidents(s)) == 1
+        await store.acknowledge(s, int(rows[0]["id"]), "admin")
+    await _checks(guard, clock, n=2)
+    async with session_scope() as s:
+        assert await store.open_incidents(s) == []
+    holds.clear()
+
+
+@requires_db
+async def test_the_core_s_start_flags_an_unverified_input_too(guard_env, record) -> None:  # noqa: F811
+    guard, *_ = guard_env
+    cg_engine.reset_guard(guard)
+    try:
+        assert await cg_engine.note_mpd_image(OLD, built=False) == "adopted"
+        write_record(record, built_at="2099-01-01T00:00:00Z", input=None)
+        assert await cg_engine.note_mpd_image(NEW, built=False) == "provision"
+        async with session_scope() as s:
+            rows = await store.open_incidents(s)
+        assert [(r["kind"], r["incident_key"]) for r in rows] == [
+            ("adopted", f"failure:mpd-adopted:{NEW}")]
+    finally:
+        cg_engine.reset_guard(None)
 
 
 @requires_db
