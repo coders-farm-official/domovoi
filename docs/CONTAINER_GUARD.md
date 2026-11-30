@@ -195,7 +195,12 @@ yourself (…)": if you did edit `domovoi/Dockerfile.mpd` by hand, check it
 with `git diff` in the checkout. A rollback's rebuild (its record names
 the commit that failed, not the one running), an installer build without
 the line, the unit's run record and an unverified adoption still open the
-amber "image to check".
+amber "image to check". The calm line is honoured only until a verified
+build has been recorded once for the house (an update's or the
+installer's record saying `"input": "verified-copy"`): the guard then
+keeps the marker `mpd_verified_build_seen` in `container_guard_baselines`
+for good, and any later update build that didn't read the verified copy
+opens the amber incident again.
 
 **Anything else stays tampering.** Someone with Docker access running
 `docker build -t domovoi-mpd:latest` (or `docker tag`) makes an image no

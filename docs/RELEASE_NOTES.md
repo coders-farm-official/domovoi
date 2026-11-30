@@ -17,8 +17,11 @@ a way that would otherwise get reported as a bug.
 - **What to know.** A rebuild from anywhere else (a rollback, the
   installer without a verified copy, an unreadable record) and any image
   no record names still get the amber incident or the tamper report, as
-  before ([CONTAINER_GUARD.md](CONTAINER_GUARD.md)). A house that already
-  has the amber incident from this update can acknowledge it.
+  before ([CONTAINER_GUARD.md](CONTAINER_GUARD.md)). Once a verified build
+  has been recorded for the house, the calm line is closed for good: a
+  later update build that didn't read the verified copy is amber again.
+  A house that already has the amber incident from this update can
+  acknowledge it.
 
 ## 1.5.0 (unreleased) — offline kits: everything checked against the signed release
 

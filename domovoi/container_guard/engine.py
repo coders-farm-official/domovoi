@@ -1407,7 +1407,9 @@ def update_record_evidence(recorded_at: Any, image_id: str) -> bool:
 # checkout. That gets a calm line on Settings -> Health and the log, no
 # incident. A rollback's build (the record names the commit that failed,
 # not the one running), the installer's, the unit's run record without an
-# image record, and an unreadable record keep the amber incident.
+# image record, and an unreadable record keep the amber incident. So does
+# any unverified update build after a verified one was recorded once
+# (:data:`MPD_VERIFIED_SEEN_KEY`).
 ADOPTED_KIND = "adopted"
 VERIFIED_INPUT = "verified-copy"
 ROUTINE_UPDATE_NOTE = (
@@ -1437,6 +1439,39 @@ def routine_update_build(image_id: str) -> bool:
 
 _SHA_RE = re.compile(r"[0-9a-f]{7,40}\Z")
 
+# The calm line is for the house's first update into 1.5.0 only. Once any
+# record has said a build read root's verified copy, this house's update
+# verifier copies Dockerfile.mpd, so an update build that didn't read it is
+# the abnormal case the amber incident is for: the marker (a baseline row,
+# value = the verified image, source = whose build) closes the calm path
+# for good. Never removed.
+MPD_VERIFIED_SEEN_KEY = "mpd_verified_build_seen"
+
+
+def _provision_record_verified() -> bool:
+    """Blocking. Whether the installer's record says its build read root's
+    verified copy (a 1.5.0 install or repair: its update verifier is the
+    new one too)."""
+    doc = _read_root_record(PROVISION_MPD_RECORD)
+    return doc is not None and doc.get("by") == "provision" and doc.get("input") == VERIFIED_INPUT
+
+
+async def _verified_build_seen(s: Any) -> bool:
+    """Whether a verified music player build has been recorded once for
+    this house: the marker, or the installer's record saying so (which
+    sets the marker). Unreadable counts as seen: then it is flagged."""
+    try:
+        if await store.get_baseline(s, MPD_VERIFIED_SEEN_KEY) is not None:
+            return True
+        doc_ok = await asyncio.to_thread(_provision_record_verified)
+    except Exception:  # noqa: BLE001
+        return True
+    if doc_ok:
+        doc = await asyncio.to_thread(_read_root_record, PROVISION_MPD_RECORD)
+        await store.set_baseline(s, MPD_VERIFIED_SEEN_KEY, str((doc or {}).get("image_id") or "?"),
+                                 MPD_SOURCES["provision"])
+    return doc_ok
+
 
 async def _settle_adoption(
     s: Any, image_id: str, by: str, verified: bool, previous: str | None,
@@ -1445,8 +1480,9 @@ async def _settle_adoption(
     incident when nothing says the build read a verified copy, except a
     routine update's (see above). Returns the Health line."""
     if verified:
+        await store.set_baseline(s, MPD_VERIFIED_SEEN_KEY, image_id, MPD_SOURCES[by])
         return MPD_NOTES[by]
-    if by == "update":
+    if by == "update" and not await _verified_build_seen(s):
         try:
             routine = await asyncio.to_thread(routine_update_build, image_id)
         except Exception:  # noqa: BLE001 — then it is flagged

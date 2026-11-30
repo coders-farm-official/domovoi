@@ -327,6 +327,87 @@ async def test_the_core_s_start_after_that_update_gives_the_calm_notice_too(guar
         cg_engine.reset_guard(None)
 
 
+async def _seen():
+    async with session_scope() as s:
+        return await store.get_baseline(s, cg_engine.MPD_VERIFIED_SEEN_KEY)
+
+
+@requires_db
+async def test_the_calm_line_is_once_a_verified_build_closes_it(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    """Security Low: after the first update into 1.5.0, an update build that
+    didn't read the verified copy means root's copy lacked Dockerfile.mpd,
+    the abnormal case the amber incident is for."""
+    guard, docker, clock, expected = guard_env
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+    await _seed_baseline()
+    # 1. The first update into 1.5.0, under the old verifier: calm.
+    write_update_record(records["update"])
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(NEW, ("kitchen", OLD))
+    await _checks(guard, clock)
+    assert guard.mpd_note == cg_engine.ROUTINE_UPDATE_NOTE
+    assert await _adopted() == [] and await _seen() is None
+    # 2. The next update builds from the verified copy: the marker is set.
+    write_update_record(records["update"], image_id=HAND, input="verified-copy",
+                        built_at="2026-12-01T00:00:00Z")
+    expected["set"] = _expected("kitchen", baseline=NEW)
+    docker.view = _view(HAND, ("kitchen", NEW))
+    await _checks(guard, clock)
+    seen = await _seen()
+    assert (seen["value"], seen["source"]) == (HAND, "update-unit:record")
+    assert await _adopted() == []
+    # 3. A later update build that didn't read the verified copy, same
+    # running commit and a record naming it: amber again.
+    write_update_record(records["update"], image_id=HAND2, built_at="2026-12-02T00:00:00Z")
+    expected["set"] = _expected("kitchen", baseline=HAND)
+    docker.view = _view(HAND2, ("kitchen", HAND))
+    await _checks(guard, clock)
+    (flag,) = await _adopted()
+    assert (flag["class"], flag["severity"], flag["incident_key"]) == (
+        "failure", "warn", f"failure:mpd-adopted:{HAND2}")
+    assert guard.mpd_note != cg_engine.ROUTINE_UPDATE_NOTE
+    assert "flagged" in (guard.mpd_note or "")
+    assert (await _seen())["value"] == HAND, "the marker stays"
+
+
+@requires_db
+async def test_a_verified_install_closes_the_calm_line_too(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    """The installer's record saying verified-copy (a 1.5.0 install or
+    repair, so its update verifier is the new one): an unverified update
+    build after it is amber, and the marker is kept."""
+    guard, docker, clock, expected = guard_env
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+    await _seed_baseline()
+    records["provision"].write_text(json.dumps({
+        "by": "provision", "image_id": OLD, "tag": TAG, "input": "verified-copy",
+        "built_at": "2026-10-24T17:00:00Z"}), encoding="utf-8")
+    write_update_record(records["update"])
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(NEW, ("kitchen", OLD))
+    await _checks(guard, clock)
+    (flag,) = await _adopted()
+    assert flag["incident_key"] == f"failure:mpd-adopted:{NEW}"
+    seen = await _seen()
+    assert (seen["value"], seen["source"]) == (OLD, "provision")
+
+
+@requires_db
+async def test_the_core_s_start_honours_the_marker(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    guard, *_ = guard_env
+    cg_engine.reset_guard(guard)
+    try:
+        monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+        assert await cg_engine.note_mpd_image(OLD, built=False) == "adopted"
+        async with session_scope() as s:
+            await store.set_baseline(s, cg_engine.MPD_VERIFIED_SEEN_KEY, OLD, "update-unit:record")
+        write_update_record(records["update"], built_at="2099-01-01T00:00:00Z")
+        assert await cg_engine.note_mpd_image(NEW, built=False) == "update"
+        assert "flagged" in guard.mpd_note
+        assert [r["incident_key"] for r in await _adopted()] == [f"failure:mpd-adopted:{NEW}"]
+    finally:
+        cg_engine.reset_guard(None)
+
+
 @requires_db
 async def test_a_rollback_s_unverified_build_keeps_the_amber_incident(guard_env, records, monkeypatch) -> None:  # noqa: F811
     """rollback-mpd builds the previous commit from the checkout; its record
