@@ -752,6 +752,26 @@ async def end_admin_on_owner_change(
     return True
 
 
+async def id_only_owns_chats(s: Any, device_id: str, owner_person_id: int | None) -> bool:
+    """Whether a KEYLESS row named by its id alone may not act as the
+    caller on a claim: it is nobody's and owns private chats (V086 gave a
+    1.4.x chat to the device that wrote its first message). Its id alone
+    would let anyone with the household token claim it (its ownerless chats
+    become that person's, :func:`adopt_ownerless_chats`) and release it,
+    hiding them from it (round 7 final, R7F-CLAIMS-1 keyless case). It is
+    then treated like a keyed row named without its key: the claim is an
+    admin's, or the device's own once a yes gave it its key (its first key
+    needs one for the same reason, ``first_key_needs_approval`` "chats"),
+    and the chats are adopted when that claim lands. A keyless row with no
+    chats, or one that already has a person (acting as them needs its claim
+    key), is unchanged."""
+    if owner_person_id is not None:
+        return False
+    from web.backend.api import claim_requests as cr
+
+    return await cr.first_key_needs_approval(s, device_id, owner_person_id=None) == "chats"
+
+
 async def adopt_ownerless_chats(s: Any, device_id: str, person_id: int) -> int:
     """The device's private chats made while it was nobody's become
     ``person_id``'s (V090's ``chat_threads.owner_person_id``). Returns how
@@ -840,8 +860,11 @@ async def register_device(
             and _owner_of(result) != payload.owner_person_id
             # A keyed row is changed only by a registration presenting its
             # device key (round 7 final R7F-CLAIMS-1): ``False`` is a keyed
-            # row named by its id alone. ``None``: the row has no key.
+            # row named by its id alone. ``None``: the row has no key; one
+            # that is nobody's and owns private chats is changed the same
+            # way, never by its id alone (:func:`id_only_owns_chats`).
             and device_key_ok is not False
+            and not (device_key_ok is None and await id_only_owns_chats(s, ident, _owner_of(result)))
         ):
             # "This phone belongs to" from the app's registration, when it
             # CHANGES whose the phone is: the same rules as PUT
@@ -1049,8 +1072,13 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
             # private chats) and release it again. It gets "only that phone
             # or browser itself, or an admin". A keyless row (a 1.4.x app)
             # named by its id still is, as before 1.5.0.
+            # The same for a keyless row that is nobody's and owns private
+            # chats (id_only_owns_chats): its claim needs a yes first.
             admin=await caller_is_admin(request),
-            caller=me.device_id if me is not None and me.proof != "unproven" else None,
+            caller=(me.device_id if me is not None and me.proof != "unproven"
+                    and not (me.proof == "asserted"
+                             and await id_only_owns_chats(s, me.device_id, me.owner_person_id))
+                    else None),
             key=presented_claim_key(request),
             key_proven=me is not None and me.device_id == ident and me.proof == "device_key",
         )
