@@ -214,3 +214,26 @@ def test_a_view_over_the_byte_cap_shows_gaps(monkeypatch) -> None:
     monkeypatch.setattr(pix, "MAX_FILLED_BYTES", 10)
     t.views["p-alex-0001"] = {"cards": [pix.PREFIX + im.ref] * 2}
     assert link._view_for(t, "p-alex-0001") == {"cards": ["", ""]}
+
+
+def test_a_new_picture_under_a_held_reference_leaves_no_stale_origin(host) -> None:
+    h, link, acts, sent, built = host
+    for n in range(50):
+        im = Image(n)
+        im.ref = "00000000000000aa"                      # the friend reuses one reference
+        im.tag = Text(pix.tag_for(CODE, im.ref))
+        link._picture_arrived(HOUSE, im)
+        act(link, {"strokes": [pix.PREFIX + im.ref]})
+    assert len(acts) == 50
+    assert len(link.pic_origin) == 1 and len(link.pic_url) == 1
+    (origin,) = link.pic_origin.values()
+    assert origin[2].png == Image(49).png                # the newest picture, not an old one
+
+
+def test_the_caps_fit_core_pictures() -> None:
+    from domovoi.plugins_runtime.isolated import IMAGE_OUT_MAX
+
+    assert pix.CORE_PNG_MAX == IMAGE_OUT_MAX
+    assert len(pix.png_data_url(b"\0" * IMAGE_OUT_MAX)) == pix.DATA_URL_MAX
+    assert pix.MAX_FILLED_BYTES >= pix.DATA_URL_MAX     # one picture at core's largest always fits
+    assert gcore.MAX_OUT_BYTES > pix.MAX_FILLED_BYTES + 64 * 1024

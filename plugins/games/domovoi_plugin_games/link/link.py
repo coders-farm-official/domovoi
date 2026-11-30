@@ -397,6 +397,11 @@ class Link:
         room = self.hub.rooms.get(code)
         if room is not None and any(is_remote(s) and split_remote(s)[0] == house for s in room.seats):
             kept = self.pic_in.setdefault((house, code), OrderedDict())
+            if ref in kept:
+                # A new picture under a reference already held: the old
+                # one's URL and origin go first, or they'd stay until the
+                # table closes (Security delta, games-fhmail item 1).
+                self._forget_picture(house, code, ref)
             kept[ref] = image
             url = pix.png_data_url(image.png)
             self.pic_url[(house, code, ref)] = (url, pix.ref_of(url))

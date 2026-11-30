@@ -40,9 +40,14 @@ WALK_DEPTH = 12
 #: (R7-FHMAIL-1: each one is filled in with a whole picture). A drawing
 #: game's round shows a handful; more is refused before anything is filled.
 MAX_REFS = 8
-#: Bytes of pictures one move or view may be filled in with in all (each
-#: picture is core's PNG fitted to one mail, so 8 of them are far below).
-MAX_FILLED_BYTES = 2 * 1024 * 1024
+#: The largest PNG core hands over for a friend's picture
+#: (domovoi.plugins_runtime.isolated.IMAGE_OUT_MAX), and its data URL.
+CORE_PNG_MAX = 2560 * 1024
+DATA_URL_MAX = len("data:image/png;base64,") + (CORE_PNG_MAX + 2) // 3 * 4
+#: Bytes of pictures one move or view may be filled in with in all, each
+#: occurrence counted: four pictures at core's largest (a drawing is
+#: usually far smaller, so MAX_REFS of them fit).
+MAX_FILLED_BYTES = 4 * DATA_URL_MAX
 
 
 def filled_bytes(value: Any, size_of: Callable[[str], int]) -> int:

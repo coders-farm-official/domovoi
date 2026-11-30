@@ -27,6 +27,7 @@ from domovoi_plugin_games import GAMES_CAPABILITY
 from domovoi_plugin_games.hub import Hub
 from domovoi_plugin_games.link import contract
 from domovoi_plugin_games.link.fh import FriendHousesTransport
+from domovoi_plugin_games.link.pictures import MAX_FILLED_BYTES
 from domovoi_plugin_games.link.link import Link
 from domovoi_plugin_games.store import TableStore
 
@@ -34,9 +35,11 @@ log = logging.getLogger(__name__)
 
 # One message may carry a finished drawing; nothing legitimate is bigger.
 MAX_MESSAGE_BYTES = 768 * 1024
-# The largest message sent to a page: a view with pictures.MAX_REFS
-# full-size pictures fits; anything bigger is replaced by an error (R7-FHMAIL-1).
-MAX_OUT_BYTES = 16 * 1024 * 1024
+# The largest message sent to a page: a view filled with the most pictures
+# it may hold (pictures.MAX_FILLED_BYTES) plus the view itself (a friend's
+# mail is at most 64 KiB) fits with room to spare; anything bigger is
+# replaced by an error (R7-FHMAIL-1).
+MAX_OUT_BYTES = MAX_FILLED_BYTES + 2 * 1024 * 1024
 TICK_SEC = 0.5
 FRIENDS_EVERY_SEC = 300.0     # re-read friends (and say hello) this often
 
