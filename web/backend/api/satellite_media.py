@@ -12,7 +12,12 @@ satellite — but the reads matter just as much: the artifact a build
 produces is the code a Pi will run, ``/jobs`` lists the small integer ids
 that name it, and ``/targets`` enumerates the drives plugged into the
 server. Reads take ``require_admin_read`` (a Bearer or the dashboard
-cookie), writes keep ``require_admin_mutation``.
+cookie), writes keep ``require_admin_mutation``. The two reads that hand
+out a secret, a card's setup details (``/jobs/{id}/credentials``) and the
+zip (``/jobs/{id}/download``, whose ``domovoi/claim.json`` a program on
+this PC can trade for the setup network's key), are Bearer-only
+(``require_admin_bearer_read``, security review round 7, R7-ROUTE-2):
+the dashboard cookie reaches every port of the server's host.
 
 One route sits outside that gate: ``POST /claim`` (:data:`claim_router`),
 where the Windows tray's card helper, on the same PC, trades a zip's
@@ -42,7 +47,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import egress, local_peer
-from domovoi.admin_auth import require_admin_mutation, require_admin_read
+from domovoi.admin_auth import (
+    require_admin_bearer_read,
+    require_admin_mutation,
+    require_admin_read,
+)
 from domovoi.container_guard import freeze as container_freeze
 from domovoi.host_kind import host_kind, mac_card_helper
 from domovoi.satellite_media import builder, cache, fetchers, overlay
@@ -472,11 +481,10 @@ async def media_jobs(limit: int = 10) -> list[dict[str, Any]]:
 
 @router.get(
     "/jobs/{job_id}/credentials",
-    # Reading secrets, so gated — but a GET, so the dashboard cookie is
-    # enough (mutations are the Bearer-only tier).
-    dependencies=[Depends(require_admin_read)],
+    # Reading secrets: Bearer-only (R7-ROUTE-2), never the cookie alone.
+    dependencies=[Depends(require_admin_bearer_read)],
 )
-async def media_job_credentials(job_id: int) -> dict[str, Any]:
+async def media_job_credentials(job_id: int) -> JSONResponse:
     """The setup-AP and console credentials for a prepared card.
 
     404 once the web process has restarted — they live in memory only. A
@@ -496,7 +504,7 @@ async def media_job_credentials(job_id: int) -> dict[str, Any]:
                 "did, so prepare it again."
             ),
         )
-    return _shown(creds)
+    return JSONResponse(_shown(creds), headers={"Cache-Control": "no-store"})
 
 
 def _shown(creds: dict[str, Any]) -> dict[str, Any]:
@@ -669,13 +677,20 @@ async def media_cancel(job_id: int) -> dict[str, Any]:
     return _public(await _job_row(job_id) or {})
 
 
-@router.get("/jobs/{job_id}/download")
+@router.get(
+    "/jobs/{job_id}/download",
+    # Bearer-only (R7-ROUTE-2): a Wi-Fi setup card's zip carries the
+    # one-time pass (domovoi/claim.json) that a program on this PC trades
+    # for the setup network's key, and userconf.txt (the console
+    # password's hash). The dashboard fetches it with the Bearer.
+    dependencies=[Depends(require_admin_bearer_read)],
+)
 async def media_download(job_id: int) -> FileResponse:
     """The built overlay, for the operator to unzip onto a flashed card.
 
-    Admin-gated with the rest of the router, and since WEB-1 the zip no
-    longer carries the setup-AP or console passwords — those are shown
-    once in the dashboard instead (see ``builder.build``)."""
+    Since WEB-1 the zip no longer carries the setup-AP or console
+    passwords — those are shown in the dashboard instead (see
+    ``builder.build``)."""
     job = await _job_row(job_id)
     if job is None or not job.get("artifact_path"):
         raise HTTPException(status_code=404, detail="no artifact for this job")

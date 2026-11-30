@@ -137,7 +137,9 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     var queueRoom by remember { mutableStateOf<String?>(null) }
     val nowMs = maxOf(tick, System.currentTimeMillis())
 
-    // ── reads (all open) ──
+    // ── reads (open, or the household tier: the acquisitions queue is a
+    // device read since security review round 7; the paired app's token
+    // rides on every one) ──
     val cfg = rememberApi { HomeApi.config(it.api) }
     val health = rememberApi { HomeApi.health(it.api) }
     val sats = rememberApi { HomeApi.rooms(it.api) }

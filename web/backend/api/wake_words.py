@@ -59,6 +59,7 @@ from domovoi.admin_auth import (
 )
 from domovoi import wake_clip_quality as wq
 from domovoi import wake_default
+from web.backend.api.files_security import os_error_detail
 from domovoi.canned_sounds import wake_slug
 from domovoi.config import settings
 from domovoi.db.repositories import WakeWordsRepository
@@ -836,7 +837,7 @@ async def delete_clip(wake_word_id: int, name: str) -> None:
     try:
         target.unlink()
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"could not delete clip: {e}") from e
+        raise HTTPException(status_code=500, detail=os_error_detail("couldn't delete the clip", e)) from e
     # Drop the sidecar + trimmed audit copy alongside it.
     wq.remove_analysis(target)
     # The row's count follows the files (it gates Train).

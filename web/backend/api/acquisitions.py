@@ -10,6 +10,11 @@ is unreachable, so the UI can distinguish "no provider installed" from
 
 Provider plugins render richer, provider-specific views from their own
 routers; this endpoint is deliberately the lowest common denominator.
+
+A household read (``require_device_read``) at both hops since security
+review round 7: the list says what the household asked to download and
+when. The availability hop is the web process's own, so it presents the
+household token (``service_auth_headers``).
 """
 
 from __future__ import annotations
@@ -19,12 +24,13 @@ import os
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import text
 
 from domovoi.acquisitions import redact_for_household
-from domovoi.admin_auth import check_admin_request
+from domovoi.admin_auth import check_admin_request, require_device_read
 from web.backend.db import session_scope
+from web.backend.domovoi_client import service_auth_headers
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +43,12 @@ async def _availability() -> dict[str, Any]:
     core = os.environ.get("DOMOVOI_URL", "http://localhost:6370")
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
-            r = await client.get(f"{core.rstrip('/')}/v1/acquisitions?limit=1")
+            # The core's list is a household read: this hop is the web
+            # process's own, so it presents the household token.
+            r = await client.get(
+                f"{core.rstrip('/')}/v1/acquisitions?limit=1",
+                headers=await service_auth_headers(),
+            )
         r.raise_for_status()
         data = r.json()
         return {
@@ -56,7 +67,7 @@ async def _availability() -> dict[str, Any]:
         }
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(require_device_read)])
 async def list_acquisitions(
     request: Request,
     status: str | None = Query(
@@ -89,7 +100,8 @@ async def list_acquisitions(
             )
         ).all()
     availability = await _availability()
-    # Open: who queued what and the raw error text are an admin's only.
+    # A household read; who queued what and the raw error text are still
+    # an admin's only.
     admin = await check_admin_request(request) in ("ok", "pre-setup", "cookie-only")
     shown = (lambda row: row) if admin else redact_for_household
     return {

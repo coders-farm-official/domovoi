@@ -39,6 +39,7 @@ the ``config`` base reads a single declared key from
 
 from __future__ import annotations
 
+import errno as _errno
 import logging
 import os
 import re
@@ -53,6 +54,34 @@ from domovoi.config import settings as core_settings
 from domovoi.host_kind import host_kind
 
 log = logging.getLogger(__name__)
+
+
+# ─── Disk errors, in words that carry no path ───────────────────────────────
+# Security review round 7 (R7-ROUTE-11, the #87/#89 fixes' siblings): an
+# OSError's text names the absolute server path (and so the account name),
+# which an answer must not carry. These say WHICH kind of failure it was, a
+# fixed sentence per errno; the log keeps the whole text.
+_OS_ERROR_REASONS: dict[int, str] = {
+    _errno.ENOSPC: "the disk is full",
+    _errno.EACCES: "permission denied",
+    _errno.EPERM: "permission denied",
+    _errno.EROFS: "the drive is read-only",
+    _errno.ENOENT: "it isn't there any more",
+    _errno.ENOTEMPTY: "the folder isn't empty",
+    _errno.ENAMETOOLONG: "the name is too long",
+}
+
+
+def os_error_reason(e: OSError) -> str:
+    """A fixed sentence for ``e``: never its text."""
+    return _OS_ERROR_REASONS.get(getattr(e, "errno", None) or -1, "a disk error")
+
+
+def os_error_detail(what: str, e: OSError) -> str:
+    """``"<what>: <reason>"`` for an HTTP answer, logging ``e`` in full."""
+    log.warning("%s: %s", what, e)
+    return f"{what}: {os_error_reason(e)}"
+
 
 # ─── Config-dir secret guard ─────────────────────────────────────────────────
 # Domovoi's secrets live under CONFIG_DIR (~/.domovoi): setup-code.txt, tls/,

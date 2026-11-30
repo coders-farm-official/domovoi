@@ -4,6 +4,50 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Security review round 7: the route tier
+
+- **What changed.**
+  - The core's `GET /v1/admin/snapshot` (port 6370) needs the household
+    credential (a device read): it carries the Wi-Fi name, live calls,
+    what plays where and open support sessions. The dashboard's poll
+    loop already sends the household token; nothing else calls it.
+  - A prepared satellite card's setup details (`GET
+    /api/satellites/media/jobs/{id}/credentials`) and its zip (`…/download`)
+    need the admin's sign-in in that tab (Bearer), never the dashboard
+    cookie alone (`403`); the dashboard asks for the admin sign-in when
+    a reloaded tab has none. The tray's and the Mac menu-bar card
+    helpers are unchanged (their one-time pass and admin sign-in still work).
+  - A person's news topics, a topic's feeds, a person's stories and
+    briefing, and the audiobook "save to device" download are household
+    reads (`401` without the household token, an admin or the cookie).
+    The book's zip is streamed (nothing on disk) and leaves out a chapter
+    that links out of the audiobooks folder. The voice opt-out list
+    (`GET /api/denylist`) is a household read too, and a phone's opt-out
+    note says "phone", never the phone's device id. The acquisitions
+    (downloads) list is a household read at both hops (`GET
+    /api/acquisitions`, the core's `GET /v1/acquisitions`); Home shows
+    its queue to a paired browser or an admin only.
+  - The open plugin lists show each plugin's source repo, its error text,
+    what its workers say and its update answers (repo, release notes)
+    to an admin only; anyone else sees "the plugin failed to load" and
+    no notes. `purge-preview` is an admin read.
+  - "Not this person" on a face confirmed for a named person takes an
+    admin or that person's own long-claimed phone or browser.
+  - A guest's add-by-URL needs the dashboard's header, never attaches to
+    a playlist and logs a fixed line.
+  - Settings refuse a value holding any line separator (U+2028, U+2029,
+    U+0085 and the other C1 controls), and `.env` is read back on `\n` only.
+  - `/v1/health` answers `db unreachable` without the driver's text; disk
+    errors answer in words ("the disk is full"), never with a server path.
+  - The failed-login ceiling no longer locks everyone out: a paired
+    browser (the dashboard's sign-in now sends its household token, or a
+    live admin cookie) counts against its own ceiling (30 a window), which
+    other hosts' failures never fill, and networks (an IPv6 /64, an IPv4
+    address) that never failed share a small reserve. Wrong admin passwords are logged (the address, never
+    the password). `/v1/alive` no longer carries the core's pid.
+- **What to know.** Nothing to do; no migration. A script that read the
+  core's snapshot without a credential now gets `401`.
+
 ## 1.5.0 (unreleased) — Stable installs signed releases only; main is the development channel
 
 - **What changed.** On the `stable` channel, **Check for updates** and

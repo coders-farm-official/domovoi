@@ -41,6 +41,7 @@ from domovoi.canned_sounds import voice_slug
 from domovoi.config import settings
 from domovoi.db.repositories import VoicesRepository
 from domovoi.voice_sample import piper_sample_source
+from web.backend.api.files_security import os_error_detail
 from web.backend.api.voice import clip_response
 from web.backend.db import session_scope
 from web.backend.domovoi_client import (
@@ -96,10 +97,11 @@ async def _save_under_budget(upload: UploadFile, dest: Path, budget: int, what: 
                 fh.write(chunk)
     except OSError as e:
         # Disk full, permission denied, path gone: the operator needs to
-        # read which one, not a bare 500.
+        # read which one, not a bare 500 — in words, never the OSError's
+        # text with the server's path in it (R7-ROUTE-11).
         dest.unlink(missing_ok=True)
         raise HTTPException(
-            status_code=500, detail=f"could not save {what}: {e}"
+            status_code=500, detail=os_error_detail(f"couldn't save {what}", e)
         ) from e
     except BaseException:
         dest.unlink(missing_ok=True)
@@ -344,7 +346,7 @@ async def _store_piper_voice(
         # a model that isn't on disk.
         async with session_scope() as s:
             await VoicesRepository(s).delete(new_id)
-        raise HTTPException(status_code=500, detail=f"could not save model: {e}") from e
+        raise HTTPException(status_code=500, detail=os_error_detail("couldn't save the model", e)) from e
 
     await _trigger_rerender(request)
     sample, problem = _speakability("piper", slug)

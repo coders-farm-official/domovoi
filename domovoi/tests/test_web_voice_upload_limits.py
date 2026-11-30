@@ -132,7 +132,10 @@ async def test_a_disk_error_says_which_one(tmp_path) -> None:
             _upload(b"z" * 100), dest, 10_000, "model file"
         )
     assert getattr(excinfo.value, "status_code", None) == 500
-    assert "could not save model file" in excinfo.value.detail
+    # Which one, in words; never the OSError's text with the server's
+    # path in it (security review round 7, R7-ROUTE-11).
+    assert excinfo.value.detail == "couldn't save model file: it isn't there any more"
+    assert str(tmp_path) not in excinfo.value.detail
     assert not dest.exists()
 
 

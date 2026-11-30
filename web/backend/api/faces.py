@@ -41,7 +41,9 @@ Routes:
 * ``POST /api/faces/groups/{group_id}/name``: ``{"person_id"}`` or ``{"name"}``.
 * ``POST /api/faces/groups/{group_id}/hide``: ``{"hidden": bool}`` (false: admin).
 * ``POST /api/faces/face/{face_id}/confirm``: optional ``{"person_id"}``.
-* ``POST /api/faces/face/{face_id}/not-this-person``.
+* ``POST /api/faces/face/{face_id}/not-this-person``: on a face confirmed
+  for a named person, an admin or that person's own long-claimed device
+  (R7-ROUTE-9).
 * ``POST /api/faces/merge``: ``{"into": group_id, "groups": [ids]}``.
 * ``POST /api/faces/split``: ``{"face_ids": [ids]}``.
 * ``POST /api/faces/people/{person_id}/forget``: an admin, or the
@@ -262,10 +264,49 @@ async def confirm(face_id: int, request: Request, body: dict[str, Any] | None = 
             raise _http(e) from None
 
 
+NOT_THIS_PERSON_DETAIL = ("only an admin, or {name}'s own phone or browser, can take a confirmed "
+                          "face from {name}")
+
+
+async def _own_long_claimed_device(s: Any, request: Request, person_id: int, since: Any) -> bool:
+    """Whether the caller is ``person_id``'s own phone or browser under the
+    "forget my face" rules (M9): its claim key proves it, it is not a
+    shared screen, and it said it was theirs over 10 minutes ago and
+    before ``since`` (when the face was found), so a household token can't
+    claim someone and strip their faces at once."""
+    from web.backend.api.music_listens import FRESH_CLAIM
+
+    device = await devices_api.caller_device_row(s, request)
+    if device is None or device.owner_person_id != person_id or device.shared_screen:
+        return False
+    if not devices_api.proves_claim(device, request):
+        return False
+    claimed = device.owner_claimed_at
+    if claimed is None or claimed > datetime.now(timezone.utc) - FRESH_CLAIM:
+        return False
+    return since is None or claimed < since
+
+
 @router.post("/face/{face_id}/not-this-person", dependencies=WRITE)
-async def not_this_person(face_id: int) -> dict[str, Any]:
+async def not_this_person(face_id: int, request: Request) -> dict[str, Any]:
+    """"Not this person". On a suggestion, any household device. On a face
+    CONFIRMED for a named person it takes their face training away for
+    good, so only an admin or that person's own long-claimed phone or
+    browser may (security review round 7, R7-ROUTE-9), as for "forget my
+    face"; every other way to take a face from a named person is admin."""
     async with session_scope() as s:
         await _require_on(s)
+        f = (await s.execute(text(
+            "SELECT f.person_id, f.confirmed, g.person_id, f.created_at FROM media_faces f "
+            "LEFT JOIN face_groups g ON g.id = f.group_id WHERE f.id = :f"), {"f": face_id})).first()
+        owner = None if f is None else (f[0] if f[0] is not None else f[2])
+        if f is not None and f[1] and owner is not None:
+            if not (await devices_api.caller_is_admin(request)
+                    or await _own_long_claimed_device(s, request, int(owner), f[3])):
+                row = (await s.execute(text("SELECT name FROM people WHERE id = :p"),
+                                       {"p": owner})).first()
+                name = row[0] if row else "this person"
+                raise HTTPException(status_code=403, detail=NOT_THIS_PERSON_DETAIL.format(name=name))
         try:
             return await faces.reject_face(s, face_id)
         except faces.Refused as e:

@@ -23,6 +23,7 @@ safety net (same rationale as ``test_browser_player_api.py``).
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -288,6 +289,38 @@ def test_audiobook_folder_download_zips_chapters(tmp_path, monkeypatch):
         assert zf.read("Dune/ch1.mp3") == b"one"
     # The temp zip is cleaned up by the response's background task.
     assert set(glob.glob(tmp_glob)) == before
+
+
+@requires_db
+def test_audiobook_folder_download_leaves_out_links_out_of_the_library(tmp_path, monkeypatch):
+    """R7-MEDIA2-2 (security review round 7): a chapter-named link inside a
+    folder book that points OUT of AUDIOBOOKS_DIR (the server's .env, say)
+    is left out of the zip, as /audio and the indexer already refuse it. A
+    link to another file inside the library still counts."""
+    import asyncio
+
+    books = tmp_path / "books"
+    folder = books / "dune"
+    folder.mkdir(parents=True)
+    secret = tmp_path / "secret.env"
+    secret.write_bytes(b"DATABASE_URL=postgres://domovoi:hunter2@db")
+    (folder / "ch1.mp3").write_bytes(b"one")
+    (books / "elsewhere.mp3").write_bytes(b"inside")
+    try:
+        os.symlink(secret, folder / "ch2.mp3")
+        os.symlink(books / "elsewhere.mp3", folder / "ch3.mp3")
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this platform can't make a symbolic link here: {e}")
+    monkeypatch.setattr(settings, "audiobooks_dir", str(books))
+    book_id = asyncio.run(_insert_book(str(folder), is_folder=True))
+
+    with TestClient(app) as client:
+        r = client.get(f"/api/audiobooks/{book_id}/download")
+    assert r.status_code == 200, r.text
+    assert b"hunter2" not in r.content
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == ["Dune/ch1.mp3", "Dune/ch3.mp3"]
+        assert zf.read("Dune/ch3.mp3") == b"inside"
 
 
 @requires_db

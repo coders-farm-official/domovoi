@@ -124,6 +124,7 @@ from web.backend.api.files_security import (
     core_library,
     has_sensitive_segment,
     is_sensitive_name,
+    os_error_detail,
     private_path_check,
     safe_join,
     unstorable_reason,
@@ -762,7 +763,7 @@ async def browse(
     try:
         page, fields, folder_total = await anyio.to_thread.run_sync(answer)
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"cannot list directory: {e}")
+        raise HTTPException(status_code=500, detail=os_error_detail("couldn't read that folder", e))
 
     blocked_reason = await _block_status(device_id)
     return BrowseResponse(
@@ -1005,19 +1006,23 @@ class _ZipSink:
 _ZIP_CHUNK = 1024 * 1024
 
 
-def _zip_stream(members: list[tuple[Path, str]]) -> Iterator[bytes]:
+def _zip_stream(
+    members: list[tuple[Path, str]], compress_type: int = zipfile.ZIP_DEFLATED
+) -> Iterator[bytes]:
     """The zip, a chunk at a time: about one chunk in memory however big
     the folder (it used to be built whole before the first byte went out).
-    A sync generator, so Starlette runs it in a worker thread."""
+    A sync generator, so Starlette runs it in a worker thread.
+    ``compress_type``: ``ZIP_STORED`` for files that are compressed already
+    (an audiobook's chapters), where deflating only costs time."""
     sink = _ZipSink()
-    with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(sink, "w", compress_type) as z:
         for path, arcname in members:
             try:
                 info = zipfile.ZipInfo.from_file(path, arcname)
                 src = open(path, "rb")
             except OSError:
                 continue   # gone or unreadable since the list was made
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = compress_type
             with src, z.open(info, "w", force_zip64=True) as dst:
                 while chunk := src.read(_ZIP_CHUNK):
                     dst.write(chunk)
@@ -1308,7 +1313,9 @@ def make_upload_parents(root: Path, base: Path, folders: list[str]) -> Path:
         except FileExistsError:
             pass
         except OSError as e:
-            raise HTTPException(status_code=400, detail=f"couldn't make the folder {name!r}: {e}")
+            raise HTTPException(
+                status_code=400, detail=os_error_detail(f"couldn't make the folder {name!r}", e)
+            )
         if not _within(nxt, root):
             raise HTTPException(status_code=400, detail="path escapes library root")
         if not nxt.is_dir():
@@ -1626,7 +1633,7 @@ def _make_upload_folder(root: Path, path: str) -> tuple[Path, bool]:
     except FileExistsError:
         pass
     except OSError as e:
-        raise HTTPException(status_code=400, detail=f"couldn't make the folder: {e}")
+        raise HTTPException(status_code=400, detail=os_error_detail("couldn't make the folder", e))
     made = (parent / name).resolve(strict=False)
     try:
         made.relative_to(root)
@@ -1813,7 +1820,7 @@ async def import_media(request: Request, req: ImportRequest) -> ImportResponse:
         # Removable ejected mid-copy.
         raise HTTPException(status_code=410, detail="drive no longer present")
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"copy failed: {e}")
+        raise HTTPException(status_code=500, detail=os_error_detail("copy failed", e))
 
     listing_cache.invalidate(target.id)
     reindex_triggered = False

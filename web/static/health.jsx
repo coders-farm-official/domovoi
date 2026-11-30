@@ -940,6 +940,8 @@ const HealthPanel = ({ marks = [] }) => {
   const guest = viewer.known && !viewer.unclaimed && !viewer.paired && !viewer.isAdmin;
   const sats = useApiObject(guest ? null : '/api/satellites', { eventTypes: HEALTH_ROOM_EVENTS, quiet: true });
   const plugins = useApiObject('/api/plugins', { eventTypes: ['plugins.changed'], quiet: true });
+  // A household read since security review round 7: quiet, so a guest's
+  // 401 opens nothing.
   const acq = useApiObject('/api/acquisitions?status=pending&limit=100',
                            { eventTypes: ['acquisitions.changed'], quiet: true });
   const approvals = useApiObject(admin ? '/api/satellites/approvals' : null, HEALTH_QUIET);

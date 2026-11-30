@@ -23,11 +23,12 @@ import os
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from domovoi.admin_auth import check_admin_request
+from domovoi.admin_auth import check_admin_request, require_admin_read
 from domovoi.plugins_runtime.manifest import uninstall_notes
+from domovoi.plugins_runtime.update_check import PLUGIN_ERROR_OPEN, plugin_details_visible
 from web.backend.domovoi_client import auth_forward_headers
 from web.backend.plugin_host import HOST, WEB_LOAD_ERROR_OPEN
 
@@ -125,15 +126,17 @@ async def _resync_registry(core_path: str) -> None:
 _NOTES_TIMEOUT_SEC = 1.5
 
 
-async def _worker_notes() -> dict[str, list[dict[str, str]]]:
+async def _worker_notes(headers: dict[str, str] | None = None) -> dict[str, list[dict[str, str]]]:
     """slug -> what that plugin's running workers say about themselves
     (``[{worker, note}]``: the radio fingerprinter paused after failures
     in a row, say), from the core's GET /v1/plugins, which runs them.
+    ``headers``: the caller's own credential, forwarded, because the core
+    gives the notes to an admin only (R7-ROUTE-5).
     Best effort: {} when the core doesn't answer."""
     url = f"{_core_url().rstrip('/')}/v1/plugins"
     try:
         async with httpx.AsyncClient(timeout=_NOTES_TIMEOUT_SEC) as client:
-            r = await client.get(url)
+            r = await client.get(url, headers=headers)
         rows = r.json().get("plugins") if r.status_code == 200 else None
     except Exception:  # noqa: BLE001 - down, frozen, or an older core
         return {}
@@ -158,10 +161,17 @@ async def list_installed(request: Request) -> dict[str, Any]:
     plugin's running workers say about themselves (``worker_notes``, from
     the core). Open read — §12 keeps the registry list open; errors show
     for everyone, but a web module's load error in full only for an admin
-    (it can carry install paths)."""
+    (it can carry install paths).
+
+    Security review round 7 (R7-ROUTE-5): ``source_ref`` (the repo, a
+    private one included), ``last_error`` (the core's exception text) and
+    ``worker_notes`` go to an admin (Bearer or the dashboard cookie) or
+    anyone before setup only; anyone else reads ``source_ref`` null, a
+    fixed "failed to load" for a plugin that failed, and no notes."""
     admin = await check_admin_request(request) in ("ok", "pre-setup")
+    details = await plugin_details_visible(request)
     plugins: list[dict[str, Any]] = []
-    notes = await _worker_notes()
+    notes = await _worker_notes(auth_forward_headers(request)) if details else {}
     for slug in sorted(HOST.rows):
         r = HOST.rows[slug]
         m = r["manifest"] or {}
@@ -179,9 +189,12 @@ async def list_installed(request: Request) -> dict[str, Any]:
                 "enabled": r["enabled"],
                 "bundled": r["bundled"],
                 "install_source": r["install_source"],
-                "source_ref": r["source_ref"],
+                "source_ref": r["source_ref"] if details else None,
                 "status": r["status"],
-                "last_error": r["last_error"],
+                "last_error": (
+                    r["last_error"] if details
+                    else (PLUGIN_ERROR_OPEN if r["last_error"] else None)
+                ),
                 "installed_at": r["installed_at"],
                 "updated_at": r["updated_at"],
                 "permissions": m.get("permissions") or {},
@@ -240,15 +253,17 @@ _UPDATES_TIMEOUT_SEC = 3.0
 
 
 @router.get("/updates")
-async def updates() -> JSONResponse:
+async def updates(request: Request) -> JSONResponse:
     """Each GitHub-sourced plugin's update answer, from the core (open
     read, the list's tier): ``{plugins: {slug: {state, latest, notes, ...}}}``.
     Release notes are plain text. A core that doesn't answer reads as an
-    empty map, never as "up to date"."""
+    empty map, never as "up to date". The caller's credential is
+    forwarded: the core gives the per-plugin answers (repo names, release
+    notes) to an admin only (R7-ROUTE-5)."""
     url = f"{_core_url().rstrip('/')}/v1/plugins/updates"
     try:
         async with httpx.AsyncClient(timeout=_UPDATES_TIMEOUT_SEC) as client:
-            r = await client.get(url)
+            r = await client.get(url, headers=auth_forward_headers(request))
         if r.status_code == 200:
             return JSONResponse(content=r.json())
     except Exception as e:  # noqa: BLE001 - down, frozen, or an older core
@@ -263,10 +278,12 @@ async def check_updates(request: Request) -> JSONResponse:
     return await _proxy_post(request, "/v1/plugins/updates/check")
 
 
-@router.get("/{slug}/purge-preview")
+@router.get("/{slug}/purge-preview", dependencies=[Depends(require_admin_read)])
 async def purge_preview(slug: str) -> dict[str, Any]:
     """What uninstall-with-purge would drop (§3.5): the plugin schema's
-    tables + row counts. Rendered in the keep-vs-purge dialog."""
+    tables + row counts. Rendered in the keep-vs-purge dialog. An admin
+    read (R7-ROUTE-5): the counts are a per-plugin activity signal, and
+    each call is a table scan; only the uninstall dialog asks."""
     if slug not in HOST.rows:
         raise HTTPException(status_code=404, detail=f"plugin {slug!r} not found")
     from sqlalchemy import text

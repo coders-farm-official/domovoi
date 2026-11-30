@@ -984,7 +984,11 @@ async def test_the_faces_routes_tier_matrix(fh, monkeypatch) -> None:
         # The household's own: name, confirm, not this person, hide, unnamed merge/split.
         r = await c.post(f"/api/faces/groups/{d['ga']}/name", headers=hh, json={"name": "FT Ida"})
         assert r.status_code == 200, r.text
+        # Naming confirmed the group's faces for FT Ida: taking one from her
+        # is an admin's or her own device's (R7-ROUTE-9), not any household's.
         r = await c.post(f"/api/faces/face/{d['fa']}/not-this-person", headers=hh)
+        assert r.status_code == 403 and "FT Ida" in r.json()["detail"], r.text
+        r = await c.post(f"/api/faces/face/{d['fa']}/not-this-person", headers=ad)
         assert r.status_code == 200
         r = await c.post(f"/api/faces/face/{d['fa']}/confirm", headers=hh, json={"person_id": d["pid"]})
         assert r.status_code == 200 and r.json()["person_id"] == d["pid"]
@@ -1328,3 +1332,41 @@ async def test_forget_and_faces_off_strip_person_results_from_chats(fh) -> None:
         assert rows[1][0] == F.CHAT_RESULTS_GONE and "media" not in rows[1][1]
         assert "media" in rows[2][1]                                 # not person-filtered: kept
         await s.execute(text("DELETE FROM chat_threads WHERE id = :t"), {"t": tid})
+
+
+@requires_db
+async def test_not_this_person_on_a_confirmed_face_is_the_persons_own_or_an_admins(fh, monkeypatch) -> None:
+    """R7-ROUTE-9 (security review round 7): any household device used to
+    strip a named person's confirmed faces one by one. Now only an admin,
+    or that person's own long-claimed phone or browser (the "forget my
+    face" claim rules), may; a suggestion stays any household device's."""
+    from domovoi.tests.auth_testkit import HEADER, install_fake_db, web_client
+    from web.backend.api import devices as devices_api
+
+    d = await _seed_route_data(fh)
+    other = await _person("FT Lou")
+    old = datetime.now(timezone.utc) - timedelta(hours=1)
+    async with session_scope() as s:
+        for dev, pid, at in (("facetest-hal2", d["pid"], old), ("facetest-lou", other, old),
+                             ("facetest-fresh", d["pid"], datetime.now(timezone.utc))):
+            await s.execute(text(
+                "INSERT INTO devices (device_id, name, owner_person_id, claim_key_hash, owner_claimed_at) "
+                "VALUES (:d, 'Phone', :p, :k, :t)"),
+                {"d": dev, "p": pid, "k": devices_api.claim_key_hash("key-" + dev), "t": at})
+    install_fake_db(monkeypatch, admin=True, sessions={"adm"}, device_token="household")
+    path = f"/api/faces/face/{d['fnamed']}/not-this-person"
+    async with web_client() as c:
+        hh = {**c.headers, HEADER: "household"}
+        r = await c.post(path, headers=hh)                                       # no device
+        assert r.status_code == 403 and "FT Hal" in r.json()["detail"]
+        for dev, key in (("facetest-lou", "key-facetest-lou"),                  # someone else's
+                         ("facetest-fresh", "key-facetest-fresh"),              # claimed just now
+                         ("facetest-hal2", "wrong")):                           # claim key not proven
+            r = await c.post(path, headers={**hh, "X-Domovoi-Device-Id": dev,
+                                            devices_api.CLAIM_KEY_HEADER: key})
+            assert r.status_code == 403, (dev, r.text)
+        assert [f for f in await _faces() if f["id"] == d["fnamed"]][0]["confirmed"] is True
+        r = await c.post(path, headers={**hh, "X-Domovoi-Device-Id": "facetest-hal2",
+                                        devices_api.CLAIM_KEY_HEADER: "key-facetest-hal2"})
+        assert r.status_code == 200, r.text
+        assert r.json()["rejected_person_id"] == d["pid"]

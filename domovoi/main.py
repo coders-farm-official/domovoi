@@ -1681,11 +1681,11 @@ async def alive() -> dict[str, Any]:
     here is running, however slow or sick ``/v1/health`` says it is (a
     database that is down answers 503 there). The dashboard's "Restart the
     core" ends a core only when this has stayed silent for longer than the
-    core's own loop watchdog waits (web/backend/core_restart.py). ``pid``
-    is this process's, for that check."""
-    import os
-
-    return {"alive": True, "pid": os.getpid()}
+    core's own loop watchdog waits (web/backend/core_restart.py), which
+    takes the process id from systemd, never from here: the answer no
+    longer carries the pid (security review round 7, R7-ROUTE-16; an open
+    read has no use for it)."""
+    return {"alive": True}
 
 
 def _arrival_ports(request: Any) -> set[int] | None:
@@ -1770,7 +1770,10 @@ async def health(
         async with session_scope() as s:
             await s.execute(text("SELECT 1"))
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"db unreachable: {e}") from e
+        # An open route: the driver's text can name the database's host,
+        # port and user, so it goes to the log only (R7-ROUTE-11).
+        log.warning("health: database unreachable: %s", e)
+        raise HTTPException(status_code=503, detail="db unreachable") from e
     if not HANDLERS:
         raise HTTPException(status_code=503, detail="no handlers registered")
     doc: dict[str, Any] = {
@@ -1999,7 +2002,8 @@ async def stats_latency(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"db unreachable: {e}") from e
+        log.warning("latency summary: database unreachable: %s", e)
+        raise HTTPException(status_code=503, detail="db unreachable") from e
     doc["whisper"] = whisper_runtime()
     return doc
 
@@ -3346,7 +3350,7 @@ def _room_media_snapshot() -> dict[str, Any]:
     return room_media.snapshot()
 
 
-@app.get("/v1/admin/snapshot")
+@app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])
 async def admin_snapshot() -> dict[str, Any]:
     """Process-state snapshot for the web UI's poll loop.
 
@@ -3354,6 +3358,15 @@ async def admin_snapshot() -> dict[str, Any]:
     `room_id`s; `wifi_status` is the latest self-report from each
     Pi's WiFiWatcher; `resumable_music` is the per-room "stream the
     Pi was playing before the last non-music turn interrupted it."
+
+    Device-read (security review round 7, R7-ROUTE-1): the answer is a
+    live occupancy feed (the Wi-Fi name, which rooms are in a call,
+    what plays where, when a screen is on, open support sessions), the
+    same class of data the dashboard's ``/api/satellites`` keeps behind
+    the household credential. Its one caller is the web process's poll
+    loop, which presents the household token
+    (``domovoi_client.service_auth_headers``). Nothing stays open: the
+    installer and the hosts read ``/v1/alive`` and ``/v1/health``.
     """
     import time
 
@@ -3362,8 +3375,8 @@ async def admin_snapshot() -> dict[str, Any]:
     # active_dropins is keyed by room_id in both directions; emit one row
     # per call (the initiator side) so the web UI can list live drop-ins
     # and offer a Hang-up button.
-    # This route is open: a phone leg is named "phone", never by the device
-    # id the app uses to recognise itself.
+    # A phone leg is named "phone", never by the device id the app uses to
+    # recognise itself (kept from when this route was open).
     def _leg(name: Any) -> Any:
         if isinstance(name, str) and name.startswith(PHONE_ROOM_PREFIX) and (
             name not in app.state.active_sessions
@@ -3392,8 +3405,8 @@ async def admin_snapshot() -> dict[str, Any]:
         "resumable_music": dict(app.state.resumable_music),
         "wifi_status": dict(app.state.wifi_status),
         # A DIGEST of the health state per room — when the latest sample
-        # and the last outage report arrived, never their content. This
-        # route is Open; the samples (SSID, gateway, uptime, whether a turn
+        # and the last outage report arrived, never their content. The
+        # samples (SSID, gateway, uptime, whether a turn
         # is open) and the outage reports are device-read and are served by
         # GET /v1/admin/satellite/{room}/health. The `satellites.health`
         # realtime channel diffs this digest, so it still fires once a
@@ -9044,6 +9057,21 @@ async def admin_music_add_by_url(
     from domovoi import egress, net_safety
     from domovoi.db.repositories import IntentLogRepository
 
+    # Security review round 7 (R7-ROUTE-8): a caller with NO credential (a
+    # guest) is held to what "add one link" means. Asked first, before the
+    # per-source limiter is spent: a guest's request must say it came from
+    # the dashboard or the app (X-Requested-With / X-Domovoi-Device-Id),
+    # because a page on another site can make a member's browser send a
+    # "simple" cross-site POST to this port with no preflight, exactly as
+    # the guest queue routes were given after the 2026-10-11 review.
+    guest = (
+        await check_admin_request(request) != "ok"
+        and await admin_auth_mod.check_device_request(request)
+        not in ("ok", "admin", "pre-setup")
+    )
+    if guest:
+        admin_auth_mod.assert_guest_same_site(request)
+
     decision = await check_outbound_fetch(
         request, body.url,
         url_allowed_by_fulfillers=ACQUISITIONS.url_allowed_by_fulfillers,
@@ -9060,14 +9088,22 @@ async def admin_music_add_by_url(
 
     requested_by = "web"
     dedup_key = body.dedup_key
-    if not decision.admin:
+    attach_to_playlist_id = body.attach_to_playlist_id
+    room_id = body.room_id
+    log_line = f"[ui] add by url: {body.title or body.url}"
+    if not decision.admin and guest:
         # A caller with no household credential is counted on its own, so
         # it cannot fill the household's share of waiting link adds, and
         # its dedup key is the link itself (a chosen key could claim
         # another add's place in the queue).
-        if await admin_auth_mod.check_device_request(request) not in ("ok", "pre-setup"):
-            requested_by = "web:guest"
-            dedup_key = "url:" + hashlib.sha256(body.url.encode("utf-8")).hexdigest()
+        requested_by = "web:guest"
+        dedup_key = "url:" + hashlib.sha256(body.url.encode("utf-8")).hexdigest()
+        # R7-ROUTE-8: adding to a playlist is a device-tier write
+        # everywhere else, and a guest's words don't go into a room's
+        # activity: a fixed line, under no room.
+        attach_to_playlist_id = None
+        room_id = ""
+        log_line = "[ui] add by url (guest)"
 
     async with session_scope() as s:
         if not decision.admin:
@@ -9100,12 +9136,12 @@ async def admin_music_add_by_url(
             metadata={"title": body.title} if body.title else {},
             requested_by=requested_by,
             dedup_key=dedup_key,
-            attach_to_playlist_id=body.attach_to_playlist_id,
+            attach_to_playlist_id=attach_to_playlist_id,
             skip_library_dedup=True,
         )
         await IntentLogRepository(s).log(
-            room_id=body.room_id,
-            transcript=f"[ui] add by url: {body.title or body.url}",
+            room_id=room_id,
+            transcript=log_line,
             matched_handler="music", matched_path=None, online=True,
             latency_ms=None,
         )
@@ -9124,15 +9160,17 @@ async def admin_music_add_by_url(
     }
 
 
-@app.get("/v1/acquisitions")
+@app.get("/v1/acquisitions", dependencies=[Depends(require_device_read)])
 async def list_acquisitions(
     request: Request, status: str | None = None, limit: int = 50
 ) -> dict[str, Any]:
     """Generic read view of the acquisition queue (design §4.8) — the
     web "Downloads"-style page renders this; provider plugins layer
-    richer state on top from their own routers. Open; a caller who is
-    not admin reads each row through
-    :func:`domovoi.acquisitions.redact_for_household`."""
+    richer state on top from their own routers. A household read since
+    security review round 7 (what the household asked to download, and
+    when); a caller who is not admin reads each row through
+    :func:`domovoi.acquisitions.redact_for_household`. The web process's
+    availability hop presents the household token."""
     limit = max(1, min(int(limit), 200))
     where = "WHERE status = :status" if status else ""
     async with session_scope() as s:
@@ -9256,14 +9294,22 @@ async def capabilities() -> dict[str, Any]:
 
 
 @app.get("/v1/plugins")
-async def list_plugins() -> dict[str, Any]:
+async def list_plugins(request: Request) -> dict[str, Any]:
     """Plugin registry rows (open read; design §12). ``pending_restart`` is
     ``{slug, from_version, to_version, since, where}`` for an upgrade whose
     new code loads at the next restart, else null. ``worker_notes`` is what
     the plugin's running workers say about themselves (``[{worker, note}]``,
-    e.g. the radio fingerprinter's pause), empty when they say nothing."""
+    e.g. the radio fingerprinter's pause), empty when they say nothing.
+
+    Security review round 7 (R7-ROUTE-5): ``last_error`` (the core's
+    exception text) and ``worker_notes`` go to an admin, or anyone before
+    setup, only; anyone else reads :data:`PLUGIN_ERROR_OPEN` for a plugin
+    that failed, and no notes."""
     from domovoi.plugins_runtime.loader import LOADER
+    from domovoi.plugins_runtime.update_check import PLUGIN_ERROR_OPEN, plugin_details_visible
     from domovoi.plugins_runtime.workers import WORKERS
+
+    details = await plugin_details_visible(request)
 
     async with session_scope() as s:
         rows = (
@@ -9284,11 +9330,15 @@ async def list_plugins() -> dict[str, Any]:
                 "slug": r.slug, "name": r.name, "version": r.version,
                 "publisher": r.publisher, "enabled": bool(r.enabled),
                 "bundled": bool(r.bundled), "install_source": r.install_source,
-                "status": r.status, "last_error": r.last_error,
+                "status": r.status,
+                "last_error": (
+                    r.last_error if details
+                    else (PLUGIN_ERROR_OPEN if r.last_error else None)
+                ),
                 "installed_at": r.installed_at.isoformat() if r.installed_at else None,
                 "updated_at": r.updated_at.isoformat() if r.updated_at else None,
                 "pending_restart": LOADER.pending_restart.get(r.slug),
-                "worker_notes": WORKERS.notes(r.slug),
+                "worker_notes": WORKERS.notes(r.slug) if details else [],
             }
             for r in rows
         ]
@@ -9296,11 +9346,15 @@ async def list_plugins() -> dict[str, Any]:
 
 
 @app.get("/v1/plugins/{slug}/status")
-async def plugin_status(slug: str) -> dict[str, Any]:
+async def plugin_status(slug: str, request: Request) -> dict[str, Any]:
     """Per-plugin live status (design §4.14): registry row + handlers
     registered under the slug. Worker/startup-hook live state is
     scaffolded here and filled in by the worker-registry stage — the
-    shape is stable API."""
+    shape is stable API. Error text (``last_error``, each worker's
+    ``last_error`` and ``note``, each hook's ``error``) only for an admin
+    or before setup, as ``GET /v1/plugins`` (R7-ROUTE-5)."""
+    from domovoi.plugins_runtime.update_check import PLUGIN_ERROR_OPEN, plugin_details_visible
+
     async with session_scope() as s:
         row = (
             await s.execute(
@@ -9327,13 +9381,34 @@ async def plugin_status(slug: str) -> dict[str, Any]:
     from domovoi.plugins_runtime.workers import WORKERS
 
     live = WORKERS.status(slug)
+    details = await plugin_details_visible(request)
+
+    # R7-RUNTIME-5 (folded into R7-ROUTE-5): a worker's or hook's last
+    # exception text can carry a request URL with a key in it, or a SQL
+    # statement. An admin reads it cut to 500 characters; anyone else a
+    # fixed "failed", and no worker note.
+    def _hide(entry: dict[str, Any], error_key: str) -> dict[str, Any]:
+        out = dict(entry)
+        if out.get(error_key):
+            out[error_key] = str(out[error_key])[:500] if details else PLUGIN_ERROR_OPEN
+        if "note" in out and not details:
+            out["note"] = None
+        return out
+
+    live = {
+        "workers": [_hide(w, "last_error") for w in live["workers"]],
+        "startup_hooks": [_hide(h, "error") for h in live["startup_hooks"]],
+    }
     return {
         "slug": row.slug,
         "name": row.name,
         "version": row.version,
         "enabled": bool(row.enabled),
         "status": row.status,
-        "last_error": row.last_error,
+        "last_error": (
+            row.last_error if details
+            else (PLUGIN_ERROR_OPEN if row.last_error else None)
+        ),
         # An upgrade staged for restart: the row is the new version, the
         # handlers and workers below are empty until the restart loads it.
         "pending_restart": LOADER.pending_restart.get(row.slug),
@@ -9556,6 +9631,18 @@ class _AdminConfigUpdateBody(BaseModel):
     follow_internet: list[str] = Field(default_factory=list, max_length=16)
 
 
+def _env_write_refusal(e: BaseException) -> str:
+    """What a config save answers when the .env write fails (security
+    review round 7, R7-ROUTE-11, the #87 fix's siblings): the writer's own
+    refusal of a value (a ValueError it words itself, naming the setting
+    and the character) as it is; anything else, an OSError with the
+    server's absolute path in it, as a fixed sentence (the log keeps the
+    detail)."""
+    if isinstance(e, ValueError):
+        return str(e)
+    return "couldn't save the settings"
+
+
 @app.post(
     "/v1/admin/config",
     # §7.3: config writes are security-tier mutations — Bearer-only, and
@@ -9667,7 +9754,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 write_env_values(persist)
             except Exception as e:
                 log.warning("config save: .env write failed: %s", e)
-                rejected["__persist__"] = f".env write failed: {e}"
+                rejected["__persist__"] = _env_write_refusal(e)
             else:
                 # A setting a follower's condition reads (the AcoustID key):
                 # the follower itself (song recognition) is restart-tier,
@@ -9687,7 +9774,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             except Exception as e:
                 setattr(settings, "internet_access", old_answer)
                 log.warning("config save: internet answer not saved, .env write failed: %s", e)
-                rejected["internet_access"] = f".env write failed: {e}"
+                rejected["internet_access"] = _env_write_refusal(e)
             else:
                 internet_saved = True
                 applied.append("internet_access")
@@ -9708,7 +9795,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             except Exception as e:
                 log.warning("config save: follow-the-answer failed: %s", e)
                 for name in body.follow_internet:
-                    rejected[name] = f".env write failed: {e}"
+                    rejected[name] = _env_write_refusal(e)
             else:
                 rejected.update(refused)
                 restart_required.extend(n for n in follow_restart if n not in restart_required)

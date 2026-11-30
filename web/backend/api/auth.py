@@ -350,7 +350,11 @@ async def auth_setup(body: SetupRequest, request: Request) -> JSONResponse:
 
 @router.post("/login")
 async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
-    source = admin_auth.enforce_login_backoff(request)
+    # A paired browser is held by its own ladder and the paired callers'
+    # own ceiling, never by the global one another LAN host can trip
+    # (R7-ROUTE-12).
+    trusted = await admin_auth.login_caller_is_paired(request)
+    source = admin_auth.enforce_login_backoff(request, trusted=trusted)
     async with session_scope() as s:
         password_hash = await admin_auth.get_password_hash(s)
         if password_hash is None:
@@ -360,6 +364,8 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
         if not admin_auth.verify_password(password_hash, body.password):
             # Reserved before the verify (enforce_login_backoff); confirm.
             admin_auth.LOGIN_BACKOFF.record_failure(source)
+            # Never the password itself (R7-ROUTE-13): who, not what.
+            log.warning("admin sign-in refused: wrong password (source %s)", source)
             raise HTTPException(status_code=401, detail="wrong password")
         token = await admin_auth.create_session(s, label=body.label)
         cookie = await admin_auth.issue_session_cookie(s, token)
@@ -509,14 +515,17 @@ async def auth_change_password(
     current = admin_auth.bearer_token(request)
     keep = admin_auth.token_sha256(current) if current else None
     # The old-password check shares the sign-in backoff: a session holder
-    # gets no faster guessing here than at the sign-in form.
-    source = admin_auth.enforce_login_backoff(request)
+    # gets no faster guessing here than at the sign-in form. It holds a
+    # live Bearer, so it counts against the paired callers' ceiling, not
+    # the global one (R7-ROUTE-12).
+    source = admin_auth.enforce_login_backoff(request, trusted=True)
     async with session_scope() as s:
         password_hash = await admin_auth.get_password_hash(s)
         if password_hash is None or not admin_auth.verify_password(
             password_hash, body.old_password
         ):
             admin_auth.LOGIN_BACKOFF.record_failure(source)
+            log.warning("admin password change refused: wrong password (source %s)", source)
             raise HTTPException(status_code=401, detail="wrong password")
         await admin_auth.set_password(s, body.new_password)
         # Every phone's day grant ends with the old password (and the
@@ -644,7 +653,10 @@ async def auth_phone_grant_exchange(
     ``Retry-After`` while throttled). 401 when the grant is wrong, belongs
     to another device id, or has expired (the expired row is deleted)."""
     await _require_household_token(request)
-    source = admin_auth.enforce_login_backoff(request)
+    # It presented the household token just above: a paired phone, held by
+    # its own ladder and the paired callers' ceiling, never the global
+    # one (R7-ROUTE-12).
+    source = admin_auth.enforce_login_backoff(request, trusted=True)
     if not _grant_shape_ok(body.grant) or not (
         admin_auth.PHONE_GRANT_DEVICE_ID_MIN
         <= len(body.device_id)
