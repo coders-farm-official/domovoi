@@ -11,7 +11,9 @@ import com.domovoi.app.net.AdminSessions
 import com.domovoi.app.net.ClaimBook
 import com.domovoi.app.net.DeviceKeyBook
 import com.domovoi.app.net.DeviceOwner
+import com.domovoi.app.net.HouseholdLock
 import com.domovoi.app.net.IdentityGate
+import com.domovoi.app.net.PersonScope
 import com.domovoi.app.net.ServerIdentity
 import com.domovoi.app.net.newDeviceId
 import com.domovoi.app.net.TokenHealth
@@ -31,7 +33,6 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
-import kotlin.random.Random
 
 private val Context.dataStore by preferencesDataStore(name = "domovoi")
 
@@ -76,9 +77,26 @@ class Prefs(
         PrefsVaultStore(context, DEVICE_KEYS_FILE),
         KeystoreSealer(DEVICE_KEYS_ALIAS, DEVICE_KEYS_AAD),
     ) { Log.w(TAG, it.replace("token", "device key")) },
+    /** Away chat's keys (1.5.0, away/AwayKeys.kt), per server: the Tor
+     *  client-auth and Noise private keys with the house's answer, sealed
+     *  under a Keystore key of their own, in a file of their own, outside
+     *  every backup and transfer like the tokens. */
+    private val awayVault: TokenVault = TokenVault(
+        PrefsVaultStore(context, AWAY_KEYS_FILE),
+        KeystoreSealer(AWAY_KEYS_ALIAS, AWAY_KEYS_AAD),
+    ) { Log.w(TAG, it.replace("token", "away key")) },
 ) : IdentityGate.PinStore, DeveloperOptions.Store, TokenHealth.RejectedBook, ClaimBook,
-    com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook {
+    com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook,
+    com.domovoi.app.away.AwayKeyBook {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Who hears that a server was forgotten ([onServerForgotten]). */
+    private val serverForgotten = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    /** Who this phone's requests are made as on the active server, and the
+     *  one place that says it changed (net/PersonScope.kt). Every write
+     *  below that can change it ends with [identityTouched]. */
+    val personScope = PersonScope(log = { Log.i(TAG, it) })
 
     private val kServer = stringPreferencesKey("server_url")
     private val kServers = stringPreferencesKey("known_servers")
@@ -129,6 +147,21 @@ class Prefs(
     private val kVoiceChoice = stringPreferencesKey("voice_choice")
     private val kVoiceInfo = stringPreferencesKey("voice_server_info")
     private val kDeveloperOptions = booleanPreferencesKey("developer_options")
+    /** Away chat (away/): servers whose away link went silent (or said
+     *  revoked / away_off) and want `GET /api/away/status` asked at home;
+     *  the line to show for each until then; servers whose offer after
+     *  pairing was answered. No key in any of them. */
+    private val kAwayRecheck = stringPreferencesKey("away_recheck")
+    private val kAwayNotes = stringPreferencesKey("away_notes")
+    private val kAwayOffered = stringPreferencesKey("away_offered")
+    /** Servers (by normalised address) whose registration last answered
+     *  `device_key_ok: false` (core-0131): this phone needs an admin to
+     *  reconnect it to its chats there. No key in it. */
+    private val kReconnectNeeded = stringPreferencesKey("reconnect_needed")
+    /** "Who's using this phone?" → "Not now", per server: when (epoch ms).
+     *  Kept on the phone; the card shows again after 7 days, or when the
+     *  phone stops being someone's (net/ClaimApproval.kt). */
+    private val kWhoSnooze = stringPreferencesKey("who_snooze")
 
     private val _serverUrl = MutableStateFlow("")
     val serverUrl: StateFlow<String> = _serverUrl
@@ -189,10 +222,46 @@ class Prefs(
     @Volatile
     private var deviceKeys: Map<String, String> = emptyMap()
 
+    /** The device key vault failed to open at start (not "empty"): set in
+     *  init, so declared before it. */
+    @Volatile
+    private var deviceKeysUnread = false
+
     /** Bumped whenever a device key comes or goes, so Chat redraws what it
      *  says about privacy. Carries no key. */
     private val _deviceKeysChanged = MutableStateFlow(0)
     val deviceKeysChanged: StateFlow<Int> = _deviceKeysChanged
+
+    /** Away chat's enrolments by server (JSON records; never logged). */
+    @Volatile
+    private var awayRecords: Map<String, String> = emptyMap()
+
+    /** Bumped whenever away chat is set up or wiped somewhere. Carries no key. */
+    private val _awayChanged = MutableStateFlow(0)
+    val awayChanged: StateFlow<Int> = _awayChanged
+
+    private val _awayRecheck = MutableStateFlow<Set<String>>(emptySet())
+    val awayRecheck: StateFlow<Set<String>> = _awayRecheck
+
+    private val _awayNotes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val awayNotes: StateFlow<Map<String, String>> = _awayNotes
+
+    private val _awayOffered = MutableStateFlow<Set<String>>(emptySet())
+    val awayOffered: StateFlow<Set<String>> = _awayOffered
+
+    /** Servers where this phone needs an admin to reconnect it to its chats
+     *  ([setReconnectNeeded]). */
+    private val _reconnectNeeded = MutableStateFlow<Set<String>>(emptySet())
+    val reconnectNeeded: StateFlow<Set<String>> = _reconnectNeeded
+
+    /** The registration's `device_key_pending` per server (claim approval):
+     *  in memory, every registration says it again. No key in it. */
+    private val _keyPending = MutableStateFlow<Map<String, com.domovoi.app.net.KeyPending>>(emptyMap())
+    val keyPending: StateFlow<Map<String, com.domovoi.app.net.KeyPending>> = _keyPending
+
+    /** "Not now" on the who's-using card, per server (epoch ms). */
+    private val _whoSnooze = MutableStateFlow<Map<String, String>>(emptyMap())
+    val whoSnooze: StateFlow<Map<String, String>> = _whoSnooze
 
     /** Device ids by server, where one differs from [baseDeviceId]. */
     @Volatile
@@ -361,7 +430,15 @@ class Prefs(
             _deviceOwners.value = decodeDeviceOwners(p[kDeviceOwners])
             claimKeys = claimVault.read()
             calendarKeys = calendarKeyVault.read()
-            deviceKeys = deviceKeyVault.read()
+            val readKeys = deviceKeyVault.readOrNull()
+            deviceKeys = readKeys ?: emptyMap()
+            deviceKeysUnread = readKeys == null
+            awayRecords = awayVault.read()
+            _awayRecheck.value = ServerCredentials.decodeTrusted(p[kAwayRecheck])
+            _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
+            _awayOffered.value = ServerCredentials.decodeTrusted(p[kAwayOffered])
+            _reconnectNeeded.value = ServerCredentials.decodeTrusted(p[kReconnectNeeded])
+            _whoSnooze.value = ServerCredentials.decodeOwners(p[kWhoSnooze])
             deviceIds = ServerCredentials.decodeOwners(p[kDeviceIds])
             var picks = ServerCredentials.decodeOwners(p[kListenerPicks])
             val legacyPick = p[kListener]
@@ -400,10 +477,44 @@ class Prefs(
             _voiceChoice.value = p[kVoiceChoice] ?: "server"
             voiceInfo = decodeVoiceInfo(p[kVoiceInfo])
             developerOptions = p[kDeveloperOptions]
-            baseDeviceId = p[kDeviceId] ?: ("android-" + Random.nextInt(0x10000).toString(16).padStart(4, '0')).also { id ->
-                scope.launch { context.dataStore.edit { it[kDeviceId] = id } }
+            val savedId = p[kDeviceId]
+            baseDeviceId = com.domovoi.app.net.firstDeviceId(savedId).also { id ->
+                if (savedId == null) scope.launch { context.dataStore.edit { it[kDeviceId] = id } }
             }
         }
+        // Who the phone is at start: nothing is cached yet, nothing to clear.
+        personScope.update { identityNow() }
+    }
+
+    // ── Who the requests are made as (net/PersonScope.kt) ─────────────
+
+    /** The identity on the active server as it stands now. */
+    private fun identityNow(): PersonScope.Key {
+        val server = ServerCredentials.normalize(_serverUrl.value)
+        return PersonScope.Key.of(
+            server = server,
+            deviceId = if (server.isBlank()) "" else deviceIdFor(server),
+            token = ServerCredentials.tokenFor(deviceTokens, server),
+            tokenRefused = server.isNotBlank() && isTokenRejected(server),
+            deviceKey = if (server.isBlank()) null else deviceKeyFor(server),
+            personId = if (server.isBlank()) null else deviceOwnerFor(server)?.id,
+            sharedScreen = server.isNotBlank() && sharedHere(server),
+            roomMode = HouseholdLock.roomModeActive,
+            personName = if (server.isBlank()) "" else deviceOwnerFor(server)?.name.orEmpty(),
+        )
+    }
+
+    /**
+     * Something that may change who the phone is was written: the server,
+     * its token (or the server's refusal of it), the device id or key there,
+     * whose phone the server says this is, a shared-screen answer, room
+     * mode. A real change clears every per-person cache at once, before
+     * this returns (net/PersonScope.kt); otherwise nothing happens.
+     */
+    fun identityTouched() {
+        // Read inside the scope's lock: two writers can't each read, then
+        // land the older identity last.
+        personScope.update { identityNow() }
     }
 
     /**
@@ -427,7 +538,10 @@ class Prefs(
         _serverUrl.value = clean
         // L57: an admin sign-in belongs to the server it was made on.
         if (switched) AdminSessions.forgetAll()
+        // Away chat's link (and Tor) belongs to the server it was opened for.
+        if (switched) com.domovoi.app.away.AwayLinks.stopAll()
         _deviceToken.value = ServerCredentials.tokenFor(deviceTokens, clean)
+        identityTouched()
         recomputeListener()
         scope.launch { context.dataStore.edit { it[kServer] = clean } }
         ServerCredentials.orphanTrust(_trustedServers.value, _knownServers.value.map { it.url }, clean)
@@ -471,11 +585,17 @@ class Prefs(
     fun setDeviceToken(token: String?) = setDeviceTokenFor(_serverUrl.value, token)
 
     fun setDeviceTokenFor(url: String, token: String?) {
+        // Unpaired, or paired again with another token (a changed household
+        // token cuts every phone's away chat off: AWAY-CHAT-WIRE §8 item 8):
+        // the away keys made under the old one go.
+        val held = ServerCredentials.tokenFor(deviceTokens, url)
+        if (held != null && held != token?.trim()) forgetAway(url)
         val next = ServerCredentials.withToken(deviceTokens, url, token)
         deviceTokens = next
         // A new token (or none) is not the one the server refused.
         clearTokenRejected(url)
         _deviceToken.value = ServerCredentials.tokenFor(next, _serverUrl.value)
+        identityTouched()
         scope.launch { vault.write(next) }
     }
 
@@ -499,6 +619,7 @@ class Prefs(
 
     private fun setRejected(next: Set<String>) {
         _rejectedTokens.value = next
+        identityTouched()
         scope.launch { context.dataStore.edit { it[kRejectedTokens] = ServerCredentials.encodeTrusted(next) } }
     }
 
@@ -565,6 +686,7 @@ class Prefs(
         // The device key too: it was issued by the identity the person just
         // replaced, and must not go to whatever holds the new one.
         forgetDeviceKey(url)
+        forgetAway(url)
         pin(key, pin)
         setTrustDecided(trustDecided + key)
     }
@@ -615,7 +737,9 @@ class Prefs(
         val url = _serverUrl.value.takeIf { it.isNotBlank() } ?: return null
         _serverUrl.value = ""
         AdminSessions.forgetAll()
+        com.domovoi.app.away.AwayLinks.stopAll()
         _deviceToken.value = null
+        identityTouched()
         scope.launch { context.dataStore.edit { it[kServer] = "" } }
         removeKnownServer(url)
         return url
@@ -640,6 +764,20 @@ class Prefs(
         // forgotten server is a new start (it never gets a key it can't
         // tell from a new one).
         forgetDeviceKey(url)
+        // Away chat's keys and notes: its onion is that house's.
+        forgetAway(url)
+        setAwayOffered(url, false)
+        setReconnectNeeded(url, false)
+        // What lives outside Prefs (the listening-history outbox: R7-APP-6).
+        val clean = ServerCredentials.normalize(url)
+        if (clean.isNotBlank()) serverForgotten.forEach { hook -> runCatching { hook(clean) } }
+    }
+
+    /** Run [hook] with the (normalised) address of every server this phone
+     *  forgets, after Prefs has forgotten it (AppContainer: the listening
+     *  outbox), as the iPhone does. */
+    fun onServerForgotten(hook: (String) -> Unit) {
+        serverForgotten += hook
     }
 
     // ── Shared screen ──────────────────────────────────────────────────
@@ -657,6 +795,7 @@ class Prefs(
 
     private fun setSharedAnswers(next: Map<String, Boolean>) {
         _sharedScreens.value = next
+        identityTouched()
         recomputeListener()
         scope.launch {
             context.dataStore.edit { it[kSharedScreens] = ServerCredentials.encodeSharedAnswers(next) }
@@ -799,6 +938,7 @@ class Prefs(
             _claimKeysChanged.value += 1
             scope.launch { claimVault.write(keys) }
         }
+        identityTouched()
         recomputeListener()
     }
 
@@ -834,11 +974,30 @@ class Prefs(
     override fun rememberDeviceKey(server: String, key: String?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return false
+        // The vault unread: one more try first, so a write never replaces
+        // the other servers' keys with what little is in memory.
+        deviceKeysUnreadable()
         val next = ServerCredentials.withToken(deviceKeys, clean, key)
         if (next == deviceKeys) return true
         deviceKeys = next
         _deviceKeysChanged.value += 1
+        identityTouched()
         return deviceKeyVault.write(next)
+    }
+
+    /** Tries the read again first: a Keystore that failed once (at boot,
+     *  say) often answers later, and the keys it then gives are the ones
+     *  held. True only while the vault still can't be read. */
+    @Synchronized
+    override fun deviceKeysUnreadable(): Boolean {
+        if (!deviceKeysUnread) return false
+        val again = deviceKeyVault.readOrNull() ?: return true
+        deviceKeysUnread = false
+        // A key minted meanwhile (held in memory, not on disk) stays.
+        deviceKeys = again + deviceKeys
+        _deviceKeysChanged.value += 1
+        identityTouched()
+        return false
     }
 
     override fun deviceIdFor(server: String): String =
@@ -847,20 +1006,126 @@ class Prefs(
     @Synchronized
     override fun startOverAt(server: String): String {
         val clean = ServerCredentials.normalize(server)
+        if (clean.isNotBlank()) {
+            // The old device's away keys, owner and claim key belong to the
+            // old id: they go before the id changes.
+            forgetAway(clean)
+            rememberDeviceOwner(clean, null, null)
+        }
         rememberDeviceKey(clean, null)
+        // An ask for the old id's key is the old id's.
+        rememberPendingDeviceKey(clean, null, null)
+        setKeyPending(clean, null)
         val id = newDeviceId()
         if (clean.isBlank()) return id
         setDeviceIds(deviceIds + (clean to id))
-        Log.i(TAG, "device key lost at a server: registering there under a new device id")
+        setReconnectNeeded(clean, false)
+        identityTouched()
+        Log.i(TAG, "starting fresh at a server, as the person asked: registering there under a new device id")
         // A grant kept there was issued to the old id: it goes with it.
         AdminSessions.startedOver(clean)
         return id
+    }
+
+    override fun reconnectNeededAt(server: String): Boolean =
+        ServerCredentials.isTrusted(_reconnectNeeded.value, server)
+
+    override fun setReconnectNeeded(server: String, needed: Boolean) {
+        if (ServerCredentials.normalize(server).isBlank()) return
+        val next = if (needed) ServerCredentials.withTrusted(_reconnectNeeded.value, server)
+        else ServerCredentials.withoutTrusted(_reconnectNeeded.value, server)
+        if (next == _reconnectNeeded.value) return
+        _reconnectNeeded.value = next
+        scope.launch { context.dataStore.edit { it[kReconnectNeeded] = ServerCredentials.encodeTrusted(next) } }
+    }
+
+    // ── A device key waiting for a yes (claim approval, 1.5.0) ─────────
+
+    override fun setKeyPending(server: String, pending: com.domovoi.app.net.KeyPending?) {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return
+        val next = if (pending == null) _keyPending.value - clean else _keyPending.value + (clean to pending)
+        if (next != _keyPending.value) _keyPending.value = next
+    }
+
+    override fun keyPendingAt(server: String): com.domovoi.app.net.KeyPending? =
+        _keyPending.value[ServerCredentials.normalize(server)]
+
+    /** Kept in the device key vault beside the keys, under a slot of its
+     *  own per server: never [deviceKeyFor]'s, so never sent but by
+     *  [com.domovoi.app.net.PendingDeviceKey]. */
+    private fun pendingSlot(clean: String) = "$PENDING_KEY_SLOT$clean"
+    private fun pendingRequestSlot(clean: String) = "$PENDING_REQUEST_SLOT$clean"
+
+    override fun pendingDeviceKeyFor(server: String): Pair<String, String>? {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return null
+        val key = deviceKeys[pendingSlot(clean)]?.takeIf { it.isNotBlank() } ?: return null
+        val id = deviceKeys[pendingRequestSlot(clean)]?.takeIf { it.isNotBlank() } ?: return null
+        return key to id
+    }
+
+    @Synchronized
+    override fun rememberPendingDeviceKey(server: String, key: String?, requestId: String?): Boolean {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return false
+        deviceKeysUnreadable()
+        val keep = key != null && requestId != null
+        val next = ServerCredentials.withToken(
+            ServerCredentials.withToken(deviceKeys, pendingSlot(clean), if (keep) key else null),
+            pendingRequestSlot(clean), if (keep) requestId else null,
+        )
+        if (next == deviceKeys) return true
+        deviceKeys = next
+        return deviceKeyVault.write(next)
+    }
+
+    /**
+     * A yes to this phone's `device_key` ask at [server]: the key it was
+     * handed becomes its device key there (in place of a lost one), and the
+     * inactive copy goes. False when there was none, or it couldn't be kept.
+     */
+    @Synchronized
+    fun promotePendingDeviceKey(server: String): Boolean {
+        val (key, _) = pendingDeviceKeyFor(server) ?: return false
+        val clean = ServerCredentials.normalize(server)
+        deviceKeysUnreadable()
+        val next = ServerCredentials.withToken(
+            ServerCredentials.withToken(
+                ServerCredentials.withToken(deviceKeys, clean, key), pendingSlot(clean), null,
+            ),
+            pendingRequestSlot(clean), null,
+        )
+        deviceKeys = next
+        _deviceKeysChanged.value += 1
+        setReconnectNeeded(clean, false)
+        setKeyPending(clean, null)
+        identityTouched()
+        return deviceKeyVault.write(next)
+    }
+
+    /** Whether "Not now" still hides the who's-using card at [server]. */
+    fun whoSnoozedAt(server: String, nowMs: Long = System.currentTimeMillis()): Boolean =
+        com.domovoi.app.net.whoSnoozed(_whoSnooze.value[ServerCredentials.normalize(server)]?.toLongOrNull(), nowMs)
+
+    /** "Not now" ([atMs]) or show it again (null). */
+    fun setWhoSnooze(server: String, atMs: Long?) {
+        val next = ServerCredentials.withOwner(_whoSnooze.value, server, atMs?.toString())
+        if (next == _whoSnooze.value) return
+        _whoSnooze.value = next
+        scope.launch { context.dataStore.edit { it[kWhoSnooze] = ServerCredentials.encodeOwners(next) } }
     }
 
     @Synchronized
     private fun forgetDeviceKey(url: String) {
         val clean = ServerCredentials.normalize(url)
         if (clean.isBlank()) return
+        if (deviceKeys.containsKey(pendingSlot(clean)) || deviceKeys.containsKey(pendingRequestSlot(clean))) {
+            deviceKeys = deviceKeys - pendingSlot(clean) - pendingRequestSlot(clean)
+            val snapshot = deviceKeys
+            scope.launch { deviceKeyVault.write(snapshot) }
+        }
+        setKeyPending(clean, null)
         if (deviceKeys.containsKey(clean)) {
             deviceKeys = deviceKeys - clean
             _deviceKeysChanged.value += 1
@@ -868,11 +1133,121 @@ class Prefs(
             scope.launch { deviceKeyVault.write(snapshot) }
         }
         if (clean in deviceIds) setDeviceIds(deviceIds - clean)
+        identityTouched()
     }
 
     private fun setDeviceIds(next: Map<String, String>) {
         deviceIds = next
         scope.launch { context.dataStore.edit { it[kDeviceIds] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    // ── Away chat (away/AwayKeyBook) ───────────────────────────────────
+
+    override fun awayEnrolmentFor(server: String): com.domovoi.app.away.AwayEnrolment? =
+        com.domovoi.app.away.AwayKeys.decode(awayRecords[ServerCredentials.normalize(server)])
+
+    /** Whether away chat is set up on this phone for [server]. */
+    fun holdsAway(server: String): Boolean = awayEnrolmentFor(server) != null
+
+    /** Written at once (commit): the house answered for these keys only. */
+    @Synchronized
+    override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return false
+        // An enrolment that lands after the token went (an unpair, a forget)
+        // is not kept: the away keys belong to a paired phone.
+        if (e != null && ServerCredentials.tokenFor(deviceTokens, clean) == null) return false
+        val next = ServerCredentials.withToken(awayRecords, clean, e?.let { com.domovoi.app.away.AwayKeys.encode(it) })
+        if (next != awayRecords) {
+            awayRecords = next
+            _awayChanged.value += 1
+            // The record first, then the link: a session that starts in
+            // between finds no enrolment.
+            if (e == null) com.domovoi.app.away.AwayLinks.stopAll()
+            if (e == null) awayKeysGone()
+        }
+        // Set up again, or turned off here: what was said before is over.
+        setAwayRecheck(clean, false)
+        setAwayNote(clean, null)
+        return awayVault.write(next)
+    }
+
+    /** The house's away link as last heard for [server] ([state]: `ready`,
+     *  `starting`, `publishing`, …), kept with its enrolment; nothing else
+     *  about it changes (no re-check or note is cleared). */
+    @Synchronized
+    fun setAwayState(server: String, state: String?) {
+        val clean = ServerCredentials.normalize(server)
+        val e = awayEnrolmentFor(clean) ?: return
+        if (e.state == state) return
+        val next = ServerCredentials.withToken(awayRecords, clean, com.domovoi.app.away.AwayKeys.encode(e.copy(state = state)))
+        awayRecords = next
+        _awayChanged.value += 1
+        scope.launch { awayVault.write(next) }
+    }
+
+    /** Wipe away chat's keys for [url] (and stop its link). */
+    @Synchronized
+    fun forgetAway(url: String) {
+        val clean = ServerCredentials.normalize(url)
+        if (clean.isBlank()) return
+        if (clean in awayRecords) {
+            // The record first, then the link (as above).
+            awayRecords = awayRecords - clean
+            _awayChanged.value += 1
+            com.domovoi.app.away.AwayLinks.stopAll()
+            val snapshot = awayRecords
+            scope.launch { awayVault.write(snapshot) }
+            awayKeysGone()
+        }
+        setAwayRecheck(clean, false)
+        setAwayNote(clean, null)
+    }
+
+    /** Whether away chat is set up on this phone for any server. */
+    @Synchronized
+    fun holdsAnyAway(): Boolean = awayRecords.isNotEmpty()
+
+    /**
+     * Away chat's keys for a server just went: Tor's client-auth key file
+     * goes now, directly rather than through an away session, which may not
+     * exist (R7-TOR-3; away/AwayTorFiles.kt). With the last enrolment gone,
+     * Tor's state and cache go too, off this thread.
+     */
+    private fun awayKeysGone() {
+        val files = context.filesDir
+        runCatching { com.domovoi.app.away.AwayTorFiles.clearAuth(files) }
+        if (awayRecords.isEmpty()) {
+            scope.launch { if (!holdsAnyAway()) runCatching { com.domovoi.app.away.AwayTorFiles.clearAll(files) } }
+        }
+    }
+
+    fun setAwayRecheck(server: String, on: Boolean) {
+        val next = if (on) ServerCredentials.withTrusted(_awayRecheck.value, server)
+        else ServerCredentials.withoutTrusted(_awayRecheck.value, server)
+        if (next == _awayRecheck.value) return
+        _awayRecheck.value = next
+        scope.launch { context.dataStore.edit { it[kAwayRecheck] = ServerCredentials.encodeTrusted(next) } }
+    }
+
+    /** The away line kept for [server] (a status re-check's answer). */
+    fun awayNoteFor(server: String): String? = _awayNotes.value[ServerCredentials.normalize(server)]
+
+    fun setAwayNote(server: String, line: String?) {
+        val next = ServerCredentials.withOwner(_awayNotes.value, server, line)
+        if (next == _awayNotes.value) return
+        _awayNotes.value = next
+        scope.launch { context.dataStore.edit { it[kAwayNotes] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    fun awayOfferedFor(server: String): Boolean = ServerCredentials.isTrusted(_awayOffered.value, server)
+
+    fun setAwayOffered(server: String, offered: Boolean) {
+        val next = if (offered) ServerCredentials.withTrusted(_awayOffered.value, server)
+        else ServerCredentials.withoutTrusted(_awayOffered.value, server)
+        if (next == _awayOffered.value) return
+        _awayOffered.value = next
+        scope.launch { context.dataStore.edit { it[kAwayOffered] = ServerCredentials.encodeTrusted(next) } }
     }
 
     // ── "Listening as" ────────────────────────────────────────────────
@@ -950,6 +1325,13 @@ class Prefs(
         const val DEVICE_KEYS_FILE = "domovoi-device-keys"
         const val DEVICE_KEYS_ALIAS = "domovoi-device-keys"
         val DEVICE_KEYS_AAD: ByteArray = "domovoi-device-keys-v1".toByteArray(Charsets.UTF_8)
+        /** The device key vault's slots for a `device_key` ask's inactive
+         *  key and its request id: never a server address. */
+        const val PENDING_KEY_SLOT = "pending-key|"
+        const val PENDING_REQUEST_SLOT = "pending-request|"
+        const val AWAY_KEYS_FILE = "domovoi-away-keys"
+        const val AWAY_KEYS_ALIAS = "domovoi-away-keys"
+        val AWAY_KEYS_AAD: ByteArray = "domovoi-away-keys-v1".toByteArray(Charsets.UTF_8)
 
         private val deviceOwnersSerializer = MapSerializer(String.serializer(), DeviceOwner.serializer())
 

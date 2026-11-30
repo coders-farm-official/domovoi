@@ -36,6 +36,13 @@ class HouseholdNames(private val store: KeyValues) {
         store.put(key(server, LISTENER), personId + "\n" + name.replace('\n', ' ').trim().take(MAX_NAME))
     }
 
+    /** The phone stopped being a person's at [server] (net/PersonScope.kt):
+     *  the name it kept there goes; a screen records the next one it sees. */
+    fun forgetListener(server: String) {
+        if (server.isBlank()) return
+        store.put(key(server, LISTENER), null)
+    }
+
     private fun key(server: String, what: String) = "$what@${server.trim().trimEnd('/').lowercase()}"
 
     companion object {

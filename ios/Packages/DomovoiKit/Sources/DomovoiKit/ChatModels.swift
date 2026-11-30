@@ -182,17 +182,30 @@ public struct ChatThread: Equatable, Sendable, Decodable {
 /// search all answer with (`chat.py:281`).
 public struct ChatThreadList: Equatable, Sendable, Decodable {
     public let threads: [ChatThread]
+    /// The house's AI switch as the list read it (core-0103): `ai_off`, and
+    /// the sentence to show at the top of every chat while it is (null when
+    /// it isn't). Nil from a house that doesn't say.
+    public let aiOff: Bool?
+    public let aiOffNotice: String?
 
-    public init(threads: [ChatThread] = []) {
+    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil) {
         self.threads = threads
+        self.aiOff = aiOff
+        self.aiOffNotice = aiOffNotice
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         threads = try values.decodeIfPresent([ChatThread].self, forKey: .threads) ?? []
+        aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
+        aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
     }
 
-    enum CodingKeys: String, CodingKey { case threads }
+    enum CodingKeys: String, CodingKey {
+        case threads
+        case aiOff = "ai_off"
+        case aiOffNotice = "ai_off_notice"
+    }
 }
 
 // MARK: - a message
@@ -247,20 +260,45 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     /// before it is still shown, under ``ChatStrings/windowNote``.
     public let windowFromId: Int64?
 
-    public init(errorCode: String? = nil, windowFromId: Int64? = nil) {
+    /// The reply asks a yes/no question and the house waits for the answer
+    /// (core-0104/0106: `stats.yes_no` AND `stats.expect_followup`, both
+    /// true): Yes / No buttons go under it while it is the newest message.
+    public let yesNo: Bool
+
+    /// The reply is a "May I look this up online?" card (`lookup_card`).
+    /// Away chat can't answer its buttons in 1.5.0 (core-0099).
+    public let hasLookupCard: Bool
+
+    /// A new chat's first reply with AI off starts with the house's AI-off
+    /// line itself (core-0103): shown as it is, never added again.
+    public let aiOffNotice: Bool
+
+    public init(errorCode: String? = nil, windowFromId: Int64? = nil, yesNo: Bool = false,
+                hasLookupCard: Bool = false, aiOffNotice: Bool = false) {
         self.errorCode = errorCode
         self.windowFromId = windowFromId
+        self.yesNo = yesNo
+        self.hasLookupCard = hasLookupCard
+        self.aiOffNotice = aiOffNotice
     }
 
     enum CodingKeys: String, CodingKey {
         case errorCode = "error_code"
         case windowFromId = "window_from_id"
+        case yesNo = "yes_no"
+        case expectFollowup = "expect_followup"
+        case lookupCard = "lookup_card"
+        case aiOffNotice = "ai_off_notice"
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         errorCode = try values.decodeIfPresent(String.self, forKey: .errorCode)
         windowFromId = try values.decodeIfPresent(Int64.self, forKey: .windowFromId)
+        yesNo = (try? values.decodeIfPresent(Bool.self, forKey: .yesNo)) == true
+            && (try? values.decodeIfPresent(Bool.self, forKey: .expectFollowup)) == true
+        hasLookupCard = values.contains(.lookupCard) && (try? values.decodeNil(forKey: .lookupCard)) == false
+        aiOffNotice = (try? values.decodeIfPresent(Bool.self, forKey: .aiOffNotice)) == true
     }
 }
 
@@ -446,19 +484,30 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
     public let messages: [ChatMessage]
     /// The thread with its access fields (1.5.0); nil from an older server.
     public let thread: ChatThread?
+    /// The house's AI switch, as ``ChatThreadList/aiOff`` (core-0103).
+    public let aiOff: Bool?
+    public let aiOffNotice: String?
 
-    public init(messages: [ChatMessage] = [], thread: ChatThread? = nil) {
+    public init(messages: [ChatMessage] = [], thread: ChatThread? = nil, aiOff: Bool? = nil, aiOffNotice: String? = nil) {
         self.messages = messages
         self.thread = thread
+        self.aiOff = aiOff
+        self.aiOffNotice = aiOffNotice
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         messages = try values.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
         thread = try? values.decodeIfPresent(ChatThread.self, forKey: .thread)
+        aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
+        aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
     }
 
-    enum CodingKeys: String, CodingKey { case messages, thread }
+    enum CodingKeys: String, CodingKey {
+        case messages, thread
+        case aiOff = "ai_off"
+        case aiOffNotice = "ai_off_notice"
+    }
 }
 
 // MARK: - what the house has installed

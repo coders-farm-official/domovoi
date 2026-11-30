@@ -127,23 +127,17 @@ final class PhoneBarTests: XCTestCase {
         XCTAssertEqual(.home, PhoneBar.edit(`default`, .left, .music).first)
     }
 
-    /// `chatLeavesTheBarWhileTheServersAiFeaturesAreOff`
-    func testChatLeavesTheBarWhileTheServersAiFeaturesAreOff() {
+    /// Chat keeps its place on the bar with the house's AI off (1.5.0,
+    /// core-0100): typed chat still runs house commands.
+    func testChatStaysOnTheBarWithTheServersAiFeaturesOff() {
         let aiOff = Capabilities(features: [featureAI: false])
         let aiOn = Capabilities(features: [featureAI: true])
-        XCTAssertEqual([.home, .music, .videos], PhoneBar.routes(saved: nil, visibility: seen(aiOff)))
+        XCTAssertEqual(`default`, PhoneBar.routes(saved: nil, visibility: seen(aiOff)))
         XCTAssertEqual(`default`, PhoneBar.routes(saved: nil, visibility: seen(aiOn)))
         let saved: [Route] = [.home, .chat, .calendar, .music]
-        XCTAssertEqual([.home, .calendar, .music], PhoneBar.routes(saved: saved, visibility: seen(aiOff)))
+        XCTAssertEqual(saved, PhoneBar.routes(saved: saved, visibility: seen(aiOff)))
         XCTAssertEqual(saved, PhoneBar.routes(saved: saved, visibility: seen(aiOn)))
         XCTAssertEqual(saved, PhoneBar.routes(saved: saved, visibility: seen(none)))
-        // Only Chat besides Home: below the minimum, so the default, minus chat.
-        XCTAssertEqual(
-            [.home, .music, .videos],
-            PhoneBar.routes(saved: [.home, .chat], visibility: seen(aiOff))
-        )
-        // With an engine on this phone, One Chat keeps Chat for it.
-        XCTAssertEqual(`default`, PhoneBar.routes(saved: nil, visibility: seen(aiOff, phoneCanChat: true)))
     }
 
     /// `everyChoiceIsALauncherScreen`

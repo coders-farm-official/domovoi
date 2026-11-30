@@ -3015,7 +3015,24 @@ key only with its claim key (`X-Domovoi-Claim-Key`), from an admin, or
 after such a yes ("First device keys (R7-CHAT-1)" above): someone who
 merely knows a 1.4.x phone's id can't take its migrated chats or its claim
 (pre-merge review M1, round 7 R7-CHAT-1). A fresh id with no person and no
-chats gets its key on first use. Unlike
+chats gets its key on first use. Only "Start fresh on this phone"
+(warned first) or forgetting the server starts a phone app over under a
+new id; a reinstall is a new start. Every registration sends the claim key
+the app holds (`X-Domovoi-Claim-Key`). "This is not me" on a phone warns
+first, then clears everything the phone held for the person behind a
+blocking screen before anything is shown again; the phone keeps its device
+id and key. The same blocking refresh runs when the change comes from
+elsewhere (an admin's change seen at registration or in the house's
+`device_owner_changed` event, a shared-screen mark) and for "Start fresh".
+Any change of whose the phone is, except a first claim on a phone that was
+nobody's, also ends admin on the phone, the kept day grant included. Every
+way a person at the phone moves it away from its person ("not me", "it's
+someone else's instead", another person or nobody in Settings, "this is
+me" on someone else's phone) is warned the same way; a first claim is not.
+Chats kept only on the phone (the on-device assistant's) belong to the
+phone: when there are any, the warning also asks whether to keep them or
+delete them for good (Cancel calls the change off). Nothing deletes them on
+its own, and a change an admin makes leaves them as they are. Unlike
 the shared-screen flag or the device id, the key **is** a boundary between
 the house's devices.
 

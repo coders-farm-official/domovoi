@@ -70,6 +70,14 @@ internal data class ChatStats(
     val tts_ms: Double? = null,
     /** A lookup's permission card (part 5, W1): the reply is the card. */
     val lookup_card: com.domovoi.app.assistant.lookup.LookupCard? = null,
+    /** The reply asks a yes/no question (core-0104): Yes / No buttons under
+     *  it, while it is the newest message, and only with [expect_followup]
+     *  too (core-0106: a house turn that waits for the answer sets both). */
+    val yes_no: Boolean? = null,
+    val expect_followup: Boolean? = null,
+    /** A new chat's first reply with AI off (core-0103): its first line is
+     *  the AI-off notice already; shown as it is. */
+    val ai_off_notice: Boolean? = null,
 )
 
 /** What the details dialog knows about one message. [firstWordsMs] and

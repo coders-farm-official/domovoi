@@ -63,6 +63,8 @@ class ListsLiveTest {
     private fun app(base: String, events: MutableSharedFlow<WsEvent>): AppContainer {
         val prefs = allocateWithoutConstructor(Prefs::class.java)
         setField(prefs, "serverUrl", MutableStateFlow(base))
+        // rememberApi reads who the phone is (net/PersonScope.kt).
+        setField(prefs, "personScope", com.domovoi.app.net.PersonScope())
         setField(prefs, "listenerPersonId", MutableStateFlow<String?>(null))
         setField(prefs, "baseDeviceId", "android-test")
         setField(prefs, "deviceIds", emptyMap<String, String>())

@@ -135,12 +135,18 @@ internal class ServerDraftDoc(
     }
 
     override suspend fun file(version: Int, format: String): Pair<String, ByteArray> = withContext(Dispatchers.IO) {
+        // Who the phone is when it starts: an answer that lands after a
+        // change of person is the old one's, and is dropped (the caller
+        // writes nothing; net/PersonScope.kt).
+        val ticket = app.prefs.personScope.ticket()
         val req = Request.Builder().url(app.api.absolute("/api/chat/drafts/$id/export?version=$version&format=$format"))
             .header("X-Requested-With", "DomovoiApp").get().build()
         app.api.http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw java.io.IOException("the home server said ${resp.code}")
             val title = (cache?.title ?: "Draft").replace(Regex("[\\\\/:*?\"<>|]+"), " ").trim().ifEmpty { "Draft" }
-            "$title v$version.$format" to (resp.body?.bytes() ?: ByteArray(0))
+            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            if (!app.prefs.personScope.isCurrent(ticket)) throw com.domovoi.app.net.IdentityChangedException()
+            "$title v$version.$format" to bytes
         }
     }
 }

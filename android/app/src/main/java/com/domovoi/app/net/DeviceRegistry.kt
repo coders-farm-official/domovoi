@@ -137,7 +137,22 @@ fun rememberDeviceAnswer(book: ClaimBook, server: String, answer: JsonObject) {
     ownerAnswer(answer, book.deviceOwnerFor(server), book.claimKeyFor(server))?.let {
         book.rememberDeviceOwner(server, it.owner, it.claimKey)
     }
+    // A change away from a person ended the admin sign-in here (the
+    // server's `admin_ended`): the identity change already ends it on the
+    // phone, so this is the same forget, harmless twice. Its `refresh:
+    // "full"` needs nothing: the identity change runs the one blocking
+    // refresh (net/PersonScope.kt), never a second.
+    if (ownerChangeFlags(answer).adminEnded) AdminSessions.ownerChanged()
 }
+
+/** A claim collected from an approved request ([answer]: its device row
+ *  with the claim key, once), stored for [server] like a claim's answer,
+ *  under the registration's lock. */
+suspend fun storeCollectedClaim(book: ClaimBook, server: String, answer: JsonObject): DeviceOwner? =
+    registering.withLock {
+        rememberDeviceAnswer(book, server, answer)
+        book.deviceOwnerFor(server)
+    }
 
 /** What this phone is called when the OS gives no name of its own. Never
  *  its model (Build.MODEL and the like): a model is not what anyone calls
@@ -194,10 +209,12 @@ private val registering = Mutex()
  *  * `device_key` (just minted, answered once): kept, before anything else
  *    can register.
  *  * `device_key_ok: false` (the row has a key this phone didn't present:
- *    lost to a reinstall, cleared storage, a Keystore that forgot its key):
- *    this phone starts over at [server] under a NEW device id and registers
- *    again, once. Its old private chats stay there, for the admins.
- *  * `device_key_ok: true`: nothing changes.
+ *    lost to a reinstall, cleared storage, a Keystore that forgot its key;
+ *    or a claimed row with no key and no matching claim key): the id and
+ *    the key are KEPT and the phone says it needs an admin to reconnect it
+ *    to its chats ([DeviceKeyBook.setReconnectNeeded], core-0131). Only
+ *    "Start fresh on this phone" starts over ([startFreshAt]).
+ *  * `device_key_ok: true`: nothing changes (a reconnect note goes).
  *  * Neither (a server from before 1.5.0): the phone carries on keyless.
  *
  * Throws on a failure.
@@ -210,21 +227,85 @@ suspend fun registerWith(
     name: String,
     userAgent: String,
 ): DeviceRow = registering.withLock {
-    suspend fun post(deviceId: String): JsonObject =
-        api.post("/api/devices/register", registerPayload(deviceId, name, userAgent), onlyTo = server) as? JsonObject
-            ?: throw java.io.IOException("unexpected registration answer")
-    var obj = post(keys.deviceIdFor(server))
-    if (deviceKeyAnswer(obj) == DeviceKeyAnswer.Lost) {
-        // Not this phone's row any more: start over there, once. A second
-        // "lost" (an id that, against the odds, is another phone's) leaves
-        // the phone keyless until the next start.
-        obj = post(withContext(Dispatchers.IO) { keys.startOverAt(server) })
+    suspend fun post(deviceId: String, headers: Map<String, String> = emptyMap()): JsonObject =
+        api.post("/api/devices/register", registerPayload(deviceId, name, userAgent), headers = headers, onlyTo = server)
+            as? JsonObject ?: throw java.io.IOException("unexpected registration answer")
+    // The claim key this phone holds there goes with the registration
+    // (devices.py `_device_key`, pre-merge review M1): a row that says
+    // "this is me" but has no device key yet is given its first key only
+    // on a registration that presents it. Without it the answer is
+    // `device_key_ok: false`, and the phone would start over below under a
+    // new id, leaving that row's claim and private chats behind for good.
+    val obj = post(keys.deviceIdFor(server), registrationHeaders(book.claimKeyFor(server)))
+    // A device key that needs a yes (claim approval, 1.5.0): what the note
+    // asks for, the right ask or the admin's. Never a reason to start over.
+    val pending = keyPending(obj)
+    keys.setKeyPending(server, pending)
+    when (val key = deviceKeyAnswer(obj)) {
+        is DeviceKeyAnswer.Minted -> withContext(Dispatchers.IO) {
+            // Only into an empty place: a key held for this server is never
+            // replaced from a registration answer (the server mints one only
+            // for a row without one; owner decision, the server enforces it).
+            if (keys.deviceKeyFor(server) == null) keys.rememberDeviceKey(server, key.reveal())
+            keys.setReconnectNeeded(server, false)
+            // A key of its own now: an inactive one from an ask is no use.
+            if (keys.pendingDeviceKeyFor(server) != null) keys.rememberPendingDeviceKey(server, null, null)
+        }
+        DeviceKeyAnswer.Ok -> withContext(Dispatchers.IO) {
+            keys.setReconnectNeeded(server, false)
+            if (keys.pendingDeviceKeyFor(server) != null) keys.rememberPendingDeviceKey(server, null, null)
+        }
+        // The row's key is not the one this phone presented (or it holds a
+        // claim and no matching claim key came). The id and the key are
+        // KEPT (core-0131): starting over on its own would leave this
+        // phone's private chats behind for good. The phone says it needs an
+        // admin, and only the person's "Start fresh on this phone" starts
+        // over ([startFreshAt]). Not when the phone could not READ its keys:
+        // it presented none because the vault failed to open, not because
+        // the key is gone.
+        DeviceKeyAnswer.Lost -> if (!withContext(Dispatchers.IO) { keys.deviceKeysUnreadable() }) {
+            keys.setReconnectNeeded(server, true)
+        }
+        DeviceKeyAnswer.None -> {}
     }
-    val key = deviceKeyAnswer(obj)
-    if (key is DeviceKeyAnswer.Minted) withContext(Dispatchers.IO) { keys.rememberDeviceKey(server, key.reveal()) }
     rememberDeviceAnswer(book, server, obj)
     obj.decode()
 }
+
+/**
+ * "Start fresh on this phone" (core-0131), the person's own choice after
+ * the warning: this phone forgets its key at [server], takes a NEW device
+ * id there and registers under it. Its private chats there stay on the
+ * server, out of its reach. The only way the app starts over at a server
+ * it keeps (forgetting the server is the other). Throws on a failure of
+ * the registration.
+ */
+suspend fun startFreshAt(
+    api: ApiClient,
+    book: ClaimBook,
+    keys: DeviceKeyBook,
+    server: String,
+    name: String,
+    userAgent: String,
+): DeviceRow {
+    registering.withLock {
+        withContext(Dispatchers.IO) { keys.startOverAt(server) }
+        keys.setReconnectNeeded(server, false)
+    }
+    return registerWith(api, book, keys, server, name, userAgent)
+}
+
+/** [startFreshAt] for the active server. */
+suspend fun startFreshOnThisPhone(app: AppContainer): DeviceRow = startFreshAt(
+    app.api, app.prefs, app.prefs, app.prefs.serverUrl.value,
+    app.phoneName(), "Android ${Build.VERSION.RELEASE}; ${Build.MODEL}",
+)
+
+/** The registration's headers: the claim key held for its server, when
+ *  there is one (only what the interceptor lets through goes out: the
+ *  active server, once it proved itself). */
+fun registrationHeaders(claimKey: String?): Map<String, String> =
+    headerSafeClaimKey(claimKey)?.let { mapOf(CLAIM_KEY_HEADER to it) } ?: emptyMap()
 
 /**
  * The register body. No `owner_person_id`: left out, the server keeps the
@@ -251,8 +332,9 @@ fun registerPayload(deviceId: String, name: String, userAgent: String): JsonObje
 suspend fun renameDevice(app: AppContainer, name: String): DeviceRow {
     val server = app.prefs.serverUrl.value
     val answer = app.api.patch(
-        "/api/devices/${android.net.Uri.encode(app.prefs.deviceId)}",
+        "/api/devices/${android.net.Uri.encode(app.prefs.deviceIdFor(server))}",
         buildJsonObject { put("name", name) },
+        onlyTo = server,
     )
     (answer as? JsonObject)?.let { rememberDeviceAnswer(app.prefs, server, it) }
     return answer.decode()
@@ -276,27 +358,33 @@ suspend fun claimThisPhone(
     server: String,
     deviceId: String,
     personId: Long?,
-): DeviceOwner? {
+): DeviceOwner? = registering.withLock {
+    // Under the registration's lock: a registration answered just before
+    // the claim can't land after it and put the old owner back.
     val path = "/api/devices/${encodePathSegment(deviceId)}/person"
     val body = buildJsonObject { if (personId == null) put("person_id", JsonNull) else put("person_id", personId) }
     val answer = try {
         api.put(path, body, headers = claimHeaders(deviceId, book.claimKeyFor(server)), onlyTo = server)
     } catch (e: ApiException) {
-        if (claimRefusal(e.status, apiDetail(e)) == ClaimRefusal.CantProve) {
+        if (claimRefusal(e.status, apiDetail(e), refusalCode(e.body)) == ClaimRefusal.CantProve) {
             book.rememberDeviceOwner(server, book.deviceOwnerFor(server), null)
         }
         throw e
     }
     val obj = answer as? JsonObject ?: throw java.io.IOException("unexpected claim answer")
     rememberDeviceAnswer(book, server, obj)
-    return book.deviceOwnerFor(server)
+    book.deviceOwnerFor(server)
 }
 
 /** The server's refusals of a claim (the hand-off's table), by what the app
  *  does about each. */
 enum class ClaimRefusal {
-    /** Another phone or browser already has the person: an admin's yes. */
+    /** Another phone or browser already has the person: ask their devices
+     *  (claim approval) or an admin. */
     TakenByAnother,
+    /** This phone said "this is me" before claims had keys and can't prove
+     *  it yet: confirm its device key first (`claim_needs_approval`). */
+    NeedsApproval,
     /** The id in the path isn't this phone: a bug. */
     NotThisDevice,
     /** No claim key, or the wrong one: drop it, offer "this is me". */
@@ -308,8 +396,14 @@ enum class ClaimRefusal {
     Other,
 }
 
-fun claimRefusal(status: Int, detail: String?): ClaimRefusal {
+fun claimRefusal(status: Int, detail: String?, code: String? = null): ClaimRefusal {
     val d = detail.orEmpty()
+    // The house's `code` first (1.5.0); the words for an older one.
+    when (code) {
+        ClaimCodes.CLAIMED_ELSEWHERE -> return ClaimRefusal.TakenByAnother
+        ClaimCodes.NEEDS_APPROVAL -> return ClaimRefusal.NeedsApproval
+        ClaimCodes.SHARED_SCREEN -> return ClaimRefusal.SharedScreen
+    }
     return when {
         status == 409 -> ClaimRefusal.SharedScreen
         status == 404 -> ClaimRefusal.Gone
@@ -330,3 +424,103 @@ fun apiDetail(e: ApiException): String? = runCatching {
  *  never trust that on the way out). Pure, unlike android.net.Uri. */
 internal fun encodePathSegment(s: String): String =
     java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+// ─── The house says whose a device is changed ─────────────────────────────
+
+/** The realtime event the house sends, to EVERY socket, when a device's
+ *  person changes (an admin in the dashboard, another device's claim, a
+ *  collected approval): `{type, device_id, owner_person_id}`, the fields at
+ *  the TOP level of the message (null `owner_person_id`: released). */
+const val DEVICE_OWNER_CHANGED_EVENT = "device_owner_changed"
+
+/**
+ * Whether a state-socket message ([frame], the whole message) says THIS
+ * phone's person changed at the active server. [eventServer]: the server the
+ * socket that heard it was open to. Only a frame naming this phone's
+ * `device_id` counts; another device's, or one without the field, is not
+ * this phone's.
+ */
+fun ownerChangedForThisDevice(
+    type: String,
+    frame: kotlinx.serialization.json.JsonElement?,
+    eventServer: String,
+    activeServer: String,
+    deviceId: String,
+): Boolean {
+    if (type != DEVICE_OWNER_CHANGED_EVENT) return false
+    val active = com.domovoi.app.data.ServerCredentials.normalize(activeServer)
+    if (active.isBlank() || com.domovoi.app.data.ServerCredentials.normalize(eventServer) != active) return false
+    val obj = frame as? JsonObject ?: return false
+    val id = (obj["device_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull && it.isString }?.contentOrNull ?: return false
+    return id == deviceId
+}
+
+/**
+ * Whether a `device_owner_changed` frame names, as `owner_person_id`, the
+ * owner this phone already holds ([heldOwnerId], null for nobody): then it
+ * changes nothing here and no refresh runs (what was read is read again,
+ * nothing more). A frame without the field (or with something that is not
+ * a number or null) is not known to be the same, so it is not this.
+ */
+fun ownerFrameNamesHeldOwner(frame: kotlinx.serialization.json.JsonElement?, heldOwnerId: Long?): Boolean {
+    val obj = frame as? JsonObject ?: return false
+    if ("owner_person_id" !in obj) return false
+    val named = when (val v = obj["owner_person_id"]) {
+        null, is JsonNull -> null
+        is JsonPrimitive -> if (v.isString) return false else v.longOrNull ?: return false
+        else -> return false
+    }
+    return named == heldOwnerId
+}
+
+/**
+ * `device_owner_changed` frames for this phone while a claim made here is
+ * in flight. The claim's own answer says whose the phone is when it is
+ * taken; when the claim is REFUSED, a frame heard meanwhile was someone
+ * else's change (an admin's, another device's claim), so it is asked
+ * about then ([claimEnded] true). Outside a claim a frame is acted on at
+ * once ([frame] true).
+ */
+class OwnerFrames {
+    private var claims = 0
+    private var heard = false
+
+    @Synchronized
+    fun claimStarted() {
+        claims++
+    }
+
+    /** A frame for this phone that says something changed: true to ask
+     *  now, false when it waits for the claim in flight. */
+    @Synchronized
+    fun frame(): Boolean {
+        if (claims == 0) return true
+        heard = true
+        return false
+    }
+
+    /** The claim ended; [refused] when the server said no (or it failed).
+     *  True when a frame heard during it should be asked about now. */
+    @Synchronized
+    fun claimEnded(refused: Boolean): Boolean {
+        if (claims > 0) claims--
+        val ask = refused && heard
+        if (claims == 0 || ask) heard = false
+        return ask
+    }
+}
+
+/** The waits between tries when the house said whose this phone is
+ *  changed and the registration that asks failed (offline for a moment). */
+val OWNER_ASK_RETRY_MS: List<Long> = listOf(2_000L, 5_000L, 15_000L)
+
+/** Run [attempt] until it says true, waiting [waits] between tries (one
+ *  try, plus one per wait). True when one succeeded. */
+suspend fun withRetries(waits: List<Long>, attempt: suspend () -> Boolean): Boolean {
+    if (runCatching { attempt() }.getOrDefault(false)) return true
+    for (w in waits) {
+        kotlinx.coroutines.delay(w)
+        if (runCatching { attempt() }.getOrDefault(false)) return true
+    }
+    return false
+}

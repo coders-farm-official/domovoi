@@ -197,4 +197,16 @@ public enum ChatStrings {
     public static let shareHeader = "Chat with Domovoi on the home server"
     public static let shareYou = "You"
     public static let shareDomovoi = "Domovoi"
+
+    // MARK: - AI off and yes/no (1.5.0, core-0103/0104)
+
+    /// At the top of every chat while the house's AI is off, when the house
+    /// didn't send its own (`ai_off_notice`). Shared with Android.
+    public static let aiOffNotice =
+        "AI is off on this house, so I can only do house commands, like timers, music and announcements."
+    /// Under a reply that asks a yes/no question, and what each sends.
+    public static let yes = "Yes"
+    public static let no = "No"
+    public static let yesReply = "yes"
+    public static let noReply = "no"
 }

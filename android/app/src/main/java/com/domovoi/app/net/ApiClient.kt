@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -174,6 +175,9 @@ fun housePlayErrorText(e: Throwable, room: String? = null): String = when {
 fun playFailedText(room: String? = null): String =
     room?.trim()?.takeIf { it.isNotEmpty() }?.let { "Couldn't play that in $it." } ?: "Couldn't play that here. Try again."
 
+/** What a read dropped by a change of identity says ([failureText]). */
+const val IDENTITY_CHANGED_TEXT = "This phone's sign-in changed. Reading again."
+
 /**
  * Toast text for a failed mutation (CONVENTIONS rule 4). A non-2xx response is
  * the backend's fault, not the network's, so it shows the house's own
@@ -198,6 +202,9 @@ fun failureText(action: String, e: Throwable): String {
         // asking us to wait, and an address that has not proved it is the
         // Domovoi we paired with, each say so in their own message (found
         // 2026-10-29 while porting this layer to iOS).
+        // A read dropped because who the phone is changed while it loaded
+        // (net/PersonScope.kt): not a failure, the screen reads again.
+        e is IdentityChangedException -> IDENTITY_CHANGED_TEXT
         e is TokenThrottledException -> "$action failed: ${detail ?: "waiting before the next try"}"
         e is ServerIdentityException -> "$action failed: ${detail ?: "the server has not proved who it is"}"
         e is IOException -> "$action failed (offline?)"
@@ -228,6 +235,11 @@ class ApiClient(
      *  the interceptor puts the one the active server issued on its key
      *  routes. Absent: no key goes anywhere (the tests' default). */
     private val deviceKeyForServer: (String) -> String? = { null },
+    /** Who the requests are made as, as a generation (Prefs.personScope,
+     *  net/PersonScope.kt): a GET whose answer lands after it moved is
+     *  dropped ([IdentityChangedException]). Absent: it never moves (the
+     *  tests' default). */
+    private val identityGeneration: () -> Long = { 0L },
 ) {
     /** Production wiring: the base URL, the household device token and the
      *  device key all follow the saved preferences for the active server. */
@@ -235,6 +247,7 @@ class ApiClient(
         this(
             { prefs.serverUrl.value }, { prefs.deviceToken.value }, gate, { prefs.tokenForServer(it) }, health,
             { prefs.deviceKeyFor(it) },
+            { prefs.personScope.generation.value },
         )
 
     private val tokenFor: (String) -> String? = tokenForServer ?: { deviceTokenProvider() }
@@ -368,9 +381,12 @@ class ApiClient(
         }
     }
 
-    fun absolute(path: String): String {
+    fun absolute(path: String): String = absolute(path, baseUrl)
+
+    /** [path] against [base], a server address the caller already read. */
+    private fun absolute(path: String, base: String): String {
         if (path.startsWith("http://") || path.startsWith("https://")) return path
-        return baseUrl + path
+        return base + path
     }
 
     /** Short-fused copy of [http] for [answers]: same interceptors, but a
@@ -436,12 +452,29 @@ class ApiClient(
         trackPairing: Boolean = true,
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
+        /** False for a GET whose answer must reach its caller whatever
+         *  happened meanwhile: a claim request's collecting read carries a
+         *  claim key ONCE (net/ClaimApproval.kt), and the change it makes
+         *  is itself the identity change. */
+        dropIfIdentityChanged: Boolean = true,
     ): String =
         withContext(Dispatchers.IO) {
-            // The base is read ONCE: the check below and the URL built from
-            // it name the same server even if the app moves meanwhile.
+            // The server read ONCE: the onlyTo check and the URL are built from
+            // the same value, so a switch between them can't send the call
+            // (and its headers) to a server it was not meant for (R7-APP-10).
             val base = baseUrl
             if (base.isBlank()) throw IOException("no server configured")
+            // Who this read is made as: an answer that lands after a claim,
+            // "not me", a switch or an unpair is the old identity's, and is
+            // never handed to the new one (net/PersonScope.kt). Writes keep
+            // their answer: the caller has to know a change landed.
+            val asIdentity = identityGeneration()
+            // The token "forget the token" just dropped, for its goodbye
+            // calls only (net/DeviceAuth.kt PartingToken).
+            val parting = currentCoroutineContext()[PartingToken]
+            // The inactive key of a `device_key` claim request, for that
+            // request's own calls only (net/ClaimApproval.kt).
+            val pendingKey = currentCoroutineContext()[PendingDeviceKey]
             if (onlyTo != null && onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
@@ -452,13 +485,15 @@ class ApiClient(
                 throw IOException("an admin call goes only to this server's own paths")
             }
             val req = Request.Builder()
-                .url(if (path.startsWith("http://") || path.startsWith("https://")) path else base + path)
+                .url(absolute(path, base))
                 // Makes every call a preflighted one: a multipart or body-less
                 // POST would otherwise be a CORS simple request the server
                 // can't refuse before the side effect lands (WEB-6). The
                 // dashboard sends the same header.
                 .header("X-Requested-With", "DomovoiApp")
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .apply { if (parting != null) tag(PartingToken::class.java, parting) }
+                .apply { if (pendingKey != null) tag(PendingDeviceKey::class.java, pendingKey) }
                 .method(method, body)
                 .build()
             http.newCall(req).await().use { resp ->
@@ -473,6 +508,9 @@ class ApiClient(
                     )
                 }
                 if (trackPairing && _pairingRequired.value) _pairingRequired.value = false
+                if (method == "GET" && dropIfIdentityChanged && identityGeneration() != asIdentity) {
+                    throw IdentityChangedException()
+                }
                 text
             }
         }

@@ -115,26 +115,16 @@ struct ChatConversationView: View {
             // name, the place and the internet switch go with the scroll
             // (``chromeScrolls``) and the chevron does not: see ``exitRow``.
             if chromeScrolls { exitRow } else { chrome }
-            if let note = chat.aiOffNote {
-                // **In place of the whole conversation**, which is what
-                // ``ChatModel/aiOffNote`` is for: the household's AI switch
-                // thrown while this screen was already open. The route's own
-                // check (``Route/unavailableNote(_:)``) is what covers a house
-                // whose AI was already off when Chat was opened, and there is
-                // deliberately no second check here.
-                //
-                // No composer at all, rather than a disabled one: a message
-                // box that cannot send is the thing [[no-misleading-controls]]
-                // is about.
-                aiOff(note)
-            } else {
-                transcript
-                // Every live and interrupted long-document job of this
-                // thread, under the transcript and above the composer
-                // (`ChatScreen.kt:1036`).
-                if let more { ChatMoreJobCardsView(more: more) }
-                composer
-            }
+            // AI off on the house (1.5.0, core-0103): said at the top of
+            // every chat, and the chat goes on: typed chat still runs house
+            // commands, and the model-only controls are gone.
+            if let notice = chat.aiOffNotice { ChatAiOffNotice(text: notice) }
+            transcript
+            // Every live and interrupted long-document job of this thread,
+            // under the transcript and above the composer
+            // (`ChatScreen.kt:1036`).
+            if let more { ChatMoreJobCardsView(more: more) }
+            composer
         }
     }
 
@@ -413,7 +403,7 @@ struct ChatConversationView: View {
     /// name, the place and the internet switch go with the scroll
     /// (``scrollingChrome``).
     private var chromeScrolls: Bool {
-        dynamicTypeSize.isAccessibilitySize && chat.aiOffNote == nil
+        dynamicTypeSize.isAccessibilitySize
     }
 
     /// The title row with the place, the per-thread internet switch, and the
@@ -482,7 +472,7 @@ struct ChatConversationView: View {
     /// then stops at is one this app can answer.
     @ViewBuilder private var internetSwitch: some View {
         // The switch is a write (1.5.0): not in a chat this phone reads only.
-        if let more, chat.openThread != nil, chat.openWritable {
+        if let more, chat.openThread != nil, chat.openWritable, chat.modelControlsOffered {
             ChatMoreInternetChipView(more: more)
                 .padding(.horizontal, 12)
         }
@@ -598,21 +588,6 @@ struct ChatConversationView: View {
             .foregroundStyle(Color.brandInk)
             .accessibilityLabel(ChatStrings.actionShare)
         }
-    }
-
-    private func aiOff(_ note: (title: String, detail: String)) -> some View {
-        VStack(spacing: 8) {
-            Text(note.title)
-                .font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(note.detail)
-                .font(.footnote)
-                .foregroundStyle(Color.fgMuted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - the messages
@@ -1052,7 +1027,7 @@ struct ChatConversationView: View {
     /// Whether the paperclip is drawn: a home-server chat whose house said
     /// it can watch a video (``ChatVideoRules/offered(_:)``).
     private var videoOffered: Bool {
-        video != nil && ChatVideoRules.offered(chat.models.data)
+        video != nil && chat.modelControlsOffered && ChatVideoRules.offered(chat.models.data)
     }
 
     @ViewBuilder
@@ -1368,10 +1343,12 @@ struct ChatBubbleView: View {
                 }
                 attribution
                 failure
+                awayLookupLine
                 ChatMoreRowBottom(
                     message: message, more: more, isLastRow: isLastRow, actions: actions
                 )
                 videoChips
+                yesNo
             }
             .padding(10)
             .background(
@@ -1381,6 +1358,35 @@ struct ChatBubbleView: View {
             if !mine { Spacer(minLength: 32) }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    /// A "May I look this up online?" card away from home (core-0099): its
+    /// words, and this line in place of its buttons, which away chat can't
+    /// answer in 1.5.0.
+    @ViewBuilder
+    private var awayLookupLine: some View {
+        if !mine, chat.onAway, message.stats?.hasLookupCard == true {
+            Text(AwayStrings.lookupAtHome)
+                .font(.caption)
+                .foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Yes / No under a reply that asks a yes/no question (core-0104),
+    /// while it is the newest message; each sends its word as the reply.
+    @ViewBuilder
+    private var yesNo: some View {
+        if chat.offersYesNo(message) {
+            HStack(spacing: 8) {
+                Button(ChatStrings.yes) { chat.answerYesNo(true) }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                Button(ChatStrings.no) { chat.answerYesNo(false) }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+            }
+        }
     }
 
     /// Under the person's own message, as the job's `message_id` says
@@ -1465,5 +1471,22 @@ struct ChatBubbleView: View {
         guard view.code == ChatErrors.visionModelMissing, message.model == nil,
               let refusal = chat.visionRefusal else { return view.text }
         return refusal
+    }
+}
+
+/// "AI is off on this house, …" at the top of every chat while the house's
+/// AI is off (1.5.0, core-0103): the house's own sentence when it sent one.
+struct ChatAiOffNotice: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(Color.fgMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.fgMuted.opacity(0.08))
     }
 }

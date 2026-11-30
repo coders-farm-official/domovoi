@@ -184,12 +184,17 @@ object CalendarShare {
      * Before the phone forgets the ACTIVE server or drops its token: delete
      * the house's copy while the token still works, then forget the entry.
      * False when the house still has this phone's calendars ([LEFT_ON_HOUSE]).
-     * Call it BEFORE the token goes.
+     * Call it BEFORE the token goes, or right after inside its
+     * [com.domovoi.app.net.PartingToken].
      */
     suspend fun withdraw(context: Context, app: AppContainer): Boolean {
         val server = ServerCredentials.normalize(app.prefs.serverUrl.value)
         if (server.isBlank()) return true
-        val ok = if (HouseholdLock.roomModeActive || app.prefs.tokenForServer(server) == null) {
+        // "Forget the token" drops the token first and withdraws with the one
+        // it dropped (net/DeviceAuth.kt PartingToken).
+        val parting = kotlinx.coroutines.currentCoroutineContext()[com.domovoi.app.net.PartingToken]
+            ?.takeIf { ServerCredentials.normalize(it.server) == server }
+        val ok = if (HouseholdLock.roomModeActive || (app.prefs.tokenForServer(server) == null && parting == null)) {
             // No token to send it with: whatever the house has stays.
             val had = ShareRules.mayHoldCopy(store(context).get(server))
             store(context).forget(server)

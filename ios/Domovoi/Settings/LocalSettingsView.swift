@@ -59,6 +59,11 @@ struct LocalSettingsView: View {
                     PanelCard(title: ShellStrings.aboutThisApp, sub: systemSettingsVersionLine()) {
                         EmptyView()
                     }
+                    // Away with chat from away on: it can be turned off from
+                    // here (`away.leave`, 1.5.0).
+                    if awayIsAway(model.screen) && model.away.enrolled {
+                        AwayChatSettingsCard(model: model)
+                    }
                     SystemSettingsProblemsCard(model: model)
                     SystemSettingsPrivacyCard()
                     SystemSettingsLicencesCard()

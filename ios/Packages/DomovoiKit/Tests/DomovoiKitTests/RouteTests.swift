@@ -237,47 +237,31 @@ final class RouteTests: XCTestCase {
     private let aiOff = Capabilities(features: [featureAI: false])
     private let aiOn = Capabilities(features: [featureAI: true])
 
-    /// `chatStaysWhileOnePlaceWorks` + `theServersChatFollowsItsAiSwitch`
-    func testChatStaysWhileOnePlaceCanChat() {
+    /// Chat stays whatever the house's AI switch says (1.5.0, core-0100):
+    /// with AI off, typed chat still runs house commands, and the chat
+    /// screen says AI is off at the top (``ChatModel/aiOffNotice``).
+    func testChatStaysWithTheHousesAiOff() {
         XCTAssertTrue(Capabilities.empty.aiEnabled, "a server that says nothing counts as on")
         XCTAssertTrue(aiOn.aiEnabled)
         XCTAssertFalse(aiOff.aiEnabled)
         XCTAssertTrue(chatAvailable(aiOff, phoneCanChat: true))
-        XCTAssertFalse(chatAvailable(aiOff, phoneCanChat: false))
+        XCTAssertTrue(chatAvailable(aiOff, phoneCanChat: false))
         XCTAssertTrue(chatAvailable(aiOn, phoneCanChat: false))
-
-        // With an engine on the phone, Chat stays for the phone's own chats.
-        XCTAssertTrue(Route.chat.visibleWith(seen(aiOff, phoneCanChat: true)))
-        // Without one, Chat is on no launcher at all.
-        XCTAssertFalse(Route.chat.visibleWith(seen(aiOff, phoneCanChat: false)))
-        XCTAssertTrue(Route.chat.visibleWith(seen(.empty, phoneCanChat: false)))
-        XCTAssertTrue(Route.chat.visibleWith(seen(aiOn, phoneCanChat: false)))
-
-        // `features.chat` is the voice open-mic mode, not this switch.
-        XCTAssertTrue(Route.chat.visibleWith(seen(Capabilities(features: ["chat": false]))))
-
-        // Every other screen is as it was; plugin gates still apply on top.
-        for route in Route.allCases where route != .chat {
-            XCTAssertEqual(
-                route.visibleWith(seen(.empty)),
-                route.visibleWith(seen(aiOff)),
-                route.name
-            )
+        for caps in [aiOff, aiOn, Capabilities.empty, Capabilities(features: ["chat": false])] {
+            XCTAssertTrue(Route.chat.visibleWith(seen(caps, phoneCanChat: false)))
         }
-        let radioAiOff = Capabilities(
-            plugins: [OurPlugins.radio],
-            features: [featureAI: false]
-        )
+        // Every screen is as it was; plugin gates still apply on top.
+        for route in Route.allCases {
+            XCTAssertEqual(route.visibleWith(seen(.empty)), route.visibleWith(seen(aiOff)), route.name)
+        }
+        let radioAiOff = Capabilities(plugins: [OurPlugins.radio], features: [featureAI: false])
         XCTAssertTrue(Route.stations.visibleWith(seen(radioAiOff)))
-        XCTAssertFalse(Route.chat.visibleWith(seen(radioAiOff)))
-
-        // Off every launcher: the sidebar list, Home's grid, the bar.
+        XCTAssertTrue(Route.chat.visibleWith(seen(radioAiOff)))
+        // On every launcher: the sidebar list, Home's grid, the bar.
         let off = seen(aiOff)
-        XCTAssertFalse(sidebarSections(off).workspace.contains(.chat))
-        XCTAssertFalse(everythingTiles(off, bar: [.home]).contains(.chat))
-        XCTAssertTrue(everythingTiles(seen(aiOn), bar: [.home]).contains(.chat))
-        XCTAssertEqual([.home, .music, .videos], PhoneBar.routes(saved: nil, visibility: off))
-        // Home, where the shell lands when a route stops existing, stays.
+        XCTAssertTrue(sidebarSections(off).workspace.contains(.chat))
+        XCTAssertEqual(everythingTiles(off, bar: [.home]), everythingTiles(seen(aiOn), bar: [.home]))
+        XCTAssertEqual(PhoneBar.routes(saved: nil, visibility: off), PhoneBar.routes(saved: nil, visibility: seen(aiOn)))
         XCTAssertTrue(startRoute.visibleWith(off))
     }
 

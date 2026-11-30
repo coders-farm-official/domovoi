@@ -139,16 +139,17 @@ final class ShellNavigationTests: XCTestCase {
         XCTAssertTrue(sidebarSections(seen(.empty, shared: false)).workspace.contains(.news))
     }
 
-    /// Chat with the server's AI off and no engine on the phone is the same
-    /// case, and it **does** fall home: there is nowhere for a chat to run.
-    func testChatFallsHomeWhenTheServersAiGoesOffAndThePhoneCannotChat() {
+    /// Chat with the server's AI off stays where it is (1.5.0, core-0100):
+    /// typed chat still runs house commands, so there is still somewhere for
+    /// a chat to run, with or without an engine on the phone.
+    func testChatStaysWhenTheServersAiGoesOff() {
         let aiOff = Capabilities(features: [featureAI: false])
         var state = NavigationState()
         state.go(.chat)
         XCTAssertFalse(state.capabilitiesChanged(seen(aiOff, phoneCanChat: true)))
-        XCTAssertEqual(.chat, state.route, "the phone's own chats are still somewhere to chat")
-        XCTAssertTrue(state.capabilitiesChanged(seen(aiOff, phoneCanChat: false)))
-        XCTAssertEqual(startRoute, state.route)
+        XCTAssertEqual(.chat, state.route)
+        XCTAssertFalse(state.capabilitiesChanged(seen(aiOff, phoneCanChat: false)))
+        XCTAssertEqual(.chat, state.route, "the house's chat still runs house commands")
     }
 
     /// Only the allow-list's three names navigate anywhere, and Containers —

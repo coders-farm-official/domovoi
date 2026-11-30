@@ -237,7 +237,7 @@ internal fun BookPage(
                                 // Admin held here: the session, no password.
                                 if (adminHeld) removeNeedsPassword = false
                                 else scope.launch {
-                                    removeNeedsPassword = runCatching { ServerRemove(app.api, IdentityAdmission.of(app.identity)).needsPassword() }.getOrDefault(true)
+                                    removeNeedsPassword = runCatching { ServerRemove(app.api, IdentityAdmission.of(app.identity)) { app.prefs.deviceId }.needsPassword() }.getOrDefault(true)
                                 }
                             },
                             modifier = Modifier.padding(top = 16.dp),
@@ -317,7 +317,7 @@ internal fun BookPage(
                         )
                     }
                 } else {
-                    ServerRemove(app.api, IdentityAdmission.of(app.identity)).remove(path, book.is_folder, password)
+                    ServerRemove(app.api, IdentityAdmission.of(app.identity)) { app.prefs.deviceId }.remove(path, book.is_folder, password)
                 }
                 when (val r = outcome) {
                     is RemoveOutcome.Removed -> {

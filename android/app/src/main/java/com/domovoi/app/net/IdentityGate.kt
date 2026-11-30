@@ -315,7 +315,9 @@ class IdentityGate(
         fun httpProbe(client: OkHttpClient, base: HttpUrl, challenge: String): String? {
             val url = base.newBuilder().encodedPath("/api/health").setQueryParameter("challenge", challenge).build()
             return client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                // Bounded: whoever answers at the saved address is not
+                // trusted yet (R7-APP3-3).
+                if (resp.isSuccessful) Discovery.boundedBody(resp) else null
             }
         }
     }

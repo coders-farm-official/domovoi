@@ -191,6 +191,8 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
     }
 
     LaunchedEffect(live, tick) { if (live) load(viaAct = false) }
+    // The admin sign-in ended (R7-APP3-8): what it read goes off screen.
+    LaunchedEffect(live) { if (!live) { requests = null; blocked = emptyList() } }
 
     // Save a copy: the file is fetched first (Face/fingerprint when needed),
     // then Android's picker asks where it goes; nothing is written until a

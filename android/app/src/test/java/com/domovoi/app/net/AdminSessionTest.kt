@@ -382,8 +382,60 @@ class AdminSessionTest {
         for (path in listOf("/api/auth/phone-grant", "/api/auth/phone-grant/exchange", "/api/auth/phone-grant/revoke")) {
             assertEquals(path, DEVICE_KEY, seen.last { it.path == path }.getHeader("X-Domovoi-Device-Key"))
         }
-        // The password sign-in is not one of its routes.
-        assertNull(seen.last { it.path == "/api/auth/login" }.getHeader("X-Domovoi-Device-Key"))
+        // The password sign-in carries it too (core-0189): its session is
+        // bound to the device the key proves, and names it.
+        val login = seen.last { it.path == "/api/auth/login" }
+        assertEquals(DEVICE_KEY, login.getHeader("X-Domovoi-Device-Key"))
+        assertEquals("android-test", DomovoiJson.parseToJsonElement(loginBody).jsonObject["device_id"]!!.jsonPrimitive.content)
+    }
+
+    // ---- admin sessions bound to the device (core-0189) --------------------
+
+    @Test fun anOwnerChangeSignsOutAndTheServersRefusalReadsAsThat() = runBlocking {
+        val s = keeping(keyedApi)
+        assertEquals(AdminSession.SignIn.Ok, s.signIn("right-password", "phone"))
+        // The phone stops being someone's: the server revokes every session
+        // bound to it; the phone signs out here at once.
+        AdminSessions.register(s)
+        AdminSessions.ownerChanged()
+        assertFalse(s.signedIn)
+        assertEquals(AdminSession.State.SignedOut, s.state.value)
+        try {
+            restart(s)
+            org.junit.Assert.fail("signed out")
+        } catch (e: AdminSession.NotSignedIn) {
+            // no error banner: the screens treat this as signed out
+        }
+    }
+
+    @Test fun aRefusalInFlightAcrossAnOwnerChangeIsSignedOutNotAnError() = runBlocking {
+        val s = keeping(keyedApi)
+        s.signIn("right-password", "phone")
+        sessionLive = false
+        // The call was on its way when the owner changed; the server answers
+        // 401 for the revoked session.
+        val out = runCatching {
+            s.call { headers, srv ->
+                s.ownerChanged()
+                api.post("/api/satellites/kitchen/restart", null, headers, onlyTo = srv)
+            }
+        }.exceptionOrNull()
+        assertTrue(out.toString(), out is AdminSession.NotSignedIn)
+        // Long after, a 401 is the plain refusal again (the screens show it).
+        s.signIn("right-password", "phone")
+        clock += AdminSession.OWNER_END_GRACE_MS + 1
+        val later = runCatching { restart(s) }.exceptionOrNull()
+        assertTrue(later.toString(), later is ApiException)
+    }
+
+    @Test fun theSignInNamesOnlyAnIdTheServerTakes() {
+        assertEquals("android-1a2b", signInDeviceId("android-1a2b"))
+        assertEquals("ios-1.2:3_4", signInDeviceId(" ios-1.2:3_4 "))
+        assertNull(signInDeviceId(""))
+        assertNull(signInDeviceId("ab"))
+        assertNull(signInDeviceId("a/b/c"))
+        assertNull(signInDeviceId("x".repeat(65)))
+        assertNull(signInDeviceId(null))
     }
 
     @Test fun aMissingKeyOnIssueIsSaidInPlainWords() = runBlocking {

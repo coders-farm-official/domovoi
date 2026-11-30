@@ -19,7 +19,10 @@ Three, one per thing a release ships that carries other people's code:
              ``scripts/release/sbom-android.init.gradle``: each Maven
              component, the SHA-256 of its file, its dependencies), plus the
              speech library built from source
-             (``android/native/sherpa-onnx``).
+             (``android/native/sherpa-onnx``) and away chat's Tor
+             (``libdomovoi_tor.so``: Arti, built from ``native/domovoi-tor``,
+             with every crate inside it and its licence, from the notice the
+             app carries).
 
 Run from anywhere; paths are the repository's::
 
@@ -66,6 +69,11 @@ VENDOR = "web/static/vendor"
 #: The ABIs of the release APKs (release.yml builds -Pdomovoi.abis=arm64-v8a,armeabi-v7a).
 RELEASE_ABIS = ("arm64-v8a", "armeabi-v7a")
 SHERPA = "android/native/sherpa-onnx"
+#: Away chat's Tor: the hashes and BUILD-INFO of the published libraries, and
+#: the notice that lists every crate built into them (third_party_licences.py).
+TOR = "android/native/domovoi-tor"
+TOR_NOTICE = "android/licences/domovoi-tor/THIRD-PARTY-LICENSES.txt"
+TOR_RELEASES = "https://github.com/coders-farm-official/domovoi-models/releases/tag"
 
 #: The dashboard's vendored libraries. ``files`` are globs under
 #: web/static/vendor/ (every shipped .js and .css must match one entry: the
@@ -415,6 +423,83 @@ def sherpa_component(repo: Path) -> dict[str, Any]:
     }
 
 
+def _sums(path: Path) -> dict[str, str]:
+    """A ``SHA256SUMS`` file: name -> hash (``#`` lines are comments)."""
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            sha, name = line.split("  ", 1)
+            out[name.strip()] = sha.strip()
+    return out
+
+
+def cargo_licence(expr: str) -> str:
+    """A crate's declared licence as SPDX: the old ``MIT/Apache-2.0``
+    spelling Cargo still accepts means ``MIT OR Apache-2.0``."""
+    return re.sub(r"\s*/\s*", " OR ", expr.strip())
+
+
+def tor_crates(text: str) -> list[dict[str, str]]:
+    """The crate table of native/domovoi-tor/third_party_licences.py's
+    notice: ``<n> crates (...):``, a blank line, then one
+    ``<name> <version>   <licence>`` row per crate up to the next blank line."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    start = next((i for i, line in enumerate(lines) if re.fullmatch(r"\d+ crates \(.*\):", line.strip())), None)
+    if start is None:
+        raise Refused(f"{TOR_NOTICE} has no '<n> crates (...):' line")
+    out = []
+    for line in lines[start + 2:]:
+        if not line.strip():
+            break
+        m = re.fullmatch(r"(\S+) (\S+)\s+(\S.*)", line.rstrip())
+        if not m or m.group(3).strip() == "?":
+            raise Refused(f"{TOR_NOTICE}: a crate row this script can't read (or with no licence): {line!r}")
+        out.append({"name": m.group(1), "version": m.group(2), "license": cargo_licence(m.group(3))})
+    want = int(lines[start].split()[0])
+    if len(out) != want:
+        raise Refused(f"{TOR_NOTICE} says {want} crates but lists {len(out)}")
+    return out
+
+
+def tor_component(repo: Path) -> dict[str, Any]:
+    """Away chat's Tor (not a Maven dependency): libdomovoi_tor.so, Arti
+    built from the repository's native/domovoi-tor crate and published on
+    domovoi-models; the files the release APKs carry, and every crate
+    inside them with its licence."""
+    d = repo / TOR
+    info = (d / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    m = re.search(r"^arti-client: (\S+)\s*$", info, re.M)
+    if not m:
+        raise Refused(f"{TOR}/BUILD-INFO.txt has no 'arti-client: <version>' line")
+    arti = m.group(1)
+    sums = _sums(d / "SHA256SUMS")
+    files = []
+    for abi in RELEASE_ABIS:
+        name = f"jniLibs/{abi}/libdomovoi_tor.so"
+        if name not in sums:
+            raise Refused(f"{TOR}/SHA256SUMS has no {name}")
+        files.append({"type": "file", "bom-ref": f"file:{TOR}/{name}", "name": f"{TOR}/{name}",
+                      "hashes": [{"alg": "SHA-256", "content": sums[name]}]})
+    crates = []
+    for c in tor_crates((repo / TOR_NOTICE).read_text(encoding="utf-8")):
+        purl = f"pkg:cargo/{quote(c['name'], safe='')}@{quote(c['version'], safe='')}"
+        crates.append({"type": "library", "bom-ref": f"domovoi-tor/{purl}", "name": c["name"],
+                       "version": c["version"], "purl": purl, "licenses": license_choice(c["license"])})
+    crate = tomllib.loads((repo / "native" / "domovoi-tor" / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+    release = f"domovoi-tor-arti-{arti}"
+    return {
+        "type": "library", "bom-ref": "domovoi-tor", "name": crate["name"], "version": crate["version"],
+        "licenses": license_choice(crate["license"]),
+        "description": f"Away chat's Tor: Arti (arti-client {arti}) built from native/domovoi-tor by its "
+                       f"build-android.sh, published as the domovoi-models release {release}; the app's build "
+                       f"downloads it and holds each file to {TOR}/SHA256SUMS. BUILD-INFO.txt there names the "
+                       f"toolchain, and {TOR_NOTICE} every crate's licence text",
+        "externalReferences": [{"type": "distribution", "url": f"{TOR_RELEASES}/{release}"},
+                               {"type": "vcs", "url": f"{REPO_URL}/tree/main/native/domovoi-tor"}],
+        "components": files + crates,
+    }
+
+
 def android_bom(repo: Path, tag: str, gradle_deps: Path, now: datetime.datetime | None = None) -> dict[str, Any]:
     doc = json.loads(gradle_deps.read_text(encoding="utf-8"))
     if doc.get("format") != 1 or doc.get("configuration") != "releaseRuntimeClasspath":
@@ -438,6 +523,8 @@ def android_bom(repo: Path, tag: str, gradle_deps: Path, now: datetime.datetime 
         components.append(comp)
     sherpa = sherpa_component(repo)
     components.append(sherpa)
+    tor = tor_component(repo)
+    components.append(tor)
     name, code = app_version(repo)
     root = {
         "type": "application", "bom-ref": "com.domovoi.app", "name": "com.domovoi.app", "version": name,
@@ -457,11 +544,13 @@ def android_bom(repo: Path, tag: str, gradle_deps: Path, now: datetime.datetime 
             out.append(key_ref[k])
         return sorted(set(out))
 
-    deps = [{"ref": "com.domovoi.app", "dependsOn": sorted({*refs(doc.get("roots") or [], "the app"), sherpa["bom-ref"]})}]
+    deps = [{"ref": "com.domovoi.app",
+             "dependsOn": sorted({*refs(doc.get("roots") or [], "the app"), sherpa["bom-ref"], tor["bom-ref"]})}]
     for c in sorted(comps, key=lambda c: (c["group"], c["module"], c["version"])):
         k = f"{c['group']}:{c['module']}:{c['version']}"
         deps.append({"ref": key_ref[k], "dependsOn": refs(c.get("dependencies") or [], k)})
     deps.append({"ref": sherpa["bom-ref"], "dependsOn": []})
+    deps.append({"ref": tor["bom-ref"], "dependsOn": []})
     return bom(root, components, deps, repo=repo, now=now)
 
 

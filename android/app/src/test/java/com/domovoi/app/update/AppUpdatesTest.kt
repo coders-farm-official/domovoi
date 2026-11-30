@@ -53,6 +53,7 @@ class AppUpdatesTest {
         val offer = AppUpdates.offer(api, base, now = { clock })!!
         assertEquals("/api/devices/android-app", server.takeRequest().path)
         assertEquals("http://192.168.1.20:6370/join", offer.joinUrl)
+        assertEquals("the server asked, not the answer's word", base, offer.server)
         assertEquals(OfferedRelease("1.0.1", 26110101, "ab".repeat(32)), offer.release)
         assertEquals(listOf(true, false), offer.apks.map { it.ready })
 
