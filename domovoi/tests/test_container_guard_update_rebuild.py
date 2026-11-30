@@ -269,6 +269,95 @@ async def test_an_update_built_from_the_verified_copy_is_taken_on_quietly(guard_
     assert "flagged" not in (guard.mpd_note or "")
 
 
+# ─── the first update into 1.5.0: a calm notice, not an amber incident ────
+#
+# That run is driven by the update verifier installed before it, whose
+# verified copy didn't hold Dockerfile.mpd yet: rebuild-mpd read the
+# checkout and its record has no "input". The record names the image and
+# the commit the core now runs, so it is the update's routine build.
+
+def test_a_routine_update_build_is_the_record_s_image_for_the_running_commit(records, monkeypatch) -> None:
+    write_update_record(records["update"])
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+    assert cg_engine.routine_update_build(NEW) is True
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7 + "-dirty")
+    assert cg_engine.routine_update_build(NEW) is True, "a dirty tree is routine on a house"
+    assert cg_engine.routine_update_build(HAND) is False, "another image"
+    for boot in ("unknown", "", "a" * 7, "F" * 7):
+        monkeypatch.setattr(git_version, "boot_sha", lambda b=boot: b)
+        assert cg_engine.routine_update_build(NEW) is False, boot
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+    for over in ({"to_sha": None}, {"to_sha": "a" * 40}, {"to_sha": "f" * 40 + "\n"},
+                 {"by": "provision"}):
+        write_update_record(records["update"], **over)
+        assert cg_engine.routine_update_build(NEW) is False, over
+    records["update"].unlink()
+    assert cg_engine.routine_update_build(NEW) is False
+
+
+@requires_db
+async def test_the_first_update_into_1_5_0_gives_a_calm_notice(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    guard, docker, clock, expected = guard_env
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+    await _seed_baseline()
+    write_update_record(records["update"])  # no "input": the old verifier's run
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(NEW, ("kitchen", OLD))
+    await _checks(guard, clock)
+    assert await _open() == [] and await _adopted() == [], "nothing to acknowledge"
+    assert await _baseline() == (NEW, "update-unit:record", OLD)
+    assert guard.mpd_note == cg_engine.ROUTINE_UPDATE_NOTE
+    assert guard.mpd_note.startswith("Updated the music player for this version. Nothing to do")
+    async with session_scope() as s:
+        assert await store.frozen_by(s) == []
+
+
+@requires_db
+async def test_the_core_s_start_after_that_update_gives_the_calm_notice_too(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    guard, *_ = guard_env
+    cg_engine.reset_guard(guard)
+    try:
+        monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+        assert await cg_engine.note_mpd_image(OLD, built=False) == "adopted"
+        write_update_record(records["update"], built_at="2099-01-01T00:00:00Z")
+        assert await cg_engine.note_mpd_image(NEW, built=False) == "update"
+        assert guard.mpd_note == cg_engine.ROUTINE_UPDATE_NOTE
+        assert await _adopted() == []
+    finally:
+        cg_engine.reset_guard(None)
+
+
+@requires_db
+async def test_a_rollback_s_unverified_build_keeps_the_amber_incident(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    """rollback-mpd builds the previous commit from the checkout; its record
+    names the commit that failed (to_sha), not the one the core runs."""
+    guard, docker, clock, expected = guard_env
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "8" * 7)  # RUN's from_sha
+    await _seed_baseline()
+    write_update_record(records["update"])
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(NEW, ("kitchen", OLD))
+    await _checks(guard, clock)
+    (flag,) = await _adopted()
+    assert (flag["class"], flag["severity"]) == ("failure", "warn")
+    assert "not from a verified copy" in flag["summary"]
+    assert "flagged" in (guard.mpd_note or "")
+
+
+@requires_db
+async def test_a_hand_build_on_the_running_commit_is_still_tampering(guard_env, records, monkeypatch) -> None:  # noqa: F811
+    guard, docker, clock, expected = guard_env
+    monkeypatch.setattr(git_version, "boot_sha", lambda: "f" * 7)
+    await _seed_baseline()
+    write_update_record(records["update"])          # the update built NEW...
+    expected["set"] = _expected("kitchen")
+    docker.view = _view(HAND, ("kitchen", OLD))     # ...the tag names HAND
+    await _checks(guard, clock)
+    rows = await _open()
+    assert [(r["class"], r["kind"], r["container"]) for r in rows] == [("tamper", "image", None)]
+    assert guard.mpd_note != cg_engine.ROUTINE_UPDATE_NOTE
+
+
 @requires_db
 async def test_a_room_made_before_the_record_is_read_is_taken_on_with_it(guard_env, records) -> None:  # noqa: F811
     """The lazy order: the new room's player exists before the first check

@@ -507,18 +507,18 @@ class ContainerGuard:
             verified = await asyncio.to_thread(built_from_verified_copy, by, tag_id)
         except Exception:  # noqa: BLE001 — then it is flagged
             verified = False
+        note = MPD_NOTES[by] + ("" if verified else _FLAGGED_NOTE)
         try:
             async with self.session_factory() as s:
                 await _move_baseline(s, tag_id, source, baseline)
                 await _note_vouched(s, tag_id, by, exp.mpd_prefix)
-                if not verified:
-                    await _flag_adoption(s, tag_id, source, baseline)
+                note = await _settle_adoption(s, tag_id, by, verified, baseline)
         except Exception as e:  # noqa: BLE001 — the database may be away
             # Root's record vouches whatever the database says: this check
             # doesn't report it, the next one records it.
             log.warning("container guard: rebuilt music player image not recorded yet: %s", e)
         _take_on(exp, tag_id, previous=baseline)
-        self.mpd_note = MPD_NOTES[by] + ("" if verified else _FLAGGED_NOTE)
+        self.mpd_note = note
         log.warning("container guard: music player image %s taken on (%s); it was %s",
                     tag_id[:19], source, baseline[:19])
 
@@ -1169,9 +1169,7 @@ async def note_mpd_image(image_id: str | None, *, built: bool) -> str:
                 await _move_baseline(s, image_id, MPD_SOURCES[by], previous)
                 await _note_vouched(s, image_id, by, _mpd_prefix_setting())
                 verified = await asyncio.to_thread(built_from_verified_copy, by, image_id)
-                if not verified:
-                    await _flag_adoption(s, image_id, MPD_SOURCES[by], previous)
-                guard.mpd_note = MPD_NOTES[by] + ("" if verified else _FLAGGED_NOTE)
+                guard.mpd_note = await _settle_adoption(s, image_id, by, verified, previous)
                 return by
             if evidence in ("finished", "in-flight"):
                 await _move_baseline(s, image_id, f"update-unit:{evidence}", previous)
@@ -1400,8 +1398,66 @@ def update_record_evidence(recorded_at: Any, image_id: str) -> bool:
 # an unverified one) takes the image on as before AND opens an amber
 # failure incident, ``kind`` "adopted", that stays open until an admin
 # acknowledges it. It never freezes anything.
+#
+# One exception, a routine update (:func:`routine_update_build`): the
+# update unit's own record names exactly this image and the commit this
+# core runs. Every house sees that once, at its first update into 1.5.0:
+# the run is driven by the update verifier installed before it, whose
+# verified copy didn't hold Dockerfile.mpd yet, so rebuild-mpd read the
+# checkout. That gets a calm line on Settings -> Health and the log, no
+# incident. A rollback's build (the record names the commit that failed,
+# not the one running), the installer's, the unit's run record without an
+# image record, and an unreadable record keep the amber incident.
 ADOPTED_KIND = "adopted"
 VERIFIED_INPUT = "verified-copy"
+ROUTINE_UPDATE_NOTE = (
+    "Updated the music player for this version. Nothing to do unless you changed its "
+    "files yourself (this one build read domovoi/Dockerfile.mpd from the checkout, as "
+    "every house's first update into 1.5.0 does; docs/CONTAINER_GUARD.md)"
+)
+
+
+def routine_update_build(image_id: str) -> bool:
+    """Blocking. Whether the update unit's record (:data:`UPDATE_MPD_RECORD`)
+    says it built exactly ``image_id`` for the commit this core runs (its
+    ``to_sha`` starts with :func:`git_version.boot_sha`): a forward update's
+    rebuild, not a rollback's (whose record names the commit that failed)
+    and not one this core can't tie to itself (an unknown boot SHA)."""
+    from domovoi import git_version
+
+    doc = _read_root_record(UPDATE_MPD_RECORD)
+    if doc is None or doc.get("by") != "update" or doc.get("image_id") != image_id:
+        return False
+    running = git_version.boot_sha().removesuffix("-dirty")
+    to_sha = doc.get("to_sha")
+    if not running or running == "unknown" or not _SHA_RE.match(running):
+        return False
+    return isinstance(to_sha, str) and _SHA_RE.match(to_sha) is not None and to_sha.startswith(running)
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{7,40}\Z")
+
+
+async def _settle_adoption(
+    s: Any, image_id: str, by: str, verified: bool, previous: str | None,
+) -> str:
+    """After Domovoi's own rebuild (``by``) was taken on: the amber
+    incident when nothing says the build read a verified copy, except a
+    routine update's (see above). Returns the Health line."""
+    if verified:
+        return MPD_NOTES[by]
+    if by == "update":
+        try:
+            routine = await asyncio.to_thread(routine_update_build, image_id)
+        except Exception:  # noqa: BLE001 — then it is flagged
+            routine = False
+        if routine:
+            log.info("container guard: music player image %s rebuilt by this version's update "
+                     "from the checkout (the previous update verifier's copy had no "
+                     "Dockerfile.mpd); taken on, nothing to acknowledge", image_id[:19])
+            return ROUTINE_UPDATE_NOTE
+    await _flag_adoption(s, image_id, MPD_SOURCES[by], previous)
+    return MPD_NOTES[by] + _FLAGGED_NOTE
 
 
 def built_from_verified_copy(by: str, image_id: str) -> bool:

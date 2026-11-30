@@ -4,6 +4,22 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — One calm notice at the update for the music player image
+
+- **What changed.** The first update into 1.5.0 rebuilds the music player
+  image under the update verifier installed before it, which didn't yet
+  copy `domovoi/Dockerfile.mpd`, so that one build reads the checkout. The
+  container guard used to open an amber "image to check" failure for it
+  on every house. Now, when the update unit's record names exactly that
+  image for the code the core runs, it is one calm notice at the update:
+  the Health line "Updated the music player for this version. Nothing to
+  do unless you changed its files yourself", nothing to acknowledge.
+- **What to know.** A rebuild from anywhere else (a rollback, the
+  installer without a verified copy, an unreadable record) and any image
+  no record names still get the amber incident or the tamper report, as
+  before ([CONTAINER_GUARD.md](CONTAINER_GUARD.md)). A house that already
+  has the amber incident from this update can acknowledge it.
+
 ## 1.5.0 (unreleased) — offline kits: everything checked against the signed release
 
 - **What changed.**
