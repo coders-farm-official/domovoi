@@ -588,6 +588,10 @@ async def test_a_lost_key_is_recovered_under_the_same_id(_db, clean) -> None:
         new_key = r.json()["device_key"]
         rid = r.json()["id"]
         code = r.json()["match_code"]
+        # The lost key was last used days ago (a key minted or presented in
+        # the last 24 hours would make this an admin's).
+        await _sql("UPDATE devices SET device_key_used_at = now() - interval '3 days' "
+                   "WHERE device_id = 'phone-one'")
         # It replaces a key: the card says so, never shows the code, and a
         # yes needs it typed.
         [card] = (await three.get(f"/api/people/{sam}/claim-requests")).json()
@@ -966,6 +970,90 @@ async def test_a_key_replacement_ask_cant_take_a_live_device(_db, clean, rec) ->
     finally:
         await _close(one, two)
     _no_names(rec.events, "Sam", "Pixel")
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_five_wrong_codes_close_a_key_replacement(_db, clean, rec) -> None:
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    try:
+        async with _dev(token, "phone-one") as asker, web_client(headers={**RW, **bearer(admin)}) as adm:
+            r = await _ask(asker, "phone-one", kind="device_key")
+            rid, code = r.json()["id"], r.json()["match_code"]
+            wrong = "0000" if code != "0000" else "1111"
+            for left in (4, 3, 2, 1):
+                r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": wrong})
+                assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch"
+                assert f"{left} tries left" in r.json()["detail"]
+            r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": wrong})
+            assert r.status_code == 409 and r.json()["code"] == "claim_request_closed"
+            # Closed for good: even the right code now.
+            r = await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes", "code": code})
+            assert r.status_code == 409
+            got = (await asker.get(f"/api/devices/phone-one/claim-requests/{rid}")).json()
+            assert got["status"] == "closed" and got["closed_reason"] == "too_many_wrong_codes"
+            assert {"type": "claim_request_answered", "request_id": rid, "device_id": "phone-one"} in rec.events
+    finally:
+        await _close(one, two)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_key_use_is_stamped_at_mint_and_on_requests_it_proves(_db, clean) -> None:
+    chat_access._KEY_USE_STAMPED.clear()
+    _, token = await _house()
+    async with _dev(token, "phone-k") as p:
+        key = (await _reg(p, "phone-k"))["device_key"]
+        used = "SELECT device_key_used_at > now() - interval '1 minute' FROM devices WHERE device_id = 'phone-k'"
+        assert (await _sql(used)).scalar() is True                     # at mint
+        await _sql("UPDATE devices SET device_key_used_at = now() - interval '3 days' WHERE device_id = 'phone-k'")
+        chat_access._KEY_USE_STAMPED.clear()
+        p.cookies.clear()
+        assert (await p.get("/api/chat/threads", headers={KEY_HEADER: key})).status_code == 200
+        assert (await _sql(used)).scalar() is True                     # a request its key proved
+        # At most once an hour per device: a second request writes nothing.
+        await _sql("UPDATE devices SET device_key_used_at = now() - interval '3 days' WHERE device_id = 'phone-k'")
+        assert (await p.get("/api/chat/threads", headers={KEY_HEADER: key})).status_code == 200
+        assert (await _sql(used)).scalar() is False
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_deleting_a_person_ends_admin_on_their_devices(_db, clean, rec) -> None:
+    from domovoi import admin_auth
+
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    async with _dev(token, "phone-s") as p:
+        await _reg(p, "phone-s")
+        assert (await p.put("/api/devices/phone-s/person", json={"person_id": sam})).status_code == 200
+        phone_session = await _sign_in(p, "phone-s")
+        grant_session = await _grant("phone-s")
+    assert await _admin_ok(phone_session) and await _admin_ok(grant_session)
+    async with web_client(headers={**RW, **bearer(admin)}) as adm:
+        assert (await adm.delete(f"/api/people/{sam}")).status_code == 204
+    assert not await _admin_ok(phone_session) and not await _admin_ok(grant_session)
+    assert await _admin_ok(admin)
+    row = (await _sql("SELECT owner_person_id, claim_key_hash FROM devices WHERE device_id = 'phone-s'")).one()
+    assert row == (None, None)
+    assert {"type": "device_owner_changed", "device_id": "phone-s", "owner_person_id": None} in rec.events
+    # The voice "forget me" path deletes through PeopleRepository.delete,
+    # which runs the same helper (no realtime event there: the core has no
+    # socket hub; the device's next registration shows it nobody's).
+    from domovoi.db.repositories import PeopleRepository
+    from domovoi.db.session import SessionLocal
+
+    alex = (await _people("Alex"))["Alex"]
+    await _sql("UPDATE devices SET owner_person_id = :p WHERE device_id = 'phone-s'", p=alex)
+    voice_grant = await _grant("phone-s")
+    async with SessionLocal() as s:
+        assert await PeopleRepository(s).delete(alex) == 1
+        await s.commit()
+    assert not await _admin_ok(voice_grant)
+    assert (await _sql("SELECT COUNT(*) FROM admin_phone_grants WHERE device_id = 'phone-s'")).scalar() == 0
+    assert admin_auth.end_admin_on_person_devices
 
 
 @requires_db

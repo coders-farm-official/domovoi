@@ -315,11 +315,13 @@ async def _column_exists_cached_owner(s: Any) -> bool:
 
 def reset_column_cache() -> None:
     """For tests that drop or add the columns."""
-    global _HAS_PRIVATE, _HAS_DEVICE_KEYS, _HAS_THREAD_PERSON, _HAS_DEVICE_OWNER
+    global _HAS_PRIVATE, _HAS_DEVICE_KEYS, _HAS_THREAD_PERSON, _HAS_DEVICE_OWNER, _HAS_KEY_USED
     _HAS_PRIVATE = False
     _HAS_DEVICE_KEYS = False
     _HAS_THREAD_PERSON = False
     _HAS_DEVICE_OWNER = False
+    _HAS_KEY_USED = False
+    _KEY_USE_STAMPED.clear()
 
 
 # ─── Device keys ────────────────────────────────────────────────────────
@@ -383,7 +385,8 @@ def key_matches(stored_hash: str | None, presented: str | None) -> bool:
 
 async def device_for_key(s: Any, key: str | None) -> tuple[str, bool] | None:
     """``(device_id, shared_screen)`` of the device whose key ``key`` is;
-    None for no key, a wrong one, or a database without V086."""
+    None for no key, a wrong one, or a database without V086. A key that
+    matches is in use: :func:`note_key_used`."""
     if not key or not await has_device_keys(s):
         return None
     row = (
@@ -396,7 +399,55 @@ async def device_for_key(s: Any, key: str | None) -> tuple[str, bool] | None:
     ).first()
     if row is None:
         return None
+    await note_key_used(s, str(row[0]))
     return str(row[0]), bool(row[1])
+
+
+#: A device key is "in use" when a request presented it this recently
+#: (claim approval: replacing a key in use is an admin's). Stamped at most
+#: once an hour per device, so a phone used daily but registered only at
+#: its start still counts.
+KEY_USE_STAMP_SEC = 3600
+_KEY_USE_STAMPED: dict[str, float] = {}
+_HAS_KEY_USED = False
+
+
+async def has_key_used(s: Any) -> bool:
+    """Whether V090's ``devices.device_key_used_at`` is there."""
+    global _HAS_KEY_USED
+    if not _HAS_KEY_USED:
+        _HAS_KEY_USED = await _column_exists(s, "devices", "device_key_used_at")
+    return _HAS_KEY_USED
+
+
+async def note_key_used(s: Any, device_id: str, *, force: bool = False) -> None:
+    """Stamp ``devices.device_key_used_at`` for a request its key proved:
+    at most once an hour per device and process (``force``: now)."""
+    import time
+
+    now = time.monotonic()
+    if not force and now - _KEY_USE_STAMPED.get(device_id, -KEY_USE_STAMP_SEC) < KEY_USE_STAMP_SEC:
+        return
+    if not await has_key_used(s):
+        return
+    _KEY_USE_STAMPED[device_id] = now
+    if len(_KEY_USE_STAMPED) > 10_000:   # never grows without bound
+        _KEY_USE_STAMPED.clear()
+    try:
+        async with s.begin_nested():
+            await s.execute(
+                text(
+                    "UPDATE devices SET device_key_used_at = now() WHERE device_id = :d "
+                    "AND (device_key_used_at IS NULL OR device_key_used_at < now() - make_interval(secs => :w))"
+                    if not force else "UPDATE devices SET device_key_used_at = now() WHERE device_id = :d"
+                ),
+                {"d": device_id, "w": KEY_USE_STAMP_SEC},
+            )
+    except Exception as e:  # noqa: BLE001 — a read-only moment must not fail the request
+        _KEY_USE_STAMPED.pop(device_id, None)
+        import logging
+
+        logging.getLogger(__name__).debug("device %s: key use not stamped (%s)", device_id, type(e).__name__)
 
 
 async def viewer_from_request(request: Request, s: Any) -> Viewer:

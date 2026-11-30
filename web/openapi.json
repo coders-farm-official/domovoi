@@ -8020,7 +8020,7 @@
           "devices"
         ],
         "summary": "Answer",
-        "description": "Yes or no, from one of the person's devices (proven by its device\nkey) or an admin. The first answer wins: one conditional UPDATE, so a\nsecond answer, or one after the request ran out, is ``409``. A \"no\"\nblocks that (person, device) pair for an hour. A yes to a\n``device_key`` ask makes the key the asker holds the row's device key.\n\nA request that REPLACES a device's key (``replaces_key``: the row has\none; review of 3eaa34a6, finding 1) signs out whatever holds that key\nnow, so a yes needs the asking device's code typed (``code``), and\nwhile that key was used in the last 24 hours only an admin may give it.\nThe device holding the key now may say no to it.",
+        "description": "The route: :func:`_answer`, and a wrong typed code counted.",
         "operationId": "answer_api_claim_requests__request_id__answer_post",
         "parameters": [
           {
@@ -8055,10 +8055,10 @@
             }
           },
           "403": {
-            "description": "{\"detail\", \"code\": \"claim_not_approver\"}"
+            "description": "{\"detail\", \"code\": \"claim_not_approver\" | \"claim_code_mismatch\" | \"claim_needs_admin\"}"
           },
           "409": {
-            "description": "{\"detail\", \"code\": \"claim_request_closed\"}: answered, cancelled or run out"
+            "description": "{\"detail\", \"code\": \"claim_request_closed\"}: answered, cancelled, run out, or closed after 5 wrong codes"
           },
           "422": {
             "description": "Validation Error",

@@ -341,13 +341,17 @@ _COLUMNS = (
     "match_code, key_hash, asker_name, asker_kind, prior_key_hash, proposed_name, "
     # 14: the key it would replace was used in the last 24 hours (admins only)
     "(SELECT d.device_key_used_at > now() - interval '24 hours' FROM devices d "
-    " WHERE d.device_id = claim_requests.asker_device_id) AS key_in_use"
+    " WHERE d.device_id = claim_requests.asker_device_id) AS key_in_use, "
+    # 15: why it closed ("too_many_wrong_codes")
+    "closed_reason"
 )
 
 
 def _asker_view(r: Any) -> dict[str, Any]:
     """What the asker reads of its own request. A collected one reads as
-    approved with ``collected: true``."""
+    approved with ``collected: true``; one closed after five wrong typed
+    codes reads ``status: "closed", closed_reason:
+    "too_many_wrong_codes"``."""
     status = r[4]
     return {
         "id": r[0],
@@ -360,6 +364,7 @@ def _asker_view(r: Any) -> dict[str, Any]:
         "answered_at": _iso(r[7]),
         "match_code": r[8],
         "proposed_name": r[13],
+        "closed_reason": r[15],
     }
 
 
@@ -939,13 +944,6 @@ class ClaimAnswer(BaseModel):
 KEY_IN_USE_SEC = 24 * 3600
 
 
-def _code_mismatch() -> ClaimRefused:
-    return ClaimRefused(403, {
-        "detail": "type the 4-digit code the asking phone or browser shows to say yes",
-        "code": "claim_code_mismatch",
-    })
-
-
 def _key_in_use() -> ClaimRefused:
     return ClaimRefused(403, {
         "detail": (
@@ -956,12 +954,62 @@ def _key_in_use() -> ClaimRefused:
     })
 
 
+#: Wrong typed codes a key-replacement request takes before it closes.
+MAX_WRONG_CODES = 5
+
+
+class _WrongCode(Exception):
+    def __init__(self, asker: str, person_id: int | None) -> None:
+        super().__init__("wrong code")
+        self.asker = asker
+        self.person_id = person_id
+
+
+async def _wrong_code(request: Request, request_id: str, w: _WrongCode) -> JSONResponse:
+    """Count a wrong typed code (its own transaction); the fifth closes the
+    request (``status: "closed"``, ``closed_reason:
+    "too_many_wrong_codes"``) and the asker hears of it."""
+    async with session_scope() as s:
+        row = (await s.execute(
+            text(
+                "UPDATE claim_requests SET wrong_codes = wrong_codes + 1, "
+                "status = CASE WHEN wrong_codes + 1 >= :max THEN 'closed' ELSE status END, "
+                "closed_reason = CASE WHEN wrong_codes + 1 >= :max THEN 'too_many_wrong_codes' "
+                "ELSE closed_reason END "
+                "WHERE id = :id AND status = 'pending' RETURNING status, wrong_codes"
+            ),
+            {"id": request_id, "max": MAX_WRONG_CODES},
+        )).first()
+    if row is not None and row[0] == "closed":
+        log.info("claim request %s: closed after %d wrong codes", request_id, row[1])
+        await _send(request, [_answered(request_id, w.asker), _asked(w.person_id, request_id)])
+        return JSONResponse(status_code=409, content={
+            "detail": "that was the fifth wrong code, so this request is closed: the asking device has to ask again",
+            "code": "claim_request_closed",
+        })
+    left = MAX_WRONG_CODES - int(row[1]) if row is not None else 0
+    return JSONResponse(status_code=403, content={
+        "detail": f"type the 4-digit code the asking phone or browser shows to say yes ({left} tries left)",
+        "code": "claim_code_mismatch",
+    })
+
+
 @answer_router.post(
     "/{request_id}/answer", dependencies=DEVICE,
-    responses={403: {"description": '{"detail", "code": "claim_not_approver"}'},
-               409: {"description": '{"detail", "code": "claim_request_closed"}: answered, cancelled or run out'}},
+    responses={403: {"description": '{"detail", "code": "claim_not_approver" | "claim_code_mismatch" | '
+                                    '"claim_needs_admin"}'},
+               409: {"description": '{"detail", "code": "claim_request_closed"}: answered, cancelled, run out, '
+                                    'or closed after 5 wrong codes'}},
 )
 async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
+    """The route: :func:`_answer`, and a wrong typed code counted."""
+    try:
+        return await _answer(request_id, body, request)
+    except _WrongCode as w:
+        return await _wrong_code(request, request_id, w)
+
+
+async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     """Yes or no, from one of the person's devices (proven by its device
     key) or an admin. The first answer wins: one conditional UPDATE, so a
     second answer, or one after the request ran out, is ``409``. A "no"
@@ -1003,7 +1051,8 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         yes = body.answer == "yes"
         if yes and replaces:
             if not hmac.compare_digest((body.code or "").strip().encode(), str(r[8]).encode()):
-                raise _code_mismatch()
+                # Counted in a transaction of its own (this one rolls back).
+                raise _WrongCode(asker, person_id)
             if not admin and dev is not None and dev[0]:
                 raise _key_in_use()
         new_person: int | None = None
@@ -1055,7 +1104,8 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
             # that became someone else's meanwhile.
             placed = (await s.execute(
                 text(
-                    "UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = NULL "
+                    # A key placed now is in use now (its mint).
+                    "UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = now() "
                     "WHERE device_id = :d AND device_key_hash IS NOT DISTINCT FROM CAST(:prior AS TEXT) "
                     "AND owner_person_id IS NOT DISTINCT FROM CAST(:p AS INT)"
                 ),
@@ -1105,7 +1155,7 @@ async def admin_list(request: Request) -> dict[str, Any]:
             ),
         )).all()
     return {
-        "requests": [{**_approver_view(r), "person_name": r[15]} for r in rows],
+        "requests": [{**_approver_view(r), "person_name": r[16]} for r in rows],
         "blocks": [
             {"person_id": b[0], "person_name": b[1], "device_id": b[2], "device_name": b[3], "until": _iso(b[4])}
             for b in blocks
@@ -1224,7 +1274,7 @@ async def sweep_once(broadcaster: Any = None) -> int:
         await s.execute(text("DELETE FROM claim_blocks WHERE until <= now()"))
         await s.execute(
             text(
-                "DELETE FROM claim_requests WHERE status IN ('expired', 'denied', 'cancelled') "
+                "DELETE FROM claim_requests WHERE status IN ('expired', 'denied', 'cancelled', 'closed') "
                 "AND created_at < now() - make_interval(days => :d)"
             ),
             {"d": PRUNE_DAYS},

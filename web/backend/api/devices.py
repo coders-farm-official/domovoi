@@ -927,13 +927,7 @@ async def _device_key(
         if chat_access.key_matches(stored, chat_access.presented_device_key(request)):
             # The key is alive (V090): replacing it is then an admin's
             # (claim_requests.py, review of 3eaa34a6 finding 1).
-            try:
-                async with s.begin_nested():
-                    await s.execute(
-                        text("UPDATE devices SET device_key_used_at = now() WHERE device_id = :id"), {"id": ident},
-                    )
-            except Exception as e:  # noqa: BLE001 — a database before V090
-                log.debug("device %s: key use not stamped (%s)", ident, type(e).__name__)
+            await chat_access.note_key_used(s, ident, force=True)
             return None, True, None
         # The row has a key this caller didn't present: lost (a reinstall,
         # cleared storage), or another caller under its id. Recoverable,
@@ -955,10 +949,12 @@ async def _device_key(
                 log.info("device %s: first device key not minted: the row has %s; it needs a yes", ident, reason)
                 return None, None, await cr.key_pending(s, ident, request, reason, row[3])
     key = secrets.token_urlsafe(32)
+    # A key minted now is in use now (V090's device_key_used_at).
+    used = ", device_key_used_at = now()" if await chat_access.has_key_used(s) else ""
     won = (
         await s.execute(
             text(
-                "UPDATE devices SET device_key_hash = :h, device_key_at = now() "
+                f"UPDATE devices SET device_key_hash = :h, device_key_at = now(){used} "
                 "WHERE device_id = :id AND device_key_hash IS NULL"
             ),
             {"h": chat_access.device_key_hash(key), "id": ident},

@@ -40,7 +40,10 @@
 --   created_at, expires_at a request lives 5 minutes.
 --   status                 pending, approved, denied, expired, cancelled,
 --                          collected (an approved claim the asker read, or
---                          a device key put in place).
+--                          a device key put in place), closed (a key
+--                          replacement after 5 wrong typed codes).
+--   wrong_codes            wrong codes typed for a key replacement.
+--   closed_reason          why it closed ('too_many_wrong_codes').
 --   answered_by_device_id  the approving device (null for an admin), with
 --   answered_by_name       its name at the answer (kept after a removal);
 --   answered_by_admin, answered_at.
@@ -67,7 +70,9 @@ CREATE TABLE IF NOT EXISTS claim_requests (
     expires_at             TIMESTAMPTZ NOT NULL,
     status                 TEXT NOT NULL DEFAULT 'pending'
                            CHECK (status IN ('pending', 'approved', 'denied', 'expired',
-                                             'cancelled', 'collected')),
+                                             'cancelled', 'collected', 'closed')),
+    wrong_codes            INT NOT NULL DEFAULT 0,
+    closed_reason          TEXT,
     answered_by_device_id  TEXT,
     answered_by_name       TEXT,
     answered_by_admin      BOOLEAN NOT NULL DEFAULT false,
