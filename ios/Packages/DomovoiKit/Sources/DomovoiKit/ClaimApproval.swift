@@ -1010,7 +1010,15 @@ public final class ClaimModel {
         cardDuplicate = nil
         cardMessage = nil
         people = nil
-        Task { @MainActor [weak self] in await self?.refreshApprovals() }
+        Task { @MainActor [weak self] in
+            await self?.refreshApprovals()
+            // The names are read again here, not only by the card's `.task`:
+            // the card is usually already on screen when the owner moves
+            // ("This is not me", a registration answer at start), so its
+            // task has run and won't again, and the card that came back had
+            // nobody to pick (devcore check 2026-11-30).
+            await self?.loadPeople()
+        }
     }
 
     // MARK: - the house's word
