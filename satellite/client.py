@@ -6628,10 +6628,19 @@ class Satellite(pc_engine.SpareDeviceEngine):
             return self._load_wake_words_model()
         except Exception as e:  # noqa: BLE001 - any load failure of a pushed word
             pushed = _sidecar_wake_slug()
-            if not pushed or pushed == self.cfg.wake_word:
+            try:
+                extras = WAKE_WORDS_SIDECAR.is_file()
+            except OSError:
+                extras = False
+            if (not pushed or pushed == self.cfg.wake_word) and not extras:
                 raise
-            log.warning("wake word %r pushed to this room failed to load (%s); dropping it "
-                        "and listening for the configured wake word %r", pushed, e,
+            # A pushed main word, or a pushed extra word whose model is
+            # there but broken (the main word unchanged): either way the
+            # pushed words go, and the configured word loads alone.
+            log.warning("wake words pushed to this room (%s) failed to load (%s); dropping "
+                        "them and listening for the configured wake word %r alone",
+                        ", ".join(repr(w) for w in ([pushed] if pushed else []) + (
+                            ["the extra words"] if extras else [])), e,
                         self.cfg.wake_word)
             for side in (WAKE_SIDECAR, WAKE_WORDS_SIDECAR):
                 try:

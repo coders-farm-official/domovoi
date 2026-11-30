@@ -491,3 +491,46 @@ def test_the_fallback_word_loads_the_configured_model_file(sidecars, monkeypatch
                                 wake_word_model_path=own)
     assert client._effective_wake_word(cfg) == "hey_jarvis"
     assert client._effective_wake_model_path(cfg) == str(own)
+
+
+def test_a_broken_extra_word_is_dropped_and_the_main_word_loads_alone(sidecars, monkeypatch, caplog):
+    """R7F-SAT-1 (Info): the main word is the configured one, but an extra
+    word pushed with it has a model file that is there and broken. The load
+    used to fail at every start; now the extras go and the configured word
+    loads alone, once, with a warning."""
+    (sidecars / "wake_models" / "porch_cat.onnx").write_bytes(b"broken")
+    (sidecars / "wake_words.json").write_text(json.dumps([
+        {"slug": "hey_jarvis", "threshold": None}, {"slug": "porch_cat", "threshold": 0.6}]),
+        encoding="utf-8")
+    sat = object.__new__(client.Satellite)
+    sat.cfg = _cfg()
+    tried = []
+
+    def load():
+        words = [w["slug"] for w in client._effective_wake_words(sat.cfg)]
+        tried.append(words)
+        if "porch_cat" in words:
+            raise RuntimeError("INVALID_PROTOBUF: porch_cat.onnx")
+        return "model:" + "+".join(words)
+
+    monkeypatch.setattr(sat, "_load_wake_words_model", load, raising=False)
+    with caplog.at_level("WARNING", logger="satellite"):
+        assert sat._load_wake_model() == "model:hey_jarvis"
+    assert tried == [["hey_jarvis", "porch_cat"], ["hey_jarvis"]]
+    assert not (sidecars / "wake_words.json").exists()
+    assert "failed to load" in caplog.text
+
+
+def test_with_no_pushed_words_a_failing_load_is_not_retried(sidecars, monkeypatch):
+    sat = object.__new__(client.Satellite)
+    sat.cfg = _cfg()
+    tried = []
+
+    def load():
+        tried.append(1)
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(sat, "_load_wake_words_model", load, raising=False)
+    with pytest.raises(RuntimeError):
+        sat._load_wake_model()
+    assert tried == [1]
