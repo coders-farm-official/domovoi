@@ -357,6 +357,7 @@ need_tools() {
     command -v "$PYTHON" >/dev/null 2>&1 || missing+=(python3)
     [ ${#missing[@]} -gt 0 ] || return 0
     if [ "$HARNESS" = 1 ] || [ "$(id -u)" != 0 ]; then die "needs ${missing[*]}; install them and run this again"; fi
+    kit_presign_check
     kit_apt_install "${missing[@]}"
     return 0
   fi
@@ -519,6 +520,36 @@ make_work() {
 kit_apt_name() {
   [[ $1 =~ ^[a-z0-9][a-z0-9.+-]{0,63}$ ]] && [ ! -L "${2%/}" ] \
     || die "the offline kit's package folder ${2@Q} is not one a kit holds (a link, or an odd name): the stick was changed; make it again"
+}
+
+# kit_presign_check: the first thing taken from a stick, before apt installs
+# anything from its Ubuntu packages: its release manifest must be signed
+# with Domovoi's release key (review round 7, R7-SUPPLY-5), so packages come
+# only from a stick that carries a signed Domovoi release. kit_verify then
+# checks it fully (tag, commit, every file). The limit, said plainly: this
+# needs ssh-keygen. On a box without it (openssh-client), the first package
+# comes from the stick before any Domovoi check, held only to Ubuntu's own
+# signing key, and with apt's date checks off (a kit can be months old, so
+# an old Ubuntu snapshot can't be told from a current one). A stock Ubuntu
+# 26.04 has ssh-keygen and python3; git is what it usually lacks.
+kit_presign_check() {
+  local d
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    warn "this computer has no ssh-keygen, so the stick's Domovoi release signature can't be checked before its Ubuntu packages are used: openssh-client comes from the stick first, checked against Ubuntu's signing key only. To check first, install openssh-client from somewhere you trust and run this again."
+    return 0
+  fi
+  make_work
+  d=$WORK/presign
+  mkdir -p "$d"
+  cp "$KIT/release/$MANIFEST" "$d/m.json" 2>/dev/null && cp "$KIT/release/$MANIFEST.sig" "$d/m.json.sig" 2>/dev/null \
+    || die "the offline kit has no release/$MANIFEST and its signature, so nothing was taken from it. Make the stick again."
+  printf '%s namespaces="%s" %s\n' "$RELEASE_SIGNER" "$MANIFEST_NAMESPACE" "$RELEASE_KEY" >"$d/allowed_signers"
+  if ! ssh-keygen -Y verify -f "$d/allowed_signers" -I "$RELEASE_SIGNER" -n "$MANIFEST_NAMESPACE" \
+      -s "$d/m.json.sig" <"$d/m.json" >/dev/null 2>&1 \
+      || [ "$(manifest_field "$d/m.json" kind)" != "$MANIFEST_KIND" ]; then
+    die "the offline kit's release/$MANIFEST is not signed with Domovoi's release key, so nothing was installed from it (not even its Ubuntu packages). Use a kit from a house you trust, made again."
+  fi
+  say "Checked: the stick carries a Domovoi release signed with Domovoi's release key; taking the tools it lacks from its Ubuntu packages."
 }
 
 # kit_apt_install PACKAGE...: from the kit's Ubuntu packages only, with an

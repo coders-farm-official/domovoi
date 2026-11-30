@@ -305,6 +305,16 @@ SECURITY_TIER_ROUTES = [
     # The update channel (stable / main): what every later pull, and so
     # the update unit's root run, follows.
     ("core", "POST", "/v1/admin/version/channel"),
+    # The update from an offline kit (1.5.0, P5) ends in the root update
+    # unit, like pull and restart: no pre-setup grace (round 7, R7-ROUTE-6).
+    ("core", "POST", "/v1/admin/offline-kit/update"),
+    ("core", "PUT", "/v1/admin/offline-kit/update/{sid}/file"),
+    ("core", "POST", "/v1/admin/offline-kit/update/{sid}/apply"),
+    ("core", "DELETE", "/v1/admin/offline-kit/update"),
+    ("web", "POST", "/api/offline-kit/update"),
+    ("web", "PUT", "/api/offline-kit/update/{sid}/file"),
+    ("web", "POST", "/api/offline-kit/update/{sid}/apply"),
+    ("web", "DELETE", "/api/offline-kit/update"),
     ("core", "POST", "/v1/admin/satellite/upgrade"),
     ("core", "POST", "/v1/admin/satellites/{room_id}/pairing/preseed"),
     ("core", "DELETE", "/v1/admin/satellites/{room_id}/pairing"),

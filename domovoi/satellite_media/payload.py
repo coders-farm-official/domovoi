@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from domovoi.config import settings
-from domovoi.satellite_media import cache, overlay
+from domovoi.satellite_media import cache, fetchers, overlay
 from domovoi.satellite_payload import enabled_satellite_plugins, payload_files
 
 log = logging.getLogger(__name__)
@@ -86,6 +86,25 @@ def _copy_tree(src: Path, dest: Path, keep: Callable[[Path], bool]) -> int:
     return n
 
 
+def _pinned_wheel(repo_root: Path, python_version: str) -> Callable[[Path], bool]:
+    """Whether a wheel file's SHA-256 is one this release's Pi locks allow
+    for its package."""
+    from domovoi.satellite_linux import normalize
+
+    allowed = fetchers.pi_wheel_hashes(repo_root, python_version)
+
+    def ok(p: Path) -> bool:
+        return p.suffix == ".whl" and fetchers._sha256_file(p) in allowed.get(
+            normalize(p.name.split("-", 1)[0]), set())
+
+    return ok
+
+
+def _pinned_oww(p: Path) -> bool:
+    pin = fetchers.OWW_MODEL_FILES.get(p.name)
+    return pin is not None and p.stat().st_size == pin[1] and fetchers._sha256_file(p) == pin[0]
+
+
 async def assemble(
     workspace: Path,
     *,
@@ -111,6 +130,16 @@ async def assemble(
         shutil.copy2(repo_root / "pyproject.toml", pay / "pyproject.toml")
 
     progress("collecting caches")
+    # What runs as root or as the wake word on every card is held to its pin
+    # again here, as it is copied (review round 7, R7-SAT-1): the cache can
+    # have been filled by an offline kit or by hand, and a check made when it
+    # was filled is not one made now. Wheels: a hash this release's locks
+    # allow for that package (fetchers.pi_wheel_locks); the wake-word models:
+    # OWW_MODEL_FILES; the XVF3800 tool: XVF_HOST_SHA256, both files or
+    # neither. Anything else in those buckets is left off the card, said in
+    # a warning. (debs come from this server's own fetch, checked by apt
+    # against Debian's key; dtbo is placed by hand. Neither has a pin.)
+    wheel_ok = _pinned_wheel(repo_root, python_version)
     for bucket_name, sub in (
         ("wheels", python_version),
         ("debs", os_release),
@@ -120,10 +149,31 @@ async def assemble(
     ):
         src = cache.CACHE_ROOT / bucket_name / (sub or "")
         src = Path(str(src).rstrip("/\\"))
-        if src.is_dir() and any(src.iterdir()):
-            _copy_tree(src, pay / bucket_name, lambda p: True)
-        else:
+        if not (src.is_dir() and any(src.iterdir())):
             warnings.append(f"cache bucket {bucket_name!r} is empty")
+            continue
+        if bucket_name == "xvf_host":
+            problem = fetchers.verify_xvf_host_tree(src)
+            if problem:
+                warnings.append(f"the XVF3800 LED tool in the cache is not the pinned one ({problem}): it was "
+                                "left off this card, so its ring stays dark until the tool is fetched again")
+                continue
+            _copy_tree(src, pay / bucket_name,
+                       lambda p, top=src: p.parent == top and p.name in fetchers.XVF_HOST_SHA256)
+            continue
+        keep = {"wheels": wheel_ok, "oww_models": _pinned_oww}.get(bucket_name, lambda p: True)
+        left: list[str] = []
+
+        def judged(p: Path, keep=keep, left=left) -> bool:
+            ok = keep(p)
+            if not ok:
+                left.append(p.name)
+            return ok
+
+        _copy_tree(src, pay / bucket_name, judged)
+        if left:
+            warnings.append(f"{len(left)} file(s) in the {bucket_name} cache match no pin in this release and were "
+                            f"left off this card: {', '.join(sorted(left)[:5])}")
 
     progress("collecting sounds + wake models")
     sounds_dir = Path(getattr(settings, "sounds_dir", "")) if getattr(settings, "sounds_dir", "") else None

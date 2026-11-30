@@ -223,6 +223,7 @@ def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = N
         required=running,
         image_ref=TOR_IMAGE_TAG,
         image_id=image_id,
+        recorded_only=True,
         hold=hold,
     )
 
@@ -248,6 +249,7 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
         required=False,
         image_ref=LISTENER_IMAGE_TAG,
         image_id=image_id,
+        recorded_only=True,
         hold=hold,
     )
 

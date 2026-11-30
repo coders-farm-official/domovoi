@@ -515,6 +515,7 @@ refuse() {
 # ─── The test harness's root ─────────────────────────────────────────────
 
 ROOT=""
+RELEASE_KEY_TEST=""
 if [ -n "${DOMOVOI_PROVISION_ROOT:-}" ] || [ -n "${DOMOVOI_PROVISION_TEST_HARNESS:-}" ]; then
   if [ "${DOMOVOI_PROVISION_TEST_HARNESS:-}" != 1 ] || [[ ${DOMOVOI_PROVISION_ROOT:-} != /* ]] \
       || [ ! -d "$DOMOVOI_PROVISION_ROOT" ] || [ "$(cd "$DOMOVOI_PROVISION_ROOT" && pwd -P)" = / ]; then
@@ -522,12 +523,20 @@ if [ -n "${DOMOVOI_PROVISION_ROOT:-}" ] || [ -n "${DOMOVOI_PROVISION_TEST_HARNES
   fi
   ROOT=${DOMOVOI_PROVISION_ROOT%/}
   SVC_PATH=$PATH
+  # Its own throwaway release key, for the offline-kit cases (kit_release_check).
+  if [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]; then RELEASE_KEY_TEST=$DOMOVOI_TEST_RELEASE_KEY; fi
 else
   # Root runs what it finds on PATH: take it from no one's shell setup.
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   export PATH
   SVC_PATH=$PATH
 fi
+# Domovoi's release key (windows/installer/release-signing.pub; install.sh
+# and apply-update.sh carry the same line): an offline kit's signed release
+# manifest is held to it before anything from the kit is used
+# (kit_release_check). The test harness alone may name its own, above.
+RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+RELEASE_KEY=${RELEASE_KEY_TEST:-$RELEASE_KEY}
 export LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 # Ubuntu's needrestart would otherwise restart services (docker, ollama) in
 # the middle of a run when apt upgrades a library they use.
@@ -1582,6 +1591,7 @@ kit_check() {
   if [ ${#missing[@]} -gt 0 ]; then
     refuse 1 failed "This kit is missing what every install needs: $(printf '%s; ' "${missing[@]}" | sed 's/; $//'). Make the kit again."
   fi
+  kit_release_check "$target"
   kit_env
   # What the installer's window says: nothing is downloaded.
   STEP_TITLE[models]="Copying the AI models from the offline kit"
@@ -1590,6 +1600,40 @@ kit_check() {
   STEP_TITLE[phone-app]="Copying the phone app and the rooms' files from the offline kit"
   STEP_TITLE[images]="Loading the container images from the offline kit"
   log "offline kit: Domovoi $KIT_VERSION ($KIT_TAG, commit ${KIT_COMMIT:0:12}) at $OFFLINE_KIT, for ${KIT_TARGETS// /, }; includes: ${KIT_INCLUDES:-nothing optional}; nothing is downloaded"
+}
+
+# kit_release_check TARGET: this script's own check of the kit's release
+# signature, whoever ran it (install.sh --kit, Windows Setup, the Mac's
+# helper all check first, but root runs this; review round 7, R7-OPS-6):
+# the target's signed manifest (copied off the stick against kit.json) must
+# verify with Domovoi's release key under its own namespace, be that
+# manifest's kind, and name the kit's commit, the one this installs.
+kit_release_check() {
+  local m ns kind d got
+  case $1 in
+    pc-x86_64) m=release/DomovoiSetup.manifest.json ns=domovoi-windows-setup-manifest kind=domovoi-windows-setup ;;
+    mac-arm64) m=release/DomovoiSetup-mac.manifest.json ns=domovoi-mac-setup-manifest kind=domovoi-mac-setup ;;
+    *) refuse 1 failed "offline kit: no release manifest is known for this computer ($MACHINE_ARCH)" ;;
+  esac
+  command -v ssh-keygen >/dev/null 2>&1 \
+    || refuse 1 failed "An install from an offline kit checks the kit's release signature with ssh-keygen (openssh-client), which is missing here"
+  d=$(mktemp -d) || refuse 1 failed "offline kit: no temporary folder for the release check"
+  if ! kit_py copy "$m" "$d/m.json" >/dev/null 2>&1 || ! kit_py copy "$m.sig" "$d/m.json.sig" >/dev/null 2>&1; then
+    rm -rf -- "$d"
+    refuse 1 failed "offline kit: its $m or $m.sig is missing or damaged, so nothing ties it to a Domovoi release; make the stick again"
+  fi
+  printf 'domovoi-release namespaces="%s" %s\n' "$ns" "$RELEASE_KEY" >"$d/allowed_signers"
+  got=""
+  if ssh-keygen -Y verify -f "$d/allowed_signers" -I domovoi-release -n "$ns" -s "$d/m.json.sig" <"$d/m.json" >/dev/null 2>&1; then
+    got=$("$KIT_PY" -I -c '#provision:kit-manifest
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("%s %s" % (d.get("kind"), d.get("commit")))' "$d/m.json" 2>/dev/null) || got=""
+  fi
+  rm -rf -- "$d"
+  [ "$got" = "$kind $KIT_COMMIT" ] \
+    || refuse 1 failed "The offline kit is not a Domovoi release signed with Domovoi's release key for commit ${KIT_COMMIT:0:12} (its $m doesn't check out), so nothing on it was used. Use a kit from a house you trust, made again."
+  log "offline kit: $m is signed with Domovoi's release key and names commit ${KIT_COMMIT:0:12}"
 }
 
 # kit_ai_check: after decide_ai. A kit without AI models with AI asked for
@@ -5457,13 +5501,16 @@ kit_rooms() {
   kit_stage_clear
   while IFS= read -r p; do
     case $p in
-      rooms/*|release/SHA256SUMS|wake/embedding_model.onnx|wake/melspectrogram.onnx|wake/silero_vad.onnx|wake/hey_jarvis_v0.1.onnx)
+      # The release's signed manifests: what the Windows room Setup is held
+      # to (the release key's word, never a checksum file on the stick).
+      rooms/*|release/DomovoiSetup.manifest.json|release/DomovoiSetup.manifest.json.sig|release/DomovoiSetup-mac.manifest.json|release/DomovoiSetup-mac.manifest.json.sig|wake/embedding_model.onnx|wake/melspectrogram.onnx|wake/silero_vad.onnx|wake/hey_jarvis_v0.1.onnx)
         kit_stage "$p" >/dev/null ;;
     esac
   done < <(kit_py list "")
   install -d -m 0755 "$KIT_STAGE"
   chown -R "$SVC_USER" "$KIT_STAGE"
-  if svc_py -m domovoi.kit_rooms install "$KIT_STAGE" --version "$KIT_VERSION" --includes "$KIT_INCLUDES" >"$out" 2>&1; then
+  if svc_py -m domovoi.kit_rooms install "$KIT_STAGE" --version "$KIT_VERSION" --includes "$KIT_INCLUDES" \
+      --commit "$KIT_COMMIT" --code-dir "$CHECKOUT" >"$out" 2>&1; then
     log "rooms: $(tail -n 1 "$out" | scrub_log | cut -c1-400)"
     kit_includes rooms || warn "the offline kit was made without Rooms ticked: this server can't add rooms (Raspberry Pis, spare computers) until it is updated from a kit with Rooms, or has internet for a while"
   else
@@ -5669,11 +5716,58 @@ kit_mpd_name() {
   done < <(kit_py names container-image)
   return 1
 }
+# The names a `docker load` archive ($1) would give its images (its
+# manifest.json's RepoTags, index.json's image-name annotations), read
+# before it is loaded: each must be $2 (REPO:TAG; Docker Hub's
+# docker.io/library/ spelling or the bare tag allowed), so a kit's archive
+# can't put an image under another name this house runs, such as
+# domovoi-tor:latest (review round 7, R7-SUPPLY-2 / R7-OPS-6;
+# scripts/linux/apply-update.sh has the same check). Status 0 when all are;
+# 1, the others printed, when one isn't; 2 when it can't be read.
+ARCHIVE_NAMES_PY='# domovoi:archive-names
+import json, sys, tarfile
+def norm(n):
+    for p in ("docker.io/library/", "docker.io/", "library/"):
+        if n.startswith(p):
+            return n[len(p):]
+    return n
+want = norm(sys.argv[2])
+tag = want.rsplit(":", 1)[1] if ":" in want.rsplit("/", 1)[-1] else "latest"
+names = set()
+try:
+    with tarfile.open(sys.argv[1]) as t:
+        for m in t:
+            base = m.name[2:] if m.name.startswith("./") else m.name
+            if base not in ("manifest.json", "index.json"):
+                continue
+            if not m.isfile() or m.size > 4 * 1024 * 1024:
+                sys.exit(2)
+            d = json.load(t.extractfile(m))
+            if base == "manifest.json":
+                for e in d:
+                    names.update(e.get("RepoTags") or [])
+            else:
+                for e in d.get("manifests") or []:
+                    a = e.get("annotations") or {}
+                    for k in ("io.containerd.image.name", "org.opencontainers.image.ref.name"):
+                        if a.get(k):
+                            names.add(a[k])
+except (OSError, ValueError, AttributeError, TypeError, tarfile.TarError):
+    sys.exit(2)
+bad = sorted(n for n in names if not isinstance(n, str) or (norm(n) != want and n != tag))
+for n in bad:
+    print(n)
+sys.exit(1 if bad else 0)
+'
+# kit_load_image NAME: every archive of the kit's component NAME, each read
+# first (ARCHIVE_NAMES_PY: only NAME, its digest dropped), then loaded.
 kit_load_image() {
   local name=$1 p f out
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     f=$(kit_stage "$p")
+    out=$("$KIT_PY" -I -c "$ARCHIVE_NAMES_PY" "$f" "${name%@*}" 2>/dev/null) \
+      || die "The offline kit's $p would load more than ${name%@*}${out:+ (also: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200))}, or can't be read, so nothing was loaded: the stick was changed or damaged; make the kit again"
     out=$(as_svc docker load -i "$f" 2>&1) || die "docker load of the offline kit's $p failed: $(printf '%s' "$out" | tail -n 1)"
     log "docker load $p: $(printf '%s' "$out" | tr '\n' ' ')"
     rm -f -- "$f"

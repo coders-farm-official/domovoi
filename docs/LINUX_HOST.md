@@ -412,6 +412,18 @@ packages); Debian 13, Linux Mint and Pop!_OS install with internet.
 **What it checks before it runs anything from the stick**, each step
 before the next:
 
+0. **The tools it needs.** git, `ssh-keygen`, python3 and `sha256sum`
+   are what the checks below run on. One that is missing (a stock Ubuntu
+   26.04 Desktop lacks git) is installed from the stick's copy of Ubuntu's
+   archive, which apt holds to Ubuntu's own signing key. Before that, the
+   stick's release manifest must already be signed with Domovoi's release
+   key (`ssh-keygen -Y verify`), so packages are taken only from a stick
+   that carries a signed Domovoi release. The limits, plainly: on a
+   computer without `ssh-keygen` (openssh-client), that one package comes
+   from the stick before any Domovoi check, and apt's date checks are off
+   for the stick (a kit can be months old), so a changed stick could offer
+   an older, still Ubuntu-signed package. Install openssh-client from
+   somewhere you trust first to close that.
 1. **Checksums.** `kit.json`, the release's signed manifest and Domovoi's
    source (`source/domovoi.bundle`) against the stick's `SHA256SUMS`, so a
    bad copy is caught at once ("This stick has a damaged file: ... Make

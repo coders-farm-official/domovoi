@@ -238,6 +238,10 @@ def image_verdict(e: Expected, obs: Observed, view: DockerView) -> str:
         if e.image_id_previous and obs.image_id == e.image_id_previous:
             return OK
         return FOREIGN
+    if e.recorded_only:
+        # Nothing on record: no image is the one the core built, whatever
+        # its tag says (review round 7, G1).
+        return FOREIGN
     if not (e.image_digests or e.image_ref):
         return OK
     if e.image_digests and obs.image_id in e.image_digests:

@@ -352,6 +352,67 @@ def test_the_guard_expects_tor_running_only_when_wanted() -> None:
     assert on.pin == "id"  # only the image the core built
 
 
+def test_a_same_tag_image_the_house_didn_t_build_is_flagged() -> None:
+    """Review round 7, container guard G1: Tor and the listener pass only
+    with the image ID the core built and recorded; a same-tag image with
+    another ID is tampering, and with nothing on record the tag never
+    stands in for the record (a kit stick's domovoi-tor:latest)."""
+    from domovoi.container_guard import detect
+    from domovoi.container_guard.expected import listener_expectation
+    from domovoi.container_guard.model import DockerView, Observed
+
+    view = DockerView(ok=True)
+    for make, tag, name in ((lambda i: tor_expectation(running=True, image_id=i), "domovoi-tor:latest", "domovoi-tor"),
+                            (lambda i: listener_expectation(image_id=i), "domovoi-fh-listener:latest",
+                             "domovoi-fh-listener")):
+        planted = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
+                           image_id="sha256:planted")
+        assert detect.image_verdict(make("sha256:built"), planted, view) == detect.FOREIGN
+        assert detect.image_verdict(make(None), planted, view) == detect.FOREIGN, "no tag fallback"
+        built = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
+                         image_id="sha256:built")
+        assert detect.image_verdict(make("sha256:built"), built, view) == detect.OK
+
+
+async def test_tor_runs_only_the_image_this_house_built(monkeypatch) -> None:
+    """ensure_image reuses the image under domovoi-tor:latest only when it is
+    the one recorded for the guard; another (loaded from a kit, say) is
+    rebuilt, and the rebuild is what gets recorded."""
+    from datetime import datetime, timezone
+
+    built, noted = [], []
+    fresh = rt.ImageInfo("sha256:planted", rt.dockerfile_sha(), datetime.now(timezone.utc))
+
+    async def image_info():
+        return fresh
+
+    async def build_image():
+        built.append(1)
+        return "sha256:rebuilt"
+
+    async def note(image_id):
+        noted.append(image_id)
+
+    from domovoi.container_guard import engine as guard_engine
+
+    monkeypatch.setattr(rt, "image_info", image_info)
+    monkeypatch.setattr(rt, "build_image", build_image)
+    monkeypatch.setattr(guard_engine, "note_tor_image", note)
+
+    async def recorded_other():
+        return "sha256:built"
+
+    monkeypatch.setattr(rt, "_recorded", recorded_other)
+    assert await rt.ensure_image() == "sha256:rebuilt" and built and noted == ["sha256:rebuilt"]
+
+    async def recorded_same():
+        return "sha256:planted"
+
+    built.clear()
+    monkeypatch.setattr(rt, "_recorded", recorded_same)
+    assert await rt.ensure_image() == "sha256:planted" and not built
+
+
 @linux_only
 async def test_an_open_friend_file_runs_only_the_pairing_onion(house) -> None:
     house.enable()

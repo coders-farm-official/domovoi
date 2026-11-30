@@ -155,6 +155,11 @@ class Expected:
     # disabled plugin's container, whose applied tag Domovoi can't know
     # while the plugin's code isn't loaded.
     repo_only: bool = False
+    # Only the recorded ``image_id`` (the image the core built) passes: with
+    # none on record, no image does, and the tag name never stands in for it
+    # (Friend Houses' Tor and listener: a same-named image loaded from a kit
+    # stick would otherwise pass; review round 7, container guard G1).
+    recorded_only: bool = False
 
     @property
     def pin(self) -> str:

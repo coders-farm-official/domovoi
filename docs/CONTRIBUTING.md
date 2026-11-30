@@ -1050,7 +1050,11 @@ workflow runs the same scripts. In order:
    **The Windows update's signatures.** When the tag pins Domovoi's release
    key (`windows/installer/release-signing.pub`), finish-release also
    writes `DomovoiSetup.manifest.json` (kind, tag, version, the tag's
-   commit, the Setup's size and SHA-256) and signs the Setup and the
+   commit, the Setup's size and SHA-256, and since 1.5.0 `kit_files`: the
+   size and SHA-256 of each offline-kit file only the release builds,
+   today `rooms/DomovoiSatelliteSetup.exe`, `KIT_FILES` in
+   `scripts/release/finish_release.py`; the Mac manifest carries the same)
+   and signs the Setup and the
    manifest with `ssh-keygen -Y sign` and the key's private half:
    `-SigningKey <file>` (`--signing-key`, or `DOMOVOI_RELEASE_SIGNING_KEY`),
    a file outside the checkout that the script never reads itself

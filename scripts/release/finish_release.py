@@ -235,6 +235,14 @@ TRAY_ASSET = "DomovoiTray.exe"
 #: built beside the Setup in windows/build. Its name is the one Domovoi
 #: servers fetch (domovoi/satellite_setup.py SETUP_ASSET).
 SATELLITE_SETUP_ASSET = "DomovoiSatelliteSetup.exe"
+#: The offline kit's files that only the release builds, so that no pin in
+#: the release commit covers them: kit path -> the staged asset. Both signed
+#: manifests list each one the build made under ``kit_files`` (its SHA-256
+#: and size), and a server installed or updated from a kit holds the kit's
+#: copy to that, never to a checksum file on the same stick
+#: (domovoi/kit_rooms.py, review round 7 R7-SUPPLY-1). Everything else a
+#: kit's rooms or update use is pinned in the commit the manifest names.
+KIT_FILES = {"rooms/DomovoiSatelliteSetup.exe": SATELLITE_SETUP_ASSET}
 SUMS_ASSET = "SHA256SUMS"
 #: The Windows update's signatures (windows/common/ReleaseSignature.cs reads
 #: them): the Setup's, its manifest, and the manifest's.
@@ -1339,14 +1347,29 @@ def _build_setup(src: Path, tag: str, repo: Path) -> Path:
     return exe
 
 
+def release_kit_files(stage: Path) -> dict[str, Path]:
+    """:data:`KIT_FILES` the build staged, kit path -> file."""
+    return {path: stage / asset for path, asset in KIT_FILES.items() if (stage / asset).is_file()}
+
+
 def setup_manifest(tag: str, version: str, tag_commit: str, setup: Path, *,
-                   kind: str = MANIFEST_KIND, asset: str = SETUP_ASSET) -> bytes:
+                   kind: str = MANIFEST_KIND, asset: str = SETUP_ASSET,
+                   kit_files: dict[str, Path] | None = None) -> bytes:
     """``DomovoiSetup.manifest.json``: what the tray checks a downloaded
     Setup against (windows/common/ReleaseSignature.cs SetupManifest), its
     version and commit signed along with it. The Mac package's
-    (``kind``/``asset``: the Mac's) has the same fields."""
-    doc = {"kind": kind, "schema": 1, "tag": tag, "version": version, "commit": tag_commit,
-           "file": asset, "size": setup.stat().st_size, "sha256": sha256_file(setup)}
+    (``kind``/``asset``: the Mac's) has the same fields. ``kit_files``
+    (:func:`release_kit_files`), when the build made any, adds
+    ``kit_files: {kit path: {sha256, size}}``: what an offline kit's copy of
+    each must be (domovoi/offline_kit/checker.py ``signed_kit_files``). Old
+    readers read the top-level fields only, so the new one is safe for them
+    (install.sh's line reader reads kind, tag and commit, none of which the
+    new object repeats)."""
+    doc: dict[str, Any] = {"kind": kind, "schema": 1, "tag": tag, "version": version, "commit": tag_commit,
+                           "file": asset, "size": setup.stat().st_size, "sha256": sha256_file(setup)}
+    if kit_files:
+        doc["kit_files"] = {path: {"sha256": sha256_file(f), "size": f.stat().st_size}
+                            for path, f in sorted(kit_files.items())}
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("ascii")
 
 
@@ -1420,7 +1443,8 @@ def sign_setup(stage: Path, setup: Path, *, tag: str, version: str, tag_commit: 
                  MAC_SIGNATURE_ASSETS)
     manifest_name, file_ns, manifest_ns, kind, asset, sig_assets = names
     manifest = stage / manifest_name
-    manifest.write_bytes(setup_manifest(tag, version, tag_commit, setup, kind=kind, asset=asset))
+    manifest.write_bytes(setup_manifest(tag, version, tag_commit, setup, kind=kind, asset=asset,
+                                        kit_files=release_kit_files(stage)))
     allowed = stage / ".allowed_signers"
     # Bytes, so Windows doesn't turn the newline into CRLF.
     allowed.write_bytes(f'{SIGNER} namespaces="{file_ns},{manifest_ns}" {parts[0]} {parts[1]}\n'

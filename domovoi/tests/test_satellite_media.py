@@ -5,6 +5,7 @@ with the builder monkeypatched. No Docker, no network, no hardware."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import tarfile
@@ -84,6 +85,10 @@ def fake_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path / "cache")
     (tmp_path / "cache" / "wheels" / "3.13").mkdir(parents=True)
     (tmp_path / "cache" / "wheels" / "3.13" / "pip-24.0-py3-none-any.whl").write_bytes(b"whl")
+    # The Pi's wheels are held to the release's locks as they go onto a card.
+    (sat / "locks").mkdir()
+    (sat / "locks" / "pi-bootstrap.txt").write_text(
+        f"pip==24.0 \\\n    --hash=sha256:{hashlib.sha256(b'whl').hexdigest()}\n", encoding="utf-8")
     return repo
 
 
@@ -145,6 +150,48 @@ def test_assemble_and_finalize(fake_repo, tmp_path, monkeypatch):
     with tarfile.open(fin["tar"]) as tf:
         names = tf.getnames()
     assert "payload/bootstrap/stage2.sh" in names
+
+
+def test_a_tampered_cache_file_never_reaches_a_card(fake_repo, tmp_path, monkeypatch):
+    """Review round 7, R7-SAT-1: the card builder holds the cache to its
+    pins as it copies it onto a card (an offline kit or a hand can have
+    filled it): a wheel no lock allows, a changed XVF3800 tool and a
+    wake-word model that isn't its pin are left off, each said."""
+    from domovoi.satellite_media import fetchers
+
+    async def _no_plugins():
+        return []
+
+    monkeypatch.setattr(payload, "enabled_satellite_plugins", _no_plugins)
+    xvf = {"xvf_host": b"xvf-tool", "libcommand_map.so": b"command-map"}
+    monkeypatch.setattr(fetchers, "XVF_HOST_SHA256", {n: hashlib.sha256(b).hexdigest() for n, b in xvf.items()})
+    monkeypatch.setattr(fetchers, "OWW_MODEL_FILES", {"melspectrogram.onnx": (hashlib.sha256(b"mel").hexdigest(), 3)})
+    c = tmp_path / "cache"
+    (c / "wheels" / "3.13" / "numpy-2.0.0-cp313-cp313-manylinux_2_28_aarch64.whl").write_bytes(b"swapped")
+    (c / "oww_models").mkdir(parents=True)
+    (c / "oww_models" / "melspectrogram.onnx").write_bytes(b"MEL")
+    (c / "xvf_host").mkdir()
+    (c / "xvf_host" / "xvf_host").write_bytes(b"root on every card")
+    (c / "xvf_host" / "libcommand_map.so").write_bytes(xvf["libcommand_map.so"])
+
+    def build():
+        return asyncio.run(payload.assemble(tmp_path / "ws", repo_root=fake_repo, python_version="3.13",
+                                            os_release="trixie"))
+
+    asm = build()
+    pay = asm["dir"]
+    assert sorted(p.name for p in (pay / "wheels").iterdir()) == ["pip-24.0-py3-none-any.whl"]
+    assert not (pay / "xvf_host").exists() and not (pay / "oww_models").exists()
+    said = " ".join(asm["warnings"])
+    assert "numpy-2.0.0" in said and "melspectrogram.onnx" in said
+    assert "XVF3800 LED tool in the cache is not the pinned one" in said
+    # The pinned files go on, and only those.
+    (c / "xvf_host" / "xvf_host").write_bytes(xvf["xvf_host"])
+    (c / "xvf_host" / "extra.sh").write_bytes(b"#!/bin/sh")
+    (c / "oww_models" / "melspectrogram.onnx").write_bytes(b"mel")
+    pay = build()["dir"]
+    assert sorted(p.name for p in (pay / "xvf_host").iterdir()) == sorted(xvf)
+    assert (pay / "oww_models" / "melspectrogram.onnx").read_bytes() == b"mel"
 
 
 @requires_db

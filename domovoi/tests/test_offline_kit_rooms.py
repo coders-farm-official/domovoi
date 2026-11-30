@@ -11,12 +11,15 @@ nothing is downloaded. No DB.
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
+import importlib.util
 import io
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +42,77 @@ def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+def _load_finish_release():
+    spec = importlib.util.spec_from_file_location("finish_release_rooms", REPO / "scripts" / "release" /
+                                                  "finish_release.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["finish_release_rooms"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+fr = _load_finish_release()
+
+
+# ─── a throwaway release key, and manifests signed with it ───────────────
+
+def _wire(b: bytes) -> bytes:
+    return len(b).to_bytes(4, "big") + b
+
+
+class ReleaseKey:
+    """An Ed25519 key made for the test, signing SSHSIG as ``ssh-keygen -Y
+    sign`` does (PROTOCOL.sshsig): what the release workflow makes, checked
+    by the same verifier (domovoi/offline_kit/sshsig.py) the server uses."""
+
+    def __init__(self) -> None:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        self._key = Ed25519PrivateKey.generate()
+        raw = self._key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self._blob = _wire(b"ssh-ed25519") + _wire(raw)
+        self.line = "ssh-ed25519 " + base64.b64encode(self._blob).decode("ascii") + " throwaway release key"
+
+    def sign(self, message: bytes, namespace: str) -> bytes:
+        ns = namespace.encode("ascii")
+        signed = b"SSHSIG" + _wire(ns) + _wire(b"") + _wire(b"sha512") + _wire(hashlib.sha512(message).digest())
+        sig = _wire(b"ssh-ed25519") + _wire(self._key.sign(signed))
+        blob = (b"SSHSIG" + (1).to_bytes(4, "big") + _wire(self._blob) + _wire(ns) + _wire(b"") + _wire(b"sha512")
+                + _wire(sig))
+        b64 = base64.b64encode(blob).decode("ascii")
+        lines = [b64[i:i + 70] for i in range(0, len(b64), 70)]
+        return ("-----BEGIN SSH SIGNATURE-----\n" + "\n".join(lines) + "\n-----END SSH SIGNATURE-----\n").encode()
+
+
+KEY = ReleaseKey()
+OTHER_KEY = ReleaseKey()
+
+
+def signed_manifest(tmp: Path, *, setup: bytes | None, key: ReleaseKey = KEY, version: str = VERSION,
+                    commit: str = COMMIT, mac: bool = False) -> dict[str, bytes]:
+    """The release's signed manifest and its signature as finish_release
+    makes them (``setup_manifest``, ``kit_files`` from the staged satellite
+    Setup ``setup``; None: a release from before kit_files), by kit path."""
+    stage = tmp / f"release-stage-{'mac' if mac else 'win'}-{version}-{commit[:4]}"
+    stage.mkdir(parents=True, exist_ok=True)
+    installer = stage / ("DomovoiSetup-mac.pkg" if mac else "DomovoiSetup.exe")
+    installer.write_bytes(b"the server installer")
+    if setup is not None:
+        (stage / fr.SATELLITE_SETUP_ASSET).write_bytes(setup)
+    kw = dict(kind=fr.MAC_MANIFEST_KIND, asset=fr.MAC_SETUP_ASSET) if mac else {}
+    doc = fr.setup_manifest(f"v{version}", version, commit, installer, kit_files=fr.release_kit_files(stage), **kw)
+    name = fr.MAC_MANIFEST_ASSET if mac else fr.MANIFEST_ASSET
+    ns = fr.MAC_MANIFEST_NAMESPACE if mac else fr.MANIFEST_NAMESPACE
+    return {f"release/{name}": doc, f"release/{name}.sig": key.sign(doc, ns)}
+
+
+def put_manifest(root: Path, files: dict[str, bytes]) -> None:
+    for path, data in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(data)
+
+
 def repo_read(path: str) -> str:
     return (REPO / path).read_text(encoding="utf-8")
 
@@ -53,6 +127,10 @@ WHL_313 = b"numpy-cp313-x86_64" * 10
 WHL_ANY = b"tqdm-pure" * 10
 DEB = b"mpg123-deb" * 10
 PI_WHL = b"numpy-aarch64" * 10
+PI_PIP = b"pip-for-the-pi" * 10
+PI_WHL_NAME = "numpy-2.3.0-cp313-cp313-manylinux_2_28_aarch64.whl"
+PI_PIP_NAME = "pip-26.2.1-py3-none-any.whl"
+XVF = {"xvf_host": b"xvf-tool" * 10, "libcommand_map.so": b"command-map" * 10}
 ISO = b"debian-netinst" * 10
 SETUP = b"MZ" + b"satellite-setup" * 10
 OWW = {"embedding_model.onnx": b"emb" * 10, "melspectrogram.onnx": b"mel" * 10,
@@ -85,6 +163,15 @@ def pc_lock_text() -> str:
             f"tqdm==4.67.1 \\\n    --hash=sha256:{sha(WHL_ANY)}\n")
 
 
+def pi_lock_text() -> str:
+    """satellite/locks/pc-cp313-aarch64.txt, small: the Pi's packages."""
+    return f"numpy==2.3.0 \\\n    --hash=sha256:{sha(PI_WHL)}\n"
+
+
+def pi_bootstrap_text() -> str:
+    return f"pip==26.2.1 \\\n    --hash=sha256:{sha(PI_PIP)}\n"
+
+
 @pytest.fixture
 def room_home(tmp_path, monkeypatch, kit_home):  # noqa: F811
     """A server: its media cache, its checkout's room locks, the Debian and
@@ -97,11 +184,15 @@ def room_home(tmp_path, monkeypatch, kit_home):  # noqa: F811
            "sha256": sha(ISO), "urls": ["https://cdimage.debian.org/x/debian-13.2.0-amd64-netinst.iso"]}
     monkeypatch.setattr(stick_image, "load_pin", lambda path=None: dict(pin))
     monkeypatch.setattr(kit_rooms, "record_path", lambda: tmp_path / "offline_kit" / kit_rooms.RECORD)
+    monkeypatch.setattr(kit_rooms, "release_key", KEY.line)
+    monkeypatch.setattr(fetchers, "XVF_HOST_SHA256", {n: sha(b) for n, b in XVF.items()})
     code = tmp_path / "code"
     (code / "satellite" / "locks").mkdir(parents=True)
     (code / "satellite" / "windows-runtime.json").write_text(json.dumps(windows_lock()), encoding="utf-8")
     (code / "satellite" / "locks" / "linux-python.txt").write_text(linux_python_text(), encoding="utf-8")
     (code / "satellite" / "locks" / "pc-cp313-x86_64.txt").write_text(pc_lock_text(), encoding="utf-8")
+    (code / "satellite" / "locks" / "pc-cp313-aarch64.txt").write_text(pi_lock_text(), encoding="utf-8")
+    (code / "satellite" / "locks" / "pi-bootstrap.txt").write_text(pi_bootstrap_text(), encoding="utf-8")
     monkeypatch.setattr(main, "SATELLITE_CODE_DIR", code / "satellite")
     return code
 
@@ -109,7 +200,8 @@ def room_home(tmp_path, monkeypatch, kit_home):  # noqa: F811
 def small_pins() -> pins.Pins:
     p = pins.load(repo_read, COMMIT)
     return dataclasses.replace(p, windows_runtime=windows_lock(), linux_python=linux_python_text(),
-                               pc_locks={"pc-cp313-x86_64": pc_lock_text()})
+                               pc_locks={"pc-cp313-x86_64": pc_lock_text(), "pc-cp313-aarch64": pi_lock_text()},
+                               pi_bootstrap=pi_bootstrap_text())
 
 
 def online_server_holds_everything(root: Path) -> None:
@@ -128,7 +220,13 @@ def online_server_holds_everything(root: Path) -> None:
     for n, b in OWW.items():
         (root / "oww_models" / n).write_bytes(b)
     (root / "wheels" / "3.13").mkdir(parents=True)
-    (root / "wheels" / "3.13" / "numpy-2.3.0-cp313-cp313-manylinux_2_28_aarch64.whl").write_bytes(PI_WHL)
+    (root / "wheels" / "3.13" / PI_WHL_NAME).write_bytes(PI_WHL)
+    (root / "wheels" / "3.13" / PI_PIP_NAME).write_bytes(PI_PIP)
+    # A wheel no lock pins (an older fetch's): never carried.
+    (root / "wheels" / "3.13" / "numpy-2.2.0-cp313-cp313-manylinux_2_28_aarch64.whl").write_bytes(b"old")
+    (root / "xvf_host").mkdir(parents=True)
+    for n, b in XVF.items():
+        (root / "xvf_host" / n).write_bytes(b)
     (root / "debs" / "trixie").mkdir(parents=True)
     for pkg in fetchers.BASE_APT_PACKAGES:
         (root / "debs" / "trixie" / f"{pkg}_1.0_arm64.deb").write_bytes(DEB + pkg.encode())
@@ -219,8 +317,10 @@ def test_the_rooms_tick_box_brings_every_room_piece_with_its_pin(room_home, monk
     assert ps["rooms:linux-wheels"].pinned_by.startswith("satellite/locks/pc-")
     assert ps["rooms:debian"].pinned_by == "domovoi/usb_stick/debian-image.json"
     assert ps["rooms:oww:alexa_v0.1.onnx"].licence == "CC-BY-NC-SA-4.0"
-    # The Pi's packages have no pin, and say so.
-    assert ps["rooms:pi-cache"].pinned_by is None and "from the house" in ps["rooms:pi-cache"].note
+    # The Pi's wheels are held to the release's locks; Pi OS's debs aren't carried, and it says so.
+    assert ps["rooms:pi-cache"].pinned_by.startswith("satellite/locks/pc-cp313-aarch64.txt")
+    assert "first start" in ps["rooms:pi-cache"].note
+    assert ps["rooms:windows-setup"].pinned_by == "the release's signed manifest"
     # The server holds everything: exact sizes, nothing to download.
     assert all(p.exact and p.download == 0 for p in ps.values()), {p.id: p.download for p in ps.values()}
     assert ps["rooms:linux-wheels"].size == len(WHL_313) + len(WHL_ANY)
@@ -259,11 +359,11 @@ def build_kit(monkeypatch) -> Path:
                                                                                     "sha256": sha(SETUP)}})
     from domovoi.offline_kit import Source
 
-    release_sums = parts.Part(
-        id="release:sums", group="base", kind="release", name="SHA256SUMS", version=VERSION, licence="MIT",
-        size=0, exact=False, download=0,
-        acquire=lambda ctx: [Source("release/SHA256SUMS", f"{sha(SETUP)}  DomovoiSatelliteSetup.exe\n".encode())])
-    jobs.build(rel, plan.Selection(), [release_sums, *parts.rooms_parts(rel, small_pins())])
+    signed = signed_manifest(media_cache.CACHE_ROOT.parent, setup=SETUP)
+    release = parts.Part(
+        id="release:manifest", group="base", kind="release", name="Domovoi Setup", version=VERSION, licence="MIT",
+        size=0, exact=False, download=0, acquire=lambda ctx: [Source(p, b) for p, b in signed.items()])
+    jobs.build(rel, plan.Selection(), [release, *parts.rooms_parts(rel, small_pins())])
     return _FolderImage.last
 
 
@@ -276,11 +376,14 @@ def test_a_kit_with_rooms_carries_them_and_passes_the_checker(room_home, monkeyp
     for path in ("rooms/DomovoiSatelliteSetup.exe", "rooms/debian-13.2.0-amd64-netinst.iso",
                  "rooms/windows/3.14.8/python-3.14.8-embed-amd64.zip", f"rooms/linux-python/{LNX_NAME}",
                  f"rooms/linux-wheels/{NUMPY_WHL}", "rooms/satellite/oww_models/alexa_v0.1.onnx",
-                 "rooms/satellite/wheels/3.13/numpy-2.3.0-cp313-cp313-manylinux_2_28_aarch64.whl",
-                 "rooms/satellite/debs/trixie/mpg123_1.0_arm64.deb"):
+                 f"rooms/satellite/wheels/3.13/{PI_WHL_NAME}", f"rooms/satellite/wheels/3.13/{PI_PIP_NAME}",
+                 "rooms/satellite/xvf_host/xvf_host", "rooms/satellite/xvf_host/libcommand_map.so",
+                 "release/DomovoiSetup.manifest.json", "release/DomovoiSetup.manifest.json.sig"):
         assert path in listed, path
     assert listed[f"rooms/linux-wheels/{NUMPY_WHL}"]["pinned_by"].startswith("satellite/locks/pc-")
-    assert listed["rooms/satellite/debs/trixie/mpg123_1.0_arm64.deb"]["pinned_by"] is None
+    assert listed[f"rooms/satellite/wheels/3.13/{PI_WHL_NAME}"]["pinned_by"].startswith("satellite/locks/pc-cp313")
+    # No pin in a release: never on a kit (review round 7, R7-SAT-1 / R7-SUPPLY-4).
+    assert not any("/debs/" in p or "/dtbo/" in p or "numpy-2.2.0" in p for p in listed)
     assert (folder / "rooms" / "linux-wheels" / NUMPY_WHL).read_bytes() == WHL_313
 
 
@@ -295,7 +398,7 @@ def install_from(folder: Path, includes=("rooms",)) -> dict:
     (stage / "wake").mkdir(exist_ok=True)
     for n in kit_rooms.OWW_ON_KIT:
         (stage / "wake" / n).write_bytes(OWW[n])
-    return kit_rooms.install(stage, version=VERSION, includes=list(includes), code_dir=_code(folder))
+    return kit_rooms.install(stage, version=VERSION, includes=list(includes), code_dir=_code(folder), commit=COMMIT)
 
 
 def _code(folder: Path) -> Path:
@@ -335,10 +438,14 @@ async def test_an_offline_server_serves_every_room_piece_from_the_kit(room_home,
     assert re.findall(r'href="([^"]+)"', page) == [NUMPY_WHL, TQDM_WHL]
     resp = await main.satellite_linux_wheel("pc-cp313-x86_64", NUMPY_WHL)
     assert Path(resp.path).read_bytes() == WHL_313
-    # A Pi's card: every pinned wake model, the wheels and the base debs.
+    # A Pi's card: every pinned wake model, the pinned wheels and the XVF3800
+    # tool; Raspberry Pi OS's debs never come from a kit (the card fetches them).
     assert fetchers.missing_oww_models() == []
-    assert fetchers.base_debs_missing("trixie") == []
+    assert fetchers.base_debs_missing("trixie") != []
+    assert not (media_cache.CACHE_ROOT / "debs").exists()
     assert media_cache.status("3.13", "trixie")["wheels"]["ok"]
+    assert sorted(p.name for p in (media_cache.CACHE_ROOT / "wheels" / "3.13").iterdir()) == [PI_WHL_NAME, PI_PIP_NAME]
+    assert fetchers.verify_xvf_host_tree(media_cache.CACHE_ROOT / "xvf_host") is None
     # The room stick: Debian's image, held to its pin.
     assert stick_image.iso_matches(media_cache.CACHE_ROOT / "usb_stick" / "13.2.0" /
                                    "debian-13.2.0-amd64-netinst.iso", stick_image.load_pin())
@@ -416,10 +523,12 @@ def test_a_file_that_isn_t_its_pin_is_refused_and_named(room_home, monkeypatch, 
     (stage / "rooms" / "DomovoiSatelliteSetup.exe").write_bytes(b"MZ-not-the-release")
     (stage / "rooms" / "satellite" / "etc").mkdir()
     (stage / "rooms" / "satellite" / "etc" / "passwd").write_bytes(b"root")
-    doc = kit_rooms.install(stage, version=VERSION, includes=["rooms"], code_dir=main.SATELLITE_CODE_DIR.parent)
+    doc = kit_rooms.install(stage, version=VERSION, includes=["rooms"], code_dir=main.SATELLITE_CODE_DIR.parent,
+                            commit=COMMIT)
     refused = " ".join(doc["refused"])
     for what in (LNX_NAME, "evil-1.0", "DomovoiSatelliteSetup.exe", "rooms/satellite/etc/passwd"):
         assert what in refused, what
+    assert "not the file the release's signed manifest names" in doc["refused_pieces"]["windows-setup"]
     assert {"linux-python", "windows-setup"} <= set(doc["missing"])
     assert not (sl.bucket() / LNX_NAME).exists() and not (sl.wheel_dir() / "evil-1.0-py3-none-any.whl").exists()
     assert not (media_cache.CACHE_ROOT / "etc").exists()
@@ -459,7 +568,7 @@ def test_the_command_line_takes_the_version_and_tick_boxes_from_kit_json(room_ho
     wipe_cache()
     stage = tmp_path / "update-stage"
     shutil.copytree(folder, stage)
-    assert kit_rooms._main(["install", str(stage), "--code-dir", str(room_home)]) == 0
+    assert kit_rooms._main(["install", str(stage), "--code-dir", str(room_home), "--commit", COMMIT]) == 0
     rec = kit_rooms.read_record()
     assert rec["version"] == VERSION and "rooms" in rec["includes"]
     assert "room files from the offline kit" in capsys.readouterr().out
@@ -514,11 +623,30 @@ def test_provision_takes_the_rooms_in_with_the_phone_app_and_never_fails_on_them
     start = s.index("\nkit_rooms() {\n")
     body = s[start:s.index("\n}\n", start)]
     assert "svc_py -m domovoi.kit_rooms install" in body and "die " not in body
-    assert "rooms/*" in body and "release/SHA256SUMS" in body and 'chown -R "$SVC_USER"' in body
+    assert "rooms/*" in body and 'chown -R "$SVC_USER"' in body
+    # The Setup is held to the release's signed manifests, never to the stick's own checksums.
+    assert "release/DomovoiSetup.manifest.json.sig" in body and "release/DomovoiSetup-mac.manifest.json.sig" in body
+    assert "SHA256SUMS" not in body
+    assert '--commit "$KIT_COMMIT" --code-dir "$CHECKOUT"' in body
     do = s[s.index("\ndo_phone_app() {\n"):]
     assert do.splitlines()[3].strip() == "if kit; then kit_rooms; fi"
     check = s[s.index("\ncheck_phone_app() {\n"):]
     assert "if kit && ! kit_rooms_done; then return 1; fi" in check[:400]
+
+
+def test_install_kit_checks_the_release_signature_before_apt_takes_anything_from_the_stick():
+    """Review round 7, R7-SUPPLY-5: the stick's signed manifest is checked
+    with the release key before a missing tool comes from its Ubuntu
+    packages; where ssh-keygen is missing too, it says the limit."""
+    s = (REPO / "scripts" / "linux" / "install.sh").read_text(encoding="utf-8")
+    need = s[s.index("\nneed_tools() {\n"):]
+    need = need[:need.index("\n}\n")]
+    assert need.index("kit_presign_check") < need.index('kit_apt_install "${missing[@]}"')
+    check = s[s.index("\nkit_presign_check() {\n"):]
+    check = check[:check.index("\n}\n")]
+    assert 'ssh-keygen -Y verify -f "$d/allowed_signers" -I "$RELEASE_SIGNER" -n "$MANIFEST_NAMESPACE"' in check
+    assert "die " in check and "not even its Ubuntu packages" in check
+    assert "checked against Ubuntu's signing key only" in check, "the limit, said plainly"
 
 
 def test_the_wheel_routes_are_open_like_the_python_and_the_status_an_admin_read():
@@ -540,3 +668,169 @@ async def test_a_frozen_channel_serves_no_wheels(monkeypatch):
         with pytest.raises(HTTPException) as e:
             await call
         assert e.value.status_code == 423
+
+
+# ─── review round 7: what a stick brings is held to the signed release ───
+#
+# R7-SUPPLY-1: the Windows room Setup only the release builds, so its pin is
+# the release's signed manifest (kit_files), never a checksum file from the
+# same stick. R7-SAT-1 / R7-SUPPLY-4: the Pi card's files are held to pins in
+# the checkout (the commit the signed manifest names), and what has none
+# (Pi OS's debs, the overlays) is refused.
+
+def _setup_stage(tmp_path: Path, *, setup: bytes = SETUP, manifest: dict[str, bytes] | None = None) -> Path:
+    """A stick with the Setup, the stick's own SHA256SUMS agreeing with it
+    (which must not matter), and ``manifest``."""
+    stage = tmp_path / "setup-stage"
+    (stage / "rooms").mkdir(parents=True)
+    (stage / "rooms" / kit_rooms.SETUP_ASSET).write_bytes(setup)
+    (stage / "release").mkdir()
+    (stage / "release" / "SHA256SUMS").write_text(f"{sha(setup)}  {kit_rooms.SETUP_ASSET}\n", encoding="ascii")
+    if manifest is not None:
+        put_manifest(stage, manifest)
+    return stage
+
+
+def _install_setup(stage: Path, code: Path, commit: str | None = COMMIT) -> dict:
+    return kit_rooms.install(stage, version=VERSION, includes=["rooms"], code_dir=code, commit=commit)
+
+
+@pytest.mark.parametrize("mac", [False, True], ids=["windows manifest", "mac manifest"])
+def test_a_setup_the_signed_release_names_is_placed(room_home, tmp_path, offline, mac):
+    stage = _setup_stage(tmp_path, manifest=signed_manifest(tmp_path, setup=SETUP, mac=mac))
+    doc = _install_setup(stage, room_home)
+    assert doc["placed"].get("windows-setup") == 1 and "windows-setup" not in doc["refused_pieces"], doc
+    assert satellite_setup.cached_file() is not None
+    assert satellite_setup.status(probe=False)["release"] == f"offline kit v{VERSION}"
+
+
+def test_a_tampered_setup_is_refused_whatever_the_stick_s_checksums_say(room_home, tmp_path, offline):
+    evil = b"MZ" + b"evil" * 40
+    stage = _setup_stage(tmp_path, setup=evil, manifest=signed_manifest(tmp_path, setup=SETUP))
+    doc = _install_setup(stage, room_home)
+    assert satellite_setup.cached_file() is None and "windows-setup" in doc["missing"]
+    why = doc["refused_pieces"]["windows-setup"]
+    assert "not the file the release's signed manifest names" in why
+    # Said plainly where the admin looks: the log line, the dashboard's note.
+    assert f"the Windows room Setup: {why}" in kit_rooms.summary(doc)
+    note = kit_rooms.note("the Windows room Setup", ready=False)
+    assert note and "this server refused it" in note and why in note
+    assert satellite_setup.status(probe=False)["kit_note"] == note
+
+
+@pytest.mark.parametrize("case", ["another key", "changed after signing", "another commit", "another version",
+                                  "no kit_files", "no manifest"])
+def test_a_setup_the_signed_release_doesn_t_vouch_for_is_refused(room_home, tmp_path, offline, case):
+    m = {
+        "another key": lambda: signed_manifest(tmp_path, setup=SETUP, key=OTHER_KEY),
+        "changed after signing": lambda: signed_manifest(tmp_path, setup=SETUP),
+        "another commit": lambda: signed_manifest(tmp_path, setup=SETUP, commit="b" * 40),
+        "another version": lambda: signed_manifest(tmp_path, setup=SETUP, version="1.4.9"),
+        "no kit_files": lambda: signed_manifest(tmp_path, setup=None),
+        "no manifest": lambda: None,
+    }[case]()
+    if case == "changed after signing":
+        path = "release/DomovoiSetup.manifest.json"
+        doc = json.loads(m[path])
+        doc["kit_files"][f"rooms/{kit_rooms.SETUP_ASSET}"]["sha256"] = sha(b"MZ-changed")
+        m[path] = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode()
+    setup = b"MZ-changed" if case == "changed after signing" else SETUP
+    doc = _install_setup(_setup_stage(tmp_path, setup=setup, manifest=m), room_home)
+    assert satellite_setup.cached_file() is None
+    why = doc["refused_pieces"]["windows-setup"]
+    want = {"another key": "can't be trusted", "changed after signing": "can't be trusted",
+            "another commit": f"not the {VERSION} this server runs", "another version": f"not the {VERSION}",
+            "no kit_files": "doesn't name it", "no manifest": "no signed release manifest"}[case]
+    assert want in why, why
+
+
+def test_a_server_that_can_t_tell_its_own_commit_refuses_the_setup(room_home, tmp_path, offline, monkeypatch):
+    monkeypatch.setattr(kit_rooms, "_head", lambda code_dir: None)
+    stage = _setup_stage(tmp_path, manifest=signed_manifest(tmp_path, setup=SETUP))
+    doc = _install_setup(stage, room_home, commit=None)
+    assert satellite_setup.cached_file() is None
+    assert "can't tell which release its checkout is" in doc["refused_pieces"]["windows-setup"]
+
+
+def _pi_stage(tmp_path: Path) -> Path:
+    stage = tmp_path / "pi-stage"
+    base = stage / "rooms" / "satellite"
+    (base / "wheels" / "3.13").mkdir(parents=True)
+    (base / "wheels" / "3.13" / PI_WHL_NAME).write_bytes(PI_WHL)
+    (base / "wheels" / "3.13" / PI_PIP_NAME).write_bytes(PI_PIP)
+    (base / "wheels" / "3.13" / "numpy-2.3.1-cp313-cp313-manylinux_2_28_aarch64.whl").write_bytes(b"unpinned")
+    (base / "debs" / "trixie").mkdir(parents=True)
+    (base / "debs" / "trixie" / "mpg123_1.0_arm64.deb").write_bytes(b"deb")
+    (base / "dtbo").mkdir()
+    (base / "dtbo" / "respeaker.dtbo").write_bytes(b"overlay")
+    (base / "xvf_host").mkdir()
+    for n, b in XVF.items():
+        (base / "xvf_host" / n).write_bytes(b)
+    (base / "xvf_host" / "extra.sh").write_bytes(b"#!/bin/sh\n")
+    return stage
+
+
+def test_the_pi_card_cache_takes_only_files_a_pin_in_the_release_covers(room_home, tmp_path, offline):
+    doc = kit_rooms.install(_pi_stage(tmp_path), version=VERSION, includes=["rooms"], code_dir=room_home,
+                            commit=COMMIT)
+    c = media_cache.CACHE_ROOT
+    assert sorted(p.name for p in (c / "wheels" / "3.13").iterdir()) == [PI_WHL_NAME, PI_PIP_NAME]
+    assert sorted(p.name for p in (c / "xvf_host").iterdir()) == sorted(XVF)
+    assert fetchers.verify_xvf_host_tree(c / "xvf_host") is None
+    assert not (c / "debs").exists() and not (c / "dtbo").exists()
+    refused = "\n".join(doc["refused"])
+    for name in ("numpy-2.3.1", "mpg123_1.0_arm64.deb", "respeaker.dtbo", "xvf_host/extra.sh"):
+        assert name in refused, name
+    assert "no lock in this release allows it" in refused and "no pin in a Domovoi release" in refused
+    assert "pi" not in doc["missing"]
+
+
+def test_a_tampered_xvf_host_is_refused_whole(room_home, tmp_path, offline):
+    stage = _pi_stage(tmp_path)
+    (stage / "rooms" / "satellite" / "xvf_host" / "xvf_host").write_bytes(b"root on every card")
+    doc = kit_rooms.install(stage, version=VERSION, includes=["rooms"], code_dir=room_home, commit=COMMIT)
+    assert not (media_cache.CACHE_ROOT / "xvf_host").exists(), "neither half"
+    refused = "\n".join(doc["refused"])
+    assert "rooms/satellite/xvf_host/xvf_host: not the pinned XVF3800 tool" in refused
+    assert "rooms/satellite/xvf_host/libcommand_map.so: not the pinned XVF3800 tool" in refused
+
+
+def test_the_release_manifest_lists_every_file_only_the_release_builds(tmp_path):
+    """Item 5 of round 7's kit batch: finish_release's manifest builder
+    (``setup_manifest`` via ``release_kit_files``, which ``sign_setup``
+    calls) lists every kit file kit_rooms holds to the signed manifest, in
+    both targets' manifests, with the staged file's size and SHA-256."""
+    import inspect
+
+    assert set(fr.KIT_FILES) == set(kit_rooms.RELEASE_SIGNED)
+    assert "kit_files=release_kit_files(stage)" in inspect.getsource(fr.sign_setup)
+    for mac in (False, True):
+        files = signed_manifest(tmp_path, setup=SETUP, mac=mac)
+        doc = json.loads(next(v for k, v in files.items() if k.endswith(".json")))
+        assert set(doc["kit_files"]) == set(kit_rooms.RELEASE_SIGNED)
+        assert doc["kit_files"][f"rooms/{kit_rooms.SETUP_ASSET}"] == {"sha256": sha(SETUP), "size": len(SETUP)}
+        # Old readers read only the top-level fields, which stay as they were.
+        assert {"kind", "schema", "tag", "version", "commit", "file", "size", "sha256"} <= set(doc)
+    # A build that made no satellite Setup (a tag from before it) lists none.
+    assert b"kit_files" not in next(v for k, v in signed_manifest(tmp_path / "old", setup=None).items()
+                                    if k.endswith(".json"))
+
+
+def test_every_rooms_file_on_a_kit_has_a_pin_the_signed_release_covers(room_home, monkeypatch):
+    """Every rooms/ file a kit carries is held either to a pin in the
+    release commit (its component's ``pinned_by``) or, for what only the
+    release builds, to the signed manifest's ``kit_files``: nothing is
+    "from the house that made this kit"."""
+    folder = build_kit(monkeypatch)
+    kit = json.loads((folder / "kit.json").read_text(encoding="utf-8"))
+    m = json.loads((folder / "release" / "DomovoiSetup.manifest.json").read_bytes())
+    seen = 0
+    for c in kit["components"]:
+        for f in c["files"]:
+            if not f["path"].startswith("rooms/"):
+                continue
+            seen += 1
+            assert c["pinned_by"], f["path"]
+            if f["path"] in kit_rooms.RELEASE_SIGNED:
+                assert m["kit_files"][f["path"]] == {"sha256": f["sha256"], "size": f["size"]}
+    assert seen > 8

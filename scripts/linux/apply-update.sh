@@ -315,6 +315,12 @@ TEST_ROOT=""
 if [ "${DOMOVOI_PROVISION_TEST_HARNESS:-}" = 1 ] && [[ ${DOMOVOI_PROVISION_ROOT:-} == /?* ]]; then
   TEST_ROOT=${DOMOVOI_PROVISION_ROOT%/}
 fi
+# Domovoi's release key (windows/installer/release-signing.pub; install.sh
+# carries the same line): what root holds an offline kit's signed release
+# manifest to before it uses anything from the kit (offline_verify_release).
+# The test harness alone may name its own (DOMOVOI_TEST_RELEASE_KEY).
+RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]; then RELEASE_KEY=$DOMOVOI_TEST_RELEASE_KEY; fi
 # The root-owned verifier domovoi-update.service runs (install-update-unit.sh
 # puts it there; reconcile_update_unit keeps it the verified copy's).
 VERIFIER_INSTALLED=$TEST_ROOT/usr/local/lib/domovoi-update/verify-update.sh
@@ -2674,8 +2680,13 @@ reconcile_added_packages() {
     # From an offline kit: its mirror of Ubuntu's signed archive and no
     # other source, whatever the internet answer.
     local -a kitopts=()
-    mapfile -t kitopts < <(offline_apt_args)
+    local kitargs
     t0=$(now_ms)
+    if ! kitargs=$(offline_apt_args); then
+      add_step added-packages warn "$t0" "not installed: ${missing[*]} ($kitargs, so none of its Ubuntu packages were used). $(added_package_needs "${missing[@]}")"
+      return 0
+    fi
+    mapfile -t kitopts <<<"$kitargs"
     log "step added-packages: ${missing[*]} (from the offline kit)"
     set +e
     out=$({ DEBIAN_FRONTEND=noninteractive "${apt[@]}" "${kitopts[@]}" update \
@@ -3504,9 +3515,12 @@ offline_stage() {
     if as_src test -d "$OFFLINE_SOURCE/$d"; then sub+=("$d"); fi
   done
   # For the rooms' files (offline_rooms): kit.json (the kit's release and
-  # tick boxes), the release's checksums the Windows room Setup is held to,
-  # and the wake-word models a room's card serves.
-  for d in kit.json release/SHA256SUMS wake/embedding_model.onnx wake/melspectrogram.onnx \
+  # tick boxes), the release's signed manifests the Windows room Setup is
+  # held to (domovoi/kit_rooms.py: the release key, never a checksum file
+  # from the same stick), and the wake-word models a room's card serves.
+  for d in kit.json release/DomovoiSetup.manifest.json release/DomovoiSetup.manifest.json.sig \
+           release/DomovoiSetup-mac.manifest.json release/DomovoiSetup-mac.manifest.json.sig \
+           wake/embedding_model.onnx wake/melspectrogram.onnx \
            wake/silero_vad.onnx wake/hey_jarvis_v0.1.onnx; do
     if as_src test -f "$OFFLINE_SOURCE/$d"; then sub+=("$d"); fi
   done
@@ -3542,7 +3556,8 @@ offline_rooms() {
     echo "$STEP_DETAIL"
     return 0
   fi
-  if ! out=$(cd "$REPO_DIR" && as_user "$VENV_DIR/bin/python" -m domovoi.kit_rooms install "$OFFLINE_STAGE" 2>&1); then
+  if ! out=$(cd "$REPO_DIR" && as_user "$VENV_DIR/bin/python" -m domovoi.kit_rooms install "$OFFLINE_STAGE" \
+               --commit "$HEAD_SHA" --code-dir "$REPO_DIR" 2>&1); then
     printf '%s\n' "$out"
     echo "the rooms' files from the offline kit couldn't be put on this server; adding a room needs internet until they are"
     return 1
@@ -3562,18 +3577,104 @@ compose_pins() {
     | sed 's/^\([^@]*\):[^:@/]*@/\1@/' || true
 }
 
-# offline_load_images: docker load of every image archive the kit sent but
-# the music player's (offline_mpd_image loads it, with the services
-# stopped); then, when the compose file's pins moved, every image it pins
-# must be here by its digest.
+# compose_pin_archives: "ARCHIVE REPO:TAG REPO@sha256:HEX", one a line, for
+# every image the compose file at HEAD pins by digest (compose_pins' set):
+# the archive name the kit stores it under (kit_archive_name), the name it
+# loads as, and the digest it must be.
+compose_pin_archives() {
+  local img name
+  while IFS= read -r img; do
+    [ -n "$img" ] || continue
+    name=${img%@*}
+    printf '%s %s %s\n' "$(kit_archive_name "$name")" "$name" \
+      "$(printf '%s' "$img" | sed 's/^\([^@]*\):[^:@/]*@/\1@/')"
+  done < <(git_as show "$HEAD_SHA:$COMPOSE_PATH" 2>/dev/null \
+             | sed -n 's/^[[:space:]]*image:[[:space:]]*["]\{0,1\}\([^"[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' \
+             | grep -v searxng || true)
+}
+
+# The names a `docker load` archive ($1) would give its images, read from
+# its manifest.json (RepoTags) and index.json (the image-name annotations)
+# before anything is loaded: each must be $2 (REPO:TAG, Docker Hub's
+# docker.io/library/ spelling or the bare tag allowed). Status 0 when they
+# all are; 1, the others printed, when one isn't; 2 when it can't be read.
+ARCHIVE_NAMES_PY='
+import json, sys, tarfile
+def norm(n):
+    for p in ("docker.io/library/", "docker.io/", "library/"):
+        if n.startswith(p):
+            return n[len(p):]
+    return n
+want = norm(sys.argv[2])
+tag = want.rsplit(":", 1)[1] if ":" in want.rsplit("/", 1)[-1] else "latest"
+names = set()
+try:
+    with tarfile.open(sys.argv[1]) as t:
+        for m in t:
+            base = m.name[2:] if m.name.startswith("./") else m.name
+            if base not in ("manifest.json", "index.json"):
+                continue
+            if not m.isfile() or m.size > 4 * 1024 * 1024:
+                sys.exit(2)
+            d = json.load(t.extractfile(m))
+            if base == "manifest.json":
+                for e in d:
+                    names.update(e.get("RepoTags") or [])
+            else:
+                for e in d.get("manifests") or []:
+                    a = e.get("annotations") or {}
+                    for k in ("io.containerd.image.name", "org.opencontainers.image.ref.name"):
+                        if a.get(k):
+                            names.add(a[k])
+except (OSError, ValueError, AttributeError, TypeError, tarfile.TarError):
+    sys.exit(2)
+bad = sorted(n for n in names if not isinstance(n, str) or (norm(n) != want and n != tag))
+for n in bad:
+    print(n)
+sys.exit(1 if bad else 0)
+'
+archive_names_only() {
+  local out rc=0
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "the offline kit's ${1##*/} can't be read before loading it (no python3): refused, nothing loaded"
+    return 1
+  fi
+  out=$(timeout -k 5 600 python3 -I -c "$ARCHIVE_NAMES_PY" "$1" "$2" 2>/dev/null) || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) echo "the offline kit's ${1##*/} would also load $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)(not only $2): refused, nothing loaded" ;;
+    *) echo "the offline kit's ${1##*/} is not an image archive this update can read: refused, nothing loaded" ;;
+  esac
+  return 1
+}
+
+# offline_load_images: docker load of the image archives the kit sent that
+# the compose file at HEAD pins (the install's rule, provision.sh
+# kit_images; review round 7, R7-SUPPLY-2), each read first so it loads
+# under its own name only, then held to its pinned digest. Anything else
+# under images/ stays unloaded, named in the journal. The music player's
+# archive is offline_mpd_image's (loaded with the services stopped). Then,
+# when the compose file's pins moved, every image it pins must be here.
 offline_load_images() {
-  local f ref
+  local f base line name ref pins
   local -a missing=()
+  pins=$(compose_pin_archives)
   for f in "$OFFLINE_STAGE"/images/*.tar; do
     [ -f "$f" ] || continue
     [ "$f" != "$OFFLINE_MPD_TAR" ] || continue
-    echo "docker load ${f##*/}"
-    docker load -q -i "$f" || { echo "docker load of ${f##*/} failed"; return 1; }
+    base=${f##*/}
+    line=$(printf '%s\n' "$pins" | awk -v b="$base" '$1 == b { print; exit }')
+    if [ -z "$line" ]; then
+      echo "skipped $base: not an image this release pins (a kit's images load only when the compose file pins them)"
+      continue
+    fi
+    name=$(printf '%s' "$line" | cut -d' ' -f2)
+    ref=$(printf '%s' "$line" | cut -d' ' -f3)
+    archive_names_only "$f" "$name" || return 1
+    echo "docker load $base"
+    docker load -q -i "$f" || { echo "docker load of $base failed"; return 1; }
+    docker image inspect "$ref" >/dev/null 2>&1 \
+      || { echo "the offline kit's $base is not the image this release pins ($ref)"; return 1; }
   done
   if [ "$IMAGES_CHANGED" = 1 ]; then
     while IFS= read -r ref; do
@@ -3587,9 +3688,41 @@ offline_load_images() {
   fi
 }
 
+# offline_verify_release: root's own check, before it uses anything from the
+# kit's folder (review round 7, R7-OPS-6): the release's signed manifest in
+# root's copy (the Windows one or the Mac one) must verify with Domovoi's
+# release key under its own namespace, be that manifest's kind, and name
+# HEAD. The core checked it too, but as the service account, and the folder
+# and its request file are that account's word; root takes nobody's.
+offline_verify_release() {
+  local d=$OFFLINE_STAGE/release spec m ns kind got
+  if ! command -v ssh-keygen >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    echo "the offline kit's release signature can't be checked here (ssh-keygen or python3 is missing): nothing from the kit was used"
+    return 1
+  fi
+  for spec in "DomovoiSetup.manifest.json domovoi-windows-setup-manifest domovoi-windows-setup" \
+              "DomovoiSetup-mac.manifest.json domovoi-mac-setup-manifest domovoi-mac-setup"; do
+    read -r m ns kind <<<"$spec"
+    [ -f "$d/$m" ] && [ -f "$d/$m.sig" ] || continue
+    printf 'domovoi-release namespaces="%s" %s\n' "$ns" "$RELEASE_KEY" >"$OFFLINE_STAGE/allowed_signers"
+    ssh-keygen -Y verify -f "$OFFLINE_STAGE/allowed_signers" -I domovoi-release -n "$ns" -s "$d/$m.sig" \
+      <"$d/$m" >/dev/null 2>&1 || continue
+    got=$(timeout -k 5 60 python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("%s %s" % (d.get("kind"), d.get("commit")))' "$d/$m" 2>/dev/null) || continue
+    if [ "$got" = "$kind $HEAD_SHA" ]; then
+      echo "the offline kit is Domovoi's signed release of ${HEAD_SHA:0:12} (release/$m, checked by root with the release key)"
+      return 0
+    fi
+  done
+  echo "the offline kit's folder holds no release manifest signed with Domovoi's release key for ${HEAD_SHA:0:12}, so nothing from it was used"
+  return 1
+}
+
 # offline_prepare: the offline-kit step, before anything is touched.
 offline_prepare() {
   offline_stage || return 1
+  offline_verify_release || return 1
   offline_load_images || return 1
   STEP_DETAIL="from an offline kit:${OFFLINE_WHEELS:+ Python packages,}${OFFLINE_MPD_TAR:+ the music player image,}${OFFLINE_APT:+ the Ubuntu packages,} container images"
 }
@@ -3636,6 +3769,10 @@ offline_mpd_image() {
       echo "the music player image was not replaced: $MPD_TAG stays"
     fi
   else
+    # Its archive may name nothing but MPD_TAG (review round 7, R7-SUPPLY-2):
+    # read before loading, so it can't put an image under another of the
+    # house's names.
+    archive_names_only "$OFFLINE_MPD_TAR" "$MPD_TAG" || return 1
     if docker image inspect "$MPD_TAG" >/dev/null 2>&1; then docker tag "$MPD_TAG" "$MPD_KEEP_TAG" || return 1; fi
     docker load -q -i "$OFFLINE_MPD_TAR" || { echo "docker load of the kit's music player image failed"; return 1; }
     echo "the music player image from the offline kit (built by the house that made the kit)"
@@ -3644,10 +3781,25 @@ offline_mpd_image() {
   record_mpd_image "$id"
 }
 
+# kit_apt_name NAME DIR: NAME (DIR's) is a plain apt suite or component
+# name, written into the source stanza as is: the same rule as install.sh's
+# and provision.sh's kit_apt_name (M12 of the 2026-11-23 review; round 7,
+# R7-OPS-2). A folder name with a newline, a space or a colon could add a
+# line of its own ("Trusted: yes"), so anything else, or a link, is refused
+# (status 1, the reason printed).
+kit_apt_name() {
+  [[ $1 =~ ^[a-z0-9][a-z0-9.+-]{0,63}$ ]] && [ ! -L "${2%/}" ] && return 0
+  echo "the offline kit's package folder ${2@Q} is not one a kit holds (a link, or an odd name): the kit was changed"
+  return 1
+}
+
 # apt's options for the kit's mirror of Ubuntu's archive, and nothing else:
-# its suites, checked against the Ubuntu keyring this system has.
+# its suites, checked against the Ubuntu keyring this system has, every
+# suite and component name held to kit_apt_name first (status 1, nothing
+# printed but why, when one isn't). The stanza never says "Trusted"; apt is
+# told never to take an unsigned or downgraded-to-insecure index.
 offline_apt_args() {
-  local conf=$OFFLINE_STAGE/apt-conf arch d suite comps c key
+  local conf=$OFFLINE_STAGE/apt-conf arch d suite comps c key stanza=""
   arch=$(offline_deb_arch)
   key=$(sed -n 's/^Signed-By:[[:space:]]*//p' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null | head -n 1)
   [ -n "$key" ] || key=/usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -3657,14 +3809,22 @@ offline_apt_args() {
   for d in "$OFFLINE_APT/dists"/*/; do
     [ -f "$d/InRelease" ] || continue
     suite=$(basename "$d")
+    kit_apt_name "$suite" "$d" || return 1
     comps=""
-    for c in "$d"*/; do [ -d "$c/binary-$arch" ] && comps+=" $(basename "$c")"; done
+    for c in "$d"*/; do
+      [ -d "$c/binary-$arch" ] || continue
+      kit_apt_name "$(basename "$c")" "$c" || return 1
+      comps+=" $(basename "$c")"
+    done
     [ -n "$comps" ] || continue
-    printf 'Types: deb\nURIs: file:%s\nSuites: %s\nComponents:%s\nArchitectures: %s\nSigned-By: %s\nCheck-Valid-Until: no\nCheck-Date: no\n\n' \
-      "$OFFLINE_APT" "$suite" "$comps" "$arch" "$key" >>"$conf/sources.list.d/offline-kit.sources"
+    stanza+=$(printf 'Types: deb\nURIs: file:%s\nSuites: %s\nComponents:%s\nArchitectures: %s\nSigned-By: %s\nCheck-Valid-Until: no\nCheck-Date: no\n\n' \
+      "$OFFLINE_APT" "$suite" "$comps" "$arch" "$key")$'\n\n'
   done
+  printf '%s' "$stanza" >"$conf/sources.list.d/offline-kit.sources"
   printf '%s\n' -o "Dir::Etc::SourceList=$conf/sources.list" -o "Dir::Etc::SourceParts=$conf/sources.list.d" \
-    -o "Dir::State::Lists=$conf/lists" -o Acquire::Languages=none -o APT::Sandbox::User=root
+    -o "Dir::State::Lists=$conf/lists" -o Acquire::Languages=none -o APT::Sandbox::User=root \
+    -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false \
+    -o APT::Get::AllowUnauthenticated=false
 }
 
 plain_restart() {

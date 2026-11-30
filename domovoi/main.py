@@ -3077,7 +3077,10 @@ async def admin_offline_kit_update_status() -> dict[str, Any]:
     return await asyncio.to_thread(kit_update.status)
 
 
-@app.post("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_mutation)])
+# The update from a kit ends in the root update unit, like version/pull and
+# version/restart, so its four routes take their tier: security, 501 before
+# setup or after --reset-admin (review round 7, R7-ROUTE-6).
+@app.post("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_begin(request: Request) -> dict[str, Any]:
     """The body is the newer kit's kit.json, as on the stick. 409/422
     ``{reason, message}`` when the kit can't update this server (older or
@@ -3092,7 +3095,7 @@ async def admin_offline_kit_update_begin(request: Request) -> dict[str, Any]:
         raise _kit_refusal(e) from None
 
 
-@app.put("/v1/admin/offline-kit/update/{sid}/file", dependencies=[Depends(require_admin_mutation)])
+@app.put("/v1/admin/offline-kit/update/{sid}/file", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_file(
     sid: str, request: Request,
     path: str = Query(..., max_length=1024),
@@ -3111,7 +3114,7 @@ async def admin_offline_kit_update_file(
         raise _kit_refusal(e) from None
 
 
-@app.post("/v1/admin/offline-kit/update/{sid}/apply", dependencies=[Depends(require_admin_mutation)])
+@app.post("/v1/admin/offline-kit/update/{sid}/apply", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     """Every file is here: check the release, move the checkout to the
     kit's release and start the update unit with the kit as its source."""
@@ -3128,7 +3131,7 @@ async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     return {**view, "restart": restart}
 
 
-@app.delete("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_mutation)])
+@app.delete("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_cancel() -> dict[str, Any]:
     """Stop the update from a kit and remove what was uploaded."""
     from domovoi import kit_update

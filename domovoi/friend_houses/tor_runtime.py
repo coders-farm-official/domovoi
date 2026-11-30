@@ -169,13 +169,29 @@ async def build_image() -> str:
     return info.image_id
 
 
+async def _recorded() -> str | None:
+    """The Tor image ID the container guard has on record, or None."""
+    try:
+        from domovoi.container_guard.engine import tor_image_record
+
+        return await tor_image_record()
+    except Exception as e:  # noqa: BLE001 — no record: the image is rebuilt
+        log.warning("the container guard's record of the Tor image can't be read: %s", e)
+        return None
+
+
 async def ensure_image() -> str:
     """The image ID to run, building or rebuilding it when needed."""
     info = await image_info()
     reason = "it isn't built yet" if info is None else info.stale()
     if reason is None:
         assert info is not None
-        return info.image_id
+        # Reused only when it is the image this house built (recorded for
+        # the container guard): one that arrived under the tag some other
+        # way, from a kit stick say, is never run (review round 7, G1).
+        if await _recorded() == info.image_id:
+            return info.image_id
+        reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses Tor image: %s", reason)
     image_id = await build_image()
     try:
