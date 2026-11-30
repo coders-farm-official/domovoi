@@ -1349,7 +1349,7 @@ SEED_ALL = ("offline-room", "person", "voice-profile", "denylist", "preferences"
 
 def resolve_seed_defaults(args) -> None:
     """Per-pack defaults: the android pack uses room 'bench' / 'Bench Room' /
-    de:ad:be:ef:00:01; everything else uses ft-kitchen / Kitchen / b8:27...:01."""
+    de:ad:be:ef:00:01; everything else uses ft-kitchen / Kitchen / 02:00:00...:01."""
     android = args.recipe == "android"
     if args.room is None:
         args.room = ANDROID_ROOM if android else SEED_ROOM
@@ -1360,7 +1360,7 @@ def resolve_seed_defaults(args) -> None:
     if args.label is None:
         args.label = ANDROID_ROOM_LABEL if android else "Kitchen"
     if args.mac is None:
-        args.mac = ANDROID_ROOM_MAC if android else "b8:27:eb:f1:00:01"
+        args.mac = ANDROID_ROOM_MAC if android else "02:00:00:f1:00:01"
     _safety.check_ports([args.ctrl_port, args.http_port], "a seeded MPD port")
 
 
@@ -1591,7 +1591,7 @@ def main() -> None:
     p.add_argument("--label", default=None,
                    help=f"offline-room: the room's name (default Kitchen; {ANDROID_ROOM_LABEL} for the android pack)")
     p.add_argument("--mac", default=None,
-                   help=f"offline-room: satellites.mac (default b8:27:eb:f1:00:01; {ANDROID_ROOM_MAC} for android)")
+                   help=f"offline-room: satellites.mac (default 02:00:00:f1:00:01; {ANDROID_ROOM_MAC} for android)")
     p.set_defaults(fn=cmd_seed)
 
     p = sub.add_parser("room", help="hold a hello-first satellite WS session open on the --with-core core",

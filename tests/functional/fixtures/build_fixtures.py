@@ -404,7 +404,7 @@ def build_push_fixture(kind: str, out_dir: Path) -> Path:
 
 
 USB_NONCE = "ft00000000000001"          # 16 hex, the shape a real gadget presents
-USB_MAC = "b8:27:eb:f1:00:02"           # distinct from `ft.py seed offline-room`'s ...:00:01
+USB_MAC = "02:00:00:f1:00:02"           # distinct from `ft.py seed offline-room`'s ...:00:01
 
 
 def build_usb_gadget(gadget_dir: Path) -> dict:
