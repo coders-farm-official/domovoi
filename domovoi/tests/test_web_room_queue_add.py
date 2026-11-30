@@ -152,7 +152,22 @@ SCENARIOS = {
         " await h.click(byLabel(/^add Blue Train to the queue/));"
         " return { note: note() };",
         api={qpath("office"): queue(), "POST /api/music/queue/office/add": {"__error": {
-            "status": 500, "message": "boom"}}}),
+            "status": 500, "message": "500 Internal Server Error: boom"}}}),
+    **{f"household_add_says_{key}": _scenario(
+        "h.render(); await h.type((e) => e.type === 'input' && e.props.role === 'combobox', 'blue');"
+        " await h.click(byLabel(/^add Blue Train to the queue/));"
+        " return { note: note() };",
+        api={qpath("office"): queue(), "POST /api/music/queue/office/add": {"__error": {
+            "status": 409, "message": "409 Conflict: {...}", "detail": {"detail": detail}}}})
+       for key, detail in {
+           "plain": "The music player in the office isn't connected.",
+           "coded": {"code": "no_player", "message": "The office has no music player yet."},
+           "error_prefix": "MPD error: No such song",
+           "lowercase_error": "error: timeout",
+           "exception": "ConnectionRefusedError: [Errno 111] Connection refused",
+           "traceback": "Traceback (most recent call last): ...",
+           "blank": "   ",
+       }.items()},
     "guest_idle": _scenario(
         "h.render(); return { box: shown(), text: h.text().join(' | ') };",
         api={qpath("office"): queue(items=[], current_song_id=None, editable=False, guest=True,
@@ -281,7 +296,28 @@ def test_a_guests_refused_add_is_said_in_words_where_the_box_is(driven) -> None:
 
 
 def test_a_household_add_that_fails_says_why(driven) -> None:
-    assert "Couldn't add Blue Train: boom" in driven["household_add_fails"]["note"]
+    """No sentence from the house: a plain line, never the status or body."""
+    note = driven["household_add_fails"]["note"]
+    assert note == "Couldn't add Blue Train. Try again."
+    assert "500" not in note and "boom" not in note
+
+
+def test_a_failed_add_says_the_houses_sentence_alone(driven) -> None:
+    """The house's plain sentence with no "Couldn't add X:" in front; a
+    technical-looking detail is the apps' fixed sentence (Android
+    plainHouseDetail, iPhone roomPlayErrorText)."""
+    said = {k.removeprefix("household_add_says_"): v["note"] for k, v in driven.items()
+            if k.startswith("household_add_says_")}
+    fallback = "The house couldn't play it there. Try again."
+    assert said == {
+        "plain": "The music player in the office isn't connected.",
+        "coded": "The office has no music player yet.",
+        "error_prefix": fallback,
+        "lowercase_error": fallback,
+        "exception": fallback,
+        "traceback": fallback,
+        "blank": "Couldn't add Blue Train. Try again.",
+    }
 
 
 def test_no_search_where_adding_cant_work(driven) -> None:

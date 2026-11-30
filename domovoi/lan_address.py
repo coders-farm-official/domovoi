@@ -259,6 +259,32 @@ def stream_url_for_peer(url: str, dialed_host: str | None) -> str:
     return urlunsplit(parts._replace(netloc=netloc))
 
 
+def stream_url_for_phone(url: str | None, dialed_host: str | None) -> str | None:
+    """The stream URL a listening-along phone is given: ``url``'s port on
+    ``dialed_host``, the address the phone dialed to reach this house, as
+    ``http://<dialed_host>:<port>``. Always that address, whatever
+    ``MPD_HTTP_BASE`` says (an address, a host name or ``auto``): the apps
+    play only a stream on the host of the house they paired with and refuse
+    any other (R7-APP-2), so a stream on MPD_HTTP_BASE's host would never
+    play. Unlike :func:`stream_url_for_peer` (a satellite), a host name
+    written in MPD_HTTP_BASE is replaced too.
+
+    None when there is no stream, no dialed host, or ``url`` has no port
+    (it isn't a room stream)."""
+    host = (dialed_host or "").strip().strip("[]")
+    if not url or not host:
+        return None
+    try:
+        port = urlsplit(url.strip()).port
+    except ValueError:
+        return None
+    if not port:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{port}"
+
+
 def mpd_http_base() -> str:
     """The URL prefix satellites fetch per-room MPD streams from.
 

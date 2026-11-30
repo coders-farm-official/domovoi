@@ -334,13 +334,14 @@ async def _player_state(host: str) -> str | None:
 
 
 def _listen_answer(request: Request, entry: music_listeners.Listener, state: str) -> dict[str, Any]:
-    """What a join (and a heartbeat while listening) answers."""
+    """What a join (and a heartbeat while listening) answers. The stream is
+    always on the address the phone dialed (``lan_address.stream_url_for_phone``),
+    never on MPD_HTTP_BASE's host: the apps refuse a stream that isn't on
+    the paired house's host."""
     from domovoi import lan_address
     from domovoi.clients.mpd import own_stream_url_for
 
-    url = own_stream_url_for(entry.host)
-    if url:
-        url = lan_address.stream_url_for_peer(url, _dialed_host(request))
+    url = lan_address.stream_url_for_phone(own_stream_url_for(entry.host), _dialed_host(request))
     sh = music_groups.share_of(entry.host)
     return {
         "room_id": entry.room_id,

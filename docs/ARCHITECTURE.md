@@ -879,8 +879,10 @@ garage, stop the music").
   hand-off order and "the last room plays on alone" are untouched, and a
   listener neither keeps a shared queue alive nor ends one. Join records
   the host of what the room hears; the phone plays that player's live MP3
-  stream (`own_stream_url_for` through `lan_address.stream_url_for_peer`
-  with the address it dialed, as a satellite does), so a skip, a new
+  stream (`own_stream_url_for`'s port through
+  `lan_address.stream_url_for_phone`, always on the address it dialed:
+  unlike a satellite's, `MPD_HTTP_BASE` never changes what a phone is
+  given, since the apps play only a stream on the paired house's host), so a skip, a new
   "play X" or a queue edit reaches it with no resync, a second or three
   behind the rooms. A hand-off (`music_groups._hand_off`) moves the
   listeners to the new host, and so does a room playing alone joining
@@ -899,7 +901,10 @@ garage, stop the music").
   it is (`_sync`), so racing changes can't leave a row behind. Household tier only (a guest
   phone can't listen along in 1.5.0), home network only (away chat has no
   op for it). The cards and the group list carry
-  `listeners: [{device_id, name}]` from the mirror.
+  `listeners: [{device_id, name}]` from the mirror; `name` is
+  `music_listeners.listener_name`: "Sam's phone" (or "Sam's browser")
+  for a device linked to a person (`devices.owner_person_id`), else the
+  device's own name, else "A phone".
 * **Podcasts and audiobooks** (`handlers/spoken_audio_rooms.py`, the
   first fast path of `spoken_audio` at band 270, which would otherwise
   read the place as part of a show's or a book's name): "play the latest

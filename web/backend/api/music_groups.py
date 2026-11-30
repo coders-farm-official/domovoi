@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi.admin_auth import require_device, require_device_read
+from domovoi.music_listeners import NAME_COLUMNS, NAME_JOIN, listener_name
 from web.backend.db import session_scope
 from web.backend.domovoi_client import (
     auth_forward_headers,
@@ -51,10 +52,6 @@ _MEMO_SEC = 1.0
 _memo: tuple[float, dict[str, dict[str, Any]]] | None = None
 _listeners_memo: tuple[float, dict[str, list[dict[str, str]]]] | None = None
 
-#: A listener's name when its device has none on record (the core's
-#: music_listeners.DEFAULT_NAME).
-LISTENER_DEFAULT_NAME = "A phone"
-
 
 def forget() -> None:
     """Drop the memo (tests, and after this process changed a group)."""
@@ -66,8 +63,10 @@ def forget() -> None:
 async def live_listeners() -> dict[str, list[dict[str, str]]]:
     """host room id -> the phones listening along to its player, in the
     order they joined: ``[{device_id, name}]`` (V089, the core's mirror of
-    domovoi/music_listeners.py). ``name`` is the device's name, else
-    "A phone". Empty when the database can't answer."""
+    domovoi/music_listeners.py). ``name`` is the core's rule
+    (``music_listeners.listener_name``): "Sam's phone" for a device linked
+    to a person, else the device's name, else "A phone". Empty when the
+    database can't answer."""
     global _listeners_memo
     now = time.monotonic()
     if _listeners_memo is not None and now - _listeners_memo[0] < _MEMO_SEC:
@@ -76,19 +75,19 @@ async def live_listeners() -> dict[str, list[dict[str, str]]]:
     try:
         async with session_scope() as s:
             rows = (await s.execute(text(
-                "SELECT l.host_room_id, l.device_id, d.name FROM music_listeners l "
-                "LEFT JOIN devices d ON d.device_id = l.device_id "
+                f"SELECT l.host_room_id, l.device_id, {NAME_COLUMNS} FROM music_listeners l "
+                f"LEFT JOIN devices d ON d.device_id = l.device_id {NAME_JOIN} "
                 "ORDER BY l.joined_at, l.device_id"
             ))).all()
     except Exception as e:  # noqa: BLE001 — the cards show no listeners
         log.debug("listen along: couldn't read listeners: %s", e)
         rows = []
-    for host, device_id, name in rows:
+    for host, device_id, name, person, platform in rows:
         if not host or not device_id:
             continue
         out.setdefault(host, []).append({
             "device_id": device_id,
-            "name": " ".join(str(name or "").split()) or LISTENER_DEFAULT_NAME,
+            "name": listener_name(name, person, platform),
         })
     _listeners_memo = (now, out)
     return out
