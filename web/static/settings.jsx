@@ -621,11 +621,18 @@ const VoicesPanel = () => {
  * git SHA (with a "-dirty" suffix when its working tree has uncommitted
  * changes), the update channel, and an update check. The channel
  * (docs/LINUX_HOST.md, Release channels) is the branch the check and the
- * pull follow: stable (releases only) or main (every change). An admin can
+ * pull follow: stable (signed releases only) or main, the "Development
+ * channel (unsigned)" switch, off by default, with its warning. An admin can
  * switch it here; that never moves the code, it changes what "update
- * available" means: a newer release on stable, commits behind on main. A
+ * available" means: a newer signed release on stable, commits behind on main. A
  * channel root's update unit doesn't allow (DOMOVOI_UPSTREAM_BRANCH) isn't
- * offered. The panel offers exactly ONE update action
+ * offered. On stable an update no signed release names is not offered
+ * ("This update isn't signed, so Domovoi won't install it.": the check's
+ * signed_update), and a server at code no signed release holds yet stays as
+ * it is, offered "wait for the next signed release" or "Turn on development
+ * updates" (R7-SUPPLY-3). A house that followed main before that rule sees
+ * a one-time notice until an admin presses Got it (dev_channel_notice).
+ * The panel offers exactly ONE update action
  * at a time, in the order an operator needs them: "Restart to apply
  * changes" when code is on disk but not loaded, else "Update Domovoi" when
  * behind, else "Check for updates". "Update Domovoi" is one press (the
@@ -711,6 +718,7 @@ const VoicesPanel = () => {
  *                                    channel, upstream_version, latest_release, tag_warning }
  *   POST  /api/config/version/pull · git pull --ff-only → { pulled, new_sha, error, notice }
  *   POST  /api/config/version/channel · follow stable or main; HEAD never moves → { ok, changed, channel, error }
+ *   POST  /api/config/version/dev-notice/dismiss · the one-time development-channel notice is read → { ok }
  *   POST  /api/config/version/restart · bounce core+web, or start the update unit → { ok, mode, units, error }
  *   POST  /api/config/version/windows-request · a Windows install: ask the tray for the Windows step → { ok, request, tray }
  *   POST  /api/config/version/windows-request/cancel · withdraw it while nobody at the PC has started it → { ok }
@@ -1027,10 +1035,18 @@ const lastUpdateWarnings = (lastUpdate) => {
 };
 
 // The update channels (git_version.CHANNELS): what each one follows.
+// Stable takes signed releases only (R7-SUPPLY-3); main is the
+// "Development channel (unsigned)" switch, off by default.
 const CHANNEL_TEXT = {
-  stable: 'releases only',
-  main: 'every change, as it lands',
+  stable: 'signed releases only',
+  main: 'development channel (unsigned)',
 };
+// The words beside the switch and in its confirm (git_version.DEV_CHANNEL_WARNING).
+const DEV_CHANNEL_WARNING = 'Development updates aren’t signed. Use them only if you test Domovoi for Coders Farm.';
+// The one-time notice for a house that followed main before (git_version.DEV_CHANNEL_NOTICE).
+const DEV_CHANNEL_NOTICE = 'Your house follows development updates, which aren’t signed. You can switch to signed releases in Settings → Updates.';
+// git_version.UNSIGNED_UPDATE_MESSAGE.
+const UNSIGNED_UPDATE_MESSAGE = 'This update isn’t signed, so Domovoi won’t install it.';
 
 // What an update check found, in the channel's own terms: on stable "a
 // newer release" (or that this server runs code newer than the latest
@@ -1365,10 +1381,15 @@ const autoCheckLine = (auto, admin) => {
   return line;
 };
 
-// A list of highlights, plain text only (a React text node each).
-const UpdateHighlights = ({ title, items }) => (items.length ? (
+// A list of highlights, plain text only (a React text node each). From
+// the signed release's own commit, unless `source` is 'development': a
+// house on the development channel whose release file had none gets
+// main's copy, unsigned, and the title says so (R7-SUPPLY2-6).
+const UpdateHighlights = ({ title, items, source }) => (items.length ? (
   <div className="version-highlights">
-    <div className="version-highlights-title">{title}</div>
+    <div className="version-highlights-title">
+      {title}{source === 'development' ? ' (from the development channel, unsigned)' : ''}
+    </div>
     <ul>{items.map((t, i) => <li key={i}>{t}</li>)}</ul>
   </div>
 ) : null);
@@ -1467,11 +1488,11 @@ const VersionSection = () => {
   const switchChannel = async (to) => {
     if (!to || !core || to === core.channel) return;
     if (!await askConfirm(to === 'stable'
-      ? 'Follow the stable channel: Domovoi releases only?\n\nNothing changes now. ' +
-        'The update check then offers each new release. If this server already ' +
-        'runs newer code than the latest release, updates resume with the next ' +
-        'release that includes it.'
-      : 'Follow the main channel: every change, as it lands?\n\nNothing changes ' +
+      ? 'Turn development updates off: signed releases only?\n\nNothing changes now. ' +
+        'The update check then offers each new signed release. If this server already ' +
+        'runs newer code than the latest release, it stays as it is, and updates resume ' +
+        'with the next signed release that includes it.'
+      : 'Turn on development updates?\n\n' + DEV_CHANNEL_WARNING + '\n\nNothing changes ' +
         'now. The update check then offers each new change on main, which is ' +
         'tested less than a release.'
     )) return;
@@ -1479,7 +1500,7 @@ const VersionSection = () => {
     try {
       const res = await apiPost('/api/config/version/channel', { channel: to });
       if (res && res.ok) {
-        fire(`now following ${to}`);
+        fire(to === 'main' ? 'development updates on' : to === 'stable' ? 'signed releases only' : `now following ${to}`);
         setStatus(null);
         await refreshCore();
         await check();
@@ -1488,6 +1509,20 @@ const VersionSection = () => {
       }
     } catch (e) {
       reportMutationFailure(fire, 'channel switch', e);
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  // The one-time development-channel notice has been read: it doesn't
+  // come back (git_version.dismiss_dev_channel_notice).
+  const dismissDevNotice = async () => {
+    setSwitching(true);
+    try {
+      const res = await apiPost('/api/config/version/dev-notice/dismiss', {});
+      if (res && res.ok) await refreshCore();
+    } catch (e) {
+      reportMutationFailure(fire, 'notice', e);
     } finally {
       setSwitching(false);
     }
@@ -1828,13 +1863,24 @@ const VersionSection = () => {
   // code already on disk beats fetching more of it, and "check" is only
   // honest when we have no reason to think anything is pending.
   // 'busy' first: while a restart is under way nothing else may start.
+  // Stable = signed releases only (R7-SUPPLY-3): the check found an update
+  // no signed release names ('unsigned': nothing to press but another
+  // check), or this server runs code off the release line ('stays': it
+  // stays as it is; never a move back without the household's say).
+  const unsignedHeld = !!(status && status.signed_update && status.signed_update.ok === false);
+  const offRelease = !!(status && status.upstream && status.channel === 'stable'
+                        && status.behind > 0 && status.ahead > 0);
   const mode = serverRuns ? 'busy' : restartPending ? 'restart'
-    : ((behind || 0) > 0 ? (upstreamIsBad ? 'held' : 'pull') : 'check');
+    : ((behind || 0) > 0
+      ? (upstreamIsBad ? 'held' : offRelease ? 'stays' : unsignedHeld ? 'unsigned' : 'pull')
+      : 'check');
+  // Modes with nothing to install now: the check is the one button.
+  const waiting = mode === 'check' || mode === 'held' || mode === 'unsigned' || mode === 'stays';
   // The Windows step (on a Mac install with the updater, the Mac step) is
   // known to be pending (needed, and not after a failed run, which gets
   // "Try again"): then "Check for updates" isn't offered; "Update Domovoi"
   // (windowsUpdate), or the request the PC (the Mac) has.
-  const windowsPending = (mode === 'check' || mode === 'held') && !!(host && host.step_needed) && !windowsStepFailed(host);
+  const windowsPending = waiting && !!(host && host.step_needed) && !windowsStepFailed(host);
   const windowsUpdate = windowsPending && !host.request;
   // Restart Domovoi: an admin's, whenever no restart is waiting (that one
   // is the primary action, and it restarts too). On a host that can't
@@ -1847,6 +1893,13 @@ const VersionSection = () => {
   const pinUnknown = !!(core && core.channel_pin_problem);
   const canSwitch = admin && !!core && mode !== 'busy' && !pinUnknown
                     && channelChoices.some((c) => c !== channel);
+  // The "Development channel (unsigned)" switch: on = main, off = stable.
+  // Offered only where root's update unit allows both.
+  const devSwitch = canSwitch && channelChoices.includes('main') && channelChoices.includes('stable');
+  const devOn = channel === 'main';
+  // Where turning development updates on is the way forward (the clear
+  // path for a house on stable at code no signed release holds yet).
+  const canTurnDevOn = devSwitch && !devOn;
   // On stable, past the latest release (switched from main): nothing to
   // pull until a release includes this code.
   const aheadOfRelease = !!(status && status.upstream && status.channel === 'stable'
@@ -1970,25 +2023,32 @@ const VersionSection = () => {
           <React.Fragment>
             <div className="label">updates</div>
             <div className="version-channel" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-              {canSwitch ? (
-                <select value={channel || ''} onChange={(e) => switchChannel(e.target.value)}
-                        disabled={switching || internetOff || !!restarting || pulling}
-                        aria-label="update channel"
-                        title={internetOff ? NEEDS_INTERNET_TEXT : 'which updates this server follows; switching moves no code'}
-                        style={{ font: 'inherit', fontSize: 12, height: 28, padding: '0 8px',
-                                 borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
-                                 background: 'var(--card)', color: 'var(--fg)', maxWidth: 'min(280px, 100%)', minWidth: 0 }}>
-                  {!channelChoices.includes(channel) && (
-                    <option value={channel || ''} disabled>{channel ? `${channel} (not a channel)` : 'no branch followed'}</option>
+              {devSwitch ? (
+                <span className="version-dev-switch" style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', color: 'var(--fg)' }}
+                         title={internetOff ? NEEDS_INTERNET_TEXT : 'which updates this server follows; switching moves no code'}>
+                    <input type="checkbox" checked={devOn} aria-label="Development channel (unsigned)"
+                           disabled={switching || internetOff || !!restarting || pulling}
+                           onChange={(e) => switchChannel(e.target.checked ? 'main' : 'stable')}/>
+                    Development channel (unsigned)
+                  </label>
+                  <span className="version-dev-warning" style={{ color: 'var(--fg-muted)' }}>
+                    {devOn ? 'On: this server gets every change on main. ' : 'Off: this server installs signed releases only. '}
+                    {DEV_CHANNEL_WARNING}
+                  </span>
+                  {channel && channel !== 'main' && channel !== 'stable' && (
+                    <span className="version-dev-branch" style={{ color: 'var(--fg-muted)' }}>
+                      This server follows <span className="mono">{channel}</span>, which is not a channel.{' '}
+                      <Button variant="ghost" disabled={switching || internetOff || !!restarting || pulling}
+                              onClick={() => switchChannel('stable')}>Follow signed releases</Button>
+                    </span>
                   )}
-                  {channelChoices.map((c) => (
-                    <option key={c} value={c}>{CHANNEL_TEXT[c] ? `${c}: ${CHANNEL_TEXT[c]}` : c}</option>
-                  ))}
-                </select>
+                </span>
               ) : (
                 <span>
                   <span className="mono">{channel}</span>
                   {CHANNEL_TEXT[channel] && <span style={{ color: 'var(--fg-muted)' }}>{`: ${CHANNEL_TEXT[channel]}`}</span>}
+                  {channel === 'main' && <span className="version-dev-warning" style={{ color: 'var(--fg-muted)' }}>{` · ${DEV_CHANNEL_WARNING}`}</span>}
                 </span>
               )}
               {switching && <span style={{ color: 'var(--fg-muted)' }}>switching…</span>}
@@ -2104,14 +2164,14 @@ const VersionSection = () => {
             {requesting ? HOST_TEXT[hostKind].asking : checking ? 'Checking…' : pulling ? 'Pulling…' : 'Update Domovoi'}
           </Button>
         )}
-        {(mode === 'check' || mode === 'held') && !windowsPending && (
+        {waiting && !windowsPending && (
           <Button variant="secondary" icon="refresh-cw" onClick={check} disabled={checking || internetOff || !!restarting}
                   title={internetOff ? NEEDS_INTERNET_TEXT : undefined}>
             {checking ? 'Checking…' : 'Check for updates'}
           </Button>
         )}
         {internetOff && mode !== 'restart' && mode !== 'busy' && <NeedsInternetNote compact/>}
-        {mode !== 'restart' && mode !== 'busy' && behind != null && !(notice && status.channel === 'stable' && behind > 0) && (
+        {mode !== 'restart' && mode !== 'busy' && mode !== 'unsigned' && mode !== 'stays' && behind != null && !(notice && status.channel === 'stable' && behind > 0) && (
           // On stable the notice below says "Domovoi X is available": not twice.
           <span className="version-check-result" style={{ fontSize: 12, color: behind > 0 ? 'var(--warn-ink)' : 'var(--ok-ink)' }}>
             {versionCheckWords(status)}
@@ -2157,7 +2217,7 @@ const VersionSection = () => {
           <div className="version-notice-title" style={{ fontWeight: 600, color: 'var(--warn-ink)' }}>
             Domovoi {notice.version} is available
           </div>
-          <UpdateHighlights title="Highlights" items={updateHighlights(notice.highlights)}/>
+          <UpdateHighlights title="Highlights" items={updateHighlights(notice.highlights)} source={notice.highlights_source}/>
           {channel === 'main' && (
             <div className="version-notice-main" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
               Updating brings this house to the newest change on main, which includes {notice.version}.
@@ -2179,12 +2239,12 @@ const VersionSection = () => {
               <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
                 You are ahead of the latest release on unsigned changes.
               </div>
-              <UpdateHighlights title={`Highlights of ${latestVersion}`} items={latestHighlights}/>
+              <UpdateHighlights title={`Highlights of ${latestVersion}`} items={latestHighlights} source={latest && latest.highlights_source}/>
             </>
           ) : (
             <>
               <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>This is {latestVersion}, the latest release.</div>
-              <UpdateHighlights title="Highlights" items={latestHighlights}/>
+              <UpdateHighlights title="Highlights" items={latestHighlights} source={latest && latest.highlights_source}/>
             </>
           )}
         </div>
@@ -2222,13 +2282,23 @@ const VersionSection = () => {
           {status.tag_warning}
         </div>
       )}
+      {core && core.dev_channel_notice === true && (
+        // The one-time notice for a house that followed main before
+        // "stable = signed releases only" (git_version.dev_channel_migration).
+        <div className="version-dev-notice" style={{ padding: '0 16px 14px', fontSize: 12, color: 'var(--warn-ink)' }}>
+          {DEV_CHANNEL_NOTICE}
+          {admin && (
+            <>{' '}<Button variant="ghost" disabled={switching} onClick={dismissDevNotice}>Got it</Button></>
+          )}
+        </div>
+      )}
       {stableWaiting && (
         <div className="version-stable-waiting" style={{ padding: '0 16px 14px', fontSize: 12, color: 'var(--fg-muted)' }}>
           This server was set up to follow stable, Domovoi’s releases only,
           before the first release was out, so it follows main for now.
           Domovoi {releaseOut} is out:{' '}
-          {canSwitch ? 'switch to stable above to follow releases from now on.'
-                     : 'an admin can switch it to stable here.'}
+          {canSwitch ? 'turn development updates off above to follow signed releases from now on.'
+                     : 'an admin can switch it to signed releases here.'}
           {canSwitch && (
             <>{' '}Or <Button variant="ghost" disabled={mode === 'busy' || switching}
                              onClick={keepMain}>Keep following main</Button>{' '}
@@ -2238,9 +2308,31 @@ const VersionSection = () => {
       )}
       {aheadOfRelease && mode === 'check' && (
         <div className="version-ahead-of-release" style={{ padding: '0 16px 14px', fontSize: 12, color: 'var(--fg-muted)' }}>
-          This server runs newer code than the latest release
-          ({coreLabel || shortCommit(coreSha)}); updates resume with the next
-          release that includes it.
+          This server runs newer code than the latest signed release
+          ({coreLabel || shortCommit(coreSha)}), so it stays as it is: wait for the next
+          signed release that includes it, or turn on development updates.
+          {canTurnDevOn && (
+            <>{' '}<Button variant="ghost" disabled={switching || internetOff || !!restarting || pulling}
+                           onClick={() => switchChannel('main')}>Turn on development updates</Button></>
+          )}
+        </div>
+      )}
+      {mode === 'stays' && (
+        <div className="version-off-release" style={{ padding: '0 16px 14px', fontSize: 12, color: 'var(--warn-ink)' }}>
+          This server runs code that isn’t part of the newest signed release
+          ({status.upstream_version || 'on stable'}), so it stays as it is: Domovoi never moves it
+          back without your say. Wait for the next signed release that includes this code, or
+          turn on development updates.
+          {canTurnDevOn && (
+            <>{' '}<Button variant="ghost" disabled={switching || internetOff || !!restarting || pulling}
+                           onClick={() => switchChannel('main')}>Turn on development updates</Button></>
+          )}
+        </div>
+      )}
+      {mode === 'unsigned' && (
+        <div className="version-unsigned-update" style={{ padding: '0 16px 14px', fontSize: 12, color: 'var(--warn-ink)' }}>
+          {UNSIGNED_UPDATE_MESSAGE} The newest code on the stable channel isn’t a signed
+          Domovoi release, so nothing was changed. Check again later.
         </div>
       )}
       {mode === 'held' && (

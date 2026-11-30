@@ -14187,6 +14187,26 @@
         }
       }
     },
+    "/api/config/version/dev-notice/dismiss": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Dismiss Dev Channel Notice",
+        "description": "Settings \u2192 Updates's one-time \"Your house follows development\nupdates, which aren't signed\" notice has been read: it doesn't come\nback. Proxy of the core's ``POST /v1/admin/version/dev-notice/dismiss``\n\u2192 ``{ok}``.",
+        "operationId": "dismiss_dev_channel_notice_api_config_version_dev_notice_dismiss_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/short-address": {
       "get": {
         "tags": [

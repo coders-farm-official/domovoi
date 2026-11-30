@@ -875,8 +875,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_OFFLINE_SOURCE PATH="$path" \
-    DOMOVOI_REPO_DIR="$REPO" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
     ${manage_env[@]+"${manage_env[@]}"} \
@@ -5108,6 +5107,9 @@ with_scripts() {
   cp "$HERE"/../units/* "$REPO/scripts/linux/units/"
   SHA_A=$(commit_all "A: with scripts/linux")
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  # Following origin/main, the development channel: the verifier's release
+  # gate takes it unsigned (the verifier_stable_* cases follow stable).
+  add_upstream >/dev/null
 }
 
 # run_unit: the update the way domovoi-update.service runs it now, as root.
@@ -5569,6 +5571,279 @@ case_verifier_refuses_a_state_dir_others_can_write() {
   check "apply-update.sh never ran" not apply_ran
   check "nothing stopped" not_called "systemctl stop"
   RESULT=""
+  end_case
+}
+
+# ─── stable = signed releases only (verifier_stable_*, R7-SUPPLY-3) ──────
+#
+# While the checkout follows origin/stable, root's verifier runs a commit
+# only when a release manifest signed with the release key names it. The
+# core leaves the manifest and its signature as two blob refs in the
+# checkout (refs/domovoi/release/manifest, manifest-sig); the verifier
+# fetches them into its mirror and checks them itself. RELEASE_KEY stands
+# in for Domovoi's key (DOMOVOI_RELEASE_KEY, honoured under the harness
+# only).
+
+# stable_box: scripts/linux at A (applied), the release B on top, the
+# checkout on a branch stable tracking origin/stable at B, and two keys:
+# release (RELEASE_KEY) and stranger.
+stable_box() {
+  with_scripts
+  write_root_shims "$CASE/rootbin"
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  SHA_B=$(commit_all "B: the release")
+  g push -q origin main 2>/dev/null
+  g push -q origin main:stable 2>/dev/null
+  g fetch -q origin
+  g checkout -q -B stable
+  g branch -q --set-upstream-to origin/stable stable
+  mkdir -p "$CASE/keys"
+  ssh-keygen -q -t ed25519 -N '' -C release -f "$CASE/keys/release" >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -C stranger -f "$CASE/keys/stranger" >/dev/null
+  RELEASE_KEY=$(cut -d' ' -f1,2 "$CASE/keys/release.pub")
+}
+
+# release_manifest COMMIT KEY [KIND NAMESPACE]: a release manifest naming
+# COMMIT (finish_release.py's layout), signed with KEY, left in the
+# checkout as the core leaves it.
+release_manifest() {
+  local d=$CASE/release kind=${3:-domovoi-windows-setup} ns=${4:-domovoi-windows-setup-manifest}
+  mkdir -p "$d"
+  rm -f "$d/m.json" "$d/m.json.sig"
+  printf '{\n  "commit": "%s",\n  "file": "DomovoiSetup.exe",\n  "kind": "%s",\n  "schema": 1,\n  "sha256": "%064d",\n  "size": 1,\n  "tag": "v1.0.1",\n  "version": "1.0.1"\n}\n' \
+    "$1" "$kind" 0 >"$d/m.json"
+  ssh-keygen -q -Y sign -f "$2" -n "$ns" "$d/m.json" >/dev/null 2>&1
+  g update-ref refs/domovoi/release/manifest "$(g hash-object -w --no-filters "$d/m.json")"
+  g update-ref refs/domovoi/release/manifest-sig "$(g hash-object -w --no-filters "$d/m.json.sig")"
+}
+
+case_verifier_stable_signed_release_runs() {
+  new_case verifier_stable_signed_release_runs
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release"
+  run_unit
+  check "exit 0" eq "$RC" 0
+  check "status ok" eq "$(field status)" '"ok"'
+  check "a full update" eq "$(field mode)" '"update"'
+  check "ran the copy of B" ran_from_copy "$SHA_B"
+  check "says which release" said "the signed release v1.0.1, checked against Domovoi's release key"
+  check "the manifest came by upload-pack as the service user" called "runuser -u tester -- git upload-pack"
+  check "the channel asked of the service user's git" called "runuser -u tester -- git -C $REPO -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --symbolic-full-name @{u}"
+  check "root's git only in its mirror" root_git_never_in_the_checkout
+  check "applied_sha is B" file_is "$UPD/applied_sha" "$SHA_B"
+  end_case
+}
+
+# A Mac kit's update leaves the Mac package's manifest: its own kind and
+# namespace pass too.
+case_verifier_stable_mac_manifest_runs() {
+  new_case verifier_stable_mac_manifest_runs
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release" domovoi-mac-setup domovoi-mac-setup-manifest
+  run_unit
+  check "status ok" eq "$(field status)" '"ok"'
+  check "ran the copy of B" ran_from_copy "$SHA_B"
+  end_case
+}
+
+# stable_refused: what every refusal below has in common.
+stable_refused() {
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "the plain words" eq "$(field error | grep -c "This update isn't signed, so Domovoi won't install it.")" 1
+  check "apply-update.sh never ran" not apply_ran
+  check "nothing stopped" not_called "systemctl stop"
+  check "no copy made" test ! -e "$(copy_of "$SHA_B")"
+  check "applied_sha still A" file_is "$UPD/applied_sha" "$SHA_A"
+  check "to the refused commit" eq "$(field to_sha)" "\"$SHA_B\""
+}
+
+case_verifier_stable_unsigned_release_refused() {
+  new_case verifier_stable_unsigned_release_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  run_unit
+  stable_refused
+  check "says no manifest came" eq "$(field error | grep -c 'came with no signed release manifest')" 1
+  end_case
+}
+
+case_verifier_stable_bad_signature_refused() {
+  new_case verifier_stable_bad_signature_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/stranger"
+  run_unit
+  stable_refused
+  check "says whose key it isn't" eq "$(field error | grep -c "not signed with Domovoi's release key")" 1
+  end_case
+}
+
+# The manifest of another release (A's) can't vouch for B.
+case_verifier_stable_commit_mismatch_refused() {
+  new_case verifier_stable_commit_mismatch_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  run_unit
+  stable_refused
+  check "names the release's commit" eq "$(field error | grep -c "the signed release v1.0.1 is commit ${SHA_A:0:12}, not this one")" 1
+  end_case
+}
+
+# A manifest edited after signing fails its signature.
+case_verifier_stable_edited_manifest_refused() {
+  new_case verifier_stable_edited_manifest_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  sed -i "s/$SHA_A/$SHA_B/" "$CASE/release/m.json"
+  g update-ref refs/domovoi/release/manifest "$(g hash-object -w --no-filters "$CASE/release/m.json")"
+  run_unit
+  stable_refused
+  end_case
+}
+
+# The clear path for a box on stable at code no release names: the commit
+# it already runs restarts as it is.
+case_verifier_stable_applied_commit_restarts() {
+  new_case verifier_stable_applied_commit_restarts
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  echo "$SHA_B" >"$UPD/applied_sha"
+  run_unit
+  check "exit 0" eq "$RC" 0
+  check "status ok" eq "$(field status)" '"ok"'
+  check "a plain restart" eq "$(field mode)" '"restart"'
+  check "says why" said "the commit this box last applied, so it runs again as it is"
+  end_case
+}
+
+# Without ssh-keygen root can't check the signature: it refuses, and says
+# that ssh-keygen is missing, not that the release is unsigned (review of
+# wf/signed-updates, item 5).
+case_verifier_stable_without_ssh_keygen_says_so() {
+  new_case verifier_stable_without_ssh_keygen_says_so
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  if [ "$(uname -s)" != Linux ]; then skip_case "builds a PATH of symlinks (Linux only)"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release"
+  # This PATH, minus ssh-keygen: a directory of links to everything else.
+  local d=$CASE/no-keygen dir f n
+  mkdir -p "$d"
+  local IFS=:
+  for dir in $PATH; do
+    for f in "$dir"/*; do
+      n=${f##*/}
+      [ -f "$f" ] && [ -x "$f" ] && [ "$n" != ssh-keygen ] && [ ! -e "$d/$n" ] && ln -s "$f" "$d/$n"
+    done
+  done
+  unset IFS
+  PATH=$d run_unit
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "says ssh-keygen is missing" eq "$(field error | grep -c 'ssh-keygen is missing on this server')" 1
+  check "and how to fix it" eq "$(field error | grep -c 'Install openssh-client')" 1
+  check "does not blame the release" eq "$(field error | grep -c "isn't signed")" 0
+  check "apply-update.sh never ran" not apply_ran
+  check "applied_sha still A" file_is "$UPD/applied_sha" "$SHA_A"
+  end_case
+}
+
+# The development channel (main): unsigned, as before.
+case_verifier_main_needs_no_release_signature() {
+  new_case verifier_main_needs_no_release_signature
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  g checkout -q main
+  run_unit
+  check "exit 0" eq "$RC" 0
+  check "status ok" eq "$(field status)" '"ok"'
+  check "ran the copy of B" ran_from_copy "$SHA_B"
+  check "says it is the development channel" said "follows origin/main, the development channel: no release signature is required"
+  end_case
+}
+
+# Fail closed: a checkout whose channel can't be told (no upstream at all)
+# is not main, so it needs a signed release.
+case_verifier_unknown_channel_needs_a_signed_release() {
+  new_case verifier_unknown_channel_needs_a_signed_release
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  g branch -q --unset-upstream
+  run_unit
+  stable_refused
+  check "says it couldn't tell" eq "$(field error | grep -c 'follows no channel it can tell, not origin/main')" 1
+  end_case
+}
+
+# Never backwards on stable: a signed release older than the commit last
+# applied is refused (the only move back is apply-update.sh's own
+# rollback, inside one run).
+case_verifier_stable_never_moves_back() {
+  new_case verifier_stable_never_moves_back
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  echo "$SHA_B" >"$UPD/applied_sha"
+  g reset -q --hard "$SHA_A"
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  run_unit
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "says it never moves back" eq "$(field error | grep -c 'never moves back')" 1
+  check "apply-update.sh never ran" not apply_ran
+  check "applied_sha still B" file_is "$UPD/applied_sha" "$SHA_B"
+  end_case
+}
+
+# Review of wf/signed-updates (Medium): the verifier and the unit are
+# installed only after a healthy run. An update that aborts or rolls back
+# keeps the verifier the running code goes with.
+verifier_kept_box() {
+  with_scripts
+  write_root_shims "$CASE/rootbin"
+  UNIT_FILE_PATH=$OSROOT/etc/systemd/system/domovoi-update.service
+  INSTALLED_VERIFIER=$OSROOT/usr/local/lib/domovoi-update/verify-update.sh
+  mkdir -p "$(dirname "$UNIT_FILE_PATH")" "$(dirname "$INSTALLED_VERIFIER")"
+  bash "$HERE/../install-update-unit.sh" --print-unit --repo "$REPO" >"$UNIT_FILE_PATH"
+  printf '#!/usr/bin/env bash\n# the verifier the running code goes with\n' >"$INSTALLED_VERIFIER"
+}
+
+case_verifier_kept_when_the_update_aborts() {
+  new_case verifier_kept_when_the_update_aborts
+  verifier_kept_box
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  commit_all "B: code" >/dev/null
+  printf 'print("local tweak")\n' >"$REPO/domovoi/app.py"
+  run_unit
+  check "status refused (a dirty tree)" eq "$(field status)" '"refused"'
+  check "the old verifier stays" grep -qF "the verifier the running code goes with" "$INSTALLED_VERIFIER"
+  check "no update-unit step" eq "$(grep -c '"update-unit"' "$RESULT")" 0
+  end_case
+}
+
+case_verifier_kept_when_the_update_rolls_back() {
+  new_case verifier_kept_when_the_update_rolls_back
+  verifier_kept_box
+  printf 'raise SystemExit("broken")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: broken")
+  echo "$sha_b" >"$STATE/curl-fail-when-head"
+  run_unit
+  check "status rolled_back" eq "$(field status)" '"rolled_back"'
+  check "the old verifier stays" grep -qF "the verifier the running code goes with" "$INSTALLED_VERIFIER"
+  check "no update-unit step" eq "$(grep -c '"update-unit"' "$RESULT")" 0
+  # A healthy run afterwards puts the commit's verifier in place.
+  rm -f "$STATE/curl-fail-when-head"
+  g reset -q --keep "$SHA_A" 2>/dev/null || true
+  run_unit
+  check "then healthy: ok" eq "$(field status)" '"ok"'
+  check "then healthy: the commit's verifier" cmp -s "$INSTALLED_VERIFIER" "$HERE/../update-verifier.sh"
+  check "then healthy: an update-unit step" step_is update-unit ok
   end_case
 }
 
@@ -6107,6 +6382,19 @@ CASES=(
   case_verifier_update_and_rollback_through_the_copy
   case_verifier_mirror_checks_every_object
   case_verifier_refuses_a_state_dir_others_can_write
+  case_verifier_stable_signed_release_runs
+  case_verifier_stable_mac_manifest_runs
+  case_verifier_stable_unsigned_release_refused
+  case_verifier_stable_bad_signature_refused
+  case_verifier_stable_commit_mismatch_refused
+  case_verifier_stable_edited_manifest_refused
+  case_verifier_stable_applied_commit_restarts
+  case_verifier_stable_without_ssh_keygen_says_so
+  case_verifier_main_needs_no_release_signature
+  case_verifier_unknown_channel_needs_a_signed_release
+  case_verifier_stable_never_moves_back
+  case_verifier_kept_when_the_update_aborts
+  case_verifier_kept_when_the_update_rolls_back
   case_offline_kit_deps_from_the_kit_under_never
   case_offline_kit_request_for_another_commit_is_not_used
   case_offline_kit_link_refuses_the_run

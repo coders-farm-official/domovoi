@@ -27,8 +27,8 @@
 #                /etc/fstab, mounted at /srv/media/<name>; on bare metal the
 #                directories themselves
 #   checkout     git clone of --repo-url at --ref (default: stable, the
-#                latest release, which the checkout then follows; main
-#                while the repository has no stable branch yet), as the
+#                latest release, which the checkout then follows; no stable
+#                branch stops the run, never a fall back to main), as the
 #                service user, into
 #                a directory beside --checkout-dir that is renamed into place
 #                only once the ref is checked out (and HEAD verified when
@@ -654,7 +654,6 @@ REPO_URL=https://github.com/coders-farm-official/domovoi
 REF=stable
 TRACK_BRANCH=stable
 REF_GIVEN=0
-TRACK_GIVEN=0
 CHECKOUT=/opt/domovoi
 SVC_USER=domovoi
 INTERNET=""
@@ -696,14 +695,14 @@ feeds.
                         https://github.com/coders-farm-official/domovoi; a
                         local path or git bundle works too)
   --ref REF             a branch, tag or full commit SHA to install (default:
-                        stable, the latest release; main while the
-                        repository has no stable branch yet). Read by its
+                        stable, the latest release; without a stable
+                        branch the run stops). Read by its
                         shape: a full SHA is that commit, v<digit>... and
                         tags/NAME a tag, refs/heads/NAME a branch; stable and
                         main are always the branches; any other name is the
                         tag of that name when there is one, else the branch
   --track-branch NAME   for a tag or SHA: the branch the checkout follows for
-                        updates (default: stable; main without one). REF must
+                        updates (default: stable, which must exist). REF must
                         be on its history, or newer than it on the same line
                         (then updates resume with the next release that
                         includes REF)
@@ -867,7 +866,7 @@ while [ $# -gt 0 ]; do
       case $opt in
         --repo-url) REPO_URL=$val ;;
         --ref) REF=$val; REF_GIVEN=1 ;;
-        --track-branch) TRACK_BRANCH=$val; TRACK_GIVEN=1 ;;
+        --track-branch) TRACK_BRANCH=$val ;;
         --checkout-dir) CHECKOUT=${val%/} ;;
         --user) SVC_USER=$val ;;
         --internet) INTERNET=$val ;;
@@ -1982,6 +1981,9 @@ do_preflight() {
 # dosfstools and mtools (GPL, OS packages run as separate programs, like
 # xorriso) are what the server makes an offline kit's FAT32 image with
 # (domovoi/kit_builder/fatimage.py, 1.5.0).
+# openssh-client brings ssh-keygen, which root's update verifier checks the
+# signed release manifest with (update-verifier.sh, vx_release_gate). A
+# minimal system may lack it; without it every update on stable is refused.
 # The same names on every system this installs on: each of them is a
 # package of that name in Debian 13 (trixie) and Ubuntu 24.04 (noble) too
 # (checked against both archives on 2026-11-15; Debian's pkg-config is the
@@ -1992,7 +1994,7 @@ do_preflight() {
 # list stays one list.
 APT_PACKAGES=(python3 python3-venv python3-dev build-essential pkg-config libasound2-dev
   git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools
-  zstd ca-certificates curl gnupg tzdata sudo)
+  zstd ca-certificates curl gnupg tzdata sudo openssh-client)
 
 pkgs_installed() {
   local out
@@ -2531,6 +2533,128 @@ vx_export() {
   VX_DIR=$parent/$VX_SHA
   vx_root_only "$VX_DIR" || return 1
 }
+
+# Stable = signed releases only (security review round 7, R7-SUPPLY-3;
+# owner decision 2026-11-30). Unless the checkout follows exactly
+# origin/main (the development channel, unsigned by choice), VX_SHA runs
+# only when it is the commit the box last applied, or a commit that comes
+# after it (never backwards) and that a signed Domovoi release names: the
+# release's manifest (DomovoiSetup.manifest.json, or the Mac package's
+# after an update from a Mac kit), signed with Domovoi's release key
+# (VX_RELEASE_KEY: the key install.sh and domovoi/offline_kit/sshsig.py
+# pin; domovoi/tests/test_signed_stable_updates.py holds them equal), must
+# name VX_SHA as its commit. The core leaves the manifest and its signature
+# as two blob refs in the checkout (refs/domovoi/release/manifest and
+# manifest-sig; git_version.pull, kit_update); they come into the mirror by
+# git upload-pack as the service user, like HEAD, and the signature is
+# checked here, against the key in this file: where the bytes came from is
+# not trusted. A channel that can't be told is not main: it needs a signed
+# release. The channel is the service user's word (its checkout's
+# upstream, read by git as that user), as the branch pin's is; that user
+# is root-equivalent through the docker group already, and what this
+# bounds is the repository on GitHub moving stable to a commit no release
+# signed. VX_RG_NOTE says what passed; VX_ERROR why not.
+VX_RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+VX_RELEASE_SIGNER=domovoi-release
+# namespace kind, one per manifest a release signs.
+VX_RELEASE_MANIFESTS=("domovoi-windows-setup-manifest domovoi-windows-setup"
+                      "domovoi-mac-setup-manifest domovoi-mac-setup")
+VX_RELEASE_REFS=refs/domovoi/release
+VX_RELEASE_MAX_BYTES=65536
+VX_UNSIGNED="This update isn't signed, so Domovoi won't install it."
+VX_RG_NOTE=""
+
+# The checkout's upstream (refs/remotes/origin/main, say), read by git as
+# the service user, from that user's own config: root's git never opens the
+# checkout (R7-OPS-1). Nothing when it has none or git can't say.
+vx_upstream() {
+  local -a pre=()
+  if [ "$VX_USER" != root ]; then pre=(runuser -u "$VX_USER" --); fi
+  # As the service user (above): its checkout, its config, its word.
+  ${pre[@]+"${pre[@]}"} git -C "$VX_REPO" -c core.fsmonitor=false -c core.hooksPath=/dev/null \
+    rev-parse --symbolic-full-name '@{u}' 2>/dev/null | head -n 1 | tr -d '\r' || true
+}
+
+# vx_manifest_field FILE KEY: the one "KEY": "value" line's value, or
+# nothing. finish_release.py writes one key per line (json.dumps indent=2;
+# test_signed_stable_updates.py holds it to that); install.sh reads it so.
+vx_manifest_field() {
+  [ "$(grep -c "\"$2\"" "$1")" = 1 ] || return 0
+  sed -n "s/^[[:space:]]*\"$2\":[[:space:]]*\"\\([^\"]*\\)\",\\{0,1\\}[[:space:]]*\$/\\1/p" "$1"
+}
+
+# vx_release_blob NAME OUT: the mirror's blob refs/domovoi/release/NAME into
+# OUT, when it is a blob and not too large.
+vx_release_blob() {
+  local ref=$VX_RELEASE_REFS/$1 size
+  [ "$(vx_git cat-file -t "$ref" 2>/dev/null)" = blob ] || return 1
+  size=$(vx_git cat-file -s "$ref" 2>/dev/null) || return 1
+  [[ $size =~ ^[0-9]+$ ]] && [ "$size" -le "$VX_RELEASE_MAX_BYTES" ] || return 1
+  vx_git cat-file blob "$ref" >"$2" 2>/dev/null
+}
+
+# vx_release_gate APPLIED: whether VX_SHA may run (above). APPLIED is the
+# commit the box last applied, or nothing.
+vx_release_gate() {
+  local applied=${1-} up up_cmd out work pair ns kind tag commit ok=0 why
+  VX_RG_NOTE="" VX_ERROR=""
+  up=$(vx_upstream)
+  if [ "$up" = refs/remotes/origin/main ]; then
+    VX_RG_NOTE="the checkout follows origin/main, the development channel: no release signature is required"
+    return 0
+  fi
+  if [ -n "$applied" ] && [ "$applied" = "$VX_SHA" ]; then
+    VX_RG_NOTE="the commit this box last applied, so it runs again as it is"
+    return 0
+  fi
+  # The manifest's signature is checked with ssh-keygen (openssh-client,
+  # which provision.sh installs). Without it nothing can be checked: say
+  # that, not "not signed", which would blame the release.
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    VX_ERROR="ssh-keygen is missing on this server, so the signed release can't be checked and the update was not installed. Nothing was changed. Install openssh-client (sudo apt-get install openssh-client), then restart again. docs/LINUX_HOST.md, Release channels"
+    return 1
+  fi
+  if [ -n "$applied" ] && ! vx_git merge-base --is-ancestor "$applied" "$VX_SHA" 2>/dev/null; then
+    VX_ERROR="$VX_UNSIGNED (commit $VX_SHA does not come after $applied, the commit this box last applied: on the signed release channel an update never moves back. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+    return 1
+  fi
+  if [ "$VX_USER" = root ]; then up_cmd="git upload-pack"; else up_cmd="runuser -u $VX_USER -- git upload-pack"; fi
+  if ! out=$( (ulimit -f "$VX_FETCH_MAX_KB" && vx_git --timeout "$VX_FETCH_TIMEOUT" -c protocol.file.allow=always \
+      fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc --prune \
+      --upload-pack="$up_cmd" "$VX_REPO" "+$VX_RELEASE_REFS/*:$VX_RELEASE_REFS/*") 2>&1); then
+    VX_ERROR="$VX_UNSIGNED (the signed release manifest could not be read from $VX_REPO: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ' | cut -c1-200))"
+    return 1
+  fi
+  work=$(mktemp -d "${VX_MIRROR%/}.release-XXXXXX") || { VX_ERROR="$VX_UNSIGNED (can't write beside $VX_MIRROR)"; return 1; }
+  if ! vx_release_blob manifest "$work/m.json" || ! vx_release_blob manifest-sig "$work/m.json.sig"; then
+    rm -rf -- "$work"
+    VX_ERROR="$VX_UNSIGNED (commit $VX_SHA came with no signed release manifest, and this house follows ${up:-no channel it can tell}, not origin/main: only signed releases install there. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+    return 1
+  fi
+  why="its manifest is not signed with Domovoi's release key"
+  for pair in "${VX_RELEASE_MANIFESTS[@]}"; do
+    ns=${pair% *} kind=${pair#* }
+    printf '%s namespaces="%s" %s\n' "$VX_RELEASE_SIGNER" "$ns" "$VX_RELEASE_KEY" >"$work/allowed_signers"
+    if ssh-keygen -Y verify -f "$work/allowed_signers" -I "$VX_RELEASE_SIGNER" -n "$ns" \
+        -s "$work/m.json.sig" <"$work/m.json" >/dev/null 2>&1; then
+      tag=$(vx_manifest_field "$work/m.json" tag)
+      commit=$(vx_manifest_field "$work/m.json" commit)
+      if [ "$(vx_manifest_field "$work/m.json" kind)" != "$kind" ]; then
+        why="its signed manifest is for something else"
+      elif [ "$commit" != "$VX_SHA" ]; then
+        why="the signed release $tag is commit ${commit:0:12}, not this one"
+      else
+        ok=1
+        VX_RG_NOTE="the signed release $tag, checked against Domovoi's release key"
+      fi
+      break
+    fi
+  done
+  rm -rf -- "$work"
+  if [ "$ok" = 1 ]; then return 0; fi
+  VX_ERROR="$VX_UNSIGNED (commit $VX_SHA: $why; this house follows ${up:-no channel it can tell}, not origin/main, so only signed releases install. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+  return 1
+}
 # <<< verified-copy block <<<
 
 # ─── The verified copy ───────────────────────────────────────────────────
@@ -2543,8 +2667,43 @@ vx_export() {
 SRC=""
 src_file() { printf '%s/%s' "${SRC:-$CHECKOUT}" "$1"; }
 
+# Stable = signed releases only (R7-SUPPLY-3), on a re-run too: a repair, a
+# Mac package upgrade or install.sh run again on an installed house (one
+# whose update unit recorded applied_sha) installs root's verifier and
+# units from the copy of HEAD, so HEAD must pass the same gate as an update
+# (vx_release_gate, the block's): the commit last applied, or after it and
+# named by a signed release, unless the checkout follows origin/main. A new
+# install (this run cloned the checkout) stands on its installer's check:
+# install.sh refuses a stable tip no signed release names before it runs
+# this script (fetch_and_verify, verify_release), and the Windows and Mac
+# Setup, themselves signed, pin the commit they install. A house with no
+# applied_sha has no update unit yet, so there is no update to bound; the
+# verifier gates every run from its first.
+CLONED_NOW=0
+release_gate_here() {
+  local upd=${1:-} applied=""
+  if [ "$CLONED_NOW" = 1 ]; then
+    log "a new install: the release was checked by its installer (install.sh's signed manifest, or the signed Setup's pinned commit)"
+    return 0
+  fi
+  if [ -z "$upd" ]; then upd=$(update_default DOMOVOI_UPDATE_DIR); upd=$ROOT${upd:-/var/lib/domovoi-update}; fi
+  if [ -f "$upd/applied_sha" ] && [ ! -L "$upd/applied_sha" ]; then
+    applied=$(head -c 200 "$upd/applied_sha" 2>/dev/null | tr -d '[:space:]') || applied=""
+  fi
+  if ! [[ $applied =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    log "no update unit has applied a commit here yet: the update verifier gates every update from its first"
+    return 0
+  fi
+  # The harness's throwaway key, under the harness only (ROOT is set only there).
+  if [ -n "$ROOT" ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then VX_RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi
+  if ! vx_release_gate "$applied"; then
+    die "$VX_ERROR"
+  fi
+  log "$VX_SHA: $VX_RG_NOTE"
+}
+
 make_verified_copy() {
-  local upd parent
+  local upd="" parent
   [ -d "$CHECKOUT/.git" ] && [ -z "$SRC" ] || return 0
   if dry && [ -z "$ROOT" ] && [ "$EUID" != 0 ]; then
     log "a dry run as a user other than root reads the checkout's files as they are"
@@ -2580,6 +2739,7 @@ make_verified_copy() {
   if ! vx_verify; then
     die "signed updates are enforced by /etc/domovoi/allowed_signers, but $VX_SIG_DETAIL (commit $VX_SHA); nothing of it was used"
   fi
+  release_gate_here "$upd"
   [ -d "$parent" ] || install -d -m 0755 -o root -g root "$parent" || die "can't create $parent"
   vx_export "$parent" || die "$VX_ERROR"
   SRC=$VX_DIR
@@ -3099,20 +3259,6 @@ plan_checkout() {
   else echo "git clone $REPO_URL at $REF into $(clone_tmp), as $SVC_USER; renamed to $CHECKOUT once checked out"; fi
 }
 
-# verify_head DIR: HEAD against the allowed-signers file, as root, with
-# every program git could be told to run pinned on the command line (the
-# checkout's .git/config is the service user's): what apply-update.sh does.
-verify_head() {
-  local dir=$1
-  local -a cfg=(-c "safe.directory=$dir" -c "gpg.ssh.allowedSignersFile=$SIGNERS_FILE"
-                -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg
-                -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
-  if ! git "${cfg[@]}" -C "$dir" verify-commit HEAD; then
-    die "signed updates are enforced by /etc/domovoi/allowed_signers, but HEAD $HEAD_SHA does not verify against it"
-  fi
-  log "HEAD $HEAD_SHA is signed by $(git "${cfg[@]}" -C "$dir" log -1 --format=%GS HEAD)"
-}
-
 # ref_kind REF: how --ref is read, by its shape, so a branch can never
 # stand in for a tag or a commit of the same name (delta security review
 # 2026-10-16, S3: a branch named v1.0.0, or like the pinned SHA, used to be
@@ -3147,41 +3293,34 @@ check_tag_record() {
   fi
 }
 
+# has_stable DIR: stop unless the fresh clone DIR has origin/stable. A box
+# that asked for stable never falls back to main (main is not signed).
+has_stable() {
+  gd "$1" rev-parse -q --verify "refs/remotes/origin/stable" >/dev/null \
+    || die "$REPO_URL has no stable branch, so there is no signed release to install; Domovoi was not installed. To install the development channel instead (not signed), run again with --ref main"
+}
+
 # checkout_ref DIR: check --ref out in the fresh clone DIR, on a branch that
 # follows origin (a tag or SHA: --track-branch, which must contain it, or
 # be behind it on the same line), then make sure HEAD is the commit --ref
 # named.
 #
-# The release channel stable may not exist yet: origin has it from the
-# first release on. Until then the defaults take main (and a tag or SHA
-# given with --track-branch stable, the Windows installer's, follows main),
-# with a warning; the household can switch to stable from Settings >
-# Version once there is one. A --ref stable given on the command line has
-# no such fallback. The switch is the household's (Settings > About & updates);
-# nothing moves the box to stable by itself. The checkout keeps what was
-# asked for (git config domovoi.intendedChannel stable), and the Version
-# card says so once the first release is out.
+# The release channel is stable, and it must exist: a box that asked for it
+# (the default, and what the Windows and Mac Setup pass with
+# --track-branch stable) is never put on main instead. If origin has no
+# stable branch, the run stops before the checkout. Only an explicit
+# --ref main (or a tag or SHA with --track-branch main) installs main, the development channel, which is
+# not signed. The switch between the two is the household's (Settings >
+# About & updates); nothing moves the box by itself.
 checkout_ref() {
-  local d=$1 sha ref=$REF track=$TRACK_BRANCH kind name head intended=""
-  if ! gd "$d" rev-parse -q --verify "refs/remotes/origin/stable" >/dev/null; then
-    if [ "$ref" = stable ] && [ "$REF_GIVEN" = 0 ]; then
-      ref=main
-      [ "$TRACK_GIVEN" = 1 ] || track=main
-      intended=stable
-      warn "$REPO_URL has no stable branch yet (no release has been published): installing main, and this box follows main; switch to stable in Settings > About & updates after the first release"
-    fi
-    if [ "$track" = stable ] && [ "$ref" != stable ]; then
-      track=main
-      intended=stable
-      warn "$REPO_URL has no stable branch yet (no release has been published): this box follows main; switch to stable in Settings > About & updates after the first release"
-    fi
-  fi
+  local d=$1 sha ref=$REF track=$TRACK_BRANCH kind name head
   read -r kind name <<<"$(ref_kind "$ref")"
   if [ "$kind" = name ]; then
     if gd "$d" rev-parse -q --verify "refs/tags/$name^{commit}" >/dev/null; then kind=tag; else kind=branch; fi
   fi
   case $kind in
     branch)
+      [ "$name" != stable ] || has_stable "$d"
       sha=$(gd "$d" rev-parse -q --verify "refs/remotes/origin/$name^{commit}") \
         || die "$REPO_URL has no branch $name (--ref takes a branch, a tag such as v1.0.0, or a full commit SHA)"
       gd "$d" checkout -q -B "$name" --track "origin/$name" || die "checkout of $name failed"
@@ -3195,6 +3334,7 @@ checkout_ref() {
         check_tag_record "$name" "$sha"
         log "the tag $name is commit $sha"
       fi
+      [ "$track" != stable ] || has_stable "$d"
       gd "$d" rev-parse -q --verify "refs/remotes/origin/$track" >/dev/null \
         || die "$REPO_URL has no branch $track for updates to follow (--track-branch)"
       if ! gd "$d" merge-base --is-ancestor "$sha" "origin/$track"; then
@@ -3215,9 +3355,6 @@ checkout_ref() {
   esac
   head=$(gd "$d" rev-parse -q --verify HEAD) || die "can't read HEAD after checking $ref out"
   [ "$head" = "$sha" ] || die "HEAD is $head after checking $ref out, not $sha; nothing was installed"
-  if [ -n "$intended" ]; then
-    gd "$d" config domovoi.intendedChannel "$intended" || warn "can't record the channel asked for (git config domovoi.intendedChannel $intended)"
-  fi
   if [ "$DRY_RUN" = 0 ]; then
     mkdir -p "$STATE_DIR"
     printf '%s %s %s\n' "$kind" "$name" "$sha" >"$REF_RECORD.tmp" && mv -f "$REF_RECORD.tmp" "$REF_RECORD" \
@@ -3279,11 +3416,18 @@ do_checkout() {
       checkout_ref "$tmp"
     fi
     dir=$tmp
+    # A new install: its installer's word stands for the release
+    # (make_verified_copy's release gate says why).
+    CLONED_NOW=1
   fi
   HEAD_SHA=$(gd "$dir" rev-parse HEAD)
   log "HEAD $HEAD_SHA ($(gd "$dir" log -1 --format='%cd %s' --date=short HEAD)) on $(gd "$dir" rev-parse --abbrev-ref HEAD), tracking $(gd "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo nothing)"
   if [ -e "$SIGNERS_FILE" ]; then
-    verify_head "$dir"
+    # Root's git never runs in the service user's checkout, whose config
+    # that user controls (security review round 7, R7-OPS-1): HEAD is
+    # verified in root's own mirror right after this step
+    # (make_verified_copy, vx_verify), and nothing of it is used before.
+    log "HEAD $HEAD_SHA is verified against $SIGNERS_FILE in root's mirror next (the verified copy)"
   else
     warn "signed updates are not enforced (no /etc/domovoi/allowed_signers): docs/LINUX_HOST.md, Signed updates"
   fi

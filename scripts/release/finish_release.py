@@ -1911,6 +1911,14 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
     else:
         say(f"no Windows update signatures: the tag pins no release key ({RELEASE_KEY}), so its Windows side has "
             "no update step")
+    # Stable = signed releases only (R7-SUPPLY-3): a house on stable installs
+    # a commit only when the release's signed manifest names it, so a
+    # release that moves stable without one would be refused by every such
+    # house. Stopped here, before anything is published.
+    if publish and moves_stable and signatures is None:
+        die(f"this release moves stable, and houses on stable install signed releases only: it needs "
+            f"{MANIFEST_ASSET} and its signature, so the tag must pin {RELEASE_KEY} and the run must sign "
+            "(--signing-key or --signing-agent). Nothing was published.")
 
     # The SBOMs the release workflow made (--sbom-dir), checked to be this release's.
     sboms = (_stage_sboms(Path(args.sbom_dir), stage, version=version, app=rel, with_apks=bool(apks))

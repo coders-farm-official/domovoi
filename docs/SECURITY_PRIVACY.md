@@ -1545,6 +1545,39 @@ object or a graft. Said plainly:
   The branch pin (`DOMOVOI_UPSTREAM_BRANCH`) is no bound here either: it is
   checked against the branches the checkout last fetched, which that user
   can rewrite.
+- **On `stable`, signed releases only** (from 1.5.0, R7-SUPPLY-3; owner
+  decision 2026-11-30). Whatever the allowed-signers file says, a box
+  following `stable` installs only a commit that a signed release names:
+  the release's manifest, signed with Domovoi's release key (the one
+  `install.sh` pins), must name that commit. The core checks it before the
+  pull moves the tree, and root's verifier checks it again, with its own
+  copy of the key, before anything of the commit runs; the manifest
+  reaches root as two refs fetched with HEAD, and only its signature is
+  trusted. So a stolen GitHub token or a compromised maintainer session
+  that moves `stable` to a commit no release signed gets nothing onto a
+  default house: "This update isn't signed, so Domovoi won't install it."
+  What this still trusts: the release key and the release run that uses it
+  ([The release pipeline](#the-release-pipeline-what-githubs-settings-bound-and-what-they-dont)),
+  and an older signed release is still a release (below). The commit a box
+  last applied may restart as it is. An install that asks for `stable`
+  when the repository has no `stable` branch is refused; it never falls
+  back to `main`.
+- **A hand-made install checks no signature.** `git clone` and then
+  `provision.sh` by hand trusts that clone, the same as running any script
+  from it. Nothing checks that the commit is a signed release. `install.sh`
+  and the Windows and Mac Setup do check it. Later updates on `stable` are
+  checked either way.
+- **The development channel is unsigned, by choice.** A box on `main`
+  (Settings → Updates, **Development channel (unsigned)**, off by default,
+  warned as "Development updates aren't signed. Use them only if you test
+  Domovoi for Coders Farm.") updates to the tip of `main` with no release
+  signature, as every box did before 1.5.0: whoever can push to `main` can
+  run code as root there at the next update. Only TLS to GitHub protects
+  it. Houses that followed `main`
+  before 1.5.0 keep doing so, and are told once. Which channel a box is on
+  is the service user's word (the checkout's upstream), as the branch pin
+  is: that user is root-equivalent through Docker already (below), so the
+  rule bounds the repository, not the box's own accounts.
 - **What signing doesn't bound yet: an older signed commit.** Moving HEAD
   back to a commit that was signed then, and has since been fixed, is not
   refused (a rollback needs older commits). Nothing bounds it today, not
@@ -1602,7 +1635,18 @@ partly in GitHub's settings, which no file here can change. As of round 6
 - **Known limit: `stable` has no rule of its own.** The one-line Linux
   install fetches `stable` and runs it as root. The release run moves it
   (fast-forward only, never forced), and nothing on GitHub refuses a force
-  push or a deletion there.
+  push or a deletion there. A deleted `stable` makes new installs stop;
+  they never fall back to `main`.
+- **Where the release key lives.** Releases are signed with a key held as
+  a secret of the repository's `release` environment in GitHub Actions.
+  The key is used only after the maintainer approves a release run. So
+  signed updates protect a house on `stable` from anything short of a
+  takeover of the maintainer's own GitHub account (which uses two-factor
+  sign-in), or code merged to `main`, which runs in the release job while
+  the key is loaded (`scripts/release/finish_release.py` runs from
+  `main`'s tip). A house on `main` is not covered by signatures; it relies on
+  TLS to GitHub only. [SECURITY.md](../SECURITY.md#where-the-release-key-lives)
+  says the same.
 
 **Options for the owner** (none changed by this repository; each is a
 GitHub setting):
@@ -1636,7 +1680,8 @@ admin tier is code execution and configuration, not day-to-day use.
 | **Plugin management** (install pipeline = code execution) | `POST /v1/plugins/install`, `/v1/plugins/install/{staged_id}/confirm`, `/v1/plugins/{slug}/enable`, `/disable`, `/uninstall`, `/upgrade`, `/v1/plugins/updates/check` | **Fails closed** — 501 until an admin password exists. Local development uses the `domovoi plugin dev` CLI, which never crosses HTTP. |
 | **Configuration** (values include plugin secrets, so *reads* are gated too) | Core: `GET/POST /v1/admin/config`. Dashboard: `GET/PATCH /api/config/editable` (which forwards your credentials to the core — both processes enforce the gate independently). | **Writes fail closed** — 501 until an admin password exists (a write can point the core at another database or change what it runs). Reads keep the pre-setup grace so a fresh install can finish setup. |
 | **Service restart** (bounces `domovoi-core` + `domovoi-web`, or starts the root `domovoi-update.service` where it is installed) | Core: `POST /v1/admin/version/restart`. Dashboard: `POST /api/config/version/restart`. | **Fails closed** — 501 until setup. |
-| **Update channel** (stable or main: which branch every later pull, and so the update unit's root run, follows; never moves the code itself) | Core: `POST /v1/admin/version/channel`. Dashboard: `POST /api/config/version/channel`. | **Fails closed** — 501 until setup. Only `stable` and `main`, and only those `DOMOVOI_UPSTREAM_BRANCH` in root's `/etc/default/domovoi-update` allows (the update unit refuses any other branch itself). The pin binds the dashboard and catches mistakes; the service user can rewrite its own `.git` refs, so only signed updates bound what root runs. |
+| **Update channel** (stable or main: which branch every later pull, and so the update unit's root run, follows; never moves the code itself) | Core: `POST /v1/admin/version/channel`. Dashboard: `POST /api/config/version/channel`. | **Fails closed** — 501 until setup. Only `stable` and `main`, and only those `DOMOVOI_UPSTREAM_BRANCH` in root's `/etc/default/domovoi-update` allows (the update unit refuses any other branch itself). The pin binds the dashboard and catches mistakes; the service user can rewrite its own `.git` refs, so only signed updates bound what root runs. In the dashboard `main` is the **Development channel (unsigned)** switch; on `stable` only signed releases install (core and root both check). |
+| **Development-channel notice** (the one-time "Your house follows development updates, which aren't signed" on a house that followed `main` before 1.5.0) | Core: `POST /v1/admin/version/dev-notice/dismiss`. Dashboard: `POST /api/config/version/dev-notice/dismiss`. | **Fails closed** — 501 until setup. Only stops the notice coming back; changes nothing else. |
 | **Satellite code push** (makes a Pi download and run fresh code) | Core: `POST /v1/admin/satellite/upgrade`. Dashboard: `POST /api/satellites/{room_id}/upgrade`. | **Fails closed** — 501 until setup. |
 | **Satellite pairing reset / preseed / delete** (lets the next device re-pair as a room; mints a room's token; frees a room name) | Core: `DELETE /v1/admin/satellites/{room_id}/pairing`, `POST .../pairing/preseed`, `DELETE /v1/admin/satellites/{room_id}`. Dashboard: `POST /api/satellites/{room_id}/pairing/reset`, `POST /api/satellites/pending/{id}/adopt`, `DELETE /api/satellites/{room_id}`. | **Fails closed** — 501 until setup. |
 | **Satellite media preparation** (builds the code and the first-boot scripts a Pi will run as root) | Dashboard: the whole `/api/satellites/media/*` router. Reads (`/status`, `/targets`, `/jobs`, `/jobs/{id}/download`, `/jobs/{id}/credentials`) take an admin **read** — the artifact is the code a satellite will run, `/jobs` lists the ids that name it, and `/targets` enumerates the drives plugged into this server. Writes (`/prepare`, `/cancel`, `/cache/refresh`) stay Bearer-only. | Pre-setup grace. The **downloadable zip carries no plaintext passwords**: `userconf.txt` holds the console password's hash, and the setup-AP key and console login are shown once in the dashboard from process memory. A card written directly to a **drive** still carries `domovoi/ap.json` and `domovoi/console.json` — stage 1 reads the first to raise its setup network, and anyone holding the card can read either anyway. |

@@ -107,6 +107,15 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "update_state_dir", str(tmp_path / "update"))
     monkeypatch.setattr(git_version.egress, "internet_turned_off", lambda: False)
 
+    # These cases are about SSH commit signatures. The fake git can't say
+    # which channel the checkout follows, so the release gate (stable =
+    # signed releases only) would refuse every pull; it has its own tests
+    # (test_signed_stable_updates.py).
+    async def no_release_gate(target, signature, track, staged=None):
+        return None
+
+    monkeypatch.setattr(git_version, "_signed_release_gate", no_release_gate)
+
 
 @pytest.fixture
 def signers(monkeypatch, tmp_path):

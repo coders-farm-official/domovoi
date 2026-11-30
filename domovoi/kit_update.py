@@ -622,6 +622,46 @@ def _git(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
                        timeout=timeout, env=env)
 
 
+#: The session's error when the kit's release is checked out but its signed
+#: manifest couldn't be handed to root: the restart will be refused. A pull
+#: while online leaves it again (git_version._signed_release_gate).
+KIT_HANDOFF_FAILED_NOTICE = (
+    "Updated, but the release's signature couldn't be recorded, so the restart will be refused. "
+    "Check the server's disk, then press Pull in About & updates while the server is online"
+)
+
+
+def _stage_release_for_root(commit: str) -> list[str]:
+    """The kit's signed release manifest naming ``commit`` (already checked
+    by prepare_apply, _release_problem) and its signature, written as blobs
+    for the update unit's verifier as an online pull leaves them (stable =
+    signed releases only, R7-SUPPLY-3: root refuses a stable HEAD no signed
+    manifest names; git_version.stage_release_manifest). Returns the blob
+    shas, for git_version.publish_release_manifest once the fast-forward
+    worked (a failed kit update must not take the slot from a release
+    waiting for its restart). With none here, ``[]``: nothing is left and
+    root refuses that update on stable, which is the safe side. Raises
+    :class:`Refusal` when one is here but can't be written."""
+    from domovoi import git_version
+
+    for spec in fmt.RELEASE_MANIFESTS.values():
+        m = files_dir() / spec["manifest"]
+        try:
+            manifest = m.read_bytes()
+            sig = m.with_name(m.name + ".sig").read_bytes()
+            named = json.loads(manifest.decode("utf-8")).get("commit")
+        except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+            continue
+        if named != commit:
+            continue
+        shas, problem = git_version.stage_release_manifest(manifest, sig)
+        if problem:
+            raise Refusal("checkout", f"The kit's signed release couldn't be handed to the update service: {problem}")
+        return shas
+    log.warning("kit update: no signed release manifest for %s to hand to the update service", commit[:12])
+    return []
+
+
 def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
     """Fetch the kit's release out of ``bundle`` into the checkout and
     fast-forward to it, by the rules a pull follows (git_version.pull):
@@ -661,16 +701,28 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
         elif old != commit and not git_version._ancestor(commit, old):
             raise Refusal("checkout", f"This server has seen another origin/{channel} that {tag} is not "
                                       "on, so it can't update from this kit.")
+        staged = _stage_release_for_root(commit)
+        notice = None
         baseline = git_version._rollback_baseline()
         proc, _notice = git_version._fast_forward(commit)
         if proc.returncode != 0:
             raise Refusal("checkout", "The checkout couldn't be moved to the kit's release: "
                                       + git_version._git_failure(proc, "git merge failed"))
+        if staged:
+            problem = git_version.publish_release_manifest(staged)
+            if problem:
+                # Rare (a git error in this checkout's own .git). The tree
+                # has moved, so this is no refusal; root refuses the restart
+                # without the manifest, which is the safe side. Said on the
+                # card (the session's error), not only logged.
+                log.error("kit update: %s is checked out, but its signed release couldn't be handed "
+                          "to the update service (%s); the restart will be refused", commit[:12], problem)
+                notice = KIT_HANDOFF_FAILED_NOTICE
         git_version.invalidate_sha_cache()
         git_version.invalidate_signature_cache()
         if baseline:
             git_version._write_prev_sha(baseline)
-        return {"prev_sha": baseline, "signature": signature}
+        return {"prev_sha": baseline, "signature": signature, "notice": notice}
     except git_version._CheckoutBusy:
         raise Refusal("busy", "A restart or update is under way. Try again once it has finished.") from None
     finally:
@@ -719,7 +771,7 @@ def prepare_apply(sid: str) -> dict[str, Any]:
         tmp.write_bytes(f"commit={state['commit']}\n".encode("ascii"))
         os.chmod(tmp, 0o644)
         os.replace(tmp, req)
-        state.update(state="applying", error=None, applied_at=int(time.time()),
+        state.update(state="applying", error=moved.get("notice"), applied_at=int(time.time()),
                      prev_sha=moved.get("prev_sha"))
         _save(state)
         return _public(state)

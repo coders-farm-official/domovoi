@@ -94,7 +94,7 @@ def test_an_automatic_check_finds_the_house_behind(house):
     assert res["behind"] == 3 and res["updates"]["relation"] == "behind"
     n = _notice()
     assert n == {"available": True, "version": "1.5.0", "highlights": HL, "found_by": "auto",
-                 "found_at": n["found_at"], "updating": False}
+                 "found_at": n["found_at"], "updating": False, "highlights_source": "release"}
     assert house.store["v"]["last_auto"]["ok"] is True
     assert house.store["v"]["notice"]["commit"] == R150[1]
 
@@ -270,7 +270,7 @@ def test_the_updates_shape_ahead_on_main(house):
     assert set(up) == {"auto_check", "latest_release", "relation", "changes_since", "notice"}
     assert up["relation"] == "ahead" and up["changes_since"] == 12
     assert up["latest_release"] == {"version": "1.5.0", "tag": "v1.5.0", "commit": R150[1], "signed": True,
-                                    "highlights": HL}
+                                    "highlights": HL, "highlights_source": "release"}
     assert up["notice"] == {"available": False, "updating": False}
 
 
@@ -332,7 +332,8 @@ async def test_the_notice_route_answers_the_household_and_never_an_unpaired_gues
             r = await c.get(NOTICE, headers={HEADER: DEVICE_TOKEN})
             assert r.status_code == 200, r.text
             body = r.json()
-            assert set(body) == {"available", "version", "highlights", "found_by", "found_at", "updating"}
+            assert set(body) == {"available", "version", "highlights", "found_by", "found_at", "updating",
+                                 "highlights_source"}
             assert body["version"] == "1.5.0" and body["highlights"] == HL
             assert "5555555" not in r.text and "stable" not in r.text, "no SHA, no channel"
             assert (await c.get(NOTICE, headers=bearer(ADMIN_TOKEN))).status_code == 200
