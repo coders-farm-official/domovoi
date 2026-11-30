@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import secrets
 import time
@@ -436,12 +437,23 @@ class Link:
         if room is None or rid not in room.seats:
             self.send(house, {"t": "bye", "room": code, "reason": "gone"})
             return
+        if not getattr(room.game, "takes_pictures", False):
+            # A game that takes no pictures gets none: references and data
+            # URLs become "", so nothing big reaches its log (Main's review).
+            self.hub.remote_act(rid, code, pix.swap(
+                payload, lambda s: "" if pix.REF_RE.match(s) or s.startswith("data:") else s))
+            return
         if pix.too_many_refs(payload):
             # Refused before any picture is filled in (R7-FHMAIL-1).
             self.send(house, {"t": "error", "room": code, "player": player,
                               "message": "that move has too many pictures in it"}, ttl=self._ttl(room))
             return
-        if pix.filled_bytes(payload, lambda r: len(self.pic_url.get((house, code, r), ("",))[0])) > pix.MAX_FILLED_BYTES:
+        from domovoi_plugin_games.hub import MESSAGE_MAX
+
+        # Filled in, a friend's move is never bigger than a household
+        # player's message may be (and it is kept in a by-mail table's log).
+        filled = pix.filled_bytes(payload, lambda r: len(self.pic_url.get((house, code, r), ("",))[0]))
+        if filled + len(json.dumps(payload, separators=(",", ":"))) > MESSAGE_MAX:
             self.send(house, {"t": "error", "room": code, "player": player,
                               "message": "the pictures in that move are too big"}, ttl=self._ttl(room))
             return
@@ -845,8 +857,6 @@ class Link:
             pid = m["player"]
             if not isinstance(m["view"], dict):
                 return                  # a view is an object; anything else is dropped (R7-PLG-2)
-            if pix.too_many_refs(m["view"]):
-                return                  # more pictures than any view shows: dropped (R7-FHMAIL-1)
             if pid not in table.players or self._stale(("view", house, m["room"], pid), m["n"]):
                 return
             table.views[pid] = m["view"]

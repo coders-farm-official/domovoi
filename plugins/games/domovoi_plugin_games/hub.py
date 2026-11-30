@@ -54,6 +54,7 @@ from typing import Any, Callable, Iterable, Protocol
 log = logging.getLogger(__name__)
 
 ROOM_IDLE_SEC = 15 * 60          # a room nobody is connected to goes away
+MESSAGE_MAX = 768 * 1024         # one message from a player: a household page's, or a friend's move filled in
 MAIL_LOBBY_SEC = 86_400          # a by-mail table nobody started in a day goes away (an invite's life)
 ROOMS_MAX = 200                  # tables the hub holds in all (R7-PLG-1)
 MAIL_TABLES_PER_PLAYER = 8       # by-mail tables one player may host
@@ -126,7 +127,10 @@ class GameType(Protocol):
     it: ``window.DomovoiPlugins[plugin].games[id]``), ``min_players``,
     ``max_players``, ``description``, optional ``options`` (a list of
     ``{key, label, choices, default}``), and ``create(players, options,
-    seed) -> GameSession``. A session may also define ``tick(now) ->
+    seed) -> GameSession``, and ``takes_pictures`` (True for a game whose
+    moves carry pictures, a drawing game's: only then are a friend house's
+    picture references filled in; for any other game they become "").
+    A session may also define ``tick(now) ->
     bool`` (True: views changed), ``tick_hz`` (a real-time game: the hub
     ticks this often while it runs) and ``player_left(player_id)``."""
 

@@ -56,6 +56,7 @@ class SketchSession:
 class SketchGame:
     online = True
     online_version = 1
+    takes_pictures = True
     by_mail = False
     id = "sketch"
     name = "Sketch"

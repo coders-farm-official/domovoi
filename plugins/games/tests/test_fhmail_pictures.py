@@ -39,6 +39,13 @@ class Image:
 
 class Game:
     id, name, plugin, min_players, max_players = "sketch", "Sketch", "tests", 2, 8
+    takes_pictures = True
+
+
+class CardGame:
+    """A game that takes no pictures (Cards' games): it ignores extra keys."""
+
+    id, name, plugin, min_players, max_players = "spades", "Spades", "tests", 2, 4
 
 
 class Clock:
@@ -123,7 +130,7 @@ def _guest():
 
 
 @pytest.mark.parametrize("n", [pix.MAX_REFS + 1, 2700])
-def test_a_hosts_view_with_too_many_references_is_dropped(monkeypatch, n) -> None:
+def test_a_hosts_view_with_too_many_references_shows_gaps_unfilled(monkeypatch, n) -> None:
     h, link, t = _guest()
     im = Image(1)
     link._picture_arrived(HOUSE, im)
@@ -131,7 +138,8 @@ def test_a_hosts_view_with_too_many_references_is_dropped(monkeypatch, n) -> Non
     monkeypatch.setattr(pix, "png_data_url", lambda png: calls.append(1) or "x")
     link._dispatch(HOUSE, {"t": "view", "room": CODE, "player": "p-alex-0001", "n": 1,
                            "view": {"cards": [pix.PREFIX + im.ref] * n}})
-    assert "p-alex-0001" not in t.views and not calls
+    assert "p-alex-0001" in t.views                      # kept: the game's state goes on
+    assert link._view_for(t, "p-alex-0001") == {"cards": [""] * n} and not calls
 
 
 def test_a_hosts_view_with_eight_references_is_filled(monkeypatch) -> None:
@@ -199,10 +207,12 @@ def test_the_filled_bytes_of_one_move_are_capped(host, monkeypatch) -> None:
     images = [Image(n) for n in range(3)]
     for im in images:
         link._picture_arrived(HOUSE, im)
+    from domovoi_plugin_games import hub as hubmod
+
     one = len(link.pic_url[(HOUSE, CODE, images[0].ref)][0])
-    monkeypatch.setattr(pix, "MAX_FILLED_BYTES", one * 3)
+    monkeypatch.setattr(hubmod, "MESSAGE_MAX", one * 3 + 200)
     act(link, {"strokes": [pix.PREFIX + im.ref for im in images]})
-    assert len(acts) == 1                                  # exactly at the cap: fine
+    assert len(acts) == 1                                  # within a household message: fine
     act(link, {"strokes": [pix.PREFIX + im.ref for im in images] + [pix.PREFIX + images[0].ref]})
     assert len(acts) == 1 and "too big" in sent[-1]["message"]
 
@@ -237,3 +247,25 @@ def test_the_caps_fit_core_pictures() -> None:
     assert len(pix.png_data_url(b"\0" * IMAGE_OUT_MAX)) == pix.DATA_URL_MAX
     assert pix.MAX_FILLED_BYTES >= pix.DATA_URL_MAX     # one picture at core's largest always fits
     assert gcore.MAX_OUT_BYTES > pix.MAX_FILLED_BYTES + 64 * 1024
+
+
+def test_a_game_that_takes_no_pictures_stores_none(host) -> None:
+    h, link, acts, sent, built = host
+    h.rooms[CODE].game = CardGame()
+    im = Image(1)
+    link._picture_arrived(HOUSE, im)
+    act(link, {"card": "AS", "x": [pix.PREFIX + im.ref] * 8, "y": "data:image/png;base64,AAAA"})
+    (payload,) = acts
+    assert payload == {"card": "AS", "x": [""] * 8, "y": ""}
+    assert not link.pic_origin and not link.parked
+
+
+def test_a_friends_move_is_never_bigger_than_a_household_message(host) -> None:
+    from domovoi_plugin_games import hub as hubmod
+
+    h, link, acts, sent, built = host
+    big = Image(1)
+    big.png = bytes(hubmod.MESSAGE_MAX)                          # one picture past the limit
+    link._picture_arrived(HOUSE, big)
+    act(link, {"strokes": [pix.PREFIX + big.ref]})
+    assert acts == [] and "too big" in sent[-1]["message"]

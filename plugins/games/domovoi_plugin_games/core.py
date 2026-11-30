@@ -24,7 +24,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from domovoi.sdk import LongRunWorker, device_endpoint
 
 from domovoi_plugin_games import GAMES_CAPABILITY
-from domovoi_plugin_games.hub import Hub
+from domovoi_plugin_games.hub import MESSAGE_MAX, Hub
 from domovoi_plugin_games.link import contract
 from domovoi_plugin_games.link.fh import FriendHousesTransport
 from domovoi_plugin_games.link.pictures import MAX_FILLED_BYTES
@@ -34,10 +34,12 @@ from domovoi_plugin_games.store import TableStore
 log = logging.getLogger(__name__)
 
 # One message may carry a finished drawing; nothing legitimate is bigger.
-MAX_MESSAGE_BYTES = 768 * 1024
-# The largest message sent to a page: a view filled with the most pictures
-# it may hold (pictures.MAX_FILLED_BYTES) plus the view itself (a friend's
-# mail is at most 64 KiB) fits with room to spare; anything bigger is
+MAX_MESSAGE_BYTES = MESSAGE_MAX
+# The largest message sent to a page. A friend's table's view filled with
+# the most pictures it may hold (pictures.MAX_FILLED_BYTES) plus the view
+# itself (a friend's mail is at most 64 KiB) fits with room to spare. A
+# view of a table hosted HERE is the game's own and may gather pictures
+# from many moves, so it is not bounded by that sum; past this it is
 # replaced by an error (R7-FHMAIL-1).
 MAX_OUT_BYTES = MAX_FILLED_BYTES + 2 * 1024 * 1024
 TICK_SEC = 0.5
