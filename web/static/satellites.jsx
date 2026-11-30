@@ -2822,29 +2822,81 @@ const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClos
 };
 
 /* ---- Broadcast composer ----------------------------------- */
+/* The read-back before an announcement goes out, worded as typed chat's
+ * ("Here's the announcement: X. Should I send it to every room?",
+ * domovoi/handlers/intercom.py _announcement_line): the words as their own
+ * sentence, then the question (HOME-01). */
+const announceReadBack = (words) => {
+  let said = String(words || '').split(/\s+/).filter(Boolean).join(' ');
+  if (!/[.!?…]$/.test(said)) said += '.';
+  return { said: `Here's the announcement: ${said}`, ask: 'Should I send it to every room?' };
+};
+
+/* Send or Cancel for the announcement on hold: focus lands on Send, and
+ * Escape (anywhere in it) cancels. */
+const AnnounceConfirm = ({ words, onSend, onCancel, busy }) => {
+  const sendRef = React.useRef(null);
+  React.useEffect(() => {
+    try { if (sendRef.current && sendRef.current.focus) sendRef.current.focus(); } catch { /* no focus here */ }
+  }, [words]);
+  const rb = announceReadBack(words);
+  return (
+    <div className="announce-confirm" role="alertdialog" aria-label="send this announcement?"
+         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } }}
+         style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', fontSize: 13,
+                  borderRadius: 'var(--r-sm)', border: '1px solid var(--border)', background: 'var(--card)' }}>
+      <div style={{ wordBreak: 'break-word' }}>{`${rb.said} ${rb.ask}`}</div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+        <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="button" className="btn btn-primary" ref={sendRef} onClick={onSend} disabled={busy}>
+          <Icon name="megaphone" size={14}/>Send
+        </button>
+      </div>
+    </div>
+  );
+};
+
 /* `compact` is Home's one-line "say something in every room": the same
- * send, the same partial-delivery toast, in a row that fits a phone. */
+ * send, the same partial-delivery toast, in a row that fits a phone.
+ * Neither form sends at once: the button (or Enter) reads the
+ * announcement back with Send and Cancel first, as typed chat does
+ * (HOME-01). */
 const Broadcast = ({ onlineCount, fire, compact = false }) => {
   const [msg, setMsg] = React.useState('');
-  const send = async () => {
-    // Explicit feedback on the no-op branches. The button is also
-    // styled `:disabled` for these cases, but Enter-key submission +
-    // DevTools-tampering can still get here, and a silent bail leaves
-    // the user thinking the button is broken.
+  const [held, setHeld] = React.useState(null);   // the words waiting for Send
+  const [busy, setBusy] = React.useState(false);
+  // Explicit feedback on the no-op branches. The button is also
+  // styled `:disabled` for these cases, but Enter-key submission +
+  // DevTools-tampering can still get here, and a silent bail leaves
+  // the user thinking the button is broken.
+  const ready = () => {
     if (!msg.trim()) {
       fire('type a message first');
-      return;
+      return false;
     }
     if (onlineCount === 0) {
       fire('no rooms connected — nothing to broadcast to');
+      return false;
+    }
+    return true;
+  };
+  const ask = () => { if (ready()) setHeld(msg.trim()); };
+  const cancel = () => setHeld(null);
+  const send = async () => {
+    const words = held;
+    if (!words) return;
+    if (onlineCount === 0) {
+      fire('no rooms connected — nothing to broadcast to');
+      setHeld(null);
       return;
     }
+    setBusy(true);
     try {
       // Inspect the server's reported `announced_to` rather than
       // assuming everything reached the speakers. The core returns a
       // 200 even when some rooms had dead WSes underneath the active-
       // sessions map; the truth is in this list.
-      const result = await apiPost('/api/satellites/announce-all', { message: msg });
+      const result = await apiPost('/api/satellites/announce-all', { message: words });
       const delivered = Array.isArray(result?.announced_to) ? result.announced_to : [];
       if (delivered.length === 0) {
         fire('broadcast queued but no rooms accepted it (dead connections?)');
@@ -2854,10 +2906,12 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
         fire(`broadcasted to ${delivered.length} room${delivered.length === 1 ? '' : 's'}`);
       }
       setMsg('');
+      setHeld(null);
     } catch (e) {
       reportMutationFailure(fire, 'broadcast', e);
-    }
+    } finally { setBusy(false); }
   };
+  const confirm = held ? <AnnounceConfirm words={held} onSend={send} onCancel={cancel} busy={busy}/> : null;
   if (compact) {
     const none = onlineCount === 0;
     return (
@@ -2867,8 +2921,8 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
             so Home's phone block can make both 44px touch targets; on a
             phone the label hides and the megaphone button is the send. */}
         <div className="broadcast-compact" style={{ display: 'flex', gap: 8, padding: '6px 16px 10px' }}>
-          <input value={msg} onChange={e => setMsg(e.target.value)}
-                 onKeyDown={e => { if (e.key === 'Enter') send(); }}
+          <input value={msg} onChange={e => { setMsg(e.target.value); setHeld(null); }}
+                 onKeyDown={e => { if (e.key === 'Enter') ask(); }}
                  aria-label="announcement"
                  placeholder="say something in every room" disabled={none}
                  style={{ flex: 1, minWidth: 0, font: 'inherit', fontSize: 13, padding: '0 12px',
@@ -2876,10 +2930,11 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
                           background: 'var(--card)', color: 'var(--fg)', boxShadow: 'var(--inner-highlight)' }}/>
           <Button variant="primary" icon="megaphone" title="announce in every room"
                   aria-label="announce in every room"
-                  disabled={!msg.trim() || none} onClick={() => { send(); }}>
+                  disabled={!msg.trim() || none} onClick={() => { ask(); }}>
             <span className="broadcast-send-label">send</span>
           </Button>
         </div>
+        {confirm && <div style={{ padding: '0 16px 10px' }}>{confirm}</div>}
       </Card>
     );
   }
@@ -2898,16 +2953,17 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
           Speaks in every connected room at once.
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <input value={msg} onChange={e => setMsg(e.target.value)}
-                 onKeyDown={e => { if (e.key === 'Enter') send(); }}
+          <input value={msg} onChange={e => { setMsg(e.target.value); setHeld(null); }}
+                 onKeyDown={e => { if (e.key === 'Enter') ask(); }}
                  placeholder="dinner's ready" disabled={onlineCount === 0}
                  style={{ flex: 1, minWidth: 0, font: 'inherit', fontSize: 14, height: 38, padding: '0 12px',
                           borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
                           background: 'var(--card)', color: 'var(--fg)', boxShadow: 'var(--inner-highlight)' }}/>
-          <Button variant="primary" icon="megaphone" disabled={!msg.trim() || onlineCount === 0} onClick={send}>
+          <Button variant="primary" icon="megaphone" disabled={!msg.trim() || onlineCount === 0} onClick={ask}>
             broadcast
           </Button>
         </div>
+        {confirm && <div style={{ marginTop: 10 }}>{confirm}</div>}
       </div>
     </Card>
   );
