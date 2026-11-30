@@ -1061,7 +1061,9 @@ public final class ShellModel {
 
     /// The person answered "Delete": every on-phone chat goes, for good.
     func deletePhoneChats() {
-        _ = phoneChats?.clearAll()
+        // "Delete" promised them gone for good: a file that stayed is said
+        // (R7F-IOS-ID-5).
+        if phoneChats?.clearAll() == false { showToast(ShellStrings.someChatsNotDeleted) }
     }
 
     /// Whose things are being cleared while whose the phone is changes.
@@ -1786,7 +1788,7 @@ public final class ShellModel {
         // A device key that needs a yes (`device_key_pending`): kept for the
         // notice that asks for it. Never a start-over.
         container.deviceKeys.setKeyPending(row.keyPending, at: asked)
-        sharedScreenAnswered(DeviceRegistry.sharedScreenAnswer(row), for: asked)
+        sharedScreenAnswered(DeviceRegistry.sharedScreenAnswer(row), for: asked, refreshes: false)
         ownersChanged()
         // The answer moved whose the phone is away from someone (given to
         // another person or released at the house, or marked a shared
@@ -1794,9 +1796,16 @@ public final class ShellModel {
         // second registration. A phone that was nobody's has nothing of
         // anyone's to hide; the person-scoped caches went above either way.
         let after = effectiveOwner(at: asked)
-        if let before, before.id != after?.id, clearing == nil,
+        if let before, before.id != after?.id,
            ServerCredentials.normalize(asked) == ServerCredentials.normalize(container.store.serverURL) {
-            await ownerChangedByTheHouse(previous: .some(before), registerAgain: false)
+            if clearing == nil {
+                await ownerChangedByTheHouse(previous: .some(before), registerAgain: false)
+            } else {
+                // A claim of ours is behind the blocking screen: if it is
+                // refused, the house's move still gets its full refresh
+                // (R7F-IOS-ID-4).
+                ownerMovedWhileClaiming = true
+            }
         }
         // The server answered: a good moment to send the songs waiting in
         // the listening-history outbox (`registerDevice`, `DeviceRegistry.kt`).
@@ -1855,13 +1864,23 @@ public final class ShellModel {
     ///   before the await. Omitted, it falls back to the active server, which
     ///   is right only for a caller that is not coming back from an await —
     ///   and getting that wrong is what the review's M1 was.
-    public func sharedScreenAnswered(_ answer: Bool?, for server: String? = nil) {
+    public func sharedScreenAnswered(_ answer: Bool?, for server: String? = nil, refreshes: Bool = true) {
+        let at = server ?? container.store.serverURL
+        let wasShared = visibility.sharedScreen
+        let before = owners.deviceOwner(for: at)
         sharedAnswer = answer
-        sharedAnswerFor = server ?? container.store.serverURL
+        sharedAnswerFor = at
         _ = navigation.capabilitiesChanged(visibility)
         // A shared screen sees only shared chats: what was read as a
         // personal phone goes now.
         personIdentityMayHaveMoved()
+        // A phone that was someone's became a shared screen (a chat read
+        // said so): a change of owner, so the full refresh runs, admin ends
+        // (R7F-IOS-ID-4). A registration's answer runs its own instead.
+        if refreshes, answer == true, !wasShared, let before, clearing == nil,
+           ServerCredentials.normalize(at) == ServerCredentials.normalize(container.store.serverURL) {
+            Task { @MainActor [weak self] in await self?.ownerChangedByTheHouse(previous: .some(before)) }
+        }
     }
 
     // MARK: - the phone's own player (D49 / D2)

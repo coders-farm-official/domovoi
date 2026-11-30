@@ -42,11 +42,16 @@ public struct ClaimOutcome: Equatable, Sendable {
 /// removes them for good once the house has taken the change; anything else
 /// keeps them. Nothing deletes them unasked.
 public func claimHere(
-    _ shell: ShellModel, personID: Int?, phoneChats: PhoneChatsChoice = .keep, admin: [String: String] = [:]
+    _ shell: ShellModel, personID: Int?, phoneChats: PhoneChatsChoice = .keep, admin: [String: String] = [:],
+    onlyAt: String? = nil
 ) async -> ClaimOutcome {
     let server = ServerCredentials.normalize(shell.container.store.serverURL)
     guard let deviceID = shell.deviceID, !server.isEmpty else {
         return ClaimOutcome(ok: false, message: failureText("claim", .noServer))
+    }
+    // An admin's headers go only to the house they were made for.
+    if let onlyAt, ServerCredentials.normalize(onlyAt) != server {
+        return ClaimOutcome(ok: false, message: ClaimStrings.houseChangedTryAgain)
     }
     let had = shell.owners.deviceOwner(for: server)
     // The phone stops being someone's (core-0133): the blocking screen goes

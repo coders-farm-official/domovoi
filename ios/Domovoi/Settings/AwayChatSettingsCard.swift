@@ -44,6 +44,12 @@ struct AwayChatSettingsCard: View {
                     Text(away.enrolled ? AwayStrings.turningOff : AwayStrings.settingUp).font(.footnote)
                 }
             } else if away.enrolled {
+                if away.maybeLapsed {
+                    // An unsigned "not enrolled": the keys were kept, and the
+                    // person decides (R7F-IOS-ID-1).
+                    Button(AwayStrings.setUpAgain) { Task { await away.setUpAgainHere() } }
+                        .frame(minHeight: 44)
+                }
                 Button(AwayStrings.turnOff) { Task { await away.turnOff() } }
                     .frame(minHeight: 44)
             } else {

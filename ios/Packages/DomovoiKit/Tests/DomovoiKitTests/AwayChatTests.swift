@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Security
 import UniformTypeIdentifiers
 import XCTest
 @testable import DomovoiKit
@@ -405,15 +406,43 @@ final class AwayModelTests: XCTestCase {
         m.controller.homeChanged(atHome: true)
         await m.checkAtHome()
         XCTAssertEqual(calls.seen, ["GET /api/away/status"])
-        XCTAssertFalse(m.enrolled, "enrolled:false: the keys went")
-        XCTAssertTrue(m.lapsed)
-        XCTAssertEqual(m.line, AwayStrings.notSetUpAnyMore)
-        // Away again: the chat says it needs setting up at home.
-        m.controller.homeChanged(atHome: false)
-        XCTAssertTrue(m.controller.lapsed)
-        // Nothing more to ask.
-        await m.checkAtHome()
-        XCTAssertEqual(calls.seen.count, 1)
+        // An unsigned enrolled:false never destroys the keys (R7F-IOS-ID-1):
+        // kept, and said.
+        XCTAssertTrue(m.enrolled, "an unsigned enrolled:false wiped the keys")
+        XCTAssertTrue(m.maybeLapsed)
+        XCTAssertFalse(m.lapsed)
+        XCTAssertEqual(m.line, AwayStrings.mayNotBeSetUp)
+        // The person's "Set up again" is what replaces them.
+        calls.answers["POST /api/away/enroll"] = .success(Data("""
+        {"onion":"\(String(repeating: "f", count: 56)).onion","port":80,"house_noise_pub":"\(AwayKeyCodec.base64url(house.key.publicKey))","proto":1,"state":"ready"}
+        """.utf8))
+        let before = try XCTUnwrap(keys.enrolment)
+        await m.setUpAgainHere()
+        let after = try XCTUnwrap(keys.enrolment, "set up again")
+        XCTAssertNotEqual(before.noisePrivate, after.noisePrivate)
+        XCTAssertFalse(m.maybeLapsed)
+    }
+
+    /// R7F-IOS-ID-5: a Turn off whose wipe the Keychain refused says so.
+    func testAWipeTheKeychainRefusesIsSaid() async {
+        final class StuckKeychain: KeychainItems, @unchecked Sendable {
+            let inner = InMemoryKeychain()
+            func set(_ secret: Data, account: String) throws { try inner.set(secret, account: account) }
+            func get(account: String) throws -> Data? { try inner.get(account: account) }
+            func remove(account: String) throws { throw TokenVaultError.keychain(errSecInteractionNotAllowed) }
+        }
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore(items: StuckKeychain())
+        let first = await fakeEnrolment(house: house, server: server)
+        XCTAssertTrue(keys.keep(first))
+        XCTAssertFalse(keys.wipe(), "a refused delete reported as done")
+        let second = await fakeEnrolment(house: house, server: server)
+        XCTAssertTrue(keys.keep(second))
+        let calls = Calls()
+        let (m, _) = model(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.turnOff()
+        XCTAssertEqual(m.line, AwayStrings.keysNotRemoved)
     }
 
     func testTheHousesReasonsAreSaidAtHome() async {

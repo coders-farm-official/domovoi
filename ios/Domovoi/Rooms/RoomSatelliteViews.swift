@@ -705,6 +705,8 @@ struct RoomsMaintenanceSection: View {
 
     @State private var roomAdmin: RoomAdminModel?
     @State private var confirming: RoomMaintenanceConfirm?
+    /// The house the confirm was opened on: the action goes only there.
+    @State private var confirmHouse: String?
 
     private var adminHeld: Bool {
         roomAdminHeld(shell.admin.state, sharedScreen: shell.visibility.sharedScreen)
@@ -754,6 +756,7 @@ struct RoomsMaintenanceSection: View {
     @ViewBuilder
     private func buttons(_ b: SatelliteMaintenanceButtons) -> some View {
         let restart = Button(RoomAdminWords.restart) {
+            confirmHouse = ServerCredentials.normalize(shell.container.store.serverURL)
             confirming = .restart(room: who)
         }
         .buttonStyle(InkOutlineButtonStyle())
@@ -762,10 +765,16 @@ struct RoomsMaintenanceSection: View {
         .disabled(!b.restartEnabled)
         let upgrade = Group {
             if b.upgradePrimary {
-                Button(b.upgradeLabel) { confirming = .upgrade(room: who, coreSha: model.coreSha) }
+                Button(b.upgradeLabel) {
+                    confirmHouse = ServerCredentials.normalize(shell.container.store.serverURL)
+                    confirming = .upgrade(room: who, coreSha: model.coreSha)
+                }
                     .buttonStyle(BrandFillButtonStyle())
             } else {
-                Button(b.upgradeLabel) { confirming = .upgrade(room: who, coreSha: model.coreSha) }
+                Button(b.upgradeLabel) {
+                    confirmHouse = ServerCredentials.normalize(shell.container.store.serverURL)
+                    confirming = .upgrade(room: who, coreSha: model.coreSha)
+                }
                     .buttonStyle(InkOutlineButtonStyle())
             }
         }
@@ -798,6 +807,7 @@ struct RoomsMaintenanceSection: View {
         let id = sat.satelliteID
         let who = who
         let online = device.online
+        let house = confirmHouse
         Task { @MainActor in
             guard online else {
                 model.setToast(RoomSatelliteWords.isOffline(who))
@@ -805,9 +815,9 @@ struct RoomsMaintenanceSection: View {
             }
             switch what {
             case .restart:
-                model.setToast(await zone.restart(id, who: who))
+                model.setToast(await zone.restart(id, who: who, house: house))
             case .upgrade:
-                let out = await zone.upgrade(id, who: who)
+                let out = await zone.upgrade(id, who: who, house: house)
                 model.setToast(out.said)
                 if out.reread {
                     model.roster.refresh()

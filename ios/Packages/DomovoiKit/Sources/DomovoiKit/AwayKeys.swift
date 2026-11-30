@@ -283,24 +283,29 @@ public final class AwayKeyStore: @unchecked Sendable {
     }
 
     /// Wipe the keys, whatever server they are for.
-    public func wipe() {
+    /// False when the Keychain kept them (R7F-IOS-ID-5): the app reads none
+    /// either way, and a person's own wipe says so.
+    @discardableResult
+    public func wipe() -> Bool {
         lock.lock()
         wipes &+= 1
-        try? items.remove(account: Self.account)
+        let removed = (try? items.remove(account: Self.account)) != nil
         cached = .some(nil)
         lock.unlock()
         changed?()
+        return removed
     }
 
     /// Wipe them if they are `server`'s. The wipe signal counts either way
     /// (``wipeCount``): an enrolment at `server` still on its way has no keys
     /// here yet, and must not keep them once it lands.
-    public func wipe(server: String) {
+    @discardableResult
+    public func wipe(server: String) -> Bool {
         guard enrolment(for: server) != nil else {
             bumpWipes()
-            return
+            return true
         }
-        wipe()
+        return wipe()
     }
 
     /// The active server is now `server`: keys made at any other go, and a
@@ -330,6 +335,11 @@ public final class AwayKeyStore: @unchecked Sendable {
         /// The house's last word on its onion for this phone wasn't `ready`
         /// (B1): the chat says it is getting ready and keeps connecting.
         var gettingReady: String?
+        /// An unsigned status said `enrolled: false` while this phone holds
+        /// keys there (R7F-IOS-ID-1): the keys are KEPT (an unsigned answer
+        /// never destroys them) and Settings says it may not be set up any
+        /// more. Only the person's "Set up again" or "Turn off" wipes them.
+        var maybeLapsed: String?
     }
 
     func readFlags() -> Flags {
@@ -365,6 +375,24 @@ public final class AwayKeyStore: @unchecked Sendable {
     }
 
     public func lapsed(_ server: String) -> Bool { readFlags().lapsed == ServerCredentials.normalize(server) }
+
+    /// An unsigned `enrolled: false` for `server`: noted, the keys kept.
+    public func markMaybeLapsed(_ server: String) {
+        var f = readFlags()
+        f.maybeLapsed = ServerCredentials.normalize(server)
+        f.recheck = nil
+        setFlags(f)
+    }
+
+    public func maybeLapsed(_ server: String) -> Bool { readFlags().maybeLapsed == ServerCredentials.normalize(server) }
+
+    /// The house says it has this phone enrolled again.
+    public func clearMaybeLapsed() {
+        var f = readFlags()
+        guard f.maybeLapsed != nil else { return }
+        f.maybeLapsed = nil
+        setFlags(f)
+    }
 
     /// The house said its onion isn't ready for this phone yet (`state` not
     /// `ready`), or that it is (`ready`, or a connection that worked). A nil

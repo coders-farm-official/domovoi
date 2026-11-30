@@ -15,6 +15,11 @@ public enum AwayStrings {
     /// when it has one; core-0103's sentence).
     public static let aiOff = "AI is off on this house, so I can only do house commands, like timers, music and announcements."
     public static let notSetUpAnyMore = "Away chat isn't set up for this phone any more."
+    /// An unsigned "not enrolled" (R7F-IOS-ID-1): the keys are kept.
+    public static let mayNotBeSetUp = "Away chat may not be set up for this phone any more. Check it at home: set it up again, or turn it off."
+    public static let setUpAgain = "Set up again"
+    /// The Keychain kept away chat's keys after a wipe the person asked for.
+    public static let keysNotRemoved = "Away chat's keys couldn't be removed from this phone. Try again."
     public static let setUpAgainAtHome = "Away chat needs setting up again at home."
     public static let pictureFailed = "That picture couldn't be sent."
     /// One text per refusal code (core-0094), shared with Android exactly.

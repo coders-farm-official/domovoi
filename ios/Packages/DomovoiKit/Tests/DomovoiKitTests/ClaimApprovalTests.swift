@@ -595,7 +595,7 @@ final class ClaimApprovalTests: XCTestCase {
     /// A key replacement: the code is typed and sent; a wrong one keeps the card.
     func testAWrongCodeKeepsTheCard() async {
         let house = House()
-        house.on("GET /api/people/3/claim-requests", .json(#"[{"id":"cr_cccccccccccccccccccccccc","kind":"device_key","person_id":3,"asker_device_id":"ios-1x","asker_name":"Old iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":null,"replaces_key":true,"admin_only":false}]"#))
+        house.on("GET /api/people/3/claim-requests", .json(#"[{"id":"cr_cccccccccccccccccccccccc","kind":"device_key","person_id":3,"asker_device_id":"ios-1x","asker_name":"Old iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":null,"replaces_key":false,"admin_only":false}]"#))
         house.on("POST /api/claim-requests/cr_cccccccccccccccccccccccc/answer",
                  .json(#"{"detail":"type the 4-digit code the asking phone or browser shows to say yes (4 tries left)","code":"claim_code_mismatch"}"#, status: 403))
         let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
@@ -603,7 +603,7 @@ final class ClaimApprovalTests: XCTestCase {
         await shell.claims.refreshApprovals()
         guard let row = shell.claims.cards.first else { return XCTFail("no card") }
         XCTAssertNil(row.matchCode)
-        XCTAssertTrue(ClaimStrings.approverCard(row, personName: "Alex").contains("Yes signs out the device called Old iPhone"))
+        XCTAssertTrue(row.asksForCode, "a first-key yes types the code too (core-0196)")
         await shell.claims.answer(row, yes: true, code: " 1234 ")
         XCTAssertEqual("1234", body("POST /api/claim-requests/cr_cccccccccccccccccccccccc/answer")?["code"] as? String)
         XCTAssertEqual("type the 4-digit code the asking phone or browser shows to say yes (4 tries left)",
@@ -628,8 +628,59 @@ final class ClaimApprovalTests: XCTestCase {
         await shell.claims.answer(row, yes: true, code: "1234")
         XCTAssertEqual(0, house.count("POST /api/claim-requests/cr_ffffffffffffffffffffffff/answer"))
         XCTAssertEqual(ClaimStrings.adminOnly, shell.claims.answerNote)
-        // No is always offered, and goes as this phone.
-        XCTAssertTrue(shell.claims.offersYes(ClaimApproverRow(id: "x", replacesKey: true, adminOnly: false)))
+        // A first key is any approver's; a replacement is an admin's alone.
+        XCTAssertTrue(shell.claims.offersYes(ClaimApproverRow(id: "x", kind: "device_key")))
+        XCTAssertFalse(shell.claims.offersYes(ClaimApproverRow(id: "y", kind: "device_key", replacesKey: true)))
+    }
+
+    /// Owner decisions (core-0196): every device-key yes carries the typed
+    /// code (a first key too), and a replacement of a lost key offers only No
+    /// unless an admin is signed in on this phone now.
+    func testDeviceKeyYesesTypeTheCodeAndAReplacementIsAnAdminsAlone() async {
+        let house = House()
+        house.on("GET /api/people/3/claim-requests", .json(#"[{"id":"cr_hhhhhhhhhhhhhhhhhhhhhhhh","kind":"device_key","person_id":3,"asker_device_id":"ios-3","asker_name":"New iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":"7777","replaces_key":false,"admin_only":false},{"id":"cr_iiiiiiiiiiiiiiiiiiiiiiii","kind":"device_key","person_id":3,"asker_device_id":"ios-4","asker_name":"Lost iPhone","asker_kind":"iPhone","expires_at":"2099-01-01T00:00:00+00:00","match_code":null,"replaces_key":true,"admin_only":false}]"#))
+        house.on("POST /api/claim-requests/cr_hhhhhhhhhhhhhhhhhhhhhhhh/answer", .json(#"{"id":"cr_hhhhhhhhhhhhhhhhhhhhhhhh","status":"approved"}"#))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop() }
+        await shell.claims.refreshApprovals()
+        XCTAssertEqual(2, shell.claims.cards.count)
+        let first = shell.claims.cards[0], replace = shell.claims.cards[1]
+        XCTAssertTrue(first.asksForCode)
+        XCTAssertTrue(shell.claims.offersYes(first))
+        await shell.claims.answer(first, yes: true, code: "7777")
+        XCTAssertEqual("7777", body("POST /api/claim-requests/cr_hhhhhhhhhhhhhhhhhhhhhhhh/answer")?["code"] as? String)
+        XCTAssertFalse(shell.claims.adminLive)
+        XCTAssertFalse(shell.claims.offersYes(replace), "a replacement offered Yes without a live admin")
+        await shell.claims.answer(replace, yes: true, code: "1234")
+        XCTAssertEqual(0, house.count("POST /api/claim-requests/cr_iiiiiiiiiiiiiiiiiiiiiiii/answer"))
+        XCTAssertEqual(ClaimStrings.replaceAdminOnly, shell.claims.answerNote)
+        XCTAssertEqual("The device that says yes will ask for this code: 4821.", ClaimStrings.keyCode("4821"))
+    }
+
+    /// R7F-IOS-ID-3: a key only from the POST 201 of a device-key ask; one in
+    /// a poll's answer is never kept.
+    func testAKeyInAPollAnswerIsNeverKept() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending(extra: #","device_key":"planted-key-AAAAAAAAAAAAAAAAAAAAAAAAAAAA""#)))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        shell.claims.pollInterval = .seconds(60)
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        await shell.claims.poll()
+        XCTAssertNil(shell.container.deviceKeys.pendingKey(for: server), "a key from a GET was kept")
+    }
+
+    /// R7F-IOS-ID-2: an admin claim goes only to the house its Bearer came from.
+    func testAnAdminClaimRefusesAnotherHouse() async {
+        let house = House()
+        house.on("PUT /api/devices/ios-1/person", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":7}"#))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        let out = await claimHere(shell, personID: 7, admin: ["Authorization": "Bearer x"], onlyAt: otherServer)
+        XCTAssertFalse(out.ok)
+        XCTAssertEqual(ClaimStrings.houseChangedTryAgain, out.message)
+        XCTAssertEqual(0, house.count("PUT /api/devices/ios-1/person"), "another house's Bearer was sent")
     }
 
     /// core-0185: a device-key yes for a phone whose person changed since it

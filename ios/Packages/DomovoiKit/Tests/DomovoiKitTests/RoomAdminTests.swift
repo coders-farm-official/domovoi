@@ -277,6 +277,25 @@ final class RoomAdminTests: XCTestCase {
         XCTAssertEqual(out.said, zone.problem)
     }
 
+    /// R7F-IOS-REST-1: a satellite action goes only to the house its id was
+    /// read from; another house active by then sends nothing.
+    @MainActor
+    func testASatelliteActionIsPinnedToItsHouse() async {
+        let fh = FhHouse()
+        let zone = RoomAdminModel(admin: await signedIn(fh))
+        fh.answer("POST", "/api/satellites/kitchen/restart", #"{"ok":true}"#)
+        fh.answer("POST", "/api/satellites/kitchen/upgrade", #"{"requested":true}"#)
+        let restarted = await zone.restart("kitchen", house: "http://192.168.1.99:6369")
+        XCTAssertEqual(RoomAdminWords.houseChanged, restarted)
+        let upgraded = await zone.upgrade("kitchen", house: "http://192.168.1.99:6369")
+        XCTAssertEqual(RoomAdminWords.houseChanged, upgraded.said)
+        XCTAssertFalse(upgraded.reread)
+        XCTAssertNil(sent("POST", "/api/satellites/kitchen/restart"), "sent to a house the id wasn't read from")
+        XCTAssertNil(sent("POST", "/api/satellites/kitchen/upgrade"))
+        let here = await zone.restart("kitchen", house: server)
+        XCTAssertEqual("restarting kitchen…", here)
+    }
+
     @MainActor
     func testWithoutAdminNothingIsSent() async {
         let fh = FhHouse()
