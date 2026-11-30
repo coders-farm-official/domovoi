@@ -43,7 +43,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -360,6 +360,31 @@ async def get_hardware(request: Request):
     which owns the CUDA context. The denominator for fit badges."""
     return bridge_response(
         *await get_admin("/v1/admin/hardware", headers=auth_forward_headers(request))
+    )
+
+
+@router.get("/slots")
+async def get_model_slots(request: Request):
+    """How many requests the AI models answer at once, and why (the Models
+    page's "Answers at once" card): proxied from the core, which owns the
+    queue and the decision (``/v1/admin/model-slots``, domovoi/model_slots.py)."""
+    return bridge_response(
+        *await get_admin("/v1/admin/model-slots", headers=auth_forward_headers(request))
+    )
+
+
+class ModelSlotsBody(BaseModel):
+    mode: Literal["auto", "1", "2", "3"]
+
+
+@router.post("/slots", dependencies=[Depends(require_admin_mutation)])
+async def set_model_slots(body: ModelSlotsBody, request: Request):
+    """Set "Answers at once" (``ollama_parallel``: auto, 1, 2 or 3) through
+    the core's config path; the core checks again within seconds and
+    restarts its Ollama for a new number when nothing is asking it."""
+    return bridge_response(
+        *await post_admin("/v1/admin/config", {"changes": {"ollama_parallel": body.mode}},
+                          headers=auth_forward_headers(request))
     )
 
 

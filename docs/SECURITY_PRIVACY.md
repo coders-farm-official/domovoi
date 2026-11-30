@@ -3895,8 +3895,8 @@ admin reviews them (docs/CONTAINER_GUARD.md). Migration V024
 
 ## The file-cache trim and the Windows ceiling
 
-Two features added on 2026-11-10 cross a privilege line, so here is what
-each one trusts.
+Two features added on 2026-11-10, and Ollama's answers at once (1.5.0),
+cross a privilege line, so here is what each one trusts.
 
 **The file-cache trim** ([LINUX_HOST.md](LINUX_HOST.md#the-file-cache-trim))
 is a new root unit: `domovoi-cache-trim.service`, started every 2 minutes by
@@ -3929,6 +3929,38 @@ its timer.
 - **What it tells the core** is `/var/lib/domovoi-cache-trim/status.json`
   (root's, 0644): the cache size, the limit and the last trim. Numbers only;
   the core checks each field before Health shows it.
+
+**Ollama's answers at once** (1.5.0,
+[LINUX_HOST.md](LINUX_HOST.md#how-many-answers-at-once)) is a root unit
+the core can start: `domovoi-ollama-parallel.service`, started by its path
+unit when the core rewrites one file.
+
+- **What runs as root** is
+  `/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py`, root's copy
+  in a folder only root can write, put there by `provision.sh` and the
+  update unit from the verified copy of the commit, like the trim above;
+  `python3 -I -S`, standard library only, `ProtectSystem=strict` with only
+  `/etc/systemd/system` and its own state folder writable, `ProtectHome`,
+  `NoNewPrivileges`.
+- **What it takes from the core** is one digit. The request
+  (`/var/lib/domovoi-ollama-parallel/request/parallel`, in the one folder
+  the service user may write there) is read never through a link, never
+  from a pipe, at most 16 bytes, and must be exactly `1`-`4` with an
+  optional newline; anything else changes nothing, and the state and the
+  journal say only that it was refused, never what the file held. The
+  paths are fixed in the script; nothing from the request reaches a
+  shell, a path or a command line.
+- **What it can do with it** is fixed: set or remove the one
+  `Environment=OLLAMA_NUM_PARALLEL=` line in Domovoi's own
+  `ollama.service` (a unit without `ExecStart=/usr/local/bin/ollama serve`
+  is refused and left alone), then `daemon-reload` and restart Ollama,
+  only when the text changed. The worst a core gone wrong can do is
+  restart Ollama, and the unit's start limit (6 runs in 10 minutes) caps
+  that.
+- **What it tells the core** is
+  `/var/lib/domovoi-ollama-parallel/applied.json` (root's, 0644): the
+  numbers asked for and applied, whether Ollama restarted, and a fixed
+  error sentence.
 
 **The Windows ceiling** ("Domovoi may use up to N GB / N processor cores",
 [WINDOWS_HOST.md](WINDOWS_HOST.md#how-much-of-this-pc-domovoi-may-use)) is a

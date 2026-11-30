@@ -29,6 +29,10 @@ and is stopped and sent again after the turn if one starts before Ollama
 has answered (:func:`domovoi.voice_first.ahead_of_voice`). A streamed
 answer is only ever stopped before its first byte. A plugin's own voice
 handler, called inside the turn, is never held up.
+
+Each such request also takes a slot in the core's model queue
+(:mod:`domovoi.model_slots`): at background priority, or voice inside a
+voice turn, from before it is sent until its body is closed.
 """
 
 from __future__ import annotations
@@ -73,12 +77,30 @@ def _client_class() -> Any:
             async def send(self, request: Any, **kwargs: Any) -> Any:
                 if not generates(request.method, str(request.url)):
                     return await super().send(request, **kwargs)
-                from domovoi import voice_first
+                from domovoi import model_slots, voice_first
 
                 send = super().send
-                return await voice_first.ahead_of_voice(
-                    lambda: send(request, **kwargs), label="a plugin's model request",
-                )
+                stream = bool(kwargs.pop("stream", False))
+
+                async def held() -> Any:
+                    # One slot in the core's model queue (background, or
+                    # voice inside a turn) until the body is closed.
+                    cm = model_slots.slot(model_slots.background_unless_tagged(), "a plugin's model request")
+                    await cm.__aenter__()
+                    try:
+                        response = await send(request, stream=True, **kwargs)
+                    except BaseException as e:
+                        await cm.__aexit__(type(e), e, e.__traceback__)
+                        raise
+                    response.stream = model_slots._SlotStream(response.stream, cm)
+                    if not stream:
+                        try:
+                            await response.aread()
+                        finally:
+                            await response.aclose()
+                    return response
+
+                return await voice_first.ahead_of_voice(held, label="a plugin's model request")
 
         _CLIENT_CLASS = VoiceFirstAsyncClient
     return _CLIENT_CLASS

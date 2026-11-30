@@ -832,6 +832,8 @@ run_update() {
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_ACCESS="${MANAGE_OLLAMA_ACCESS:-0}")
   # Off unless a case asks (the fh_firewall_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_FH_FIREWALL="${MANAGE_FH_FIREWALL:-0}")
+  # Off unless a case asks (the ollama_parallel_* cases), the same way.
+  gpu_env+=(DOMOVOI_MANAGE_OLLAMA_PARALLEL="${MANAGE_OLLAMA_PARALLEL:-0}")
   # Unset, EPOCHREALTIME is an ordinary (empty) variable in that shell.
   if [ "${NO_BASH_CLOCK:-0}" = 1 ]; then run=(bash -c 'unset EPOCHREALTIME; . "$0"' "$SCRIPT"); fi
   # The script as the update verifier runs it (scripts/linux/update-verifier.sh):
@@ -858,7 +860,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_OFFLINE_SOURCE PATH="$path" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_OFFLINE_SOURCE PATH="$path" \
     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
@@ -1932,6 +1934,90 @@ case_cache_trim_refuses_a_folder_others_can_write() {
   check "a warn step" step_is cache-trim warn
   check "nothing put there" test ! -e "$dir/cache-trim.py"
   check "the timer not enabled" not_called "enable --now domovoi-cache-trim.timer"
+  end_case
+}
+
+# Ollama's answers-at-once helper (1.5.0): an install whose ollama.service
+# is Domovoi's gets root's copy of the helper, its two units and its state
+# folder with the next update, the path unit enabled once; a second run has
+# nothing to do; an edited copy is put back.
+ollama_parallel_unit() {
+  mkdir -p "$OSROOT/etc/systemd/system"
+  printf '%s\n' '[Unit]' 'Description=Ollama Service' '' '[Service]' 'ExecStart=/usr/local/bin/ollama serve' \
+    'User=ollama' >"$OSROOT/etc/systemd/system/ollama.service"
+}
+case_ollama_parallel_installed_once() {
+  new_case ollama_parallel_installed_once
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  local lib=$OSROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py units=$OSROOT/etc/systemd/system
+  local state=$OSROOT/var/lib/domovoi-ollama-parallel
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the script is the commit's" cmp -s "$lib" "$HERE/../ollama-parallel.py"
+  check "not executable, not writable by others" eq "$(stat -c %a "$lib")" 644
+  check "its folder 0755" eq "$(stat -c %a "$(dirname "$lib")")" 755
+  check "the service unit" cmp -s "$units/domovoi-ollama-parallel.service" "$HERE/../units/domovoi-ollama-parallel.service"
+  check "the path unit" cmp -s "$units/domovoi-ollama-parallel.path" "$HERE/../units/domovoi-ollama-parallel.path"
+  check "the unit runs the root-owned copy" grep -qx 'ExecStart=/usr/bin/python3 -I -S /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py' "$units/domovoi-ollama-parallel.service"
+  check "the state folder 0755" eq "$(stat -c %a "$state")" 755
+  check "the request folder" test -d "$state/request"
+  check "daemon-reload" called "systemctl daemon-reload"
+  check "the path unit enabled and started" called "systemctl enable --now domovoi-ollama-parallel.path"
+  check "Ollama not restarted" not_called "restart ollama.service"
+  check "an ok step" step_is ollama-parallel ok
+  check "where it sits" eq "$(step_names)" "signature ollama-parallel stop-services start-services health searxng"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "second run ok" eq "$(field status)" '"ok"'
+  check "no second enable" not_called "enable --now domovoi-ollama-parallel.path"
+  check "no step the second time" eq "$(step_names)" "signature stop-services start-services health searxng"
+  printf 'print("edited")\n' >"$lib"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "an edited copy is put back" cmp -s "$lib" "$HERE/../ollama-parallel.py"
+  : >"$STATE/disabled-domovoi-ollama-parallel.path"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "a disabled path unit is enabled" called "systemctl enable --now domovoi-ollama-parallel.path"
+  check "an ok step that says so" grep -qF "domovoi-ollama-parallel.path enabled" "$RESULT"
+  end_case
+}
+
+case_ollama_parallel_not_without_domovois_ollama() {
+  new_case ollama_parallel_not_without_domovois_ollama
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "no script" test ! -e "$OSROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py"
+  check "no unit enabled" not_called "domovoi-ollama-parallel"
+  check "no step" eq "$(step_names)" "signature stop-services start-services health searxng"
+  end_case
+}
+
+case_ollama_parallel_refuses_a_folder_others_can_write() {
+  new_case ollama_parallel_refuses_a_folder_others_can_write
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  local dir=$OSROOT/usr/local/lib/domovoi-ollama-parallel
+  mkdir -p "$dir" && chmod 0777 "$dir"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "the restart still ok" eq "$(field status)" '"ok"'
+  check "a warn step" step_is ollama-parallel warn
+  check "nothing put there" test ! -e "$dir/ollama-parallel.py"
+  check "the path unit not enabled" not_called "enable --now domovoi-ollama-parallel.path"
+  end_case
+}
+
+case_ollama_parallel_opt_out() {
+  new_case ollama_parallel_opt_out
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  MANAGE_OLLAMA_PARALLEL=0 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "no script" test ! -e "$OSROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py"
+  check "no unit enabled" not_called "domovoi-ollama-parallel"
+  check "said why" said "Ollama's answers-at-once helper left alone (DOMOVOI_MANAGE_OLLAMA_PARALLEL=0)"
   end_case
 }
 
@@ -5805,6 +5891,10 @@ CASES=(
   case_cache_trim_enable_failure_is_a_warn
   case_cache_trim_refuses_a_folder_others_can_write
   case_cache_trim_opt_out
+  case_ollama_parallel_installed_once
+  case_ollama_parallel_not_without_domovois_ollama
+  case_ollama_parallel_refuses_a_folder_others_can_write
+  case_ollama_parallel_opt_out
   case_noop_without_any_history
   case_noop_restart_migrates_a_database_behind_the_checkout
   case_noop_restart_brings_postgres_back

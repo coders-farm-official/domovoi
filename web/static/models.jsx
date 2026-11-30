@@ -847,6 +847,48 @@ const AiFeaturesCard = ({ ai, internetOff, onSet }) => {
   );
 };
 
+/* "Answers at once" (GET /api/models/slots, domovoi/model_slots.py): how
+ * many requests the AI models answer at the same time and why, in one line
+ * ("Running 2 requests at once", "1 at a time: not enough memory"), and
+ * the setting: Automatic (the default) or a fixed 1, 2 or 3. Voice always
+ * goes first; the line says what the core runs with now. */
+const SLOT_MODES = [['auto', 'Automatic'], ['1', '1 at a time'], ['2', '2 at once'], ['3', '3 at once']];
+
+const ModelSlotsCard = ({ slots, onSet }) => {
+  const [busy, setBusy] = React.useState(false);
+  if (!slots || !slots.line) return null;
+  const run = async (mode) => {
+    setBusy(true);
+    try { await onSet(mode); } finally { setBusy(false); }
+  };
+  const q = slots.queue || {};
+  const waiting = q.waiting || {};
+  const waitingN = (waiting.voice || 0) + (waiting.typed || 0) + (waiting.background || 0);
+  const muted = { fontSize: 12, color: 'var(--fg-muted)' };
+  return (
+    <Card title="Answers at once"
+          sub="Spoken questions always go first, then typed chat, then background work such as stories and photo descriptions."
+          action={
+            <select className="models-slots-mode" value={slots.mode || 'auto'} disabled={busy}
+                    aria-label="Answers at once"
+                    onChange={(e) => run(e.target.value)}
+                    style={{ font: 'inherit', fontSize: 13, padding: '5px 8px', borderRadius: 'var(--r-sm)',
+                             border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--fg)' }}>
+              {SLOT_MODES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>}>
+      <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div className="models-slots-line" style={{ fontSize: 13 }}>{slots.line}</div>
+        {waitingN > 0 && (
+          <div style={muted}>{waitingN === 1 ? '1 request waiting' : `${waitingN} requests waiting`}</div>
+        )}
+        {slots.error && (
+          <div role="alert" style={{ fontSize: 12, color: 'var(--warn-ink, var(--warn))' }}>{slots.error}</div>
+        )}
+      </div>
+    </Card>
+  );
+};
+
 /* ============================================================== */
 /* Page                                                           */
 /* ============================================================== */
@@ -908,6 +950,13 @@ const ModelsPanel = () => {
     const t = setInterval(refreshHw, 5000);
     return () => clearInterval(t);
   }, [refreshHw]);
+  // "Answers at once": the line and the queue, re-read every 10 s.
+  const { data: slotsData, refresh: refreshSlots } =
+    useApiObject('/api/models/slots', { quiet: true, refetchOnAuth: true });
+  React.useEffect(() => {
+    const t = setInterval(refreshSlots, 10000);
+    return () => clearInterval(t);
+  }, [refreshSlots]);
 
   // Derive the fit denominator: largest single GPU's free VRAM + a CPU
   // offload ceiling (free system RAM).
@@ -1144,6 +1193,19 @@ const ModelsPanel = () => {
     return (res && res.pulls && res.pulls.length) ? 'AI is on, downloading the models' : 'AI chat and questions are on';
   }, { verb: body.enabled ? 'Turn AI on' : 'Turn AI off', key: 'ai-features' });
 
+  // "Answers at once": saved through the core's config path; the core
+  // checks again within seconds, so the line is read again shortly after.
+  const setSlots = (mode) => guard(async () => {
+    const res = await apiPost('/api/models/slots', { mode });
+    refreshSlots();
+    setTimeout(refreshSlots, 20000);
+    return res;
+  }, (res) => {
+    const why = res && res.rejected && res.rejected.ollama_parallel;
+    if (why) return { error: `not saved: ${why}` };
+    return mode === 'auto' ? 'answers at once: automatic' : `answers at once: ${mode}`;
+  }, { verb: 'Change answers at once', key: 'model-slots' });
+
   const [pullName, setPullName] = React.useState('');
   const submitPull = (e) => {
     e?.preventDefault?.();
@@ -1159,6 +1221,7 @@ const ModelsPanel = () => {
       <SttStatusBanner stt={hwData && hwData.stt}/>
       <SttEngineCard stt={hwData && hwData.stt} onSet={setSttEngine} hostKind={hostKind}/>
       <HardwarePanel data={hw} loading={hwLoading} onMac={hostKind === 'mac'}/>
+      {aiOn && <ModelSlotsCard slots={slotsData} onSet={setSlots}/>}
 
       {restartAsk && (
         <RestartAfterSave key={restartAsk.n} fire={fire}

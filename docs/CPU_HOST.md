@@ -750,17 +750,63 @@ accept weaker routing.
 
 Ollama answers one request per model at a time unless told otherwise, so
 a question asked out loud would wait behind a chat reply or a bedtime
-story being written. Two things keep voice first:
+story being written. Three things keep voice first:
 
-- **The core makes room.** A background model call (a story passage, the
-  memory pass, the news briefing, a plugin's request through `sdk.http`)
-  waits while a voice turn is under way and is stopped and sent again
-  after the turn; a typed chat reply waits for a spoken answer in
-  progress. A chat reply already on screen is never stopped.
-- **Ollama answers several requests at once where memory allows.** The
-  installer sets `OLLAMA_NUM_PARALLEL` in Ollama's unit by hardware, so a
-  voice turn gets its own slot even beside a chat reply that is already
-  streaming.
+- **One queue, voice first.** Every request that makes Ollama generate
+  takes a slot in the core's queue first (`domovoi/model_slots.py`): a
+  spoken turn's calls (a room, the phone's mic) before typed chat (the
+  dashboard, the phone, the away chat), typed chat before background work
+  (stories, photo and video descriptions, scans, letters, chat titles,
+  long documents, the memory pass, the news briefing, a plugin's request
+  through `sdk.http`). No new background request starts while a voice or
+  typed one waits. The dashboard is a separate process: it asks the core
+  for its slot over a held-open request, and goes ahead without one if
+  the core can't be asked. A request already running is never stopped
+  by the queue. With one slot, typed and background requests also wait
+  while a spoken turn is under way (at most 30 and 60 s), so the turn's
+  answer doesn't queue behind them after its routing call; with two or
+  more, one slot is always kept free for voice.
+- **The core makes room.** A background model call is also stopped
+  before its first word when a voice turn starts, and sent again after the
+  turn; a chat reply already on screen is never stopped.
+- **Ollama answers several requests at once where the house has room.**
+  The installer sets a first `OLLAMA_NUM_PARALLEL` by hardware (the table
+  below); after that the core decides it while it runs.
+
+**How the core decides (Automatic, the default).** Every 5 minutes, and
+within seconds after the setting or a voice model changes, the core
+measures where Ollama runs (the box itself on a Linux server; the Linux
+VM inside the Windows installer's WSL distro, whose memory is the share
+Settings → System → Health → **This PC** sets):
+
+- total memory: under 22 GiB stays at 1 (the floor tier, as before), 2
+  from there, 3 from 44 GiB;
+- free memory (`MemAvailable`) against what more slots would take: one
+  more context window for each voice model per extra slot (the figures
+  below), plus the weights of a voice model that isn't loaded yet. It
+  keeps 2 GB free after that (3 GB to go up a number, so it doesn't flip
+  back and forth), and under 1 GB free it drops to 1;
+- processor cores: one slot per 4 cores while the models run on the
+  processor;
+- on a GPU box whose voice models sit on the card (`/api/ps`), the card's
+  free memory instead (`nvidia-smi`); 4 there is kept where the installer
+  gave it.
+
+A new number must come out the same on two checks in a row. Going down,
+the core's own limit drops at once; either way the core then asks a small
+root helper to write the number into Ollama's unit and restart Ollama
+([LINUX_HOST.md, "How many answers at once"](LINUX_HOST.md#how-many-answers-at-once)),
+only while nothing holds a slot, and loads the voice models again after.
+The core never lets more through than the number Ollama runs with.
+
+**Settings → Models → Answers at once** shows the line ("Running 2
+requests at once", "1 at a time: not enough memory", "1 at a time: not
+enough processor cores") and sets it: **Automatic**, or a fixed **1**,
+**2** or **3** (`ollama_parallel` in `.env`). Where Domovoi doesn't run
+Ollama (`--ollama-url`, an Ollama the household set up, the Mac
+installer's Ollama on the Mac) nothing is restarted: Automatic leaves the
+number to that Ollama, and 1, 2 or 3 sets only how many the core lets
+through at once.
 
 Each extra slot costs one more context window of working memory for
 every loaded model: about 144 KB a token, so with the Q&A and routing
@@ -777,8 +823,8 @@ still starts at once instead of waiting.
 | 48 GB or more | 3 | Room for two background answers and voice: about 2.3 GB more. |
 | NVIDIA GPUs whose memory, less 1.5 GB per card, holds the models (about 9.4 GB) plus four windows | 4 | The windows live on the cards, so the box's memory isn't spent. |
 
-A box steps down a number while its memory is under the standard tier's
-line (22 GiB) plus the extra slots' cost, so the larger windows never
+The installer's first number: a box steps down a number while its memory
+is under the standard tier's line (22 GiB) plus the extra slots' cost, so the larger windows never
 squeeze the voice models: a 24 GB box with an 8192 routing window stays at
 1. The GPUs are judged by each card's total memory as Ollama reports it
 at its start, less 1.5 GB kept back per card for the desktop, the speech
@@ -788,7 +834,8 @@ that already has 4 keeps it until the cards could no longer hold the
 models plus two windows. A GPU box gets its 4 at the update after Ollama
 has first started there. The setting is written by the installer and by
 every update's re-provision, which restarts Ollama only when the unit's
-text changed. On a Mac server, Ollama's setting comes from the Mac
+text changed; once the core has set a number itself, the installer and
+updates keep it. On a Mac server, Ollama's setting comes from the Mac
 installer, by the Mac's memory: the same 1, 2 and 3, and 4 on a Mac of
 64 GB or more (the models and their windows share the Mac's unified
 memory with the VM, so 4 waits for the room a GPU box gets from its

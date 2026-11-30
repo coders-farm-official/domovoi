@@ -26656,6 +26656,64 @@
         }
       }
     },
+    "/api/models/slots": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Get Model Slots",
+        "description": "How many requests the AI models answer at once, and why (the Models\npage's \"Answers at once\" card): proxied from the core, which owns the\nqueue and the decision (``/v1/admin/model-slots``, domovoi/model_slots.py).",
+        "operationId": "get_model_slots_api_models_slots_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Set Model Slots",
+        "description": "Set \"Answers at once\" (``ollama_parallel``: auto, 1, 2 or 3) through\nthe core's config path; the core checks again within seconds and\nrestarts its Ollama for a new number when nothing is asking it.",
+        "operationId": "set_model_slots_api_models_slots_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelSlotsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/memory": {
       "get": {
         "tags": [
@@ -33577,6 +33635,25 @@
         },
         "type": "object",
         "title": "MixIn"
+      },
+      "ModelSlotsBody": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "1",
+              "2",
+              "3"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "ModelSlotsBody"
       },
       "MoveIn": {
         "properties": {

@@ -1185,14 +1185,17 @@ async def run_phone_text_turn(
         raise PhoneTurnRefused(409, "this phone's last turn is still being answered", "busy")
     _BUSY.add(room)
     try:
-        from domovoi import voice_activity
+        from domovoi import model_slots, voice_activity
 
-        async with voice_activity.turn("phone"):
-            return await _answer_text(
-                app, room=room, thread_id=thread_id, said_text=said_text, player=player or {},
-                device_id=viewer.device_id, person_id=await _device_person(viewer),
-                user_message_id=user_message_id, plays_here=plays_here, fast_paths_only=fast_paths_only,
-            )
+        # Typed: its model calls queue behind a spoken turn's, ahead of
+        # background work (domovoi/model_slots.py).
+        with model_slots.as_priority(model_slots.TYPED):
+            async with voice_activity.turn("phone"):
+                return await _answer_text(
+                    app, room=room, thread_id=thread_id, said_text=said_text, player=player or {},
+                    device_id=viewer.device_id, person_id=await _device_person(viewer),
+                    user_message_id=user_message_id, plays_here=plays_here, fast_paths_only=fast_paths_only,
+                )
     finally:
         _BUSY.discard(room)
 
