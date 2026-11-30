@@ -36,7 +36,9 @@ from domovoi_plugin_radio.handlers.radio import RadioHandler
 PUBLIC_V4 = "93.184.216.34"
 _RealClient = httpx.AsyncClient
 AUDIO = b"\xff\xfb\x90\x64" + b"\x00" * 4000
-ICY_BODY = b"A" * 16 + bytes([2]) + b"StreamTitle='x';" + b"\0" * 16 + b"B" * 16
+# Audio (the relay passes only audio by its bytes) around one ICY title
+# block, at a real station's spacing (the relay refuses one under 512).
+ICY_BODY = AUDIO[:512] + bytes([2]) + b"StreamTitle='x';" + b"\0" * 16 + AUDIO[512:1024]
 PICK = {"id": 3, "name": "Sly FM", "source": "online",
         "stream_url": "http://sly.example/live", "frequency_mhz": None, "call_sign": None}
 
@@ -122,12 +124,12 @@ async def test_the_handler_mints_a_radio_relay_one_connection_with_icy(
 ) -> None:
     station.plan["sly.example/live"] = [
         _audio(),
-        _audio(ICY_BODY, **{"icy-metaint": "16", "icy-name": "Sly FM"}),
+        _audio(ICY_BODY, **{"icy-metaint": "512", "icy-name": "Sly FM"}),
     ]
     handed = await _play(stub_sdk)
     r = await _get(app, handed, **{"Icy-MetaData": "1"})
     assert r.status_code == 200
-    assert r.headers["icy-metaint"] == "16"
+    assert r.headers["icy-metaint"] == "512"
     assert r.content == ICY_BODY
     # kind="radio": one connection.
     assert (await _get(app, handed)).status_code == 404

@@ -58,6 +58,13 @@ def told(monkeypatch):
     return calls
 
 
+def _unsigned(answer: dict) -> dict:
+    """A status answer without its ``signed`` envelope (pinned in
+    test_away_enroll_signing.py), which an enrolled phone always gets."""
+    assert "signed" in answer
+    return {k: v for k, v in answer.items() if k != "signed"}
+
+
 async def _listed(tmp_path) -> dict:
     """What the listener would be told: phones.json as the core writes it."""
     folder = tmp_path / "listener"
@@ -74,7 +81,7 @@ async def test_enrolling_answers_the_onion_and_the_house_key(away_db, told, tmp_
         base, _, _ = await claimed(c)
         p = await phone(c, base)
         out = await enroll(c, p)
-        assert set(out) == {"onion", "port", "house_noise_pub", "proto", "state", "seconds_left"}
+        assert set(out) == {"onion", "port", "house_noise_pub", "proto", "state", "seconds_left", "signed"}
         assert out["port"] == 80 and out["proto"] == 1 and out["state"] == "starting"
         assert out["seconds_left"] is None
         assert out["onion"].endswith(".onion") and len(out["onion"]) == 62
@@ -87,7 +94,7 @@ async def test_enrolling_answers_the_onion_and_the_house_key(away_db, told, tmp_
         assert fid.load() is None or fid.load().session_key != away_keys.noise_public(house)
         assert told == ["reconcile"]
         r = await c.get("/api/away/status", headers=p["headers"])
-        assert r.json() == {"house": "on", "enrolled": True, "state": "starting", "seconds_left": None}
+        assert _unsigned(r.json()) == {"house": "on", "enrolled": True, "state": "starting", "seconds_left": None}
         listed = await _listed(tmp_path)
         assert listed == {"on": True, "phones": {public_bytes(p["noise"]).hex(): p["id"]}}
         # The same answer again for a second enrolment: one house key, one onion.
@@ -127,7 +134,7 @@ async def test_publishing_passes_through_enroll_and_status(away_db, told, monkey
         assert (out["state"], out["seconds_left"]) == ("publishing", 42)
         assert told == ["reconcile"]
         r = await c.get("/api/away/status", headers=p["headers"])
-        assert r.json() == {"house": "on", "enrolled": True, "state": "publishing", "seconds_left": 42}
+        assert _unsigned(r.json()) == {"house": "on", "enrolled": True, "state": "publishing", "seconds_left": 42}
         assert told == ["reconcile"]                                  # no nudge
 
 
@@ -173,7 +180,7 @@ async def test_a_state_the_web_doesnt_know_is_starting(away_db, told, monkeypatc
         p = await phone(c, base)
         assert (await enroll(c, p))["state"] == "starting"
         r = await c.get("/api/away/status", headers=p["headers"])
-        assert r.json() == {"house": "on", "enrolled": True, "state": "starting", "seconds_left": None}
+        assert _unsigned(r.json()) == {"house": "on", "enrolled": True, "state": "starting", "seconds_left": None}
         assert told == ["reconcile", "reconcile"]                     # enroll's, then the nudge
 
 
@@ -219,7 +226,7 @@ async def test_seconds_left_is_null_outside_publishing_on_both_routes(away_db, t
         out = await enroll(c, p)
         assert (out["state"], out["seconds_left"]) == ("ready", None)
         r = await c.get("/api/away/status", headers=p["headers"])
-        assert r.json() == {"house": "on", "enrolled": True, "state": "ready", "seconds_left": None}
+        assert _unsigned(r.json()) == {"house": "on", "enrolled": True, "state": "ready", "seconds_left": None}
 
 
 async def test_lan_only(away_db, told) -> None:

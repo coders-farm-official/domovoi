@@ -406,20 +406,140 @@ def test_xff_honored_only_from_trusted_peer(monkeypatch) -> None:
 def test_global_login_ceiling_trips_across_sources(monkeypatch) -> None:
     """The per-source backoff can be sidestepped by rotating the source
     key; the global ceiling is the v1 backstop. Once aggregate failures
-    cross the ceiling within the window, even a brand-new source with a
-    clean per-source record is throttled."""
+    cross the ceiling within the window, brand-new sources with a clean
+    per-source record share only the small reserve (R7-ROUTE-12), then are
+    throttled too."""
     monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 2)
     b = admin_auth.LoginBackoff()
     # Distinct sources so per-source backoff stays 0 for each — only the
     # global aggregate accumulates.
     for i in range(3):
         assert b.retry_after(f"src{i}") == 0.0
         b.record_failure(f"src{i}")
-    # A never-before-seen source is now throttled purely by the ceiling.
+    # Two fresh sources get through on the reserve...
+    for name in ("fresh-1", "fresh-2"):
+        assert b.retry_after(name) == 0.0
+        b.reserve(name)
+        b.record_failure(name)
+    # ...and a third never-before-seen source is throttled by the ceiling.
     assert b.retry_after("fresh-source") > 0.0
     # And a single per-source success does NOT drain the global backstop.
     b.record_success("src0")
     assert b.retry_after("another-fresh") > 0.0
+    # A paired browser (household token or a live admin cookie) is held
+    # by its own ladder only, never by the ceiling.
+    assert b.retry_after("the-admins-laptop", trusted=True) == 0.0
+
+
+def test_the_tripped_ceiling_holds_the_failing_sources_not_everyone(monkeypatch) -> None:
+    """R7-ROUTE-12: a host cycling addresses can't keep the admin from
+    signing in. Sources that failed inside the window wait the ceiling out;
+    a source with no failure of its own still has the reserve."""
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    b = admin_auth.LoginBackoff()
+    for i in range(3):
+        b.record_failure(f"spray-{i}")
+    b.record_success("spray-0")       # its ladder clears; the window doesn't
+    b.record_failure("spray-0")
+    b._failures["spray-0"] = (0, b._failures["spray-0"][1])   # no ladder: only the ceiling
+    assert b.retry_after("spray-0") > 0.0
+    assert b.retry_after("the-admins-phone") == 0.0
+    # A paired caller draws nothing from the reserve.
+    b.reserve("paired", trusted=True)
+    assert not b._reserve_used
+    b.reserve("unpaired")
+    assert len(b._reserve_used) == 1
+
+
+def test_the_login_ledger_forgets_old_sources_and_never_scans_them(monkeypatch) -> None:
+    """R7F-ROUTES-2: every source that ever failed used to stay in the
+    ledger, and each refused login while the ceiling was tripped scanned all
+    of them. Now "failed in the window" is one lookup per network, and a
+    source quiet for LOGIN_FORGET_AFTER_SEC is dropped at the next sweep."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(admin_auth.time, "monotonic", lambda: clock["now"])
+    b = admin_auth.LoginBackoff()
+    for i in range(200):
+        b.record_failure(f"198.51.100.{i % 250}-{i}")
+    b.record_failure("2001:db8:1:2::10")
+    assert b._failed_in_window("2001:db8:1:2::99", clock["now"])      # same /64
+    assert not b._failed_in_window("2001:db8:9:9::1", clock["now"])
+    # The lookup reads the network map, not the per-source ledger.
+    monkeypatch.setattr(b, "_failures", _NoIteration(b._failures))
+    assert b._failed_in_window("2001:db8:1:2::99", clock["now"])
+    monkeypatch.undo()
+    monkeypatch.setattr(admin_auth.time, "monotonic", lambda: clock["now"])
+    # Past the window: not failed in it any more.
+    clock["now"] += admin_auth.GLOBAL_LOGIN_WINDOW_SEC + 1
+    assert not b._failed_in_window("2001:db8:1:2::99", clock["now"])
+    # An hour on, the next failure's sweep forgets every quiet source.
+    clock["now"] += admin_auth.LOGIN_FORGET_AFTER_SEC
+    b.record_failure("203.0.113.7")
+    assert set(b._failures) == {"203.0.113.7"}
+    assert set(b._net_last) == {"203.0.113.7"}
+    # A success clears its network's mark.
+    b.record_success("203.0.113.7")
+    assert not b._failed_in_window("203.0.113.7", clock["now"])
+
+
+class _NoIteration(dict):
+    def items(self):  # noqa: D401 — a scan here is the bug
+        raise AssertionError("the whole ledger was scanned")
+
+
+def test_the_reserve_is_counted_per_ipv6_64_not_per_address(monkeypatch) -> None:
+    """R7-ROUTE-12, review: one IPv6 host holds a whole /64 and can pick a
+    new address for every try. The reserve is one slot per /64 (per address
+    for IPv4), and a /64 with a failure in the window is not fresh."""
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 3)
+    b = admin_auth.LoginBackoff()
+    for i in range(3):
+        b.record_failure(f"spray-{i}")
+    # One try from the /64 takes one slot...
+    assert b.retry_after("2001:db8:1:2::10") == 0.0
+    b.reserve("2001:db8:1:2::10")
+    b.record_failure("2001:db8:1:2::10")
+    # ...and every other address inside it is held, not handed a new slot.
+    for host in ("2001:db8:1:2::11", "2001:db8:1:2:ffff::1"):
+        assert b.retry_after(host) > 0.0, host
+    assert len(b._reserve_used) == 1
+    # Another /64, and IPv4 addresses one by one, still get theirs.
+    assert b.retry_after("2001:db8:1:3::10") == 0.0
+    assert b.retry_after("192.168.1.41") == 0.0
+    b.reserve("192.168.1.41")
+    b.record_failure("192.168.1.41")
+    assert b.retry_after("192.168.1.42") == 0.0
+    assert b.retry_after("192.168.1.41") > 0.0
+    # An IPv4-mapped IPv6 address is its IPv4 address.
+    assert b._network("::ffff:192.168.1.41") == "192.168.1.41"
+    assert b._network("2001:db8:1:2::10") == "2001:db8:1:2::/64"
+
+
+def test_paired_callers_have_their_own_higher_ceiling(monkeypatch) -> None:
+    """R7-ROUTE-12, review: a household-token caller is not exempt from an
+    aggregate cap (A3 cycling addresses with the token); it has its own,
+    which unpaired failures never fill."""
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_PAIRED_MAX_FAILURES", 4)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 0)
+    b = admin_auth.LoginBackoff()
+    for i in range(10):
+        b.record_failure(f"spray-{i}")                   # unpaired: the global ceiling
+    assert b.retry_after("fresh") > 0.0
+    assert b.retry_after("the-admins-laptop", trusted=True) == 0.0
+    for i in range(4):
+        assert b.retry_after(f"paired-{i}", trusted=True) == 0.0
+        b.reserve(f"paired-{i}", trusted=True)
+        b.record_failure(f"paired-{i}")
+    assert len(b._paired) == 4 and len(b._global) == 10
+    assert b.retry_after("another-paired", trusted=True) > 0.0
+    # A paired success hands its reservation back to the paired count.
+    b.reset()
+    b.reserve("p", trusted=True)
+    b.record_success("p")
+    assert b._paired == [] and b._global == []
 
 
 @requires_db
@@ -736,9 +856,11 @@ async def test_add_by_url_requires_admin_or_fulfiller_allowlist() -> None:
     async with _web() as client:
         token = await _claim_admin(client)
     body = {"room_id": "kitchen", "url": "https://example.com/watch?v=1"}
+    # A guest's add must say it came from the dashboard (R7-ROUTE-8).
+    xrw = {"X-Requested-With": "domovoi-tests"}
     async with _core() as core:
         # No admin, no fulfiller whose matcher claims the URL → 403.
-        r = await core.post("/v1/admin/music/add-by-url", json=body)
+        r = await core.post("/v1/admin/music/add-by-url", json=body, headers=xrw)
         assert r.status_code == 403
         # An admin session passes outright, any URL.
         r = await core.post(
@@ -754,10 +876,13 @@ async def test_add_by_url_requires_admin_or_fulfiller_allowlist() -> None:
         )
         try:
             ok = {"room_id": "kitchen", "url": "https://media.example.org/item/2"}
-            r = await core.post("/v1/admin/music/add-by-url", json=ok)
+            r = await core.post("/v1/admin/music/add-by-url", json=ok, headers=xrw)
             assert r.status_code == 200, r.text
+            # ...but never as a cross-site "simple" request (R7-ROUTE-8).
+            r = await core.post("/v1/admin/music/add-by-url", json=ok)
+            assert r.status_code == 403 and "X-Requested-With" in r.json()["detail"]
             bad = {"room_id": "kitchen", "url": "https://internal.host/secret"}
-            r = await core.post("/v1/admin/music/add-by-url", json=bad)
+            r = await core.post("/v1/admin/music/add-by-url", json=bad, headers=xrw)
             assert r.status_code == 403
         finally:
             ACQUISITIONS.unregister_fulfiller("prov")
@@ -782,6 +907,7 @@ async def test_add_by_url_unauthenticated_rate_limited(monkeypatch) -> None:
                         "url": f"https://media.example.org/item/{i}",
                         "dedup_key": f"prov:{i}",
                     },
+                    headers={"X-Requested-With": "domovoi-tests"},
                 )
                 assert r.status_code == 200, r.text
             r = await core.post(
@@ -791,6 +917,7 @@ async def test_add_by_url_unauthenticated_rate_limited(monkeypatch) -> None:
                     "url": "https://media.example.org/item/9",
                     "dedup_key": "prov:9",
                 },
+                headers={"X-Requested-With": "domovoi-tests"},
             )
             assert r.status_code == 429
             # …while the admin path is never throttled by this limiter.

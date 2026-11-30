@@ -596,7 +596,7 @@ final class NewsModelTests: XCTestCase {
         XCTAssertEqual("Trebuchets", model.detail?.freeformDraft)
         XCTAssertTrue(model.detail?.addingTopic == false, "the button comes back")
         XCTAssertEqual(
-            "add topic failed: 409: \(House.internetOffBody)",
+            "news fetch needs the internet, and this house is set to stay off it",
             model.toast,
             "the server's own detail, carried through failureText"
         )
@@ -848,7 +848,7 @@ final class NewsModelTests: XCTestCase {
         model.detail?.pollNow()
         await settleUntil({ model.toast != nil }, "the refusal")
 
-        XCTAssertEqual("poll failed: 409: \(House.internetOffBody)", model.toast)
+        XCTAssertEqual("news fetch needs the internet, and this house is set to stay off it", model.toast)
         XCTAssertFalse(model.detail!.polling)
     }
 

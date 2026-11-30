@@ -355,6 +355,12 @@ def _sat_for_push(monkeypatch, tmp_path, cfg: dict | None = None):
     synced: list[int] = []
     monkeypatch.setattr(sat, "_sync_wake_models", lambda: synced.append(1), raising=False)
     monkeypatch.setattr(client, "WAKE_SIDECAR", tmp_path / "wake")
+    # The pushed word's model is in the cache (R7F-SAT-1: a word with none
+    # is not kept).
+    models = tmp_path / "wake_models"
+    models.mkdir(exist_ok=True)
+    (models / "home_word.onnx").write_bytes(b"model")
+    monkeypatch.setattr(client, "WAKE_MODELS_DIR", models)
     return sat, restarts, synced
 
 

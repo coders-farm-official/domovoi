@@ -255,7 +255,8 @@ def test_a_signed_release_makes_a_notice_with_its_highlights(world):
         n = asyncio.run(update_notice.notice())
     assert n["available"] is True and n["version"] == "1.5.0" and n["highlights"] == HL
     assert n["found_by"] == "manual" and set(n) == {"available", "version", "highlights", "found_by",
-                                                    "found_at", "updating"}
+                                                    "found_at", "updating", "highlights_source"}
+    assert n["highlights_source"] == "release"
 
 
 def test_the_v1_4_1_tag_shows_no_bullets_quietly(world, caplog):
@@ -268,7 +269,7 @@ def test_the_v1_4_1_tag_shows_no_bullets_quietly(world, caplog):
         res = _check()
         up = res["updates"]
         assert up["latest_release"] == {"version": "1.4.1", "tag": "v1.4.1", "commit": r141,
-                                        "signed": True, "highlights": []}
+                                        "signed": True, "highlights": [], "highlights_source": None}
         assert up["relation"] == "behind"
         n = asyncio.run(update_notice.notice())
         assert n["available"] is True and n["version"] == "1.4.1" and n["highlights"] == []

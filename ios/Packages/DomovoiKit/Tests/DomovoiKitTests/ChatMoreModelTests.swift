@@ -358,7 +358,7 @@ final class ChatMoreModelTests: XCTestCase {
         XCTAssertTrue(model.setInternetAllowed(false))
         await settleUntil({ model.toast != nil }, "the refusal")
         XCTAssertTrue(model.internetAllowed, "a refused write leaves the flag as it was")
-        XCTAssertTrue(model.toast?.contains(ChatMoreStrings.verbChangeIt) ?? false, model.toast ?? "nothing")
+        XCTAssertEqual("nope", model.toast, "the house's sentence alone (core-0090)")
     }
 
     // MARK: - the lookup card
@@ -702,6 +702,31 @@ final class ChatMoreModelTests: XCTestCase {
         XCTAssertFalse(model.answering)
         XCTAssertFalse(model.internetAllowed, "and no chip flipped on in thread 8")
         XCTAssertEqual(reopened.current, 0)
+    }
+
+    /// A move of house or of who asks forgets the answers given on the last
+    /// conversation's cards, its heads-up picks and a card's streamed reply.
+    func testMovingHouseForgetsTheCardsAnswersAndReply() async {
+        let (model, house, _) = rig()
+        house.cardStream.set("""
+        event: delta
+        data: {"text":"Sure"}
+
+        event: done
+        data: {"id":14,"role":"assistant","content":"Sure"}
+
+        """)
+        await open(model, 7)
+        await waitUntil("the chip") { model.internetChip != nil }
+        XCTAssertTrue(model.decideLookup(message: 12, decision: "chat"))
+        await waitUntil("the card's stream") { !model.answering }
+        XCTAssertNotNil(model.lookupCard(for: 12))
+        XCTAssertEqual(model.cardReply, "Sure")
+        model.serverChanged()
+        XCTAssertEqual(model.cardReply, "", "the last conversation's reply stayed")
+        XCTAssertNil(model.cardError)
+        XCTAssertNil(model.lookupCard(for: 12), "the card's answer stayed")
+        XCTAssertNil(model.replyAudio)
     }
 
     func testMovingHouseForgetsEverything() async {

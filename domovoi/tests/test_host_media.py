@@ -46,7 +46,12 @@ def lib(tmp_path, monkeypatch):
 
 @pytest.fixture
 def calls(monkeypatch):
-    seen: dict[str, list] = {"index_paths": [], "index_music_dir": 0, "rooms": [], "audiobooks": []}
+    seen: dict[str, list] = {"index_paths": [], "index_music_dir": 0, "rooms": [], "audiobooks": [], "web": []}
+
+    async def tell_web(names):
+        seen["web"].append(list(names))
+
+    monkeypatch.setattr(host_media, "_tell_web", tell_web)
 
     async def index_paths(paths):
         seen["index_paths"].append(sorted(str(p) for p in paths))
@@ -151,6 +156,26 @@ def test_audiobooks_prune_what_went_and_media_read_live_needs_nothing(lib, calls
     assert calls["audiobooks"] == [[str(gone)]]
     assert out["pictures"] == {"whole": False, "read_live": True}
     assert calls["index_paths"] == []
+    # The web is told which libraries' cached listings are stale.
+    assert calls["web"] == [["audiobooks_dir", "pictures_dir"]]
+
+
+def test_the_web_drops_the_listings_a_host_watcher_names(tmp_path) -> None:
+    """``media_files_changed`` → the named core libraries' listings go (the
+    web side of the NOTIFY host_media sends); junk drops them all."""
+    from web.backend import realtime
+    from web.backend.api import listing_cache
+
+    listing_cache.clear()
+    try:
+        before = dict(listing_cache.changes())
+        assert realtime.invalidate_from_host('["videos_dir", "nope"]') == ["core:videos"]
+        after = listing_cache.changes()
+        assert after.get("core:videos", 0) == before.get("core:videos", 0) + 1
+        assert realtime.invalidate_from_host("not json") == ["*"]
+        assert realtime.NOTIFY_CHANNEL_TO_REALTIME[host_media.WEB_NOTIFY_CHANNEL] == "files"
+    finally:
+        listing_cache.clear()
 
 
 def test_the_audiobook_indexer_off_means_only_the_rooms_read(lib, calls, monkeypatch) -> None:

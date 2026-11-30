@@ -118,6 +118,7 @@ from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import (
     assert_storable,
     is_sensitive_name,
+    os_error_detail,
     unstorable_reason,
 )
 from web.backend.api.inline_serve import disposition_for, inert_headers
@@ -2124,7 +2125,7 @@ async def upload_documents(
         top.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise HTTPException(
-            status_code=500, detail=f"could not create documents_dir {top}: {e}"
+            status_code=500, detail=os_error_detail("couldn't make the documents folder", e)
         ) from e
     base = top
     if folder:

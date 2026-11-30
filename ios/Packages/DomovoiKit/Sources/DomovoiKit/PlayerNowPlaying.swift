@@ -48,8 +48,26 @@ public final class MPNowPlayingPublisher: PlayerNowPlayingPublisher {
     private var wired = false
     private var artworkTask: Task<Void, Never>?
     private var artworkFor: String?
+    /// How the lock screen's artwork is fetched: the app's client
+    /// (``PlayerArtwork/Fetcher/init(client:)``). Nil attaches none. A `var`
+    /// because the app's one publisher (``shared``) is made before any
+    /// client; each system factory sets it to the container's client.
+    public var fetcher: PlayerArtwork.Fetcher?
 
-    public init() {}
+    public init(fetcher: PlayerArtwork.Fetcher? = nil) {
+        self.fetcher = fetcher
+    }
+
+    /// The one the app uses: `MPRemoteCommandCenter` and the Now Playing slot
+    /// are the process's, so the phone's player and listening along share
+    /// this publisher and take turns holding ``handler``.
+    public static let shared = MPNowPlayingPublisher()
+
+    /// ``shared``, fetching its artwork through `client`.
+    public static func sharedFetching(through client: DomovoiClient) -> MPNowPlayingPublisher {
+        shared.fetcher = PlayerArtwork.Fetcher(client: client)
+        return shared
+    }
 
     public func publish(_ info: PlayerNowPlayingInfo?) {
         wireIfNeeded()
@@ -108,12 +126,17 @@ public final class MPNowPlayingPublisher: PlayerNowPlayingPublisher {
     }
 
     public func attachArtwork(path: String?, absolute: @escaping @Sendable (String) -> String) {
-        guard let path, let url = PlayerArtwork.model(coverPath: path, absolute: absolute),
-              let source = URL(string: url) else {
+        // Only the house's own paths, fetched through the app's client
+        // (R7-APP2-5, ``PlayerArtwork/Fetcher``): a full URL or a `//host`
+        // in a cover value never reaches the network from here.
+        guard let fetcher, let path = PlayerArtwork.lockScreenPath(path) else {
             artworkTask?.cancel()
             dropArtwork()
             return
         }
+        // The key the miss memo and the "already on screen" check use: the
+        // address the path names on the active server now.
+        let url = absolute(path)
         // The same picture is not fetched twice: a plain no-op, because what is
         // on the lock screen is already this track's.
         guard artworkFor != url else { return }
@@ -131,18 +154,17 @@ public final class MPNowPlayingPublisher: PlayerNowPlayingPublisher {
         artworkFor = url
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
-            // Revalidated, never a silent cache hit: `URLSession.shared` keeps
-            // a cache and the cover route says `max-age=86400`, but a cover
-            // can change inside its file with this URL unchanged (V058).
-            // ``PlayerArtwork/request(_:)``.
-            let request = PlayerArtwork.request(source)
-            guard let (data, response) = try? await URLSession.shared.data(for: request) else { return }
-            let status = (response as? HTTPURLResponse)?.statusCode
-            if status != 200 {
-                PlayerArtwork.noteFailure(url, status: status)
+            // Never a cached copy: the client keeps no HTTP cache, and a
+            // cover can change inside its file with this path unchanged
+            // (V058).
+            let answer = await fetcher.fetch(path)
+            guard !Task.isCancelled else { return }
+            guard let answer, answer.status == 200 else {
+                PlayerArtwork.noteFailure(url, status: answer?.status)
                 self?.dropArtwork()
                 return
             }
+            let data = answer.data
             guard let image = UIImage(data: data) else { return }
             guard !Task.isCancelled else { return }
             // Bounds-respecting: the lock screen asks for the size it wants

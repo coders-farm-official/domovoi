@@ -45,7 +45,13 @@ from domovoi.auth import require_admin
 from domovoi.plugins_runtime import registry as reg
 from domovoi.plugins_runtime.contracts import ContractError, friend_houses_open_routes
 from domovoi.plugins_runtime import loader as _loader
-from domovoi.plugins_runtime.loader import LOADER, code_imported, installed_root
+from domovoi.plugins_runtime.loader import (
+    LOADER,
+    UninstallCleanup,
+    _plain_reason,
+    code_imported,
+    installed_root,
+)
 from domovoi.plugins_runtime.lockfile import (
     LockfileError,
     LockRequirement,
@@ -56,6 +62,7 @@ from domovoi.plugins_runtime.manifest import (
     PluginManifest,
     check_web_import_hygiene,
     parse_manifest,
+    uninstall_notes,
     validate_plugin_dir,
 )
 from domovoi.plugins_runtime.migrations import (
@@ -1385,6 +1392,8 @@ async def _confirm_install_locked(
                 install_dir=str(dest), manifest=manifest.raw,
                 pip_report=pip_report, install_source=staged.install_source,
                 source_ref=staged.source_ref, bundled=False, last_error=None,
+                # Other code than the one that ran (R7F-PLUGRUN-1).
+                ran_version=None,
             )
         else:
             await reg.insert_plugin(
@@ -1609,6 +1618,7 @@ async def _revive_bundled(row: Any) -> Any:
         name=manifest.name, version=manifest.version,
         domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
         license=manifest.license, manifest=manifest.raw,
+        ran_version=None,  # the bundled copy's code hasn't run (R7F-PLUGRUN-1)
     )
     log.info("plugin %s: reinstalled the bundled %s", slug, manifest.version)
     if code_imported(slug):
@@ -1693,20 +1703,78 @@ def _reprime_router() -> None:
 
 # ─── uninstall keep / purge (§3.5) ──────────────────────────────────────────
 
-async def uninstall_plugin(slug: str, *, data: str = "keep") -> dict[str, Any]:
+async def uninstall_plugin(
+    slug: str, *, data: str = "keep", cleanup: str = "run",
+) -> dict[str, Any]:
     """Uninstall ``slug``, under the lifecycle lock, so its pip uninstall
-    never runs beside another plugin's install (REV-13)."""
+    never runs beside another plugin's install (REV-13).
+
+    ``cleanup`` (SDK 1.22): ``"run"`` (default) runs the plugin's uninstall
+    hook when it has one; ``"skip"`` removes it without running it (the
+    admin's choice in the uninstall dialog), reported as skipped."""
     if data not in ("keep", "purge"):
         raise InstallError("bad_request", "data must be 'keep' or 'purge'")
+    if cleanup not in ("run", "skip"):
+        raise InstallError("bad_request", "cleanup must be 'run' or 'skip'")
     async with lifecycle_lock():
-        return await _uninstall_plugin_locked(slug, data=data)
+        return await _uninstall_plugin_locked(slug, data=data, cleanup=cleanup)
 
 
-async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
+async def _uninstall_plugin_locked(
+    slug: str, *, data: str, cleanup: str = "run",
+) -> dict[str, Any]:
     row = await reg.get_plugin(slug)
     if row is None:
         raise InstallError("not_installed", f"plugin {slug!r} is not installed")
 
+    # 0. The plugin's own cleanup (SDK 1.22, ctx.on_uninstall): stop and
+    #    remove what it runs outside the core, its containers say, while it
+    #    is still loaded (enabled) or from a cleanup-only load (disabled),
+    #    before its files and schema go. A failure is reported, never
+    #    raised: a broken plugin must not block its own removal. A plugin
+    #    without the hook skips this entirely.
+    #    Not for a tombstone (status uninstalled: its cleanup ran at its
+    #    uninstall, and its code is not live), and refused while an upgrade
+    #    waits for a restart: the cached code is the old version, which may
+    #    not have the hook the new manifest promises.
+    declared = row.status != "uninstalled" and _declares_uninstall_hook(row.manifest)
+    lp = LOADER.loaded.get(slug)
+    has_hook = declared or bool(lp and lp.context.uninstall_callbacks)
+    if cleanup == "skip":
+        # The admin chose to remove it without running its cleanup: none of
+        # its code runs for the hook (the unload below is a plain disable).
+        result: UninstallCleanup | None = (
+            UninstallCleanup(error=_SKIPPED_BY_ADMIN, skipped=True) if has_hook else None
+        )
+        if result is not None:
+            log.warning("uninstall %s: cleanup skipped at the admin's choice", slug)
+        return await _uninstall_after_cleanup(slug, row, data, result)
+    if declared and slug in LOADER.pending_restart:
+        raise InstallError(
+            "restart_required",
+            f"Restart Domovoi first to run {_plugin_display_name(row)}'s cleanup: "
+            f"it was upgraded and its new code loads at the restart",
+            status=409,
+        )
+    try:
+        cleanup_result = await LOADER.uninstall_cleanup(
+            slug, data,
+            declared=declared,
+            install_dir=Path(row.install_dir),
+            load_error=getattr(row, "last_error", None) if row.status == "load_error" else None,
+            has_run=_has_run(row),
+            ran_version=getattr(row, "ran_version", None),
+        )
+    except Exception as e:  # noqa: BLE001 — a broken cleanup never blocks removal
+        log.warning("uninstall %s: cleanup failed unexpectedly: %s", slug, e, exc_info=True)
+        cleanup_result = UninstallCleanup(error=f"it failed unexpectedly: {_plain_reason(e)}")
+    return await _uninstall_after_cleanup(slug, row, data, cleanup_result)
+
+
+async def _uninstall_after_cleanup(
+    slug: str, row: Any, data: str, cleanup: UninstallCleanup | None,
+) -> dict[str, Any]:
+    """Everything after the plugin's own cleanup (step 0)."""
     # 1. Full disable teardown. A staged upgrade has nothing left to finish.
     await LOADER.unload_plugin(slug)
     LOADER.pending_restart.pop(slug, None)
@@ -1776,7 +1844,54 @@ async def _uninstall_plugin_locked(slug: str, *, data: str) -> dict[str, Any]:
         await reg.delete_plugin(slug)
 
     await _best_effort_resync()
-    return {"uninstalled": True, "slug": slug, "data": data, "bundled": row.bundled}
+    out: dict[str, Any] = {
+        "uninstalled": True, "slug": slug, "data": data, "bundled": row.bundled,
+    }
+    if cleanup is not None:
+        # Only for a plugin with the hook: one without answers as before.
+        out["cleanup"] = {
+            "ok": cleanup.ok, "error": cleanup.error, "skipped": cleanup.skipped,
+        }
+        if cleanup.skipped:
+            out["warning"] = (
+                f"{_plugin_display_name(row)}'s cleanup was skipped because "
+                f"{cleanup.error}; its server may still be running"
+            )
+        elif not cleanup.ok:
+            out["warning"] = (
+                f"{_plugin_display_name(row)}'s cleanup failed: {cleanup.error}; "
+                f"its server may still be running"
+            )
+    return out
+
+
+#: The skip reason when the admin removes a plugin without its cleanup.
+_SKIPPED_BY_ADMIN = "you chose to remove it without running its cleanup"
+
+
+def _has_run(row: Any) -> bool:
+    """Whether this version of the plugin's code has loaded on this house
+    before (V091 ``ran_version``): the uninstall hook's cleanup-only load is
+    never the first time its code runs. The row only, never this process's
+    memory: the dashboard's dialog reads the same row, so what it says
+    (cleanup runs, or not, and whether "skip" is offered) is what the core
+    does (R7F-PLUGRUN-2). A record that failed to write reads as "never
+    ran", the side that runs nothing."""
+    version = getattr(row, "version", None)
+    return bool(version) and getattr(row, "ran_version", None) == version
+
+
+def _declares_uninstall_hook(manifest: dict[str, Any] | None) -> bool:
+    """The stored manifest's ``[uninstall] hook = true`` (SDK 1.22)."""
+    notes = uninstall_notes(manifest)
+    return bool(notes and notes["hook"])
+
+
+def _plugin_display_name(row: Any) -> str:
+    name = getattr(row, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        name = ((getattr(row, "manifest", None) or {}).get("plugin") or {}).get("name")
+    return name if isinstance(name, str) and name.strip() else row.slug
 
 
 # ─── upgrade (§3.6) ─────────────────────────────────────────────────────────
@@ -1890,6 +2005,10 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
                 source_ref=old_row.source_ref, install_dir=old_row.install_dir,
                 manifest=old_row.manifest, pip_report=old_row.pip_report,
             )
+            # The version put back is the one that ran: keep its record, so
+            # the uninstall dialog and the core agree (R7F-PLUGRUN-2).
+            if getattr(old_row, "ran_version", None):
+                await reg.update_plugin(slug, ran_version=old_row.ran_version)
             # Not while an earlier upgrade waits for its restart: the cached
             # module is older still than the version just put back.
             if old_row.enabled and slug not in LOADER.pending_restart:
@@ -2108,7 +2227,11 @@ async def api_disable(slug: str) -> dict:
 async def api_uninstall(slug: str, body: dict | None = None) -> dict:
     try:
         with _holding_plugin(slug, "uninstalled"):
-            return await uninstall_plugin(slug, data=(body or {}).get("data", "keep"))
+            return await uninstall_plugin(
+                slug,
+                data=(body or {}).get("data", "keep"),
+                cleanup=(body or {}).get("cleanup", "run"),
+            )
     except InstallError as e:
         raise _install_error_response(e)
 

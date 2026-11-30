@@ -637,3 +637,20 @@ async def switch_version_channel(body: VersionChannelRequest, request: Request):
             timeout=_VERSION_GIT_TIMEOUT_SEC,
         )
     )
+
+
+@router.post(
+    "/config/version/dev-notice/dismiss",
+    # Security tier at both hops, like the channel switch it is about.
+    dependencies=[Depends(require_admin_security)],
+)
+async def dismiss_dev_channel_notice(request: Request):
+    """Settings → Updates's one-time "Your house follows development
+    updates, which aren't signed" notice has been read: it doesn't come
+    back. Proxy of the core's ``POST /v1/admin/version/dev-notice/dismiss``
+    → ``{ok}``."""
+    return bridge_response(
+        *await post_admin(
+            "/v1/admin/version/dev-notice/dismiss", {}, headers=auth_forward_headers(request),
+        )
+    )

@@ -76,6 +76,7 @@ a 64-bit process whose class loader finds `liblitertlm_jni.so`).
 | `libsherpa-onnx-jni.so` (speech recognition, voice detection) | yes | yes | yes | yes | built here, `native/sherpa-onnx/` |
 | `libandroidx.graphics.path.so`, `libdatastore_shared_counter.so` | yes | yes | yes | yes | AndroidX |
 | `libimage_processing_util_jni.so`, `libsurface_util_jni.so` (room mode's QR scanner) | yes | yes | yes | yes | CameraX 1.4.2 |
+| `libdomovoi_tor.so` (chat from away's Tor: Arti) | yes | yes | yes | yes | built from `../native/domovoi-tor/`; the build fetches the published copy and checks its SHA-256 (`domovoiTorLibs`), or takes a local build with `-Pdomovoi.tor.fromSource` |
 
 **16 KB pages.** Every 64-bit library is built with 16 KB aligned LOAD
 segments and stored uncompressed at a 16 KB offset in the APK, so it maps
@@ -1296,6 +1297,95 @@ shared lists (`ui/screens/friendhouses/`, `friendhouses/`).
   first) and numbers. The phone keeps only house keys and numbers
   (`friend_houses` preferences: the last unread count and message id
   seen per conversation).
+
+## Chat from away
+
+Chat reaches the home server's chats when the phone is away from home
+(1.5.0; the house side is `domovoi/away/`, the wire is AWAY-CHAT-WIRE v1):
+the same list and conversation, with an "away" marker in the header, over
+the house's own Tor onion service, which only enrolled phones can find
+(client authorization) and which checks every connection with a Noise IK
+handshake against the phone's key.
+
+- **Setting up**, at home only: right after pairing, and whenever someone
+  claims the phone as theirs ("this is me" on People, or their name under
+  Settings → Connection → "This phone belongs to"), the app asks "Chat
+  with your house when you're away? You can turn this off any time."
+  (Yes / Not now), once each time, and only while `GET /api/away/status`
+  says the house has it on (not `away_off` or `internet_off`). Settings →
+  Chat & AI → Chat has the same switch. The phone makes two
+  X25519 key pairs (Tor client auth, Noise static) and sends the public
+  halves with `POST /api/away/enroll` (household token and device key);
+  the private halves stay in a vault of their own (Keystore-sealed, out of
+  every backup, `data/Prefs.kt`), with the onion and the house's key. They
+  are wiped when away chat is turned off, the phone unpairs or pairs with
+  a new token, the server is forgotten or proves a different identity.
+  Turning it off at home is `DELETE /api/away/enroll`; away, Chat's list
+  has "turn off chat from away", which sends `away.leave` over the away
+  link and wipes the keys only on its `RESP {}` (or the `BYE revoked`
+  after it). `ERR unavailable` / `rate`, or no answer, changes nothing and
+  says so.
+- **Getting ready**: the house's away link is ready when its status (or
+  the enrolment's answer) says `ready`. Any other state (`starting`,
+  `publishing`, one added later) shows "Your house is getting ready. This
+  can take a minute or two." in Settings (re-read every 10 s) and in Chat
+  while it keeps connecting; the first connection that works counts as
+  ready.
+- **Tor** is [Arti](https://gitlab.torproject.org/tpo/core/arti) in the
+  app's own process (`libdomovoi_tor.so`, built from source by
+  `native/domovoi-tor/build-android.sh`, reproducibly; the Gradle build
+  fetches the published copy and holds it to
+  `android/native/domovoi-tor/SHA256SUMS`; no Orbot). It runs only while
+  Chat is open AND the saved server isn't answering on this network, and
+  stops 20 seconds after Chat closes or the app leaves the screen; it
+  never runs in the background (`away/AwaySession.kt`). Starting, opening
+  and stopping Tor go one at a time (`away/ArtiTransport.kt`), a stop runs
+  off the main thread, and the next connection waits for it, so an old
+  stop never ends a new Tor; a new enrolment for the same onion (a new
+  key) starts Tor again. Neither Arti's error text nor an enrolment's
+  `toString` puts the onion address in the log. On the home network Chat
+  uses its HTTP path as always.
+- **The protocol** (`away/`): the `DAC1` preface, Noise
+  IK_25519_ChaChaPoly_SHA256 (Bouncy Castle's X25519 and ChaCha20-Poly1305;
+  checked against the cacophony vectors), framed requests (`chat.list`,
+  `chat.history`, `chat.send` with its streamed reply, `chat.stream` to pick
+  a reply up again, `chat.cancel`), a PING every 45 s. Pictures go at 1024
+  px, JPEG quality 80, no metadata, at most 1 MB; pictures in a chat's
+  history show as a placeholder away (v1). No push: a reply finished while
+  the app was closed is in the chat when it opens.
+- **One reply at a time** on the phone (as the house allows): the lock is
+  taken once the connection is up, never across "Connecting…", and every
+  way out of a send (its answer, a drop, the screen closing, an error)
+  lets go of it and of the request's slot (`away/AwayClient.kt`,
+  `AwayConnection.exchange`). A picture cut off part-way closes the
+  connection, so the house drops the half-sent request at once.
+- **When a send fails** the line goes under that message, never at the
+  top: "Not sent. Tap to retry", and why. Each house code has its own
+  words: `busy` "Your house is still answering your last message.",
+  `rate` "You're sending messages too fast. Wait a moment." (and the send
+  button waits out `retry_after`), `unavailable` "Your house couldn't
+  answer right now. Try again shortly.", `internal` "Something went
+  wrong."; only the code is logged. A retry passes the same `client_id`,
+  so a message that did reach the house before a drop never posts twice.
+  Over 32,000 characters: "That message is too long to send." (back in
+  the box to shorten). The house's `max_picture` (its hello) is honoured.
+- **AI off** on the house: home chat reads `ai_off` / `ai_off_notice`
+  from the thread list and messages (or `features.ai == false`) and shows
+  the notice at the top of every chat: "AI is off on this house, so I can
+  only do house commands, like timers, music and announcements." The
+  message box stays (house commands work); attaching goes. A refusal (409
+  `X-Domovoi-Refusal: ai-off`; away, `ERR ai_off`) shows the house's
+  sentence as the reply, and a new chat made for it is not kept. The away
+  requests carry no `ai_off` field, so away chat shows the notice once
+  the house said so (a refusal, or a reply marked `stats.ai_off_notice`).
+- **Questions**: a reply with `stats.yes_no` gets Yes / No buttons while it
+  is the newest message (home and away); they send "yes" / "no". A "May I
+  look this up online?" card away shows its words and "Looking things up
+  online works when you're home." instead of its buttons.
+- When the house goes quiet (silence, or `BYE revoked` / `away_off`), the
+  app asks `GET /api/away/status` the next time it is home and says why;
+  `enrolled: false` (a new household token, or the phone was removed)
+  offers setting up again.
 
 ## Room mode
 

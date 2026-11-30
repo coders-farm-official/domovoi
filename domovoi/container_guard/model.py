@@ -36,7 +36,60 @@ STATES = frozenset({RUNNING, STOPPED, ONESHOT, KNOWN})
 # Security-relevant settings no Domovoi container has unless its
 # declaration allows them (tamper rule T3). The vocabulary plugins use in
 # a [[containers]] entry's ``allow`` list.
-ALLOWANCES = frozenset({"privileged", "host_network", "host_pid", "docker_socket", "root_mount"})
+ALLOWANCES = frozenset({
+    "privileged", "host_network", "host_pid", "docker_socket", "root_mount",
+    # Security review round 7 (MAINREV G4 / R7-RUNTIME-7): the other
+    # root-equivalent settings. Added capabilities, devices, seccomp /
+    # AppArmor / system paths unconfined, the host's IPC, UTS and user
+    # namespaces, and a bind mount of a host system folder (/etc, /proc,
+    # /sys, /var/lib/docker).
+    "added_capabilities", "devices", "unconfined", "host_ipc", "host_uts", "host_userns",
+    "system_mount",
+})
+
+# Bind-mount sources that hand over the Docker socket under another name:
+# the folders that hold it.
+_SOCKET_FOLDERS = ("/run", "/var/run")
+_SOCKET_FOLDER_PREFIXES = ("/run/docker", "/var/run/docker")
+# Host system folders: a bind mount of one, or of anything under it, is
+# "system_mount". Two read-only conveniences many images take are not.
+_SYSTEM_FOLDERS = ("/etc", "/proc", "/sys", "/var/lib/docker")
+_SYSTEM_FILES_OK = frozenset({"/etc/localtime", "/etc/timezone"})
+# Docker's default capability set. Adding one of these back (as a hardened
+# image does after --cap-drop ALL) gives the container nothing a plain
+# `docker run` doesn't: only a capability outside it is "added_capabilities".
+DOCKER_DEFAULT_CAPS = frozenset({
+    "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
+    "NET_BIND_SERVICE", "NET_RAW", "SYS_CHROOT", "MKNOD", "AUDIT_WRITE", "SETFCAP",
+})
+# The settings T3 read before 1.5.0. Only these freeze in 1.5.0; the words
+# added in round 7 open an amber incident for this release, so a running
+# plugin can add the `allow` word without its house freezing at the upgrade.
+FREEZING_ALLOWANCES = frozenset({"privileged", "host_network", "host_pid", "docker_socket", "root_mount"})
+
+
+def _cap_name(cap: Any) -> str:
+    name = str(cap).strip().upper()
+    return name[4:] if name.startswith("CAP_") else name
+
+
+# SecurityOpt entries that turn a confinement off ("seccomp=unconfined",
+# or the older "seccomp:unconfined").
+_UNCONFINED_OPTS = frozenset({"seccomp", "apparmor", "systempaths"})
+
+
+def _host_path(source: str) -> str:
+    """A bind source as a normalized POSIX path ("" when it isn't one)."""
+    import posixpath
+
+    raw = (source or "").strip().replace("\\", "/")
+    if not raw.startswith("/"):
+        return ""
+    return posixpath.normpath("/" + raw.lstrip("/"))
+
+
+def _under(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder + "/")
 
 # Container names the core's own containers use: a plugin may not declare
 # them (domovoi/plugins_runtime/manifest.py). The compose services'
@@ -155,6 +208,11 @@ class Expected:
     # disabled plugin's container, whose applied tag Domovoi can't know
     # while the plugin's code isn't loaded.
     repo_only: bool = False
+    # Only the recorded ``image_id`` (the image the core built) passes: with
+    # none on record yet the image is "no data" (never passed by its tag)
+    # (Friend Houses' Tor and listener: a same-named image loaded from a kit
+    # stick would otherwise pass; review round 7, container guard G1).
+    recorded_only: bool = False
 
     @property
     def pin(self) -> str:
@@ -214,10 +272,27 @@ class Observed:
     mounts: tuple[tuple[str, str], ...] = ()   # (source, destination)
     restart_policy: str = ""       # HostConfig.RestartPolicy.Name ("unless-stopped", "no", ...)
     labels: dict[str, str] = field(default_factory=dict, hash=False, compare=False)
+    # HostConfig's other root-equivalent settings (security review round 7).
+    cap_add: tuple[str, ...] = ()
+    devices: tuple[str, ...] = ()       # host paths of HostConfig.Devices
+    security_opt: tuple[str, ...] = ()
+    ipc_mode: str = ""
+    uts_mode: str = ""
+    userns_mode: str = ""
+    binds: tuple[str, ...] = ()         # sources of the "bind" mounts only
 
     def security(self) -> list[str]:
         """The security-relevant settings this container runs with, in the
         :data:`ALLOWANCES` vocabulary."""
+        out = self.legacy_security()
+        for word in self.newer_security():
+            if word not in out:
+                out.append(word)
+        return out
+
+    def legacy_security(self) -> list[str]:
+        """What T3 read before 1.5.0 (:data:`FREEZING_ALLOWANCES`): these
+        still freeze."""
         out: list[str] = []
         if self.privileged:
             out.append("privileged")
@@ -237,6 +312,39 @@ class Observed:
             out.append("docker_socket")
         if root:
             out.append("root_mount")
+        return out
+
+    def newer_security(self) -> list[str]:
+        """What T3 reads since 1.5.0 (security review round 7): an amber
+        incident this release, never a freeze. A bind of a folder holding
+        the Docker socket is reported as ``docker_socket`` here."""
+        out: list[str] = []
+        socket = system = False
+        for source in self.binds:
+            path = _host_path(source)
+            if not path:
+                continue
+            if path in _SOCKET_FOLDERS or any(_under(path, p) for p in _SOCKET_FOLDER_PREFIXES):
+                socket = True
+            if path not in _SYSTEM_FILES_OK and any(_under(path, f) for f in _SYSTEM_FOLDERS):
+                system = True
+        if socket:
+            out.append("docker_socket")
+        if system:
+            out.append("system_mount")
+        if any(_cap_name(c) and _cap_name(c) not in DOCKER_DEFAULT_CAPS for c in self.cap_add):
+            out.append("added_capabilities")
+        if any(str(d).strip() for d in self.devices):
+            out.append("devices")
+        for opt in self.security_opt:
+            name, sep, value = str(opt).replace(":", "=", 1).partition("=")
+            if sep and name.strip().lower() in _UNCONFINED_OPTS and value.strip().lower() == "unconfined":
+                out.append("unconfined")
+                break
+        for word, mode in (("host_ipc", self.ipc_mode), ("host_uts", self.uts_mode),
+                           ("host_userns", self.userns_mode)):
+            if (mode or "").strip().lower() == "host":
+                out.append(word)
         return out
 
     def brief(self) -> dict[str, Any]:

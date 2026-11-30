@@ -3237,7 +3237,8 @@ const _QUEUE_GENRE_TAKE = 25;   // songs a genre row adds, shuffled
  * Shared by the player's queue (PlayerQueueAdd, below) and the Music
  * page's Room queue tab (music.jsx QueueTab): each says where an add goes
  * through `onAdd(tracks, next, label)`, which resolves to the line to show
- * (or throws: "Couldn't add …", said unless a sign-in prompt has it).
+ * (or throws: said through components.jsx queueAddErrorText, the house's
+ * sentence alone, unless a sign-in prompt has it).
  * `unavailable`: a sentence said instead of adding, when nothing can take
  * the songs. `idBase` keeps the listbox's ids apart when both are on
  * screen. `where` names the room in the buttons' titles. */
@@ -3297,7 +3298,7 @@ const QueueSearchAdd = ({ onAdd, unavailable = null, idBase = 'mp-q', where = nu
       const said = await onAdd(tracks, next, label(row));
       setStatus(said || '');
     } catch (e) {
-      if (!isAuthFailure(e)) setStatus(`Couldn't add ${label(row)}: ${apiErrorText(e)}`);
+      if (!isAuthFailure(e)) setStatus(queueAddErrorText(e, label(row)));
     }
   };
   const list = rows || [];
@@ -3391,7 +3392,11 @@ const playerAddTracks = async (p, tracks, next, label) => {
         { track_ids: tracks.map((t) => t.id), device_id: DeviceIdentity.id(), where: next ? 'next' : 'end' });
     } catch (e) {
       if (isAuthFailure(e)) return '';
-      return `Added "${label}" here, but ${p.target.roomId} didn't take it: ${apiErrorText(e)}`;
+      // The house's sentence, through the same rule as a failed add
+      // (components.jsx plainHouseDetail); none: no status or body either.
+      const said = houseSentence(e);
+      const why = said ? `: ${plainHouseDetail(said)}` : '. Try again.';
+      return `Added "${label}" here, but ${p.target.roomId} didn't take it${why}`;
     }
   }
   const n = items.length;

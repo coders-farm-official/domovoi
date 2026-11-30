@@ -48,6 +48,7 @@ import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.MonoFamily
 import kotlinx.coroutines.launch
+import com.domovoi.app.net.failureText
 
 /**
  * Minimal spreadsheet editor for .xlsx/.csv — the mobile analog of the web
@@ -99,7 +100,7 @@ internal fun SheetEditorOverlay(source: FileSource, libraryId: String, relPath: 
             val edited = grid.map { it.toList() }
             runCatching { source.writeSheet(libraryId, relPath, loadedGrid, edited) }
                 .onSuccess { dirty = false; loadedGrid = edited; toast("saved") }
-                .onFailure { toast("save failed: ${it.message}") }
+                .onFailure { toast(failureText("save", it)) }
             saving = false
         }
     }

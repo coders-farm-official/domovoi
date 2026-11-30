@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -78,18 +79,119 @@ class ApiException(
 fun apiErrorMessage(status: Int, reason: String, body: String): String =
     if (isAdminRefusal(status, body)) ADMIN_ONLY else "$status $reason: ${body.take(200)}"
 
+/** What a web framework says by itself for a status (FastAPI's default
+ *  `detail` for a bare HTTPException): not a word from the house. */
+private val GENERIC_DETAILS = setOf(
+    "Bad Request", "Unauthorized", "Forbidden", "Not Found", "Method Not Allowed", "Conflict",
+    "Unprocessable Entity", "Too Many Requests", "Internal Server Error", "Bad Gateway",
+    "Service Unavailable", "Gateway Timeout",
+)
+
+/**
+ * The house's own sentence for a failed call (core-0090/0091): the JSON
+ * `detail` of the error body, exactly as sent — a string, or the `message`
+ * of an error object (`{code, message}`, listen along; `{error: {message}}`,
+ * the room queue's coded errors). Null when there is
+ * none: not an [ApiException], no JSON body, a list (a validation error), or
+ * only the framework's own reason ("Not Found"). Never the status, the
+ * reason phrase or the raw body.
+ */
+fun houseDetail(e: Throwable): String? {
+    val api = e as? ApiException ?: return null
+    val text = api.body.ifBlank { api.message?.substringAfter(": ", "").orEmpty() }
+    val detail = runCatching { (DomovoiJson.parseToJsonElement(text) as? JsonObject)?.get("detail") }.getOrNull()
+    val sentence = when (detail) {
+        is JsonPrimitive -> detail.takeIf { it.isString }?.content
+        is JsonObject -> ((detail["message"] ?: (detail["error"] as? JsonObject)?.get("message")) as? JsonPrimitive)
+            ?.takeIf { it.isString }?.content
+        else -> null
+    }?.trim()
+    return sentence?.takeIf { it.isNotEmpty() && it !in GENERIC_DETAILS }
+}
+
+/** The `code` of an error object `detail` (`{code, message}`): what the app
+ *  decides by, never the message text. Null for any other error. */
+fun houseErrorCode(e: Throwable): String? {
+    val api = e as? ApiException ?: return null
+    return runCatching {
+        ((DomovoiJson.parseToJsonElement(api.body) as? JsonObject)?.get("detail") as? JsonObject)
+            ?.get("code")?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.content
+    }.getOrNull()
+}
+
+/**
+ * What to show for a failed call to the house (core-0090): the house's own
+ * sentence ([houseDetail]) as is, else [fallback], a plain line naming the
+ * action ("Couldn't play that in the garage."). An admin-only refusal says
+ * only that.
+ */
+fun houseErrorText(e: Throwable, fallback: String): String = when {
+    e is ApiException && isAdminRefusal(e.status, e.body) -> ADMIN_ONLY
+    else -> houseDetail(e) ?: fallback
+}
+
+/** What a failed "Play on…"/cast/play-in-room says when the house's detail
+ *  is not one of its own plain sentences (the iPhone app says the same). */
+const val HOUSE_PLAY_FALLBACK = "The house couldn't play it there. Try again."
+
+// The same rules as the iPhone app's.
+/** An "error:"-style prefix anywhere, any case ("MPD error: …", "error: timeout"). */
+private val ERROR_PREFIX = Regex("""(?i)error\s*:""")
+/** The words "mpd" and "errno", and "traceback" anywhere, any case. */
+private val TECHNICAL_WORDS = Regex("""(?i)\bmpd\b|\berrno\b|traceback""")
+/** An exception-like name: an identifier ending in Error/Exception,
+ *  case-sensitive so a plain "error" in a sentence doesn't trip it
+ *  ("ConnectionRefusedError", "KeyError", "java.io.IOException"). */
+private val EXCEPTION_NAME = Regex("""\b[A-Za-z_][A-Za-z0-9_.$]*(Error|Exception)\b""")
+
+/** True when [text] reads like a program's error rather than a sentence
+ *  for a person: an "error:" prefix, MPD, errno, a traceback, an exception name. */
+fun isTechnicalDetail(text: String): Boolean =
+    ERROR_PREFIX.containsMatchIn(text) || TECHNICAL_WORDS.containsMatchIn(text) ||
+        EXCEPTION_NAME.containsMatchIn(text)
+
+/**
+ * The house's [detail] for a failed play/cast/queue change, shown only when
+ * it is one of its own plain sentences (trimmed); anything technical-looking
+ * ([isTechnicalDetail]), blank or missing is [HOUSE_PLAY_FALLBACK].
+ */
+fun plainHouseDetail(detail: String?): String {
+    val text = detail?.trim().orEmpty()
+    return if (text.isEmpty() || isTechnicalDetail(text)) HOUSE_PLAY_FALLBACK else text
+}
+
+/**
+ * What a failed play in a room says: an admin-only refusal says only that;
+ * the house's sentence through [plainHouseDetail]; no sentence at all, the
+ * plain line naming the room ([playFailedText]).
+ */
+fun housePlayErrorText(e: Throwable, room: String? = null): String = when {
+    e is ApiException && isAdminRefusal(e.status, e.body) -> ADMIN_ONLY
+    else -> houseDetail(e)?.let(::plainHouseDetail) ?: playFailedText(room)
+}
+
+/** core-0091's plain line for a play the house refused without a word of
+ *  its own: with the room when it is known. */
+fun playFailedText(room: String? = null): String =
+    room?.trim()?.takeIf { it.isNotEmpty() }?.let { "Couldn't play that in $it." } ?: "Couldn't play that here. Try again."
+
+/** What a read dropped by a change of identity says ([failureText]). */
+const val IDENTITY_CHANGED_TEXT = "This phone's sign-in changed. Reading again."
+
 /**
  * Toast text for a failed mutation (CONVENTIONS rule 4). A non-2xx response is
- * the backend's fault, not the network's, so it reports the server's own
- * "{status} {reason}: {body}" message; only a real transport failure is blamed
- * on the connection.
+ * the backend's fault, not the network's, so it shows the house's own
+ * sentence ([houseDetail]) and nothing else — never "{status} {reason}:
+ * {body}" (core-0090: a toast read 'play failed: 404 Not Found: {"detail":…'),
+ * with "<action> failed. Try again." when the house gave none. Only a real
+ * transport failure is blamed on the connection.
  */
 fun failureText(action: String, e: Throwable): String {
     val detail = e.message?.trim()?.takeIf { it.isNotEmpty() }
     return when {
         // Only an admin may do this, and a phone is never one: say that alone.
         e is ApiException && isAdminRefusal(e.status, e.body) -> ADMIN_ONLY
-        e is ApiException -> "$action failed: ${detail ?: "HTTP ${e.status}"}"
+        e is ApiException -> houseDetail(e) ?: "$action failed. Try again."
         // A cleartext refusal (CleartextPolicy or the platform) is not an
         // outage: say why, so the address can be corrected.
         e is UnknownServiceException -> "$action failed: ${detail ?: "not permitted"}"
@@ -100,6 +202,9 @@ fun failureText(action: String, e: Throwable): String {
         // asking us to wait, and an address that has not proved it is the
         // Domovoi we paired with, each say so in their own message (found
         // 2026-10-29 while porting this layer to iOS).
+        // A read dropped because who the phone is changed while it loaded
+        // (net/PersonScope.kt): not a failure, the screen reads again.
+        e is IdentityChangedException -> IDENTITY_CHANGED_TEXT
         e is TokenThrottledException -> "$action failed: ${detail ?: "waiting before the next try"}"
         e is ServerIdentityException -> "$action failed: ${detail ?: "the server has not proved who it is"}"
         e is IOException -> "$action failed (offline?)"
@@ -130,6 +235,11 @@ class ApiClient(
      *  the interceptor puts the one the active server issued on its key
      *  routes. Absent: no key goes anywhere (the tests' default). */
     private val deviceKeyForServer: (String) -> String? = { null },
+    /** Who the requests are made as, as a generation (Prefs.personScope,
+     *  net/PersonScope.kt): a GET whose answer lands after it moved is
+     *  dropped ([IdentityChangedException]). Absent: it never moves (the
+     *  tests' default). */
+    private val identityGeneration: () -> Long = { 0L },
 ) {
     /** Production wiring: the base URL, the household device token and the
      *  device key all follow the saved preferences for the active server. */
@@ -137,6 +247,7 @@ class ApiClient(
         this(
             { prefs.serverUrl.value }, { prefs.deviceToken.value }, gate, { prefs.tokenForServer(it) }, health,
             { prefs.deviceKeyFor(it) },
+            { prefs.personScope.generation.value },
         )
 
     private val tokenFor: (String) -> String? = tokenForServer ?: { deviceTokenProvider() }
@@ -270,9 +381,12 @@ class ApiClient(
         }
     }
 
-    fun absolute(path: String): String {
+    fun absolute(path: String): String = absolute(path, baseUrl)
+
+    /** [path] against [base], a server address the caller already read. */
+    private fun absolute(path: String, base: String): String {
         if (path.startsWith("http://") || path.startsWith("https://")) return path
-        return baseUrl + path
+        return base + path
     }
 
     /** Short-fused copy of [http] for [answers]: same interceptors, but a
@@ -338,10 +452,33 @@ class ApiClient(
         trackPairing: Boolean = true,
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
+        /** False for a GET whose answer must reach its caller whatever
+         *  happened meanwhile: a claim request's collecting read carries a
+         *  claim key ONCE (net/ClaimApproval.kt), and the change it makes
+         *  is itself the identity change. */
+        dropIfIdentityChanged: Boolean = true,
+        /** The whole call's limit (OkHttp's callTimeout), for a call that
+         *  must not hang without end; null: the client's own timeouts. */
+        callTimeoutMs: Long? = null,
     ): String =
         withContext(Dispatchers.IO) {
-            if (baseUrl.isBlank()) throw IOException("no server configured")
-            if (onlyTo != null && onlyTo.trim().trimEnd('/') != baseUrl.trim().trimEnd('/')) {
+            // The server read ONCE: the onlyTo check and the URL are built from
+            // the same value, so a switch between them can't send the call
+            // (and its headers) to a server it was not meant for (R7-APP-10).
+            val base = baseUrl
+            if (base.isBlank()) throw IOException("no server configured")
+            // Who this read is made as: an answer that lands after a claim,
+            // "not me", a switch or an unpair is the old identity's, and is
+            // never handed to the new one (net/PersonScope.kt). Writes keep
+            // their answer: the caller has to know a change landed.
+            val asIdentity = identityGeneration()
+            // The token "forget the token" just dropped, for its goodbye
+            // calls only (net/DeviceAuth.kt PartingToken).
+            val parting = currentCoroutineContext()[PartingToken]
+            // The inactive key of a `device_key` claim request, for that
+            // request's own calls only (net/ClaimApproval.kt).
+            val pendingKey = currentCoroutineContext()[PendingDeviceKey]
+            if (onlyTo != null && onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
             // A credential a caller set goes only to the server's own paths:
@@ -351,16 +488,19 @@ class ApiClient(
                 throw IOException("an admin call goes only to this server's own paths")
             }
             val req = Request.Builder()
-                .url(absolute(path))
+                .url(absolute(path, base))
                 // Makes every call a preflighted one: a multipart or body-less
                 // POST would otherwise be a CORS simple request the server
                 // can't refuse before the side effect lands (WEB-6). The
                 // dashboard sends the same header.
                 .header("X-Requested-With", "DomovoiApp")
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .apply { if (parting != null) tag(PartingToken::class.java, parting) }
+                .apply { if (pendingKey != null) tag(PendingDeviceKey::class.java, pendingKey) }
                 .method(method, body)
                 .build()
-            http.newCall(req).await().use { resp ->
+            val client = callTimeoutMs?.let { http.newBuilder().callTimeout(it, TimeUnit.MILLISECONDS).build() } ?: http
+            client.newCall(req).await().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val pairing = isPairingRefusalFromOurServer(resp.code, text)
@@ -372,6 +512,9 @@ class ApiClient(
                     )
                 }
                 if (trackPairing && _pairingRequired.value) _pairingRequired.value = false
+                if (method == "GET" && dropIfIdentityChanged && identityGeneration() != asIdentity) {
+                    throw IdentityChangedException()
+                }
                 text
             }
         }
@@ -381,6 +524,11 @@ class ApiClient(
 
     suspend fun get(path: String): JsonElement = parse(raw("GET", path))
 
+    /** A GET sent only to [onlyTo] ([raw]): what a cast or listening along
+     *  reads belongs to the server it began on. (An overload, not a default:
+     *  the plain read stays the one `get` the read-only screens' checks see.) */
+    suspend fun get(path: String, onlyTo: String?): JsonElement = parse(raw("GET", path, onlyTo = onlyTo))
+
     /**
      * A GET whose answer says nothing about pairing: a background read that
      * falls back to an OPEN endpoint (the container guard's summary) would
@@ -389,13 +537,19 @@ class ApiClient(
      * between the two. Errors still throw as from [get].
      */
     suspend fun getUntracked(path: String): JsonElement = parse(raw("GET", path, trackPairing = false))
+
+    /** [getUntracked], sent only to [onlyTo] ([raw]): the answer is that
+     *  server's, whatever the app moved to meanwhile. */
+    suspend fun getUntracked(path: String, onlyTo: String?): JsonElement =
+        parse(raw("GET", path, trackPairing = false, onlyTo = onlyTo))
     suspend fun post(
         path: String,
         body: JsonElement? = null,
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
+        callTimeoutMs: Long? = null,
     ): JsonElement =
-        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo))
+        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo, callTimeoutMs = callTimeoutMs))
     suspend fun patch(
         path: String,
         body: JsonElement? = null,

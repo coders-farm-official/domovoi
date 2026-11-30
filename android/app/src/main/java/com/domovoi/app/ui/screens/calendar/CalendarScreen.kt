@@ -65,6 +65,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.LocalDate
+import com.domovoi.app.net.failureText
 
 /**
  * Calendar page — agenda / month / week / day views, full CRUD, event
@@ -138,7 +139,7 @@ fun CalendarScreen() {
                 }
                 editorDraft = null
                 state.refresh()
-            }.onFailure { toast("save failed: ${it.message}") }
+            }.onFailure { toast(failureText("save", it)) }
         }
     }
 
@@ -150,7 +151,7 @@ fun CalendarScreen() {
                     if (selectedId == e.id) selectedId = null
                     state.refresh()
                 }
-                .onFailure { toast("delete failed: ${it.message}") }
+                .onFailure { toast(failureText("delete", it)) }
         }
     }
 

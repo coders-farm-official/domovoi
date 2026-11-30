@@ -56,7 +56,8 @@ kills that friend's container, backs off that friend only, and charges its
 breaker weight 1. A failure before readiness, a container that dies idle,
 or a host event (two or more containers dying within :data:`HOST_EVENT_SEC`,
 or Docker unreachable) charges nobody: ``unavailable``, and one notice
-about Docker (:data:`DOCKER_NOTICE`). The breaker (:class:`Breaker`) counts
+about Docker (:data:`DOCKER_NOTICE`). An item is excused as a host event
+only once: the next in-flight death of the same item is charged. The breaker (:class:`Breaker`) counts
 in integer hundredths: 300 within an hour pauses that friend's items for
 this plugin (the pause doubles, to a day); 150 refusals (the decoder said
 no, or the schema refused it) pause for a fixed hour, "versions". A reply
@@ -1220,6 +1221,8 @@ class DecoderPool:
         self.instances: dict[str, _Instance] = {}
         self.friends: dict[str, _Friend] = {}
         self.item_faults: collections.OrderedDict[str, int] = collections.OrderedDict()
+        # Items already excused once as a host event (R7-RUNTIME-4).
+        self.host_excused: collections.OrderedDict[str, None] = collections.OrderedDict()
         self.schema: dict[str, Any] | None = None
         self.restarts = 0
         self._lock = asyncio.Lock()
@@ -1350,6 +1353,26 @@ class DecoderPool:
                                 "or the server ran short of memory); no friend was charged")
             return True
         return False
+
+    async def _excused(self, item_key: str | None) -> bool:
+        """Whether an in-flight death goes uncharged as a host event. An
+        item is excused once: two items that kill their decoders together
+        would otherwise read as a host event on every try, charge nobody and
+        never reach :data:`ITEM_FAULTS_MAX` (security review round 7,
+        R7-RUNTIME-4 / R7-FHMAIL-5). The next in-flight death of the same
+        item is charged, host event or not."""
+        if not await self._host_event():
+            return False
+        if item_key is None:
+            return True
+        if item_key in self.host_excused:
+            log.warning("plugin %s: an item stopped its decoder again during a host event; "
+                        "charged this time", self.slug)
+            return False
+        self.host_excused[item_key] = None
+        while len(self.host_excused) > 4096:
+            self.host_excused.popitem(last=False)
+        return True
 
     # ── containers (D2) ──
     async def _drop(self, inst: _Instance) -> None:
@@ -1495,10 +1518,10 @@ class DecoderPool:
                 return await self._fault(inst, item_key, "timed out", charged=True,
                                          elapsed_ms=int(deadline * 1000))
             except _Broken as e:
-                charged = not (e.died and await self._host_event())
+                charged = not (e.died and await self._excused(item_key))
                 return await self._fault(inst, item_key, str(e), charged=charged)
             except (ConnectionError, OSError, asyncio.IncompleteReadError):
-                charged = not await self._host_event()
+                charged = not await self._excused(item_key)
                 return await self._fault(inst, item_key, "the decoder stopped", charged=charged)
             finally:
                 inst.last_used = self._clock()
@@ -1612,14 +1635,29 @@ async def stop_for(slug: str) -> None:
         log.warning("plugin %s: stopping its decoder failed: %s", slug, e)
 
 
+#: Plugins uninstalled in this process whose decoder containers Docker
+#: failed to remove. The container guard keeps their slots expected
+#: (stopped, on the image the core built for them), so a decoder left
+#: running is not reported as tampering, which would freeze installs and
+#: updates until an admin cleared it (security review R7F-PLUGRUN-5).
+#: Cleared when a later uninstall or install of the slug removes them.
+LEFT_BEHIND: set[str] = set()
+
+
 async def forget(slug: str) -> None:
     """The plugin was uninstalled: its containers and image go."""
     await stop_for(slug)
+    failed = False
     for name in container_names(slug):
         try:
             await remove_container(name)
         except (DockerFailed, OSError) as e:
+            failed = True
             log.warning("plugin %s: %s", slug, e)
+    if failed:
+        LEFT_BEHIND.add(slug)
+    else:
+        LEFT_BEHIND.discard(slug)
     try:
         await remove_image(slug)
     except (DockerFailed, OSError) as e:

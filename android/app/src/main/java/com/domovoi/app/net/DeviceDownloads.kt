@@ -32,10 +32,13 @@ import java.io.IOException
  *    with the policy's own message;
  *  * the household token is handed over ONLY for the one save-to-device
  *    route that cannot be read without it — the video stream, whose
- *    router is on the device tier (web/backend/api/videos.py). Music,
- *    podcast and audiobook saves are open reads (docs/API_REFERENCE.md)
- *    and go out with no credential at all, so the system database never
- *    holds the token for them;
+ *    router is on the device tier (web/backend/api/videos.py). Music and
+ *    podcast saves are open reads (docs/API_REFERENCE.md) and go out with
+ *    no credential at all, so the system database never holds the token
+ *    for them. An audiobook is saved chapter by chapter from its open
+ *    `/audio` route (audiobooks/BookFetch.kt), never through here; the
+ *    whole-book `/download` zip is a device read since security review
+ *    round 7 and this app does not ask for it;
  *  * a token-bearing request is built only after the active server proved
  *    its identity on this network, right now ([planWithToken] takes the
  *    proof if there is none), is allowed over unmetered networks only
@@ -62,6 +65,13 @@ object DeviceDownloads {
         val cleaned = SPACES.replace(UNSAFE.replace(name, " "), " ").trim(' ', '.')
         return cleaned.take(150).ifBlank { fallback }
     }
+
+    /** [ext] when it is a plain extension (a dot and 1-5 letters or digits,
+     *  audiobooks/BookStore.kt's rule), else [fallback]: an extension from
+     *  the server never carries a path or anything else into the file name
+     *  (R7-APP3-2). */
+    fun safeExt(ext: String?, fallback: String): String = ext?.takeIf { EXT.matches(it) } ?: fallback
+    private val EXT = Regex("^\\.[A-Za-z0-9]{1,5}$")
 
     /** What would be enqueued: the URL and the header, or why not. */
     data class Plan(val url: String, val token: String?, val refusal: String?)

@@ -60,6 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.net.URLEncoder
+import com.domovoi.app.net.failureText
 
 private val ONLINE_TAG_PRESETS = listOf("indie", "jazz", "classical", "news", "electronic", "rock")
 private const val PAGE_SIZE = 30
@@ -147,7 +148,7 @@ fun StationSearchCard(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            toast("search failed: ${e.message}")
+            toast(failureText("search", e))
             results = emptyList()
         } finally {
             loading = false
@@ -478,7 +479,7 @@ private fun SearchResultRow(
                         }.onSuccess { res ->
                             if (res.resolved) toast("simulcast found for ${hit.name}")
                             else res.message?.let { toast("no simulcast: $it") }
-                        }.onFailure { toast("simulcast lookup failed: ${it.message}") }
+                        }.onFailure { toast(failureText("simulcast lookup", it)) }
                     }
                 } else {
                     // Online hit not yet persisted — POST the search-hit
@@ -486,7 +487,7 @@ private fun SearchResultRow(
                     rowId = onFavorite(hit)?.id ?: 0L
                     favorited = true
                 }
-            }.onFailure { toast("favorite failed: ${it.message}") }
+            }.onFailure { toast(failureText("favorite", it)) }
             busy = false
         }
     }

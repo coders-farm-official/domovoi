@@ -207,6 +207,23 @@ _WAKE_RESET_NOISE_SAMPLES = 16_000 * 4
 # the in-memory ring the dashboard reads, so a line looks identical whether
 # you read it over SSH or in the browser.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# The [log] level names a stored config may hold: the dashboard's four
+# (remote_config.LOG_LEVELS) and the other names logging itself takes.
+LOG_LEVEL_NAMES = frozenset({"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "FATAL"})
+
+
+def _start_logging(level: str) -> None:
+    """``logging.basicConfig`` at ``level``, or at INFO when logging refuses
+    the level: a client that stops here at every start never reaches the
+    server again (security review round 7, R7-SATROOT-2)."""
+    try:
+        logging.basicConfig(level=level, format=LOG_FORMAT)
+    except (ValueError, TypeError):
+        # basicConfig adds its handler before it sets the level, so the
+        # handler is in place; only the level is left to set.
+        logging.basicConfig(format=LOG_FORMAT)
+        logging.getLogger().setLevel(logging.INFO)
+        log.warning("logging refused the level %r; logging at INFO", str(level)[:40])
 
 # This process's own recent log output, kept in RAM so the core can pull it
 # over the existing WS instead of someone SSH-ing to a Pi in another room.
@@ -602,21 +619,88 @@ def _safe_wake_slug(raw: object) -> str | None:
     return None
 
 
-def _effective_wake_word(cfg: "Config") -> str:
-    """The wake word this satellite should listen for: the runtime sidecar
-    slug if present (a model pushed from the dashboard), else the configured
-    ``[wake] wake_word``. The openWakeWord prediction dict is keyed by the
-    loaded model's STEM, so this value MUST equal the stem of whatever model
-    `_effective_wake_model_path` loads — both derive from the same sidecar
-    slug. Mirrors `_effective_voice`."""
+def _oww_models_dir() -> Path | None:
+    """Where openWakeWord keeps its own words' models
+    (``<package>/resources/models``, where the installers put them:
+    satellite/pc_install.py, win_install.py, install-pc.sh), found without
+    importing it. None when it isn't installed."""
     try:
-        if WAKE_SIDECAR.is_file():
-            slug = _safe_wake_slug(WAKE_SIDECAR.read_text(encoding="utf-8"))
-            if slug:
-                return slug
+        import importlib.util
+
+        spec = importlib.util.find_spec("openwakeword")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.origin:
+        return None
+    return Path(spec.origin).parent / "resources" / "models"
+
+
+def _stock_wake_model_present(slug: str) -> bool:
+    """Whether openWakeWord's own model for the stock word ``slug`` is on
+    this device (``<slug>_v0.1.onnx`` or any version of it). A device
+    carries only the stock words its installer fetched: a spare PC has
+    hey_jarvis alone (pc_install.OWW_MODELS)."""
+    if slug not in _STOCK_WAKE_WORDS:
+        return False
+    models = _oww_models_dir()
+    if models is None:
+        return False
+    try:
+        return any(p.is_file() for p in models.glob(f"{slug}_v*.onnx")) \
+            or (models / f"{slug}.onnx").is_file()
+    except OSError:
+        return False
+
+
+def _wake_slug_loadable(slug: str) -> bool:
+    """Whether this device can load ``slug``: its ``<slug>.onnx`` is in the
+    cache, or it is one of openWakeWord's own words AND that word's model
+    is on this device. Anything else fails the model load, and with it
+    every start (security review R7F-SAT-1)."""
+    try:
+        if (WAKE_MODELS_DIR / f"{slug}.onnx").is_file():
+            return True
     except (OSError, ValueError):
         pass
-    return cfg.wake_word
+    return _stock_wake_model_present(slug)
+
+
+# Sidecar slugs already reported as unloadable: one warning each per run,
+# not one per hello.
+_WARNED_UNLOADABLE_WAKE: set[str] = set()
+
+
+def _sidecar_wake_slug() -> str | None:
+    """The pushed wake word in WAKE_SIDECAR, when it is one this device can
+    load; None when there is none or it can't (logged once: the configured
+    word is used instead)."""
+    try:
+        if not WAKE_SIDECAR.is_file():
+            return None
+        slug = _safe_wake_slug(WAKE_SIDECAR.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not slug:
+        return None
+    if not _wake_slug_loadable(slug):
+        if slug not in _WARNED_UNLOADABLE_WAKE:
+            _WARNED_UNLOADABLE_WAKE.add(slug)
+            log.warning("wake word %r was pushed, but there is no model for it in %s; "
+                        "listening for the configured wake word instead", slug, WAKE_MODELS_DIR)
+        return None
+    return slug
+
+
+def _effective_wake_word(cfg: "Config") -> str:
+    """The wake word this satellite should listen for: the runtime sidecar
+    slug if present (a model pushed from the dashboard) AND loadable here,
+    else the configured ``[wake] wake_word``. The openWakeWord prediction
+    dict is keyed by the loaded model's STEM, so this value MUST equal the
+    stem of whatever model `_effective_wake_model_path` loads — both derive
+    from `_sidecar_wake_slug`. A pushed word with no model (a model download
+    that failed, an injected frame) falls back to the configured word, so
+    the device still starts (R7F-SAT-1). Mirrors `_effective_voice`."""
+    return _sidecar_wake_slug() or cfg.wake_word
 
 
 def _effective_wake_model_path(cfg: "Config") -> str | None:
@@ -625,16 +709,18 @@ def _effective_wake_model_path(cfg: "Config") -> str | None:
     file exists, else the configured ``[wake] wake_word_model_path``, else
     None (→ openWakeWord loads the named built-in). Returns a str path (the
     openWakeWord loader takes a path string). Mirrors `_effective_voice`'s
-    precedence: a dashboard-pushed model overrides the TOML."""
-    try:
-        if WAKE_SIDECAR.is_file():
-            slug = _safe_wake_slug(WAKE_SIDECAR.read_text(encoding="utf-8"))
-            if slug:
-                model = WAKE_MODELS_DIR / f"{slug}.onnx"
-                if model.is_file():
-                    return str(model)
-    except (OSError, ValueError):
-        pass
+    precedence: a dashboard-pushed model overrides the TOML. A pushed
+    stock word with no file here loads by name (None), never the TOML's
+    file, whose stem is another word."""
+    slug = _sidecar_wake_slug()
+    if slug:
+        model = WAKE_MODELS_DIR / f"{slug}.onnx"
+        try:
+            if model.is_file():
+                return str(model)
+        except (OSError, ValueError):
+            pass
+        return None
     if cfg.wake_word_model_path and cfg.wake_word_model_path.exists():
         return str(cfg.wake_word_model_path)
     return None
@@ -697,7 +783,7 @@ def _effective_wake_words(cfg: "Config") -> list[dict[str, Any]]:
         model = WAKE_MODELS_DIR / f"{extra['slug']}.onnx"
         if model.is_file():
             path: str | None = str(model)
-        elif extra["slug"] in _STOCK_WAKE_WORDS:
+        elif _stock_wake_model_present(extra["slug"]):
             path = None
         else:
             log.warning("wake words: no model for %r in %s yet; not listening for it",
@@ -1244,6 +1330,19 @@ class Config:
                 f"unknown [pc] server_search {server_search!r}. Valid values: "
                 f"{', '.join(pc_engine.SERVER_SEARCH)}."
             )
+        # A level logging does not know made logging.basicConfig raise at
+        # every start, before anything else ran: one unsigned set_config
+        # frame took the room away for good (security review round 7,
+        # R7-SATROOT-2). Every board starts on INFO instead and says so; a
+        # Pi also lists it as ignored, so a dashboard change that would
+        # store such a level is refused (_merge_into_config).
+        log_level = str(logc.get("level", "INFO")).upper()
+        if log_level not in LOG_LEVEL_NAMES:
+            log.warning("config: unknown [log] level %r (valid: %s); using INFO instead",
+                        log_level[:40], ", ".join(remote_config.LOG_LEVELS))
+            if not on_pc:
+                ignored.append("log level setting ignored: not a known level")
+            log_level = "INFO"
         return cls(
             room_id=str(sat.get("room_id", "kitchen")),
             domovoi_url=str(sat.get("domovoi_url", "ws://domovoi.local:6370")),
@@ -1383,7 +1482,7 @@ class Config:
             wifi_degraded_after_disconnect_sec=float(
                 wifi.get("degraded_after_disconnect_sec", 30.0)
             ),
-            log_level=str(logc.get("level", "INFO")).upper(),
+            log_level=log_level,
             # The core may stop this satellite listening as soon as it has
             # heard a whole command ("pause the music"), instead of waiting
             # out silence_timeout. Whatever is said after that is lost —
@@ -2221,6 +2320,40 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._mic_thread = thread
             self._voice_input_started = True
             return True
+
+    def _start_voice_input_at_boot(self) -> None:
+        """:meth:`_start_voice_input` at boot, for a device approved before.
+        A microphone that won't open here stops the client before it
+        connects, so a set_config that named a device this Pi doesn't have
+        (or turned the microphone on in a room without one) was for good:
+        no frame could reach it to undo that (security review round 7). A
+        Pi tries again with the last good copy's ``audio.input_device`` and
+        ``mic.enabled``, then with their defaults, says so, and raises the
+        first failure only when none opens."""
+        try:
+            self._start_voice_input(fatal=True)
+            return
+        except Exception as first:
+            if pc_engine.is_pc(self.cfg):
+                raise
+            path = _LAST_GOOD_ARMED.get("path", CONFIG_PATH)
+            for what, repl, alt in _mic_fallbacks(path):
+                log.error("the microphone would not open with config.toml's settings (%s); "
+                          "trying %s (%s)", first, what, _describe_repair(repl))
+                self.cfg.input_device = alt.input_device
+                self.cfg.mic_enabled = alt.mic_enabled
+                if not self.cfg.mic_enabled:
+                    log.error("running with the microphone off, as %s has it", what)
+                    _add_to_last_good(repl)
+                    return
+                try:
+                    self._start_voice_input(fatal=True)
+                except Exception as e:  # noqa: BLE001 - the next one, or the first error
+                    log.error("the microphone would not open with %s either: %s", what, e)
+                    continue
+                _add_to_last_good(repl)
+                return
+            raise first
 
     def _close_voice_gate(self) -> None:
         """Take the microphone away now, and keep it away until the core
@@ -3321,17 +3454,90 @@ class Satellite(pc_engine.SpareDeviceEngine):
     def _music_holds_ring(self) -> bool:
         """Whether the ring at rest should show music: a stream playing, or
         one this satellite is still trying to play (`_music_run` lives
-        through `_supervise_music`'s retry gap, when no mpg123 runs). The
-        room player counts while its output is open — which, briefly, also
-        covers a spoken answer; the next hand-back settles it. False when
-        it can't tell."""
+        through `_supervise_music`'s retry gap, when no mpg123 runs), or
+        the room player's music (`RoomPlayer.music_playing`: audio queued
+        past the end of any spoken sound, so an answer alone on the synced
+        playout is not music; while one still plays it can't tell, and
+        `_settle_ring` asks again once it has ended). Before the room
+        player can tell (a fresh connection), its output being open
+        counts. False when it can't tell."""
         try:
             with self._music_lock:
                 if self._music_run is not None:
                     return True
-            return self._is_music_playing()
+                if self._music_proc is not None and self._music_proc.poll() is None:
+                    return True
+            rp = getattr(self, "_room_player", None)
+            if rp is None:
+                return False
+            music = rp.music_playing() if hasattr(rp, "music_playing") else None
+            return bool(rp.playing) if music is None else bool(music)
         except Exception:  # noqa: BLE001 — a ring decision, never fatal
             return False
+
+    def _ring_at_rest(self) -> str:
+        """The ring's resting state now: "music" while the music holds the
+        ring (`_music_holds_ring`), "idle" otherwise."""
+        return "music" if self._music_holds_ring() else "idle"
+
+    #: How often the ring's re-check polls for the room's spoken answer to
+    #: end, how long after it ends it looks, and the most it waits.
+    RING_RECHECK_POLL_SEC = 0.1
+    RING_RECHECK_SETTLE_SEC = 0.2
+    RING_RECHECK_MAX_SEC = 180.0
+
+    def _settle_ring(self) -> None:
+        """End of a turn (a reply played out, an answer with no speech, an
+        error, a turn given up on): back to the resting state, unless the
+        next capture already shows "listening". Every end-of-turn path goes
+        through here: going straight to "idle" turned the ring off over the
+        room's music after "what time is it" said over it (SAT-21).
+
+        An answer on the room's synced playout is often still playing when
+        its turn ends (the core streams it faster than it plays), and music
+        under it can't be told from the answer until the answer is over:
+        the ring is looked at again then (`_recheck_ring_after_room_speech`)."""
+        self._leds.set_state_unless("listening", self._ring_at_rest())
+        self._recheck_ring_after_room_speech()
+
+    def _rest_ring(self) -> None:
+        """`_settle_ring` for a path that owns the ring outright (the mic
+        thread giving up on a follow-up, a call or a chat ending): the
+        resting state even over "listening"."""
+        self._leds.set_state(self._ring_at_rest())
+        self._recheck_ring_after_room_speech()
+
+    def _recheck_ring_after_room_speech(self) -> None:
+        """While the room's synced playout is speaking, wait for it to end
+        and then match the resting ring (idle or music) to the room's
+        player. Only the resting states are touched, so a turn begun
+        meanwhile keeps its ring; a newer end of turn replaces this wait."""
+        rp = getattr(self, "_room_player", None)
+        if rp is None or not self._room_speech_playing():
+            return
+        gen = self._ring_recheck_gen = getattr(self, "_ring_recheck_gen", 0) + 1
+
+        def wait() -> None:
+            deadline = time.monotonic() + self.RING_RECHECK_MAX_SEC
+            while self._room_speech_playing():
+                if (self.shutdown_event.wait(self.RING_RECHECK_POLL_SEC)
+                        or self._ring_recheck_gen != gen
+                        or time.monotonic() > deadline):
+                    return
+            if self.shutdown_event.wait(self.RING_RECHECK_SETTLE_SEC):
+                return
+            if self._ring_recheck_gen == gen:
+                self._match_resting_ring()
+
+        threading.Thread(target=wait, daemon=True, name="ring-recheck").start()
+
+    def _match_resting_ring(self) -> None:
+        """A resting ring (idle or music) matched to the player; any other
+        state is left to its owner."""
+        if self._music_holds_ring():
+            self._leds.set_state_if("idle", "music")
+        else:
+            self._leds.set_state_if("music", "idle")
 
     def _repaint_ring(self) -> None:
         """Repaint the ring when it is handed back (a session accepted, the
@@ -3342,10 +3548,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         room stayed dark while its music played. Only the resting states
         (idle, music) are judged; anything else (a call, a turn) is left to
         its owner."""
-        if self._music_holds_ring():
-            self._leds.set_state_if("idle", "music")
-        else:
-            self._leds.set_state_if("music", "idle")
+        self._match_resting_ring()
         self._leds.resync()
 
     def _is_music_playing(self) -> bool:
@@ -3832,7 +4035,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 if pending == "listening":
                     self._leds.set_state("listening")
                 else:
-                    self._leds.set_state_unless("listening", "idle")
+                    self._settle_ring()
                 self.response_done.set()
 
         def open_stream(src_sr: int) -> bool:
@@ -6141,7 +6344,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         finally:
             # Drop back to the appropriate idle state — _wait_for_wake
             # caller will set "listening" again on the next attempt.
-            self._leds.set_state_unless("listening", "idle")
+            self._settle_ring()
 
     def _deferred_pi_action(self, action: str, arg: str | None = None) -> None:
         """Wait for TTS playback to drain, then run the requested
@@ -6186,7 +6389,24 @@ class Satellite(pc_engine.SpareDeviceEngine):
         The http_base is derived from our own live WS URL exactly as
         `_sync_sounds` does — the upgrade frame carries PATHS, never absolute
         URLs. Every filesystem op is OSError-guarded so a sidecar write hiccup
-        can't crash the worker mid-upgrade."""
+        can't crash the worker mid-upgrade.
+
+        Refused on a device that holds no server fingerprint (round 7
+        R7-SAT-4): its code and payload lists would come unsigned from
+        whoever answers at the server's address, on a frame anyone on the
+        socket can send. A device pins the first server identity it meets
+        before it opens a socket (``_verify_server_identity``), so this only
+        stops a device whose every identity check was stripped or failed;
+        writing ``server_fingerprint`` into config.toml
+        (satellite/PROVISIONING.md) lets it upgrade again."""
+        if not _upgrade_is_pinned(self.cfg):
+            log.error(
+                "upgrade: refused. This device holds no server fingerprint, so "
+                "nothing proves the new code comes from your Domovoi server. It "
+                "records one the next time the server proves its identity, or "
+                "write server_fingerprint into config.toml (satellite/PROVISIONING.md)"
+            )
+            return
         http_base = sound_sync.http_base_from_ws(self.cfg.domovoi_url)
         expected_sha = payload.get("expected_sha")
         timeout = float(payload.get("reconnect_timeout_sec", 90))
@@ -6469,6 +6689,37 @@ class Satellite(pc_engine.SpareDeviceEngine):
     # ── Wake / capture / barge state machine ──────────────────────────
 
     def _load_wake_model(self):  # -> openwakeword.model.Model
+        """The wake model for this room's words. When a word pushed from the
+        dashboard (the sidecar) fails to load, for any reason, the push is
+        dropped and the configured word is loaded instead, once, with a
+        warning: a pushed word must never stop the room at every start
+        (R7F-SAT-1). A configured word that fails still fails."""
+        try:
+            return self._load_wake_words_model()
+        except Exception as e:  # noqa: BLE001 - any load failure of a pushed word
+            pushed = _sidecar_wake_slug()
+            try:
+                extras = WAKE_WORDS_SIDECAR.is_file()
+            except OSError:
+                extras = False
+            if (not pushed or pushed == self.cfg.wake_word) and not extras:
+                raise
+            # A pushed main word, or a pushed extra word whose model is
+            # there but broken (the main word unchanged): either way the
+            # pushed words go, and the configured word loads alone.
+            log.warning("wake words pushed to this room (%s) failed to load (%s); dropping "
+                        "them and listening for the configured wake word %r alone",
+                        ", ".join(repr(w) for w in ([pushed] if pushed else []) + (
+                            ["the extra words"] if extras else [])), e,
+                        self.cfg.wake_word)
+            for side in (WAKE_SIDECAR, WAKE_WORDS_SIDECAR):
+                try:
+                    side.unlink(missing_ok=True)
+                except OSError as err:
+                    log.warning("wake word: couldn't remove %s: %s", side, err)
+            return self._load_wake_words_model()
+
+    def _load_wake_words_model(self):  # -> openwakeword.model.Model
         from openwakeword.model import Model as WakeWordModel
 
         # Resolve the EFFECTIVE wake words + models, honoring the runtime
@@ -7242,7 +7493,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             capture_dbfs, self.cfg.noise_gate_dbfs,
                         ),
                     )
-                    self._leds.set_state("idle")
+                    self._rest_ring()
                     return False
         if self.shutdown_event.is_set():
             exit_reason = "shutdown"
@@ -7379,7 +7630,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 "at the source, returning to wake-word listen without "
                 "waiting for a reply"
             )
-            self._leds.set_state("idle")
+            self._rest_ring()
         return delivered
 
     # ── The reply deadline ([listen] response_deadline_sec) ──────────────
@@ -7517,7 +7768,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         else:
             self._leds.set_state("error")
             self.shutdown_event.wait(REPLY_DEADLINE_ERROR_HOLD_SEC)
-        self._leds.set_state_unless("listening", "idle")
+        self._settle_ring()
         self.response_done.set()
         # Whatever the mic heard meanwhile (the clip's own sound most of
         # all) must not prime the wake word.
@@ -7866,7 +8117,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # the ALSA card once the queue empties (the chime + any sub-100 ms
         # relay tail). The server sends a fresh music_start after this if
         # the room had music suppressed, so we don't resume it here.
-        self._leds.set_state("idle")
+        self._rest_ring()
 
     # ── Conversational chat mode (Feature #8) ─────────────────────────────
 
@@ -7940,7 +8191,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             return
         log.info("conversational chat mode ended (reason=%s)", payload.get("reason"))
         self.chat_active.clear()
-        self._leds.set_state("idle")
+        self._rest_ring()
 
     def _chat_loop(self, oww) -> None:
         """Mic-thread loop for a conversational chat session (Feature #8).
@@ -8317,6 +8568,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
         if not slug:
             log.warning("set_wake_word: no slug provided; ignoring")
             return
+        # Pull the matching <slug>.onnx into the cache FIRST, and keep the
+        # word only when this device can load it (R7F-SAT-1): a word with no
+        # model saved as the room's main word failed the model load at
+        # every start, so one push (an injected frame, or a real one whose
+        # model download failed) took the room off the house for good.
+        self._sync_wake_models()
+        if not _wake_slug_loadable(slug.strip()):
+            log.warning("set_wake_word: no model for %r in %s (the download failed, or the "
+                        "house has none); keeping the current wake word", slug, WAKE_MODELS_DIR)
+            return
         value = None
         if threshold is not None:
             value = _wake_threshold_value(threshold)
@@ -8357,10 +8618,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             "%s kept in %s instead", value, WAKE_THRESHOLD_SIDECAR)
             except OSError as e:
                 log.warning("set_wake_word: could not keep threshold %s: %s", value, e)
-        # Pull the matching <slug>.onnx into the cache BEFORE restarting, so
-        # the freshly-booted process finds it and doesn't fall back to the
-        # config wake word (which would silently never fire on this slug).
-        self._sync_wake_models()
+        # The model was mirrored above, before anything was written, so the
+        # freshly-booted process finds it.
         self._restart_service()
 
     def _sync_wake_models(self) -> None:
@@ -8504,7 +8763,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                          self._owner_claim)
                 self._owner_claim = None
                 self._pre_wake_dbfs = None
-                self._leds.set_state("idle")
+                self._rest_ring()
                 continue
             self._begin_utterance("wake_word")
             prefix: list[bytes] = []
@@ -9026,7 +9285,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 else:
                     # If the mic thread already moved us to "listening" via
                     # barge-in, don't downgrade — the next capture is in progress.
-                    self._leds.set_state_unless("listening", "idle")
+                    self._settle_ring()
                 self.response_done.set()
             # Pi-local side-effect requested by the server (e.g.
             # WifiHandler asked us to reassociate after speaking
@@ -9276,14 +9535,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # response_end that's never coming. Mirror what response_end
             # does: drain the playback queue, clear playback state, set
             # response_done so `_await_response_with_barge` returns, and
-            # park the LED in "idle" rather than leaving it red. The LED
+            # park the LED at rest (idle, or music while it plays) rather
+            # than leaving it red. The LED
             # transition lets the next wake-word capture flip it back to
             # "listening" cleanly.
             self.stop_playback.set()
             self._drain_playback_q()
             self.playback_active.clear()
             self._post_playback_state = None
-            self._leds.set_state_unless("listening", "idle")
+            self._settle_ring()
             self.response_done.set()
         elif t == "upgrade":
             # The server asked this satellite to self-upgrade (Feature 10):
@@ -9794,7 +10054,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # the deferred handoff exists to prevent.
         armed_here = not self._ring_handoff_pending
         self._ring_handoff_pending = True
-        if self._start_voice_input(fatal=False):
+        started = self._start_voice_input(fatal=False)
+        # The server accepted this device and the microphone is open (or
+        # off by config): this run proved its config, which becomes the
+        # last good copy now, not at load (security review round 7).
+        if self.fatal_error is None:
+            _commit_last_good()
+        if started:
             log.info(
                 "session accepted — microphone open, wake word arming "
                 "(the ring stays on the setup colour until it is)"
@@ -10134,7 +10400,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 "capture not started; TTS, announce, and music remain active"
             )
         elif _was_ever_approved():
-            self._start_voice_input(fatal=True)
+            self._start_voice_input_at_boot()
         else:
             log.info(
                 "microphone held shut until this satellite is approved on "
@@ -11116,6 +11382,13 @@ def _pinned_fingerprint(cfg: "Config") -> tuple[str | None, str]:
     return server_identity.pinned_fingerprint(getattr(cfg, "server_fingerprint", ""))
 
 
+def _upgrade_is_pinned(cfg: "Config") -> bool:
+    """Whether a self-upgrade may run: the device holds a server fingerprint
+    (root-owned image pin, config.toml, or the one recorded on first
+    contact), so the code and payload lists must come signed by it."""
+    return bool(_pinned_fingerprint(cfg)[0])
+
+
 def _verify_server_identity(cfg: "Config", *, opener=None) -> bool:
     """Make the server prove it is ours before we talk to it.
 
@@ -11270,6 +11543,304 @@ def _names_a_pc_profile(config_path: Path) -> bool:
     except (ValueError, AttributeError):
         return any(re.search(rf"(?m)^\s*profile\s*=\s*[\"']{re.escape(name)}[\"']", text)
                    for name in engine_platform.PC_PROFILES)
+
+
+# ─── a Pi's config that doesn't load (security review round 7) ───────────
+#
+# A Pi has no keyboard and no SSH, so a config.toml it can't load, or one
+# holding a value it can't use, must not stop it at every start: one
+# unsigned set_config frame with an unknown log level did exactly that
+# (R7-SATROOT-2), and a file written before the frame checks existed is
+# still on disk. The client keeps a copy of the last config a run proved
+# (config.toml.good, beside it; written at the first `ready` with the
+# microphone open, see _commit_last_good). When a dashboard setting is broken
+# (refused or ignored by the loader), ONLY that setting is replaced, by the
+# copy's value or else its default; every other setting stays as
+# config.toml has it, so a later dashboard change is never undone, and the
+# repaired config becomes the new copy. The copy is used whole only when
+# that doesn't load. config.toml itself is left as it is: the log says
+# what was replaced, and a dashboard save of the broken setting writes a
+# good value over it.
+
+def _last_good_path(config_path: Path) -> Path:
+    return Path(config_path).with_name(Path(config_path).name + ".good")
+
+
+def _read_toml(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _settings_present(doc: dict[str, Any]) -> list[str]:
+    return sorted(k for k in remote_config.SETTABLE
+                  if isinstance(doc.get(k.partition(".")[0]), dict)
+                  and k.partition(".")[2] in doc[k.partition(".")[0]])
+
+
+_MISSING = object()
+
+
+def _value_of(doc: dict[str, Any] | None, dotted: str) -> Any:
+    section, _, key = dotted.partition(".")
+    sec = doc.get(section) if isinstance(doc, dict) else None
+    return sec.get(key, _MISSING) if isinstance(sec, dict) else _MISSING
+
+
+def _setting_ok(doc: dict[str, Any], dotted: str) -> bool:
+    """Whether the setting ``dotted`` of ``doc`` loads on its own, on this
+    board's profile, and is used as it is: one the loader refuses (an
+    unknown ack mode) or ignores (a mixer card it can't use, an unknown
+    log level) is a broken setting."""
+    section, _, key = dotted.partition(".")
+    device = doc.get("device") if isinstance(doc.get("device"), dict) else {}
+    alone: dict[str, Any] = {"device": dict(device)}
+    alone.setdefault(section, {})[key] = _value_of(doc, dotted)
+    try:
+        return not Config.from_toml(alone).settings_ignored
+    except Exception:  # noqa: BLE001 - any refusal makes it a broken setting
+        return False
+
+
+def _broken_settings(doc: dict[str, Any]) -> list[str]:
+    """The dashboard settings in ``doc`` that are broken on their own."""
+    return [k for k in _settings_present(doc) if not _setting_ok(doc, k)]
+
+
+def _replacements(good: dict[str, Any] | None, keys: list[str]) -> dict[str, Any]:
+    """For each broken setting, the last good copy's value when it has a
+    usable one, else ``_MISSING`` (the default)."""
+    out: dict[str, Any] = {}
+    for key in keys:
+        value = _value_of(good, key)
+        usable = (value is not _MISSING and isinstance(value, (bool, int, float, str))
+                  and _setting_ok(good, key))
+        out[key] = value if usable else _MISSING
+    return out
+
+
+def _with_replacements(doc: dict[str, Any], repl: dict[str, Any]) -> dict[str, Any]:
+    """``doc`` with each setting in ``repl`` set to its value, or removed
+    (its default) for ``_MISSING``. Every other setting is kept as it is."""
+    out = {name: dict(sec) if isinstance(sec, dict) else sec for name, sec in doc.items()}
+    for dotted, value in repl.items():
+        section, _, key = dotted.partition(".")
+        sec = out.get(section)
+        if not isinstance(sec, dict):
+            continue
+        if value is _MISSING:
+            sec.pop(key, None)
+        else:
+            sec[key] = value
+    return out
+
+
+_SECTION_LINE = re.compile(r"^\s*\[([^\]]+)\]\s*\Z")
+
+
+def _text_with_replacements(text: str, repl: dict[str, Any]) -> str:
+    """``text`` (a config.toml) with the same replacements as
+    :func:`_with_replacements`, comments and every other line kept: a value
+    is rewritten in place (config_writer), a default is the key's line
+    left out."""
+    from satellite import config_writer
+
+    values = {k: v for k, v in repl.items() if v is not _MISSING}
+    if values:
+        text = config_writer.apply_changes(text, values)
+    drop = {tuple(k.partition(".")[::2]) for k, v in repl.items() if v is _MISSING}
+    if not drop:
+        return text
+    kept: list[str] = []
+    section = None
+    for line in text.split("\n"):
+        m = _SECTION_LINE.match(line)
+        if m:
+            section = m.group(1).strip()
+        elif section is not None and any(
+                s == section and re.match(rf"\s*{re.escape(k)}\s*=", line) for s, k in drop):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _repaired(doc: dict[str, Any], good: dict[str, Any] | None,
+              broken: list[str]) -> "tuple[Config, dict[str, Any]] | None":
+    """``doc`` with only its broken settings replaced (from the last good
+    copy, else their defaults), loaded; every other setting stays as
+    config.toml has it. ``(config, replacements)``, or None when it doesn't
+    load."""
+    repl = _replacements(good, broken)
+    try:
+        cfg = Config.from_toml(_with_replacements(doc, repl))
+    except Exception:  # noqa: BLE001 - not repairable this way
+        return None
+    return cfg, repl
+
+
+def _describe_repair(repl: dict[str, Any]) -> str:
+    return ", ".join(f"{k} ({'the default' if v is _MISSING else 'the last good value'})"
+                     for k, v in sorted(repl.items()))
+
+
+#: What a whole last good copy never brings back: which server this room
+#: talks to and which room it is. config.toml's own values stand.
+_IDENTITY_KEYS = ("satellite.domovoi_url", "satellite.server_fingerprint",
+                  "satellite.room_id", "satellite.room_name")
+
+
+def _survive_bad_config(config_path: Path,
+                        error: Exception) -> "tuple[Config, dict[str, Any] | None]":
+    """The config a Pi runs on when ``config_path`` doesn't load: first
+    only its broken settings replaced (from the last good copy, else their
+    defaults), every other setting as the file has it; failing that, the
+    last good copy whole, but with config.toml's server and room. Returns
+    ``(config, replacements)``; the replacements are None for the whole
+    copy (the file stays broken, so it never becomes the copy). Raises
+    ``error`` when nothing loads."""
+    doc = _read_toml(config_path)
+    good = _read_toml(_last_good_path(config_path))
+    if doc is not None:
+        broken = _broken_settings(doc)
+        fixed = _repaired(doc, good, broken) if broken else None
+        if fixed is not None:
+            log.error("config: %s doesn't load (%s); running on it with %s, and leaving the "
+                      "file as it is", config_path, error, _describe_repair(fixed[1]))
+            return fixed
+    if good is not None:
+        candidates = []
+        if doc is not None:
+            keep = {k: _value_of(doc, k) for k in _IDENTITY_KEYS}
+            candidates.append(_with_replacements(good, keep))
+        candidates.append(good)
+        for candidate in candidates:
+            try:
+                cfg = Config.from_toml(candidate)
+            except Exception:  # noqa: BLE001 - try the next; nothing left raises below
+                continue
+            log.error("config: %s doesn't load (%s); running on the last good config, and "
+                      "leaving the file as it is", config_path, error)
+            return cfg, None
+    raise error
+
+
+def _prefer_last_good(config_path: Path,
+                      cfg: "Config") -> "tuple[Config, dict[str, Any]]":
+    """A Pi config that loaded. A setting ignored (a value it can't use):
+    only the broken settings are replaced, from the last good copy, else
+    their defaults; every other setting, a dashboard change since the copy
+    included, stays as config.toml has it. Returns ``(config,
+    replacements)``."""
+    if not cfg.settings_ignored:
+        return cfg, {}
+    doc = _read_toml(config_path)
+    if doc is None:
+        return cfg, {}
+    broken = _broken_settings(doc)
+    if not broken:
+        return cfg, {}
+    fixed = _repaired(doc, _read_toml(_last_good_path(config_path)), broken)
+    if fixed is None:
+        return cfg, {}
+    log.error("config: %s holds settings this room can't use (%s); running with %s",
+              config_path, "; ".join(cfg.settings_ignored), _describe_repair(fixed[1]))
+    return fixed
+
+
+# ─── when a config becomes the last good copy ─────────────────────────────
+#
+# Not at load: a config can load cleanly and still keep the room off the
+# network, a microphone that doesn't exist above all (the stream fails to
+# open at every boot, before the client connects, so no frame can undo it;
+# security review round 7). The copy is written once this process has had
+# its first `ready` from the server with the microphone open: a run that
+# proved itself. What it holds is config.toml as the client ran it, with
+# the replacements made at load and at the microphone's fallback.
+
+_LAST_GOOD_ARMED: dict[str, Any] = {}
+
+
+def _arm_last_good(config_path: Path, repl: dict[str, Any] | None) -> None:
+    """What :func:`_commit_last_good` writes once the run proves itself:
+    ``config_path`` with ``repl`` applied. None: nothing (the file is
+    broken and the run is on the whole last good copy)."""
+    _LAST_GOOD_ARMED.clear()
+    if repl is not None:
+        _LAST_GOOD_ARMED.update(path=Path(config_path), repl=dict(repl))
+
+
+def _add_to_last_good(repl: dict[str, Any]) -> None:
+    """Replacements made after load (the microphone's fallback)."""
+    if _LAST_GOOD_ARMED:
+        _LAST_GOOD_ARMED["repl"].update(repl)
+
+
+def _commit_last_good() -> bool:
+    """Write the armed copy, once, when it loads with nothing ignored. True
+    when it was written (or already the same)."""
+    if not _LAST_GOOD_ARMED:
+        return False
+    path, repl = _LAST_GOOD_ARMED["path"], _LAST_GOOD_ARMED["repl"]
+    _LAST_GOOD_ARMED.clear()
+    try:
+        text = _text_with_replacements(path.read_text(encoding="utf-8"), repl)
+        if Config.from_toml(tomllib.loads(text)).settings_ignored:
+            return False
+    except Exception as e:  # noqa: BLE001 - the copy is best-effort
+        log.debug("not keeping the config as the last good one: %s", e)
+        return False
+    return _save_last_good(path, text.encode("utf-8"))
+
+
+def _mic_fallbacks(config_path: Path) -> "list[tuple[str, dict[str, Any], Config]]":
+    """What to open the microphone with when config.toml's settings for it
+    fail at boot: the last good copy's ``audio.input_device`` and
+    ``mic.enabled``, then their defaults. ``(what, replacements, config)``
+    for each that loads and differs from the file."""
+    doc = _read_toml(config_path)
+    if doc is None:
+        return []
+    good = _read_toml(_last_good_path(config_path))
+    keys = ["audio.input_device", "mic.enabled"]
+    out: list[tuple[str, dict[str, Any], Config]] = []
+    tries = []
+    if good is not None:
+        tries.append(("the last good config's microphone", _replacements(good, keys)))
+    tries.append(("the default microphone", {k: _MISSING for k in keys}))
+    for what, repl in tries:
+        if all(_value_of(doc, k) == v for k, v in repl.items()):
+            continue        # what already failed
+        try:
+            cfg = Config.from_toml(_with_replacements(doc, repl))
+        except Exception:  # noqa: BLE001 - not this one
+            continue
+        out.append((what, repl, cfg))
+    return out
+
+
+def _save_last_good(config_path: Path, data: bytes | None = None) -> bool:
+    """Keep ``data`` (default: the file at ``config_path``) as the last good
+    copy beside it, when they differ. Best-effort: the room runs either
+    way. True when the copy holds it."""
+    path = Path(config_path)
+    good = _last_good_path(path)
+    try:
+        if data is None:
+            data = path.read_bytes()
+        try:
+            if good.read_bytes() == data:
+                return True
+        except OSError:
+            pass
+        tmp = good.with_name(good.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, good)
+    except OSError as e:
+        log.debug("could not keep the last good config: %s", e)
+        return False
+    return True
 
 
 def _adopt_located(cfg: "Config", config_path: Path, found: Any, is_auto: bool) -> None:
@@ -11692,21 +12263,32 @@ def main(argv: list[str] | None = None) -> int:
         # A spare computer whose settings don't load stays stopped (exit 78:
         # its unit does not restart it every few seconds, a Windows one's
         # supervisor leaves it stopped and keeps this line for the tray's
-        # notification) and says why to its tray and CLI. A Pi raises as it
-        # always did; a Pi has no load-time refusal of its own settings left
-        # that it can't fall back from.
+        # notification) and says why to its tray and CLI. A Pi has no
+        # keyboard and no SSH: it runs on its last good config, or on the
+        # defaults of the settings that broke it (_survive_bad_config), and
+        # raises only when neither loads.
         if not _names_a_pc_profile(args.config):
-            raise
-        reason = f"its settings in {args.config} don't load: {e}"
-        print(f"domovoi-satellite: not starting: {reason}", file=sys.stderr)
-        not_started.note(reason)
-        return engine_platform.EXIT_UNPINNED
+            cfg, repl = _survive_bad_config(args.config, e)
+            _arm_last_good(args.config, repl)
+        else:
+            reason = f"its settings in {args.config} don't load: {e}"
+            print(f"domovoi-satellite: not starting: {reason}", file=sys.stderr)
+            not_started.note(reason)
+            return engine_platform.EXIT_UNPINNED
+    else:
+        if cfg.device.name not in engine_platform.PC_PROFILES:
+            # Becomes the last good copy only once this run proves itself
+            # (the first `ready` with the microphone open).
+            cfg, repl = _prefer_last_good(args.config, cfg)
+            _arm_last_good(args.config, repl)
+        else:
+            _arm_last_good(args.config, None)
     if args.input_device is not None:
         cfg.input_device = args.input_device
     if args.output_device is not None:
         cfg.output_device = args.output_device
 
-    logging.basicConfig(level=cfg.log_level, format=LOG_FORMAT)
+    _start_logging(cfg.log_level)
     # An enrolled spare computer never trusts the first server that
     # answers: no pinned identity, no satellite. Its unit does not restart
     # it for this exit code (RestartPreventExitStatus).

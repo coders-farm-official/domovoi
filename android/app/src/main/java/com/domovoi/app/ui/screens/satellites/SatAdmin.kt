@@ -36,8 +36,16 @@ import kotlinx.serialization.json.put
 fun roomAdminHeld(state: AdminSession.State, shared: Boolean): Boolean =
     !shared && state !is AdminSession.State.SignedOut
 
-/** What the device declared (S0): a Pi sends no list, so everything. */
-fun satCan(s: Satellite, ability: String): Boolean = s.supports?.contains(ability) ?: true
+/** What the device declared (S0), from ITS OWN hello (satDeviceRow): a Pi
+ *  sends no list, so everything; a phone room with no list, nothing. */
+fun satCan(s: Satellite, ability: String): Boolean = s.supports?.contains(ability) ?: (s.board !in PHONE_ROOM_BOARDS)
+
+/** The boards of a phone or tablet as a room: it restarts and updates
+ *  itself and keeps its settings on the phone, so one that says nothing of
+ *  what it supports (`supports` null, a second satellite with no row of
+ *  its own) is NOT offered Restart, Upgrade or remote settings: the server
+ *  refuses them (core-0190). */
+val PHONE_ROOM_BOARDS: Set<String> = setOf("android_room", "ios_room")
 
 object RoomAdminWords {
     /** The maintenance line, signed out (not on a shared screen). */
@@ -58,30 +66,34 @@ object RoomAdminWords {
         "These can take the room offline (a wrong audio device, LED or mic-gain value leaves it without a mic or " +
             "sound until its config is fixed on the device), so they are changed from the dashboard on a computer."
 
-    const val RESTART = "Restart room"
-    const val UPGRADE = "Upgrade room"
+    // 1.5.0: a room's satellites each have their own (satellites.jsx SatMaintenance).
+    const val RESTART = "Restart satellite"
+    const val UPGRADE = "Upgrade satellite"
     const val UPGRADING = "Upgrading…"
     const val SAVE = "Save and restart"
     const val SAVING = "Saving…"
     const val CANCEL = "cancel"
     const val UNDO = "undo changes"
 
-    /** The dashboard's confirm, word for word (satellites.jsx restartSat). */
-    fun restartConfirm(room: String): String =
-        "Restart the $room room? It'll drop offline for a few seconds while the service bounces."
+    /** The dashboard's confirm, word for word (satellites.jsx SatMaintenance
+     *  restartSat); [who] is the satellite's name, else its id. */
+    fun restartConfirm(who: String): String =
+        "Restart $who? It'll drop offline for a few seconds while the service bounces."
 
-    /** The dashboard's confirm, word for word (satellites.jsx upgradeSat). */
-    fun upgradeConfirm(room: String, coreSha: String?): String =
-        "Upgrade the $room room to ${coreSha ?: "the latest domovoi code"}?\n\n" +
+    /** The dashboard's confirm, word for word (satellites.jsx SatMaintenance upgradeSat). */
+    fun upgradeConfirm(who: String, coreSha: String?): String =
+        "Upgrade $who to ${coreSha ?: "the latest domovoi code"}?\n\n" +
             "It pulls the new room software from the Domovoi server, backs up its current " +
             "tree, and restarts — dropping offline for a few seconds. If the new code won't " +
             "start, it rolls back automatically.\n\n" +
             "Some updates finish at the next boot: if the Health section of its Settings tab then says " +
             "\"reboot needed\", unplug it for a few seconds and plug it back in."
 
-    /** The dashboard's confirm, word for word (satellites.jsx RoomSettingsBody). */
-    fun saveConfirm(room: String): String =
-        "Save and restart the $room room? It'll drop offline for a few seconds while it applies the change."
+    /** Before a satellite's settings are saved (1.5.0: the settings are one
+     *  satellite's, not the room's, so it is named as itself: [who] is its
+     *  name, never "the <id> room"). */
+    fun saveConfirm(who: String): String =
+        "Save and restart $who? It'll drop offline for a few seconds while it applies the change."
 
     fun offline(room: String) = "$room is offline"
     fun upgradingAlready(room: String) = "$room is upgrading — it restarts itself when the new code is in"

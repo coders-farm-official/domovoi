@@ -670,8 +670,9 @@ final class RoomsModelTests: XCTestCase {
         model.announce(to: model.rooms[0])
         await settleUntil({ model.toast != nil }, "the failure")
         let said = model.takeToast() ?? ""
-        XCTAssertTrue(said.hasPrefix("announce failed: "), said)
+        // The house's sentence alone (core-0090).
         XCTAssertTrue(said.contains("that room is not connected"), said)
+        XCTAssertFalse(said.contains("503"), said)
         XCTAssertNil(model.reads(for: "kitchen").busy, "and the control is offered again")
         XCTAssertEqual("hello", model.reads(for: "kitchen").announceDraft, "the words are not thrown away")
     }
@@ -775,7 +776,9 @@ final class RoomsModelTests: XCTestCase {
         await loaded(model)
         model.volumeNudged(model.rooms[0], by: -5)
         await settleUntil({ model.toast != nil }, "the failure")
-        XCTAssertTrue((model.takeToast() ?? "").hasPrefix("volume failed: "))
+        let said = model.takeToast() ?? ""
+        XCTAssertFalse(said.isEmpty)
+        XCTAssertFalse(said.contains("500"), "never the status (core-0090): \(said)")
         XCTAssertFalse(
             model.reads(for: "kitchen").volumeDirty,
             "a drag that failed must not leave the slider on a level the room never took"
@@ -803,9 +806,9 @@ final class RoomsModelTests: XCTestCase {
         model.setTimerScope(kitchen, on: false)
         XCTAssertFalse(reads.timerScopeOn(kitchen))
         await settleUntil({ model.toast != nil }, "the refused PUT")
-        XCTAssertTrue(
-            (model.takeToast() ?? "").hasPrefix("change timer announcements failed: "),
-            "and it says what the house said"
+        XCTAssertFalse(
+            (model.takeToast() ?? "").contains("403"),
+            "and it says what the house said, never the status"
         )
         XCTAssertTrue(reads.timerScopeOn(kitchen), "rolled back to the position it was in")
     }
@@ -951,6 +954,29 @@ final class RoomsModelTests: XCTestCase {
         await settleUntil({ model.toast != nil }, "the DELETE")
         await everythingLands()
         XCTAssertEqual(1, house.wrote(to: "/api/satellites/kitchen/timers/1").count)
+    }
+
+    /// A timer read from one house is cancelled only there: after a switch
+    /// that nothing has re-read yet, the tap sends no DELETE to the new
+    /// house (whose `#1` is a different timer), and the double-tap guard is
+    /// released when the epoch says so (gap left beside Home's onlyTo).
+    func testATimerIsCancelledOnlyAtTheHouseItWasReadFrom() async {
+        let house = House()
+        let (model, _, _, store) = rig(house: house)
+        await loaded(model)
+        model.open("kitchen")
+        model.select(.timers)
+        await settleUntil({ model.openReads?.timers.data?.isEmpty == false }, "the timers read")
+        let timer = (model.openReads?.timers.data ?? [])[0]
+        let before = StubURLProtocol.recorded.count
+
+        store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(store.setServerURL(otherServer))
+        model.cancelTimer(model.rooms[0], timer)
+        await everythingLands()
+        let deletes = StubURLProtocol.recorded.dropFirst(before).filter { $0.httpMethod == "DELETE" }
+        XCTAssertEqual([], deletes.map { $0.url?.absoluteString ?? "" }, "the old house's timer id went to the new house")
+        XCTAssertEqual(0, house.wrote(to: "/api/satellites/kitchen/timers/\(timer.id)").count)
     }
 
     // MARK: - drop in
@@ -1346,6 +1372,23 @@ final class RoomsModelTests: XCTestCase {
     /// pending turn that has landed by then is the new house's to poll, so a
     /// poll keyed to the new house starts, with its own fresh three seconds,
     /// instead of nothing polling until some other list happens to arrive.
+    /// "Upgrade all" is kept per house and room (core-0190 #2): another
+    /// house's `kitchen` is another run, and moving house drops the old one.
+    func testUpgradeAllIsKeyedByHouseAndRoom() async {
+        let (model, _, _, store) = rig()
+        let here = model.upgradeAll(for: "kitchen")
+        XCTAssertTrue(here === model.upgradeAll(for: "kitchen"), "one run per house and room")
+        XCTAssertFalse(here === model.upgradeAll(for: "office"))
+        XCTAssertFalse(model.upgradeAllRunning("kitchen"))
+
+        store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(store.setServerURL(otherServer))
+        let there = model.upgradeAll(for: "kitchen")
+        XCTAssertFalse(here === there, "another house's kitchen is another run")
+        model.serverChanged()
+        XCTAssertFalse(there === model.upgradeAll(for: "kitchen"), "moving house drops the runs held")
+    }
+
     func testAPollTickInAnotherHouseReadsNothingAndStartsOverThere() async {
         let house = House()
         house.conversations.set(Self.pendingTurn)

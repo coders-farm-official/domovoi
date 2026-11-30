@@ -115,7 +115,7 @@
           "auth"
         ],
         "summary": "Auth Resume",
-        "description": "Give a reloaded dashboard page its admin sign-in back (owner\ndecision 2026-10-14).\n\nThe page's Bearer lived in its memory and the reload forgot it; the\nHttpOnly session cookie the sign-in set survived. The cookie is not the\nBearer, but the session row keeps the Bearer wrapped under it\n(:func:`domovoi.admin_auth.resume_session`), so this hands the\nsession's own Bearer back \u2014 nothing new is minted \u2014 when ALL of these\nhold:\n\n* ``X-Requested-With`` (the dependency, and the process-wide write\n  backstop in front of it): a cross-site page cannot send it without\n  a preflight this server refuses;\n* the request is same-origin (:func:`same_origin`): not another port\n  on this host, not a second dashboard through the server switcher;\n* the cookie names a live session (not idle for an hour, revoked,\n  signed out, expired or past the 90-day cap) whose last admin action\n  is less than ``ADMIN_RELOAD_WINDOW_MIN`` minutes ago (0 = never).\n\n403 for the first two, 401 for the rest. Nothing about the session\nchanges, on a refusal or a success: a resume is not an admin action,\nso a page that reloads itself on a timer never keeps a session alive.\nThe answer says when the window ends and when the session idles out.\nThe cookie is not re-set: it is the one the sign-in set, unchanged.",
+        "description": "Give a reloaded dashboard page its admin sign-in back (owner\ndecision 2026-10-14).\n\nThe page's Bearer lived in its memory and the reload forgot it; the\nHttpOnly session cookie the sign-in set survived. The cookie is not the\nBearer, but the session row keeps the Bearer wrapped under it\n(:func:`domovoi.admin_auth.resume_session`), so this hands the\nsession's own Bearer back \u2014 nothing new is minted \u2014 when ALL of these\nhold:\n\n* ``X-Requested-With`` (the dependency, and the process-wide write\n  backstop in front of it): a cross-site page cannot send it without\n  a preflight this server refuses;\n* the request is same-origin (:func:`same_origin`): not another port\n  on this host, not a second dashboard through the server switcher;\n* the cookie names a live session (not idle for an hour, revoked,\n  signed out, expired or past the 90-day cap) whose last admin action\n  is less than ``ADMIN_RELOAD_WINDOW_MIN`` minutes ago (0 = never);\n* ``X-Domovoi-Resume-Key`` carries that session's own resume key, the\n  one its sign-in answer returned (V092, R7F-ROUTES-1). The two header\n  checks above are only headers, which a program replaying a cookie\n  another port of this host received sets at will; the key lives in\n  the dashboard origin's page storage, which no other port reads.\n\n403 for the first two, 401 for the rest. Nothing about the session\nchanges, on a refusal or a success: a resume is not an admin action,\nso a page that reloads itself on a timer never keeps a session alive.\nThe answer says when the window ends and when the session idles out.\nThe cookie is not re-set: it is the one the sign-in set, unchanged.",
         "operationId": "auth_resume_api_auth_resume_post",
         "responses": {
           "200": {
@@ -625,7 +625,7 @@
           "plugins"
         ],
         "summary": "List Installed",
-        "description": "Installed plugins for the admin page: registry row + the fields\nthe list renders (permissions, capabilities, pages), and what the\nplugin's running workers say about themselves (``worker_notes``, from\nthe core). Open read \u2014 \u00a712 keeps the registry list open; errors show\nfor everyone, but a web module's load error in full only for an admin\n(it can carry install paths).",
+        "description": "Installed plugins for the admin page: registry row + the fields\nthe list renders (permissions, capabilities, pages), and what the\nplugin's running workers say about themselves (``worker_notes``, from\nthe core). Open read \u2014 \u00a712 keeps the registry list open; errors show\nfor everyone, but a web module's load error in full only for an admin\n(it can carry install paths).\n\nSecurity review round 7 (R7-ROUTE-5): ``source_ref`` (the repo, a\nprivate one included), ``last_error`` (the core's exception text) and\n``worker_notes`` go to an admin (Bearer or the dashboard cookie) or\nanyone before setup only; anyone else reads ``source_ref`` null, a\nfixed \"failed to load\" for a plugin that failed, and no notes.",
         "operationId": "list_installed_api_plugins_get",
         "responses": {
           "200": {
@@ -649,7 +649,7 @@
           "plugins"
         ],
         "summary": "Updates",
-        "description": "Each GitHub-sourced plugin's update answer, from the core (open\nread, the list's tier): ``{plugins: {slug: {state, latest, notes, ...}}}``.\nRelease notes are plain text. A core that doesn't answer reads as an\nempty map, never as \"up to date\".",
+        "description": "Each GitHub-sourced plugin's update answer, from the core (open\nread, the list's tier): ``{plugins: {slug: {state, latest, notes, ...}}}``.\nRelease notes are plain text. A core that doesn't answer reads as an\nempty map, never as \"up to date\". The caller's credential is\nforwarded: the core gives the per-plugin answers (repo names, release\nnotes) to an admin only (R7-ROUTE-5).",
         "operationId": "updates_api_plugins_updates_get",
         "responses": {
           "200": {
@@ -689,7 +689,7 @@
           "plugins"
         ],
         "summary": "Purge Preview",
-        "description": "What uninstall-with-purge would drop (\u00a73.5): the plugin schema's\ntables + row counts. Rendered in the keep-vs-purge dialog.",
+        "description": "What uninstall-with-purge would drop (\u00a73.5): the plugin schema's\ntables + row counts. Rendered in the keep-vs-purge dialog. An admin\nread (R7-ROUTE-5): the counts are a per-plugin activity signal, and\neach call is a table scan; only the uninstall dialog asks.",
         "operationId": "purge_preview_api_plugins__slug__purge_preview_get",
         "parameters": [
           {
@@ -875,7 +875,7 @@
           "plugins"
         ],
         "summary": "Uninstall",
-        "description": "Body: ``{\"data\": \"keep\" | \"purge\"}`` (\u00a73.5).",
+        "description": "Body: ``{\"data\": \"keep\" | \"purge\", \"cleanup\": \"run\" | \"skip\"}``\n(\u00a73.5). ``cleanup`` (SDK 1.22, default ``run``): ``skip`` removes a\nplugin with an uninstall hook without running it; the answer's\n``cleanup.skipped`` and ``warning`` say so.",
         "operationId": "uninstall_api_plugins__slug__uninstall_post",
         "parameters": [
           {
@@ -3690,6 +3690,205 @@
         }
       }
     },
+    "/api/music/library-tools/cover-art/names/preview": {
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Preview Cover Art Names",
+        "description": "What putting names back into the ticked files would write, from the\ncheck's list (``domovoi/cover_art_names.py``, ``plan``): every file and\nits names, counts per folder, per group and in total, and the files\nleft out with a reason. Changes nothing.",
+        "operationId": "preview_cover_art_names_api_music_library_tools_cover_art_names_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Preview Cover Art Names Api Music Library Tools Cover Art Names Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/music/library-tools/cover-art/names": {
+      "get": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Cover Art Names Status",
+        "description": "The names job (``{state, kind, run_id, done, total, counts,\nresults, ...}``) and every run so far (``runs``: ``{run_id, at, files,\nundone}``, newest first).",
+        "operationId": "cover_art_names_status_api_music_library_tools_cover_art_names_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Cover Art Names Status Api Music Library Tools Cover Art Names Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Start Cover Art Names",
+        "description": "Put the library's title, artist and album back into the ticked MP3\nfiles the check listed (a one-off repair; ``domovoi/cover_art_names.py``):\nappended, never replacing a frame, verified, with Undo. ``digest`` is\nthe preview's: when the plan rebuilt now differs from the one confirmed\n(a new check, other names), ``409``. One paced job at a time: while one\nruns, this answers with it.",
+        "operationId": "start_cover_art_names_api_music_library_tools_cover_art_names_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamesStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Start Cover Art Names Api Music Library Tools Cover Art Names Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/music/library-tools/cover-art/names/undo-run": {
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Undo Cover Art Names Run",
+        "description": "Take the names one run added out of its files again, as one paced\njob (each file as :func:`undo_cover_art_names` does it).",
+        "operationId": "undo_cover_art_names_run_api_music_library_tools_cover_art_names_undo_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamesUndoRunBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Undo Cover Art Names Run Api Music Library Tools Cover Art Names Undo Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/music/library-tools/cover-art/names/{track_id}/undo": {
+      "post": {
+        "tags": [
+          "music"
+        ],
+        "summary": "Undo Cover Art Names",
+        "description": "Take the names the repair added out of one file: its tag as it was\nbefore, when nobody changed it since; else only the added frames.\n``409`` while a run or an undo job is going.",
+        "operationId": "undo_cover_art_names_api_music_library_tools_cover_art_names__track_id__undo_post",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Track Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Undo Cover Art Names Api Music Library Tools Cover Art Names  Track Id  Undo Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/music/library-tools/cover-art/{track_id}/undo": {
       "post": {
         "tags": [
@@ -5699,6 +5898,7 @@
           "faces"
         ],
         "summary": "Not This Person",
+        "description": "\"Not this person\". On a suggestion, any household device. On a face\nCONFIRMED for a named person it takes their face training away for\ngood, so only an admin or that person's own long-claimed phone or\nbrowser may (security review round 7, R7-ROUTE-9), as for \"forget my\nface\"; every other way to take a face from a named person is admin.",
         "operationId": "not_this_person_api_faces_face__face_id__not_this_person_post",
         "parameters": [
           {
@@ -7329,6 +7529,9 @@
               }
             }
           },
+          "403": {
+            "description": "refused; a person another device holds is {\"detail\", \"code\": \"claimed_elsewhere\", \"approval\": {\"available\"}} (ask their devices: /api/devices/{device_id}/claim-requests)"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -7460,6 +7663,688 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Android App For Household Phones Api Devices Android App Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/claim-requests": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Ask",
+        "description": "Ask the person's devices (CLAIM-APPROVAL.md \u00a72.2): ``{person_id}``\nfor \"be this person too\"; ``{kind: \"device_key\"}`` to confirm this\nrow's first device key (R7-CHAT-1), whose ``201`` carries\n``device_key`` once (inactive until approved; a browser gets it as the\nHttpOnly cookie too).",
+        "operationId": "ask_api_devices__device_id__claim_requests_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimAsk"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ask Api Devices  Device Id  Claim Requests Post"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "a request for the same person is already waiting: that one"
+          },
+          "403": {
+            "description": "{\"detail\", \"code\"}: claim_needs_admin, claim_blocked, claim_key_required"
+          },
+          "409": {
+            "description": "{\"detail\", \"code\"}: claim_not_needed, shared_screen, claim_request_pending"
+          },
+          "429": {
+            "description": "{\"detail\", \"code\": \"too_many_requests\"}"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/claim-requests/{request_id}": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read Own",
+        "description": "The asker's own request (poll every 3 s while waiting, \u00a72.5). The\nfirst read after a yes collects: ``claim_key`` (and ``device``, the\nrow as the claim route answers it) in that answer only; later reads\nsay ``collected: true``. Only the asker reads it: its device key for a\nclaim, the key it was handed for a ``device_key`` ask; anyone else\ngets 404.",
+        "operationId": "read_own_api_devices__device_id__claim_requests__request_id__get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Read Own Api Devices  Device Id  Claim Requests  Request Id  Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no such request, or the caller isn't its asker"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Cancel Own",
+        "description": "Cancel a waiting request (the approvers' cards go away). Cancelling\none already cancelled answers it again; one answered or run out is\n``409 claim_request_closed``.",
+        "operationId": "cancel_own_api_devices__device_id__claim_requests__request_id__delete",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Own Api Devices  Device Id  Claim Requests  Request Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/people/{person_id}/claim-requests": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "summary": "List For Person",
+        "description": "The person's WAITING requests, for the approval card: a device\nlinked to that person (proven by its device key) or an admin. Each\nnames the asking device and its kind (\u00a72.3).",
+        "operationId": "list_for_person_api_people__person_id__claim_requests_get",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List For Person Api People  Person Id  Claim Requests Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_not_approver\"}"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/people/{person_id}/devices": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Person Devices",
+        "description": "The phones and browsers linked to the person and how each was\nlinked: ``linked_by`` ``\"approval\"`` (with who said yes and when),\n``\"this_is_me\"`` (the device said it) or ``\"admin\"`` (an admin set it,\nor a claim from before keys). For the person's own proven devices and\nadmins, the same readers as the approval list (\u00a71, \"the weakest\ncase\"): a surprise is visible there, and an admin can remove it.",
+        "operationId": "person_devices_api_people__person_id__devices_get",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Person Devices Api People  Person Id  Devices Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_not_approver\"}"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/people/self-add": {
+      "get": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Get Self Add",
+        "description": "Whether \"Someone new\" adds the person at once (``on``) or waits for an\nadmin's yes (the default).",
+        "operationId": "get_self_add_api_people_self_add_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Self Add Api People Self Add Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Put Self Add",
+        "description": "Turn \"New people can add themselves\" on or off (admin).",
+        "operationId": "put_self_add_api_people_self_add_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SelfAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Put Self Add Api People Self Add Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/claim-requests/{request_id}/answer": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Answer",
+        "description": "The route: :func:`_answer`, and a wrong typed code counted.",
+        "operationId": "answer_api_claim_requests__request_id__answer_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Answer Api Claim Requests  Request Id  Answer Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_not_approver\" | \"claim_code_mismatch\" | \"claim_needs_admin\"}"
+          },
+          "409": {
+            "description": "{\"detail\", \"code\": \"claim_request_closed\"}: answered, cancelled, run out, or closed after 5 wrong codes"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/claim-requests": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Admin List",
+        "description": "Every waiting request and every block still running (\u00a73).",
+        "operationId": "admin_list_api_admin_claim_requests_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Admin List Api Admin Claim Requests Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/claim-blocks/{person_id}/{device_id}": {
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Admin Clear Block",
+        "description": "Lift a \"No\"'s one-hour wait for that device and person.",
+        "operationId": "admin_clear_block_api_admin_claim_blocks__person_id___device_id__delete",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Clear Block Api Admin Claim Blocks  Person Id   Device Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/{device_id}/earlier": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Earlier Ids",
+        "description": "The ids that look like an earlier life of ``device_id`` and own\nchats: ``why`` lists ``same_person``, ``same_platform``,\n``not_seen_recently`` (two weeks) and ``no_device_row`` (chats whose id\nnever registered, from before 1.5.0). The admin decides; nothing is\nmoved by this read.",
+        "operationId": "earlier_ids_api_admin_devices__device_id__earlier_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Earlier Ids Api Admin Devices  Device Id  Earlier Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/move-preview": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Move Preview",
+        "description": "What a move would carry, by kind: shown to the admin before the\nconfirm.",
+        "operationId": "move_preview_api_admin_devices_move_preview_get",
+        "parameters": [
+          {
+            "name": "from_device_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 64,
+              "title": "From Device Id"
+            }
+          },
+          {
+            "name": "to_device_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 64,
+              "title": "To Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Move Preview Api Admin Devices Move Preview Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/move": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Move",
+        "description": "Move everything device-owned from the old id to the new one, in one\ntransaction, and write the audit line. The old row stays. ``{moved:\n{kind: count}, move: {id, from_device_id, to_device_id, from_name,\nto_name, moved_by, counts, moved_at}}``.",
+        "operationId": "move_api_admin_devices_move_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceMove"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Move Api Admin Devices Move Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/device-moves": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List Moves",
+        "description": "The moves admins made, newest first.",
+        "operationId": "list_moves_api_admin_device_moves_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Moves Api Admin Device Moves Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -8746,11 +9631,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Media Job Credentials Api Satellites Media Jobs  Job Id  Credentials Get"
-                }
+                "schema": {}
               }
             }
           },
@@ -8873,7 +9754,7 @@
           "satellite-media"
         ],
         "summary": "Media Download",
-        "description": "The built overlay, for the operator to unzip onto a flashed card.\n\nAdmin-gated with the rest of the router, and since WEB-1 the zip no\nlonger carries the setup-AP or console passwords \u2014 those are shown\nonce in the dashboard instead (see ``builder.build``).",
+        "description": "The built overlay, for the operator to unzip onto a flashed card.\n\nSince WEB-1 the zip no longer carries the setup-AP or console\npasswords \u2014 those are shown in the dashboard instead (see\n``builder.build``).",
         "operationId": "media_download_api_satellites_media_jobs__job_id__download_get",
         "parameters": [
           {
@@ -14181,6 +15062,26 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/version/dev-notice/dismiss": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Dismiss Dev Channel Notice",
+        "description": "Settings \u2192 Updates's one-time \"Your house follows development\nupdates, which aren't signed\" notice has been read: it doesn't come\nback. Proxy of the core's ``POST /v1/admin/version/dev-notice/dismiss``\n\u2192 ``{ok}``.",
+        "operationId": "dismiss_dev_channel_notice_api_config_version_dev_notice_dismiss_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -21884,7 +22785,7 @@
           "away-chat"
         ],
         "summary": "Enroll",
-        "description": "Set away chat up for this phone, or replace both of its keys. The\nphone sends the public halves of two X25519 keys it made (Tor client\nauthorization: 52 characters of upper-case base32; Noise static: 43\ncharacters of base64url); the answer is the away onion, its port, the\nhouse's away Noise key, the protocol number and whether the onion is\n``ready``, still ``starting`` (the first phone's enrolment restarts\nTor; later ones ride a batched reload) or ``publishing`` (Tor has the\nnew key, and the onion's descriptor carrying it is on its way: about a\nminute; ``seconds_left`` then estimates how long, else null).",
+        "description": "Set away chat up for this phone, or replace both of its keys. The\nphone sends the public halves of two X25519 keys it made (Tor client\nauthorization: 52 characters of upper-case base32; Noise static: 43\ncharacters of base64url); the answer is the away onion, its port, the\nhouse's away Noise key, the protocol number and whether the onion is\n``ready``, still ``starting`` (the first phone's enrolment restarts\nTor; later ones ride a batched reload) or ``publishing`` (Tor has the\nnew key, and the onion's descriptor carrying it is on its way: about a\nminute; ``seconds_left`` then estimates how long, else null).\n\n``signed`` (design note AWAY-ENROLL-SIGNING): the server identity\nkey's signature over what the house now holds for this phone (its two\nkeys as stored, the onion, port, house key, protocol, ``issued_at``,\nand the phone's ``challenge`` when it sent one). The app checks it\nagainst the identity it pinned before it keeps anything.",
         "operationId": "enroll_api_away_enroll_post",
         "requestBody": {
           "content": {
@@ -21908,7 +22809,7 @@
             }
           },
           "400": {
-            "description": "{\"code\": \"bad_key\"}: a key has the wrong shape or length, or the two are the same"
+            "description": "{\"code\": \"bad_key\"}: a key has the wrong shape or length, or the two are the same; {\"code\": \"bad_challenge\"}: the challenge has characters that can't be signed"
           },
           "401": {
             "description": "{\"code\": \"device_key_required\"}, or the device tier's own answer"
@@ -21918,6 +22819,9 @@
           },
           "409": {
             "description": "{\"code\": \"away_off\" | \"internet_off\" | \"guest\"}"
+          },
+          "503": {
+            "description": "{\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
           },
           "422": {
             "description": "Validation Error",
@@ -21958,17 +22862,49 @@
           "away-chat"
         ],
         "summary": "Status",
-        "description": "Why the away onion can or can't be reached, for the app at home\n(the onion itself never says): the house's state (``on``,\n``away_off``, ``internet_off``), whether this phone is enrolled, and\nwhether its onion is ``ready``, ``publishing`` or ``starting`` (null\nwhen it isn't enrolled or the house has it off). ``seconds_left``:\nwhile ``publishing``, about how many seconds are left (an int, never\nnegative); null otherwise.",
+        "description": "Why the away onion can or can't be reached, for the app at home\n(the onion itself never says): the house's state (``on``,\n``away_off``, ``internet_off``), whether this phone is enrolled, and\nwhether its onion is ``ready``, ``publishing`` or ``starting`` (null\nwhen it isn't enrolled or the house has it off). ``seconds_left``:\nwhile ``publishing``, about how many seconds are left (an int, never\nnegative); null otherwise.\n\n``signed``, only while this phone is enrolled (design note\nAWAY-ENROLL-SIGNING \u00a74): the server identity key's signature over what\nthe house holds for it NOW (kind ``away_status``), so the app catches\nkeys that aren't its own and enrols again. With ``?challenge=`` the\ndocument carries it, so an old answer can't be replayed as this one.",
         "operationId": "status_api_away_status_get",
+        "parameters": [
+          {
+            "name": "challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "the phone's nonce, echoed inside ``signed.doc``",
+              "title": "Challenge"
+            },
+            "description": "the phone's nonce, echoed inside ``signed.doc``"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
                   "title": "Response Status Api Away Status Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "{\"code\": \"bad_challenge\"}: the challenge has characters that can't be signed"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -21982,7 +22918,7 @@
           "away-chat"
         ],
         "summary": "List Phones",
-        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when, and whether it counts now (``current``: false once the\ndevice lost the key it enrolled with, or became a shared screen).",
+        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when it first did (``enrolled_at``), when it last enrolled\nor replaced its keys (``last_enrolled_at``), and whether it counts now\n(``current``: false once the device lost the key it enrolled with, or\nbecame a shared screen). ``log``: one line per enrolment and key\nreplacement, newest first (``{at, device_id, name, kind}``, ``kind``\n``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.",
         "operationId": "list_phones_api_away_phones_get",
         "responses": {
           "200": {
@@ -23227,7 +24163,7 @@
           "audiobooks"
         ],
         "summary": "Download Book",
-        "description": "Save a whole book to the requesting device. Single-file books come\nback as the file itself (attachment); folder books are zipped (stored,\nnot compressed \u2014 it's already-compressed audio) into a temp file that a\nbackground task removes after the response is sent.",
+        "description": "Save a whole book to the requesting device. Single-file books come\nback as the file itself (attachment); folder books are zipped as the\nresponse goes out (``files._zip_stream``: about one chunk in memory,\nnothing on disk), so a client that walks away stops the work.\n\nA device read since security review round 7 (R7-ROUTE-7): saving a\nwhole book is a save-to-device action, and it used to copy the book\ninto a temp zip per request for anyone on the network. The household\ntoken (header or ``?device_token=``, which the dashboard's save link\ncarries), an admin or the dashboard cookie; the ``<audio>`` tag only\nneeds ``/audio``, which stays open like music's.",
         "operationId": "download_book_api_audiobooks__book_id__download_get",
         "parameters": [
           {
@@ -23514,7 +24450,7 @@
           "videos"
         ],
         "summary": "List Videos",
-        "description": "Videos across every present library, sorted and filtered here, one\npage at a time.\n\nPaged (``limit`` / ``cursor`` / ``offset`` sent): ``videos`` is one page\nand ``total`` / ``has_more`` / ``next_cursor`` say where it sits\n(``web/backend/api/paging.py``). ``libraries`` counts the matches per\nlibrary (the search applied, the library filter not), for the section\nheaders. Unpaged (an old client): every match, as before, with the same\nextra fields, at most :data:`LEGACY_UNPAGED_PER_LIBRARY` per library.\n\nEvery library is walked whole \u2014 no count cap \u2014 and the walk is cached\nbetween requests (``listing_cache``). ``truncated`` says the listing is\nshort of the disk: ``truncated_reason`` \"time\" (a walk ran past\nmedia_walk's time budget) or \"unpaged\" (the old-client bound).",
+        "description": "Videos across every present library, sorted and filtered here, one\npage at a time.\n\nPaged (``limit`` / ``cursor`` / ``offset`` sent): ``videos`` is one page\nand ``total`` / ``has_more`` / ``next_cursor`` say where it sits\n(``web/backend/api/paging.py``). ``libraries`` counts the matches per\nlibrary (the search applied, the library filter not), for the section\nheaders. Unpaged (an old client): every match, as before, with the same\nextra fields, at most :data:`LEGACY_UNPAGED_PER_LIBRARY` per library.\n\nEvery library is walked whole \u2014 no count cap \u2014 and the walk is cached\nbetween requests (``listing_cache``). ``truncated`` says the listing is\nshort of the disk: ``truncated_reason`` \"time\" (a walk ran past\nmedia_walk's time budget) or \"unpaged\" (the old-client bound).\n\nThe libraries are read one after another, never in parallel (a house on\na drvfs drive pays a Windows round trip per stat; media_walk's gate\nkeeps it to one walk per process as well).",
         "operationId": "list_videos_api_videos_list_get",
         "parameters": [
           {
@@ -23736,7 +24672,7 @@
           "videos"
         ],
         "summary": "Poster",
-        "description": "Cached poster frame for one video. 204 when extraction isn't possible\n(missing ffmpeg, unreadable file) \u2014 the client shows a placeholder tile.\nCache key includes size+mtime so an edited file re-extracts; it names\nthe file by its resolved place in the library, so every spelling of one\npath shares one entry.",
+        "description": "Poster frame for one video, made by the paced background worker\n(``media_thumbs``). Never waits for ffmpeg: a poster not made yet is\nqueued and the answer is ``204`` with ``Cache-Control: no-store``; the\nstate socket's ``media_thumbs.ready`` names it once saved. ``204`` with\na day's cache when ffmpeg definitely can't read the file.\n\nA saved poster carries its cache key as a strong ``ETag`` (``304`` for\na matching ``If-None-Match``), and ``private, max-age=31536000,\nimmutable`` when the URL's ``v`` is that key. The key covers the\nlibrary, the path and the file's size and mtime, so an edited file is\na new URL; it names the file by its resolved place in the library, so\nevery spelling of one path shares one entry. A path the cached walk\nknows is answered from its row without touching the library's disk\n(the registry itself is reused for a few seconds, media_thumbs).",
         "operationId": "poster_api_videos_poster_get",
         "parameters": [
           {
@@ -23756,6 +24692,25 @@
               "type": "string",
               "title": "Path"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The poster's cache key from the list row: makes the answer immutable",
+              "title": "V"
+            },
+            "description": "The poster's cache key from the list row: makes the answer immutable"
           }
         ],
         "responses": {
@@ -24075,7 +25030,7 @@
           "images"
         ],
         "summary": "Thumb",
-        "description": "Cached thumbnail in one of the size buckets. 204 when the source\ncan't be decoded (client falls back to the raw image / a glyph tile).",
+        "description": "Thumbnail in one of the size buckets, made by the paced background\nworker (``media_thumbs``, the video posters' worker). Never waits for\nPillow: a thumbnail not made yet is queued and the answer is ``204``\nwith ``Cache-Control: no-store``; the state socket's\n``media_thumbs.ready`` names it once saved. ``204`` with a day's cache\nwhen the picture definitely can't be decoded (the client shows a glyph\ntile). A saved thumbnail carries its cache key as a strong ``ETag``\n(``304`` on a match), ``immutable`` when the URL's ``v`` is that key.",
         "operationId": "thumb_api_images_thumb_get",
         "parameters": [
           {
@@ -24105,6 +25060,25 @@
               "default": "m",
               "title": "Size"
             }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The thumbnail's cache key: makes the answer immutable",
+              "title": "V"
+            },
+            "description": "The thumbnail's cache key: makes the answer immutable"
           }
         ],
         "responses": {
@@ -26696,6 +27670,64 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/models/slots": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Get Model Slots",
+        "description": "How many requests the AI models answer at once, and why (the Models\npage's \"Answers at once\" card): proxied from the core, which owns the\nqueue and the decision (``/v1/admin/model-slots``, domovoi/model_slots.py).",
+        "operationId": "get_model_slots_api_models_slots_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Set Model Slots",
+        "description": "Set \"Answers at once\" (``ollama_parallel``: auto, 1, 2 or 3) through\nthe core's config path; the core checks again within seconds and\nrestarts its Ollama for a new number when nothing is asking it.",
+        "operationId": "set_model_slots_api_models_slots_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelSlotsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -29458,6 +30490,75 @@
         "title": "CastTracksRequest",
         "description": "Cast an arbitrary ordered queue of library tracks into a room.\n\nThe browser music player owns the queue order (it's whatever the user\nbuilt locally), so unlike ``PlayPlaylistRequest`` this ships the exact\n``track_id`` list rather than a playlist id. Proxied to the\nDomovoi server's ``/v1/admin/music/play-tracks``.\n\nThe room starts on the first id: a client sends its CURRENT track first\n(not the top of its queue), with ``start_sec`` = how far into it the\nlistener is, so the hand-off carries on where the listener was.\n``start_paused``: the listener had it paused, so the room waits there,\npaused, until someone presses play."
       },
+      "ClaimAnswer": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Answer"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "title": "ClaimAnswer"
+      },
+      "ClaimAsk": {
+        "properties": {
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "claim",
+              "device_key",
+              "new_person"
+            ],
+            "title": "Kind",
+            "default": "claim"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "title": "ClaimAsk"
+      },
       "ClaimRequest": {
         "properties": {
           "job_id": {
@@ -30172,6 +31273,40 @@
               }
             ],
             "title": "Device Key Ok"
+          },
+          "device_key_pending": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Key Pending"
+          },
+          "refresh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh"
+          },
+          "admin_ended": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Ended"
           }
         },
         "type": "object",
@@ -30180,6 +31315,28 @@
           "name"
         ],
         "title": "Device"
+      },
+      "DeviceMove": {
+        "properties": {
+          "from_device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "From Device Id"
+          },
+          "to_device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "To Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from_device_id",
+          "to_device_id"
+        ],
+        "title": "DeviceMove"
       },
       "DevicePerson": {
         "properties": {
@@ -30747,6 +31904,9 @@
           },
           "noise_pub": {
             "title": "Noise Pub"
+          },
+          "challenge": {
+            "title": "Challenge"
           }
         },
         "type": "object",
@@ -32914,6 +34074,18 @@
               }
             ],
             "title": "Label"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
           }
         },
         "type": "object",
@@ -33624,6 +34796,25 @@
         "type": "object",
         "title": "MixIn"
       },
+      "ModelSlotsBody": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "1",
+              "2",
+              "3"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "ModelSlotsBody"
+      },
       "MoveIn": {
         "properties": {
           "target": {
@@ -33730,6 +34921,64 @@
           "http"
         ],
         "title": "MpdPorts"
+      },
+      "NamesBody": {
+        "properties": {
+          "track_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Track Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "track_ids"
+        ],
+        "title": "NamesBody"
+      },
+      "NamesStartBody": {
+        "properties": {
+          "track_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Track Ids"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Digest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "track_ids",
+          "digest"
+        ],
+        "title": "NamesStartBody"
+      },
+      "NamesUndoRunBody": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 32,
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id"
+        ],
+        "title": "NamesUndoRunBody"
       },
       "NewsBriefing": {
         "properties": {
@@ -37698,6 +38947,31 @@
             "type": "boolean",
             "title": "Support Key Changed",
             "default": false
+          },
+          "board": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board"
+          },
+          "supports": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports"
           }
         },
         "type": "object",
@@ -38040,6 +39314,19 @@
         ],
         "title": "SearchTestRequest"
       },
+      "SelfAdd": {
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "title": "On"
+          }
+        },
+        "type": "object",
+        "required": [
+          "on"
+        ],
+        "title": "SelfAdd"
+      },
       "SendBody": {
         "properties": {
           "content": {
@@ -38316,6 +39603,18 @@
             "maxLength": 256,
             "minLength": 10,
             "title": "Password"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
           }
         },
         "type": "object",

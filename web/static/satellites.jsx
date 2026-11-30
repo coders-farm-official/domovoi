@@ -293,7 +293,12 @@ const RoomWakeWords = ({ s, fire, refresh }) => {
   );
 };
 
-const SatCard = ({ s, onOpen, tick, coreDown = false }) => {
+/* One room's card. `room` (GET /api/rooms) adds the room's satellites as
+ * small icons, bottom right above the "active now" line, each a link to
+ * the room drawer on that satellite, and the room's health as a thin
+ * accent with its words (components.jsx SatelliteHealthIcons). The icons
+ * sit beside the card's button, not in it: a link can't live in a button. */
+const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
   const online = s.status === 'online' && !coreDown;
   const np = s.now_playing;
   // An offline room hears nothing, whatever its player on the server still
@@ -308,7 +313,10 @@ const SatCard = ({ s, onOpen, tick, coreDown = false }) => {
   const wCol  = wifiColor(wTone);
   const wText = wifiLinkText(s.wifi);
 
+  const icons = room && !coreDown ? <SatelliteHealthIcons room={room} className="sat-card-sats"/> : null;
   return (
+    <div className="sat-card-wrap" data-health={room && room.health && !coreDown ? room.health.state : undefined}
+         data-icons={icons ? 'yes' : undefined}>
     <button onClick={() => onOpen(s)}
             className="sat-card"
             data-online={online}
@@ -323,7 +331,7 @@ const SatCard = ({ s, onOpen, tick, coreDown = false }) => {
         <StatusDot tone={online ? 'ok' : 'idle'} live={online}/>
         <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em', flex: 1, minWidth: 0,
                       color: online ? 'var(--fg)' : 'var(--fg-muted)' }}>
-          {s.room_id}
+          {room && room.room_id !== s.room_id ? room.name : s.room_id}
         </div>
         {satBoardLabel(s) && (
           <span className="sat-board-badge" title={`board: ${s.board}`}>
@@ -353,7 +361,7 @@ const SatCard = ({ s, onOpen, tick, coreDown = false }) => {
         </span>
       </div>
 
-      <div style={{ padding: '0 16px 12px', minHeight: 56 }}>
+      <div style={{ padding: icons ? '0 16px 40px' : '0 16px 12px', minHeight: 56 }}>
         {playing ? (
           <>
             <div style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -401,6 +409,8 @@ const SatCard = ({ s, onOpen, tick, coreDown = false }) => {
         </span>
       </div>
     </button>
+    {icons}
+    </div>
   );
 };
 
@@ -1330,68 +1340,9 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   const unheard = !roomOnline && np?.state === 'play' && !!np.song;
   const songDur = np?.song?.duration_sec ?? 0;
 
-  // The server's current git SHA. A satellite whose last-synced SHA
-  // (s.version) differs is running older code and can be upgraded in place.
-  // A null s.version (a Pi that has never reported a synced SHA — e.g. one
-  // updated by hand, predating its first UI upgrade) is treated as UNKNOWN,
-  // not behind, so we don't nag with a false "needs upgrade" pill.
-  const { data: coreVer } = useApiObject('/api/config/version');
-  const coreSha = coreVer && coreVer.sha;
-  const needsUpgrade = !!(coreSha && s.version && s.version !== coreSha);
-  // The Upgrade button is enabled whenever the room is online and NOT known to
-  // be up to date — i.e. unknown-version (bootstrap the first UI upgrade so the
-  // Pi starts reporting its synced SHA) OR a confirmed mismatch. Only a
-  // known-equal version disables it. Without the bootstrap case, a hand-updated
-  // Pi (which reports no version yet) could never trigger its first UI upgrade.
-  const upToDate = !!(coreSha && s.version && s.version === coreSha);
   // What this device declared (S0). A Pi sends no list: all true, as before.
-  const canRestart = satCan(s, 'restart');
-  const canUpgrade = satCan(s, 'code_sync');
   const canAnnounce = satCan(s, 'announce_after_session_end');
   const notOffered = satBoardLabel(s) ? `this ${satBoardLabel(s)}` : 'this device';
-
-  // The upgrade under way, if any (satUpgradeView above): this page's
-  // press, or the server's record — what a reload or another tab sees.
-  const [press, setPress] = React.useState(() => satUpgradePresses.get(s.room_id) || null);
-  React.useEffect(() => { setPress(satUpgradePresses.get(s.room_id) || null); }, [s.room_id]);
-  // The press in flight: the confirm said yes, the server hasn't answered
-  // (a sign-in prompt may stand in between).
-  const [asking, setAsking] = React.useState(false);
-  const [upgradeErr, setUpgradeErr] = React.useState(null);
-  const [nowMs, setNowMs] = React.useState(() => Date.now());
-  const upView = satUpgradeView(s, press, nowMs);
-  const upgrading = upView.running;
-  // While it runs: the clock, and a fresh list every few seconds — the
-  // satellite drops off and comes back, and that answer ends the wait.
-  const refreshRef = React.useRef(refresh);
-  refreshRef.current = refresh;
-  React.useEffect(() => {
-    if (!upgrading) return undefined;
-    const tick = setInterval(() => setNowMs(Date.now()), 1000);
-    const poll = setInterval(() => {
-      try { if (refreshRef.current) refreshRef.current(); } catch { /* the next tick */ }
-    }, 3000);
-    return () => { clearInterval(tick); clearInterval(poll); };
-  }, [upgrading]);
-  // The wait is over: say how it went, once, and forget the press (the
-  // server's record, when there is one, keeps saying it for a while).
-  const lastUpState = React.useRef(upView.state);
-  React.useEffect(() => {
-    const was = lastUpState.current;
-    lastUpState.current = upView.state;
-    if (was !== 'running' || !SAT_UPGRADE_FINISHED.includes(upView.state)) return;
-    fire(satUpgradeOutcome(s.room_id, upView));
-    if (!press) return;
-    if (upView.rec) {
-      satUpgradePresses.delete(s.room_id);
-      setPress(null);
-    } else {
-      // No record says it (an older server): the press keeps the outcome.
-      const settled = { ...press, outcome: upView.state };
-      satUpgradePresses.set(s.room_id, settled);
-      setPress(settled);
-    }
-  }, [upView.state]);
 
   const sendAnnounce = async () => {
     if (!msg.trim()) {
@@ -1416,74 +1367,6 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       setMsg('');
     } catch (e) {
       reportMutationFailure(fire, 'announce', e);
-    }
-  };
-
-  const restartSat = async () => {
-    if (upgrading) { fire(`${s.room_id} is upgrading — it restarts itself when the new code is in`); return; }
-    if (s.status !== 'online') { fire(`${s.room_id} is offline`); return; }
-    if (!await askConfirm(`Restart the ${s.room_id} room? It'll drop offline for a few seconds while the service bounces.`)) return;
-    try {
-      await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/restart`, {});
-      fire(`restarting ${s.room_id}…`);
-    } catch (e) {
-      reportMutationFailure(fire, 'restart', e);
-    }
-  };
-
-  const upgradeSat = async () => {
-    if (upgrading || asking) return;
-    if (s.status !== 'online') { fire(`${s.room_id} is offline`); return; }
-    if (!await askConfirm(
-      `Upgrade the ${s.room_id} room to ${coreSha || 'the latest domovoi code'}?\n\n` +
-      `It pulls the new room software from the Domovoi server, backs up its current ` +
-      `tree, and restarts — dropping offline for a few seconds. If the new code won't ` +
-      `start, it rolls back automatically.\n\n` +
-      `Some updates finish at the next boot: if the Health section of its Settings tab then says ` +
-      `"reboot needed", unplug it for a few seconds and plug it back in.`
-    )) return;
-    setUpgradeErr(null);
-    setAsking(true);
-    try {
-      const res = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/upgrade`, {});
-      // Locked from here until the satellite is back (satUpgradeView).
-      const rec = res && res.upgrade;
-      const startedMs = rec && rec.started_at ? Date.parse(rec.started_at) : NaN;
-      const p = { at: Date.now(), expected: (res && res.expected_sha) || coreSha || null,
-                  serverStartedMs: Number.isFinite(startedMs) ? startedMs : null };
-      satUpgradePresses.set(s.room_id, p);
-      setPress(p);
-      setNowMs(Date.now());
-      fire(`upgrading ${s.room_id}…`);
-      try { refresh && refresh(); } catch { /* the poll catches up */ }
-    } catch (e) {
-      // Refused, failed or cancelled: the button stays offered, and says why.
-      const msg = reportMutationFailure(fire, 'upgrade', e);
-      if (msg) setUpgradeErr(msg);
-      // 409: one is already under way (another tab, the app): the list says so.
-      if (e && e.status === 409) { try { refresh && refresh(); } catch { /* next poll */ } }
-    } finally {
-      setAsking(false);
-    }
-  };
-
-  // Reset pairing (V002): delete this room's pairing row so the next
-  // connect re-pairs trust-on-first-use. Needed after re-flashing a Pi or
-  // moving a room to a new device (the old token no longer matches). Works
-  // whether or not the room is online — the pairing lives in the DB.
-  const resetPairing = async () => {
-    if (!await askConfirm(
-      `Reset pairing for ${s.room_id}?\n\n` +
-      `The next device that connects as this room will re-pair and take it ` +
-      `over. Do this after re-flashing the Pi or moving the room to a new ` +
-      `device — otherwise leave it alone, since it lets a new device claim ` +
-      `the room.`
-    )) return;
-    try {
-      const r = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/pairing/reset`, {});
-      fire(r && r.reset ? `pairing reset for ${s.room_id}` : `${s.room_id} had no pairing to reset`);
-    } catch (e) {
-      reportMutationFailure(fire, 'reset pairing', e);
     }
   };
 
@@ -1579,8 +1462,6 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
                     onOpenQueue={() => satOpenQueue(s.room_id)}/>
       )}
 
-      <VolumeControl s={s} fire={fire}/>
-
       {s.sat_type === 'video' && satCan(s, 'display') && <VideoControls s={s} fire={fire}/>}
 
       <div style={{ padding: 16, background: 'var(--sunken)', borderTop: '1px solid var(--border-soft)' }}>
@@ -1642,55 +1523,8 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '110px 1fr', rowGap: 8, fontSize: 12, borderBottom: '1px solid var(--border-soft)' }}>
         <div className="label">room id</div>
         <div className="mono" style={{ userSelect: 'all' }}>{s.room_id}</div>
-        <div className="label">type</div>
-        <div className="mono">
-          {s.sat_type}
-          {!s.mic_enabled && <span style={{ color: 'var(--fg-faint)' }}> · voice input off</span>}
-        </div>
-        {s.hardware && (
-          <>
-            <div className="label">hardware</div>
-            <div className="mono" style={{ color: 'var(--fg-muted)' }}>{s.hardware}</div>
-          </>
-        )}
-        {satBoardLabel(s) && (
-          <>
-            <div className="label">board</div>
-            <div className="mono" style={{ color: 'var(--fg-muted)' }}>
-              {satBoardLabel(s)}{satBoardLabel(s) !== s.board ? ` · ${s.board}` : ''}
-            </div>
-          </>
-        )}
-        {s.wakes_on && s.wakes_on.text && (
-          <>
-            <div className="label">{(s.wakes_on.words || []).length > 1 ? 'wake words' : 'wake word'}</div>
-            <RoomWakeWords s={s} fire={fire} refresh={refresh}/>
-          </>
-        )}
         <div className="label">voice</div>
         <RoomVoicePicker s={s} fire={fire} refresh={refresh}/>
-        <div className="label">version</div>
-        <div className="mono" style={{ color: s.version ? 'var(--fg)' : 'var(--fg-faint)' }}>{s.version || '—'}</div>
-        <div className="label">pairing</div>
-        <div style={{ fontSize: 12 }}>
-          {s.pairing && s.pairing.paired ? (
-            <span style={{ color: 'var(--ok-ink)' }}>
-              paired
-              {s.pairing.paired_at && (
-                <span className="mono" style={{ color: 'var(--fg-muted)', fontWeight: 400 }}>
-                  {' '}since {s.pairing.paired_at.replace('T', ' ').slice(0, 16)} UTC
-                </span>
-              )}
-              {s.pairing.last_seen_at && (
-                <span className="mono" style={{ color: 'var(--fg-faint)', fontWeight: 400 }}>
-                  {' '}· last seen {relTime(s.pairing.last_seen_at)}
-                </span>
-              )}
-            </span>
-          ) : (
-            <span style={{ color: 'var(--fg-faint)' }}>unpaired</span>
-          )}
-        </div>
         <div className="label">room</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span className="mono" style={{ color: s.room_label ? 'var(--fg)' : 'var(--fg-faint)' }}>
@@ -1713,7 +1547,155 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         <div className="label">stream</div>
         <div className="mono" style={{ color: 'var(--fg-muted)' }}>{np?.stream_url || (s.mpd_ports ? `(http :${s.mpd_ports.http})` : '—')}</div>
       </div>
+    </>
+  );
+};
 
+/* ---- One satellite's maintenance (room drawer · Satellites tab) -------
+ * Restart, Upgrade satellite, Reset pairing and Remove / Retire, for the
+ * device `s` (its row, room_id = the satellite's id: the device routes
+ * take a satellite id, domovoi/main.py _live_device). The upgrade lock is
+ * the server's record (satUpgradeView), one at a time per device. */
+const SatMaintenance = ({ s, fire, onClose, refresh }) => {
+  const waiting = s.status === 'waiting';
+  // Its name in sentences: the name it was given, else its id.
+  const who = s.name || s.room_id;
+  // The server's current git SHA. A satellite whose last-synced SHA
+  // (s.version) differs is running older code and can be upgraded in place.
+  // A null s.version (a Pi that has never reported a synced SHA — e.g. one
+  // updated by hand, predating its first UI upgrade) is treated as UNKNOWN,
+  // not behind, so we don't nag with a false "needs upgrade" pill.
+  const { data: coreVer } = useApiObject('/api/config/version');
+  const coreSha = coreVer && coreVer.sha;
+  // Behind the server: the server's health says so (domovoi/room_health.py);
+  // a row without it (a satellite in no room yet) compares versions as before.
+  const needsUpgrade = s.health
+    ? (s.health.reasons || []).some(r => r.code === 'needs_upgrade')
+    : !!(coreSha && s.version && s.version !== coreSha);
+  // The Upgrade button is enabled whenever the room is online and NOT known to
+  // be up to date — i.e. unknown-version (bootstrap the first UI upgrade so the
+  // Pi starts reporting its synced SHA) OR a confirmed mismatch. Only a
+  // known-equal version disables it. Without the bootstrap case, a hand-updated
+  // Pi (which reports no version yet) could never trigger its first UI upgrade.
+  const upToDate = !!(coreSha && s.version && s.version === coreSha);
+  // What this device declared (S0). A Pi sends no list: all true, as before.
+  const canRestart = satCan(s, 'restart');
+  const canUpgrade = satCan(s, 'code_sync');
+  const notOffered = satBoardLabel(s) ? `this ${satBoardLabel(s)}` : 'this device';
+
+  // The upgrade under way, if any (satUpgradeView above): this page's
+  // press, or the server's record — what a reload or another tab sees.
+  const [press, setPress] = React.useState(() => satUpgradePresses.get(s.room_id) || null);
+  React.useEffect(() => { setPress(satUpgradePresses.get(s.room_id) || null); }, [s.room_id]);
+  // The press in flight: the confirm said yes, the server hasn't answered
+  // (a sign-in prompt may stand in between).
+  const [asking, setAsking] = React.useState(false);
+  const [upgradeErr, setUpgradeErr] = React.useState(null);
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const upView = satUpgradeView(s, press, nowMs);
+  const upgrading = upView.running;
+  // While it runs: the clock, and a fresh list every few seconds — the
+  // satellite drops off and comes back, and that answer ends the wait.
+  const refreshRef = React.useRef(refresh);
+  refreshRef.current = refresh;
+  React.useEffect(() => {
+    if (!upgrading) return undefined;
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    const poll = setInterval(() => {
+      try { if (refreshRef.current) refreshRef.current(); } catch { /* the next tick */ }
+    }, 3000);
+    return () => { clearInterval(tick); clearInterval(poll); };
+  }, [upgrading]);
+  // The wait is over: say how it went, once, and forget the press (the
+  // server's record, when there is one, keeps saying it for a while).
+  const lastUpState = React.useRef(upView.state);
+  React.useEffect(() => {
+    const was = lastUpState.current;
+    lastUpState.current = upView.state;
+    if (was !== 'running' || !SAT_UPGRADE_FINISHED.includes(upView.state)) return;
+    fire(satUpgradeOutcome(who, upView));
+    if (!press) return;
+    if (upView.rec) {
+      satUpgradePresses.delete(s.room_id);
+      setPress(null);
+    } else {
+      // No record says it (an older server): the press keeps the outcome.
+      const settled = { ...press, outcome: upView.state };
+      satUpgradePresses.set(s.room_id, settled);
+      setPress(settled);
+    }
+  }, [upView.state]);
+
+  const restartSat = async () => {
+    if (upgrading) { fire(`${who} is upgrading — it restarts itself when the new code is in`); return; }
+    if (s.status !== 'online') { fire(`${who} is offline`); return; }
+    if (!await askConfirm(`Restart ${who}? It'll drop offline for a few seconds while the service bounces.`)) return;
+    try {
+      await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/restart`, {});
+      fire(`restarting ${who}…`);
+    } catch (e) {
+      reportMutationFailure(fire, 'restart', e);
+    }
+  };
+
+  const upgradeSat = async () => {
+    if (upgrading || asking) return;
+    if (s.status !== 'online') { fire(`${who} is offline`); return; }
+    if (!await askConfirm(
+      `Upgrade ${who} to ${coreSha || 'the latest domovoi code'}?\n\n` +
+      `It pulls the new room software from the Domovoi server, backs up its current ` +
+      `tree, and restarts — dropping offline for a few seconds. If the new code won't ` +
+      `start, it rolls back automatically.\n\n` +
+      `Some updates finish at the next boot: if the Health section of its Settings tab then says ` +
+      `"reboot needed", unplug it for a few seconds and plug it back in.`
+    )) return;
+    setUpgradeErr(null);
+    setAsking(true);
+    try {
+      const res = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/upgrade`, {});
+      // Locked from here until the satellite is back (satUpgradeView).
+      const rec = res && res.upgrade;
+      const startedMs = rec && rec.started_at ? Date.parse(rec.started_at) : NaN;
+      const p = { at: Date.now(), expected: (res && res.expected_sha) || coreSha || null,
+                  serverStartedMs: Number.isFinite(startedMs) ? startedMs : null };
+      satUpgradePresses.set(s.room_id, p);
+      setPress(p);
+      setNowMs(Date.now());
+      fire(`upgrading ${who}…`);
+      try { refresh && refresh(); } catch { /* the poll catches up */ }
+    } catch (e) {
+      // Refused, failed or cancelled: the button stays offered, and says why.
+      const msg = reportMutationFailure(fire, 'upgrade', e);
+      if (msg) setUpgradeErr(msg);
+      // 409: one is already under way (another tab, the app): the list says so.
+      if (e && e.status === 409) { try { refresh && refresh(); } catch { /* next poll */ } }
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  // Reset pairing (V002): delete this room's pairing row so the next
+  // connect re-pairs trust-on-first-use. Needed after re-flashing a Pi or
+  // moving a room to a new device (the old token no longer matches). Works
+  // whether or not the room is online — the pairing lives in the DB.
+  const resetPairing = async () => {
+    if (!await askConfirm(
+      `Reset pairing for ${s.room_id}?\n\n` +
+      `The next device that connects as this room will re-pair and take it ` +
+      `over. Do this after re-flashing the Pi or moving the room to a new ` +
+      `device — otherwise leave it alone, since it lets a new device claim ` +
+      `the room.`
+    )) return;
+    try {
+      const r = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/pairing/reset`, {});
+      fire(r && r.reset ? `pairing reset for ${s.room_id}` : `${s.room_id} had no pairing to reset`);
+    } catch (e) {
+      reportMutationFailure(fire, 'reset pairing', e);
+    }
+  };
+
+  return (
+    <>
       <div style={{ padding: 16, background: 'var(--sunken)', borderTop: '1px solid var(--border-soft)' }}>
         <div className="label" style={{ marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
           maintenance
@@ -1724,13 +1706,13 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
               would leave a half-copied tree with no rollback armed. */}
           <Button icon="refresh-cw" disabled={upgrading || s.status !== 'online' || !canRestart} onClick={restartSat}
                   title={upgrading ? 'it restarts itself when the new code is in' : undefined}>
-            Restart room
+            Restart satellite
           </Button>
           <Button variant={needsUpgrade && canUpgrade ? 'primary' : 'secondary'} icon="download-cloud"
                   disabled={upgrading || asking || s.status !== 'online' || upToDate || !canUpgrade}
-                  title={upgrading ? 'an upgrade is under way — this unlocks when the room is back' : undefined}
+                  title={upgrading ? 'an upgrade is under way — this unlocks when the satellite is back' : undefined}
                   onClick={upgradeSat}>
-            {upgrading || asking ? 'Upgrading…' : 'Upgrade room'}
+            {upgrading || asking ? 'Upgrading…' : 'Upgrade satellite'}
           </Button>
           <Button icon="shield-off" disabled={!(s.pairing && s.pairing.paired)} onClick={resetPairing}>
             Reset pairing
@@ -1775,7 +1757,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
                 reportMutationFailure(fire, 'retire', e);
               }
             }}>
-              Retire room
+              Retire satellite
             </Button>
           )}
         </div>
@@ -1799,7 +1781,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
           <div className="sat-upgrade-result" data-state={upView.state}
                style={{ fontSize: 12, marginTop: 8,
                         color: upView.state === 'done' ? 'var(--ok-ink)' : 'var(--warn-ink)' }}>
-            {satUpgradeOutcome(s.room_id, upView, { line: true })}
+            {satUpgradeOutcome(who, upView, { line: true })}
           </div>
         )}
         {upgradeErr && !upgrading && (
@@ -2636,134 +2618,206 @@ const RoomDiagnosticsBody = ({ room, fire }) => {
   );
 };
 
-/* ---- Device picker (1.5.0) ------------------------------------
- * A room may hold several satellites (s.devices, by satellite id). Its
- * Diagnostics checks and support session are per device: with more than one
- * device the drawer shows a picker, and every check, the support switch and
- * the support session are addressed to the chosen satellite. From an older
- * server (no s.devices) everything is about the room's speaker, as before. */
-const satPickDevice = (s, chosen) => {
-  const devs = Array.isArray(s && s.devices) ? s.devices : [];
-  if (devs.length < 2) return null;
-  return devs.find((d) => d.satellite_id === chosen)
-    || devs.find((d) => d.connected && d.diagnostics)
-    || devs.find((d) => d.connected)
-    || devs[0];
+/* ---- One satellite, inside its room (1.5.0) -------------------------
+ * A room may hold several satellites. Each one's own controls live in
+ * the room drawer's Satellites tab: open one and its view holds what the
+ * separate satellite drawer used to (maintenance with Upgrade satellite and
+ * restart, volume, wake words, Health, the mic DSP, its settings with the
+ * light ring and the microphone, the support switch, Logs, Diagnostics).
+ * Every device route takes a satellite id (domovoi/main.py _live_device),
+ * so the view's row is the device's own: room_id = its satellite id.
+ *
+ * satDeviceRow builds that row from what the page has: the device's own
+ * GET /api/satellites row when there is one (every satellites row has one;
+ * the room's first device shares the room's), the room row's per-device
+ * facts (`devices`: diagnostics, support), and the rooms API's word on
+ * whether it is connected, its version and its health, which wins. */
+const satDeviceRow = (sat, room, sats, roomRow) => {
+  const own = (sats || []).find((x) => x.room_id === sat.satellite_id) || null;
+  const base = own || {
+    room_id: sat.satellite_id, status: sat.connected ? 'online' : 'offline',
+    sat_type: sat.sat_type || 'voice', board: sat.board || null, supports: null,
+    mic_enabled: true, version: null, pairing: { paired: !!sat.paired }, devices: [],
+  };
+  const devs = [...(((roomRow && roomRow.devices) || [])), ...((own && own.devices) || [])];
+  const dev = devs.find((d) => d.satellite_id === sat.satellite_id) || null;
+  const connected = typeof sat.connected === 'boolean' ? sat.connected : base.status === 'online';
+  // Its own Microphone DSP block: the room's list names each XVF3800 by
+  // satellite id; an older server's row says only that the room's speaker
+  // (the device whose id is the room's) has one.
+  const dspList = (roomRow && roomRow.mic_dsp_satellites) || base.mic_dsp_satellites;
+  const dsp = connected && (Array.isArray(dspList) && dspList.length
+    ? dspList.includes(sat.satellite_id)
+    : !!base.mic_dsp && base.room_id === sat.satellite_id);
+  // What THIS device declared (`supports`) and its board: the rooms API's
+  // per-satellite word, else the device entry's, else (an older server)
+  // the row's, which is its room speaker's. A second satellite must never
+  // borrow its speaker's list: a null list on a phone board offers neither
+  // Restart nor config (satCan).
+  const supports = sat.supports !== undefined ? sat.supports
+    : (dev && dev.supports !== undefined) ? dev.supports : base.supports;
+  const board = (dev && dev.board) || sat.board || base.board || null;
+  return {
+    ...base,
+    room_id: sat.satellite_id,
+    name: sat.name || null,
+    status: connected ? 'online' : (base.status === 'waiting' ? 'waiting' : 'offline'),
+    board,
+    supports: Array.isArray(supports) ? supports : null,
+    sat_type: base.sat_type || sat.sat_type || 'voice',
+    version: sat.version !== undefined ? sat.version : base.version,
+    kind: sat.kind || null,
+    health: sat.health || null,
+    diagnostics: dev ? connected && !!dev.diagnostics : connected && !!base.diagnostics,
+    support_allowed: dev ? !!dev.support_allowed : !!base.support_allowed,
+    support_shell: dev ? connected && !!dev.support_shell : !!base.support_shell,
+    support_key_pinned: dev ? !!dev.support_key_pinned : !!base.support_key_pinned,
+    support_key_changed: dev ? connected && !!dev.support_key_changed : !!base.support_key_changed,
+    mic_dsp: dsp,
+    mic_dsp_satellites: dsp ? [sat.satellite_id] : [],
+    devices: [],
+  };
 };
-// The drawer's row with the chosen device's own facts in place of the
-// room's: what the Diagnostics body and the support control read.
-const satDeviceView = (s, dev) => (!dev ? s : {
-  ...s,
-  room_id: dev.satellite_id,
-  status: dev.connected ? 'online' : 'offline',
-  diagnostics: !!dev.diagnostics,
-  support_allowed: !!dev.support_allowed,
-  support_shell: !!dev.support_shell,
-  support_key_pinned: !!dev.support_key_pinned,
-  support_key_changed: !!dev.support_key_changed,
-});
-const SatDevicePicker = ({ s, dev, onPick }) => {
-  if (!dev) return null;
+
+// A satellite's health as a pill: the server's state and words.
+const SatHealthPill = ({ sat }) => {
+  const h = sat && sat.health;
+  if (!h) {
+    const on = !!(sat && sat.connected);
+    // An older server sends no health: just whether it is connected.
+    return <Pill tone={on ? 'live' : 'idle'} live={on}>{on ? 'connected' : 'not connected'}</Pill>;
+  }
   return (
-    <div style={{ padding: '12px 16px 0', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
-      <label htmlFor={`satdev-${s.room_id}`} style={{ color: 'var(--fg-muted)' }}>Device</label>
-      <select id={`satdev-${s.room_id}`} value={dev.satellite_id} onChange={(e) => onPick(e.target.value)}
-              style={{ flex: '1 1 200px', minWidth: 0, maxWidth: '100%', font: 'inherit', fontSize: 13, padding: '4px 6px',
-                       borderRadius: 'var(--r-sm)', border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--fg)' }}>
-        {s.devices.map((d) => (
-          <option key={d.satellite_id} value={d.satellite_id}>
-            {(d.name || d.satellite_id) + (d.connected ? '' : ' (offline)')}
-          </option>
-        ))}
-      </select>
-    </div>
+    <span className="sat-health-pill" data-state={h.state} title={h.label}>
+      <Pill tone={SAT_HEALTH_TONE[h.state] || 'idle'} live={h.state === 'ok'}>{h.label}</Pill>
+    </span>
   );
 };
 
-/* ---- Drawer ----------------------------------------------- */
-const SatDrawer = ({ s, sats, onClose, fire, refresh }) => {
-  const [tab, setTab] = React.useState('overview');
-  const [deviceId, setDeviceId] = React.useState(null);
+const SAT_DEVICE_TABS = [
+  { id: 'controls', label: 'Controls' },
+  { id: 'settings', label: 'Settings' },
+  { id: 'logs', label: 'Logs' },
+];
+
+const SatDeviceView = ({ sat, room, roomRow, sats, fire, refresh, onBack, onClose }) => {
+  const [tab, setTab] = React.useState('controls');
+  React.useEffect(() => { setTab('controls'); }, [sat.satellite_id]);
   // The mic DSP block is admin-only: hidden without the sign-in.
   const adminSignedIn = useAdminSignedIn();
-  React.useEffect(() => { setTab('overview'); setDeviceId(null); }, [s?.room_id]);
-  React.useEffect(() => {
-    if (!s) return;
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [s, onClose]);
-  if (!s) return null;
-  const dev = satPickDevice(s, deviceId);
-  const target = satDeviceView(s, dev);
-
-  // Icon-only tabs (label shows as a hover tooltip) — 7 text labels
-  // overflowed the 560px drawer and clipped "Settings".
-  const tabs = [
-    { id: 'overview',      label: 'Overview',        icon: 'info' },
-    { id: 'sessions',      label: 'Sessions',        icon: 'history' },
-    { id: 'conversations', label: 'Conversations',   icon: 'message-square' },
-    { id: 'recently',      label: 'Recently played', icon: 'music' },
-    { id: 'notes',         label: 'Notes',           icon: 'sticky-note' },
-    { id: 'timers',        label: 'Timers',          icon: 'timer' },
-    { id: 'logs',          label: 'Logs',            icon: 'terminal' },
-    // Only for a connected device that declared it (no misleading controls).
-    ...(s.diagnostics ? [{ id: 'diagnostics', label: 'Diagnostics', icon: 'stethoscope' }] : []),
-    { id: 'settings',      label: 'Settings',        icon: 'settings' },
-  ];
-
+  const s = satDeviceRow(sat, room, sats, roomRow);
+  const online = s.status === 'online';
+  const roomName = room ? room.name : null;
+  const name = satelliteName(sat, roomName);
+  // Wake words are the room's (one list per room): offered here on the
+  // device that is the room's own row, read-only on the others.
+  const wakeHere = !room || !roomRow || sat.satellite_id === roomRow.room_id;
+  const tabs = [...SAT_DEVICE_TABS, ...(s.diagnostics ? [{ id: 'diagnostics', label: 'Diagnostics' }] : [])];
+  const reasons = (s.health && s.health.reasons) || [];
   return (
-    <>
-      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'oklch(0 0 0 / 0.18)', backdropFilter: 'blur(2px)', zIndex: 60 }}/>
-      <aside style={{ position: 'fixed', top: 0, right: 0, height: 'var(--app-h)', width: 560, maxWidth: '100%',
-                      background: 'var(--card)', borderLeft: '1px solid var(--border)',
-                      boxShadow: 'var(--shadow-md)', zIndex: 61,
-                      display: 'flex', flexDirection: 'column' }}>
-        <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-soft)',
-                      display: 'flex', alignItems: 'center', gap: 10 }}>
-          <StatusDot tone={s.status === 'online' ? 'ok' : 'idle'} live={s.status === 'online'}/>
-          <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em' }}>{s.room_id}</div>
-          <Pill tone={s.status === 'online' ? 'live' : 'idle'} live={s.status === 'online'}>{s.status}</Pill>
-          <SatRoomBattery s={s} online={s.status === 'online'}/>
-          {s.status !== 'online' && s.battery && s.battery.probably_out && (
-            <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>probably out of battery</span>
-          )}
-          <div style={{ marginLeft: 'auto' }}><IconButton name="x" aria-label="close" title="close" onClick={onClose}/></div>
+    <div className="sat-device-view" data-satellite={sat.satellite_id}>
+      <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-soft)',
+                    display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {onBack && <IconButton name="chevron-left" title="All satellites" onClick={onBack}/>}
+        {SAT_KIND_ICON[s.kind || 'voice'] && <Icon name={SAT_KIND_ICON[s.kind || 'voice']} size={16}/>}
+        <div style={{ fontSize: 15, fontWeight: 600, flex: 1, minWidth: 120 }}>{name}</div>
+        <SatRoomBattery s={s} online={online}/>
+        {!online && s.battery && s.battery.probably_out && (
+          <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>probably out of battery</span>
+        )}
+        <SatHealthPill sat={sat}/>
+      </div>
+      {!room && (
+        <div className="sat-no-room" style={{ padding: '10px 16px', fontSize: 12, color: 'var(--fg-muted)',
+                                               borderBottom: '1px solid var(--border-soft)' }}>
+          Not in a room yet. Its controls are all here; it joins a room when it is approved into one or moved.
         </div>
-        <Tabs tabs={tabs} value={tab} onChange={setTab} padX={16}/>
-        {/* Its own scroller: a table header sticks to this edge, not to .main's padding. */}
-        <div style={{ flex: 1, overflow: 'auto', '--tbl-stick-top': '0px' }}>
-          {tab === 'overview'      && <OverviewBody s={s} sats={sats} fire={fire} onClose={onClose} refresh={refresh}/>}
-          {tab === 'sessions'      && <RoomSessionsBody room={s.room_id}/>}
-          {tab === 'conversations' && <RoomConversationsBody room={s.room_id}/>}
-          {tab === 'recently'      && <RoomRecentlyPlayedBody room={s.room_id} fire={fire}/>}
-          {tab === 'notes'         && <RoomNotesBody room={s.room_id}/>}
-          {tab === 'timers'        && <RoomTimersBody room={s.room_id} fire={fire}/>}
-          {tab === 'logs'          && <RoomLogsBody room={s.room_id} online={s.status === 'online'}/>}
-          {tab === 'diagnostics'   && s.diagnostics && <SatDevicePicker s={s} dev={dev} onPick={setDeviceId}/>}
-          {tab === 'diagnostics'   && s.diagnostics && (target.diagnostics
-            ? <RoomDiagnosticsBody room={target.room_id} fire={fire}/>
-            : <Empty glyph="sleeping" title="no checks for this device"
-                     sub={target.status === 'online' ? 'this device didn’t offer diagnostics' : 'this device isn’t connected'}/>)}
-          {tab === 'settings'      && <SatHealthCard room={s.room_id} online={s.status === 'online'}/>}
-          {tab === 'settings'      && <RoomQuietHoursSettings room={s.room_id} fire={fire}/>}
-          {tab === 'settings'      && s.board === 'android_room' && <RoomBatterySettings room={s.room_id} fire={fire}/>}
-          {tab === 'settings'      && s.status === 'online' && adminSignedIn && satMicDspTargets(s).map((id) => <SatMicDspControl key={id} s={s} satId={id} fire={fire}/>)}
-          {tab === 'settings'      && (satCan(s, 'config')
-            ? <RoomSettingsBody room={s.room_id} fire={fire}/>
-            : s.board === 'android_room'
-              ? <div style={{ padding: '12px 16px', fontSize: 12, color: 'var(--fg-muted)' }}>
-                  The phone’s other settings stay on the phone itself.
+      )}
+      {reasons.length > 0 && (
+        <ul className="sat-health-reasons" aria-label={`${name}: what needs attention`}
+            style={{ listStyle: 'none', margin: 0, padding: '8px 16px', borderBottom: '1px solid var(--border-soft)',
+                     display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          {reasons.map((r) => (
+            <li key={r.code} data-code={r.code} data-severity={r.severity}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="sat-hmark inline" data-state={r.severity === 'info' ? 'ok' : r.severity} aria-hidden="true"/>
+              {r.label}
+            </li>
+          ))}
+        </ul>
+      )}
+      <Tabs tabs={tabs} value={tab} onChange={setTab} padX={16}/>
+      {tab === 'controls' && (
+        <>
+          <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '110px 1fr', rowGap: 8, fontSize: 12,
+                        borderBottom: '1px solid var(--border-soft)' }}>
+            <div className="label">satellite id</div>
+            <div className="mono" style={{ userSelect: 'all' }}>{sat.satellite_id}</div>
+            <div className="label">type</div>
+            <div className="mono">
+              {s.sat_type}
+              {!s.mic_enabled && <span style={{ color: 'var(--fg-faint)' }}> · voice input off</span>}
+            </div>
+            {s.hardware && (
+              <>
+                <div className="label">hardware</div>
+                <div className="mono" style={{ color: 'var(--fg-muted)' }}>{s.hardware}</div>
+              </>
+            )}
+            {satBoardLabel(s) && (
+              <>
+                <div className="label">board</div>
+                <div className="mono" style={{ color: 'var(--fg-muted)' }}>
+                  {satBoardLabel(s)}{satBoardLabel(s) !== s.board ? ` · ${s.board}` : ''}
                 </div>
-              : <Empty glyph="sleeping" title="settings stay on the device"
-                       sub={`${satBoardLabel(s) ? `this ${satBoardLabel(s)}` : 'this device'} didn't offer remote settings — change them on the device itself`}/>)}
-          {tab === 'settings'      && <SatCaptureControl s={s} fire={fire} refresh={refresh}/>}
-          {/* support_session.jsx (1.5.0); a page that didn't load it has no control. */}
-          {tab === 'settings'      && typeof SatSupportControl !== 'undefined' && <SatDevicePicker s={s} dev={dev} onPick={setDeviceId}/>}
-          {tab === 'settings'      && typeof SatSupportControl !== 'undefined' && <SatSupportControl s={target} fire={fire} refresh={refresh}/>}
-        </div>
-      </aside>
-    </>
+              </>
+            )}
+            {s.wakes_on && s.wakes_on.text && (
+              <>
+                <div className="label">{(s.wakes_on.words || []).length > 1 ? 'wake words' : 'wake word'}</div>
+                {wakeHere ? <RoomWakeWords s={s} fire={fire} refresh={refresh}/>
+                          : <div className="mono">{s.wakes_on.text}</div>}
+              </>
+            )}
+            <div className="label">voice</div>
+            <RoomVoicePicker s={s} fire={fire} refresh={refresh}/>
+            <div className="label">version</div>
+            <div className="mono" style={{ color: s.version ? 'var(--fg)' : 'var(--fg-faint)' }}>{s.version || '—'}</div>
+            <div className="label">last heard</div>
+            <div className="mono" style={{ color: 'var(--fg-muted)' }}>
+              {online ? 'active now' : (sat.last_seen_at || satLastSeen(s)) ? relTime(sat.last_seen_at || satLastSeen(s)) : 'never'}
+            </div>
+            <div className="label">pairing</div>
+            <div style={{ fontSize: 12 }}>
+              {s.pairing && s.pairing.paired
+                ? <span style={{ color: 'var(--ok-ink)' }}>paired</span>
+                : <span style={{ color: 'var(--fg-faint)' }}>unpaired</span>}
+            </div>
+          </div>
+          {online && <VolumeControl s={s} fire={fire}/>}
+          {s.sat_type === 'video' && satCan(s, 'display') && <VideoControls s={s} fire={fire}/>}
+          <SatMaintenance s={s} fire={fire} onClose={onClose} refresh={refresh}/>
+        </>
+      )}
+      {tab === 'settings' && <SatHealthCard room={s.room_id} online={online}/>}
+      {tab === 'settings' && s.board === 'android_room' && <RoomBatterySettings room={s.room_id} fire={fire}/>}
+      {tab === 'settings' && online && adminSignedIn && satMicDspTargets(s).map((id) => <SatMicDspControl key={id} s={s} satId={id} fire={fire}/>)}
+      {tab === 'settings' && (satCan(s, 'config')
+        ? <RoomSettingsBody room={s.room_id} fire={fire}/>
+        : (s.board === 'android_room' || s.board === 'ios_room')
+          ? <div style={{ padding: '12px 16px', fontSize: 12, color: 'var(--fg-muted)' }}>
+              The phone’s other settings stay on the phone itself.
+            </div>
+          : <Empty glyph="sleeping" title="settings stay on the device"
+                   sub={`${satBoardLabel(s) ? `this ${satBoardLabel(s)}` : 'this device'} didn't offer remote settings — change them on the device itself`}/>)}
+      {/* support_session.jsx (1.5.0); a page that didn't load it has no control. */}
+      {tab === 'settings' && typeof SatSupportControl !== 'undefined' && <SatSupportControl s={s} fire={fire} refresh={refresh}/>}
+      {tab === 'logs' && <RoomLogsBody room={s.room_id} online={online}/>}
+      {tab === 'diagnostics' && (s.diagnostics
+        ? <RoomDiagnosticsBody room={s.room_id} fire={fire}/>
+        : <Empty glyph="sleeping" title="no checks for this device"
+                 sub={online ? 'this device didn’t offer diagnostics' : 'this device isn’t connected'}/>)}
+    </div>
   );
 };
 
@@ -4287,7 +4341,7 @@ const roomChoiceBody = (value, newName) =>
 const roomChoiceReady = (value, newName, noneOk) =>
   value === ROOM_NEW ? newName.trim().length > 0 : (noneOk || !!value);
 
-const RoomSatelliteRow = ({ room, sat, rooms, admin, canOpen, onOpen, fire, refresh }) => {
+const RoomSatelliteRow = ({ room, sat, rooms, admin, canOpen = true, onOpen, fire, refresh }) => {
   const [mode, setMode] = React.useState(null);        // null | 'rename' | 'move'
   const [name, setName] = React.useState(sat.name || '');
   const [dest, setDest] = React.useState('');
@@ -4314,17 +4368,33 @@ const RoomSatelliteRow = ({ room, sat, rooms, admin, canOpen, onOpen, fire, refr
       done();
     } catch (e) { setBusy(false); const t = roomsErrText(e, 'move'); if (t) fire(t); }
   };
+  const kindIcon = SAT_KIND_ICON[sat.kind || 'voice'];
+  const state = sat.health ? sat.health.state : (sat.connected ? 'ok' : 'down');
+  const title = roomSatName(sat, room);
   return (
-    <div className="room-sat-row" style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-soft)' }}>
+    <div className="room-sat-row" data-state={state}
+         style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-soft)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <StatusDot tone={sat.connected ? 'ok' : 'idle'} live={!!sat.connected}/>
-        <div style={{ fontWeight: 600, flex: 1, minWidth: 140 }}>{roomSatName(sat, room)}</div>
+        {kindIcon
+          ? <span className="sat-hicon static" data-state={state} aria-hidden="true">
+              <Icon name={kindIcon} size={14}/><span className="sat-hmark"/>
+            </span>
+          : <StatusDot tone={sat.connected ? 'ok' : 'idle'} live={!!sat.connected}/>}
+        {canOpen && onOpen ? (
+          <button type="button" className="room-sat-open" onClick={() => onOpen(sat.satellite_id)}
+                  aria-label={`Open ${satHealthName(sat, room.name)}`}
+                  style={{ fontWeight: 600, flex: 1, minWidth: 140, textAlign: 'left', background: 'none',
+                           border: 0, padding: 0, font: 'inherit', color: 'var(--fg)', cursor: 'pointer' }}>
+            {title}
+          </button>
+        ) : <div style={{ fontWeight: 600, flex: 1, minWidth: 140 }}>{title}</div>}
         {sat.speaks_for_room && <Pill tone="live">speaks for the room</Pill>}
-        <Pill tone={sat.connected ? 'live' : 'idle'}>{sat.connected ? 'connected' : 'not connected'}</Pill>
+        <SatHealthPill sat={sat}/>
       </div>
-      <div style={{ fontSize: 12, color: 'var(--fg-muted)', margin: '2px 0 0 18px' }}>
+      <div style={{ fontSize: 12, color: 'var(--fg-muted)', margin: '2px 0 0 22px' }}>
         {(sat.board && (SAT_BOARD_LABELS[sat.board] || sat.board)) || 'Raspberry Pi'}
         {' · '}{sat.sat_type || 'voice'}
+        {sat.version ? <> · <span className="mono">{sat.version}</span></> : ''}
         {sat.paired === false ? ' · not paired' : ''}
         {sat.output_latency_us != null ? ` · speaker tuned (${(sat.output_latency_us / 1000).toFixed(1)} ms)` : ''}
       </div>
@@ -4333,12 +4403,12 @@ const RoomSatelliteRow = ({ room, sat, rooms, admin, canOpen, onOpen, fire, refr
          * can't share a wake word with the room's other satellites, so its
          * duplicate turns are dropped. Words only: the update happens on
          * the device. */
-        <div className="room-sat-update" style={{ fontSize: 12, color: 'var(--warn-ink)', margin: '4px 0 0 18px' }}>
+        <div className="room-sat-update" style={{ fontSize: 12, color: 'var(--warn-ink)', margin: '4px 0 0 22px' }}>
           {roomSatIsPhone(sat) ? 'Update the app on this phone.' : 'Update the software on this satellite.'}
         </div>
       )}
       {mode === 'rename' && admin && (
-        <div style={{ display: 'flex', gap: 6, marginTop: 8, marginLeft: 18 }}>
+        <div style={{ display: 'flex', gap: 6, marginTop: 8, marginLeft: 22 }}>
           <input value={name} onChange={e => setName(e.target.value)} aria-label="satellite name"
                  placeholder={`Satellite for the ${room.name}`} maxLength={120}
                  onKeyDown={e => { if (e.key === 'Enter') saveName(); }}
@@ -4348,7 +4418,7 @@ const RoomSatelliteRow = ({ room, sat, rooms, admin, canOpen, onOpen, fire, refr
         </div>
       )}
       {mode === 'move' && admin && (
-        <div style={{ display: 'flex', gap: 6, marginTop: 8, marginLeft: 18, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 6, marginTop: 8, marginLeft: 22, flexWrap: 'wrap', alignItems: 'center' }}>
           <RoomPicker rooms={rooms} exclude={room.room_id} value={dest} onChange={setDest}
                       newName={destName} onNewName={setDestName} label="move to room"/>
           <Button variant="primary" disabled={busy || !roomChoiceReady(dest, destName, false)}
@@ -4361,11 +4431,138 @@ const RoomSatelliteRow = ({ room, sat, rooms, admin, canOpen, onOpen, fire, refr
         </div>
       )}
       {mode === null && (
-        <div style={{ display: 'flex', gap: 6, marginTop: 8, marginLeft: 18, flexWrap: 'wrap' }}>
-          {canOpen && <Button variant="ghost" icon="info" onClick={() => onOpen(sat.satellite_id)}>Details</Button>}
+        <div style={{ display: 'flex', gap: 6, marginTop: 8, marginLeft: 22, flexWrap: 'wrap' }}>
+          {canOpen && onOpen && <Button variant="ghost" icon="sliders-horizontal" onClick={() => onOpen(sat.satellite_id)}>Open</Button>}
           {admin && <Button variant="ghost" icon="pencil" onClick={() => { setName(sat.name || ''); setMode('rename'); }}>Rename</Button>}
           {admin && <Button variant="ghost" icon="arrow-right" onClick={() => setMode('move')}>Move to another room</Button>}
         </div>
+      )}
+    </div>
+  );
+};
+
+/* "Upgrade all" for a room: every connected satellite the server says is
+ * behind (health reason `needs_upgrade`, which it gives only to a device
+ * that can sync its code), one at a time through the same per-device
+ * endpoint and its one-upgrade-at-a-time lock. Truly one at a time: the
+ * next starts only once the last is back on the new code (or said it
+ * rolled back, or didn't come back within SAT_UPGRADE_WAIT_MS: reported,
+ * and the next one goes ahead). So at most one satellite of the room is
+ * restarting at any moment. Each press is recorded like the device's own
+ * button's, so its view locks until it is back. Admin only. */
+const ROOM_UPGRADE_POLL_MS = 3000;
+const roomUpgradeTargets = (room) => (room && room.satellites || []).filter((s) =>
+  s.connected && s.health && (s.health.reasons || []).some((r) => r.code === 'needs_upgrade'));
+
+// Where one satellite's upgrade stands, from a GET /api/rooms answer (the
+// server's health: `upgrading` while its record runs).
+const roomUpgradeWatch = (doc, satId, expected) => {
+  const sat = ((doc && doc.rooms) || []).flatMap((r) => r.satellites || [])
+    .find((x) => x.satellite_id === satId);
+  if (!sat) return 'running';
+  const codes = ((sat.health && sat.health.reasons) || []).map((r) => r.code);
+  if (codes.includes('upgrading')) return 'running';
+  if (!sat.connected) return 'not_back';
+  if (codes.includes('upgrade_rolled_back')) return 'rolled_back';
+  if (expected && sat.version && sat.version !== expected) return 'old_code';
+  return 'done';
+};
+const ROOM_UPGRADE_SAID = {
+  done: 'upgraded', rolled_back: 'came back on its old code (its Logs say why)',
+  old_code: 'is still on its old code (its Logs say why)', not_back: 'didn’t come back yet',
+  timeout: 'no word within 6 minutes', already: 'was already upgrading', refused: 'refused',
+};
+
+const RoomUpgradeAll = ({ room, fire, refresh }) => {
+  const [run, setRun] = React.useState(null);   // {at, index, total, name, results: [[name, outcome]]}
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const busy = !!(run && run.index != null);
+  React.useEffect(() => {
+    if (!busy) return undefined;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [busy]);
+  const targets = roomUpgradeTargets(room);
+  if (!targets.length && !run) return null;
+  const waitBack = async (satId, expected) => {
+    const start = Date.now();
+    for (;;) {
+      let doc = null;
+      try { doc = await apiGet('/api/rooms', { quiet: true }); } catch { doc = null; }
+      const v = roomUpgradeWatch(doc, satId, expected);
+      if (v !== 'running') return v;
+      if (Date.now() - start > SAT_UPGRADE_WAIT_MS) return 'timeout';
+      await new Promise((r) => setTimeout(r, ROOM_UPGRADE_POLL_MS));
+    }
+  };
+  const start = async () => {
+    const list = targets.slice();
+    const names = list.map((s) => roomSatName(s, room));
+    if (!await askConfirm(
+      `Upgrade ${list.length === 1 ? '1 satellite' : `${list.length} satellites`} in the ${room.name}?\n\n${names.join('\n')}\n\n` +
+      `One at a time: each pulls the new software from the Domovoi server and restarts, and the next ` +
+      `starts once it is back. While one restarts the room may stop listening for a moment. ` +
+      `One that won't start on the new code rolls back by itself.`)) return;
+    const results = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const s = list[i];
+      const name = roomSatName(s, room);
+      setRun({ at: Date.now(), index: i, total: list.length, name, results: results.slice() });
+      setNowMs(Date.now());
+      let outcome;
+      try {
+        const res = await apiPost(`/api/satellites/${encodeURIComponent(s.satellite_id)}/upgrade`, {});
+        const rec = res && res.upgrade;
+        const startedMs = rec && rec.started_at ? Date.parse(rec.started_at) : NaN;
+        const expected = (res && res.expected_sha) || null;
+        satUpgradePresses.set(s.satellite_id, {
+          at: Date.now(), expected, serverStartedMs: Number.isFinite(startedMs) ? startedMs : null,
+        });
+        outcome = await waitBack(s.satellite_id, expected);
+      } catch (e) {
+        outcome = e && e.status === 409 ? 'already' : 'refused';
+        // A sign-in that didn't happen: stop asking for the rest.
+        if (e && (e.status === 401 || e.status === 403)) { results.push([name, outcome]); break; }
+      }
+      results.push([name, outcome]);
+    }
+    setRun({ index: null, total: list.length, results });
+    const ok = results.filter(([, o]) => o === 'done').length;
+    fire(`Upgraded ${ok} of ${list.length}` + results.filter(([, o]) => o !== 'done')
+      .map(([n, o]) => ` · ${n} ${ROOM_UPGRADE_SAID[o]}`).join(''));
+    try { refresh(); } catch { /* the next read */ }
+  };
+  return (
+    <div className="room-upgrade-all" style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-soft)',
+                                                display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ flex: 1, minWidth: 160, fontSize: 12, color: 'var(--fg-muted)' }}>
+          {busy ? `Upgrading ${run.name} (${run.index + 1} of ${run.total})…`
+            : targets.length === 1 ? '1 satellite here needs an upgrade.'
+              : targets.length ? `${targets.length} satellites here need an upgrade.` : 'Upgrade finished.'}
+          {busy && <span className="mono" style={{ marginLeft: 6, color: 'var(--fg-faint)' }}>
+            {satUpgradeClock(nowMs - run.at)}</span>}
+        </span>
+        {targets.length > 0 && (
+          <Button variant="primary" icon="download-cloud" disabled={busy} onClick={start}>
+            {busy ? 'Upgrading…' : 'Upgrade all'}
+          </Button>
+        )}
+      </div>
+      {busy && (
+        <div className="room-upgrade-note" style={{ fontSize: 11, color: 'var(--fg-faint)' }}>
+          One satellite at a time, each once the last is back. While one restarts the room may stop
+          listening for a moment.
+        </div>
+      )}
+      {run && run.results.length > 0 && (
+        <ul className="room-upgrade-results" style={{ listStyle: 'none', margin: 0, padding: 0, fontSize: 12 }}>
+          {run.results.map(([n, o]) => (
+            <li key={n} data-outcome={o} style={{ color: o === 'done' ? 'var(--ok-ink)' : 'var(--warn-ink)' }}>
+              {n} {ROOM_UPGRADE_SAID[o]}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -4507,19 +4704,64 @@ const RoomLastTurn = ({ room }) => {
   );
 };
 
-const RoomDrawer = ({ room, rooms, sats, admin, onClose, onOpenSatellite, onAddSatellite, fire, refresh }) => {
+/* ---- The room drawer (one per room, 1.5.0) ---------------------------
+ * A room is a place; its satellites live inside it. One drawer per room:
+ * the room-wide tabs (overview with now playing, sessions, conversations,
+ * recently played, notes, timers, the room's settings) as they were, and
+ * the Satellites tab: every satellite of the room with its icon, name,
+ * health and version, "Upgrade all", adding one, the room's speaker tuning
+ * and the rooms that can hear it. Opening a satellite shows its own view
+ * (SatDeviceView) inside the tab. There is no separate satellite drawer:
+ * every way that opened one (a card, Settings → Rooms, Home's icons, the
+ * help desk's and Health's links) opens this drawer on that satellite.
+ *
+ * `room` is the room from GET /api/rooms (null for a satellite that isn't
+ * in a room yet: then the drawer is about that one device), `row` the
+ * room's GET /api/satellites row (null for a room with nothing set up:
+ * then only the tabs that need no row are offered), `focus` the satellite
+ * to open on ({satId, at}). */
+const ROOM_TABS = [
+  { id: 'overview',      label: 'Overview',        icon: 'info',           row: true },
+  { id: 'satellites',    label: 'Satellites',      icon: 'radio-tower' },
+  { id: 'sessions',      label: 'Sessions',        icon: 'history' },
+  { id: 'conversations', label: 'Conversations',   icon: 'message-square' },
+  { id: 'recently',      label: 'Recently played', icon: 'music' },
+  { id: 'notes',         label: 'Notes',           icon: 'sticky-note' },
+  { id: 'timers',        label: 'Timers',          icon: 'timer' },
+  { id: 'settings',      label: 'Settings',        icon: 'settings',       row: true },
+];
+
+// A satellite that is in no room yet, as the Satellites tab lists it.
+const satFromRow = (row) => ({
+  satellite_id: row.room_id, name: null, sat_type: row.sat_type, board: row.board,
+  paired: !!(row.pairing && row.pairing.paired), connected: row.status === 'online',
+  version: row.version, kind: row.sat_type === 'video' ? 'video'
+    : (row.board === 'android_room' || row.board === 'ios_room') ? 'phone' : 'voice',
+  health: null, last_seen_at: satLastSeen(row),
+});
+
+const RoomDrawer = ({ room, row = null, rooms = [], sats = [], admin, focus = null, onClose,
+                      onAddSatellite, fire, refresh }) => {
+  const roomId = room ? room.room_id : row ? row.room_id : null;
+  const firstTab = (focus && focus.satId) || !row ? 'satellites' : 'overview';
+  const [tab, setTab] = React.useState(firstTab);
+  const [openSat, setOpenSat] = React.useState((focus && focus.satId) || null);
   const [renaming, setRenaming] = React.useState(false);
   const [name, setName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  React.useEffect(() => { setRenaming(false); }, [room && room.room_id]);
   React.useEffect(() => {
-    if (!room) return undefined;
+    setTab(firstTab); setOpenSat((focus && focus.satId) || null); setRenaming(false);
+  }, [roomId, focus && focus.satId, focus && focus.at]);
+  React.useEffect(() => {
+    if (!roomId) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [room, onClose]);
-  if (!room) return null;
-  const rid = encodeURIComponent(room.room_id);
+  }, [roomId, onClose]);
+  if (!roomId) return null;
+  const list = room ? (room.satellites || []) : [satFromRow(row)];
+  const title = room ? room.name : row.room_id;
+  const rid = encodeURIComponent(roomId);
   const rename = async () => {
     if (!name.trim()) return;
     setBusy(true);
@@ -4540,17 +4782,20 @@ const RoomDrawer = ({ room, rooms, sats, admin, onClose, onOpenSatellite, onAddS
     } catch (e) { const t = roomsErrText(e, 'delete'); if (t) fire(t); }
     finally { setBusy(false); }
   };
-  const list = room.satellites || [];
-  const known = new Set(sats.map(s => s.room_id));
+  const tabs = ROOM_TABS.filter((t) => !t.row || row);
+  const shown = tabs.some((t) => t.id === tab) ? tab : 'satellites';
+  const opened = shown === 'satellites' && openSat ? list.find((s) => s.satellite_id === openSat) || null : null;
+  const rh = room && room.health;
   return (
     <>
       <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'oklch(0 0 0 / 0.18)', backdropFilter: 'blur(2px)', zIndex: 60 }}/>
-      <aside aria-label={`${room.name} satellites`}
+      <aside aria-label={room ? `${room.name} room` : `${title}, not in a room yet`} className="room-drawer"
+             data-health={rh ? rh.state : undefined}
              style={{ position: 'fixed', top: 0, right: 0, height: 'var(--app-h)', width: 560, maxWidth: '100%',
                       background: 'var(--card)', borderLeft: '1px solid var(--border)',
                       boxShadow: 'var(--shadow-md)', zIndex: 61, display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-soft)',
-                      display: 'flex', alignItems: 'center', gap: 10 }}>
+                      display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           {renaming ? (
             <>
               <input value={name} onChange={e => setName(e.target.value)} aria-label="room name" autoFocus
@@ -4561,49 +4806,115 @@ const RoomDrawer = ({ room, rooms, sats, admin, onClose, onOpenSatellite, onAddS
             </>
           ) : (
             <>
-              <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em' }}>{room.name}</div>
+              <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em' }}>{title}</div>
               <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                {list.length === 1 ? '1 satellite' : `${list.length} satellites`}
+                {!room ? 'not in a room yet' : list.length === 1 ? '1 satellite' : `${list.length} satellites`}
               </span>
-              {admin && <IconButton name="pencil" title="Rename room"
-                                    onClick={() => { setName(room.name); setRenaming(true); }}/>}
+              {rh && rh.state !== 'empty' && (
+                <span className="room-health-label" data-health={rh.state} title={`${room.name}: ${rh.label}`}>
+                  {ROOM_HEALTH_ICON[rh.state] && <Icon name={ROOM_HEALTH_ICON[rh.state]} size={13}/>}
+                  <span>{rh.label}</span>
+                </span>
+              )}
+              {row && <SatRoomBattery s={row} online={row.status === 'online'}/>}
+              {room && admin && <IconButton name="pencil" title="Rename room"
+                                            onClick={() => { setName(room.name); setRenaming(true); }}/>}
               <div style={{ marginLeft: 'auto' }}><IconButton name="x" aria-label="close" title="close" onClick={onClose}/></div>
             </>
           )}
         </div>
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          {list.length === 0 ? (
-            <Empty glyph="sleeping" title="no satellites here yet"
-                   sub="move one in from another room, or approve a new one into this room"/>
-          ) : list.map(sat => (
-            <RoomSatelliteRow key={sat.satellite_id} room={room} sat={sat} rooms={rooms} admin={admin}
-                              canOpen={known.has(sat.satellite_id)} onOpen={onOpenSatellite}
-                              fire={fire} refresh={refresh}/>
-          ))}
-          {admin && onAddSatellite && (
-            <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-soft)' }}>
-              <Button variant="ghost" icon="plus" onClick={() => onAddSatellite(room)}>
-                Add a satellite to the {room.name}
-              </Button>
-            </div>
+        <Tabs tabs={tabs} value={shown} onChange={(t) => { setTab(t); if (t !== 'satellites') setOpenSat(null); }} padX={16}/>
+        {/* Its own scroller: a table header sticks to this edge, not to .main's padding. */}
+        <div style={{ flex: 1, overflow: 'auto', '--tbl-stick-top': '0px' }}>
+          {shown === 'overview'      && <OverviewBody s={row} sats={sats} fire={fire} onClose={onClose} refresh={refresh}/>}
+          {shown === 'sessions'      && <RoomSessionsBody room={roomId}/>}
+          {shown === 'conversations' && <RoomConversationsBody room={roomId}/>}
+          {shown === 'recently'      && <RoomRecentlyPlayedBody room={roomId} fire={fire}/>}
+          {shown === 'notes'         && <RoomNotesBody room={roomId}/>}
+          {shown === 'timers'        && <RoomTimersBody room={roomId} fire={fire}/>}
+          {shown === 'settings'      && <RoomQuietHoursSettings room={roomId} fire={fire}/>}
+          {shown === 'settings'      && <SatCaptureControl s={row} fire={fire} refresh={refresh}/>}
+          {shown === 'satellites' && opened && (
+            <SatDeviceView sat={opened} room={room} roomRow={row} sats={sats} fire={fire} refresh={refresh}
+                           onBack={list.length > 1 || room ? () => setOpenSat(null) : null} onClose={onClose}/>
           )}
-          {list.length > 1 && <RoomLastTurn room={room}/>}
-          {list.length > 1 && <RoomTuning room={room} admin={admin} refresh={refresh}/>}
-          <RoomHearLinks room={room} rooms={rooms} admin={admin} fire={fire} refresh={refresh}/>
-          {admin && list.length === 0 && (
-            <div style={{ padding: 16 }}>
-              <Button variant="ghost" icon="trash-2" disabled={busy} onClick={remove}>Delete this room</Button>
-            </div>
-          )}
-          {admin && list.length > 0 && (
-            <div style={{ padding: '12px 16px', fontSize: 12, color: 'var(--fg-muted)' }}>
-              A room can be deleted once its satellites are moved out.
-            </div>
+          {shown === 'satellites' && !opened && (
+            <>
+              {room && admin && <RoomUpgradeAll room={room} fire={fire} refresh={refresh}/>}
+              {list.length === 0 ? (
+                <Empty glyph="sleeping" title="no satellites here yet"
+                       sub="move one in from another room, or approve a new one into this room"/>
+              ) : room ? list.map(sat => (
+                <RoomSatelliteRow key={sat.satellite_id} room={room} sat={sat} rooms={rooms} admin={admin}
+                                  onOpen={setOpenSat} fire={fire} refresh={refresh}/>
+              )) : (
+                <SatDeviceView sat={list[0]} room={null} roomRow={row} sats={sats} fire={fire}
+                               refresh={refresh} onBack={null} onClose={onClose}/>
+              )}
+              {room && admin && onAddSatellite && (
+                <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-soft)' }}>
+                  <Button variant="ghost" icon="plus" onClick={() => onAddSatellite(room)}>
+                    Add a satellite to the {room.name}
+                  </Button>
+                </div>
+              )}
+              {room && list.length > 1 && <RoomLastTurn room={room}/>}
+              {room && list.length > 1 && <RoomTuning room={room} admin={admin} refresh={refresh}/>}
+              {room && <RoomHearLinks room={room} rooms={rooms} admin={admin} fire={fire} refresh={refresh}/>}
+              {room && admin && list.length === 0 && (
+                <div style={{ padding: 16 }}>
+                  <Button variant="ghost" icon="trash-2" disabled={busy} onClick={remove}>Delete this room</Button>
+                </div>
+              )}
+              {room && admin && list.length > 0 && (
+                <div style={{ padding: '12px 16px', fontSize: 12, color: 'var(--fg-muted)' }}>
+                  A room can be deleted once its satellites are moved out.
+                </div>
+              )}
+            </>
           )}
         </div>
       </aside>
     </>
   );
+};
+
+/* Where an address, a card or a link should open the room drawer
+ * (Settings → Rooms). `parts` are the route's segments after
+ * #settings/rooms: ['room', <room>] or ['room', <room>, 'sat', <satellite>]
+ * (components.jsx roomDrawerHref), or ['sat', <satellite>] (satDrawerHref:
+ * the help desk, Health, an old link that opened a satellite). A satellite
+ * opens in the room it is in now, wherever the link thought it was; one in
+ * no room opens the drawer on that device alone. Null: nothing to open. */
+const roomDrawerTarget = (parts, rooms, sats) => {
+  const p = Array.isArray(parts) ? parts : [];
+  const roomList = Array.isArray(rooms) ? rooms : [];
+  const rowList = Array.isArray(sats) ? sats : [];
+  const satId = p[0] === 'sat' ? p[1] : p[0] === 'room' && p[2] === 'sat' ? p[3] : null;
+  const roomId = p[0] === 'room' ? p[1] : null;
+  if (!satId && !roomId) return null;
+  if (satId) {
+    const home = roomList.find((r) => (r.satellites || []).some((x) => x.satellite_id === satId));
+    if (home) return { roomId: home.room_id, rowId: null, satId };
+    if (rowList.some((x) => x.room_id === satId) && !roomList.some((r) => r.room_id === satId)) {
+      return { roomId: null, rowId: satId, satId };
+    }
+    if (roomList.some((r) => r.room_id === satId)) return { roomId: satId, rowId: null, satId: null };
+  }
+  if (roomId && roomList.some((r) => r.room_id === roomId)) return { roomId, rowId: null, satId: null };
+  if (roomId && rowList.some((x) => x.room_id === roomId)) return { roomId: null, rowId: roomId, satId: null };
+  return null;
+};
+
+/* What a card of the Rooms page (one per GET /api/satellites row) opens:
+ * its room; a row that is another room's satellite (a second device has a
+ * row of its own) opens that room on it; a row in no room opens alone. */
+const roomDrawerForRow = (row, rooms) => {
+  const roomList = Array.isArray(rooms) ? rooms : [];
+  if (roomList.some((r) => r.room_id === row.room_id)) return { roomId: row.room_id, rowId: null, satId: null };
+  const home = roomList.find((r) => (r.satellites || []).some((x) => x.satellite_id === row.room_id));
+  if (home) return { roomId: home.room_id, rowId: null, satId: row.room_id };
+  return { roomId: null, rowId: row.room_id, satId: null };
 };
 
 /* The suggestion to link two rooms (owner answer Q3): one "hey Domovoi"
@@ -4734,7 +5045,6 @@ const RoomsCard = ({ rooms, merge, links = [], admin, onOpenRoom, fire, refresh 
 };
 
 const SatellitesPage = ({ embedded = false } = {}) => {
-  const [openRoom, setOpenRoom] = React.useState(null);
   const [tick, setTick] = React.useState(0);
   const [fire, toastNode] = useToast();
 
@@ -4770,7 +5080,11 @@ const SatellitesPage = ({ embedded = false } = {}) => {
   const roomList = (roomsDoc && Array.isArray(roomsDoc.rooms)) ? roomsDoc.rooms : [];
   const mergeOffers = (roomsDoc && Array.isArray(roomsDoc.merge_offers)) ? roomsDoc.merge_offers : [];
   const linkOffers = (roomsDoc && Array.isArray(roomsDoc.link_suggestions)) ? roomsDoc.link_suggestions : [];
-  const [openRoomId, setOpenRoomId] = React.useState(null);
+  // The room drawer: {roomId, rowId, satId, at}, or null. roomId is a room
+  // of GET /api/rooms; rowId a satellite in no room yet (its own row);
+  // satId the satellite to open on.
+  const [drawer, setDrawer] = React.useState(null);
+  const openDrawer = React.useCallback((t) => { if (t) setDrawer({ ...t, at: Date.now() }); }, []);
   const [spareTarget, setSpareTarget] = React.useState(null);
   const refreshRooms = React.useCallback(() => { refreshRoomsDoc(); refresh(); }, [refreshRoomsDoc, refresh]);
   React.useEffect(() => { refreshRoomsDoc(); }, [sats.length, approvals.length, refreshRoomsDoc]);
@@ -4850,18 +5164,52 @@ const SatellitesPage = ({ embedded = false } = {}) => {
   // time follows the freshly-fetched canonical elapsed_sec.
   React.useEffect(() => { setTick(0); }, [sats.length, JSON.stringify(sats.map(s => s.now_playing?.elapsed_sec))]);
 
-  const open = sats.find(s => s.room_id === openRoom) || null;
+  // A link to the room drawer (#settings/rooms/room/<room>[/sat/<id>],
+  // #settings/rooms/sat/<id>: Home's icons, Health, the help desk, an old
+  // link that opened a satellite): read on load and on every change, and
+  // opened once the rooms are known.
+  const [linkParts, setLinkParts] = React.useState(null);
+  React.useEffect(() => {
+    const read = () => {
+      const parts = routeParts(resolveRoute(currentRoute()));
+      if (parts[0] === 'settings' && ['rooms', 'satellites'].includes(parts[1])
+          && ['room', 'sat'].includes(parts[2])) setLinkParts(parts.slice(2));
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+  React.useEffect(() => {
+    if (!linkParts || !roomsDoc || loading) return;
+    openDrawer(roomDrawerTarget(linkParts, roomList, sats));
+    setLinkParts(null);
+  }, [linkParts, roomsDoc, loading]);
+  const closeDrawer = React.useCallback(() => {
+    setDrawer(null);
+    // Closed: the address no longer names it (a reload doesn't reopen it).
+    const parts = routeParts(resolveRoute(currentRoute()));
+    if (parts[0] === 'settings' && parts.length > 2 && ['room', 'sat'].includes(parts[2])) {
+      try { window.history.replaceState(null, '', `#settings/${parts[1]}`); } catch { /* the address stays */ }
+    }
+  }, []);
+  const drawerRoom = drawer && drawer.roomId ? roomList.find(r => r.room_id === drawer.roomId) || null : null;
+  const drawerRow = drawer ? sats.find(s => s.room_id === (drawer.roomId || drawer.rowId)) || null : null;
+  const roomOfRow = (s) => roomForRow(s, roomList);
+  // A second device's own row lives inside its room: no card of its own
+  // (components.jsx). Until the rooms answer, `null`: hidden by `devices`.
+  const cardRows = sats.filter(s => !rowIsOtherRoomsSatellite(s, roomsDoc ? roomList : null, sats));
   const onlineCount = sats.filter(s => s.status === 'online').length;
   const offlineCount = sats.filter(s => s.status === 'offline').length;
   const waitingCount = sats.filter(s => s.status === 'waiting').length;
 
   // Group cards under room-label headings once any label exists;
   // unlabeled satellites stay in a flat grid below.
-  const labels = [...new Set(sats.map(s => s.room_label).filter(Boolean))].sort();
-  const unlabeled = sats.filter(s => !s.room_label);
+  const labels = [...new Set(cardRows.map(s => s.room_label).filter(Boolean))].sort();
+  const unlabeled = cardRows.filter(s => !s.room_label);
   const grid = (list) => (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 14 }}>
-      {list.map(s => <SatCard key={s.room_id} s={s} onOpen={(s) => setOpenRoom(s.room_id)} tick={tick} coreDown={coreDown}/>)}
+      {list.map(s => <SatCard key={s.room_id} s={s} room={roomOfRow(s)} tick={tick} coreDown={coreDown}
+                              onOpen={(row) => openDrawer(roomDrawerForRow(row, roomList))}/>)}
     </div>
   );
 
@@ -4954,13 +5302,13 @@ const SatellitesPage = ({ embedded = false } = {}) => {
                        prepare a room's SD card
                      </Button>}/></Card>
       ) : labels.length === 0 ? (
-        grid(sats)
+        grid(cardRows)
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           {labels.map(label => (
             <div key={label}>
               <div className="label" style={{ marginBottom: 8 }}>{label}</div>
-              {grid(sats.filter(s => s.room_label === label))}
+              {grid(cardRows.filter(s => s.room_label === label))}
             </div>
           ))}
           {unlabeled.length > 0 && (
@@ -4974,7 +5322,8 @@ const SatellitesPage = ({ embedded = false } = {}) => {
 
       {roomList.length > 0 && (
         <RoomsCard rooms={roomList} merge={mergeOffers} links={linkOffers} admin={adminIn}
-                   onOpenRoom={setOpenRoomId} fire={fire} refresh={refreshRooms}/>
+                   onOpenRoom={(id) => openDrawer({ roomId: id, rowId: null, satId: null })}
+                   fire={fire} refresh={refreshRooms}/>
       )}
 
       <Broadcast onlineCount={onlineCount} fire={fire}/>
@@ -4985,12 +5334,13 @@ const SatellitesPage = ({ embedded = false } = {}) => {
 
       <SpareDeviceCard fire={fire} target={spareTarget}/>
 
-      <RoomDrawer room={roomList.find(r => r.room_id === openRoomId) || null} rooms={roomList}
-                  sats={sats} admin={adminIn} onClose={() => setOpenRoomId(null)}
-                  onOpenSatellite={(id) => { setOpenRoomId(null); setOpenRoom(id); }}
-                  onAddSatellite={(r) => { setOpenRoomId(null); setSpareTarget({ room_id: r.room_id, name: r.name, at: Date.now() }); }}
-                  fire={fire} refresh={refreshRooms}/>
-      <SatDrawer s={open} sats={sats} onClose={() => setOpenRoom(null)} fire={fire} refresh={refresh}/>
+      {drawer && (drawerRoom || drawerRow) && (
+        <RoomDrawer room={drawerRoom} row={drawerRow} rooms={roomList} sats={sats} admin={adminIn}
+                    focus={drawer.satId ? { satId: drawer.satId, at: drawer.at } : null}
+                    onClose={closeDrawer}
+                    onAddSatellite={(r) => { closeDrawer(); setSpareTarget({ room_id: r.room_id, name: r.name, at: Date.now() }); }}
+                    fire={fire} refresh={refreshRooms}/>
+      )}
       {adoptTarget && (
         <AdoptModal pending={adoptTarget.pending} sats={sats} force={adoptTarget.force}
                     onClose={() => setAdoptTarget(null)}

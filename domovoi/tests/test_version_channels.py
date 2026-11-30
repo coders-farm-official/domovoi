@@ -147,8 +147,16 @@ def test_the_version_state_says_what_runs_and_what_it_follows(repos):
 # ─── the check, on each channel ───────────────────────────────────────────
 
 
-def test_on_stable_the_check_offers_the_next_release_only(repos):
+def test_on_stable_the_check_offers_the_next_release_only(repos, monkeypatch):
     work, server, _ = repos
+    from domovoi import update_notice
+
+    async def signed(commit):
+        # The release's signed manifest (stable = signed releases only;
+        # the check itself: test_signed_stable_updates.py).
+        return {"ok": True, "tag": "v1.0.1", "manifest": b"{}", "sig": b"sig"}
+
+    monkeypatch.setattr(update_notice, "signed_release_for", signed)
     assert _run(git_version.switch_channel("stable"))["ok"] is True
     _commit(work, "b")                                     # main moves; stable doesn't
     res = _run(git_version.commits_behind())

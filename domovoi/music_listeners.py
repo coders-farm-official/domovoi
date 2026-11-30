@@ -229,20 +229,45 @@ async def _sync(device_ids: Iterable[str]) -> None:
             log.warning("listen along: couldn't mirror %d listener(s): %s", len(ids), e)
 
 
+#: The columns :func:`listener_name` reads, for a query that has ``devices``
+#: as ``d`` (and LEFT JOINs ``people`` as ``p`` with :data:`NAME_JOIN`).
+NAME_COLUMNS = "d.name, p.name, d.platform"
+NAME_JOIN = "LEFT JOIN people p ON p.id = d.owner_person_id"
+
+
+def listener_name(device: Any, person: Any = None, platform: Any = None) -> str:
+    """What the cards call a listening phone. Its person's, when the device
+    is linked to one (``devices.owner_person_id``, "This is me"): "Sam's
+    phone", or "Sam's browser" when the device's platform says browser.
+    Else the device's own name (``devices.name``, the one its owner set),
+    else :data:`DEFAULT_NAME`. Never a model string: nothing here reads the
+    user agent. The web process's cards use the same rule
+    (web/backend/api/music_groups.py)."""
+    who = " ".join(str(person or "").split())
+    if who:
+        kind = "browser" if str(platform or "").strip().lower() == "browser" else "phone"
+        return f"{who}'s {kind}"
+    return " ".join(str(device or "").split()) or DEFAULT_NAME
+
+
 async def device_name(device_id: str) -> str:
-    """The device's name from ``devices``, else :data:`DEFAULT_NAME`."""
+    """The listener's name for ``device_id`` (:func:`listener_name`), else
+    :data:`DEFAULT_NAME`."""
     if not PERSIST:
         return DEFAULT_NAME
     try:
         async with _session_scope() as s:
             row = (await s.execute(
-                text("SELECT name FROM devices WHERE device_id = :d"), {"d": device_id},
+                text(f"SELECT {NAME_COLUMNS} FROM devices d {NAME_JOIN} "
+                     "WHERE d.device_id = :d"),
+                {"d": device_id},
             )).first()
     except Exception as e:  # noqa: BLE001 — a name is a nicety
         log.debug("listen along: no name for device=%s: %s", device_id, e)
         return DEFAULT_NAME
-    name = " ".join(str(row[0] or "").split()) if row is not None else ""
-    return name or DEFAULT_NAME
+    if row is None:
+        return DEFAULT_NAME
+    return listener_name(row[0], row[1], row[2])
 
 
 async def load() -> None:
@@ -254,8 +279,9 @@ async def load() -> None:
     try:
         async with _session_scope() as s:
             rows = (await s.execute(text(
-                "SELECT l.device_id, l.host_room_id, l.joined_at, d.name "
-                "FROM music_listeners l LEFT JOIN devices d ON d.device_id = l.device_id"
+                f"SELECT l.device_id, l.host_room_id, l.joined_at, {NAME_COLUMNS} "
+                "FROM music_listeners l LEFT JOIN devices d ON d.device_id = l.device_id "
+                f"{NAME_JOIN}"
             ))).all()
     except Exception as e:  # noqa: BLE001 — nobody listens along this run
         log.warning("listen along: couldn't read listeners at startup: %s", e)
@@ -264,7 +290,7 @@ async def load() -> None:
     _stopped_since.clear()
     now = time.monotonic()
     changed: list[str] = []
-    for device_id, host, joined_at, name in rows:
+    for device_id, host, joined_at, name, person, platform in rows:
         if not device_id or not host:
             continue
         # A host that is a member of a shared queue now (it can't be after
@@ -273,7 +299,7 @@ async def load() -> None:
         _listeners[device_id] = Listener(
             device_id=device_id, host=hears, room_id=hears,
             joined_at=joined_at or datetime.now(timezone.utc), seen=now,
-            name=" ".join(str(name or "").split()) or DEFAULT_NAME,
+            name=listener_name(name, person, platform),
         )
         if hears != host:
             changed.append(device_id)
@@ -482,6 +508,7 @@ __all__ = [
     "hosts",
     "join",
     "leave",
+    "listener_name",
     "listeners_of",
     "listing",
     "load",

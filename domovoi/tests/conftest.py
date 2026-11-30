@@ -406,6 +406,20 @@ def _internet_answer_unset():
 
 
 @pytest.fixture(autouse=True)
+def _announce_pace_fresh():
+    """No test starts with another test's announcements counted against the
+    pace (domovoi/phone_voice.py, round 7 R7-CHAT-6): it is per process,
+    and a run sends far more than a household's minute would."""
+    import sys
+
+    pv = sys.modules.get("domovoi.phone_voice")
+    if pv is not None:
+        pv.TYPED_ANNOUNCE_LIMITER.reset()
+        pv.TYPED_ANNOUNCE_HOUSE_LIMITER.reset()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _not_shutting_down():
     """No test starts inside a shutdown. A core lifespan teardown (every
     TestClient that enters the app leaves it again) marks the process as

@@ -274,7 +274,7 @@ final class ListsModelTests: XCTestCase {
         model.add()
         XCTAssertEqual("", model.field.text, "the box did not empty as the add was sent")
         await settleUntil({ model.toast != nil }, "the failed add")
-        XCTAssertEqual("add failed: 500: {\"detail\":\"the house fell over\"}", model.takeToast())
+        XCTAssertEqual("the house fell over", model.takeToast())
         XCTAssertEqual("Bread", model.field.text)
 
         house.addStatus.set(201)

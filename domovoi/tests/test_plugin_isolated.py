@@ -783,6 +783,39 @@ def _respawn(procs, answer):
     return spawn
 
 
+async def test_two_items_that_kill_their_decoders_together_are_excused_once(docker) -> None:
+    """R7-RUNTIME-4 / R7-FHMAIL-5: two friends whose items crash their
+    decoders within the host-event window used to be excused on every try,
+    so neither item ever reached ITEM_FAULTS_MAX. The first time is a host
+    event; from the second try on each item is charged and then dropped."""
+    iso._DEATHS.clear()
+    clock = Clock()
+    pool, procs = await _pool(lambda rid, k, m, p: "crash", docker=docker, timeout=0.5, clock=clock)
+    pool._spawn = _respawn(procs, lambda rid, k, m, p: "crash")
+    pool.host_event_sec = 0.05
+
+    async def together():
+        return await asyncio.gather(pool.decode("friend-a", b"x", item_key="m1"),
+                                    pool.decode("friend-b", b"x", item_key="m2"))
+
+    first = await together()
+    assert [r.outcome for r in first] == ["unavailable", "unavailable"]
+    assert pool.item_faults == {}
+    outcomes = []
+    for _ in range(iso.ITEM_FAULTS_MAX):
+        clock.t += iso.BACKOFF_MAX_SEC + 1
+        outcomes.append([r.outcome for r in await together()])
+    assert outcomes == [["fault", "fault"]] * iso.ITEM_FAULTS_MAX
+    clock.t += iso.BACKOFF_MAX_SEC + 1
+    assert [r.outcome for r in await together()] == ["dropped", "dropped"]
+    # A third item that dies alongside a new one is still excused the first time.
+    clock.t += iso.BACKOFF_MAX_SEC + 1
+    third = await asyncio.gather(pool.decode("friend-a", b"x", item_key="m3"),
+                                 pool.decode("friend-b", b"x", item_key="m4"))
+    assert [r.outcome for r in third] == ["unavailable", "unavailable"]
+    await pool.stop()
+
+
 async def test_a_byte_written_unasked_kills_the_container(docker) -> None:
     pool, procs = await _pool(_ok(1), docker=docker)
     assert (await pool.decode("f", b"x")).ok
@@ -1157,6 +1190,45 @@ def test_an_unexpected_decoder_container_is_tampering(name) -> None:
     now = 1_800_000_000.0
     det = detect(exp, _view(name, "sha256:" + "1" * 64), now_wall=now, boot_wall=now - 3600)
     assert [(f.cls, f.kind, f.container) for f in det.findings] == [(TAMPER, "unknown", name)]
+
+
+def test_a_decoder_left_running_by_a_failed_uninstall_is_not_tampering() -> None:
+    """R7F-PLUGRUN-5: the plugin's row is gone, Docker failed to remove its
+    decoder. On the image the core built it is a leftover, not tampering
+    (which would freeze installs and updates); another image still is."""
+    built = "sha256:" + "1" * 64
+    exp = gx.ExpectedSet()
+    exp.add(gx.decoder_expectations([], {"games": built}, ["games"]))
+    name = iso.container_name("games", 0)
+    now = 1_800_000_000.0
+    assert detect(exp, _view(name, built), now_wall=now, boot_wall=now - 3600).findings == []
+    swapped = detect(exp, _view(name, "sha256:" + "2" * 64), now_wall=now, boot_wall=now - 3600)
+    assert [(f.cls, f.kind, f.container) for f in swapped.findings] == [(TAMPER, "image", name)]
+    # Never twice for a slug that still has its row.
+    assert len(gx.decoder_expectations([_row("games")], {"games": built}, ["games"])) == DECODER_SLOTS
+
+
+async def test_a_failed_removal_at_uninstall_is_remembered(monkeypatch) -> None:
+    calls = {"fail": True}
+
+    async def remove(name):
+        if calls["fail"]:
+            raise iso.DockerFailed("timed out")
+
+    async def no_image(slug):
+        return None
+
+    monkeypatch.setattr(iso, "remove_container", remove)
+    monkeypatch.setattr(iso, "remove_image", no_image)
+    iso.LEFT_BEHIND.discard("games")
+    try:
+        await iso.forget("games")
+        assert "games" in iso.LEFT_BEHIND
+        calls["fail"] = False
+        await iso.forget("games")
+        assert "games" not in iso.LEFT_BEHIND
+    finally:
+        iso.LEFT_BEHIND.discard("games")
 
 
 def test_an_installer_hold_holds_the_decoder() -> None:

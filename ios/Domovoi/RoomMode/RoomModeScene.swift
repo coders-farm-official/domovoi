@@ -1,6 +1,7 @@
 import DomovoiKit
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// The household app: the container, the shell model and the alerts —
 /// what ``DomovoiApp`` used to build in its `init`, now built on first need
@@ -36,6 +37,11 @@ final class HouseholdRoot {
             store: DomovoiApp.store(vault: vault),
             vault: vault,
             deviceKeys: DeviceKeyStore.forApp(),
+            // Away chat (1.5.0): its keys in the Keychain, its Tor engine
+            // and Tor's folders under Application Support.
+            awayKeys: AwayKeyStore.forApp(),
+            awayTransport: HouseholdRoot.awayTransport(),
+            awayDirectories: AwayTorDirectories.forApp(),
             adminGrants: SavedGrantShelf(),
             adminLocker: KeychainGrantLocker(),
             deviceID: { deviceID }
@@ -70,6 +76,19 @@ final class HouseholdRoot {
         )
         self.model = model
         self.container = container
+        // Whose the phone is changed (core-0133): the notifications the
+        // system still shows were the previous owner's, and go with the rest
+        // of the full refresh.
+        model.onOwnerRefresh = {
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        }
+        // And what the phone keeps of them by server rather than by person:
+        // their chat pins and the phone's audiobook places there.
+        model.leftovers = .app()
+        // The phone's own chats: asked about, never deleted unasked.
+        model.phoneChats = AssistantConversationStore()
+        // "Who's using this phone?"'s "Not now", kept on this phone.
+        model.whoSnoozePlace = UserDefaultsSavedState(key: WhoSnoozeBook.key)
         // **Subscribed before the socket is opened**, in this order and not
         // in a view's `.task`, which runs later: a connect that landed in
         // between would be a connect whose capability refresh and device
@@ -107,6 +126,24 @@ final class HouseholdRoot {
         // Its category's hidden-previews placeholder: a locked phone with
         // previews hidden shows "A message from a friend house", no words.
         Task { await FhNotificationSink.registerCategory() }
+    }
+
+    /// Away chat's engine: the app's (``AwayTransports/forApp()``), except in
+    /// a DEBUG build launched with `-domovoi-away-direct HOST:PORT`, which
+    /// talks plain TCP to a loopback house (`ios/scripts/away_loopback_house.py`)
+    /// for the Simulator. A Release build has no such argument and no such
+    /// transport.
+    nonisolated static func awayTransport() -> any AwayTransport {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-domovoi-away-direct"), arguments.index(after: index) < arguments.endIndex {
+            let parts = arguments[arguments.index(after: index)].split(separator: ":")
+            if parts.count == 2, let port = UInt16(parts[1]) {
+                return DirectAwayTransport(host: String(parts[0]), port: port)
+            }
+        }
+        #endif
+        return AwayTransports.forApp()
     }
 
     /// The household side goes quiet as the phone becomes a room

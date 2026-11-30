@@ -547,6 +547,8 @@ async def test_forget_me_when_known(db_session) -> None:
         room_id="kitchen",
         online=True,
         person_id=sarah_id,
+        # Her voice on the turn: "forget me" needs one (round 7 R7-CHAT-2).
+        embedding_bytes=embedding.astype(np.float32).tobytes(),
     )
     # Asked first (review 2026-10-17): nothing goes before the yes.
     asked = await handler._forget(ctx, db_session)
@@ -728,7 +730,8 @@ async def test_forget_ask_with_no_name(monkeypatch, name) -> None:
     monkeypatch.setattr(vp, "PeopleRepository", _Repo)
     monkeypatch.setattr(VoiceProfileHandler, "_forget_scope", _whole_person)
     monkeypatch.setattr(vp, "request_confirmation", _park)
-    ctx = Context(session_id=None, room_id="kitchen", online=True, person_id=2)
+    ctx = Context(session_id=None, room_id="kitchen", online=True, person_id=2,
+                  embedding_bytes=b"\0" * (EMBEDDING_DIM * 4))
     r = await VoiceProfileHandler()._forget(ctx, object())
     assert r.text.startswith("I'll forget your voice, your profile"), r.text
     _no_name_reply_ok(r.text)
@@ -747,7 +750,8 @@ async def test_forget_ask_with_a_name_is_unchanged(monkeypatch) -> None:
     monkeypatch.setattr(vp, "PeopleRepository", _StubPeopleRepo)
     monkeypatch.setattr(VoiceProfileHandler, "_forget_scope", _whole_person)
     monkeypatch.setattr(vp, "request_confirmation", _park)
-    ctx = Context(session_id=None, room_id="kitchen", online=True, person_id=2)
+    ctx = Context(session_id=None, room_id="kitchen", online=True, person_id=2,
+                  embedding_bytes=b"\0" * (EMBEDDING_DIM * 4))
     r = await VoiceProfileHandler()._forget(ctx, object())
     assert r.text.startswith("Guy, I'll forget your voice")
 

@@ -32,8 +32,10 @@ const cardText = w.__deep(card);
 const signalEl = h.find((e) => e.props && typeof e.props.title === 'string' && e.props.title.startsWith('signal '));
 await h.click((e) => w.__cls(e).includes('sat-card')); await w.__settle(h, 8);
 const overviewTab = h.text().join(' | ');
-// The Health section (wi-fi included) lives on the drawer's Settings tab.
-await h.click({ type: 'button', title: 'Settings' }); await w.__settle(h, 8);
+// The Health section (wi-fi included) lives in the satellite's own
+// Settings: the room drawer's Satellites tab, that satellite (1.5.0).
+await h.click({ type: 'button', title: 'Satellites' }); await w.__settle(h, 8);
+await h.click({ type: 'button', text: 'Settings' }); await w.__settle(h, 8);
 const overview = h.text().join(' | ');
 const tones = {
   good: w.wifiTone({ signal_dbm: -52, rx_mbits: 1.0 }),

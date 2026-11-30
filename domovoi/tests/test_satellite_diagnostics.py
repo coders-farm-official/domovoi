@@ -147,6 +147,10 @@ def sessions(monkeypatch):
     found: dict = {}
     monkeypatch.setattr(core_main.app.state, "active_sessions", found, raising=False)
     monkeypatch.setattr(core_main.app.state, "active_satellites", {}, raising=False)
+    # A fresh device registry: one an earlier test left behind may know
+    # "kitchen" as a satellite, and a known satellite that isn't connected
+    # never answers through its room's speaker (main._live_device).
+    monkeypatch.setattr(core_main.app.state, "room_devices", None, raising=False)
     monkeypatch.setattr(core_main, "DIAG_LIMITER", sd.RateLimiter())
     return found
 

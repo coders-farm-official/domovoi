@@ -67,6 +67,22 @@ class DiscoveryTest {
         assertNull(config.getHeader(DEVICE_TOKEN_HEADER))
     }
 
+    @Test fun anUntrustedHostsAnswerIsReadOnlyUpToItsBound() = runBlocking {
+        // R7-APP3-3: a host on the sweep (or at the saved address) that
+        // answers with megabytes is read only up to MAX_PROBE_BODY.
+        val huge = """{"status":"ok","identity":$identityBlock,"pad":"""" + "x".repeat(300_000) + "\"}"
+        server.enqueue(MockResponse().setBody(huge))
+        server.enqueue(MockResponse().setBody("""{"bot_name":"kitchen-box",""" + " ".repeat(300_000) + "}"))
+        val hit = Discovery.probe(api.http, server.url("/").toString(), timeoutMs = 5_000)
+        assertEquals("a cut answer is no identity", null, hit?.identity)
+        assertNull("nor a name", hit?.name)
+
+        server.enqueue(MockResponse().setBody(huge))
+        val base = server.url("/")
+        val body = IdentityGate.httpProbe(Discovery.client(api.http, 5_000), base, "c")!!
+        assertEquals(Discovery.MAX_PROBE_BODY.toInt(), body.length)
+    }
+
     @Test fun aHostThatIsNotADashboardIsNotAHit() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404))
         assertNull(Discovery.probe(api.http, server.url("/").toString()))

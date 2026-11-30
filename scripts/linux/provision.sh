@@ -27,8 +27,8 @@
 #                /etc/fstab, mounted at /srv/media/<name>; on bare metal the
 #                directories themselves
 #   checkout     git clone of --repo-url at --ref (default: stable, the
-#                latest release, which the checkout then follows; main
-#                while the repository has no stable branch yet), as the
+#                latest release, which the checkout then follows; no stable
+#                branch stops the run, never a fall back to main), as the
 #                service user, into
 #                a directory beside --checkout-dir that is renamed into place
 #                only once the ref is checked out (and HEAD verified when
@@ -91,7 +91,13 @@
 #                Ollama runs on every GPU it finds (inside WSL too: WSL
 #                hands NVIDIA cards through) and on the CPU without one; no
 #                CUDA_VISIBLE_DEVICES pin. The GPUs it found go in the final
-#                line ("gpu"); the tier stays a question of memory alone
+#                line ("gpu"); the tier stays a question of memory alone.
+#                Also the answers-at-once helper (scripts/linux/ollama-parallel.py
+#                as root's /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py,
+#                domovoi-ollama-parallel.{service,path}, the path unit enabled,
+#                /var/lib/domovoi-ollama-parallel/request the service user's):
+#                the core sets OLLAMA_NUM_PARALLEL through it at runtime;
+#                DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves it alone
 #   models       the tier's two Ollama models and its vision model (pictures
 #                in chat, about 1.9 GB; --no-vision-model: not pulled), each
 #                checked against the manifest digest after the pull. An
@@ -515,6 +521,7 @@ refuse() {
 # ─── The test harness's root ─────────────────────────────────────────────
 
 ROOT=""
+RELEASE_KEY_TEST=""
 if [ -n "${DOMOVOI_PROVISION_ROOT:-}" ] || [ -n "${DOMOVOI_PROVISION_TEST_HARNESS:-}" ]; then
   if [ "${DOMOVOI_PROVISION_TEST_HARNESS:-}" != 1 ] || [[ ${DOMOVOI_PROVISION_ROOT:-} != /* ]] \
       || [ ! -d "$DOMOVOI_PROVISION_ROOT" ] || [ "$(cd "$DOMOVOI_PROVISION_ROOT" && pwd -P)" = / ]; then
@@ -522,12 +529,22 @@ if [ -n "${DOMOVOI_PROVISION_ROOT:-}" ] || [ -n "${DOMOVOI_PROVISION_TEST_HARNES
   fi
   ROOT=${DOMOVOI_PROVISION_ROOT%/}
   SVC_PATH=$PATH
+  # Its own throwaway release key, for the offline-kit cases (kit_release_check).
+  if [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]; then RELEASE_KEY_TEST=$DOMOVOI_TEST_RELEASE_KEY; fi
 else
   # Root runs what it finds on PATH: take it from no one's shell setup.
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   export PATH
   SVC_PATH=$PATH
 fi
+# Domovoi's release key (windows/installer/release-signing.pub; install.sh
+# and apply-update.sh carry the same line): an offline kit's signed release
+# manifest is held to it before anything from the kit is used
+# (kit_release_check). The test harness alone may name its own, above.
+# Harness variables, all three needed: DOMOVOI_PROVISION_TEST_HARNESS=1,
+# DOMOVOI_PROVISION_ROOT, then DOMOVOI_TEST_RELEASE_KEY.
+RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+RELEASE_KEY=${RELEASE_KEY_TEST:-$RELEASE_KEY}
 export LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 # Ubuntu's needrestart would otherwise restart services (docker, ollama) in
 # the middle of a run when apt upgrades a library they use.
@@ -648,7 +665,6 @@ REPO_URL=https://github.com/coders-farm-official/domovoi
 REF=stable
 TRACK_BRANCH=stable
 REF_GIVEN=0
-TRACK_GIVEN=0
 CHECKOUT=/opt/domovoi
 SVC_USER=domovoi
 INTERNET=""
@@ -690,14 +706,14 @@ feeds.
                         https://github.com/coders-farm-official/domovoi; a
                         local path or git bundle works too)
   --ref REF             a branch, tag or full commit SHA to install (default:
-                        stable, the latest release; main while the
-                        repository has no stable branch yet). Read by its
+                        stable, the latest release; without a stable
+                        branch the run stops). Read by its
                         shape: a full SHA is that commit, v<digit>... and
                         tags/NAME a tag, refs/heads/NAME a branch; stable and
                         main are always the branches; any other name is the
                         tag of that name when there is one, else the branch
   --track-branch NAME   for a tag or SHA: the branch the checkout follows for
-                        updates (default: stable; main without one). REF must
+                        updates (default: stable, which must exist). REF must
                         be on its history, or newer than it on the same line
                         (then updates resume with the next release that
                         includes REF)
@@ -861,7 +877,7 @@ while [ $# -gt 0 ]; do
       case $opt in
         --repo-url) REPO_URL=$val ;;
         --ref) REF=$val; REF_GIVEN=1 ;;
-        --track-branch) TRACK_BRANCH=$val; TRACK_GIVEN=1 ;;
+        --track-branch) TRACK_BRANCH=$val ;;
         --checkout-dir) CHECKOUT=${val%/} ;;
         --user) SVC_USER=$val ;;
         --internet) INTERNET=$val ;;
@@ -1582,6 +1598,7 @@ kit_check() {
   if [ ${#missing[@]} -gt 0 ]; then
     refuse 1 failed "This kit is missing what every install needs: $(printf '%s; ' "${missing[@]}" | sed 's/; $//'). Make the kit again."
   fi
+  kit_release_check "$target"
   kit_env
   # What the installer's window says: nothing is downloaded.
   STEP_TITLE[models]="Copying the AI models from the offline kit"
@@ -1590,6 +1607,40 @@ kit_check() {
   STEP_TITLE[phone-app]="Copying the phone app and the rooms' files from the offline kit"
   STEP_TITLE[images]="Loading the container images from the offline kit"
   log "offline kit: Domovoi $KIT_VERSION ($KIT_TAG, commit ${KIT_COMMIT:0:12}) at $OFFLINE_KIT, for ${KIT_TARGETS// /, }; includes: ${KIT_INCLUDES:-nothing optional}; nothing is downloaded"
+}
+
+# kit_release_check TARGET: this script's own check of the kit's release
+# signature, whoever ran it (install.sh --kit, Windows Setup, the Mac's
+# helper all check first, but root runs this; review round 7, R7-OPS-6):
+# the target's signed manifest (copied off the stick against kit.json) must
+# verify with Domovoi's release key under its own namespace, be that
+# manifest's kind, and name the kit's commit, the one this installs.
+kit_release_check() {
+  local m ns kind d got
+  case $1 in
+    pc-x86_64) m=release/DomovoiSetup.manifest.json ns=domovoi-windows-setup-manifest kind=domovoi-windows-setup ;;
+    mac-arm64) m=release/DomovoiSetup-mac.manifest.json ns=domovoi-mac-setup-manifest kind=domovoi-mac-setup ;;
+    *) refuse 1 failed "offline kit: no release manifest is known for this computer ($MACHINE_ARCH)" ;;
+  esac
+  command -v ssh-keygen >/dev/null 2>&1 \
+    || refuse 1 failed "An install from an offline kit checks the kit's release signature with ssh-keygen (openssh-client), which is missing here"
+  d=$(mktemp -d) || refuse 1 failed "offline kit: no temporary folder for the release check"
+  if ! kit_py copy "$m" "$d/m.json" >/dev/null 2>&1 || ! kit_py copy "$m.sig" "$d/m.json.sig" >/dev/null 2>&1; then
+    rm -rf -- "$d"
+    refuse 1 failed "offline kit: its $m or $m.sig is missing or damaged, so nothing ties it to a Domovoi release; make the stick again"
+  fi
+  printf 'domovoi-release namespaces="%s" %s\n' "$ns" "$RELEASE_KEY" >"$d/allowed_signers"
+  got=""
+  if ssh-keygen -Y verify -f "$d/allowed_signers" -I domovoi-release -n "$ns" -s "$d/m.json.sig" <"$d/m.json" >/dev/null 2>&1; then
+    got=$("$KIT_PY" -I -c '#provision:kit-manifest
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("%s %s" % (d.get("kind"), d.get("commit")))' "$d/m.json" 2>/dev/null) || got=""
+  fi
+  rm -rf -- "$d"
+  [ "$got" = "$kind $KIT_COMMIT" ] \
+    || refuse 1 failed "The offline kit is not a Domovoi release signed with Domovoi's release key for commit ${KIT_COMMIT:0:12} (its $m doesn't check out), so nothing on it was used. Use a kit from a house you trust, made again."
+  log "offline kit: $m is signed with Domovoi's release key and names commit ${KIT_COMMIT:0:12}"
 }
 
 # kit_ai_check: after decide_ai. A kit without AI models with AI asked for
@@ -1976,6 +2027,9 @@ do_preflight() {
 # dosfstools and mtools (GPL, OS packages run as separate programs, like
 # xorriso) are what the server makes an offline kit's FAT32 image with
 # (domovoi/kit_builder/fatimage.py, 1.5.0).
+# openssh-client brings ssh-keygen, which root's update verifier checks the
+# signed release manifest with (update-verifier.sh, vx_release_gate). A
+# minimal system may lack it; without it every update on stable is refused.
 # The same names on every system this installs on: each of them is a
 # package of that name in Debian 13 (trixie) and Ubuntu 24.04 (noble) too
 # (checked against both archives on 2026-11-15; Debian's pkg-config is the
@@ -1986,7 +2040,7 @@ do_preflight() {
 # list stays one list.
 APT_PACKAGES=(python3 python3-venv python3-dev build-essential pkg-config libasound2-dev
   git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools
-  zstd ca-certificates curl gnupg tzdata sudo)
+  zstd ca-certificates curl gnupg tzdata sudo openssh-client)
 
 pkgs_installed() {
   local out
@@ -2304,9 +2358,11 @@ do_media() {
 # huge pack can't fill root's disk or hold the update for its whole 30 min.
 
 # What root runs, installs or hands to Docker: scripts/linux, the doc whose
-# Ollama pin provision.sh reads, and the compose file the update starts the
-# search helper from.
-VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml)
+# Ollama pin provision.sh reads, the compose file the update starts the
+# search helper from (and provision.sh takes the Postgres pin from), and
+# the music player's Dockerfile provision.sh builds it from (it COPYs
+# nothing, so the file is the whole build input).
+VX_PATHS=(scripts/linux docs/LINUX_HOST.md domovoi/docker-compose.yml domovoi/Dockerfile.mpd)
 VX_FETCH_TIMEOUT=${VX_FETCH_TIMEOUT:-900}
 VX_FETCH_MAX_KB=${VX_FETCH_MAX_KB:-2097152}
 VX_SKIP=scripts/linux/tests/
@@ -2523,6 +2579,128 @@ vx_export() {
   VX_DIR=$parent/$VX_SHA
   vx_root_only "$VX_DIR" || return 1
 }
+
+# Stable = signed releases only (security review round 7, R7-SUPPLY-3;
+# owner decision 2026-11-30). Unless the checkout follows exactly
+# origin/main (the development channel, unsigned by choice), VX_SHA runs
+# only when it is the commit the box last applied, or a commit that comes
+# after it (never backwards) and that a signed Domovoi release names: the
+# release's manifest (DomovoiSetup.manifest.json, or the Mac package's
+# after an update from a Mac kit), signed with Domovoi's release key
+# (VX_RELEASE_KEY: the key install.sh and domovoi/offline_kit/sshsig.py
+# pin; domovoi/tests/test_signed_stable_updates.py holds them equal), must
+# name VX_SHA as its commit. The core leaves the manifest and its signature
+# as two blob refs in the checkout (refs/domovoi/release/manifest and
+# manifest-sig; git_version.pull, kit_update); they come into the mirror by
+# git upload-pack as the service user, like HEAD, and the signature is
+# checked here, against the key in this file: where the bytes came from is
+# not trusted. A channel that can't be told is not main: it needs a signed
+# release. The channel is the service user's word (its checkout's
+# upstream, read by git as that user), as the branch pin's is; that user
+# is root-equivalent through the docker group already, and what this
+# bounds is the repository on GitHub moving stable to a commit no release
+# signed. VX_RG_NOTE says what passed; VX_ERROR why not.
+VX_RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+VX_RELEASE_SIGNER=domovoi-release
+# namespace kind, one per manifest a release signs.
+VX_RELEASE_MANIFESTS=("domovoi-windows-setup-manifest domovoi-windows-setup"
+                      "domovoi-mac-setup-manifest domovoi-mac-setup")
+VX_RELEASE_REFS=refs/domovoi/release
+VX_RELEASE_MAX_BYTES=65536
+VX_UNSIGNED="This update isn't signed, so Domovoi won't install it."
+VX_RG_NOTE=""
+
+# The checkout's upstream (refs/remotes/origin/main, say), read by git as
+# the service user, from that user's own config: root's git never opens the
+# checkout (R7-OPS-1). Nothing when it has none or git can't say.
+vx_upstream() {
+  local -a pre=()
+  if [ "$VX_USER" != root ]; then pre=(runuser -u "$VX_USER" --); fi
+  # As the service user (above): its checkout, its config, its word.
+  ${pre[@]+"${pre[@]}"} git -C "$VX_REPO" -c core.fsmonitor=false -c core.hooksPath=/dev/null \
+    rev-parse --symbolic-full-name '@{u}' 2>/dev/null | head -n 1 | tr -d '\r' || true
+}
+
+# vx_manifest_field FILE KEY: the one "KEY": "value" line's value, or
+# nothing. finish_release.py writes one key per line (json.dumps indent=2;
+# test_signed_stable_updates.py holds it to that); install.sh reads it so.
+vx_manifest_field() {
+  [ "$(grep -c "\"$2\"" "$1")" = 1 ] || return 0
+  sed -n "s/^[[:space:]]*\"$2\":[[:space:]]*\"\\([^\"]*\\)\",\\{0,1\\}[[:space:]]*\$/\\1/p" "$1"
+}
+
+# vx_release_blob NAME OUT: the mirror's blob refs/domovoi/release/NAME into
+# OUT, when it is a blob and not too large.
+vx_release_blob() {
+  local ref=$VX_RELEASE_REFS/$1 size
+  [ "$(vx_git cat-file -t "$ref" 2>/dev/null)" = blob ] || return 1
+  size=$(vx_git cat-file -s "$ref" 2>/dev/null) || return 1
+  [[ $size =~ ^[0-9]+$ ]] && [ "$size" -le "$VX_RELEASE_MAX_BYTES" ] || return 1
+  vx_git cat-file blob "$ref" >"$2" 2>/dev/null
+}
+
+# vx_release_gate APPLIED: whether VX_SHA may run (above). APPLIED is the
+# commit the box last applied, or nothing.
+vx_release_gate() {
+  local applied=${1-} up up_cmd out work pair ns kind tag commit ok=0 why
+  VX_RG_NOTE="" VX_ERROR=""
+  up=$(vx_upstream)
+  if [ "$up" = refs/remotes/origin/main ]; then
+    VX_RG_NOTE="the checkout follows origin/main, the development channel: no release signature is required"
+    return 0
+  fi
+  if [ -n "$applied" ] && [ "$applied" = "$VX_SHA" ]; then
+    VX_RG_NOTE="the commit this box last applied, so it runs again as it is"
+    return 0
+  fi
+  # The manifest's signature is checked with ssh-keygen (openssh-client,
+  # which provision.sh installs). Without it nothing can be checked: say
+  # that, not "not signed", which would blame the release.
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    VX_ERROR="ssh-keygen is missing on this server, so the signed release can't be checked and the update was not installed. Nothing was changed. Install openssh-client (sudo apt-get install openssh-client), then restart again. docs/LINUX_HOST.md, Release channels"
+    return 1
+  fi
+  if [ -n "$applied" ] && ! vx_git merge-base --is-ancestor "$applied" "$VX_SHA" 2>/dev/null; then
+    VX_ERROR="$VX_UNSIGNED (commit $VX_SHA does not come after $applied, the commit this box last applied: on the signed release channel an update never moves back. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+    return 1
+  fi
+  if [ "$VX_USER" = root ]; then up_cmd="git upload-pack"; else up_cmd="runuser -u $VX_USER -- git upload-pack"; fi
+  if ! out=$( (ulimit -f "$VX_FETCH_MAX_KB" && vx_git --timeout "$VX_FETCH_TIMEOUT" -c protocol.file.allow=always \
+      fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc --prune \
+      --upload-pack="$up_cmd" "$VX_REPO" "+$VX_RELEASE_REFS/*:$VX_RELEASE_REFS/*") 2>&1); then
+    VX_ERROR="$VX_UNSIGNED (the signed release manifest could not be read from $VX_REPO: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ' | cut -c1-200))"
+    return 1
+  fi
+  work=$(mktemp -d "${VX_MIRROR%/}.release-XXXXXX") || { VX_ERROR="$VX_UNSIGNED (can't write beside $VX_MIRROR)"; return 1; }
+  if ! vx_release_blob manifest "$work/m.json" || ! vx_release_blob manifest-sig "$work/m.json.sig"; then
+    rm -rf -- "$work"
+    VX_ERROR="$VX_UNSIGNED (commit $VX_SHA came with no signed release manifest, and this house follows ${up:-no channel it can tell}, not origin/main: only signed releases install there. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+    return 1
+  fi
+  why="its manifest is not signed with Domovoi's release key"
+  for pair in "${VX_RELEASE_MANIFESTS[@]}"; do
+    ns=${pair% *} kind=${pair#* }
+    printf '%s namespaces="%s" %s\n' "$VX_RELEASE_SIGNER" "$ns" "$VX_RELEASE_KEY" >"$work/allowed_signers"
+    if ssh-keygen -Y verify -f "$work/allowed_signers" -I "$VX_RELEASE_SIGNER" -n "$ns" \
+        -s "$work/m.json.sig" <"$work/m.json" >/dev/null 2>&1; then
+      tag=$(vx_manifest_field "$work/m.json" tag)
+      commit=$(vx_manifest_field "$work/m.json" commit)
+      if [ "$(vx_manifest_field "$work/m.json" kind)" != "$kind" ]; then
+        why="its signed manifest is for something else"
+      elif [ "$commit" != "$VX_SHA" ]; then
+        why="the signed release $tag is commit ${commit:0:12}, not this one"
+      else
+        ok=1
+        VX_RG_NOTE="the signed release $tag, checked against Domovoi's release key"
+      fi
+      break
+    fi
+  done
+  rm -rf -- "$work"
+  if [ "$ok" = 1 ]; then return 0; fi
+  VX_ERROR="$VX_UNSIGNED (commit $VX_SHA: $why; this house follows ${up:-no channel it can tell}, not origin/main, so only signed releases install. Nothing was changed. docs/LINUX_HOST.md, Release channels)"
+  return 1
+}
 # <<< verified-copy block <<<
 
 # ─── The verified copy ───────────────────────────────────────────────────
@@ -2535,8 +2713,43 @@ vx_export() {
 SRC=""
 src_file() { printf '%s/%s' "${SRC:-$CHECKOUT}" "$1"; }
 
+# Stable = signed releases only (R7-SUPPLY-3), on a re-run too: a repair, a
+# Mac package upgrade or install.sh run again on an installed house (one
+# whose update unit recorded applied_sha) installs root's verifier and
+# units from the copy of HEAD, so HEAD must pass the same gate as an update
+# (vx_release_gate, the block's): the commit last applied, or after it and
+# named by a signed release, unless the checkout follows origin/main. A new
+# install (this run cloned the checkout) stands on its installer's check:
+# install.sh refuses a stable tip no signed release names before it runs
+# this script (fetch_and_verify, verify_release), and the Windows and Mac
+# Setup, themselves signed, pin the commit they install. A house with no
+# applied_sha has no update unit yet, so there is no update to bound; the
+# verifier gates every run from its first.
+CLONED_NOW=0
+release_gate_here() {
+  local upd=${1:-} applied=""
+  if [ "$CLONED_NOW" = 1 ]; then
+    log "a new install: the release was checked by its installer (install.sh's signed manifest, or the signed Setup's pinned commit)"
+    return 0
+  fi
+  if [ -z "$upd" ]; then upd=$(update_default DOMOVOI_UPDATE_DIR); upd=$ROOT${upd:-/var/lib/domovoi-update}; fi
+  if [ -f "$upd/applied_sha" ] && [ ! -L "$upd/applied_sha" ]; then
+    applied=$(head -c 200 "$upd/applied_sha" 2>/dev/null | tr -d '[:space:]') || applied=""
+  fi
+  if ! [[ $applied =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    log "no update unit has applied a commit here yet: the update verifier gates every update from its first"
+    return 0
+  fi
+  # The harness's throwaway key, under the harness only (ROOT is set only there).
+  if [ -n "$ROOT" ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then VX_RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi
+  if ! vx_release_gate "$applied"; then
+    die "$VX_ERROR"
+  fi
+  log "$VX_SHA: $VX_RG_NOTE"
+}
+
 make_verified_copy() {
-  local upd parent
+  local upd="" parent
   [ -d "$CHECKOUT/.git" ] && [ -z "$SRC" ] || return 0
   if dry && [ -z "$ROOT" ] && [ "$EUID" != 0 ]; then
     log "a dry run as a user other than root reads the checkout's files as they are"
@@ -2572,6 +2785,7 @@ make_verified_copy() {
   if ! vx_verify; then
     die "signed updates are enforced by /etc/domovoi/allowed_signers, but $VX_SIG_DETAIL (commit $VX_SHA); nothing of it was used"
   fi
+  release_gate_here "$upd"
   [ -d "$parent" ] || install -d -m 0755 -o root -g root "$parent" || die "can't create $parent"
   vx_export "$parent" || die "$VX_ERROR"
   SRC=$VX_DIR
@@ -3091,20 +3305,6 @@ plan_checkout() {
   else echo "git clone $REPO_URL at $REF into $(clone_tmp), as $SVC_USER; renamed to $CHECKOUT once checked out"; fi
 }
 
-# verify_head DIR: HEAD against the allowed-signers file, as root, with
-# every program git could be told to run pinned on the command line (the
-# checkout's .git/config is the service user's): what apply-update.sh does.
-verify_head() {
-  local dir=$1
-  local -a cfg=(-c "safe.directory=$dir" -c "gpg.ssh.allowedSignersFile=$SIGNERS_FILE"
-                -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg
-                -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
-  if ! git "${cfg[@]}" -C "$dir" verify-commit HEAD; then
-    die "signed updates are enforced by /etc/domovoi/allowed_signers, but HEAD $HEAD_SHA does not verify against it"
-  fi
-  log "HEAD $HEAD_SHA is signed by $(git "${cfg[@]}" -C "$dir" log -1 --format=%GS HEAD)"
-}
-
 # ref_kind REF: how --ref is read, by its shape, so a branch can never
 # stand in for a tag or a commit of the same name (delta security review
 # 2026-10-16, S3: a branch named v1.0.0, or like the pinned SHA, used to be
@@ -3139,41 +3339,34 @@ check_tag_record() {
   fi
 }
 
+# has_stable DIR: stop unless the fresh clone DIR has origin/stable. A box
+# that asked for stable never falls back to main (main is not signed).
+has_stable() {
+  gd "$1" rev-parse -q --verify "refs/remotes/origin/stable" >/dev/null \
+    || die "$REPO_URL has no stable branch, so there is no signed release to install; Domovoi was not installed. To install the development channel instead (not signed), run again with --ref main"
+}
+
 # checkout_ref DIR: check --ref out in the fresh clone DIR, on a branch that
 # follows origin (a tag or SHA: --track-branch, which must contain it, or
 # be behind it on the same line), then make sure HEAD is the commit --ref
 # named.
 #
-# The release channel stable may not exist yet: origin has it from the
-# first release on. Until then the defaults take main (and a tag or SHA
-# given with --track-branch stable, the Windows installer's, follows main),
-# with a warning; the household can switch to stable from Settings >
-# Version once there is one. A --ref stable given on the command line has
-# no such fallback. The switch is the household's (Settings > About & updates);
-# nothing moves the box to stable by itself. The checkout keeps what was
-# asked for (git config domovoi.intendedChannel stable), and the Version
-# card says so once the first release is out.
+# The release channel is stable, and it must exist: a box that asked for it
+# (the default, and what the Windows and Mac Setup pass with
+# --track-branch stable) is never put on main instead. If origin has no
+# stable branch, the run stops before the checkout. Only an explicit
+# --ref main (or a tag or SHA with --track-branch main) installs main, the development channel, which is
+# not signed. The switch between the two is the household's (Settings >
+# About & updates); nothing moves the box by itself.
 checkout_ref() {
-  local d=$1 sha ref=$REF track=$TRACK_BRANCH kind name head intended=""
-  if ! gd "$d" rev-parse -q --verify "refs/remotes/origin/stable" >/dev/null; then
-    if [ "$ref" = stable ] && [ "$REF_GIVEN" = 0 ]; then
-      ref=main
-      [ "$TRACK_GIVEN" = 1 ] || track=main
-      intended=stable
-      warn "$REPO_URL has no stable branch yet (no release has been published): installing main, and this box follows main; switch to stable in Settings > About & updates after the first release"
-    fi
-    if [ "$track" = stable ] && [ "$ref" != stable ]; then
-      track=main
-      intended=stable
-      warn "$REPO_URL has no stable branch yet (no release has been published): this box follows main; switch to stable in Settings > About & updates after the first release"
-    fi
-  fi
+  local d=$1 sha ref=$REF track=$TRACK_BRANCH kind name head
   read -r kind name <<<"$(ref_kind "$ref")"
   if [ "$kind" = name ]; then
     if gd "$d" rev-parse -q --verify "refs/tags/$name^{commit}" >/dev/null; then kind=tag; else kind=branch; fi
   fi
   case $kind in
     branch)
+      [ "$name" != stable ] || has_stable "$d"
       sha=$(gd "$d" rev-parse -q --verify "refs/remotes/origin/$name^{commit}") \
         || die "$REPO_URL has no branch $name (--ref takes a branch, a tag such as v1.0.0, or a full commit SHA)"
       gd "$d" checkout -q -B "$name" --track "origin/$name" || die "checkout of $name failed"
@@ -3187,6 +3380,7 @@ checkout_ref() {
         check_tag_record "$name" "$sha"
         log "the tag $name is commit $sha"
       fi
+      [ "$track" != stable ] || has_stable "$d"
       gd "$d" rev-parse -q --verify "refs/remotes/origin/$track" >/dev/null \
         || die "$REPO_URL has no branch $track for updates to follow (--track-branch)"
       if ! gd "$d" merge-base --is-ancestor "$sha" "origin/$track"; then
@@ -3207,9 +3401,6 @@ checkout_ref() {
   esac
   head=$(gd "$d" rev-parse -q --verify HEAD) || die "can't read HEAD after checking $ref out"
   [ "$head" = "$sha" ] || die "HEAD is $head after checking $ref out, not $sha; nothing was installed"
-  if [ -n "$intended" ]; then
-    gd "$d" config domovoi.intendedChannel "$intended" || warn "can't record the channel asked for (git config domovoi.intendedChannel $intended)"
-  fi
   if [ "$DRY_RUN" = 0 ]; then
     mkdir -p "$STATE_DIR"
     printf '%s %s %s\n' "$kind" "$name" "$sha" >"$REF_RECORD.tmp" && mv -f "$REF_RECORD.tmp" "$REF_RECORD" \
@@ -3271,11 +3462,18 @@ do_checkout() {
       checkout_ref "$tmp"
     fi
     dir=$tmp
+    # A new install: its installer's word stands for the release
+    # (make_verified_copy's release gate says why).
+    CLONED_NOW=1
   fi
   HEAD_SHA=$(gd "$dir" rev-parse HEAD)
   log "HEAD $HEAD_SHA ($(gd "$dir" log -1 --format='%cd %s' --date=short HEAD)) on $(gd "$dir" rev-parse --abbrev-ref HEAD), tracking $(gd "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo nothing)"
   if [ -e "$SIGNERS_FILE" ]; then
-    verify_head "$dir"
+    # Root's git never runs in the service user's checkout, whose config
+    # that user controls (security review round 7, R7-OPS-1): HEAD is
+    # verified in root's own mirror right after this step
+    # (make_verified_copy, vx_verify), and nothing of it is used before.
+    log "HEAD $HEAD_SHA is verified against $SIGNERS_FILE in root's mirror next (the verified copy)"
   else
     warn "signed updates are not enforced (no /etc/domovoi/allowed_signers): docs/LINUX_HOST.md, Signed updates"
   fi
@@ -4409,6 +4607,14 @@ do_env() {
 # already has 4 keeps it down to the models plus 2 windows, and also when
 # this boot's journal has no Ollama start yet: an update's re-run doesn't
 # flip the unit (and restart Ollama) back and forth.
+# All of that is only the FIRST number. The core measures the headroom
+# while it runs (free memory against the loaded models plus a window per
+# extra slot, the processor's cores) and decides again, through the root
+# helper scripts/linux/ollama-parallel.py (install_ollama_parallel below;
+# docs/LINUX_HOST.md, "How many answers at once"). Once that helper has
+# written its state file with a number in it, the core owns the number:
+# this keeps whatever the unit has (no line: 1) and never recomputes, so a
+# re-provision never flips the core's choice back (and restarts Ollama).
 OLLAMA_PARALLEL_3_MIN_MEM_MIB=45056
 OLLAMA_KV_KIB_PER_TOKEN=144
 OLLAMA_DEFAULT_CTX=4096
@@ -4457,14 +4663,31 @@ ollama_slot_mib() {
   echo $(( (qa + tool) * OLLAMA_KV_KIB_PER_TOKEN / 1024 ))
 }
 
+# The answers-at-once helper's state (scripts/linux/ollama-parallel.py,
+# root's, in a folder only root can write).
+OLLAMA_PARALLEL_STATE=${ROOT:-}/var/lib/domovoi-ollama-parallel/applied.json
+
+# Has the core decided the number (the helper's state names one, 1-4)?
+ollama_parallel_owned() {
+  local a
+  [ -f "$OLLAMA_PARALLEL_STATE" ] && [ ! -L "$OLLAMA_PARALLEL_STATE" ] || return 1
+  a=$(sed -n 's/^[[:space:]]*"applied":[[:space:]]*\([1-4]\),\{0,1\}[[:space:]]*$/\1/p' "$OLLAMA_PARALLEL_STATE" 2>/dev/null) || a=""
+  [[ "$a" =~ ^[1-4]$ ]]
+}
+
 # The OLLAMA_NUM_PARALLEL for this box.
 ollama_parallel() {
   local n=1 slot gpu had line mem
+  had=$(sed -n 's/^Environment=OLLAMA_NUM_PARALLEL=\([0-9]*\)$/\1/p' "$UNIT_DIR/ollama.service" 2>/dev/null) || had=""
+  if ollama_parallel_owned; then
+    # The core's number, as the helper wrote it into the unit.
+    if [[ "$had" =~ ^[1-4]$ ]]; then echo "$had"; else echo 1; fi
+    return 0
+  fi
   line=$(ollama_int "${M[tier_standard_min_mem_mib]:-}" 22528)
   mem=$(ollama_int "${MEM_MIB:-0}" 0)
   slot=$(ollama_slot_mib)
   gpu=$(ollama_gpu_usable_mib)
-  had=$(sed -n 's/^Environment=OLLAMA_NUM_PARALLEL=\([0-9]*\)$/\1/p' "$UNIT_DIR/ollama.service" 2>/dev/null) || had=""
   if [ -n "$gpu" ] && [ "$gpu" -ge $(( OLLAMA_GPU_WEIGHTS_MIB + 4 * slot )) ]; then
     n=4
   elif [ "$had" = 4 ] && { [ -z "$gpu" ] || [ "$gpu" -ge $(( OLLAMA_GPU_WEIGHTS_MIB + 2 * slot )) ]; }; then
@@ -4587,6 +4810,102 @@ inputs_ollama() {
   load_ollama_pin
   echo "$OLLAMA_VERSION $OLLAMA_SHA256"
   ollama_unit_text
+  ollama_parallel_inputs
+}
+
+# The answers-at-once helper (scripts/linux/ollama-parallel.py;
+# docs/LINUX_HOST.md, "How many answers at once"): root's copy of the
+# script, in a folder only root can write, its service and path unit (the
+# path unit enabled), /var/lib/domovoi-ollama-parallel (root's, 0755: the
+# helper's state) and its request/ folder (the service user's, 0755: the
+# core writes the number there). Installed with Ollama, so never for an
+# outside Ollama (--ollama-url skips this step). The update unit installs
+# the same files (apply-update.sh, reconcile_ollama_parallel).
+# DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 (or false/no/off) in
+# /etc/default/domovoi-update leaves them alone: Ollama keeps the number
+# this step writes into its unit.
+OLLAMA_PARALLEL_LIB=$ROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py
+OLLAMA_PARALLEL_UNITS=(domovoi-ollama-parallel.service domovoi-ollama-parallel.path)
+OLLAMA_PARALLEL_PATH_UNIT=domovoi-ollama-parallel.path
+OLLAMA_PARALLEL_DIR=$ROOT/var/lib/domovoi-ollama-parallel
+manage_ollama_parallel() {
+  local v
+  v=$(update_default DOMOVOI_MANAGE_OLLAMA_PARALLEL)
+  case ${v,,} in 0|false|no|off) return 1 ;; esac
+  return 0
+}
+ollama_parallel_inputs() {
+  local u
+  if ! manage_ollama_parallel; then echo "answers at once: left alone"; return 0; fi
+  cat "$(src_file scripts/linux/ollama-parallel.py)" 2>/dev/null
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do cat "$(src_file "scripts/linux/units/$u")" 2>/dev/null; done
+  echo "request folder: $SVC_USER"
+}
+ollama_parallel_in_place() {
+  local u
+  if ! manage_ollama_parallel; then
+    # Opted out: in place once no path unit of ours is still watching.
+    if [ -f "$UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && systemd_running \
+      && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+           || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+      return 1
+    fi
+    return 0
+  fi
+  cmp -s "$(src_file scripts/linux/ollama-parallel.py)" "$OLLAMA_PARALLEL_LIB" || return 1
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do cmp -s "$(src_file "scripts/linux/units/$u")" "$UNIT_DIR/$u" || return 1; done
+  [ -d "$OLLAMA_PARALLEL_DIR/request" ] && [ ! -L "$OLLAMA_PARALLEL_DIR/request" ] || return 1
+  as_svc test -O "$OLLAMA_PARALLEL_DIR/request" 2>/dev/null || return 1
+  # Enabled AND watching (a path unit whose service hit its start limit fails).
+  if systemd_running; then
+    systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1
+    systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1
+  fi
+}
+install_ollama_parallel() {
+  local u src lib_dir changed=0
+  if ! manage_ollama_parallel; then
+    log "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"
+    # The opt-out stops restarts too: a path unit already in place would
+    # keep watching otherwise. Its files stay.
+    if [ -f "$UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && systemd_running \
+      && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+           || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+      systemctl disable --now "$OLLAMA_PARALLEL_PATH_UNIT" \
+        || warn "$OLLAMA_PARALLEL_PATH_UNIT could not be turned off; the core may still restart Ollama"
+    fi
+    return 0
+  fi
+  src=$(src_file scripts/linux/ollama-parallel.py)
+  [ -f "$src" ] || die "the checkout has no scripts/linux/ollama-parallel.py"
+  lib_dir=$(dirname "$OLLAMA_PARALLEL_LIB")
+  install -d -m 0755 "$lib_dir" || die "can't create $lib_dir"
+  chmod 0755 "$lib_dir" && chown root:root "$lib_dir" || die "can't make $lib_dir root's alone"
+  if write_if_changed "$OLLAMA_PARALLEL_LIB" 0644 <"$src"; then changed=1; fi
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do
+    [ -f "$(src_file "scripts/linux/units/$u")" ] || die "the checkout has no scripts/linux/units/$u"
+    if write_if_changed "$UNIT_DIR/$u" 0644 <"$(src_file "scripts/linux/units/$u")"; then changed=1; fi
+  done
+  # The state folder root's; the request folder in it the service user's
+  # (never a link: a link there is taken away first).
+  install -d -m 0755 "$OLLAMA_PARALLEL_DIR" || die "can't create $OLLAMA_PARALLEL_DIR"
+  chmod 0755 "$OLLAMA_PARALLEL_DIR" && chown root:root "$OLLAMA_PARALLEL_DIR" || die "can't make $OLLAMA_PARALLEL_DIR root's"
+  if [ -L "$OLLAMA_PARALLEL_DIR/request" ]; then rm -f "$OLLAMA_PARALLEL_DIR/request"; fi
+  install -d -m 0755 "$OLLAMA_PARALLEL_DIR/request" || die "can't create $OLLAMA_PARALLEL_DIR/request"
+  chown "$SVC_USER:" "$OLLAMA_PARALLEL_DIR/request" && chmod 0755 "$OLLAMA_PARALLEL_DIR/request" \
+    || die "can't give $OLLAMA_PARALLEL_DIR/request to $SVC_USER"
+  if [ "$changed" = 1 ]; then
+    log "installed the answers-at-once helper (/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py, $OLLAMA_PARALLEL_PATH_UNIT)"
+  fi
+  # Enabled and watching whenever it isn't, not only when a file changed
+  # (a path unit whose service hit its start limit fails: its failed marks
+  # are cleared first).
+  if systemd_running && { [ "$changed" = 1 ] || ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+                          || ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+    systemctl reset-failed "${OLLAMA_PARALLEL_UNITS[@]}" >/dev/null 2>&1 || true
+    { systemctl daemon-reload && systemctl enable --now "$OLLAMA_PARALLEL_PATH_UNIT"; } \
+      || warn "$OLLAMA_PARALLEL_PATH_UNIT could not be enabled; Ollama keeps the number this step wrote until it is"
+  fi
 }
 # The core's account reads Ollama's models folder (the server's offline
 # kit builder copies the models this server has instead of downloading
@@ -4610,11 +4929,14 @@ check_ollama() {
   in_group ollama && [ -x "$OLLAMA_BIN" ] && [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" = "$OLLAMA_VERSION $OLLAMA_SHA256" ] \
     && ollama_unit_text | cmp -s - "$UNIT_DIR/ollama.service" \
     && systemctl is-active --quiet ollama.service \
-    && [ "$(ollama_served_version)" = "$OLLAMA_VERSION" ]
+    && [ "$(ollama_served_version)" = "$OLLAMA_VERSION" ] \
+    && ollama_parallel_in_place
 }
 plan_ollama() {
   if [ -n "$OLLAMA_VERSION" ]; then echo "Ollama $OLLAMA_VERSION ($OLLAMA_ASSET), SHA-256 $OLLAMA_SHA256 (docs/LINUX_HOST.md)"
   else echo "the Ollama release docs/LINUX_HOST.md pins, checked against its SHA-256"; fi
+  if manage_ollama_parallel; then echo "/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py and domovoi-ollama-parallel.{service,path} (the core sets Ollama's answers at once), the path unit enabled"
+  else echo "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"; fi
 }
 do_ollama() {
   local changed=0 url tarball v i
@@ -4680,6 +5002,7 @@ do_ollama() {
   fi
   log "Ollama $v on $OLLAMA_API"
   detect_gpus
+  install_ollama_parallel
   v=$OLLAMA_VERSION
   STEP_DONE_MSG="Ollama $v"
 }
@@ -5457,13 +5780,16 @@ kit_rooms() {
   kit_stage_clear
   while IFS= read -r p; do
     case $p in
-      rooms/*|release/SHA256SUMS|wake/embedding_model.onnx|wake/melspectrogram.onnx|wake/silero_vad.onnx|wake/hey_jarvis_v0.1.onnx)
+      # The release's signed manifests: what the Windows room Setup is held
+      # to (the release key's word, never a checksum file on the stick).
+      rooms/*|release/DomovoiSetup.manifest.json|release/DomovoiSetup.manifest.json.sig|release/DomovoiSetup-mac.manifest.json|release/DomovoiSetup-mac.manifest.json.sig|wake/embedding_model.onnx|wake/melspectrogram.onnx|wake/silero_vad.onnx|wake/hey_jarvis_v0.1.onnx)
         kit_stage "$p" >/dev/null ;;
     esac
   done < <(kit_py list "")
   install -d -m 0755 "$KIT_STAGE"
   chown -R "$SVC_USER" "$KIT_STAGE"
-  if svc_py -m domovoi.kit_rooms install "$KIT_STAGE" --version "$KIT_VERSION" --includes "$KIT_INCLUDES" >"$out" 2>&1; then
+  if svc_py -m domovoi.kit_rooms install "$KIT_STAGE" --version "$KIT_VERSION" --includes "$KIT_INCLUDES" \
+      --commit "$KIT_COMMIT" --code-dir "$CHECKOUT" >"$out" 2>&1; then
     log "rooms: $(tail -n 1 "$out" | scrub_log | cut -c1-400)"
     kit_includes rooms || warn "the offline kit was made without Rooms ticked: this server can't add rooms (Raspberry Pis, spare computers) until it is updated from a kit with Rooms, or has internet for a while"
   else
@@ -5540,7 +5866,7 @@ mpd_record_field() {
 mpd_build_reason() {
   if [ -z "$1" ]; then echo "$(mpd_tag) is not there"; return 0; fi
   if [ "$(mpd_record_field image_id)" = "$1" ] \
-    && [ "$(mpd_record_field dockerfile_sha256)" != "$(file_sig "$CHECKOUT/domovoi/Dockerfile.mpd")" ]; then
+    && [ "$(mpd_record_field dockerfile_sha256)" != "$(file_sig "$(src_file domovoi/Dockerfile.mpd)")" ]; then
     echo "Dockerfile.mpd changed since this script built $(mpd_tag)"; return 0
   fi
   return 1
@@ -5586,17 +5912,22 @@ built_image_id() {
   [ "$built" = "$id" ] || [ "$built" = "$conf" ] || return 1
   printf '%s\n' "$id"
 }
-# write_mpd_record IMAGE_ID: MPD_RECORD for the image just built, by rename
-# from a temp file beside it (root's, 0644; the core reads it).
+# write_mpd_record IMAGE_ID [INPUT]: MPD_RECORD for the image just built, by
+# rename from a temp file beside it (root's, 0644; the core reads it).
+# INPUT "verified-copy": built from root's verified copy of the commit (the
+# container guard then takes the image on quietly); without it (an image
+# loaded from an offline kit, or a run with no verified copy) the guard
+# takes it on and flags it for an admin to check (MAINREV G2).
 write_mpd_record() {
-  local tmp=$MPD_RECORD.tmp
+  local tmp=$MPD_RECORD.tmp input=${2-}
   [[ $1 =~ ^sha256:[0-9a-f]{64}$ ]] || die "docker build of $(mpd_tag) left no image ID (got '$1')"
   {
     printf '{\n'
     printf '  "by": "provision",\n'
     printf '  "image_id": "%s",\n' "$1"
     printf '  "tag": %s,\n' "$(json_str "$(mpd_tag)")"
-    printf '  "dockerfile_sha256": "%s",\n' "$(file_sig "$CHECKOUT/domovoi/Dockerfile.mpd")"
+    printf '  "dockerfile_sha256": "%s",\n' "$(file_sig "$(src_file domovoi/Dockerfile.mpd)")"
+    if [ "$input" = verified-copy ]; then printf '  "input": "verified-copy",\n'; fi
     printf '  "built_at": "%s"\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf '}\n'
   } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$MPD_RECORD" || die "could not write $MPD_RECORD"
@@ -5661,21 +5992,124 @@ kit_image_store() {
   [[ $st == *io.containerd.snapshotter* ]] && return 0
   die "Docker on this computer keeps images in its older image store, where the offline kit's images lose the digests this release pins (they are checked by digest). Turn on Docker's containerd image store (\"features\": {\"containerd-snapshotter\": true} in /etc/docker/daemon.json, then sudo systemctl restart docker), then run this again. A new Docker 29 uses it already."
 }
+# kit_mpd_name REFS WANT: the kit's music player component. kit.json is
+# the stick's unsigned word, so the name is held to this house's music
+# player tag WANT or the shape domovoi-mpd:<tag>, never "the first image the
+# compose file doesn't pin" (review round 7, M2): a component named
+# domovoi-wake-trainer:latest, or anything else, is not it.
 kit_mpd_name() {
-  local refs=$1 name
+  local refs=$1 want=$2 name
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    printf '%s\n' "$refs" | grep -qxF -- "$name" || { printf '%s' "$name"; return 0; }
+    if printf '%s\n' "$refs" | grep -qxF -- "$name"; then continue; fi
+    if [ "$name" = "$want" ] || [[ $name =~ ^domovoi-mpd:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+      printf '%s' "$name"
+      return 0
+    fi
   done < <(kit_py names container-image)
   return 1
 }
+# The names a `docker load` archive ($1) would give its images (its
+# manifest.json's RepoTags, index.json's image-name annotations), read
+# before it is loaded: each must be $2 (REPO:TAG; Docker Hub's
+# docker.io/library/ spelling or the bare tag allowed), so a kit's archive
+# can't put an image under another name this house runs, such as
+# domovoi-tor:latest (review round 7, R7-SUPPLY-2 / R7-OPS-6;
+# scripts/linux/apply-update.sh has the same check). Status 0 when all are;
+# 1, the others printed, when one isn't; 2 when it can't be read.
+ARCHIVE_NAMES_PY='# domovoi:archive-names
+import json, posixpath, sys, tarfile
+def norm(n):
+    for p in ("docker.io/library/", "docker.io/", "library/"):
+        if n.startswith(p):
+            return n[len(p):]
+    return n
+want = norm(sys.argv[2])
+tag = want.rsplit(":", 1)[1] if ":" in want.rsplit("/", 1)[-1] else "latest"
+names = set()
+try:
+    with tarfile.open(sys.argv[1]) as t:
+        for m in t:
+            raw = m.name
+            base = posixpath.normpath(raw)
+            # Every entry, whatever its spelling: no absolute path, no "..",
+            # and no old-format "repositories" file (it names images too).
+            if raw.startswith("/") or base == ".." or base.startswith("../") or "/../" in "/" + raw + "/":
+                print("(an entry outside the archive: %s)" % raw[:80])
+                sys.exit(1)
+            if posixpath.basename(base) == "repositories":
+                print("(an old-format repositories file)")
+                sys.exit(1)
+            if base not in ("manifest.json", "index.json"):
+                continue
+            if not m.isfile() or m.size > 4 * 1024 * 1024:
+                sys.exit(2)
+            d = json.load(t.extractfile(m))
+            if base == "manifest.json":
+                for e in d:
+                    names.update(e.get("RepoTags") or [])
+            else:
+                for e in d.get("manifests") or []:
+                    a = e.get("annotations") or {}
+                    for k in ("io.containerd.image.name", "org.opencontainers.image.ref.name"):
+                        if a.get(k):
+                            names.add(a[k])
+except (OSError, ValueError, AttributeError, TypeError, tarfile.TarError):
+    sys.exit(2)
+bad = sorted(n for n in names if not isinstance(n, str) or (norm(n) != want and n != tag))
+for n in bad:
+    print(n)
+if not names:
+    print("(no name at all)")
+sys.exit(1 if bad or not names else 0)
+'
+# kit_load_image NAME: every archive of the kit's component NAME, each read
+# first (ARCHIVE_NAMES_PY: only NAME, its digest dropped), then loaded.
+# kit_image_tags: every REPO:TAG Docker holds and its image ID, "TAG ID" a
+# line. kit_undo_extra_tags BEFORE WANT: after a load, any tag added or
+# moved other than WANT is put back (removed, or back on its earlier image)
+# and logged: the second guard behind ARCHIVE_NAMES_PY (review round 7, M1;
+# scripts/linux/apply-update.sh has the same two).
+# Status 1 from kit_image_tags when Docker can't list them: an empty list
+# is never taken for "no images" (the undo would remove every tag).
+kit_image_tags() {
+  local out
+  out=$(as_svc docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null) || return 1
+  printf '%s\n' "$out" | grep -v '^<none>' | sort || true
+}
+kit_undo_extra_tags() {
+  local before=$1 want=${2#docker.io/library/} after tag id old err
+  after=$(kit_image_tags) || die "Docker can't list its images after loading the offline kit's ${2}, so its tags weren't checked"
+  while read -r tag id; do
+    [ -n "$tag" ] && [ "${tag#docker.io/library/}" != "$want" ] || continue
+    old=$(printf '%s\n' "$before" | awk -v t="$tag" '$1 == t { print $2; exit }')
+    [ "$old" != "$id" ] || continue
+    if [ -n "$old" ]; then
+      if err=$(as_svc docker tag "$old" "$tag" 2>&1); then
+        warn "the offline kit's image archive moved $tag: put back on ${old:0:19}"
+      else
+        warn "the offline kit's image archive moved $tag, and putting it back on ${old:0:19} failed: ${err:0:200}"
+      fi
+    else
+      if err=$(as_svc docker rmi "$tag" 2>&1); then
+        warn "the offline kit's image archive added $tag: removed"
+      else
+        warn "the offline kit's image archive added $tag, and removing it failed: ${err:0:200}"
+      fi
+    fi
+  done <<<"$after"
+}
 kit_load_image() {
-  local name=$1 p f out
+  local name=$1 p f out before
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     f=$(kit_stage "$p")
+    out=$("$KIT_PY" -I -c "$ARCHIVE_NAMES_PY" "$f" "${name%@*}" 2>/dev/null) \
+      || die "The offline kit's $p is not just ${name%@*}${out:+ (it names: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200))}, or can't be read, so nothing was loaded: the stick was changed or damaged; make the kit again"
+    before=$(kit_image_tags) || die "Docker can't list its images, so the offline kit's $p wasn't loaded"
     out=$(as_svc docker load -i "$f" 2>&1) || die "docker load of the offline kit's $p failed: $(printf '%s' "$out" | tail -n 1)"
     log "docker load $p: $(printf '%s' "$out" | tr '\n' ' ')"
+    kit_undo_extra_tags "$before" "${name%@*}"
     rm -f -- "$f"
   done < <(kit_py files container-image "$name")
 }
@@ -5702,8 +6136,8 @@ kit_images() {
 kit_mpd_image() {
   local tag loaded name comp
   tag=$(mpd_tag)
-  comp=$(kit_mpd_name "$(compose_refs "${DB_SERVICES[@]}")") \
-    || die "The offline kit has no music player image (images/), and without internet it can't be built here: make the kit again"
+  comp=$(kit_mpd_name "$(compose_refs "${DB_SERVICES[@]}")" "$tag") \
+    || die "The offline kit has no music player image named $tag or domovoi-mpd:<tag> (images/), and without internet it can't be built here: make the kit again"
   name=$comp
   [[ $name == *:* ]] || name=$name:latest
   kit_load_image "$comp" >&2
@@ -5717,7 +6151,7 @@ kit_mpd_image() {
   printf '%s' "$loaded"
 }
 do_images() {
-  local tag cur new why built iiddir
+  local tag cur new why built iiddir ctx input
   # Pulled here rather than at domovoi-db's first start, where the download
   # would have no progress and the start step would wait on it.
   if kit; then
@@ -5762,7 +6196,15 @@ do_images() {
   # by root (read_iid) and checked against root's own look at the tag
   # before it is recorded.
   iiddir=$(as_svc mktemp -d) || die "could not make a temporary directory as $SVC_USER"
-  if ! (cd "$CHECKOUT/domovoi" && as_svc docker build --progress=plain --iidfile "$iiddir/iid" -t "$tag" -f "$CHECKOUT/domovoi/Dockerfile.mpd" "$CHECKOUT/domovoi"); then
+  # Built from root's verified copy of the commit (security review round 7,
+  # MAINREV P2), never the checkout's working tree: the service user can
+  # edit that, and root's record below vouches for the image to the
+  # container guard. The copy is root's, 0755/0644, so the service user's
+  # CLI can read it to send the build context. Before there is a copy (a
+  # dry run, a checkout with no .git) src_file names the checkout's file.
+  ctx=$(dirname "$(src_file domovoi/Dockerfile.mpd)")
+  if [ -n "$SRC" ]; then input=verified-copy; else input=""; fi
+  if ! (cd "$ctx" && as_svc docker build --progress=plain --iidfile "$iiddir/iid" -t "$tag" -f "$ctx/Dockerfile.mpd" "$ctx"); then
     as_svc rm -rf -- "$iiddir" || true
     die "docker build of $tag failed"
   fi
@@ -5771,7 +6213,7 @@ do_images() {
   check_images || die "the database images or $tag are not there after the pull and build"
   if new=$(built_image_id "$built"); then
     # Recorded before anything else, so a core that starts now finds it.
-    write_mpd_record "$new"
+    write_mpd_record "$new" "$input"
   else
     # Never a record of an image this run can't vouch for, nor a stale
     # one: the container guard will report the new image, for an admin.
@@ -6346,14 +6788,32 @@ db_failed() { systemctl is-failed --quiet domovoi-db.service 2>/dev/null; }
 # It never held data (no database in it); a volume with a database, or a
 # first start still running, is left alone. Only while domovoi-db is not
 # running; never fatal (a failed start then says why).
+#
+# The image that reads the volume is the Postgres pin of the verified
+# copy's compose file, tag@sha256 (pinned_pg_image), never the working
+# tree's compose file or an existing container's image: the service user
+# controls both, and what the probe prints decides whether root removes
+# the household's database volume (security review round 7, MAINREV P1).
 repair_half_made_db() {
   local f out img
   systemctl is-active --quiet domovoi-db.service 2>/dev/null && return 0
   f=$(src_file scripts/linux/db-half-made.sh)
   [ -f "$f" ] || return 0
-  img=$(compose_refs 2>/dev/null | grep -m 1 '^postgres[:@]' || true)
+  img=$(pinned_pg_image)
   out=$(DOMOVOI_PG_IMAGE="$img" bash "$f" --repair 2>&1) || warn "the database volume check failed: $(printf '%s' "$out" | tail -n 1)"
   [ -z "$out" ] || printf '%s\n' "$out" | while IFS= read -r l; do log "$l"; done
+}
+# pinned_pg_image: the postgres image the verified copy's compose file pins,
+# exactly name:tag@sha256:<64 hex>, read by root from root's copy; nothing
+# when there is no such line (db-half-made.sh then can't tell, and removes
+# nothing).
+pinned_pg_image() {
+  local f ref
+  f=$(src_file domovoi/docker-compose.yml)
+  [ -f "$f" ] || return 0
+  ref=$(sed -n 's/^[[:space:]]*image:[[:space:]]*"\{0,1\}\(postgres:[^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$f" | head -n 1)
+  if [[ $ref =~ ^postgres:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then printf '%s' "$ref"; fi
+  return 0
 }
 # A failed domovoi-db in the failure message, with the reason in one line
 # (Setup shows that message).

@@ -1,0 +1,1452 @@
+import Foundation
+import Observation
+
+// ===========================================================================
+// Claim approval (1.5.0, design-notes CLAIM-APPROVAL.md; the server is
+// web/backend/api/claim_requests.py): "This is me" on a second device asks
+// the devices already linked to that person, and Home's "Who's using this
+// phone?" card. The iPhone half of `web/static/claim_approval.jsx`; every
+// word is ``ClaimStrings``', the same as the web's with "phone" for
+// "browser".
+//
+//  - The ASKER (this phone): the claimed_elsewhere refusal offers "Ask
+//    <Name>'s devices"; the ask polls every 3 s (and reads again on the
+//    house's `claim_request_answered`); a yes is collected ONCE, the claim
+//    key and the device row stored exactly as after "This is me".
+//  - The APPROVER (a phone that is that person's, proven by its device key):
+//    the card "A phone wants to be <Name>'s too: … Is it yours?", Yes / No,
+//    read again on every `claim_request` naming its person.
+//  - A device key that needs a yes (`device_key_pending` in the registration
+//    answer): the ask with `kind: "device_key"`, whose `device_key` is kept
+//    INACTIVE until the yes (``DeviceKeyStore/rememberPendingKey(_:for:)``).
+//    The phone never starts over by itself.
+//  - "Who's using this phone?" on Home for a paired phone that is nobody's.
+//  - People → the person → Devices (`GET /api/people/{id}/devices`).
+//
+// Realtime events carry ids only, at the top level of the frame; every name
+// is read with a proven GET.
+// ===========================================================================
+
+// MARK: - shapes
+
+/// The registration answer's `device_key_pending` (devices.py `_device_key`,
+/// claim_requests.py `key_pending`): a device key that needs a yes.
+public struct DeviceKeyPending: Equatable, Sendable, Decodable {
+    /// `"person"` or `"chats"` (a first key a yes must confirm), `"lost"`
+    /// (the row has a key this phone didn't present).
+    public let reason: String
+    public let personID: Int?
+    public let personName: String?
+    public let hasChats: Bool
+    /// The ways to a key under the same id: `"approval"`, `"admin"`, and
+    /// `"new_id"` when nothing hangs on this id.
+    public let via: [String]
+    public let approvalAvailable: Bool
+    /// The phone's own latest ask, when it presented that ask's key.
+    public let requestID: String?
+    public let requestStatus: String?
+    public let matchCode: String?
+
+    public init(
+        reason: String, personID: Int? = nil, personName: String? = nil, hasChats: Bool = false,
+        via: [String] = ["admin"], approvalAvailable: Bool = false,
+        requestID: String? = nil, requestStatus: String? = nil, matchCode: String? = nil
+    ) {
+        self.reason = reason
+        self.personID = personID
+        self.personName = personName
+        self.hasChats = hasChats
+        self.via = via
+        self.approvalAvailable = approvalAvailable
+        self.requestID = requestID
+        self.requestStatus = requestStatus
+        self.matchCode = matchCode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case reason
+        case personID = "person_id"
+        case personName = "person_name"
+        case hasChats = "has_chats"
+        case via, approval, request
+    }
+
+    private struct Approval: Decodable { let available: Bool? }
+    private struct Request: Decodable {
+        let id: String?
+        let status: String?
+        let match_code: String?
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reason = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? nil ?? "lost"
+        personID = (try? c.decodeIfPresent(Int.self, forKey: .personID)) ?? nil
+        personName = (try? c.decodeIfPresent(String.self, forKey: .personName)) ?? nil
+        hasChats = ((try? c.decodeIfPresent(Bool.self, forKey: .hasChats)) ?? nil) ?? false
+        via = ((try? c.decodeIfPresent([String].self, forKey: .via)) ?? nil) ?? ["admin"]
+        approvalAvailable = ((try? c.decodeIfPresent(Approval.self, forKey: .approval)) ?? nil)?.available ?? false
+        let request = (try? c.decodeIfPresent(Request.self, forKey: .request)) ?? nil
+        requestID = request?.id
+        requestStatus = request?.status
+        matchCode = request?.match_code
+    }
+
+    /// Whether the person's own devices can say yes (`via` names it).
+    public var askDevices: Bool { via.contains("approval") && personName?.isEmpty == false }
+}
+
+/// What a claim ask is for.
+public enum ClaimKind: String, Sendable, Equatable {
+    /// "Be <Name>'s too", when another device has them.
+    case claim
+    /// Confirm this phone's (first or lost) device key.
+    case deviceKey = "device_key"
+    /// "Someone new? Welcome!": add a person by name, and be theirs.
+    case newPerson = "new_person"
+}
+
+/// This phone's own ask, as the house last answered it (the asker's view,
+/// claim_requests.py `_asker_view`). Never holds a key.
+public struct ClaimAsk: Equatable, Sendable {
+    public let id: String
+    public let kind: ClaimKind
+    /// The person asked for (a claim), the row's person (a device key), or
+    /// the new person once added.
+    public let personID: Int?
+    /// Their name, as this phone knew it when it asked.
+    public let personName: String
+    /// "Someone new": the name typed.
+    public let name: String?
+    /// `pending`, `approved`, `denied`, `expired`, `cancelled` or `closed`.
+    public let status: String
+    /// The four digits the yes card shows (or, for a key replacement, that
+    /// the approver types).
+    public let matchCode: String?
+    /// The server it was asked of.
+    public let server: String
+    /// Why a `closed` ask closed: `"too_many_wrong_codes"` (the approver
+    /// typed the code wrong five times). Nil otherwise.
+    public let closedReason: String?
+
+    public init(id: String, kind: ClaimKind, personID: Int?, personName: String, name: String?,
+                status: String, matchCode: String?, server: String, closedReason: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.personID = personID
+        self.personName = personName
+        self.name = name
+        self.status = status
+        self.matchCode = matchCode
+        self.server = server
+        self.closedReason = closedReason
+    }
+
+    func with(status: String, matchCode: String? = nil, personID: Int? = nil, closedReason: String? = nil) -> ClaimAsk {
+        ClaimAsk(id: id, kind: kind, personID: personID ?? self.personID, personName: personName, name: name,
+                 status: status, matchCode: matchCode ?? self.matchCode, server: server,
+                 closedReason: closedReason ?? self.closedReason)
+    }
+
+    public var pending: Bool { status == "pending" }
+}
+
+/// A waiting request as an approver reads it (`GET
+/// /api/people/{id}/claim-requests`, claim_requests.py `_approver_view`).
+public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let personID: Int?
+    public let proposedName: String?
+    public let askerDeviceID: String?
+    public let askerName: String
+    public let askerKind: String
+    public let expiresAt: String?
+    /// Null for a key replacement: the approver types it instead.
+    public let matchCode: String?
+    /// A yes signs out the device that uses this key now.
+    public let replacesKey: Bool
+    /// That key was used in the last 24 hours: only an admin may say yes.
+    public let adminOnly: Bool
+
+    /// Any device-key yes, a first key or a replacement, carries the code
+    /// the asking device shows, typed (owner decision, core-0196). Its
+    /// `match_code`, if a house still sends one, is never shown here.
+    public var asksForCode: Bool { kind == "device_key" }
+
+    /// Only an admin signed in on this phone now may say yes: a key used in
+    /// the last day (`admin_only`), and any replacement of a lost key (owner
+    /// decision, core-0196).
+    public var needsLiveAdmin: Bool { adminOnly || replacesKey }
+
+    public init(
+        id: String, kind: String = "claim", personID: Int? = nil, proposedName: String? = nil,
+        askerDeviceID: String? = nil, askerName: String = "", askerKind: String = "",
+        expiresAt: String? = nil, matchCode: String? = nil, replacesKey: Bool = false, adminOnly: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.personID = personID
+        self.proposedName = proposedName
+        self.askerDeviceID = askerDeviceID
+        self.askerName = askerName
+        self.askerKind = askerKind
+        self.expiresAt = expiresAt
+        self.matchCode = matchCode
+        self.replacesKey = replacesKey
+        self.adminOnly = adminOnly
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind
+        case personID = "person_id"
+        case proposedName = "proposed_name"
+        case askerDeviceID = "asker_device_id"
+        case askerName = "asker_name"
+        case askerKind = "asker_kind"
+        case expiresAt = "expires_at"
+        case matchCode = "match_code"
+        case replacesKey = "replaces_key"
+        case adminOnly = "admin_only"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = ((try? c.decodeIfPresent(String.self, forKey: .kind)) ?? nil) ?? "claim"
+        personID = (try? c.decodeIfPresent(Int.self, forKey: .personID)) ?? nil
+        proposedName = (try? c.decodeIfPresent(String.self, forKey: .proposedName)) ?? nil
+        askerDeviceID = (try? c.decodeIfPresent(String.self, forKey: .askerDeviceID)) ?? nil
+        askerName = ((try? c.decodeIfPresent(String.self, forKey: .askerName)) ?? nil) ?? ""
+        askerKind = ((try? c.decodeIfPresent(String.self, forKey: .askerKind)) ?? nil) ?? ""
+        expiresAt = (try? c.decodeIfPresent(String.self, forKey: .expiresAt)) ?? nil
+        matchCode = (try? c.decodeIfPresent(String.self, forKey: .matchCode)) ?? nil
+        replacesKey = ((try? c.decodeIfPresent(Bool.self, forKey: .replacesKey)) ?? nil) ?? false
+        adminOnly = ((try? c.decodeIfPresent(Bool.self, forKey: .adminOnly)) ?? nil) ?? false
+    }
+}
+
+/// People → the person → Devices (`GET /api/people/{id}/devices`).
+public struct PersonDeviceRow: Equatable, Sendable, Decodable, Identifiable {
+    public let deviceID: String
+    public let name: String
+    public let kind: String
+    public let linkedAt: String?
+    /// `"approval"`, `"this_is_me"` or `"admin"`.
+    public let linkedBy: String
+    public let approvedByName: String?
+    public let approvedByAdmin: Bool
+    public let approvedAt: String?
+    public let thisDevice: Bool
+
+    public var id: String { deviceID }
+
+    public init(
+        deviceID: String, name: String = "", kind: String = "", linkedAt: String? = nil, linkedBy: String = "admin",
+        approvedByName: String? = nil, approvedByAdmin: Bool = false, approvedAt: String? = nil, thisDevice: Bool = false
+    ) {
+        self.deviceID = deviceID
+        self.name = name
+        self.kind = kind
+        self.linkedAt = linkedAt
+        self.linkedBy = linkedBy
+        self.approvedByName = approvedByName
+        self.approvedByAdmin = approvedByAdmin
+        self.approvedAt = approvedAt
+        self.thisDevice = thisDevice
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case name, kind
+        case linkedAt = "linked_at"
+        case linkedBy = "linked_by"
+        case approvedByName = "approved_by_name"
+        case approvedByAdmin = "approved_by_admin"
+        case approvedAt = "approved_at"
+        case thisDevice = "this_device"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceID = try c.decode(String.self, forKey: .deviceID)
+        name = ((try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil) ?? deviceID
+        kind = ((try? c.decodeIfPresent(String.self, forKey: .kind)) ?? nil) ?? ""
+        linkedAt = (try? c.decodeIfPresent(String.self, forKey: .linkedAt)) ?? nil
+        linkedBy = ((try? c.decodeIfPresent(String.self, forKey: .linkedBy)) ?? nil) ?? "admin"
+        approvedByName = (try? c.decodeIfPresent(String.self, forKey: .approvedByName)) ?? nil
+        approvedByAdmin = ((try? c.decodeIfPresent(Bool.self, forKey: .approvedByAdmin)) ?? nil) ?? false
+        approvedAt = (try? c.decodeIfPresent(String.self, forKey: .approvedAt)) ?? nil
+        thisDevice = ((try? c.decodeIfPresent(Bool.self, forKey: .thisDevice)) ?? nil) ?? false
+    }
+
+    /// How it was linked, as the web's People → Devices says it.
+    public var how: String {
+        switch linkedBy {
+        case "approval":
+            let from = approvedByAdmin ? ClaimStrings.anAdmin : (approvedByName ?? ClaimStrings.anotherDevice)
+            return ClaimStrings.linkedByApproval(from: from, on: ClaimStrings.date(approvedAt))
+        case "this_is_me":
+            return ClaimStrings.saidThisIsMe(on: ClaimStrings.date(linkedAt))
+        default:
+            return ClaimStrings.linkedByAdmin
+        }
+    }
+}
+
+/// A person another device holds: what the claim route's 403 said, for the
+/// "Ask <Name>'s devices" offer. `ClaimOffer` (claim_approval.jsx).
+public struct ClaimOffer: Equatable, Sendable {
+    public let personID: Int
+    public let personName: String
+    /// The house's own sentence, shown as is.
+    public let detail: String
+    /// `approval.available`: one of the person's devices can say yes.
+    public let approvalAvailable: Bool
+
+    public init(personID: Int, personName: String, detail: String, approvalAvailable: Bool) {
+        self.personID = personID
+        self.personName = personName
+        self.detail = detail
+        self.approvalAvailable = approvalAvailable
+    }
+}
+
+/// `approval.available` of a refusal (`claimed_elsewhere`), false when absent.
+public func claimApprovalAvailable(_ error: DomovoiError) -> Bool {
+    ((claimBody(error)?["approval"] as? [String: Any])?["available"] as? Bool) ?? false
+}
+
+/// `409 person_exists`: "There's already a Sam. Is that you?" and the people.
+public struct ClaimDuplicate: Equatable, Sendable {
+    public let detail: String
+    public let people: [Person]
+}
+
+/// What an ask came to.
+public enum ClaimAskResult: Equatable, Sendable {
+    case asked
+    /// The house's own sentence (403, 409, 429…).
+    case refused(String)
+    /// "Someone new" named a person who is already here.
+    case personExists(ClaimDuplicate)
+}
+
+/// The realtime frames claim approval listens to (ids only, top level).
+public enum ClaimEvents {
+    public static let request = "claim_request"
+    public static let answered = "claim_request_answered"
+    public static let replaceRequested = "device_key_replace_requested"
+    public static let all: Set<String> = [request, answered, replaceRequested]
+
+    static func object(_ frame: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(frame.utf8))) as? [String: Any]
+    }
+
+    static func int(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        return n.intValue
+    }
+}
+
+// MARK: - the words (claim_approval.jsx, "phone" for "browser")
+
+public enum ClaimStrings {
+    // The offer after `claimed_elsewhere`.
+    public static func askDevices(_ name: String) -> String { "Ask \(name)'s devices" }
+    public static let signInAsAdmin = "Sign in as admin"
+
+    // The asker's line.
+    public static func waiting(_ name: String) -> String { "Waiting for one of \(name)'s devices to say yes…" }
+    public static func welcomeWaiting(_ name: String) -> String { "Welcome, \(name)! Waiting for an admin to say yes." }
+    public static func waitingKey(_ name: String?) -> String {
+        guard let name, !name.isEmpty else { return "Waiting for an admin to say yes…" }
+        return "Waiting for one of \(name)'s devices or an admin to say yes…"
+    }
+    public static func isNowTheirs(_ name: String) -> String { "This phone is \(name)'s now." }
+    public static let keyConfirmed = "Confirmed: this phone's private chats are back."
+    public static func deniedBy(_ name: String) -> String { "\(name)'s device said no." }
+    public static let deniedByAdmin = "An admin said no."
+    public static let cancelled = "Cancelled."
+    public static let noAnswer = "No answer. Try again, or ask an admin."
+    public static func code(_ code: String) -> String { "code \(code)" }
+    public static let cancel = "Cancel"
+    public static let ok = "OK"
+
+    /// The asker's line for `ask` (``ClaimAskStatus`` on the web).
+    public static func line(_ ask: ClaimAsk) -> String {
+        let who = ask.personName.isEmpty ? "that person" : ask.personName
+        switch ask.status {
+        case "pending":
+            switch ask.kind {
+            case .newPerson: return welcomeWaiting(ask.name ?? "")
+            case .deviceKey: return ask.personID != nil ? waitingKey(who) : waitingKey(nil)
+            case .claim: return waiting(who)
+            }
+        case "approved":
+            switch ask.kind {
+            case .deviceKey: return keyConfirmed
+            case .newPerson: return isNowTheirs(ask.name ?? who)
+            case .claim: return isNowTheirs(who)
+            }
+        case "denied":
+            return ask.kind == .newPerson || ask.personID == nil ? deniedByAdmin : deniedBy(who)
+        case "cancelled":
+            return cancelled
+        case "closed":
+            return closedLine(ask)
+        default:
+            return noAnswer
+        }
+    }
+
+    /// `status: "closed"` with `closed_reason: "too_many_wrong_codes"`
+    /// (CLAIM-APPROVAL §9.1, core-0192).
+    public static let closedWrongCodes = "Closed: the code was typed wrong five times. Ask again, or ask an admin."
+
+    static func closedLine(_ ask: ClaimAsk) -> String {
+        ask.closedReason == "too_many_wrong_codes" ? closedWrongCodes : noAnswer
+    }
+
+    // The approver's card.
+    public static func approverCard(_ row: ClaimApproverRow, personName: String?) -> String {
+        let browser = row.askerKind.lowercased() == "browser"
+        let noun = browser ? "browser" : "phone"
+        let who = (personName?.isEmpty == false ? personName : nil) ?? "someone"
+        if row.kind == "new_person" {
+            return "A new \(noun) says it belongs to someone new: \(row.proposedName ?? ""). Add them?"
+        }
+        if row.kind == "device_key" && row.replacesKey {
+            let asWhose = row.personID != nil ? " as \(who)'s" : ""
+            return "\(row.askerName) (\(row.askerKind)) asks for a new key\(asWhose). "
+                + "Yes signs out the device called \(row.askerName) that uses this key now."
+        }
+        if row.kind == "device_key" {
+            return row.personID != nil
+                ? "\(row.askerName) (\(row.askerKind)) asks to be confirmed as \(who)'s. Is it yours?"
+                : "\(row.askerName) (\(row.askerKind)) asks for its key back (it has earlier chats). Confirm it?"
+        }
+        return "\(browser ? "A browser" : "A phone") wants to be \(who)'s too: \(row.askerName) (\(row.askerKind)). Is it yours?"
+    }
+    public static func shouldShowCode(_ code: String) -> String { "It should show the code \(code)." }
+    public static let typeTheCodeToSayYes = "To say yes, type the 4-digit code the asking device shows."
+    /// A replacement of a lost key: only an admin may say yes (core-0196).
+    public static let replaceAdminOnly =
+        "Only an admin signed in on this phone can replace a key. Say no if it isn't you."
+    public static let adminOnly =
+        "That key was used in the last day, so only an admin (signed in) can say yes. Say no if it isn't you."
+    public static let yes = "Yes"
+    public static let no = "No"
+    public static let yesAddThem = "Yes, add them"
+    public static let typeCodeTitle = "Type the code"
+    public static func typeCodePrompt(_ asker: String) -> String { "Type the 4-digit code \(asker) shows" }
+    public static let sayYes = "Say yes"
+    /// `claim_code_mismatch` (help desk's title).
+    public static let codeMismatch = "That isn't the code the phone shows."
+    /// `409 claim_request_closed`, said plainly.
+    public static let alreadyAnswered = "That ask was already answered, cancelled, or ran out of time."
+    /// `409 claim_request_closed` for a device-key yes when that phone's key
+    /// or person changed since it asked (the row is no longer the person's).
+    public static let changedSinceAsked =
+        "That phone's key or person changed since it asked, so nothing changed. It can ask again."
+
+    // Someone asked, under this phone's id, for a new key.
+    public static let replaceAsked = "Someone asked to replace this phone's key."
+    public static let replaceDetail = "If that wasn't you, say no: a yes would sign this phone out of its private chats."
+    public static let noKeepMine = "No, keep mine"
+    /// An admin claim whose house changed while signing in.
+    public static let houseChangedTryAgain = "The house changed while you signed in. Try again."
+    /// "No, keep mine" didn't reach the house.
+    public static let noNotSent = "Couldn't send your no. Try again."
+    public static let dismiss = "Dismiss"
+
+    // A device key that needs a yes (`device_key_pending`).
+    public static let keyLost = "This phone lost its key, so its private chats are hidden here."
+    public static let keyNeedsYes = "This phone needs a yes before its private chats show here."
+    public static func keyAskDevices(_ name: String) -> String { "Ask \(name)'s devices or an admin to confirm this phone." }
+    public static let keyAskAdmin = "Ask an admin to confirm this phone."
+    public static let ask = "Ask"
+    /// Settings' way back for a lost key (`device_key_ok: false`).
+    public static let askToConfirmThisPhone = "Ask to confirm this phone"
+    public static let keyWaiting = "Waiting for a yes for this phone…"
+    /// The asker's code for a device-key ask: the device that says yes types
+    /// it (owner decision, core-0196).
+    public static func keyCode(_ code: String) -> String { "The device that says yes will ask for this code: \(code)." }
+    public static let keyDenied = "The answer was no."
+
+    /// The device-key notice's line for `ask` (``ClaimApprovalHost``).
+    public static func keyLine(_ ask: ClaimAsk) -> String {
+        switch ask.status {
+        case "pending": return keyWaiting
+        case "approved": return keyConfirmed
+        case "denied": return keyDenied
+        case "closed": return closedLine(ask)
+        default: return noAnswer
+        }
+    }
+
+    // "Who's using this phone?"
+    public static let whoTitle = "Who's using this phone?"
+    public static let whoSub = "Pick your name so your chats, music and reminders are yours."
+    public static let someoneNew = "Someone new? Welcome!"
+    public static let sharedScreen = "This is a shared screen"
+    public static let notNow = "Not now"
+    public static let yourName = "Your name"
+    public static let addMe = "Add me"
+    public static func thatsMe(_ name: String) -> String { "That's me (\(name))" }
+    /// Marking a shared screen is an admin's (the web's button title).
+    public static let sharedNeedsAdmin = "An admin signs in to mark it."
+
+    // People → the person → Devices.
+    public static let devicesLabel = "Devices"
+    public static func noDevices(_ name: String) -> String { "No phone or browser is \(name)'s." }
+    public static let thisOne = "This one"
+    public static let anAdmin = "an admin"
+    public static let anotherDevice = "another device"
+    public static func linkedByApproval(from: String, on date: String) -> String {
+        "linked by approval from \(from) on \(date)"
+    }
+    public static func saidThisIsMe(on date: String) -> String { "said \u{201C}this is me\u{201D} on \(date)" }
+    public static let linkedByAdmin = "linked by an admin"
+
+    /// A server timestamp (`isoformat()`, microseconds and offset) as a
+    /// medium date, or the text as it came.
+    public static func date(_ iso: String?, locale: Locale = .current) -> String {
+        guard let iso, let when = claimDate(iso) else { return iso ?? "" }
+        let f = DateFormatter()
+        f.locale = locale
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f.string(from: when)
+    }
+}
+
+/// A server timestamp, with or without its fraction of a second.
+public func claimDate(_ iso: String) -> Date? {
+    let trimmed = iso.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+    let f = ISO8601DateFormatter()
+    return f.date(from: trimmed)
+}
+
+// MARK: - "Who's using this phone?": who sees it, and "Not now"
+
+/// Whether Home shows "Who's using this phone?": a paired phone that is
+/// nobody's, not a shared screen, not a guest (unpaired), not a room, and
+/// not hidden by "Not now" these 7 days.
+public func whoIsUsingShows(
+    paired: Bool, hasOwner: Bool, sharedScreen: Bool, roomMode: Bool, snoozed: Bool, hasDeviceID: Bool
+) -> Bool {
+    paired && !hasOwner && !sharedScreen && !roomMode && !snoozed && hasDeviceID
+}
+
+/// "Not now", kept on the phone per server (the web's `domovoi-who-snooze`,
+/// per server): it hides the card 7 days. It goes when the phone stops
+/// being someone's, so the card asks the next person.
+public final class WhoSnoozeBook: Sendable {
+    public static let key = "domovoi.who.snooze"
+    public static let hideMs: Int64 = 7 * 24 * 3600 * 1000
+
+    private let place: any SavedState
+
+    public init(place: any SavedState = SavedStateBox()) {
+        self.place = place
+    }
+
+    private func all() -> [String: Int64] {
+        place.read().flatMap { try? JSONDecoder().decode([String: Int64].self, from: $0) } ?? [:]
+    }
+
+    private func write(_ value: [String: Int64]) {
+        if let blob = try? JSONEncoder().encode(value) { place.write(blob) }
+    }
+
+    public func snoozed(server: String, nowMs: Int64) -> Bool {
+        guard let at = all()[ServerCredentials.normalize(server)] else { return false }
+        return nowMs - at < Self.hideMs
+    }
+
+    public func snooze(server: String, nowMs: Int64) {
+        var value = all()
+        value[ServerCredentials.normalize(server)] = nowMs
+        write(value)
+    }
+
+    public func reopen(server: String) {
+        var value = all()
+        guard value.removeValue(forKey: ServerCredentials.normalize(server)) != nil else { return }
+        write(value)
+    }
+}
+
+// MARK: - the cat's animation, as a decision
+
+/// The "Who's using this?" cat (web/static/img/who-cat.svg): a head tilt, an
+/// ear twitch, a blink and a tail sway, once when it appears and then now and
+/// then, 6 to 15 seconds apart, chosen at random: never a constant loop.
+/// STILL when the system's Reduce Motion is on (owner's rule). The view
+/// draws; this decides.
+public struct WhoCatMotion: Equatable, Sendable {
+    /// Whether it moves at all.
+    public let animates: Bool
+
+    public init(reduceMotion: Bool) {
+        animates = !reduceMotion
+    }
+
+    /// The shortest and longest wait between two moves.
+    public static let gap: ClosedRange<Double> = 6...15
+
+    /// The wait before the next move, from a number in 0..<1.
+    public static func nextGap(_ unit: Double) -> Double {
+        let u = min(max(unit, 0), 1)
+        return gap.lowerBound + (gap.upperBound - gap.lowerBound) * u
+    }
+
+    /// One move, as the svg's keyframes name them.
+    public enum Move: CaseIterable, Sendable {
+        case tilt, twitchLeft, twitchRight, blink, sway
+    }
+
+    /// The moves in one round: all of them on appear, one or two at random
+    /// after that.
+    public static func round(first: Bool, pick: Double) -> [Move] {
+        if first { return [.tilt, .blink, .twitchLeft, .sway] }
+        let all = Move.allCases
+        let i = min(Int(min(max(pick, 0), 0.999) * Double(all.count)), all.count - 1)
+        return i % 2 == 0 ? [all[i], .blink] : [all[i]]
+    }
+}
+
+// MARK: - the model
+
+/// Claim approval's state for this phone, owned by ``ShellModel/claims``: the
+/// one ask this phone has out (module state on the web: it survives moving
+/// between screens), the approval cards, the "replace this phone's key"
+/// asks, the device-key notice and the "Who's using this phone?" card.
+@MainActor
+@Observable
+public final class ClaimModel {
+
+    @ObservationIgnored private weak var shell: ShellModel?
+
+    /// This phone's ask, or nil.
+    public private(set) var ask: ClaimAsk?
+
+    /// The waiting requests for this phone's person, as last read.
+    public private(set) var approvals: [ClaimApproverRow] = []
+    /// Ids answered (or gone) here, kept off the cards until the next read.
+    private var gone: Set<String> = []
+    /// An answer on its way (its card's buttons are off).
+    public private(set) var answering: String?
+    /// A "No, keep mine" on its way: its own slot, so it is never blocked
+    /// (silently) by an approver's answer in flight.
+    public private(set) var refusing: String?
+    /// What the last answer came to, when it needs saying (a 409, a wrong code).
+    public private(set) var answerNote: String?
+
+    /// "Someone asked to replace this phone's key" (request ids), at the
+    /// ACTIVE house only: they are tied to the house that sent them and
+    /// never shown (or answered) at another.
+    public var replaceAsks: [String] {
+        guard let shell, let replaceServer,
+              replaceServer == ServerCredentials.normalize(shell.container.store.serverURL) else { return [] }
+        return replaceIDs
+    }
+    private var replaceIDs: [String] = []
+    /// The house ``replaceIDs`` came from.
+    private var replaceServer: String?
+
+    /// The device-key notice was dismissed (until the next registration says
+    /// it again).
+    public var keyNoticeDismissed = false
+
+    // "Who's using this phone?"
+    /// The household of the ACTIVE house, for the card's buttons; nil while
+    /// unread, or when what was read is another house's (``peopleServer``).
+    public var people: [Person]? {
+        guard let shell, let peopleServer,
+              peopleServer == ServerCredentials.normalize(shell.container.store.serverURL) else { return nil }
+        return roster
+    }
+    private var roster: [Person]?
+    /// The house ``roster`` was read from.
+    private var peopleServer: String?
+    public private(set) var cardOffer: ClaimOffer?
+    public private(set) var cardDuplicate: ClaimDuplicate?
+    public private(set) var cardMessage: String?
+    public private(set) var cardBusy = false
+    /// Bumped by "Not now" and by its undoing, so a view drawing the card follows.
+    public private(set) var snoozeRevision = 0
+
+    @ObservationIgnored public let snoozes: WhoSnoozeBook
+
+    /// How often a waiting ask is read (3 s). A test shortens it.
+    @ObservationIgnored public var pollInterval: Duration = .seconds(3)
+    @ObservationIgnored public var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    @ObservationIgnored public var now: @Sendable () -> Date = { Date() }
+
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    /// The read of the ask in flight, which a second ``poll()`` awaits
+    /// rather than skipping (the echo of our own yes must see its answer).
+    @ObservationIgnored private var pollRun: Task<Void, Never>?
+    @ObservationIgnored private var approvalsAsked = 0
+
+    init(shell: ShellModel, snoozes: WhoSnoozeBook) {
+        self.shell = shell
+        self.snoozes = snoozes
+        // Whose the phone is moved: the cards were read for the previous
+        // owner, and go; the new owner's are read.
+        shell.container.personScope.observe(self, on: .person) { model in model.ownerMoved() }
+    }
+
+    // MARK: where it all goes
+
+    private var server: String { shell.map { ServerCredentials.normalize($0.container.store.serverURL) } ?? "" }
+    private var deviceID: String? { shell?.deviceID }
+
+    private func asksPath(_ id: String? = nil) -> String? {
+        guard let deviceID else { return nil }
+        let base = "/api/devices/\(DeviceRegistry.pathEscaped(deviceID))/claim-requests"
+        return id.map { "\(base)/\(DeviceRegistry.pathEscaped($0))" } ?? base
+    }
+
+    // MARK: - the asker
+
+    /// Ask: `{person_id}` (a claim), `{kind: "device_key"}` or `{kind:
+    /// "new_person", name}`. A `device_key` 201 hands this phone its key
+    /// once: kept INACTIVE (``DeviceKeyStore/rememberPendingKey(_:for:)``)
+    /// until a yes. A waiting ask is read every 3 s.
+    @discardableResult
+    public func submit(_ kind: ClaimKind, personID: Int? = nil, personName: String = "", name: String? = nil) async -> ClaimAskResult {
+        guard let shell, let path = asksPath(), !server.isEmpty, let deviceID else {
+            return .refused(failureText("claim", .noServer))
+        }
+        var object: [String: Any] = [:]
+        switch kind {
+        case .claim: object["person_id"] = personID ?? 0
+        case .deviceKey: object["kind"] = kind.rawValue
+        case .newPerson:
+            object["kind"] = kind.rawValue
+            object["name"] = name ?? ""
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: object) else { return .refused(ClaimStrings.noAnswer) }
+        let at = server
+        let before = shell.owners.deviceOwner(for: at)
+        let outcome = await call(method: "POST", path: path, body: body, kind: kind, at: at, deviceID: deviceID)
+        switch outcome {
+        case .failure(let error):
+            if error.failure?.status == 409, claimCode(error) == "person_exists" {
+                let people = ((claimBody(error)?["people"] as? [[String: Any]]) ?? []).compactMap { row -> Person? in
+                    guard let id = ClaimEvents.int(row["id"]) else { return nil }
+                    return Person(id: id, name: row["name"] as? String ?? "")
+                }
+                return .personExists(ClaimDuplicate(detail: claimDetail(error) ?? "", people: people))
+            }
+            return .refused(claimDetail(error) ?? failureText("claim", error))
+        case .success(let object):
+            guard let id = object["id"] as? String else { return .refused(ClaimStrings.noAnswer) }
+            ask = ClaimAsk(
+                id: id, kind: kind, personID: ClaimEvents.int(object["person_id"]) ?? personID,
+                personName: personName, name: (object["proposed_name"] as? String) ?? name,
+                status: "pending", matchCode: object["match_code"] as? String, server: at
+            )
+            if (object["status"] as? String) == "pending" {
+                startPolling()
+            } else {
+                await apply(object, before: before)
+            }
+            return .asked
+        }
+    }
+
+    /// One call of the ask's own, in the claim line (a collect stores a claim
+    /// key, and must not cross a registration), with the claim key this
+    /// phone holds there and, for a `device_key` ask, the inactive key it
+    /// was handed. A collecting answer's device row is stored in the same
+    /// step, exactly as a claim's (``rememberDeviceAnswer(_:server:data:forgetCount:)``).
+    private func call(
+        method: String, path: String, body: Data? = nil, kind: ClaimKind, at server: String, deviceID: String
+    ) async -> Result<[String: Any], DomovoiError> {
+        guard let shell else { return .failure(.noServer) }
+        let client = shell.container.client
+        let book = shell.owners
+        let keys = shell.container.deviceKeys
+        let pending = kind == .deviceKey ? keys.pendingKey(for: server) : nil
+        let under = asksPath() ?? path
+        let result: Result<Data, DomovoiError> = await book.line.run {
+            let forgets = book.forgetCount(for: server)
+            let headers = claimHeaders(deviceID: deviceID, claimKey: book.claimKey(for: server))
+            let send: @Sendable () async throws(DomovoiError) -> Data = { () async throws(DomovoiError) -> Data in
+                try await client.raw(method: method, path: path, body: body, headers: headers, onlyTo: server)
+            }
+            do throws(DomovoiError) {
+                let data: Data
+                if let pending {
+                    data = try await DomovoiClient.presenting(pendingKey: pending, under: under, send)
+                } else {
+                    data = try await send()
+                }
+                // A device_key 201: its key, once, kept inactive.
+                if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    // Only the POST 201 of a device-key ask hands a key: one in
+                    // a poll's answer, or another kind's, is never kept
+                    // (R7F-IOS-ID-3).
+                    if method == "POST", kind == .deviceKey,
+                       let key = headerSafeDeviceKey(object["device_key"] as? String) {
+                        keys.rememberPendingKey(key, for: server)
+                    }
+                    // The collecting read: the device row, with its claim key.
+                    if object["claim_key"] != nil, let device = object["device"] as? [String: Any],
+                       let row = try? JSONSerialization.data(withJSONObject: device) {
+                        rememberDeviceAnswer(book, server: server, data: row, forgetCount: forgets)
+                    }
+                }
+                return .success(data)
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch result {
+        case .failure(let error): return .failure(error)
+        case .success(let data):
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return .failure(.notDomovoi("that isn't Domovoi: the answer is not what this app understands"))
+            }
+            // Strip the keys before the object goes anywhere else.
+            var safe = object
+            safe["device_key"] = nil
+            safe["claim_key"] = safe["claim_key"] == nil ? nil : true
+            if var device = safe["device"] as? [String: Any] {
+                device["claim_key"] = nil
+                safe["device"] = device
+            }
+            return .success(safe)
+        }
+    }
+
+    /// What a read of the ask said.
+    private func apply(_ object: [String: Any], before: DeviceOwner?) async {
+        guard let current = ask, (object["id"] as? String) == current.id, let shell else { return }
+        let status = object["status"] as? String ?? current.status
+        let next = current.with(status: status, matchCode: object["match_code"] as? String,
+                                personID: ClaimEvents.int(object["person_id"]),
+                                closedReason: object["closed_reason"] as? String)
+        ask = next
+        if status != "pending" { stopPolling() }
+        // Collected (once): stored in the line already; now the claim's own
+        // refresh, as after "This is me".
+        if object["claim_key"] != nil {
+            let device = (object["device"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            let row = device.flatMap { try? DomovoiClient.decode($0, as: DeviceRegistry.DeviceRow.self) }
+            await collected(before: before, row: row, at: next.server)
+        }
+        if status == "approved", next.kind == .deviceKey {
+            // The yes made the inactive key this row's: it is this phone's now.
+            shell.container.deviceKeys.activatePendingKey(for: next.server)
+            keyNoticeDismissed = false
+            shell.personIdentityMayHaveMoved()
+            shell.ownersChanged()
+            shell.sendRegister()
+        }
+        if status == "denied" || status == "expired" || status == "cancelled" || status == "closed",
+           next.kind == .deviceKey {
+            shell.container.deviceKeys.rememberPendingKey(nil, for: next.server)
+        }
+    }
+
+    /// The claim landed by approval: the same as after "This is me". A phone
+    /// that was someone else's runs the one full refresh (`refresh: "full"`),
+    /// which ends admin; otherwise only an `admin_ended` ends it.
+    private func collected(before: DeviceOwner?, row: DeviceRegistry.DeviceRow?, at server: String) async {
+        guard let shell else { return }
+        shell.ownersChanged()
+        let after = shell.owners.deviceOwner(for: server)
+        if let before, before.id != after?.id || row?.refreshFull == true {
+            await shell.ownerChangedByTheHouse(previous: .some(before), registerAgain: true)
+        } else if row?.adminEnded == true {
+            await shell.container.admin.ownerChanged()
+            shell.personIdentityMayHaveMoved()
+        }
+        if after != nil {
+            let away = shell.away
+            Task { await away.offer(after: .profileClaimed) }
+        }
+    }
+
+    /// Read the ask now (every 3 s, and on the house's word). A read already
+    /// in flight is awaited first, never skipped: it may have been sent
+    /// before the yes, so when the ask is still waiting after it, it is read
+    /// again. The house's echo of our own yes therefore always sees the
+    /// collected answer before it decides anything (no needless refresh).
+    public func poll() async {
+        if let running = pollRun {
+            await running.value
+        }
+        guard ask?.pending == true else { return }
+        let run = Task { @MainActor [weak self] () -> Void in await self?.readAsk() }
+        pollRun = run
+        await run.value
+        if pollRun == run { pollRun = nil }
+    }
+
+    /// One read of the ask.
+    private func readAsk() async {
+        guard let current = ask, current.pending, let shell, let deviceID,
+              let path = asksPath(current.id) else { return }
+        guard ServerCredentials.normalize(shell.container.store.serverURL) == current.server else {
+            stopPolling()
+            return
+        }
+        let before = shell.owners.deviceOwner(for: current.server)
+        let answer = await call(method: "GET", path: path, kind: current.kind, at: current.server, deviceID: deviceID)
+        // Still the house it was asked of? A read that lands after a switch
+        // is not applied here (its device row, if any, was stored for that
+        // house only, in the claim line).
+        guard ServerCredentials.normalize(shell.container.store.serverURL) == current.server else {
+            stopPolling()
+            return
+        }
+        switch answer {
+        case .success(let object):
+            await apply(object, before: before)
+        case .failure(let error):
+            // Anyone but the asker gets 404: run out, or gone.
+            if error.failure?.status == 404, ask?.id == current.id {
+                ask = current.with(status: "expired")
+                stopPolling()
+                if current.kind == .deviceKey { shell.container.deviceKeys.rememberPendingKey(nil, for: current.server) }
+            }
+        }
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let interval = self?.pollInterval, let sleep = self?.sleep else { return }
+                await sleep(interval)
+                guard !Task.isCancelled, let self, self.ask?.pending == true else { return }
+                await self.poll()
+            }
+        }
+    }
+
+    /// A waiting ask stops being read while the app is at another house;
+    /// once its house is the active one again (any identity move runs
+    /// ``ownerMoved()``), it is read again, at once and every 3 s.
+    private func resumePollingIfHome() {
+        guard let ask, ask.pending, pollTask == nil, let shell,
+              ask.server == ServerCredentials.normalize(shell.container.store.serverURL) else { return }
+        startPolling()
+        Task { @MainActor [weak self] in await self?.poll() }
+    }
+
+    private func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    /// Cancel: the approvers' cards go (`DELETE`). A run-out ask answers 409,
+    /// which changes nothing here.
+    public func cancel() async {
+        guard let current = ask else { return }
+        stopPolling()
+        ask = nil
+        guard current.pending, let deviceID, let path = asksPath(current.id) else { return }
+        _ = await call(method: "DELETE", path: path, kind: current.kind, at: current.server, deviceID: deviceID)
+        if current.kind == .deviceKey {
+            shell?.container.deviceKeys.rememberPendingKey(nil, for: current.server)
+        }
+    }
+
+    /// "OK" under an answered ask.
+    public func clear() {
+        stopPolling()
+        ask = nil
+    }
+
+    /// The asker's last result goes once whose the phone is has moved, or a
+    /// claim landed another way ("Alex's device said no." must not outlive a
+    /// later "This is me"). An ask still waiting stays, and so does the yes
+    /// that moved the owner ("This phone is Sam's now.").
+    func clearFinishedAsk() {
+        guard let ask, !ask.pending, ask.status != "approved" else { return }
+        stopPolling()
+        self.ask = nil
+    }
+
+    /// Whether a `device_owner_changed` naming `owner` for this phone is the
+    /// echo of this phone's own ask being collected (read it; no blocking
+    /// refresh for it).
+    ///
+    /// Only while the ask is still WAITING and was made of the active house:
+    /// an answered ask on screen (it stays until OK) or one made of another
+    /// house never claims the house's word as its own, so an admin's change
+    /// of owner runs its full refresh. A new person's id is known once the
+    /// house says; until then any person is read, and the read decides.
+    func expects(owner: Int??) -> Bool {
+        guard let ask, ask.pending, let shell,
+              ask.server == ServerCredentials.normalize(shell.container.store.serverURL) else { return false }
+        switch ask.kind {
+        case .claim:
+            if case .some(.some(let id)) = owner { return id == ask.personID }
+            return false
+        case .newPerson:
+            if case .some(.some(let id)) = owner { return ask.personID == nil || id == ask.personID }
+            return false
+        case .deviceKey:
+            return false
+        }
+    }
+
+    // MARK: - the approver
+
+    /// This phone's person at the active server, when it can say yes: not a
+    /// shared screen, and holding its device key.
+    private var approverPerson: DeviceOwner? {
+        guard let shell, !shell.visibility.sharedScreen else { return nil }
+        let at = shell.container.store.serverURL
+        guard shell.container.deviceKeys.holdsDeviceKey(for: at) else { return nil }
+        return shell.owners.deviceOwner(for: at)
+    }
+
+    /// Read this person's waiting requests again (`GET
+    /// /api/people/{id}/claim-requests`); a 403 (not an approver) shows none.
+    public func refreshApprovals() async {
+        guard let shell, let owner = approverPerson else {
+            approvals = []
+            return
+        }
+        approvalsAsked += 1
+        let mine = approvalsAsked
+        let at = shell.container.store.serverURL
+        do throws(DomovoiError) {
+            let data = try await shell.container.client.raw(
+                method: "GET", path: "/api/people/\(owner.id)/claim-requests", onlyTo: at
+            )
+            let rows = (try? DomovoiClient.decode(data, as: [ClaimApproverRow].self)) ?? []
+            guard mine == approvalsAsked, approverPerson?.id == owner.id else { return }
+            approvals = rows
+        } catch {
+            guard mine == approvalsAsked else { return }
+            approvals = []
+        }
+    }
+
+    /// The cards to draw now: not answered here, not run out, not this
+    /// phone's own ask.
+    public var cards: [ClaimApproverRow] {
+        let at = now()
+        return approvals.filter { row in
+            !gone.contains(row.id)
+                && row.askerDeviceID != deviceID
+                && (row.expiresAt.flatMap(claimDate).map { $0 > at } ?? true)
+        }
+    }
+
+    /// The person the cards are for (their name).
+    public var approverName: String? { approverPerson?.name }
+
+    /// Whether an admin is signed in on this phone now (a live session, not
+    /// only kept today): what an `admin_only` yes needs.
+    public var adminLive: Bool {
+        guard let shell else { return false }
+        if case .signedIn = shell.admin.state { return true }
+        return false
+    }
+
+    /// Whether the card offers Yes: an `admin_only` key replacement (that key
+    /// was used in the last day) only to a live admin; No always.
+    public func offersYes(_ row: ClaimApproverRow) -> Bool {
+        !row.needsLiveAdmin || adminLive
+    }
+
+    /// Answer a card (`POST /api/claim-requests/{id}/answer`). A yes that
+    /// replaces a key carries the code typed; an `admin_only` yes goes as the
+    /// live admin (its Bearer). The first answer wins: a 409 says so plainly
+    /// and the card goes; a wrong code keeps it.
+    public func answer(_ row: ClaimApproverRow, yes: Bool, code: String? = nil) async {
+        guard let shell, answering == nil else { return }
+        answering = row.id
+        answerNote = nil
+        defer { answering = nil }
+        var object: [String: Any] = ["answer": yes ? "yes" : "no"]
+        if yes, row.asksForCode { object["code"] = (code ?? "").trimmingCharacters(in: .whitespaces) }
+        guard let body = try? JSONSerialization.data(withJSONObject: object) else { return }
+        let path = "/api/claim-requests/\(DeviceRegistry.pathEscaped(row.id))/answer"
+        let client = shell.container.client
+        do {
+            if yes, row.needsLiveAdmin {
+                // Only a live admin may say yes here (never the day's grant
+                // unasked): no session, no yes.
+                guard adminLive else {
+                    answerNote = row.adminOnly ? ClaimStrings.adminOnly : ClaimStrings.replaceAdminOnly
+                    return
+                }
+                _ = try await shell.container.admin.call { headers, server in
+                    try await client.raw(method: "POST", path: path, body: body, headers: headers, onlyTo: server)
+                }
+            } else {
+                _ = try await client.raw(method: "POST", path: path, body: body, onlyTo: shell.container.store.serverURL)
+            }
+            gone.insert(row.id)
+        } catch is AdminSession.NotSignedIn {
+            answerNote = ClaimStrings.adminOnly
+            return
+        } catch {
+            let failed = error as? DomovoiError
+            let code = failed.flatMap(claimCode)
+            if code == "claim_code_mismatch" {
+                // The house's own sentence, as sent: it says how many tries
+                // are left (core-0192). The card stays.
+                answerNote = failed.flatMap(claimDetail) ?? ClaimStrings.codeMismatch
+                return
+            }
+            if code == "claim_needs_admin" {
+                // Only an admin (signed in) can say yes to this one: the
+                // house's words, and the card stays for an admin or a no.
+                answerNote = failed.flatMap(claimDetail) ?? ClaimStrings.adminOnly
+                return
+            }
+            if failed?.failure?.status == 409 {
+                let detail = failed.flatMap(claimDetail) ?? ""
+                answerNote = detail.contains("changed since it asked")
+                    ? ClaimStrings.changedSinceAsked
+                    // The fifth wrong code closed it: said as the house said it.
+                    : detail.contains("wrong code") ? detail : ClaimStrings.alreadyAnswered
+            } else {
+                answerNote = failed.flatMap(claimDetail) ?? failed.map { failureText("claim", $0) } ?? ClaimStrings.noAnswer
+            }
+            gone.insert(row.id)
+        }
+        await refreshApprovals()
+    }
+
+    public func dismissAnswerNote() { answerNote = nil }
+
+    /// The device holding this phone's key may refuse a replacement ask.
+    /// The card stays until the house has the no: a failure keeps it and
+    /// says so plainly; a 409 (already answered or closed) takes it away.
+    /// Sent only to the house that asked.
+    public func refuseReplace(_ requestID: String) async {
+        guard let shell, let at = replaceServer, replaceAsks.contains(requestID), refusing == nil else { return }
+        refusing = requestID
+        defer { refusing = nil }
+        answerNote = nil
+        let body = Data(#"{"answer":"no"}"#.utf8)
+        do {
+            _ = try await shell.container.client.raw(
+                method: "POST", path: "/api/claim-requests/\(DeviceRegistry.pathEscaped(requestID))/answer",
+                body: body, onlyTo: at
+            )
+            replaceIDs.removeAll { $0 == requestID }
+        } catch {
+            if (error as? DomovoiError)?.failure?.status == 409 {
+                replaceIDs.removeAll { $0 == requestID }
+                answerNote = ClaimStrings.alreadyAnswered
+            } else {
+                answerNote = ClaimStrings.noNotSent
+            }
+        }
+    }
+
+    public func dismissReplace(_ requestID: String) {
+        replaceIDs.removeAll { $0 == requestID }
+    }
+
+    func ownerMoved() {
+        clearFinishedAsk()
+        keyAskRefusal = nil
+        resumePollingIfHome()
+        approvals = []
+        gone = []
+        answerNote = nil
+        cardOffer = nil
+        cardDuplicate = nil
+        cardMessage = nil
+        roster = nil
+        peopleServer = nil
+        Task { @MainActor [weak self] in
+            await self?.refreshApprovals()
+            // The names are read again here, not only by the card's `.task`:
+            // the card is usually already on screen when the owner moves
+            // ("This is not me", a registration answer at start), so its
+            // task has run and won't again, and the card that came back had
+            // nobody to pick (devcore check 2026-11-30).
+            await self?.loadPeople()
+        }
+    }
+
+    // MARK: - the house's word
+
+    /// A frame from the state socket: ids only, at the top level.
+    public func eventArrived(_ frame: StateEvent) {
+        guard ClaimEvents.all.contains(frame.type), let shell else { return }
+        if !frame.server.isEmpty,
+           ServerCredentials.normalize(frame.server) != ServerCredentials.normalize(shell.container.store.serverURL) {
+            return
+        }
+        guard let object = ClaimEvents.object(frame.frame) else { return }
+        switch frame.type {
+        case ClaimEvents.request:
+            if let id = ClaimEvents.int(object["person_id"]), id == approverPerson?.id {
+                Task { @MainActor [weak self] in await self?.refreshApprovals() }
+            }
+        case ClaimEvents.answered:
+            guard let device = object["device_id"] as? String, device == deviceID,
+                  let request = object["request_id"] as? String else { return }
+            replaceIDs.removeAll { $0 == request }
+            if ask?.id == request { Task { @MainActor [weak self] in await self?.poll() } }
+        case ClaimEvents.replaceRequested:
+            guard let device = object["device_id"] as? String, device == deviceID,
+                  let request = object["request_id"] as? String, ask?.id != request,
+                  !replaceAsks.contains(request) else { return }
+            let here = ServerCredentials.normalize(shell.container.store.serverURL)
+            if replaceServer != here {
+                replaceIDs = []
+                replaceServer = here
+            }
+            replaceIDs.append(request)
+        default:
+            break
+        }
+    }
+
+    // MARK: - the device key that needs a yes
+
+    /// What the last registration said, unless dismissed or this phone's own
+    /// device-key ask is out.
+    public var keyPending: DeviceKeyPending? {
+        guard let shell, !keyNoticeDismissed, ask?.kind != .deviceKey else { return nil }
+        _ = shell.deviceKeyTick
+        return shell.container.deviceKeys.keyPending(at: shell.container.store.serverURL)
+    }
+
+    /// Whether a device-key ask can be offered now (the registration said
+    /// `device_key_pending`, `device_key_ok: false` included, and none is
+    /// out), whatever the notice's dismissal: Settings offers it beside "This
+    /// phone needs an admin to reconnect it".
+    public var keyRequestOffered: Bool {
+        guard let shell, ask?.kind != .deviceKey else { return false }
+        _ = shell.deviceKeyTick
+        return shell.container.deviceKeys.keyPending(at: shell.container.store.serverURL) != nil
+    }
+
+    /// What the house said to the last device-key ask it refused, for the
+    /// place that asked (Settings' "Ask to confirm this phone").
+    public private(set) var keyAskRefusal: String?
+
+    public func askForKey() async -> ClaimAskResult {
+        let pending = shell.flatMap { $0.container.deviceKeys.keyPending(at: $0.container.store.serverURL) }
+        let out = await submit(.deviceKey, personID: pending?.personID, personName: pending?.personName ?? "")
+        switch out {
+        case .refused(let said):
+            // The house's own sentence (a 429, a 409 claim_request_pending,
+            // a block), said where the notice was, and in Settings.
+            keyNoticeDismissed = true
+            answerNote = said
+            keyAskRefusal = said
+        case .personExists(let dup):
+            answerNote = dup.detail
+            keyAskRefusal = dup.detail
+        case .asked:
+            keyAskRefusal = nil
+        }
+        return out
+    }
+
+    // MARK: - "Who's using this phone?"
+
+    /// Whether Home draws the card: its rule, or an ask from it still on screen.
+    public var whoIsUsingVisible: Bool {
+        guard let shell else { return false }
+        _ = shell.ownerRevision
+        _ = snoozeRevision
+        let at = shell.container.store.serverURL
+        let shows = whoIsUsingShows(
+            paired: shell.isPaired,
+            hasOwner: shell.owners.deviceOwner(for: at) != nil,
+            sharedScreen: shell.visibility.sharedScreen,
+            roomMode: shell.container.lock.roomModeActive,
+            snoozed: snoozes.snoozed(server: at, nowMs: nowMs),
+            hasDeviceID: shell.deviceID != nil
+        )
+        return shows || (ask.map { $0.kind != .deviceKey } ?? false)
+    }
+
+    private var nowMs: Int64 { Int64(now().timeIntervalSince1970 * 1000) }
+
+    /// "Not now": hidden 7 days, on this phone.
+    public func notNow() {
+        guard let shell else { return }
+        snoozes.snooze(server: shell.container.store.serverURL, nowMs: nowMs)
+        snoozeRevision += 1
+    }
+
+    /// The card asks again (the phone stopped being someone's, or People's
+    /// "who's using this?").
+    public func reopen(server: String? = nil) {
+        guard let shell else { return }
+        snoozes.reopen(server: server ?? shell.container.store.serverURL)
+        snoozeRevision += 1
+    }
+
+    /// The household, for the card's buttons.
+    /// Keyed to the house it was read from, and checked against the active
+    /// one after the await: a roster that lands after a switch is dropped.
+    public func loadPeople() async {
+        guard let shell, people == nil else { return }
+        let at = ServerCredentials.normalize(shell.container.store.serverURL)
+        let read: [Person]
+        do throws(DomovoiError) {
+            let data = try await shell.container.client.raw(method: "GET", path: PeoplePath.roster, onlyTo: at)
+            read = (try? DomovoiClient.decode(data, as: [Person].self)) ?? []
+        } catch {
+            read = []
+        }
+        guard ServerCredentials.normalize(shell.container.store.serverURL) == at else { return }
+        roster = read
+        peopleServer = at
+    }
+
+    /// A name pressed: "This is me" for them; a person another device holds
+    /// comes back as the offer.
+    public func pick(_ person: Person) async {
+        // Only a person of the ACTIVE house's roster: never house A's id
+        // claimed at house B.
+        guard let shell, !cardBusy, people?.contains(where: { $0.id == person.id }) == true else { return }
+        cardBusy = true
+        cardDuplicate = nil
+        cardOffer = nil
+        cardMessage = nil
+        defer { cardBusy = false }
+        let out = await claimHere(shell, personID: person.id)
+        if out.ok {
+            shell.showToast(out.message)
+        } else if let offer = out.offer(for: person) {
+            cardOffer = offer
+        } else {
+            cardMessage = out.message
+        }
+    }
+
+    /// "Someone new? Welcome!": the ask (`new_person`). With "New people can
+    /// add themselves" on, the house adds them at once and the answer is the
+    /// claim; otherwise an admin says yes.
+    public func addNew(_ name: String) async -> Bool {
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty, !cardBusy else { return false }
+        cardBusy = true
+        cardDuplicate = nil
+        cardMessage = nil
+        defer { cardBusy = false }
+        switch await submit(.newPerson, name: typed) {
+        case .asked: return true
+        case .personExists(let dup):
+            cardDuplicate = dup
+            return false
+        case .refused(let text):
+            cardMessage = text
+            return false
+        }
+    }
+
+    /// "Ask <Name>'s devices", from the offer.
+    public func askDevices(_ offer: ClaimOffer) async -> String? {
+        switch await submit(.claim, personID: offer.personID, personName: offer.personName) {
+        case .asked:
+            cardOffer = nil
+            return nil
+        case .refused(let text): return text
+        case .personExists(let dup): return dup.detail
+        }
+    }
+
+    /// Whether this phone can offer the admin sign-in: it has one (1.5.0)
+    /// except on a shared screen or as a room.
+    public var offersAdminSignIn: Bool {
+        guard let shell else { return false }
+        return !shell.visibility.sharedScreen && !shell.container.lock.roomModeActive
+    }
+
+    /// "Sign in as admin": with admin live (or kept today, after Face ID) the
+    /// claim goes as the admin, the house's bypass; otherwise Settings → Admin
+    /// on this phone opens to sign in. Answers what to say, or nil.
+    public func claimAsAdmin(_ offer: ClaimOffer) async -> ClaimOutcome? {
+        guard let shell else { return nil }
+        let signed: (headers: [String: String], server: String)
+        do {
+            // The block's server too: the session's house, proved by act().
+            signed = try await shell.container.admin.act { headers, server in (headers, server) }
+        } catch {
+            shell.openSettingsTab("admin-on-phone")
+            return nil
+        }
+        // The admin's Bearer goes only to the house it belongs to: claimHere
+        // refuses when the active house moved meanwhile (R7F-IOS-ID-2).
+        let out = await claimHere(shell, personID: offer.personID, admin: signed.headers, onlyAt: signed.server)
+        if out.ok {
+            cardOffer = nil
+            shell.showToast(out.message)
+        }
+        return out
+    }
+
+    /// "This is a shared screen": an admin's (`PATCH
+    /// /api/devices/{id}/shared-screen`); without admin, the sign-in.
+    public func markShared() async {
+        guard let shell, let deviceID, !cardBusy else { return }
+        cardBusy = true
+        cardMessage = nil
+        defer { cardBusy = false }
+        let at = ServerCredentials.normalize(shell.container.store.serverURL)
+        let client = shell.container.client
+        let path = "/api/devices/\(DeviceRegistry.pathEscaped(deviceID))/shared-screen"
+        let body = Data(#"{"shared_screen":true}"#.utf8)
+        let data: Data
+        do {
+            data = try await shell.container.admin.act { headers, server in
+                try await client.raw(method: "PATCH", path: path, body: body, headers: headers, onlyTo: server)
+            }
+        } catch is AdminSession.NotSignedIn {
+            cardMessage = ClaimStrings.sharedNeedsAdmin
+            shell.openSettingsTab("admin-on-phone")
+            return
+        } catch {
+            cardMessage = (error as? DomovoiError).flatMap(claimDetail) ?? ClaimStrings.sharedNeedsAdmin
+            return
+        }
+        rememberDeviceAnswer(shell.owners, server: at, data: data)
+        if let row = try? DomovoiClient.decode(data, as: DeviceRegistry.DeviceRow.self) {
+            shell.sharedScreenAnswered(DeviceRegistry.sharedScreenAnswer(row), for: at)
+        }
+        shell.ownersChanged()
+    }
+
+    public func dismissOffer() { cardOffer = nil }
+
+    // MARK: - People → the person → Devices
+
+    /// The person's phones and browsers, or nil when this phone may not see
+    /// them (not theirs, not an admin: a 403 shows nothing).
+    public func devices(of personID: Int) async -> [PersonDeviceRow]? {
+        guard let shell else { return nil }
+        do throws(DomovoiError) {
+            let data = try await shell.container.client.raw(
+                method: "GET", path: "/api/people/\(personID)/devices", onlyTo: shell.container.store.serverURL
+            )
+            return try? DomovoiClient.decode(data, as: [PersonDeviceRow].self)
+        } catch {
+            return nil
+        }
+    }
+}
+
+public extension ClaimOutcome {
+    /// The offer this refusal makes for `person`: another device has them.
+    func offer(for person: Person) -> ClaimOffer? {
+        guard refusal == .takenByAnother else { return nil }
+        return ClaimOffer(personID: person.id, personName: person.name, detail: message,
+                          approvalAvailable: approvalAvailable)
+    }
+}

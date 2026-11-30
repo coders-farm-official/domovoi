@@ -24,8 +24,8 @@ value it finds there is only compared, never followed.
      its settings (.domovoi) unless -Purge; -Purge removes only the
      satellite's own files there. A link is removed, never followed.
 
-Then retire the room in the dashboard (Settings > Rooms > the room >
-Retire room) once it shows offline.
+Then retire the satellite in the dashboard (Settings > Rooms > the room >
+Satellites > this one > Retire satellite) once it shows offline.
 #>
 [CmdletBinding()]
 param(
@@ -179,7 +179,7 @@ if ($Purge) {
     # The satellite's own files (satellite\pc_install.py SATELLITE_FILES,
     # held equal by a test) and nothing else; its sound and wake-word
     # folders only when no Domovoi server keeps files here.
-    $files = @('config.toml', 'config.toml.bak', 'approved', 'approval_code', 'pairing_token',
+    $files = @('config.toml', 'config.toml.bak', 'config.toml.good', 'approved', 'approval_code', 'pairing_token',
                'pending-server.json', 'server-fingerprint.json', 'server.url', 'server-names.json',
                'synced_sha', 'synced_manifest.json', 'upgrade_pending.json', 'satellite_backup.tar',
                'log-spool.txt', 'last-health.json', 'self-restarts.json', 'muted', 'voice', 'wake',
@@ -220,6 +220,6 @@ if ($Purge) {
     Say "  kept its settings in $cfg (-Purge removes them)"
 }
 
-Say 'Done. In the dashboard, retire the room once it shows offline'
-Say '(Settings > Rooms > the room > Retire room): that frees its name and removes its music player.'
+Say 'Done. In the dashboard, retire the satellite once it shows offline'
+Say '(Settings > Rooms > the room > Satellites > this one > Retire satellite): that frees its name and removes its music player.'
 Done 0

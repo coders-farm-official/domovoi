@@ -47,7 +47,7 @@ from domovoi.cover_art_writer import cover_cache_file
 from domovoi.library_cover_version import cover_url
 from domovoi.player_relay import redact as redact_relay
 from web.backend.api import music_search, paging
-from web.backend.api.files_security import is_sensitive_name, unstorable_reason
+from web.backend.api.files_security import is_sensitive_name, os_error_detail, unstorable_reason
 from web.backend.api.paging import SortKey
 # The guest gate (owner decision 2026-10-10): the previous button takes a
 # guest on a playing room too, like the room queue.
@@ -645,7 +645,7 @@ async def delete_track(
             except OSError as e:
                 raise HTTPException(
                     status_code=500,
-                    detail=f"couldn't delete file {target!r}: {e}",
+                    detail=os_error_detail("couldn't delete the song's file", e),
                 ) from e
 
         result = await s.execute(
@@ -831,7 +831,7 @@ async def upload_to_library(
         dest.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise HTTPException(
-            status_code=500, detail=f"could not create upload dir {dest}: {e}"
+            status_code=500, detail=os_error_detail("couldn't make the upload folder", e)
         ) from e
 
     saved: list[str] = []

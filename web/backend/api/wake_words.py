@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -59,6 +60,7 @@ from domovoi.admin_auth import (
 )
 from domovoi import wake_clip_quality as wq
 from domovoi import wake_default
+from web.backend.api.files_security import os_error_detail
 from domovoi.canned_sounds import wake_slug
 from domovoi.config import settings
 from domovoi.db.repositories import WakeWordsRepository
@@ -244,13 +246,15 @@ def _guarded_clip_dir(slug: str) -> Path | None:
 
 def _guarded_raw_clip(cdir: Path, name: str) -> Path:
     """Resolve + path-guard a raw clip path within ``cdir``. Raises 400 on a
-    crafted name that escapes the dir."""
-    target = (cdir / name).resolve()
-    try:
-        target.relative_to(cdir)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail="invalid clip name") from e
-    return target
+    crafted name that escapes the dir, or a clip that is a link pointing out
+    of it. realpath + a prefix test on the separator: the form CodeQL reads
+    as a path sanitiser; callers use only the path returned."""
+    base = os.path.realpath(cdir)
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    full = os.path.realpath(os.path.join(base, name))
+    if not full.startswith(prefix):
+        raise HTTPException(status_code=400, detail="invalid clip name")
+    return Path(full)
 
 
 def _clips_dir() -> Path:
@@ -836,7 +840,7 @@ async def delete_clip(wake_word_id: int, name: str) -> None:
     try:
         target.unlink()
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"could not delete clip: {e}") from e
+        raise HTTPException(status_code=500, detail=os_error_detail("couldn't delete the clip", e)) from e
     # Drop the sidecar + trimmed audit copy alongside it.
     wq.remove_analysis(target)
     # The row's count follows the files (it gates Train).

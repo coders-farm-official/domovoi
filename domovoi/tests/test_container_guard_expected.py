@@ -17,6 +17,7 @@ from domovoi.container_guard import holds
 from domovoi.container_guard.compose import parse_services, project_name, read_services
 from domovoi.container_guard.expected import (
     PLUGIN_BUSY_MAX_SEC,
+    PLUGIN_BUSY_QUIET_SEC,
     ExpectedSet,
     compose_expectations,
     compose_is_ours,
@@ -44,6 +45,7 @@ def _no_holds():
     def _reset():
         holds.clear()
         _exp._BUSY_SINCE.clear()
+        _exp._NOT_BUSY_SINCE.clear()
         _exp._FAILING_SINCE.clear()
 
     _reset()
@@ -402,6 +404,104 @@ def test_busy_is_believed_for_thirty_minutes_only() -> None:
     plugin_expectation("vidsrv", "Video Server", decl, ContainerExpectation(), now=5000.0)
 
 
+def test_answering_busy_every_other_check_does_not_restart_the_clock() -> None:
+    # MAINREV G3: "not busy" for one check used to drop the clock, so a
+    # plugin could stay held for good by toggling.
+    (decl,) = declared_containers({"containers": _DECL})
+    busy = ContainerExpectation(busy=True, reason="recreating")
+    idle = ContainerExpectation()
+    t = 1000.0
+    while t < 1000.0 + PLUGIN_BUSY_MAX_SEC:
+        assert plugin_expectation("vidsrv", "Video Server", decl, busy, now=t).hold == "recreating"
+        assert plugin_expectation("vidsrv", "Video Server", decl, idle, now=t + 30).hold is None
+        t += 60
+    assert plugin_expectation("vidsrv", "Video Server", decl, busy, now=t).hold is None
+    # A real quiet spell (not busy for PLUGIN_BUSY_QUIET_SEC in a row) and
+    # the next recreation gets its 30 minutes again.
+    plugin_expectation("vidsrv", "Video Server", decl, idle, now=t + 30)
+    plugin_expectation("vidsrv", "Video Server", decl, idle, now=t + 30 + PLUGIN_BUSY_QUIET_SEC)
+    later = t + 60 + PLUGIN_BUSY_QUIET_SEC
+    assert plugin_expectation("vidsrv", "Video Server", decl, busy, now=later).hold == "recreating"
+
+
+def test_a_watchdog_busy_for_a_moment_now_and_then_keeps_its_budget() -> None:
+    # Review of round 7: a plugin whose watchdog says busy for a moment on
+    # each tick (every few minutes) must not use up its 30 minutes; a
+    # minute of "not busy" (two checks) starts the clock over.
+    (decl,) = declared_containers({"containers": _DECL})
+    busy = ContainerExpectation(busy=True, reason="tick")
+    idle = ContainerExpectation()
+    t = 1000.0
+    for _ in range(40):                      # 40 ticks, 2 hours
+        assert plugin_expectation("vidsrv", "Video Server", decl, busy, now=t).hold == "tick"
+        for dt in (30, 60, 90, 120, 150):    # the guard's checks until the next tick
+            plugin_expectation("vidsrv", "Video Server", decl, idle, now=t + dt)
+        t += 180
+    assert PLUGIN_BUSY_QUIET_SEC <= 60
+
+
+@pytest.mark.parametrize("name", [
+    "domovoi-postgres", "domovoi-tor", "domovoi-mpd-kitchen", "domovoi-plugin-dec-games-0",
+    "-bad", "a" * 200, "has space", 7,
+])
+def test_a_resolver_can_t_claim_a_name_its_manifest_couldn_t(name) -> None:
+    (decl,) = declared_containers({"containers": _DECL})
+    e = plugin_expectation("vidsrv", "Video Server", decl, ContainerExpectation(name=name), now=1.0)
+    assert e.name == "domovoi-vidsrv"
+
+
+@pytest.mark.parametrize("image", [
+    "evil/server:1.2", "postgres:16", "vid/server-x:1", "vid/server:1.2 --privileged", "--format=x",
+])
+def test_another_repository_is_known_but_not_image_checked(image) -> None:
+    # Review of round 7: Jellyfin and Kiwix let the admin pick another build
+    # (lscr.io/linuxserver/jellyfin). Judging that container against the
+    # manifest's image would read as tampering and freeze the house.
+    (decl,) = declared_containers({"containers": _DECL})
+    e = plugin_expectation("vidsrv", "Video Server", decl, ContainerExpectation(image=image), now=1.0)
+    assert (e.state, e.image_ref, e.pin, e.name) == (KNOWN, None, "none", "domovoi-vidsrv")
+
+
+def test_a_container_on_another_build_raises_nothing_but_its_settings_still_count() -> None:
+    from domovoi.container_guard.detect import detect
+    from domovoi.container_guard.model import DockerView, Listed, Observed
+
+    (decl,) = declared_containers({"containers": _DECL})
+    reported = ContainerExpectation(image="lscr.io/linuxserver/jellyfin:10.10.7")
+    e = plugin_expectation("vidsrv", "Video Server", decl, reported, now=1.0)
+    o = Observed(id="a" * 64, name="domovoi-vidsrv", status="running", running=True,
+                 config_image="lscr.io/linuxserver/jellyfin:10.10.7", image_id="sha256:" + "4" * 64)
+    v = DockerView(ok=True)
+    v.listed[o.name] = Listed(id=o.id, name=o.name)
+    v.containers[o.name] = o
+    exp = ExpectedSet()
+    exp.add([e])
+    assert detect(exp, v, now_wall=2e9, boot_wall=1e9).findings == []
+    import dataclasses
+
+    v.containers[o.name] = dataclasses.replace(o, privileged=True)
+    (f,) = detect(exp, v, now_wall=2e9, boot_wall=1e9).findings
+    assert (f.cls, f.kind) == ("tamper", "config")
+
+
+def test_a_resolver_may_change_the_tag_or_pin_a_digest() -> None:
+    (decl,) = declared_containers({"containers": _DECL})
+    pinned = "vid/server:1.3@sha256:" + "a" * 64
+    e = plugin_expectation("vidsrv", "Video Server", decl,
+                           ContainerExpectation(name="my-vid", image=pinned), now=1.0)
+    assert (e.name, e.image_ref, e.pin) == ("my-vid", pinned, "digest")
+
+
+def test_a_pulling_image_outside_the_repository_is_ignored() -> None:
+    from domovoi.container_guard.expected import checked_report
+
+    (decl,) = declared_containers({"containers": _DECL})
+    _, _, pulling = checked_report("vidsrv", decl, ContainerExpectation(busy=True, pulling="--format=x"))
+    assert pulling is None
+    _, _, pulling = checked_report("vidsrv", decl, ContainerExpectation(busy=True, pulling="vid/server:2"))
+    assert pulling == "vid/server:2"
+
+
 def test_container_expectation_validates_its_state() -> None:
     with pytest.raises(ValueError):
         ContainerExpectation(state="sleeping")
@@ -412,7 +512,9 @@ def test_expected_set_claims_and_prefixes() -> None:
                       plugin_names=frozenset({"domovoi-vidsrv"}))
     exp.add(mpd_expectations([("k", "domovoi-mpd-k")], tag_ref="t", image_id=None, warm_done=True))
     assert exp.claimed_names() == {"domovoi-mpd-k", "domovoi-vidsrv"}
-    assert exp.prefixes() == ("domovoi-mpd-",)
+    # The decoder prefix is always inspected (R7-RUNTIME-2).
+    assert exp.prefixes() == ("domovoi-mpd-", "domovoi-plugin-dec-")
+    assert ExpectedSet().prefixes() == ("domovoi-plugin-dec-",)
     assert exp.image_refs() == ("domovoi-mpd:latest",)
     assert exp.anything_expected()
 

@@ -1918,30 +1918,56 @@ rooms. Each card shows:
 - online or offline;
 - what's playing;
 - its Wi-Fi signal;
-- when the server last heard from it.
+- when the server last heard from it;
+- one small icon per satellite, bottom right: a speaker-wave for a Pi or
+  a spare computer, a phone for a phone in room mode. Each is coloured by
+  how that satellite is doing and has a mark in its corner: green with a
+  dot when it is fine, yellow with a triangle when it works but needs
+  something (an upgrade, a restart, a weak microphone, a low battery),
+  red with a square when it is offline or can't hear, grey with a ring
+  when it isn't set up yet. Point at one (or listen to it with a screen
+  reader) for its name and what's wrong. Tap one to open the room on that
+  satellite. On a phone a card shows four, then "+2";
+- the room in a word beside them (**all satellites fine**, **a satellite
+  needs attention**, **can't hear**) and a thin line of the same colour
+  down the card's left edge: yellow while any satellite needs something
+  but the room can still hear, red when no satellite in it can hear.
+
+Home's room cards show the same icons, and tapping one opens the room on
+that satellite.
 
 **Dashboard:** open a room for its tabs. They are the icons along the
-top: **Overview** (the "i"), **Sessions**, **Conversations**, **Recently
-played**, **Notes**, **Timers**, **Logs**, and **Settings** (the gear).
+top: **Overview** (the "i"), **Satellites** (the tower), **Sessions**,
+**Conversations**, **Recently played**, **Notes**, **Timers**, and
+**Settings** (the gear: the room's quiet hours and command recordings).
+**Satellites** lists every satellite in the room with its name, how it
+is doing and its version; open one for its own **Controls** (volume,
+wake words, **Restart satellite**, **Upgrade satellite**, **Reset
+pairing**), **Settings** (its Health, microphone, light ring and the
+rest), **Logs** and, when it offers them, **Diagnostics**. **Upgrade
+all** upgrades every satellite in the room that needs it, one after
+another. A satellite that isn't in a room yet opens on its own.
 
 **How to** *(admin)*
 
 - Make a room's satellite hear the wake word more or less easily, swap its greeting
-  for a chime, or make its voice louder: its **Settings** tab, **Wake
+  for a chime, or make its voice louder: the room's **Satellites** tab,
+  the satellite, its **Settings**, **Wake
   sensitivity** (0.7 by default; lower hears more easily), **Wake
   confirmation** (2: the word has to be heard a moment longer, which
   ignores short blips from the TV), **Wake acknowledgement**, **Voice
   loudness boost**. A Pi or PC satellite set up before November 2026 keeps
   0.5 until you change it.
-- Changes on the **Settings** tab are saved with **Save & restart**: the
-  satellite restarts to apply them and drops offline for a few seconds.
+- Changes in a satellite's **Settings** are saved with **Save & restart**:
+  the satellite restarts to apply them and drops offline for a few seconds.
 - A room can wake on up to five words: see [Wake word and
   greeting](#node:wake-word).
-- A Pi or spare computer acting up: its **Overview** tab, under
-  **maintenance**, **Restart room**. Updating it: **Upgrade
-  room**, in the same place.
+- A Pi or spare computer acting up: the room's **Satellites** tab, the
+  satellite, under **maintenance**, **Restart satellite**. Updating it:
+  **Upgrade satellite**, in the same place, or **Upgrade all** on the
+  room's **Satellites** tab for every satellite there that needs it.
 - A room's satellite replaced with new hardware: **Reset pairing** (also
-  under **maintenance**), then approve the new device.
+  under the satellite's **maintenance**), then approve the new device.
 - A second satellite in a room: open the room and press **Add a
   satellite to the Kitchen** for its setup code; its approval then has
   the room picked already. A device set up any other way: answer **Which
@@ -2032,9 +2058,9 @@ About the price of a smart speaker. [Parts list](docs/SATELLITE_HARDWARE.md)
 **If something's wrong:** **show setup details** on the card lists the
 setup network and its page. [More detail](README.md#3-add-your-first-satellite)
 
-**A support session** *(admin)*: for a fault the room's **Diagnostics**
-tab can't explain, turn on **Allow support sessions** in the room's
-**Settings** tab, then **Open support session** and type the admin
+**A support session** *(admin)*: for a fault the satellite's
+**Diagnostics** can't explain, turn on **Allow support sessions** in the
+satellite's **Settings** (the room's **Satellites** tab, the satellite), then **Open support session** and type the admin
 password: a shell on the Pi, as its own account, for up to 30 minutes.
 The room says it started, its light breathes magenta, and every dashboard
 shows a banner with **End**. Anyone can end it.
@@ -2127,8 +2153,8 @@ at 10%:
   in." Not during the room's quiet hours.
 
 Each warning comes once per charge. A phone that went offline nearly empty
-says **probably out of battery**. The room's **Settings** tab has **Say
-when the battery is low** and **Notify when the battery is low**, both on.
+says **probably out of battery**. The phone's **Settings** (the room's
+**Satellites** tab, the phone) has **Say when the battery is low** and **Notify when the battery is low**, both on.
 
 **If something's wrong**
 
@@ -2166,7 +2192,7 @@ listens.
 **More than one word** *(admin)*
 
 - A room can wake on up to five words. With its satellite online, open
-  the room's **Overview** tab, then **wake word** → **Add another wake
+  the room's **Satellites** tab, the satellite, then **wake word** → **Add another wake
   word**, put the words in order (the main word first) and press **Save**;
   the satellite restarts.
 - A Raspberry Pi Zero 2 W runs three. A satellite on older software runs one
@@ -2197,8 +2223,8 @@ listens.
 **Greetings** *(admin)*
 
 - What a room says when it wakes: [Settings → Voice → Greetings](#settings/greetings).
-- A chime or a light instead: the room's **Settings** tab, **Wake
-  acknowledgement**.
+- A chime or a light instead: the satellite's **Settings** (the room's
+  **Satellites** tab, the satellite), **Wake acknowledgement**.
 
 [More detail](scripts/wake_word/README.md)
 
@@ -2259,10 +2285,20 @@ are personal.
 - *(admin)* **rename**, **forget person**, or delete one wrong voice
   sample.
 - Make this phone or browser yours: open your name there and press
-  **this is me**. What you play on it then counts as your listening, and
-  the player's "listening as" starts at you. Someone who already has a
-  phone or browser needs an admin to add a second one. A shared screen
-  can't be anyone's.
+  **this is me** (or pick your name in **Who's using this browser?** on
+  Home). What you play on it then counts as your listening, your private
+  chats are yours there, and the player's "listening as" starts at you.
+  Someone who already has a phone or browser presses **ask Sam's
+  devices** on the second one: a card asks on Sam's other phones and
+  browsers ("A phone wants to be Sam's too … Is it yours?", with a code
+  to check) and the first **yes** adds it; an admin can say yes too, or
+  add it on People. A **no** makes it wait an hour. **Someone new?
+  Welcome!** on Home asks an admin to add a new person by name. A shared
+  screen can't be anyone's.
+- **This is not me** stops the phone or browser being yours: your private
+  chats and other personal things are hidden on it (never deleted) until
+  you say **this is me** on it again. Each person's page lists their
+  phones and browsers and how each was added; an admin can remove one.
 
 **If something's wrong:** two people with the same name: an admin renames
 one on [Settings → Household → People](#settings/people). "That was too

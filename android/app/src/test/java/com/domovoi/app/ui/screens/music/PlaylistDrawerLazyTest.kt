@@ -80,6 +80,8 @@ class PlaylistDrawerLazyTest {
             )
             val prefs = allocateWithoutConstructor(Prefs::class.java)
             setField(prefs, "serverUrl", MutableStateFlow(base))
+            // rememberApi reads who the phone is (net/PersonScope.kt).
+            setField(prefs, "personScope", com.domovoi.app.net.PersonScope())
             val bus = allocateWithoutConstructor(StateBus::class.java)
             setField(bus, "events", MutableSharedFlow<WsEvent>())
             val app = allocateWithoutConstructor(AppContainer::class.java)

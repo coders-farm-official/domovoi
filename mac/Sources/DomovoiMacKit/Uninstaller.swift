@@ -168,13 +168,22 @@ public final class Uninstaller {
         // (the same UID) as it is.
         for item in record.created.reversed() where item.kind == .acl {
             guard let p = item.path, let who = item.label else { store.forget(item); continue }
-            if FileManager.default.fileExists(atPath: p) {
-                // Only this entry, and only on the folder itself: the files
-                // under it are the household's, and an inherited copy on them
-                // names an account that is about to go (it then does nothing).
-                let r = try? runner.run(Command(MediaACL.chmod, ["-a", MediaACL.entry(for: who), p], timeout: 30))
-                if r?.ok != true, aclPresent(p, account: who) {
-                    report.failed.append("\(item.name): \(r?.tail ?? "chmod didn't run")")
+            // Only this entry, and only on the folder itself: the files
+            // under it are the household's, and an inherited copy on them
+            // names an account that is about to go (it then does nothing).
+            // On the folder opened with no link on the way (R7-HOSTKIT-6):
+            // a link put in its place since is left alone, entry and all.
+            if let fd = MediaGuard.openPlain(p, layout: layout) {
+                defer { close(fd) }
+                do { try fileOps.removeMediaACL(fd: fd, path: p, account: who) } catch {
+                    report.failed.append("\(item.name): \(error)")
+                    continue
+                }
+            } else {
+                var st = stat()
+                if lstat(p, &st) == 0 {
+                    // Still there, as something else: kept in the record (delta item 10).
+                    report.left.append("\(p) (no longer a plain folder: its access entry, if any, was left)")
                     continue
                 }
             }
@@ -240,7 +249,11 @@ public final class Uninstaller {
         for item in record.created.reversed() where item.kind == .dir {
             guard goes(item), let p = item.path else { report.kept.append(item.path ?? item.name); continue }
             let fm = FileManager.default
-            guard fm.fileExists(atPath: p) else { store.forget(item); continue }
+            // lstat: a link put in place of a folder is never listed (or
+            // followed); it is left, and said (R7-HOSTKIT-6).
+            var lst = stat()
+            guard lstat(p, &lst) == 0 else { store.forget(item); continue }
+            guard lst.st_mode & S_IFMT == S_IFDIR else { report.left.append("\(p) (no longer a folder)"); continue }
             let inside = (try? fm.contentsOfDirectory(atPath: p)) ?? []
             if inside.isEmpty {
                 // rmdir: an empty folder only, never through a link.
@@ -259,17 +272,13 @@ public final class Uninstaller {
         return finish(store, report, removeEverything)
     }
 
-    /// Whether `path` still carries the role account's entry.
-    func aclPresent(_ path: String, account: String) -> Bool {
-        guard let r = try? runner.run(Command("/bin/ls", ["-led", path], timeout: 30)), r.ok else { return false }
-        return r.stdout.contains(" \(account) allow ")
-    }
-
     /// The package's own files (Layout.payload), the busy lock, then
     /// Domovoi's folders when they are empty, then its receipt. A keep-data
     /// uninstall keeps the folder that holds the data.
     func removePackage(_ report: inout UninstallReport, removeEverything: Bool) {
-        for u in layout.payload + [layout.busyLock] {
+        // The updates' run folders (HelperUpdate.makeRunFolder; nothing
+        // records them): root's own copies of past downloads (R7-HOSTKIT-7).
+        for u in layout.payload + [MacUpdateRun.adminRoot(layout), layout.busyLock] {
             do {
                 if FileManager.default.fileExists(atPath: u.path) {
                     try removeIfThere(u.path)

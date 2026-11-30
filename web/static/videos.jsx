@@ -36,10 +36,12 @@ const vidStreamUrl = (v, download) =>
   withDeviceToken(
     `${API_BASE}/api/videos/stream?library_id=${encodeURIComponent(v.library_id)}`
     + `&path=${encodeURIComponent(v.rel)}` + (download ? '&download=1' : ''));
+/* `v` (a list row's poster key) makes a saved poster immutable in the
+ * browser's cache: the key changes with the file. */
 const vidPosterUrl = (v) =>
   withDeviceToken(
     `${API_BASE}/api/videos/poster?library_id=${encodeURIComponent(v.library_id)}`
-    + `&path=${encodeURIComponent(v.rel)}`);
+    + `&path=${encodeURIComponent(v.rel)}` + (v.v ? `&v=${encodeURIComponent(v.v)}` : ''));
 
 const vidPositionBody = (v) => {
   const body = { library_id: v.library_id, path: v.rel, device_id: SpokenAudio.clientId() };
@@ -48,11 +50,13 @@ const vidPositionBody = (v) => {
   return body;
 };
 
-/* Poster tile: 16:9, poster image when the server extracted one (a 204 /
- * failed load falls back to the film glyph). Progress bar along the bottom
+/* Poster tile: 16:9, poster image when the server extracted one. A poster
+ * not made yet (204) shows the film glyph until `media_thumbs.ready` says
+ * it is saved (useMediaThumb), then loads. Progress bar along the bottom
  * edge when `progress` (0..1) is passed (recent strip). */
 const VideoPosterTile = ({ video, progress, onClick }) => {
-  const [failed, setFailed] = React.useState(false);
+  const thumb = useMediaThumb(vidPosterUrl(video));
+  const failed = thumb.waiting;
   return (
     <div onClick={onClick}
          style={{ position: 'relative', aspectRatio: '16 / 9', cursor: 'pointer',
@@ -60,8 +64,8 @@ const VideoPosterTile = ({ video, progress, onClick }) => {
                   background: 'var(--sunken)', overflow: 'hidden',
                   display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       {!failed
-        ? <img src={vidPosterUrl(video)} alt="" loading="lazy"
-               onError={() => setFailed(true)}
+        ? <img src={thumb.src} alt="" loading="lazy"
+               onError={thumb.onError}
                style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
                         objectFit: 'cover' }}/>
         : <Icon name="film" size={26}/>}

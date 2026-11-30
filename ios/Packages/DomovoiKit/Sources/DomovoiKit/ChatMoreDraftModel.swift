@@ -84,6 +84,9 @@ public final class ChatMoreDraftModel {
         self.container = container
         self.deviceID = deviceID
         self.seenStore = seen
+        // A draft is the conversation's: another asker closes it
+        // at once (``PersonScope``).
+        container.personScope.observe(self, on: .person) { model in model.serverChanged() }
     }
 
     /// The draft's own key, which is where "already seen" is kept.

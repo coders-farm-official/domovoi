@@ -122,7 +122,11 @@ if [ "${1-}" = is-enabled ]; then
   if [ -f "$SHIM_STATE/disabled-${!#}" ]; then exit 1; fi
   exit 0
 fi
-if [ "${1-}" = enable ]; then rm -f "$SHIM_STATE/disabled-${!#}"; fi
+if [ "${1-}" = enable ]; then
+  rm -f "$SHIM_STATE/disabled-${!#}"
+  # enable --now also starts it (a failed path unit watches again).
+  if [ "${2-}" = --now ]; then rm -f "$SHIM_STATE/stopped-${!#}" "$SHIM_STATE/killed-${!#}"; fi
+fi
 # stop-hangs lists units whose stop never finishes by itself: only a
 # SIGKILL (`systemctl kill`) ends it, and not even that for a unit also in
 # kill-fails.
@@ -133,11 +137,17 @@ still_up() {
 }
 # Every unit runs until a stop finishes (stopped-<unit>) or a kill lands
 # (killed-<unit>); a start brings it back.
+# The unit is the LAST argument: `is-active --quiet <unit>` names it after
+# the flag (reading $2 there asked about a unit called "--quiet", so every
+# quiet check read active), and --quiet prints nothing.
 if [ "${1-}" = is-active ]; then
-  if still_up "${2-}"; then echo deactivating; exit 0; fi
-  if [ -f "$SHIM_STATE/killed-${2-}" ]; then echo failed; exit 3; fi
-  if [ -f "$SHIM_STATE/stopped-${2-}" ]; then echo inactive; exit 3; fi
-  echo active; exit 0
+  unit=${!#}
+  say() { case " $* " in *" --quiet "*) ;; *) echo "$state" ;; esac; }
+  state=""
+  if still_up "$unit"; then state=deactivating; say "$@"; exit 0; fi
+  if [ -f "$SHIM_STATE/killed-$unit" ]; then state=failed; say "$@"; exit 3; fi
+  if [ -f "$SHIM_STATE/stopped-$unit" ]; then state=inactive; say "$@"; exit 3; fi
+  state=active; say "$@"; exit 0
 fi
 if [ "${1-}" = kill ]; then
   : >"$SHIM_STATE/killed-${!#}"
@@ -279,6 +289,13 @@ case "${1-}" in
     exit 0
     ;;
   image)
+    # image ls: the tags in image-tags ("TAG ID" a line); image-ls-fail:
+    # Docker can't list them.
+    if [ "${2-}" = ls ]; then
+      [ ! -f "$SHIM_STATE/image-ls-fail" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+      cat "$SHIM_STATE/image-tags" 2>/dev/null
+      exit 0
+    fi
     # image inspect [-f FORMAT] NAME: an image a build above left (image-<tag>,
     # its ID), or the trainer image, named in trainer-image, with the label
     # in trainer-label (none: no file).
@@ -832,6 +849,8 @@ run_update() {
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_ACCESS="${MANAGE_OLLAMA_ACCESS:-0}")
   # Off unless a case asks (the fh_firewall_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_FH_FIREWALL="${MANAGE_FH_FIREWALL:-0}")
+  # Off unless a case asks (the ollama_parallel_* cases), the same way.
+  gpu_env+=(DOMOVOI_MANAGE_OLLAMA_PARALLEL="${MANAGE_OLLAMA_PARALLEL:-0}")
   # Unset, EPOCHREALTIME is an ordinary (empty) variable in that shell.
   if [ "${NO_BASH_CLOCK:-0}" = 1 ]; then run=(bash -c 'unset EPOCHREALTIME; . "$0"' "$SCRIPT"); fi
   # The script as the update verifier runs it (scripts/linux/update-verifier.sh):
@@ -850,7 +869,18 @@ run_update() {
   esac
   local verified_env=() head_now
   if [ "${VERIFIED:-1}" = 1 ] && [ "${UNIT:-0}" = 0 ] && head_now=$(git -C "$REPO" rev-parse -q --verify HEAD 2>/dev/null); then
-    verified_env=(DOMOVOI_VERIFIED_SHA="${VERIFIED_SHA:-$head_now}" DOMOVOI_VERIFIED_DIR="$(cd "$HERE/../../.." && pwd)")
+    # A stand-in for the verifier's copy: this repository's scripts (so the
+    # script runs from "the copy") and compose file, and the commit's own
+    # Dockerfile.mpd, which rebuild_mpd builds from (round 7, MAINREV-1).
+    local real vcopy=$CASE/verified
+    real=$(cd "$HERE/../../.." && pwd)
+    rm -rf -- "$vcopy" && mkdir -p "$vcopy/domovoi"
+    ln -s "$real/scripts" "$vcopy/scripts"
+    ln -s "$real/docs" "$vcopy/docs"
+    cp "$real/domovoi/docker-compose.yml" "$vcopy/domovoi/docker-compose.yml"
+    git -C "$REPO" show "${VERIFIED_SHA:-$head_now}:domovoi/Dockerfile.mpd" >"$vcopy/domovoi/Dockerfile.mpd" 2>/dev/null \
+      || rm -f -- "$vcopy/domovoi/Dockerfile.mpd"
+    verified_env=(DOMOVOI_VERIFIED_SHA="${VERIFIED_SHA:-$head_now}" DOMOVOI_VERIFIED_DIR="$vcopy")
   fi
   RC=0
   env -u DOMOVOI_VERIFIED_SHA -u DOMOVOI_VERIFIED_DIR -u DOMOVOI_VERIFIED_MIRROR \
@@ -858,8 +888,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_OFFLINE_SOURCE PATH="$path" \
-    DOMOVOI_REPO_DIR="$REPO" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
     ${manage_env[@]+"${manage_env[@]}"} \
@@ -873,6 +902,7 @@ run_update() {
     DOMOVOI_ALLOWED_SIGNERS="${SIGNERS:-$CASE/no-allowed-signers}" \
     DOMOVOI_UPDATE_DIR="$UPD" \
     DOMOVOI_OFFLINE_KIT_DIR="${OFFLINE_KIT_DIR:-$CASE/no-offline-kit}" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$CASE/release-key.pub" 2>/dev/null)" \
     DOMOVOI_USER=tester \
     DOMOVOI_CORE_STATE_DIR="$CORE_STATE" \
     DOMOVOI_CORE_DROPIN_DIR="$CASE/dropins" \
@@ -1123,7 +1153,12 @@ case_mpd_changed() {
   check "status ok" eq "$(field status)" '"ok"'
   check "mpd_changed" eq "$(field mpd_changed)" true
   check "deps not changed" eq "$(field deps_changed)" false
-  check "builds like mpd_provisioner" called " -t domovoi-mpd:latest -f $REPO/domovoi/Dockerfile.mpd $REPO/domovoi"
+  # From the verified copy (the harness hands the run the real repository
+  # as DOMOVOI_VERIFIED_DIR), never the working tree (round 7, MAINREV-1).
+  local vdir=$CASE/verified/domovoi
+  check "builds like mpd_provisioner, from the verified copy" called " -t domovoi-mpd:latest -f $vdir/Dockerfile.mpd $vdir"
+  check "not from the working tree" not_called "-f $REPO/domovoi/Dockerfile.mpd"
+  check "the record says so" grep -qx '  "input": "verified-copy",' "$UPD/mpd-image.json"
   check "with an iidfile" called "docker build --iidfile "
   check "removes room kitchen" called "docker rm -f domovoi-mpd-kitchen"
   check "removes room office" called "docker rm -f domovoi-mpd-office"
@@ -1932,6 +1967,123 @@ case_cache_trim_refuses_a_folder_others_can_write() {
   check "a warn step" step_is cache-trim warn
   check "nothing put there" test ! -e "$dir/cache-trim.py"
   check "the timer not enabled" not_called "enable --now domovoi-cache-trim.timer"
+  end_case
+}
+
+# Ollama's answers-at-once helper (1.5.0): an install whose ollama.service
+# is Domovoi's gets root's copy of the helper, its two units and its state
+# folder with the next update, the path unit enabled once; a second run has
+# nothing to do; an edited copy is put back.
+ollama_parallel_unit() {
+  mkdir -p "$OSROOT/etc/systemd/system"
+  printf '%s\n' '[Unit]' 'Description=Ollama Service' '' '[Service]' 'ExecStart=/usr/local/bin/ollama serve' \
+    'User=ollama' >"$OSROOT/etc/systemd/system/ollama.service"
+}
+case_ollama_parallel_installed_once() {
+  new_case ollama_parallel_installed_once
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  local lib=$OSROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py units=$OSROOT/etc/systemd/system
+  local state=$OSROOT/var/lib/domovoi-ollama-parallel
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the script is the commit's" cmp -s "$lib" "$HERE/../ollama-parallel.py"
+  check "not executable, not writable by others" eq "$(stat -c %a "$lib")" 644
+  check "its folder 0755" eq "$(stat -c %a "$(dirname "$lib")")" 755
+  check "the service unit" cmp -s "$units/domovoi-ollama-parallel.service" "$HERE/../units/domovoi-ollama-parallel.service"
+  check "the path unit" cmp -s "$units/domovoi-ollama-parallel.path" "$HERE/../units/domovoi-ollama-parallel.path"
+  check "the unit runs the root-owned copy" grep -qx 'ExecStart=/usr/bin/python3 -I -S /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py' "$units/domovoi-ollama-parallel.service"
+  check "the state folder 0755" eq "$(stat -c %a "$state")" 755
+  check "the request folder" test -d "$state/request"
+  check "daemon-reload" called "systemctl daemon-reload"
+  check "the path unit enabled and started" called "systemctl enable --now domovoi-ollama-parallel.path"
+  check "Ollama not restarted" not_called "restart ollama.service"
+  check "an ok step" step_is ollama-parallel ok
+  check "where it sits" eq "$(step_names)" "signature ollama-parallel stop-services start-services health searxng"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "second run ok" eq "$(field status)" '"ok"'
+  check "no second enable" not_called "enable --now domovoi-ollama-parallel.path"
+  check "no step the second time" eq "$(step_names)" "signature stop-services start-services health searxng"
+  printf 'print("edited")\n' >"$lib"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "an edited copy is put back" cmp -s "$lib" "$HERE/../ollama-parallel.py"
+  : >"$STATE/disabled-domovoi-ollama-parallel.path"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "a disabled path unit is enabled" called "systemctl enable --now domovoi-ollama-parallel.path"
+  check "an ok step that says so" grep -qF "domovoi-ollama-parallel.path enabled" "$RESULT"
+  end_case
+}
+
+case_ollama_parallel_not_without_domovois_ollama() {
+  new_case ollama_parallel_not_without_domovois_ollama
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "no script" test ! -e "$OSROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py"
+  check "no unit enabled" not_called "domovoi-ollama-parallel"
+  check "no step" eq "$(step_names)" "signature stop-services start-services health searxng"
+  end_case
+}
+
+case_ollama_parallel_refuses_a_folder_others_can_write() {
+  new_case ollama_parallel_refuses_a_folder_others_can_write
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  local dir=$OSROOT/usr/local/lib/domovoi-ollama-parallel
+  mkdir -p "$dir" && chmod 0777 "$dir"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "the restart still ok" eq "$(field status)" '"ok"'
+  check "a warn step" step_is ollama-parallel warn
+  check "nothing put there" test ! -e "$dir/ollama-parallel.py"
+  check "the path unit not enabled" not_called "enable --now domovoi-ollama-parallel.path"
+  end_case
+}
+
+case_ollama_parallel_failed_path_unit_is_reset() {
+  new_case ollama_parallel_failed_path_unit_is_reset
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  # Its service hit the start limit: the path unit failed, stopped watching
+  # (the shim's is-active then says "failed", exit 3).
+  : >"$STATE/killed-domovoi-ollama-parallel.path"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "it was asked whether it watches" called "systemctl is-active --quiet domovoi-ollama-parallel.path"
+  check "and watches again" test ! -e "$STATE/killed-domovoi-ollama-parallel.path"
+  check "the failed marks cleared" called "systemctl reset-failed domovoi-ollama-parallel.service domovoi-ollama-parallel.path"
+  check "before it is started again" before "systemctl reset-failed domovoi-ollama-parallel.service domovoi-ollama-parallel.path" "systemctl enable --now domovoi-ollama-parallel.path"
+  check "an ok step" step_is ollama-parallel ok
+  end_case
+}
+
+case_ollama_parallel_opt_out_turns_the_path_unit_off() {
+  new_case ollama_parallel_opt_out_turns_the_path_unit_off
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=0 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the path unit disabled and stopped" called "systemctl disable --now domovoi-ollama-parallel.path"
+  check "nothing enabled" not_called "enable --now domovoi-ollama-parallel.path"
+  check "an ok step" step_is ollama-parallel ok
+  end_case
+}
+
+case_ollama_parallel_opt_out() {
+  new_case ollama_parallel_opt_out
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  MANAGE_OLLAMA_PARALLEL=0 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "no script" test ! -e "$OSROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py"
+  check "no unit enabled" not_called "domovoi-ollama-parallel"
+  check "said why" said "Ollama's answers-at-once helper left alone (DOMOVOI_MANAGE_OLLAMA_PARALLEL=0)"
   end_case
 }
 
@@ -4303,13 +4455,14 @@ case_added_packages_installed_on_a_restart() {
   check "mode restart" eq "$(field mode)" '"restart"'
   check "a step of its own, after the search helper" eq "$(step_names)" "signature stop-services start-services health searxng added-packages"
   check "an ok step" step_is added-packages ok
-  check "it says what it installed" grep -qF '"detail": "installed xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools"' "$RESULT"
-  check "no recommends, a short wait for apt's lock" called "apt-get -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=20 -q install -y --no-install-recommends xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools"
+  check "it says what it installed" grep -qF '"detail": "installed xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client"' "$RESULT"
+  check "no recommends, a short wait for apt's lock" called "apt-get -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=20 -q install -y --no-install-recommends xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client"
   check "installed after health" before "curl http://127.0.0.1:6369/api/health" "install -y --no-install-recommends xorriso"
   check "with the lists apt had: no update" not_called "DPkg::Lock::Timeout=20 -q update"
   check "not held" not_called "apt-mark"
   check "installed" grep -qx "xorriso=1" "$STATE/dpkg"
   check "the scan reader's OCR installed" grep -qx "tesseract-ocr-eng=1" "$STATE/dpkg"
+  check "the update verifier's ssh-keygen installed (R7F-UPDATES-1)" grep -qx "openssh-client=1" "$STATE/dpkg"
   : >"$STATE/calls.log"
   MANAGE_PACKAGES=1 run_update "$CASE/pkgbin"
   check "again: status ok" eq "$(field status)" '"ok"'
@@ -4329,8 +4482,8 @@ case_added_packages_only_what_is_missing() {
   MANAGE_PACKAGES=1 run_update "$CASE/pkgbin"
   check "status ok" eq "$(field status)" '"ok"'
   check "an ok step" step_is added-packages ok
-  check "it says what it installed" grep -qF '"detail": "installed tesseract-ocr tesseract-ocr-eng dosfstools mtools"' "$RESULT"
-  check "only the missing ones" called "install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng dosfstools mtools"
+  check "it says what it installed" grep -qF '"detail": "installed tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client"' "$RESULT"
+  check "only the missing ones" called "install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client"
   check "not xorriso again" not_called "--no-install-recommends xorriso"
   end_case
 }
@@ -4347,7 +4500,7 @@ case_added_packages_on_an_update_and_never_under_never() {
   check "never: status ok" eq "$(field status)" '"ok"'
   check "never: no step" eq "$(step_names)" "signature stop-services start-services health searxng"
   check "never: no apt" not_called "apt-get"
-  check "never: the journal says why" grep -qF "not installed while internet access is turned off: xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools (USB sticks for old computers need xorriso; reading scans and text in photos needs tesseract-ocr; offline kits need dosfstools and mtools)" "$CASE/output.log"
+  check "never: the journal says why" grep -qF "not installed while internet access is turned off: xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client (USB sticks for old computers need xorriso; reading scans and text in photos needs tesseract-ocr; offline kits need dosfstools and mtools; checking a signed release before an update needs ssh-keygen (openssh-client))" "$CASE/output.log"
   printf 'print("b")\n' >"$REPO/domovoi/app.py"
   local sha_b; sha_b=$(commit_all "B: code")
   echo sometimes >"$STATE/internet-policy"
@@ -4460,7 +4613,7 @@ case_added_packages_failure_is_a_warning_and_opt_out_is_honoured() {
   check "exit 0" eq "$RC" 0
   check "status ok" eq "$(field status)" '"ok"'
   check "a warn step" step_is added-packages warn
-  check "its detail is ours" grep -qF '"detail": "not installed: xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools (apt-get failed, exit 100, or another program was using apt; journalctl -u domovoi-update says why). The next update or Restart tries again. USB sticks for old computers need xorriso; reading scans and text in photos needs tesseract-ocr; offline kits need dosfstools and mtools"' "$RESULT"
+  check "its detail is ours" grep -qF '"detail": "not installed: xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client (apt-get failed, exit 100, or another program was using apt; journalctl -u domovoi-update says why). The next update or Restart tries again. USB sticks for old computers need xorriso; reading scans and text in photos needs tesseract-ocr; offline kits need dosfstools and mtools; checking a signed release before an update needs ssh-keygen (openssh-client)"' "$RESULT"
   check "tried again with fresh lists" called "apt-get -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=20 -q update"
   check "no error on the run" eq "$(field error)" null
   check "no rollback" not_called "reset --keep"
@@ -4938,7 +5091,7 @@ case_dotenv_is_read_the_way_the_core_reads_it() {
   check "the music player image never looked up as the trainer" not_called "docker image inspect domovoi-mpd:latest"
   check "never built under the trainer's label" not_called "--label org.domovoi.wake-trainer.src"
   check "no wake-trainer step" eq "$(step_names | grep -c wake-trainer)" 0
-  check "MPD_IMAGE_TAG: quoted, the last one" called " -t my-mpd:5 -f $REPO/domovoi/Dockerfile.mpd $REPO/domovoi"
+  check "MPD_IMAGE_TAG: quoted, the last one" called " -t my-mpd:5 -f $CASE/verified/domovoi/Dockerfile.mpd $CASE/verified/domovoi"
   check "MPD_CONTAINER_PREFIX: up to its comment" called "docker rm -f domovoi-mpd-kitchen"
   check "and only those rooms" not_called "docker rm -f domovoi-mpd-office"
   check "nothing read line by line" not_said "read line by line"
@@ -4972,6 +5125,9 @@ with_scripts() {
   cp "$HERE"/../units/* "$REPO/scripts/linux/units/"
   SHA_A=$(commit_all "A: with scripts/linux")
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  # Following origin/main, the development channel: the verifier's release
+  # gate takes it unsigned (the verifier_stable_* cases follow stable).
+  add_upstream >/dev/null
 }
 
 # run_unit: the update the way domovoi-update.service runs it now, as root.
@@ -5436,6 +5592,279 @@ case_verifier_refuses_a_state_dir_others_can_write() {
   end_case
 }
 
+# ─── stable = signed releases only (verifier_stable_*, R7-SUPPLY-3) ──────
+#
+# While the checkout follows origin/stable, root's verifier runs a commit
+# only when a release manifest signed with the release key names it. The
+# core leaves the manifest and its signature as two blob refs in the
+# checkout (refs/domovoi/release/manifest, manifest-sig); the verifier
+# fetches them into its mirror and checks them itself. RELEASE_KEY stands
+# in for Domovoi's key (DOMOVOI_RELEASE_KEY, honoured under the harness
+# only).
+
+# stable_box: scripts/linux at A (applied), the release B on top, the
+# checkout on a branch stable tracking origin/stable at B, and two keys:
+# release (RELEASE_KEY) and stranger.
+stable_box() {
+  with_scripts
+  write_root_shims "$CASE/rootbin"
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  SHA_B=$(commit_all "B: the release")
+  g push -q origin main 2>/dev/null
+  g push -q origin main:stable 2>/dev/null
+  g fetch -q origin
+  g checkout -q -B stable
+  g branch -q --set-upstream-to origin/stable stable
+  mkdir -p "$CASE/keys"
+  ssh-keygen -q -t ed25519 -N '' -C release -f "$CASE/keys/release" >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -C stranger -f "$CASE/keys/stranger" >/dev/null
+  RELEASE_KEY=$(cut -d' ' -f1,2 "$CASE/keys/release.pub")
+}
+
+# release_manifest COMMIT KEY [KIND NAMESPACE]: a release manifest naming
+# COMMIT (finish_release.py's layout), signed with KEY, left in the
+# checkout as the core leaves it.
+release_manifest() {
+  local d=$CASE/release kind=${3:-domovoi-windows-setup} ns=${4:-domovoi-windows-setup-manifest}
+  mkdir -p "$d"
+  rm -f "$d/m.json" "$d/m.json.sig"
+  printf '{\n  "commit": "%s",\n  "file": "DomovoiSetup.exe",\n  "kind": "%s",\n  "schema": 1,\n  "sha256": "%064d",\n  "size": 1,\n  "tag": "v1.0.1",\n  "version": "1.0.1"\n}\n' \
+    "$1" "$kind" 0 >"$d/m.json"
+  ssh-keygen -q -Y sign -f "$2" -n "$ns" "$d/m.json" >/dev/null 2>&1
+  g update-ref refs/domovoi/release/manifest "$(g hash-object -w --no-filters "$d/m.json")"
+  g update-ref refs/domovoi/release/manifest-sig "$(g hash-object -w --no-filters "$d/m.json.sig")"
+}
+
+case_verifier_stable_signed_release_runs() {
+  new_case verifier_stable_signed_release_runs
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release"
+  run_unit
+  check "exit 0" eq "$RC" 0
+  check "status ok" eq "$(field status)" '"ok"'
+  check "a full update" eq "$(field mode)" '"update"'
+  check "ran the copy of B" ran_from_copy "$SHA_B"
+  check "says which release" said "the signed release v1.0.1, checked against Domovoi's release key"
+  check "the manifest came by upload-pack as the service user" called "runuser -u tester -- git upload-pack"
+  check "the channel asked of the service user's git" called "runuser -u tester -- git -C $REPO -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --symbolic-full-name @{u}"
+  check "root's git only in its mirror" root_git_never_in_the_checkout
+  check "applied_sha is B" file_is "$UPD/applied_sha" "$SHA_B"
+  end_case
+}
+
+# A Mac kit's update leaves the Mac package's manifest: its own kind and
+# namespace pass too.
+case_verifier_stable_mac_manifest_runs() {
+  new_case verifier_stable_mac_manifest_runs
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release" domovoi-mac-setup domovoi-mac-setup-manifest
+  run_unit
+  check "status ok" eq "$(field status)" '"ok"'
+  check "ran the copy of B" ran_from_copy "$SHA_B"
+  end_case
+}
+
+# stable_refused: what every refusal below has in common.
+stable_refused() {
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "the plain words" eq "$(field error | grep -c "This update isn't signed, so Domovoi won't install it.")" 1
+  check "apply-update.sh never ran" not apply_ran
+  check "nothing stopped" not_called "systemctl stop"
+  check "no copy made" test ! -e "$(copy_of "$SHA_B")"
+  check "applied_sha still A" file_is "$UPD/applied_sha" "$SHA_A"
+  check "to the refused commit" eq "$(field to_sha)" "\"$SHA_B\""
+}
+
+case_verifier_stable_unsigned_release_refused() {
+  new_case verifier_stable_unsigned_release_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  run_unit
+  stable_refused
+  check "says no manifest came" eq "$(field error | grep -c 'came with no signed release manifest')" 1
+  end_case
+}
+
+case_verifier_stable_bad_signature_refused() {
+  new_case verifier_stable_bad_signature_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/stranger"
+  run_unit
+  stable_refused
+  check "says whose key it isn't" eq "$(field error | grep -c "not signed with Domovoi's release key")" 1
+  end_case
+}
+
+# The manifest of another release (A's) can't vouch for B.
+case_verifier_stable_commit_mismatch_refused() {
+  new_case verifier_stable_commit_mismatch_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  run_unit
+  stable_refused
+  check "names the release's commit" eq "$(field error | grep -c "the signed release v1.0.1 is commit ${SHA_A:0:12}, not this one")" 1
+  end_case
+}
+
+# A manifest edited after signing fails its signature.
+case_verifier_stable_edited_manifest_refused() {
+  new_case verifier_stable_edited_manifest_refused
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  sed -i "s/$SHA_A/$SHA_B/" "$CASE/release/m.json"
+  g update-ref refs/domovoi/release/manifest "$(g hash-object -w --no-filters "$CASE/release/m.json")"
+  run_unit
+  stable_refused
+  end_case
+}
+
+# The clear path for a box on stable at code no release names: the commit
+# it already runs restarts as it is.
+case_verifier_stable_applied_commit_restarts() {
+  new_case verifier_stable_applied_commit_restarts
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  echo "$SHA_B" >"$UPD/applied_sha"
+  run_unit
+  check "exit 0" eq "$RC" 0
+  check "status ok" eq "$(field status)" '"ok"'
+  check "a plain restart" eq "$(field mode)" '"restart"'
+  check "says why" said "the commit this box last applied, so it runs again as it is"
+  end_case
+}
+
+# Without ssh-keygen root can't check the signature: it refuses, and says
+# that ssh-keygen is missing, not that the release is unsigned (review of
+# wf/signed-updates, item 5).
+case_verifier_stable_without_ssh_keygen_says_so() {
+  new_case verifier_stable_without_ssh_keygen_says_so
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  if [ "$(uname -s)" != Linux ]; then skip_case "builds a PATH of symlinks (Linux only)"; return; fi
+  stable_box
+  release_manifest "$SHA_B" "$CASE/keys/release"
+  # This PATH, minus ssh-keygen: a directory of links to everything else.
+  local d=$CASE/no-keygen dir f n
+  mkdir -p "$d"
+  local IFS=:
+  for dir in $PATH; do
+    for f in "$dir"/*; do
+      n=${f##*/}
+      [ -f "$f" ] && [ -x "$f" ] && [ "$n" != ssh-keygen ] && [ ! -e "$d/$n" ] && ln -s "$f" "$d/$n"
+    done
+  done
+  unset IFS
+  PATH=$d run_unit
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "says ssh-keygen is missing" eq "$(field error | grep -c 'ssh-keygen is missing on this server')" 1
+  check "and how to fix it" eq "$(field error | grep -c 'Install openssh-client')" 1
+  check "does not blame the release" eq "$(field error | grep -c "isn't signed")" 0
+  check "apply-update.sh never ran" not apply_ran
+  check "applied_sha still A" file_is "$UPD/applied_sha" "$SHA_A"
+  end_case
+}
+
+# The development channel (main): unsigned, as before.
+case_verifier_main_needs_no_release_signature() {
+  new_case verifier_main_needs_no_release_signature
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  g checkout -q main
+  run_unit
+  check "exit 0" eq "$RC" 0
+  check "status ok" eq "$(field status)" '"ok"'
+  check "ran the copy of B" ran_from_copy "$SHA_B"
+  check "says it is the development channel" said "follows origin/main, the development channel: no release signature is required"
+  end_case
+}
+
+# Fail closed: a checkout whose channel can't be told (no upstream at all)
+# is not main, so it needs a signed release.
+case_verifier_unknown_channel_needs_a_signed_release() {
+  new_case verifier_unknown_channel_needs_a_signed_release
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  g branch -q --unset-upstream
+  run_unit
+  stable_refused
+  check "says it couldn't tell" eq "$(field error | grep -c 'follows no channel it can tell, not origin/main')" 1
+  end_case
+}
+
+# Never backwards on stable: a signed release older than the commit last
+# applied is refused (the only move back is apply-update.sh's own
+# rollback, inside one run).
+case_verifier_stable_never_moves_back() {
+  new_case verifier_stable_never_moves_back
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  stable_box
+  echo "$SHA_B" >"$UPD/applied_sha"
+  g reset -q --hard "$SHA_A"
+  release_manifest "$SHA_A" "$CASE/keys/release"
+  run_unit
+  check "exit 1" eq "$RC" 1
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused release step" step_is release refused
+  check "says it never moves back" eq "$(field error | grep -c 'never moves back')" 1
+  check "apply-update.sh never ran" not apply_ran
+  check "applied_sha still B" file_is "$UPD/applied_sha" "$SHA_B"
+  end_case
+}
+
+# Review of wf/signed-updates (Medium): the verifier and the unit are
+# installed only after a healthy run. An update that aborts or rolls back
+# keeps the verifier the running code goes with.
+verifier_kept_box() {
+  with_scripts
+  write_root_shims "$CASE/rootbin"
+  UNIT_FILE_PATH=$OSROOT/etc/systemd/system/domovoi-update.service
+  INSTALLED_VERIFIER=$OSROOT/usr/local/lib/domovoi-update/verify-update.sh
+  mkdir -p "$(dirname "$UNIT_FILE_PATH")" "$(dirname "$INSTALLED_VERIFIER")"
+  bash "$HERE/../install-update-unit.sh" --print-unit --repo "$REPO" >"$UNIT_FILE_PATH"
+  printf '#!/usr/bin/env bash\n# the verifier the running code goes with\n' >"$INSTALLED_VERIFIER"
+}
+
+case_verifier_kept_when_the_update_aborts() {
+  new_case verifier_kept_when_the_update_aborts
+  verifier_kept_box
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  commit_all "B: code" >/dev/null
+  printf 'print("local tweak")\n' >"$REPO/domovoi/app.py"
+  run_unit
+  check "status refused (a dirty tree)" eq "$(field status)" '"refused"'
+  check "the old verifier stays" grep -qF "the verifier the running code goes with" "$INSTALLED_VERIFIER"
+  check "no update-unit step" eq "$(grep -c '"update-unit"' "$RESULT")" 0
+  end_case
+}
+
+case_verifier_kept_when_the_update_rolls_back() {
+  new_case verifier_kept_when_the_update_rolls_back
+  verifier_kept_box
+  printf 'raise SystemExit("broken")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: broken")
+  echo "$sha_b" >"$STATE/curl-fail-when-head"
+  run_unit
+  check "status rolled_back" eq "$(field status)" '"rolled_back"'
+  check "the old verifier stays" grep -qF "the verifier the running code goes with" "$INSTALLED_VERIFIER"
+  check "no update-unit step" eq "$(grep -c '"update-unit"' "$RESULT")" 0
+  # A healthy run afterwards puts the commit's verifier in place.
+  rm -f "$STATE/curl-fail-when-head"
+  g reset -q --keep "$SHA_A" 2>/dev/null || true
+  run_unit
+  check "then healthy: ok" eq "$(field status)" '"ok"'
+  check "then healthy: the commit's verifier" cmp -s "$INSTALLED_VERIFIER" "$HERE/../update-verifier.sh"
+  check "then healthy: an update-unit step" step_is update-unit ok
+  end_case
+}
+
 # ─── a git killed in the checkout (stale_lock_*, checkout_lock_*) ─────────
 #
 # A git killed outright leaves .git/index.lock, and every git after it
@@ -5805,6 +6234,12 @@ CASES=(
   case_cache_trim_enable_failure_is_a_warn
   case_cache_trim_refuses_a_folder_others_can_write
   case_cache_trim_opt_out
+  case_ollama_parallel_installed_once
+  case_ollama_parallel_not_without_domovois_ollama
+  case_ollama_parallel_refuses_a_folder_others_can_write
+  case_ollama_parallel_opt_out
+  case_ollama_parallel_failed_path_unit_is_reset
+  case_ollama_parallel_opt_out_turns_the_path_unit_off
   case_noop_without_any_history
   case_noop_restart_migrates_a_database_behind_the_checkout
   case_noop_restart_brings_postgres_back
@@ -5965,11 +6400,29 @@ CASES=(
   case_verifier_update_and_rollback_through_the_copy
   case_verifier_mirror_checks_every_object
   case_verifier_refuses_a_state_dir_others_can_write
+  case_verifier_stable_signed_release_runs
+  case_verifier_stable_mac_manifest_runs
+  case_verifier_stable_unsigned_release_refused
+  case_verifier_stable_bad_signature_refused
+  case_verifier_stable_commit_mismatch_refused
+  case_verifier_stable_edited_manifest_refused
+  case_verifier_stable_applied_commit_restarts
+  case_verifier_stable_without_ssh_keygen_says_so
+  case_verifier_main_needs_no_release_signature
+  case_verifier_unknown_channel_needs_a_signed_release
+  case_verifier_stable_never_moves_back
+  case_verifier_kept_when_the_update_aborts
+  case_verifier_kept_when_the_update_rolls_back
   case_offline_kit_deps_from_the_kit_under_never
   case_offline_kit_request_for_another_commit_is_not_used
   case_offline_kit_link_refuses_the_run
   case_offline_kit_rollback_puts_the_venv_copy_back
   case_offline_kit_rooms_go_in_after_a_good_update
+  case_offline_kit_loads_only_the_pinned_images
+  case_offline_kit_image_with_another_name_refuses_the_run
+  case_offline_kit_needs_root_s_own_release_check
+  case_offline_kit_image_hiding_its_names_refuses_the_run
+  case_offline_kit_unlisted_tags_refuse_the_load
 )
 
 # An update from an offline kit (1.5.0, P5): the core uploaded the kit into
@@ -5977,12 +6430,28 @@ CASES=(
 # Under never, a dependency change then installs from the lock with no
 # index, from root's copy of the kit's wheels; the venv is copied first and
 # the copy goes after a good update, and so does root's copy of the kit.
-offline_kit_folder() {  # SHA: a kit folder with one wheel and a request for SHA
+offline_kit_folder() {  # SHA: a kit folder with one wheel, a signed release manifest and a request for SHA
   local kit=$CASE/kit
   mkdir -p "$kit/files/python/cp314-$(uname -m)"
   printf 'wheel' >"$kit/files/python/cp314-$(uname -m)/numpy-2.4.7-cp314-cp314-manylinux_2_28_x86_64.whl"
+  offline_kit_manifest "$kit" "$1"
   printf 'commit=%s\n' "$1" >"$kit/request"
   printf '%s' "$kit"
+}
+
+# offline_kit_manifest KIT SHA [KEY]: the release's manifest naming SHA,
+# signed (namespace domovoi-windows-setup-manifest) with this case's
+# throwaway release key, which run_update hands the script as
+# DOMOVOI_TEST_RELEASE_KEY (KEY: sign with another key instead).
+offline_kit_manifest() {
+  local kit=$1 sha=$2 key=${3:-$CASE/release-key}
+  [ -f "$CASE/release-key" ] || ssh-keygen -q -t ed25519 -N '' -C release -f "$CASE/release-key" >/dev/null
+  [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -C other -f "$key" >/dev/null
+  mkdir -p "$kit/files/release"
+  printf '{\n  "commit": "%s",\n  "file": "DomovoiSetup.exe",\n  "kind": "domovoi-windows-setup",\n  "schema": 1\n}\n' \
+    "$sha" >"$kit/files/release/DomovoiSetup.manifest.json"
+  rm -f "$kit/files/release/DomovoiSetup.manifest.json.sig"
+  ssh-keygen -q -Y sign -f "$key" -n domovoi-windows-setup-manifest "$kit/files/release/DomovoiSetup.manifest.json" >/dev/null 2>&1
 }
 
 case_offline_kit_deps_from_the_kit_under_never() {
@@ -6013,9 +6482,142 @@ case_offline_kit_deps_from_the_kit_under_never() {
   end_case
 }
 
+# offline_image_tar FILE NAME...: a `docker save` archive whose
+# manifest.json names NAME... (all the image-name check reads).
+offline_image_tar() {
+  local d; d=$(mktemp -d)
+  python3 -I -c 'import json, sys; json.dump([{"Config": "c.json", "RepoTags": sys.argv[2:], "Layers": []}], open(sys.argv[1], "w"))' \
+    "$d/manifest.json" "${@:2}"
+  tar -C "$d" -cf "$1" manifest.json
+  rm -rf -- "$d"
+}
+
+# An update from a kit loads only the image archives the compose file pins
+# (review round 7, R7-SUPPLY-2): one it doesn't name stays unloaded and is
+# named in the journal, the pinned one loads and is held to its digest.
+case_offline_kit_loads_only_the_pinned_images() {
+  new_case offline_kit_loads_only_the_pinned_images
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit with images")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16
+  offline_image_tar "$kit/files/images/evil_latest.tar" domovoi-mpd:latest
+  echo "sha256:$(printf 'a%.0s' {1..64})" >"$STATE/image-postgres@sha256_$(printf 'a%.0s' {1..64})"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "exit 0" eq "$RC" 0
+  check "the offline-kit step" grep -q '"name": "offline-kit", "status": "ok"' "$RESULT"
+  check "the pinned image loads" called "docker load -q -i $UPD/offline-kit/images/postgres_16.tar"
+  check "and is held to its digest" called "docker image inspect postgres@sha256:$(printf 'a%.0s' {1..64})"
+  check "the unpinned one never" not_called "evil_latest.tar"
+  check "said why" grep -qF "skipped evil_latest.tar: not an image this release pins" "$CASE/output.log"
+  end_case
+}
+
+# A pinned archive that would also load another of the house's names
+# refuses the run before anything is loaded.
+case_offline_kit_image_with_another_name_refuses_the_run() {
+  new_case offline_kit_image_with_another_name_refuses_the_run
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a changed kit")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16 domovoi-mpd:latest
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "names the other name" eq "$(field error | grep -c "is not just postgres:16 (it names: domovoi-mpd:latest")" 1
+  check "nothing loaded" not_called "docker load"
+  check "nothing stopped" not_called "systemctl stop"
+  end_case
+}
+
+# An archive that hides a second manifest behind x/../ (or names images in
+# an old-format repositories file) is refused before docker load (review
+# round 7, M1).
+case_offline_kit_image_hiding_its_names_refuses_the_run() {
+  new_case offline_kit_image_hiding_its_names_refuses_the_run
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit with a hidden name")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  python3 -I -c 'import io, json, sys, tarfile
+def add(t, name, doc):
+    data = json.dumps(doc).encode()
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    t.addfile(info, io.BytesIO(data))
+with tarfile.open(sys.argv[1], "w") as t:
+    add(t, "manifest.json", [{"Config": "c.json", "RepoTags": ["postgres:16"], "Layers": []}])
+    add(t, "x/../manifest.json", [{"Config": "c.json", "RepoTags": ["domovoi-tor:latest"], "Layers": []}])' \
+    "$kit/files/images/postgres_16.tar"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "says it is not just the pinned image" eq "$(field error | grep -c "is not just postgres:16")" 1
+  check "nothing loaded" not_called "docker load"
+  check "nothing stopped" not_called "systemctl stop"
+  end_case
+}
+
+# Docker can't list its images before a load: nothing is loaded (an empty
+# "before" would have the undo remove every tag the house has).
+case_offline_kit_unlisted_tags_refuse_the_load() {
+  new_case offline_kit_unlisted_tags_refuse_the_load
+  compose_base >/dev/null
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  local sha_b kit; sha_b=$(commit_all "B: a new lock, from a kit, Docker can't list")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/images"
+  offline_image_tar "$kit/files/images/postgres_16.tar" postgres:16
+  : >"$STATE/image-ls-fail"
+  printf 'domovoi-wake-trainer:latest sha256:trainer\n' >"$STATE/image-tags"
+  OFFLINE_KIT_DIR=$kit run_update
+  check "status aborted" eq "$(field status)" '"aborted"'
+  check "says why" eq "$(field error | grep -c "Docker can't list its images, so postgres_16.tar wasn't loaded")" 1
+  check "nothing loaded" not_called "docker load"
+  check "no tag removed" not_called "docker rmi"
+  end_case
+}
+
+# Root uses nothing from the kit's folder until the release's signed
+# manifest there verifies with the release key and names HEAD (review round
+# 7, R7-OPS-6): the folder and its request are the service account's word.
+# Signed by another key, naming another commit, or missing: the run stops
+# before anything is touched.
+case_offline_kit_needs_root_s_own_release_check() {
+  local how
+  for how in other-key other-commit no-manifest; do
+    new_case "offline_kit_needs_root_s_own_release_check_$how"
+    mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+    echo never >"$STATE/internet-policy"
+    write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+    local sha_b kit; sha_b=$(commit_all "B: a new lock, from an unsigned kit")
+    kit=$(offline_kit_folder "$sha_b")
+    case $how in
+      other-key) offline_kit_manifest "$kit" "$sha_b" "$CASE/stranger-key" ;;
+      other-commit) offline_kit_manifest "$kit" "$SHA_A" ;;
+      no-manifest) rm -rf -- "$kit/files/release" ;;
+    esac
+    OFFLINE_KIT_DIR=$kit run_update
+    check "$how: status aborted" eq "$(field status)" '"aborted"'
+    check "$how: says why" eq "$(field error | grep -c "no release manifest signed with Domovoi's release key")" 1
+    check "$how: nothing stopped" not_called "systemctl stop"
+    check "$how: no pip" not_called "pip "
+    check "$how: nothing loaded" not_called "docker load"
+    check "$how: applied_sha untouched" file_is "$UPD/applied_sha" "$SHA_A"
+    end_case
+  done
+}
+
 # A kit made with Rooms ticked (P6): after the good update, the new
 # release's kit_rooms takes root's copy of the kit (its rooms/, kit.json,
-# the release's checksums and the wake models) as the service user.
+# the release's signed manifests and the wake models) as the service user.
 case_offline_kit_rooms_go_in_after_a_good_update() {
   new_case offline_kit_rooms_go_in_after_a_good_update
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
@@ -6032,7 +6634,10 @@ case_offline_kit_rooms_go_in_after_a_good_update() {
   check "exit 0" eq "$RC" 0
   check "status ok" eq "$(field status)" '"ok"'
   check "the rooms step" step_is rooms ok
-  check "kit_rooms on root's copy of the kit" called "python -m domovoi.kit_rooms install $UPD/offline-kit"
+  check "kit_rooms on root's copy of the kit, for this commit" \
+    called "python -m domovoi.kit_rooms install $UPD/offline-kit --commit $sha_b --code-dir $REPO"
+  check "the signed manifest comes along" grep -qF "release/DomovoiSetup.manifest.json.sig" "$CASE/output.log"
+  check "the stick's checksum file doesn't" not_said "release/SHA256SUMS"
   check "after the update is healthy" before "pip " "domovoi.kit_rooms"
   check "root's copy of the kit goes" test ! -e "$UPD/offline-kit"
   check "the core's upload is left to the core" test -f "$kit/files/rooms/linux-wheels/tqdm-4.67.1-py3-none-any.whl"

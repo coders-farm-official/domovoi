@@ -567,7 +567,8 @@ async def poll_now() -> dict[str, Any]:
         return await PodcastFeedPoller().tick()
     except Exception as e:
         log.warning("manual podcast poll failed: %s", e)
-        raise HTTPException(status_code=502, detail=f"poll failed: {e}")
+        # The log has the detail; the answer never carries it (R7-ROUTE-11).
+        raise HTTPException(status_code=502, detail="poll failed — see the server's log") from e
 
 
 # ─── Episode audio (Range) ──────────────────────────────────────────────

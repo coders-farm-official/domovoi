@@ -1184,12 +1184,61 @@ case_signing_enforced_and_head_verifies() {
   check "exit 0" eq "$RC" 0
   check "says who signed HEAD" said "signed updates enforced: HEAD ${SHA_B:0:12} is signed by owner@example.invalid ($SIGNERS_FILE)"
   check "no signing warning" not_said "signed updates are not enforced"
-  check "verified as root, against that file, with the programs pinned" \
-    called "git -c safe.directory=$REPO -c gpg.ssh.allowedSignersFile=$SIGNERS_FILE -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg"
-  check "verify-commit on HEAD" called "verify-commit HEAD"
-  check "not as the service user" not_called "sudo -n -u tester -- git -c safe.directory"
-  check "the file judged root-only first" before "stat -c %u %a $SIGNERS_FILE" "verify-commit HEAD"
+  # No verifier mirror yet: the pre-flight check runs as the service user,
+  # in its checkout, with the programs pinned; root's git never opens the
+  # checkout (security review round 7, R7-OPS-1).
+  check "checked against that file, with the programs pinned, as the service user" \
+    called "sudo -n -u tester -- git -C $REPO -c gpg.ssh.allowedSignersFile=$SIGNERS_FILE -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg"
+  check "verify-commit on HEAD's commit" called "verify-commit $SHA_B"
+  check "root's git never opens the checkout" not_called "safe.directory=$REPO"
+  check "the file judged root-only first" before "stat -c %u %a $SIGNERS_FILE" "verify-commit $SHA_B"
   check "installed as usual" eq "$(cat "$UNIT")" "$(expected_unit)"
+  end_case
+}
+
+# R7-OPS-1: with the update verifier's mirror holding HEAD (a prepare or an
+# export fetched it), root's checks run there, with no config from the
+# environment, hooks or fsmonitor; the service user's checkout, whose
+# .git/config here asks for an fsmonitor, a hooks folder and a promisor
+# remote whose upload-pack would run a command, is never opened by root's
+# git, so none of that runs as root.
+case_signing_checked_in_roots_mirror_not_the_checkout() {
+  new_case signing_checked_in_roots_mirror_not_the_checkout
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  write_signing "$CASE/keys"
+  resign_head "$CASE/keys/owner"
+  local bare=$CASE/upstream.git mirror=$UPD/mirror.git
+  git init -q --bare -b main "$bare"
+  g remote add origin "$bare"
+  g push -q origin main 2>/dev/null
+  g branch -q --set-upstream-to=origin/main main
+  mkdir -p "$UPD"
+  git init -q --bare "$mirror"
+  git -C "$mirror" fetch -q "$REPO" '+HEAD:refs/domovoi/head' '+refs/remotes/origin/*:refs/remotes/origin/*'
+  mkdir -p "$CASE/evil-hooks"
+  printf '#!/bin/sh\ntouch %s/ran-hook\n' "$CASE" >"$CASE/evil-hooks/post-checkout"
+  chmod +x "$CASE/evil-hooks/post-checkout"
+  g config core.fsmonitor "touch $CASE/ran-fsmonitor"
+  g config core.hooksPath "$CASE/evil-hooks"
+  g config remote.evil.promisor true
+  g config remote.evil.url "$CASE/nowhere"
+  g config remote.evil.uploadpack "touch $CASE/ran-upload-pack; false"
+  mkdir -p "$ROOT/etc/default"
+  printf 'DOMOVOI_UPSTREAM_BRANCH="stable main"\n' >"$ROOT/etc/default/domovoi-update"
+  run_install
+  check "exit 0" eq "$RC" 0
+  check "says who signed HEAD" said "signed updates enforced: HEAD ${SHA_B:0:12} is signed by owner@example.invalid ($SIGNERS_FILE)"
+  check "the branch pin checked" said "upstream pinned: HEAD tracks origin/main"
+  check "verified in root's mirror, isolated" \
+    called "git -C $mirror -c core.hooksPath=/dev/null -c core.fsmonitor=false -c advice.graftFileDeprecated=false -c gpg.ssh.allowedSignersFile=$SIGNERS_FILE"
+  check "the branch check in the mirror too" \
+    called "git -C $mirror -c core.hooksPath=/dev/null -c core.fsmonitor=false -c advice.graftFileDeprecated=false merge-base --is-ancestor $SHA_B refs/remotes/origin/main"
+  check "never in the checkout with safe.directory" not_called "safe.directory"
+  check "every git on the checkout went through sudo -u tester" eq \
+    "$(grep -c "^git -C $REPO " "$STATE/calls.log")" "$(grep -c "^sudo -n -u tester -- git -C $REPO " "$STATE/calls.log")"
+  check "no signature check ran in the checkout at all" not_called "git -C $REPO -c gpg.ssh"
+  check "the planted hook never ran" test ! -e "$CASE/ran-hook"
+  check "the planted upload-pack never ran" test ! -e "$CASE/ran-upload-pack"
   end_case
 }
 
@@ -1435,12 +1484,25 @@ not() { ! "$@"; }
 # checkout's own update-verifier.sh, edited or not, as root's verifier.
 # With a verifier in place, the checkout's installer makes the verified
 # copy of HEAD with it and runs that copy's installer instead.
+# follow_main: the checkout follows origin/main (a bare upstream of its
+# own), the development channel. The verifier then needs no signed release
+# manifest, which the from_the_checkout_* cases are not about (stable =
+# signed releases only has its own cases in test-apply-update.sh).
+follow_main() {
+  local bare=$CASE/upstream.git
+  git init -q --bare -b main "$bare"
+  g remote add origin "$bare"
+  g push -q origin main 2>/dev/null
+  g branch -q --set-upstream-to=origin/main main
+}
+
 case_from_the_checkout_runs_the_verified_copy() {
   new_case from_the_checkout_runs_the_verified_copy
   mkdir -p "$REPO/scripts/linux/units"
   cp "$HERE"/../*.sh "$REPO/scripts/linux/"
   cp "$HERE"/../units/* "$REPO/scripts/linux/units/"
   local sha_c; sha_c=$(commit_all "C: the real scripts")
+  follow_main
   # The core runs C (the version the installer records as the baseline).
   printf '{"running_sha":"%s"}\n' "$sha_c" >"$STATE/version.json"
   mkdir -p "$(dirname "$VERIFIER")"
@@ -1493,6 +1555,7 @@ case_from_the_checkout_stops_when_the_verifier_refuses() {
   rm "$REPO/scripts/linux/units/journald-domovoi.conf"
   ln -s /etc/shadow "$REPO/scripts/linux/units/journald-domovoi.conf"
   commit_all "D: a link" >/dev/null
+  follow_main
   cat >"$CASE/bin/runuser" <<'SH'
 #!/usr/bin/env bash
 while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
@@ -1573,6 +1636,7 @@ CASES=(
   case_dependency_lock_opted_in_but_unusable_warns
   case_signing_enforced_and_head_verifies
   case_signing_enforced_but_head_unsigned_stops
+  case_signing_checked_in_roots_mirror_not_the_checkout
   case_signers_file_writable_by_others_stops
   case_signers_file_symlink_stops
   case_signers_path_comes_from_the_defaults_file

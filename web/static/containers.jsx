@@ -32,6 +32,7 @@ const CtrKindWords = {
   missing: 'missing', stopped: 'stopped', restarting: 'restarting', unhealthy: 'unhealthy',
   oneshot_failed: 'failed', daemon: 'docker down', image: 'different image',
   unknown: 'unknown container', config: 'risky settings', outdated: 'older image',
+  adopted: 'image to check',
 };
 
 const ctrTone = (inc) => {

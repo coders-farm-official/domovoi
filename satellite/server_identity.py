@@ -1080,10 +1080,14 @@ def write_pending_server(url: str, fingerprint: str | None = None) -> bool:
     if fingerprint:
         doc["fingerprint"] = fingerprint
     try:
+        # Root's provisioning writes this too, into the account's folder:
+        # never through a link, and the account's file (security review
+        # round 7, R7-SAT-3).
+        from satellite.net_settings import write_account_file
+
         PENDING_SERVER_SIDECAR.parent.mkdir(parents=True, exist_ok=True)
-        PENDING_SERVER_SIDECAR.write_text(
-            json.dumps(doc, indent=2) + "\n", encoding="utf-8"
-        )
+        write_account_file(PENDING_SERVER_SIDECAR,
+                           (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
     except OSError as e:
         log.debug("could not save the pending server address: %s", e)
         return False

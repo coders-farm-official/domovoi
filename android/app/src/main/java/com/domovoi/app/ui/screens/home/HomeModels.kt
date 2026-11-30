@@ -12,6 +12,11 @@ import com.domovoi.app.ui.shell.Route
 import com.domovoi.app.ui.shell.navTree
 import com.domovoi.app.ui.shell.visibleOn
 import kotlinx.serialization.Serializable
+import com.domovoi.app.ui.screens.satellites.RoomInfo
+import com.domovoi.app.ui.screens.satellites.RowRef
+import com.domovoi.app.ui.screens.satellites.SatDeviceRef
+import com.domovoi.app.ui.screens.satellites.cardRows
+import com.domovoi.app.ui.screens.satellites.roomsWithoutCard
 import kotlinx.serialization.json.JsonElement
 import java.time.Instant
 import java.time.ZoneId
@@ -48,6 +53,9 @@ internal val HOME_ROOM_EVENTS = setOf(
     "satellites.display.changed", "satellites.pending.changed", "music.now_playing.changed",
 )
 internal const val HOME_WIFI_EVENT = "satellites.wifi.changed"
+
+/** Pushes that re-read GET /api/rooms on Home besides every rows read. */
+internal val HOME_ROOMS_DOC_EVENTS = setOf("room_battery.changed", "satellites.health.changed")
 
 // ─── Wire models ──────────────────────────────────────────────────────────
 
@@ -170,9 +178,27 @@ internal data class HomeRoom(
     val sat_type: String = "voice",
     val room_label: String? = null,
     val display: HomeDisplay? = null,
+    // 1.5.0: a room's row lists the devices it holds (read only to hide a
+    // second device's own row before GET /api/rooms answers).
+    val devices: List<SatDeviceRef>? = null,
 ) {
     val online: Boolean get() = status == "online"
 }
+
+/** The rows that get a card on Home: not a second device's own row
+ *  (satellites/RoomSatellites.kt cardRows). */
+internal fun homeCardRooms(rows: List<HomeRoom>, rooms: List<RoomInfo>?): List<HomeRoom> {
+    val refs = rows.map { r -> RowRef(r.room_id, r.devices.orEmpty().mapNotNull { it.satellite_id }) }
+    val keep = cardRows(refs, rooms).map { it.id }.toSet()
+    return rows.filter { it.room_id in keep }
+}
+
+/** Rooms with satellites that no card row stands for, as waiting rooms
+ *  (set up, not connected yet). An empty room has nothing to show here. */
+internal fun homeWaitingRooms(cards: List<HomeRoom>, rooms: List<RoomInfo>?): List<HomeRoom> =
+    roomsWithoutCard(rooms, cards.map { RowRef(it.room_id) })
+        .filter { it.satellites.isNotEmpty() }
+        .map { HomeRoom(room_id = it.room_id, status = "waiting") }
 
 /** One plugin of GET /api/plugins (open: errors show for everyone). */
 @Serializable

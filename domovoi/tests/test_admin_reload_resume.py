@@ -63,6 +63,7 @@ from domovoi.tests.auth_testkit import (
     claim_admin,
     core_client,
     make_request,
+    resume_key_for,
     session_cookie,
     web_client,
 )
@@ -163,9 +164,13 @@ async def session_count() -> int:
         return (await conn.execute(text("SELECT count(*) FROM admin_sessions"))).scalar_one()
 
 
-async def resume(who, **headers):
+async def resume(who, *, key: str | None = None, **headers):
+    """The page's resume: its cookie plus the resume key its own storage
+    keeps (V092); ``key`` sends another one instead."""
+    sent = ({admin_auth.RESUME_KEY_HEADER: key} if key is not None
+            else resume_key_for(_cookie_of(who)))
     async with browser(who, **headers) as c:
-        return await c.post("/api/auth/resume")
+        return await c.post("/api/auth/resume", headers=sent)
 
 
 async def status(who) -> dict:
@@ -528,7 +533,9 @@ async def test_the_security_tier_reads_answer_the_bearer_only(_db, window) -> No
     async with browser(s) as c:
         assert (await c.get("/api/auth/device-token")).status_code == 403
         assert (await c.get("/api/captures")).status_code == 403
-        token = (await c.post("/api/auth/resume")).json()["token"]
+        token = (await c.post(
+            "/api/auth/resume", headers=resume_key_for(s.cookie),
+        )).json()["token"]
         assert (await c.get("/api/auth/device-token", headers=bearer(token))).status_code == 200
     async with AsyncClient(
         transport=ASGITransport(app=core_app), base_url=ORIGIN, cookies={COOKIE: s.cookie},
@@ -947,3 +954,119 @@ async def test_the_migrated_columns_are_there_and_reapplying_is_a_no_op(_db) -> 
             )
         ).one()
         assert tuple(values) == (None, None, None)
+
+
+# ═══ The resume key (V092, security review R7F-ROUTES-1) ═══════════════════
+#
+# The cookie reaches every port of this host, and the same-origin check reads
+# only headers a program replaying it sets at will. So the resume also needs
+# the key the sign-in answer carried, which the dashboard keeps in its own
+# origin's page storage.
+
+KEY_MIGRATION = MIGRATION.parent / "V092__admin_session_resume_key.sql"
+
+
+async def _key_hash(who) -> str | None:
+    async with engine.begin() as conn:
+        return (await conn.execute(
+            text("SELECT resume_key_hash FROM admin_sessions WHERE token_hash = :h"),
+            {"h": admin_auth.token_sha256(_token_of(who))},
+        )).scalar_one()
+
+
+@requires_db
+async def test_the_sign_in_answer_carries_a_resume_key_kept_only_as_its_hash(_db, window) -> None:
+    async with web_client() as c:
+        code = admin_auth.generate_setup_code()
+        admin_auth.write_setup_code(code)
+        r = await c.post("/api/auth/setup", json={"setup_code": code, "password": STRONG_PW})
+    assert r.status_code == 200, r.text
+    setup_key = r.json()["resume_key"]
+    assert isinstance(setup_key, str) and len(setup_key) >= 40
+    assert r.headers["cache-control"] == "no-store"
+    assert await _key_hash(r.json()["token"]) == admin_auth.token_sha256(setup_key)
+
+    admin_auth.LOGIN_BACKOFF.reset()
+    async with web_client() as c:
+        r = await c.post("/api/auth/login", json={"password": STRONG_PW, "label": "x"})
+    assert r.status_code == 200, r.text
+    key = r.json()["resume_key"]
+    assert key and key != setup_key and key not in (r.json()["token"], session_cookie(r))
+    assert r.headers["cache-control"] == "no-store"
+    assert await _key_hash(r.json()["token"]) == admin_auth.token_sha256(key)
+
+
+@requires_db
+async def test_the_cookie_without_the_resume_key_is_refused(_db, window) -> None:
+    """R7F-ROUTES-1: a program replaying the cookie, with every header the
+    old checks read forged, gets nothing without the page's key."""
+    async with web_client() as c:
+        await claim_admin(c)
+    s = await login()
+    before = await row(s)
+    async with browser(s, Host="test") as c:
+        r = await c.post("/api/auth/resume")
+    assert r.status_code == 401, r.text
+    assert "token" not in r.json()
+    r = await resume(s, key="")
+    assert r.status_code == 401
+    after = await row(s)
+    assert (after.last_used_at, after.expires_at) == (before.last_used_at, before.expires_at)
+    # The page's own key still works afterwards: a refusal changes nothing.
+    r = await resume(s)
+    assert r.status_code == 200, r.text
+    assert r.json()["token"] == s.token
+
+
+@requires_db
+async def test_the_cookie_with_its_own_resume_key_resumes(_db, window) -> None:
+    async with web_client() as c:
+        await claim_admin(c)
+    s = await login()
+    r = await resume(s)
+    assert r.status_code == 200, r.text
+    assert r.json()["token"] == s.token
+
+
+@requires_db
+async def test_a_resume_key_from_another_session_is_refused(_db, window) -> None:
+    async with web_client() as c:
+        await claim_admin(c)
+    laptop = await login("laptop")
+    phone = await login("phone")
+    phone_key = resume_key_for(phone.cookie)[admin_auth.RESUME_KEY_HEADER]
+    laptop_key = resume_key_for(laptop.cookie)[admin_auth.RESUME_KEY_HEADER]
+    assert (await resume(laptop, key=phone_key)).status_code == 401
+    assert (await resume(phone, key=laptop_key)).status_code == 401
+    assert (await resume(laptop, key="x" * 43)).status_code == 401
+    # Each with its own: both fine.
+    assert (await resume(laptop)).json()["token"] == laptop.token
+    assert (await resume(phone)).json()["token"] == phone.token
+
+
+@requires_db
+async def test_a_session_from_before_the_resume_key_never_resumes(_db, window) -> None:
+    """A session signed in before V092 has no key: it never resumes and the
+    status probe never says it can. Its owner signs in once more."""
+    async with web_client() as c:
+        await claim_admin(c)
+    s = await login()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE admin_sessions SET resume_key_hash = NULL WHERE token_hash = :h"),
+            {"h": admin_auth.token_sha256(s.token)},
+        )
+    assert (await status(s))["resume_in_sec"] is None
+    assert (await status(s))["authenticated"] is True      # still renders, view only
+    assert (await resume(s)).status_code == 401
+
+
+def test_the_resume_key_migration_has_no_default() -> None:
+    """Nullable with no DEFAULT: the sessions that existed before it never
+    resume."""
+    sql = " ".join(
+        line for line in KEY_MIGRATION.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("--")
+    ).upper()
+    assert "RESUME_KEY_HASH TEXT" in sql
+    assert "DEFAULT" not in sql and "NOT NULL" not in sql

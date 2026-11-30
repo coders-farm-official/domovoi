@@ -1,10 +1,12 @@
-"""The room drawer's device picker (1.5.0): a room with several satellites
-checks each one on its own. The Diagnostics tab shows a picker when the
-room has more than one device, every check goes to the chosen satellite,
-and the support switch follows the same choice; a single device, or a row
-from an older server (no ``devices``), shows no picker and addresses the
-room as before. The web half (``devices`` on GET /api/satellites) is
-checked against ``_satellite_for`` directly.
+"""Each satellite of a room on its own (1.5.0): a room with several
+satellites lists them in the room drawer's Satellites tab, and each one
+opens its own view, so its Diagnostics and its support switch are
+addressed to it alone. The picker that used to sit on the drawer's
+Diagnostics and Settings tabs went with the separate satellite drawer
+("satellites live inside their room"). A single device, or a row from an
+older server (no ``devices``, no room in GET /api/rooms), opens on that
+one device and addresses the room as before. The web half (``devices`` on
+GET /api/satellites) is checked against ``_satellite_for`` directly.
 
 Driven through domovoi/tests/jsx_interact_harness.js like
 test_web_satellite_diagnostics.py. No DB; needs ``node``.
@@ -37,27 +39,27 @@ Object.defineProperty(globalThis, 'SatSupportControl',
                       { get: () => window.SatSupportControl, configurable: true });
 """
 
+# Open a satellite (by the name its row shows, or the only device), run its
+# checks, then its Settings' support switch.
 _SCRIPT = r"""
 const w = h.global('window'); h.render(); await w.__settle(h);
 await h.click((e) => w.__cls(e).includes('sat-card')); await w.__settle(h);
-await h.click({ type: 'button', title: 'Diagnostics' }); await w.__settle(h);
-const picker = h.find({ type: 'select' });
-const chosen = picker ? picker.props.value : null;
-const options = h.findAll({ type: 'option' }).map((o) => o.props.value);
-await h.click((e) => e.type === 'button' && w.__deep(e).includes('Run all')); await w.__settle(h);
-let other = null;
-if (picker) {
-  await h.change({ type: 'select' }, 'office'); await w.__settle(h);
-  other = h.text().join(' | ');
-  await h.change({ type: 'select' }, 'office_b'); await w.__settle(h);
+await h.click({ type: 'button', title: 'Satellites' }); await w.__settle(h);
+const listed = h.findAll((e) => w.__cls(e).includes('room-sat-open')).map((e) => w.__deep(e).trim());
+const want = %WANT%;
+if (want) { await h.click((e) => w.__cls(e).includes('room-sat-open') && w.__deep(e).trim() === want); await w.__settle(h); }
+const pickers = h.findAll({ type: 'select' }).length;
+const hasChecks = !!h.find({ type: 'button', text: 'Diagnostics' });
+if (hasChecks) {
+  await h.click({ type: 'button', text: 'Diagnostics' }); await w.__settle(h);
+  await h.click((e) => e.type === 'button' && w.__deep(e).includes('Run all')); await w.__settle(h);
 }
-await h.click({ type: 'button', title: 'Settings' }); await w.__settle(h);
-const settingsPicker = !!h.find({ type: 'select' });
+await h.click({ type: 'button', text: 'Settings' }); await w.__settle(h);
 const isBox = (e) => e.type === 'input' && e.props.type === 'checkbox'
   && h.inside(e, (a) => w.__deep(a).includes('Allow support sessions'));
 const box = h.find(isBox);
 if (box) { await h.change(isBox, true); await w.__settle(h); }
-return { picker: !!picker, chosen, options, other, settingsPicker, box: !!box,
+return { listed, pickers, hasChecks, box: !!box, text: h.text().join(' | '),
          calls: h.calls.map((c) => `${c.method} ${c.path}`) };
 """
 
@@ -68,7 +70,24 @@ def _devices(*devs: dict) -> list[dict]:
     return [{**base, **d} for d in devs]
 
 
-def _scenario(row: dict) -> dict:
+def _room_sat(sid: str, name: str | None) -> dict:
+    return {"satellite_id": sid, "name": name, "sat_type": "voice", "board": None, "paired": True,
+            "connected": True, "speaks_for_room": sid == "office", "output_latency_us": None,
+            "calibrated_at": None, "needs_update": False, "kind": "voice", "version": "abc1234",
+            "last_seen_at": None,
+            "health": {"state": "ok", "label": "online", "hears": True, "reasons": []}}
+
+
+_ROOMS = {"rooms": [{"room_id": "office", "name": "Office", "shared": True, "linked_rooms": [],
+                     "tunable_speakers": 0, "calibration": None,
+                     "satellites": [_room_sat("office", "Office speaker"),
+                                    _room_sat("office_b", "Office desk")],
+                     "health": {"state": "ok", "label": "all satellites fine", "hearing": 2,
+                                "total": 2, "problems": 0}}],
+          "merge_offers": [], "link_suggestions": []}
+
+
+def _scenario(row: dict, *, rooms: dict | None = None, want: str | None = None) -> dict:
     api = {
         "GET /api/satellites": [row],
         "GET /api/satellites/approvals": [],
@@ -76,12 +95,15 @@ def _scenario(row: dict) -> dict:
         "GET /api/config/version": {"sha": "44f0fff"},
         "GET /api/capabilities": {"host_kind": "linux"},
     }
+    if rooms is not None:
+        api["GET /api/rooms"] = rooms
     for sid in ("office", "office_b"):
         api[f"POST /api/satellites/{sid}/diagnostics"] = {**_RESULTS, "room_id": sid}
         api[f"POST /api/satellites/{sid}/support/allow"] = {"satellite_id": sid, "allowed": True}
     return {
         "files": [*FILES, "web/static/support_session.jsx"], "component": "SatellitesPanel",
-        "setup": _SETUP + _AUTH, "api": api, "script": _SCRIPT,
+        "setup": _SETUP + _AUTH, "api": api,
+        "script": _SCRIPT.replace("%WANT%", json.dumps(want)),
     }
 
 
@@ -103,8 +125,9 @@ def driven(tmp_path_factory) -> dict:
     older["diagnostics"] = True  # an older server: no "devices"
     for row in (single, older):
         row["support_key_pinned"] = True  # the switch asks nothing first
-    scenarios = {"shared": _scenario(shared), "single": _scenario(single),
-                 "older": _scenario(older)}
+    scenarios = {"desk": _scenario(shared, rooms=_ROOMS, want="Office desk"),
+                 "speaker": _scenario(shared, rooms=_ROOMS, want="Office speaker"),
+                 "single": _scenario(single), "older": _scenario(older)}
     spec = tmp_path_factory.mktemp("sat-dev") / "scenarios.json"
     spec.write_text(json.dumps(scenarios), encoding="utf-8")
     proc = subprocess.run([node, str(HARNESS), str(REPO_ROOT), f"@{spec}"],
@@ -117,26 +140,31 @@ def driven(tmp_path_factory) -> dict:
     return out
 
 
-def test_a_shared_room_picks_the_device_that_offers_checks(driven):
-    r = driven["shared"]
-    assert r["picker"] is True and r["options"] == ["office", "office_b"]
-    assert r["chosen"] == "office_b"
+def test_the_satellites_tab_lists_every_satellite_of_the_room(driven):
+    assert driven["desk"]["listed"] == ["Office speaker", "Office desk"]
+    # No device picker anywhere: each satellite has its own view.
+    assert driven["desk"]["pickers"] == 0
+
+
+def test_a_satellites_checks_and_support_switch_are_its_own(driven):
+    r = driven["desk"]
+    assert r["hasChecks"] is True and r["box"] is True
     assert "POST /api/satellites/office_b/diagnostics" in r["calls"]
-    assert "POST /api/satellites/office/diagnostics" not in r["calls"]
-    assert "didn’t offer diagnostics" in r["other"]
-
-
-def test_the_support_switch_follows_the_chosen_device(driven):
-    r = driven["shared"]
-    assert r["settingsPicker"] is True and r["box"] is True
     assert "POST /api/satellites/office_b/support/allow" in r["calls"]
+    assert "POST /api/satellites/office/diagnostics" not in r["calls"]
     assert "POST /api/satellites/office/support/allow" not in r["calls"]
 
 
+def test_a_satellite_that_offers_no_checks_has_no_diagnostics_tab(driven):
+    r = driven["speaker"]
+    assert r["hasChecks"] is False
+    assert not any("/diagnostics" in c for c in r["calls"])
+
+
 @pytest.mark.parametrize("case", ["single", "older"])
-def test_one_device_or_an_older_server_has_no_picker(driven, case):
+def test_one_device_or_an_older_server_opens_that_device(driven, case):
     r = driven[case]
-    assert r["picker"] is False and r["settingsPicker"] is False
+    assert r["pickers"] == 0
     assert "POST /api/satellites/office/diagnostics" in r["calls"]
     assert "POST /api/satellites/office/support/allow" in r["calls"]
 

@@ -216,12 +216,15 @@ public struct RouteVisibility: Equatable, Sendable {
 /// Whether Chat is offered at all: at least one place can start a chat
 /// (`Routes.kt:95`).
 ///
-/// The server can while its AI features are on; this phone can where it has
-/// the engine. A server that says nothing about AI counts as **on**
-/// (``Capabilities/aiEnabled``), so an older server and a manifest that
-/// failed to load both keep Chat.
+/// **The house always can (1.5.0, core-0100/0103):** with its AI turned
+/// off, typed chat still runs house commands (timers, music,
+/// announcements), says that AI is off at the top of every chat, and
+/// refuses only what needs the model, with a sentence of its own. So Chat
+/// stays on every launcher whatever the switch says; the switch decides
+/// what the chat screen offers (``ChatModel/aiOffNotice``), not whether
+/// there is one. The arguments stay for the phone's own place.
 public func chatAvailable(_ capabilities: Capabilities, phoneCanChat: Bool) -> Bool {
-    capabilities.aiEnabled || phoneCanChat
+    true
 }
 
 public extension Route {

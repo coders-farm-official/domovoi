@@ -44,6 +44,12 @@ public struct UnauthenticatedProbe: Sendable {
         }
     }
 
+    /// The most of an answer a probe reads: 64 KiB (R7-APP3-3). A health
+    /// answer is a few hundred bytes; a host a sweep or the identity proof
+    /// asks is anything on the network, and one that answers 200 and never
+    /// stops would otherwise be read until the app ran out of memory.
+    public static let bodyLimit = 64 * 1024
+
     /// Throws when nothing answered (a ``DomovoiError`` from the client);
     /// otherwise the status and the body, whatever the status.
     let fetch: @Sendable (URL, TimeInterval) async throws -> Answer
@@ -81,7 +87,9 @@ public extension DomovoiClient {
         UnauthenticatedProbe { [self] url, timeout in
             var request = URLRequest(url: url)
             request.timeoutInterval = timeout
-            let (data, response, sentToken) = try await perform(request, mode: .none)
+            let (data, response, sentToken) = try await performBounded(
+                request, mode: .none, limit: UnauthenticatedProbe.bodyLimit
+            )
             // Belt and braces on the claim above: `perform` reports what the
             // first hop carried, and for `.none` that is always nil. If this
             // ever fires, the sweep has started carrying the token again and
@@ -90,4 +98,58 @@ public extension DomovoiClient {
             return UnauthenticatedProbe.Answer(status: response.statusCode, body: Self.text(data))
         }
     }
+}
+
+extension DomovoiClient {
+
+    /// ``perform(_:mode:wsUpgrade:)`` with the body counted as it arrives
+    /// and the read cancelled the moment it passes `limit` bytes, or before
+    /// a byte is read when the `Content-Length` already says it will, so an
+    /// answer that never stops costs `limit` bytes of memory and not
+    /// everything it sends (R7-APP3-3, ``RoomNetwork``'s `get(_:limit:)` rule
+    /// for the probes). Too large is ``DomovoiError/notDomovoi(_:)``: no
+    /// Domovoi answer to a probe is that big.
+    func performBounded(
+        _ request: URLRequest,
+        mode: TokenMode,
+        limit: Int
+    ) async throws(DomovoiError) -> (body: Data, response: HTTPURLResponse, sentToken: String?) {
+        let ready = try await prepare(request, mode: mode, wsUpgrade: false)
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await session.bytes(for: ready.outgoing, delegate: ready.hops)
+        } catch {
+            if let refusal = ready.hops.refusal { throw refusal }
+            throw Self.transportError(error)
+        }
+        if let refusal = ready.hops.refusal { throw refusal }
+        guard let http = response as? HTTPURLResponse else {
+            bytes.task.cancel()
+            throw DomovoiError.notDomovoi("the answer was not an HTTP response")
+        }
+        if http.expectedContentLength > Int64(limit) {
+            bytes.task.cancel()
+            throw DomovoiError.notDomovoi(Self.tooLargeMessage)
+        }
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                guard data.count < limit else {
+                    bytes.task.cancel()
+                    throw DomovoiError.notDomovoi(Self.tooLargeMessage)
+                }
+                data.append(byte)
+            }
+        } catch let error as DomovoiError {
+            throw error
+        } catch {
+            if let refusal = ready.hops.refusal { throw refusal }
+            throw Self.transportError(error)
+        }
+        noteTokenHealth(ready, http: http, body: Self.text(data))
+        return (data, http, ready.sentToken)
+    }
+
+    static let tooLargeMessage = "the answer was too large"
 }

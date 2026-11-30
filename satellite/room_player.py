@@ -54,6 +54,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from satellite import debug_audio
 from satellite.room_calibration import Calibrator
 
 log = logging.getLogger("satellite.room_player")
@@ -170,6 +171,10 @@ EMA_ALPHA = 0.02
 FADE_FRAMES = RATE * 5 // 1000          # 5 ms
 HOLE_FRAMES = RATE // 2                 # 500 ms
 SPEECH_SPANS = 32                       # spoken sounds remembered
+# Audio buffered this far past the last spoken sound's end is music: a
+# sound alone ends within one chunk (20 ms) of its span; music runs on
+# the server's lead (500 ms by default) ahead.
+MUSIC_PAST_SPEECH_US = 100_000
 BURST_PINGS, BURST_INTERVAL_US, STEADY_INTERVAL_US = 20, 50_000, 250_000
 
 
@@ -271,6 +276,27 @@ class TimedPlayer:
             while self._speech and self._speech[0][1] <= now:
                 self._speech.popleft()
             return any(e > now for _, e in self._speech)
+
+    def music_playing(self, local_us: float) -> bool | None:
+        """The room's music is playing: audio is buffered still to play,
+        reaching past the end of every spoken sound. The server sends the
+        timeline only while something plays, a lead ahead of time, so a
+        spoken answer alone ends within a chunk of its `speech` span, and
+        music runs on past it. While a sound is still playing whose span
+        ends beyond the lead, this cannot tell (False): ask again once it
+        has ended. None (no answer) before a timeline and a converged
+        clock fit (a fresh connection)."""
+        with self.lock:
+            if self.timeline_id is None or not self.fit.converged:
+                return None
+            if self._have <= 0:
+                return False
+            now = self.fit.to_server(local_us)
+            end = self.t0_us + self._have * 1e6 / RATE
+            if end <= now:
+                return False
+            spoken = max((e for _, e in self._speech), default=None)
+            return spoken is None or end > spoken + MUSIC_PAST_SPEECH_US
 
     def _clear(self) -> None:
         self._speech.clear()
@@ -645,6 +671,23 @@ class Output:
             pass
 
     def open(self) -> bool:
+        # The test-only debug sink (satellite/debug_audio.py) stands in for
+        # the speakers here too, as for the rest of the satellite's audio:
+        # PortAudio is never loaded and nothing plays out loud.
+        sink = debug_audio.callback_output_stream(
+            samplerate=RATE, channels=2, dtype="int16",
+            blocksize=RATE * BLOCK_MS // 1000, callback=self._callback, label="room",
+        )
+        if sink is not None:
+            self.rate, self.factor, self.channels = RATE, 1, 2
+            self._dec = None
+            self._dac.reset()
+            self._consumed = 0
+            self.player.restart_position()
+            self.stream = sink
+            sink.start()
+            log.info("room audio: debug sink open at %d Hz, 2 channels", RATE)
+            return True
         sd = self._sounddevice()
         self._wasapi_default(sd)
         info = self._device_info(sd)
@@ -864,6 +907,13 @@ class RoomPlayer:
     @property
     def playing(self) -> bool:
         return self.output.is_open
+
+    def music_playing(self) -> bool | None:
+        """The room's music is playing here or about to, whether the output
+        is open or not (a local reply on a Pi closes it for a moment); not
+        a spoken sound alone. None when it can't tell yet (see
+        `TimedPlayer.music_playing`)."""
+        return self.player.music_playing(self.clock())
 
     def speech_playing(self) -> bool:
         """The room is speaking (an answer, a timer, an announcement) on

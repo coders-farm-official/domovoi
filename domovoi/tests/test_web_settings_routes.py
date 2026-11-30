@@ -524,7 +524,7 @@ def test_music_and_calendar_tabs_have_addresses_too(driven) -> None:
 def test_the_shell_picks_the_page_by_the_first_segment() -> None:
     html = _src("index.html")
     assert "const page = routePage(route);" in html
-    assert "const coreGetter = window.DomovoiCore.pages[page];" in html
+    assert "const coreGetter = new Map(Object.entries(window.DomovoiCore.pages || {})).get(page);" in html
     assert "if (pg.route === page) {" in html
     assert "let shownRoute = page;" in html
     # A tab of the same page keeps the scroll; a new page starts at its top.

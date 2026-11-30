@@ -446,7 +446,7 @@ final class MusicMoreModelTests: XCTestCase {
             "back to the server's order"
         )
         let said = model.takeToast()
-        XCTAssertTrue(said?.hasPrefix("reorder failed") == true, "said: \(said ?? "nothing")")
+        XCTAssertEqual("that order is not this playlist's set", said, "the house's sentence alone (core-0090)")
     }
 
     /// One at a time: two arrows racing each other produce an order neither
@@ -673,7 +673,9 @@ final class MusicMoreModelTests: XCTestCase {
         await settleUntil({ model.all.answered }, "the playlists read")
         XCTAssertTrue(model.toggle(Playlist(id: 7, name: "empty one")))
         await settleUntil({ !model.busy }, "the add")
-        XCTAssertTrue(model.takeToast()?.hasPrefix("failed:") == true)
+        let said = model.takeToast() ?? ""
+        XCTAssertFalse(said.isEmpty)
+        XCTAssertFalse(said.contains("500"), "never the status (core-0090): \(said)")
     }
 
     /// The new id comes **out of the 201's body**: there is no other way to

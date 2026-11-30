@@ -246,7 +246,7 @@ class ChatVideoTest {
     }
 
     @Test fun anythingElseSaysAttachFailed() {
-        assertEquals("attach failed: 500 Internal Server Error", videoFailureText(ApiException(500, "500 Internal Server Error", body = "boom")))
+        assertEquals("attach failed. Try again.", videoFailureText(ApiException(500, "500 Internal Server Error", body = "boom")))
         assertEquals("attach failed (offline?)", videoFailureText(IOException("reset")))
         assertNull(videoRefusalText(404, """{"detail":"Not Found"}"""))
     }

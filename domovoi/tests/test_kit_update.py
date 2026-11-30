@@ -144,9 +144,10 @@ def test_present_images_and_missing_packages(tmp_path, monkeypatch):
 
 def test_the_rooms_files_the_server_lacks_are_sent(tmp_path, monkeypatch):
     """A kit made with Rooms (P6): the update sends the rooms' files this
-    server doesn't hold (kit_rooms.held), the release's SHA256SUMS with the
-    Windows room Setup, and the wake-word models only when missing; they
-    count in ``sends``."""
+    server doesn't hold (kit_rooms.held) and the wake-word models only when
+    missing; they count in ``sends``. The Windows room Setup is held to the
+    release's signed manifest (always sent first), never to the stick's
+    SHA256SUMS, which isn't sent (review round 7, R7-SUPPLY-1)."""
     from domovoi import kit_rooms
 
     have = {"rooms/linux-wheels/tqdm-4.67.1-py3-none-any.whl", "wake/embedding_model.onnx"}
@@ -155,10 +156,10 @@ def test_the_rooms_files_the_server_lacks_are_sent(tmp_path, monkeypatch):
     paths = [f["path"] for f in s["files"]]
     assert "rooms/DomovoiSatelliteSetup.exe.part01" in paths, "split like any file"
     assert "rooms/linux-wheels/numpy-2.3.0-cp313-cp313-manylinux_2_28_x86_64.whl" in paths
-    assert "release/SHA256SUMS" in paths, "the Setup is held to it"
+    assert "release/SHA256SUMS" not in paths, "the stick's own checksums vouch for nothing"
+    assert paths[:2] == ["release/DomovoiSetup.manifest.json", "release/DomovoiSetup.manifest.json.sig"]
     assert not any("tqdm" in p for p in paths) and "wake/embedding_model.onnx" not in paths
-    assert s["sends"]["rooms"] == sum(f["size"] for f in s["files"]
-                                      if f["path"].startswith(("rooms/", "release/SHA256SUMS")))
+    assert s["sends"]["rooms"] == sum(f["size"] for f in s["files"] if f["path"].startswith("rooms/"))
     need = kit_update._load()["need"]
     assert {n["why"] for n in need if n["path"].startswith("rooms/")} == {"rooms"}
     # Every file held: nothing of Rooms is sent, not even the checksums.
@@ -180,7 +181,8 @@ def test_the_uploaded_rooms_files_are_joined_and_kept_for_the_update_unit(tmp_pa
     files = kit_update.files_dir()
     assert (files / "rooms/DomovoiSatelliteSetup.exe").read_bytes() == b"MZ" + b"setup" * 1000
     assert not list((files / "rooms").glob("*.part0*"))
-    assert (files / "release/SHA256SUMS").is_file() and (files / "kit.json").is_file()
+    assert (files / "release/DomovoiSetup.manifest.json.sig").is_file() and (files / "kit.json").is_file()
+    assert not (files / "release/SHA256SUMS").exists()
     assert (files / "wake/embedding_model.onnx").read_bytes() == b"emb" * 10
 
 
@@ -188,6 +190,15 @@ def test_added_packages_match_apply_update():
     text = SCRIPT.read_text(encoding="utf-8")
     m = re.search(r"^ADDED_PACKAGES=\(([^)]*)\)", text, re.M)
     assert m and tuple(m.group(1).split()) == kit_update.ADDED_PACKAGES
+
+
+def test_an_update_installs_what_the_update_verifier_needs():
+    """Round 7 final R7F-UPDATES-1: update-verifier.sh refuses every stable
+    update without ssh-keygen, so a house provisioned without it must get
+    openssh-client from an update, never only from provision.sh."""
+    verifier = (SCRIPT.parent / "update-verifier.sh").read_text(encoding="utf-8")
+    assert "command -v ssh-keygen" in verifier
+    assert "openssh-client" in kit_update.ADDED_PACKAGES
 
 
 # ─── The upload: chunks, resume, pins ────────────────────────────────────
@@ -471,6 +482,95 @@ def test_move_checkout_fast_forwards_to_the_kits_release(checkout):
                           capture_output=True).returncode != 0, "the private ref goes"
 
 
+def test_move_checkout_hands_the_signed_manifest_to_root(checkout):
+    """Stable = signed releases only (R7-SUPPLY-3): root's verifier refuses
+    a stable HEAD no signed manifest names, so the kit's (already checked)
+    manifest and signature are left as the refs an online pull leaves."""
+    import shutil as _shutil
+
+    from domovoi import git_version
+
+    m = kit_update.files_dir() / fmt.RELEASE_MANIFESTS["pc-x86_64"]["manifest"]
+    m.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
+    m.write_bytes(raw)
+    m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
+    try:
+        kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        co = checkout["co"]
+        got = subprocess.run(["git", "cat-file", "blob", git_version.RELEASE_MANIFEST_REF], cwd=co,
+                             capture_output=True).stdout
+        assert got == raw
+        assert _git(co, "cat-file", "-t", git_version.RELEASE_SIG_REF) == "blob"
+    finally:
+        _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
+
+
+def test_a_failed_kit_move_keeps_the_release_slot(checkout, monkeypatch):
+    """Review of wf/signed-updates (item 3): the manifest refs are moved
+    only once the fast-forward worked; a kit update that fails there leaves
+    them to the release that is waiting for its restart."""
+    import shutil as _shutil
+
+    from domovoi import git_version
+
+    co = checkout["co"]
+    before = git_version.record_release_manifest(b"waiting release", b"its signature")
+    assert before is None
+    m = kit_update.files_dir() / fmt.RELEASE_MANIFESTS["pc-x86_64"]["manifest"]
+    m.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
+    m.write_bytes(raw)
+    m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
+
+    def failing_ff(target):
+        return subprocess.CompletedProcess(["git", "merge"], 1, "", "error: disk full"), None
+
+    monkeypatch.setattr(git_version, "_fast_forward", failing_ff)
+    try:
+        with pytest.raises(kit_update.Refusal):
+            kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        got = subprocess.run(["git", "cat-file", "blob", git_version.RELEASE_MANIFEST_REF], cwd=co,
+                             capture_output=True).stdout
+        assert got == b"waiting release"
+    finally:
+        _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
+
+
+def test_a_kit_handoff_that_fails_after_the_move_is_undone(checkout, monkeypatch):
+    """The kit's release was checked out but the refs couldn't be moved:
+    the checkout goes back and the update is refused, so the same kit can be
+    tried again (R7F-KIT-2: it used to stay moved, with every restart
+    refused and the kit then refused as not newer)."""
+    import shutil as _shutil
+
+    from domovoi import git_version
+
+    m = kit_update.files_dir() / fmt.RELEASE_MANIFESTS["pc-x86_64"]["manifest"]
+    m.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
+    m.write_bytes(raw)
+    m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
+    before = _git(checkout["co"], "rev-parse", "HEAD")
+    real_publish = git_version.publish_release_manifest
+    failing = {"on": True}
+    monkeypatch.setattr(git_version, "publish_release_manifest",
+                        lambda shas: "git update-ref failed: disk full" if failing["on"] else real_publish(shas))
+    try:
+        with pytest.raises(kit_update.Refusal) as e:
+            kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        assert e.value.reason == "checkout"
+        assert "nothing was changed" in e.value.message
+        assert _git(checkout["co"], "rev-parse", "HEAD") == before != checkout["b"]
+        # The same kit again, with the hand-off working this time: it applies.
+        failing["on"] = False
+        moved = kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        assert _git(checkout["co"], "rev-parse", "HEAD") == checkout["b"]
+        assert moved["notice"] is None
+    finally:
+        _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
+
+
 def test_move_checkout_refusals(checkout):
     co = checkout["co"]
     with pytest.raises(kit_update.Refusal) as e:
@@ -497,16 +597,18 @@ def _deps(app, path: str, method: str) -> set:
 
 
 def test_routes_are_admin_tier():
-    from domovoi.admin_auth import require_admin_mutation, require_admin_read
+    """The writes are security tier (no pre-setup grace), like pull and
+    restart: they end in the root update unit (round 7, R7-ROUTE-6)."""
+    from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_admin_security
     from domovoi.main import app as core
     from web.backend.main import app as web
 
     for app, base in ((core, "/v1/admin/offline-kit/update"), (web, "/api/offline-kit/update")):
         assert require_admin_read in _deps(app, base, "GET")
-        assert require_admin_mutation in _deps(app, base, "POST")
-        assert require_admin_mutation in _deps(app, base, "DELETE")
-        assert require_admin_mutation in _deps(app, base + "/{sid}/file", "PUT")
-        assert require_admin_mutation in _deps(app, base + "/{sid}/apply", "POST")
+        for path, method in ((base, "POST"), (base, "DELETE"), (base + "/{sid}/file", "PUT"),
+                             (base + "/{sid}/apply", "POST")):
+            deps = _deps(app, path, method)
+            assert require_admin_security in deps and require_admin_mutation not in deps, (method, path)
 
 
 def test_the_web_update_routes_come_before_a_kits_id():
@@ -627,7 +729,7 @@ def test_offline_stage_copies_files_and_refuses_a_link(tmp_path):
 
 def _offline_rooms_body(stage: Path) -> str:
     return ("set -euo pipefail\nas_user() { \"$@\"; }\n"
-            f"OFFLINE_STAGE={stage.as_posix()}\nREPO_DIR={stage.parent.as_posix()}\n"
+            f"OFFLINE_STAGE={stage.as_posix()}\nREPO_DIR={stage.parent.as_posix()}\nHEAD_SHA={COMMIT}\n"
             f"VENV_DIR={stage.parent.as_posix()}/venv\nSTEP_DETAIL=\n"
             + _functions("offline_rooms")
             + '\nrc=0; offline_rooms || rc=$?\necho "rc=$rc"\necho "detail=$STEP_DETAIL"\n')
@@ -654,11 +756,16 @@ def test_offline_rooms_installs_the_kits_rooms_with_the_new_release(tmp_path):
     (stage / "rooms").mkdir()
     r = _run_bash(_offline_rooms_body(stage), tmp_path)
     assert "rc=0" in r.stdout, r.stdout + r.stderr
-    assert log.read_text().split() == ["-m", "domovoi.kit_rooms", "install", stage.as_posix()]
+    assert log.read_text().split() == ["-m", "domovoi.kit_rooms", "install", stage.as_posix(),
+                                       "--commit", COMMIT, "--code-dir", stage.parent.as_posix()]
     assert "detail=from the offline kit: 3 room files from the offline kit" in r.stdout
     (stage / "fail").write_text("x")
     r = _run_bash(_offline_rooms_body(stage), tmp_path)
     assert "rc=1" in r.stdout and "boom" in r.stdout and "couldn't be put on this server" in r.stdout
+
+
+MANIFEST_NAMES = ("DomovoiSetup.manifest.json", "DomovoiSetup.manifest.json.sig", "DomovoiSetup-mac.manifest.json",
+                  "DomovoiSetup-mac.manifest.json.sig")
 
 
 def test_offline_stage_takes_the_rooms_files_and_kit_json(tmp_path):
@@ -667,6 +774,8 @@ def test_offline_stage_takes_the_rooms_files_and_kit_json(tmp_path):
     (src / "rooms" / "linux-wheels" / "tqdm-4.67.1-py3-none-any.whl").write_bytes(b"t")
     (src / "release").mkdir()
     (src / "release" / "SHA256SUMS").write_bytes(b"s")
+    for name in MANIFEST_NAMES:
+        (src / "release" / name).write_bytes(b"m")
     (src / "release" / "DomovoiSetup.exe").write_bytes(b"not needed")
     (src / "wake").mkdir()
     (src / "wake" / "silero_vad.onnx").write_bytes(b"v")
@@ -684,9 +793,317 @@ def test_offline_stage_takes_the_rooms_files_and_kit_json(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     stage = upd / "offline-kit"
     assert (stage / "rooms/linux-wheels/tqdm-4.67.1-py3-none-any.whl").read_bytes() == b"t"
-    assert (stage / "release/SHA256SUMS").is_file() and (stage / "kit.json").is_file()
+    assert (stage / "kit.json").is_file() and not (stage / "release/SHA256SUMS").exists()
+    for name in MANIFEST_NAMES:
+        assert (stage / "release" / name).is_file(), "what the Windows room Setup is held to"
     assert (stage / "wake/silero_vad.onnx").is_file()
     assert not (stage / "release/DomovoiSetup.exe").exists() and not (stage / "wake/domovoi_v1.onnx").exists()
+
+
+def _image_tar(path: Path, names: list[str]) -> None:
+    """A `docker save` archive whose manifest.json names ``names``."""
+    import io
+    import tarfile
+
+    data = json.dumps([{"Config": "c.json", "RepoTags": names, "Layers": []}]).encode()
+    with tarfile.open(path, "w") as t:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+
+
+def _load_images_body(tmp_path: Path, stage: Path, log: Path) -> str:
+    """offline_load_images and what it calls, from the script, with docker
+    logged (and holding every digest) and python3 this test's Python."""
+    import shlex
+    import sys
+
+    text = SCRIPT.read_text(encoding="utf-8")
+    names_py = re.search(r"^ARCHIVE_NAMES_PY='\n.*?^'\n", text, re.M | re.S)
+    assert names_py, "ARCHIVE_NAMES_PY"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    py = bin_dir / "python3"
+    py.write_text(f"#!/usr/bin/env bash\nexec {shlex.quote(Path(sys.executable).as_posix())} \"$@\"\n",
+                  encoding="utf-8", newline="\n")
+    py.chmod(0o755)
+    compose = (f"services:\n  db:\n    image: postgres:16@sha256:{'a' * 64}\n"
+               f"  search:\n    image: searxng/searxng:1@sha256:{'b' * 64}\n")
+    return ("set -euo pipefail\n"
+            # Git Bash on Windows: C:/... in PATH would split at its colon.
+            f"b={shlex.quote(bin_dir.as_posix())}; if command -v cygpath >/dev/null; then b=$(cygpath -u \"$b\"); fi\n"
+            'export PATH="$b:$PATH"\n'
+            f"OFFLINE_STAGE={stage.as_posix()}\nOFFLINE_MPD_TAR=\nIMAGES_CHANGED=0\nHEAD_SHA=x\nCOMPOSE_PATH=c\n"
+            f"git_as() {{ printf '%s' {shlex.quote(compose)}; }}\n"
+            f"docker() {{ echo \"docker $*\" >>{shlex.quote(log.as_posix())}; }}\n"
+            + names_py.group(0)
+            + _functions("kit_archive_name", "compose_pins", "compose_pin_archives", "archive_names_only",
+                         "image_tags", "undo_extra_tags", "offline_load_images")
+            + '\nrc=0; offline_load_images || rc=$?\necho "rc=$rc"\n')
+
+
+def test_an_update_from_a_kit_loads_only_the_images_the_compose_file_pins(tmp_path):
+    """Review round 7, R7-SUPPLY-2: root's Docker loads an images/*.tar only
+    when the compose file at HEAD pins it (the install's rule), read first
+    so it loads under its own name only, then held to the pinned digest;
+    any other archive stays unloaded, named in the journal."""
+    stage = tmp_path / "offline-kit"
+    (stage / "images").mkdir(parents=True)
+    _image_tar(stage / "images" / "postgres_16.tar", ["postgres:16"])
+    _image_tar(stage / "images" / "evil_latest.tar", ["domovoi-mpd:latest"])
+    _image_tar(stage / "images" / "searxng_searxng_1.tar", ["searxng/searxng:1"])
+    log = tmp_path / "docker.log"
+    r = _run_bash(_load_images_body(tmp_path, stage, log), tmp_path)
+    assert "rc=0" in r.stdout, r.stdout + r.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert f"docker load -q -i {(stage / 'images' / 'postgres_16.tar').as_posix()}" in calls
+    assert f"docker image inspect postgres@sha256:{'a' * 64}" in calls
+    assert "evil_latest" not in calls and "searxng" not in calls
+    assert "skipped evil_latest.tar: not an image this release pins" in r.stdout
+    # A pinned archive that would also load another name: refused, nothing loaded.
+    log.unlink()
+    _image_tar(stage / "images" / "postgres_16.tar", ["postgres:16", "domovoi-mpd:latest"])
+    r = _run_bash(_load_images_body(tmp_path, stage, log), tmp_path)
+    assert "rc=1" in r.stdout and "is not just postgres:16 (it names: domovoi-mpd:latest" in r.stdout, r.stdout + r.stderr
+    assert not log.exists() or "docker load" not in log.read_text(encoding="utf-8")
+    # Not an archive at all: refused too.
+    (stage / "images" / "postgres_16.tar").write_bytes(b"not a tar")
+    r = _run_bash(_load_images_body(tmp_path, stage, log), tmp_path)
+    assert "rc=1" in r.stdout and "not an image archive this update can read" in r.stdout
+
+
+def _apt_args_body(stage: Path) -> str:
+    return ("set -euo pipefail\ndpkg() { echo amd64; }\n"
+            f"OFFLINE_STAGE={stage.as_posix()}\nOFFLINE_APT={(stage / 'apt/amd64/ubuntu').as_posix()}\n"
+            + _functions("offline_deb_arch", "kit_apt_name", "offline_apt_args")
+            + '\nrc=0; out=$(offline_apt_args) || rc=$?\necho "rc=$rc"\nprintf "%s\\n" "$out"\n')
+
+
+def _apt_suite(stage: Path, suite: str, comp: str = "main") -> None:
+    d = stage / "apt" / "amd64" / "ubuntu" / "dists" / suite
+    (d / comp / "binary-amd64").mkdir(parents=True)
+    (d / "InRelease").write_text("signed index", encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad", ["resolute evil", "Trusted=yes", "resolute;x"], ids=["space", "equals", "semicolon"])
+def test_an_odd_apt_folder_name_on_a_kit_refuses_its_packages(tmp_path, bad):
+    """Review round 7, R7-OPS-2: a suite or component name goes into the
+    deb822 stanza as is, so it is held to install.sh's and provision.sh's
+    kit_apt_name rule first; one that isn't plain refuses the kit's Ubuntu
+    packages (a newline plus "Trusted: yes" can't reach apt)."""
+    for where in ("suite", "component"):
+        stage = tmp_path / where / "offline-kit"
+        if where == "suite":
+            _apt_suite(stage, bad)
+        else:
+            _apt_suite(stage, "resolute", bad)
+        r = _run_bash(_apt_args_body(stage), tmp_path)
+        assert "rc=1" in r.stdout, r.stdout + r.stderr
+        assert "is not one a kit holds" in r.stdout and "Dir::Etc::SourceParts" not in r.stdout
+        stanza = stage / "apt-conf" / "sources.list.d" / "offline-kit.sources"
+        assert not stanza.exists() or stanza.read_text(encoding="utf-8") == ""
+
+
+def test_a_plain_apt_mirror_gets_a_signed_only_stanza(tmp_path):
+    stage = tmp_path / "offline-kit"
+    _apt_suite(stage, "resolute")
+    _apt_suite(stage, "resolute-updates", "universe")
+    r = _run_bash(_apt_args_body(stage), tmp_path)
+    assert "rc=0" in r.stdout, r.stdout + r.stderr
+    for opt in ("Acquire::AllowInsecureRepositories=false", "Acquire::AllowDowngradeToInsecureRepositories=false",
+                "APT::Get::AllowUnauthenticated=false"):
+        assert opt in r.stdout, opt
+    stanza = (stage / "apt-conf" / "sources.list.d" / "offline-kit.sources").read_text(encoding="utf-8")
+    assert "Suites: resolute\n" in stanza and "Suites: resolute-updates\n" in stanza
+    assert "Components: universe\n" in stanza and "Signed-By: " in stanza
+    assert "Trusted" not in stanza
+
+
+def test_the_three_scripts_hold_apt_names_to_one_rule():
+    rule = "[[ $1 =~ ^[a-z0-9][a-z0-9.+-]{0,63}$ ]]"
+    for script in ("apply-update.sh", "install.sh", "provision.sh"):
+        text = (REPO / "scripts" / "linux" / script).read_text(encoding="utf-8")
+        body = re.search(r"^kit_apt_name\(\) \{\n.*?^\}\n", text, re.M | re.S).group(0)
+        assert rule in body, script
+        assert "Trusted: yes" not in text.replace("(Trusted: yes)", "").replace('("Trusted: yes")', ""), script
+
+
+def test_root_checks_the_kit_s_release_signature_before_using_it():
+    """Review round 7, R7-OPS-6: the core's check runs as the service
+    account, whose word the folder is; root checks the signed manifest
+    itself, with the release key it carries, before anything is loaded."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    prep = re.search(r"^offline_prepare\(\) \{\n.*?^\}\n", text, re.M | re.S).group(0)
+    assert prep.index("offline_stage") < prep.index("offline_verify_release") < prep.index("offline_load_images")
+    check = re.search(r"^offline_verify_release\(\) \{\n.*?^\}\n", text, re.M | re.S).group(0)
+    assert 'ssh-keygen -Y verify -f "$OFFLINE_STAGE/allowed_signers" -I domovoi-release -n "$ns"' in check
+    assert '"$kind $HEAD_SHA"' in check
+    key = re.search(r"^RELEASE_KEY='(ssh-ed25519 [A-Za-z0-9+/=]+)'$", text, re.M).group(1)
+    pub = (REPO / "windows" / "installer" / "release-signing.pub").read_text(encoding="ascii").split()
+    assert key.split() == pub[:2], "the release key root holds is the repository's"
+    assert 'if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]' in text, "only the harness may swap it"
+
+
+def _raw_tar(path: Path, members: dict[str, bytes]) -> None:
+    """A tar with exactly these member names (no normalising)."""
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w") as t:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+
+
+def _names_check(script: Path, tar: Path, want: str) -> tuple[int, str]:
+    """ARCHIVE_NAMES_PY of ``script`` run on ``tar`` (this Python, -I)."""
+    import sys
+
+    text = script.read_text(encoding="utf-8")
+    code = re.search(r"^ARCHIVE_NAMES_PY='(?:# domovoi:archive-names)?\n(.*?)^'\n", text, re.M | re.S).group(1)
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(tar), want], capture_output=True, text=True,
+                       timeout=60)
+    return r.returncode, r.stdout
+
+
+@pytest.mark.parametrize("script", ["apply-update.sh", "provision.sh"])
+@pytest.mark.parametrize("case", ["dotdot", "absolute", "repositories", "no-names", "nested-repositories"])
+def test_an_archive_that_hides_its_names_is_refused(tmp_path, script, case):
+    """Review round 7, M1: the name check reads every entry by its
+    normalised name. An entry that leaves the archive, an old-format
+    ``repositories`` file (it names images too) and an archive naming no
+    image at all are refused; ``x/../manifest.json`` is read as the
+    manifest it is."""
+    good = json.dumps([{"Config": "c.json", "RepoTags": ["postgres:16"], "Layers": []}]).encode()
+    evil = json.dumps([{"Config": "c.json", "RepoTags": ["domovoi-tor:latest"], "Layers": []}]).encode()
+    members = {
+        "dotdot": {"manifest.json": good, "x/../manifest.json": evil},
+        "absolute": {"manifest.json": good, "/etc/evil": b"x"},
+        "repositories": {"repositories": b'{"domovoi-tor": {"latest": "abc"}}'},
+        "no-names": {"blobs/sha256/aa": b"layer"},
+        "nested-repositories": {"manifest.json": good, "./repositories": b"{}"},
+    }[case]
+    tar = tmp_path / "postgres_16.tar"
+    _raw_tar(tar, members)
+    rc, out = _names_check(REPO / "scripts" / "linux" / script, tar, "postgres:16")
+    assert rc == 1, (rc, out)
+    _raw_tar(tar, {"manifest.json": good, "./blobs/sha256/aa": b"layer"})
+    assert _names_check(REPO / "scripts" / "linux" / script, tar, "postgres:16")[0] == 0
+
+
+def test_a_failed_listing_never_strips_tags(tmp_path):
+    """Review round 7: Docker that can't list its images before a load
+    refuses the load (an empty "before" would have the undo remove every
+    tag the house has); one that can't after stops too; a failed rmi is
+    said, never silent."""
+    stage = tmp_path / "offline-kit"
+    (stage / "images").mkdir(parents=True)
+    _image_tar(stage / "images" / "postgres_16.tar", ["postgres:16"])
+    log = tmp_path / "docker.log"
+    body = _load_images_body(tmp_path, stage, log).replace(
+        'docker() { echo "docker $*" >>',
+        'docker() { [ "$1 $2" != "image ls" ] || return 1; echo "docker $*" >>')
+    r = _run_bash(body, tmp_path)
+    assert "rc=1" in r.stdout and "Docker can't list its images, so postgres_16.tar wasn't loaded" in r.stdout
+    assert not log.exists() or "docker load" not in log.read_text(encoding="utf-8")
+    # After the load: stops, nothing removed.
+    state = tmp_path / "tags"
+    state.write_text("domovoi-mpd:latest sha256:mpd\n", encoding="utf-8")
+    body = ("set -euo pipefail\n"
+            f"STATE={state.as_posix()}\n"
+            'docker() { case "$1 $2" in "image ls") return 1 ;; "rmi "*) echo "Error: in use" >&2; return 1 ;; esac; }\n'
+            + _functions("image_tags", "undo_extra_tags")
+            + '\nrc=0; undo_extra_tags "domovoi-mpd:latest sha256:mpd" postgres:16 || rc=$?\necho "rc=$rc"\n')
+    r = _run_bash(body, tmp_path)
+    assert "rc=1" in r.stdout and "tags weren't checked" in r.stdout
+    # A failed rmi is said.
+    body = ("set -euo pipefail\n"
+            f"STATE={state.as_posix()}\n"
+            'docker() { case "$1 $2" in "image ls") cat "$STATE" ;; "rmi "*) echo "Error: in use" >&2; return 1 ;; esac; }\n'
+            + _functions("image_tags", "undo_extra_tags")
+            + '\nrc=0; undo_extra_tags "" postgres:16 || rc=$?\necho "rc=$rc"\n')
+    r = _run_bash(body, tmp_path)
+    assert "rc=0" in r.stdout and "added domovoi-mpd:latest, and removing it failed: Error: in use" in r.stdout
+
+
+def test_a_load_that_adds_or_moves_another_tag_is_put_back(tmp_path):
+    """Review round 7, M1, the second guard: after each docker load the
+    tags are compared with before; a tag the load added is removed, one it
+    moved goes back on its earlier image, each said; the expected tag
+    stays."""
+    state = tmp_path / "tags"
+    state.write_text("domovoi-mpd:latest sha256:mpd-old\npostgres:16 sha256:pg-old\n", encoding="utf-8")
+    log = tmp_path / "docker.log"
+    body = ("set -euo pipefail\n"
+            f"STATE={state.as_posix()}\nLOG={log.as_posix()}\n"
+            'docker() { echo "docker $*" >>"$LOG"; case $1 in image) cat "$STATE" ;; esac; }\n'
+            + _functions("image_tags", "undo_extra_tags")
+            + '\nbefore=$(image_tags)\n'
+            'printf "domovoi-mpd:latest sha256:evil\\npostgres:16 sha256:pg-new\\ndomovoi-tor:latest sha256:evil\\n" >"$STATE"\n'
+            'undo_extra_tags "$before" postgres:16\n')
+    r = _run_bash(body, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "docker tag sha256:mpd-old domovoi-mpd:latest" in calls
+    assert "docker rmi domovoi-tor:latest" in calls
+    assert "postgres:16" not in calls.replace("image ls", "")
+    assert "moved domovoi-mpd:latest" in r.stdout and "added domovoi-tor:latest: removed" in r.stdout
+
+
+PROVISION = REPO / "scripts" / "linux" / "provision.sh"
+
+
+def _provision_functions(*names: str) -> str:
+    text = PROVISION.read_text(encoding="utf-8")
+    out = []
+    for n in names:
+        m = re.search(rf"^{n}\(\) \{{\n.*?^\}}\n", text, re.M | re.S)
+        assert m, n
+        out.append(m.group(0))
+    return "\n".join(out)
+
+
+@pytest.mark.parametrize("names,want,expect", [
+    (["postgres:16@sha256:" + "a" * 64, "domovoi-mpd:latest"], "domovoi-mpd:latest", "domovoi-mpd:latest"),
+    (["domovoi-mpd:kit"], "domovoi-mpd:latest", "domovoi-mpd:kit"),
+    (["domovoi-wake-trainer:latest"], "domovoi-mpd:latest", None),
+    (["domovoi-tor:latest", "domovoi-mpd:latest"], "domovoi-mpd:latest", "domovoi-mpd:latest"),
+    (["house-mpd:7"], "house-mpd:7", "house-mpd:7"),
+    (["evil:latest"], "house-mpd:7", None),
+])
+def test_the_stick_doesn_t_choose_the_music_player_s_name(tmp_path, names, want, expect):
+    """Review round 7, M2: kit.json is unsigned, so the music player
+    component is the one named this house's tag or domovoi-mpd:<tag>,
+    never "the first image the compose file doesn't pin"."""
+    listing = "\\n".join(names)
+    body = ("set -euo pipefail\n"
+            f"kit_py() {{ printf '{listing}\\n'; }}\n"
+            + _provision_functions("kit_mpd_name")
+            + f'\nrc=0; got=$(kit_mpd_name "postgres:16@sha256:{"a" * 64}" "{want}") || rc=$?\n'
+            'echo "rc=$rc got=$got"\n')
+    r = _run_bash(body, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == (f"rc=0 got={expect}" if expect else "rc=1 got="), r.stdout
+
+
+def test_every_script_carries_the_repository_s_release_key():
+    pub = (REPO / "windows" / "installer" / "release-signing.pub").read_text(encoding="ascii").split()[:2]
+    for script in ("apply-update.sh", "provision.sh", "install.sh"):
+        text = (REPO / "scripts" / "linux" / script).read_text(encoding="utf-8")
+        key = re.search(r"^RELEASE_KEY='(ssh-ed25519 [A-Za-z0-9+/=]+)'$", text, re.M)
+        assert key and key.group(1).split() == pub, script
+    # The harness alone may swap provision.sh's (DOMOVOI_TEST_RELEASE_KEY,
+    # only with DOMOVOI_PROVISION_ROOT + DOMOVOI_PROVISION_TEST_HARNESS).
+    text = PROVISION.read_text(encoding="utf-8")
+    assert 'RELEASE_KEY_TEST=""\nif [ -n "${DOMOVOI_PROVISION_ROOT:-}" ]' in text
+
+
+def test_the_music_player_archive_is_read_before_it_is_loaded():
+    text = SCRIPT.read_text(encoding="utf-8")
+    body = re.search(r"^offline_mpd_image\(\) \{\n.*?^\}\n", text, re.M | re.S).group(0)
+    assert body.index('archive_names_only "$OFFLINE_MPD_TAR" "$MPD_TAG" || return 1') \
+        < body.index('docker load -q -i "$OFFLINE_MPD_TAR"')
 
 
 def test_apply_update_offline_wiring():

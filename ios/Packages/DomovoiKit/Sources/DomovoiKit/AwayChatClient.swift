@@ -1,0 +1,411 @@
+import Foundation
+import os
+
+// ===========================================================================
+// Away chat's five requests, typed for the chat screen (1.5.0, §4), over a
+// session that keeps one connection open while it is wanted.
+// ===========================================================================
+
+/// What the chat screen needs from away chat: the five requests, in the
+/// shapes the home chat already reads (``ChatThreadList``,
+/// ``ChatMessageList``, ``ServerEvent``), so the same screens draw both.
+public protocol ChatAwayLink: AnyObject, Sendable {
+    /// Every thread this phone may see (`chat.list`, all pages).
+    func threads(archived: Bool) async throws -> ChatThreadList
+    /// The newest messages of one chat (`chat.history`).
+    func messages(_ chatID: Int64) async throws -> ChatMessageList
+    /// Send one message (`chat.send`): the stored user turn, then the reply's
+    /// events, as the home stream names them.
+    func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?) async throws -> AwaySendStart
+    /// Pick up a reply still being written in `chatID` (`chat.stream`): nil
+    /// when none is running.
+    func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>?
+    /// Stop this phone's running reply in `chatID` (`chat.cancel`).
+    func cancel(_ chatID: Int64) async throws -> Bool
+}
+
+/// A send the house has stored: its chat (new or not), the user turn's id,
+/// and the reply's events.
+public struct AwaySendStart: Sendable {
+    public let chatID: Int64
+    public let messageID: Int64
+    public let events: AsyncThrowingStream<ServerEvent, Error>
+
+    public init(chatID: Int64, messageID: Int64, events: AsyncThrowingStream<ServerEvent, Error>) {
+        self.chatID = chatID
+        self.messageID = messageID
+        self.events = events
+    }
+}
+
+/// Keeps one connection to the house open while it is wanted, opening a
+/// fresh one when the last one ended (an idle close, a replaced one, a
+/// dropped stream). The controller decides when it may run at all.
+public actor AwaySession {
+
+    private let enrolment: AwayEnrolment
+    private let transport: any AwayTransport
+    private let version: String
+    private let clock: AwayClock
+    private let handshakeTimeout: Double
+    private let closedSink: @Sendable (AwayClosed) -> Void
+    /// The previous session's stop (B3): nothing opens before it finished,
+    /// so the old session's stop can't reach the engine after this one's
+    /// start and kill the new Tor.
+    private let after: Task<Void, Never>?
+    private var current: AwayConnection?
+    private var opening: Task<AwayConnection, Error>?
+    private var stopped = false
+    /// The house asked for a pause (`retry_after`, §5): nothing is sent to it
+    /// before this (the clock's time).
+    private var notBefore: Double = 0
+
+    public init(
+        enrolment: AwayEnrolment,
+        transport: any AwayTransport,
+        version: String,
+        clock: AwayClock = .system,
+        handshakeTimeout: Double = AwayConnection.handshakeTimeoutSec,
+        after: Task<Void, Never>? = nil,
+        closed: @Sendable @escaping (AwayClosed) -> Void = { _ in }
+    ) {
+        self.after = after
+        self.enrolment = enrolment
+        self.transport = transport
+        self.version = version
+        self.clock = clock
+        self.handshakeTimeout = handshakeTimeout
+        self.closedSink = closed
+    }
+
+    /// The open connection, or a new one.
+    public func connection() async throws -> AwayConnection {
+        if stopped { throw AwayClosed.closedHere }
+        if let current {
+            let open = await current.isOpen
+            // A stop that came while this asked the connection never sees a
+            // connect started now: nothing starts (Tor nobody would stop).
+            if stopped { throw AwayClosed.closedHere }
+            if open { return current }
+        }
+        if let opening {
+            let connection = try await opening.value
+            // Stopped while that connect ran: its first caller closes it.
+            if stopped { throw AwayClosed.closedHere }
+            return connection
+        }
+        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after] () throws -> AwayConnection in
+            await after?.value
+            try Task.checkCancellation()
+            let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
+            let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
+                                            housePublicKey: enrolment.houseNoisePublic, version: version, clock: clock)
+            await connection.onClose(closedSink)
+            _ = try await connection.open(timeout: handshakeTimeout)
+            return connection
+        }
+        opening = task
+        defer { opening = nil }
+        let connection = try await task.value
+        if stopped {
+            // Stopped while this connect ran: ``stop()`` waits for this
+            // connect and stops the transport after it (R7-TOR-4).
+            await connection.close()
+            throw AwayClosed.closedHere
+        }
+        current = connection
+        return connection
+    }
+
+    /// The house said `retry_after` seconds (core-0078 follow-up): honour it.
+    public func holdOff(_ seconds: Int) {
+        guard seconds > 0 else { return }
+        notBefore = max(notBefore, clock.now() + Double(seconds))
+    }
+
+    /// Refused here, as the house would, while its `retry_after` runs.
+    public func checkHoldOff() throws {
+        let left = notBefore - clock.now()
+        if left > 0 { throw AwayErr(code: "rate", detail: "", retryAfter: Int(left.rounded(.up))) }
+    }
+
+    /// Close the connection and stop the engine. The session opens nothing
+    /// after this.
+    ///
+    /// A connect already under way may still land after the transport's
+    /// stop (R7-TOR-4): this waits for it and, when it opened something,
+    /// closes that and stops the transport again, all before this stop
+    /// counts as done. The next session waits for this stop before it opens
+    /// anything (`after`), so that late stop can never reach a newer
+    /// session's Tor. The wait is short: the connect was cancelled, the
+    /// transport's stop ends its open and the streams it had.
+    ///
+    /// The transport stops before the BYE (R7-TOR-5): Tor going takes the
+    /// stream with it, so the BYE never waits behind a write stuck on a slow
+    /// onion, and neither does Tor or the next session's connect.
+    /// ``AwayConnection/close()`` doesn't wait long for one either.
+    public func stop() async {
+        stopped = true
+        let pending = opening
+        pending?.cancel()
+        let open = current
+        current = nil
+        await transport.stop()
+        if let open { await open.close() }
+        if let pending, let late = try? await pending.value {
+            await transport.stop()
+            await late.close()
+        }
+    }
+}
+
+/// The five requests over an ``AwaySession``.
+public final class AwayChatClient: ChatAwayLink {
+
+    /// How many `chat.list` pages are read for one list (50 each).
+    static let maxListPages = 10
+    /// How many `chat.history` pages are read for one chat.
+    static let maxHistoryPages = 4
+
+    private let session: AwaySession
+
+    public init(session: AwaySession) { self.session = session }
+
+    // MARK: answers
+
+    private func answers(_ request: AwayRequest, picture: AwayPicture? = nil) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
+        try await session.checkHoldOff()
+        let connection = try await session.connection()
+        if let picture, let max = await connection.hello?.maxPicture, picture.jpeg.count > Int(max) {
+            // HOUSE_HELLO's max_picture: a picture the house would refuse
+            // isn't sent at all.
+            throw AwayErr(code: "too_large", detail: "")
+        }
+        return try await connection.request(request, picture: picture?.jpeg)
+    }
+
+    /// Note what the house refused (its code, logged; never the text), and
+    /// its `retry_after`.
+    private func noting<T>(_ work: () async throws -> T) async throws -> T {
+        do {
+            return try await work()
+        } catch let err as AwayErr {
+            AwayLog.refused(err.code)
+            if let wait = err.retryAfter { await session.holdOff(wait) }
+            throw err
+        }
+    }
+
+    /// A request that ends with its `RESP`.
+    private func resp(_ request: AwayRequest) async throws -> [String: Any] {
+        try await noting {
+            for try await answer in try await answers(request) {
+                if case .resp(let body) = answer { return try AwayWire.houseObject(body) }
+            }
+            throw AwayClosed.lost
+        }
+    }
+
+    private static func data(_ object: Any) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object)
+    }
+
+    // MARK: ChatAwayLink
+
+    public func threads(archived: Bool) async throws -> ChatThreadList {
+        var all: [Any] = []
+        var cursor: String?
+        var body: [String: Any] = [:]
+        for _ in 0..<Self.maxListPages {
+            let page = try await resp(.list(archived: archived, limit: AwayWire.maxLimit, cursor: cursor))
+            all += page["threads"] as? [Any] ?? []
+            Self.keepAiOff(of: page, in: &body)
+            guard let next = page["next"] as? String, !next.isEmpty else { break }
+            cursor = next
+        }
+        body["threads"] = all
+        return try DomovoiClient.decode(try Self.data(body), as: ChatThreadList.self)
+    }
+
+    /// The house's AI switch on a `chat.list` / `chat.history` page
+    /// (core-0107: `ai_off`, `ai_off_notice`), passed on as the home chat
+    /// reads it; the first page that says it counts (the newest answer). A
+    /// house from before says nothing, and nothing is passed.
+    static func keepAiOff(of page: [String: Any], in body: inout [String: Any]) {
+        guard body["ai_off"] == nil, let off = page["ai_off"], !(off is NSNull) else { return }
+        body["ai_off"] = off
+        if let notice = page["ai_off_notice"] { body["ai_off_notice"] = notice }
+    }
+
+    public func messages(_ chatID: Int64) async throws -> ChatMessageList {
+        var pages: [[Any]] = []
+        var body: [String: Any] = [:]
+        var thread: Any?
+        var before: Int64?
+        for _ in 0..<Self.maxHistoryPages {
+            let page = try await resp(.history(chatID: chatID, beforeID: before, limit: AwayWire.maxLimit))
+            thread = thread ?? page["thread"]
+            Self.keepAiOff(of: page, in: &body)
+            let messages = page["messages"] as? [Any] ?? []
+            pages.insert(messages, at: 0)
+            guard page["more"] as? Bool == true,
+                  let oldest = (messages.first as? [String: Any])?["id"] as? NSNumber else { break }
+            before = oldest.int64Value
+        }
+        body["messages"] = pages.flatMap { $0 }
+        if let thread, !(thread is NSNull) { body["thread"] = thread }
+        return try DomovoiClient.decode(try Self.data(body), as: ChatMessageList.self)
+    }
+
+    public func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?) async throws -> AwaySendStart {
+        let declared = picture.map { AwayPictureDeclaration(type: "jpeg", size: $0.jpeg.count, sha256: $0.sha256) }
+        let (body, events) = try await noting {
+            try await Self.split(try await answers(
+                .send(chatID: chatID, clientID: clientID, text: text, picture: declared, adminGrant: nil), picture: picture))
+        }
+        let resp = try AwayWire.houseObject(body)
+        guard let chat = (resp["chat_id"] as? NSNumber)?.int64Value,
+              let message = (resp["message_id"] as? NSNumber)?.int64Value else {
+            throw AwayWireError("a send's answer without its ids")
+        }
+        return AwaySendStart(chatID: chat, messageID: message, events: events)
+    }
+
+    public func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>? {
+        let (body, events) = try await noting { try await Self.split(try await answers(.stream(chatID: chatID))) }
+        guard try AwayWire.houseObject(body)["streaming"] as? Bool == true else { return nil }
+        return events
+    }
+
+    public func cancel(_ chatID: Int64) async throws -> Bool {
+        try await resp(.cancel(chatID: chatID))["cancelled"] as? Bool ?? false
+    }
+
+    /// Turn away chat off for this phone, from away (`away.leave`, §4.7):
+    /// returns once the house has removed it (RESP `{}`, or its BYE
+    /// `revoked` if that came first). Throws the house's ``AwayErr``
+    /// (`unavailable`, `rate`: nothing happened) or why it wasn't reached.
+    public func leave() async throws {
+        do {
+            _ = try await resp(.leave)
+        } catch let closed as AwayClosed where closed == .bye("revoked") {
+            return
+        }
+    }
+
+    // MARK: events
+
+    /// A request's `RESP`, and the `EVENT`s after it as the home stream's
+    /// events, one for one: `delta` and `error` as they are, `done` carrying
+    /// its stored message (the home stream's `done` is the row itself).
+    static func split(_ answers: AsyncThrowingStream<AwayAnswer, Error>) async throws -> (Data, AsyncThrowingStream<ServerEvent, Error>) {
+        let (events, continuation) = AsyncThrowingStream<ServerEvent, Error>.makeStream()
+        let first: Data = try await withCheckedThrowingContinuation { (resp: CheckedContinuation<Data, Error>) in
+            let task = Task {
+                var answered = false
+                do {
+                    for try await answer in answers {
+                        switch answer {
+                        case .resp(let body):
+                            if !answered {
+                                answered = true
+                                resp.resume(returning: body)
+                            }
+                        case .event(let body):
+                            if let event = serverEvent(body) { continuation.yield(event) }
+                        }
+                    }
+                    if !answered { resp.resume(throwing: AwayClosed.lost) }
+                    continuation.finish()
+                } catch {
+                    if !answered { resp.resume(throwing: error) }
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+        return (first, events)
+    }
+
+    static func serverEvent(_ body: Data) -> ServerEvent? {
+        guard let object = try? AwayWire.houseObject(body), let type = object["type"] as? String else { return nil }
+        switch type {
+        case "done":
+            let message = object["message"] as? [String: Any] ?? [:]
+            guard let data = try? data(message) else { return nil }
+            return ServerEvent(name: "done", data: String(decoding: data, as: UTF8.self))
+        case "error":
+            var out = object
+            out.removeValue(forKey: "message")
+            if (out["detail"] as? String ?? "").isEmpty {
+                // §8 item 4: a too-large error comes without its words.
+                out["detail"] = AwayStrings.somethingWrong
+            }
+            guard let data = try? data(out) else { return nil }
+            return ServerEvent(name: "error", data: String(decoding: data, as: UTF8.self))
+        default:
+            return ServerEvent(name: type, data: String(decoding: body, as: UTF8.self))
+        }
+    }
+}
+
+/// What away chat logs: the house's refusal codes and nothing else (never a
+/// message's text, a name or the onion).
+enum AwayLog {
+    private static let logger = Logger(subsystem: "org.codersfarm.domovoi", category: "away")
+    private static let known: Set<String> = [
+        "busy", "rate", "unavailable", "internal", "ai_off", "not_found", "forbidden", "bad_request",
+        "too_large", "unsupported_picture",
+    ]
+
+    static func refused(_ code: String) {
+        let said = known.contains(code) ? code : "other"
+        logger.notice("away chat: the house answered ERR \(said, privacy: .public)")
+    }
+
+    /// The house's signed checks (R7-TOR-1): ``AwaySigned/Failure``'s codes
+    /// only, never a key, an onion or an id.
+    private static func failure(_ code: String) -> String {
+        AwaySigned.Failure(rawValue: code)?.rawValue ?? "other"
+    }
+
+    /// An enrolment's answer didn't hold up and nothing was kept.
+    static func setUpRefused(_ code: String) {
+        let said = failure(code)
+        logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// A status couldn't be checked: not a pass, asked again later.
+    static func statusNotChecked(_ code: String) {
+        let said = failure(code)
+        logger.notice("away chat: the house's status wasn't checked (\(said, privacy: .public)); asked again later")
+    }
+
+    /// The house's signed status holds keys this phone didn't make.
+    static func statusNotOurs() {
+        logger.error("away chat: the house held keys that aren't this phone's; dropped and set up again")
+    }
+
+    /// An enrolment landed after a wipe signal, and wasn't kept.
+    static func setUpOvertaken() {
+        logger.notice("away chat: an enrolment landed after the keys were wiped; nothing kept")
+    }
+
+    /// The signed `issued_at` is far from this phone's clock: a warning only.
+    static func clockFarOff() {
+        logger.notice("away chat: the house's signed time is more than 10 minutes from this phone's clock")
+    }
+}
+
+/// The line the chat shows for anything away chat threw.
+public func awayFailureLine(_ error: any Error, hadPicture: Bool = false) -> String {
+    switch error {
+    case let err as AwayErr: return AwayStrings.line(for: err, hadPicture: hadPicture)
+    case let closed as AwayClosed: return AwayStrings.line(for: closed)
+    case let wire as AwayWireError:
+        if wire.reason == AwayRequest.tooLongReason { return AwayStrings.tooLong }
+        return hadPicture ? AwayStrings.pictureFailed : AwayStrings.somethingWrong
+    case is DecodingError, is DomovoiError: return AwayStrings.somethingWrong
+    default: return AwayStrings.unreachable
+    }
+}

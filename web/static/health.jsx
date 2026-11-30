@@ -340,7 +340,9 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
 
   // ── rooms ──
   const list = Array.isArray(rooms) ? rooms : null;
-  const roomItems = (xs) => xs.map((s) => ({ name: s.room_id, href: '#settings/rooms' }));
+  // Each room a check names opens the room drawer on it (satellites.jsx
+  // roomDrawerTarget finds the room a satellite is in now).
+  const roomItems = (xs) => xs.map((s) => ({ name: s.room_id, href: satDrawerHref(s.room_id) }));
   const roomCheck = (c, pick, problem, okText) => {
     if (waits) return add(wait(c));
     if (!list) return add(unread(c));
@@ -938,6 +940,8 @@ const HealthPanel = ({ marks = [] }) => {
   const guest = viewer.known && !viewer.unclaimed && !viewer.paired && !viewer.isAdmin;
   const sats = useApiObject(guest ? null : '/api/satellites', { eventTypes: HEALTH_ROOM_EVENTS, quiet: true });
   const plugins = useApiObject('/api/plugins', { eventTypes: ['plugins.changed'], quiet: true });
+  // A household read since security review round 7: quiet, so a guest's
+  // 401 opens nothing.
   const acq = useApiObject('/api/acquisitions?status=pending&limit=100',
                            { eventTypes: ['acquisitions.changed'], quiet: true });
   const approvals = useApiObject(admin ? '/api/satellites/approvals' : null, HEALTH_QUIET);

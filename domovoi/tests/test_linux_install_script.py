@@ -11,7 +11,7 @@ machine.
 
 What they hold the script to: the questions and the no-terminal error,
 the pass-through of provision.sh's options, the channel it picks (stable,
-main before the first release, --channel main), and that provision.sh
+or --channel main; no stable branch refuses), and that provision.sh
 never runs unless the download is the commit GitHub names and, on stable,
 a release signed with the release key.
 """
@@ -385,14 +385,22 @@ def test_stable_is_the_latest_release_not_main(lab):
     assert lab.args[:4] == ["--ref", lab.release_sha, "--track-branch", "stable"]
 
 
-def test_before_the_first_release_it_installs_main_following_stable(lab):
+def test_without_a_stable_branch_nothing_is_installed(lab):
+    # Stable asked for (the default) and none there: it refuses, and never
+    # falls back to main (main is not signed).
     _bash(f"{GIT} branch -D stable", lab.origin, lab.env)
     proc = lab.run("--internet", "always", "--yes")
+    assert proc.returncode == 1, _out(proc)
+    assert "has no stable branch, so there is no signed release to install" in proc.stderr
+    assert "run again with --channel main" in proc.stderr
+    assert not lab.ran
+
+
+def test_without_a_stable_branch_main_needs_asking_for(lab):
+    _bash(f"{GIT} branch -D stable", lab.origin, lab.env)
+    proc = lab.run("--internet", "always", "--yes", "--channel", "main")
     assert proc.returncode == 0, _out(proc)
-    # provision.sh follows main until stable exists, and records stable as
-    # the channel asked for (its own fallback, with its own warning).
-    assert lab.args[:4] == ["--ref", lab.main_sha, "--track-branch", "stable"]
-    assert "no release has been published yet" in proc.stderr
+    assert lab.args[:4] == ["--ref", lab.main_sha, "--track-branch", "main"]
     assert "no release signature to check" in proc.stderr
 
 

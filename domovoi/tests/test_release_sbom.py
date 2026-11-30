@@ -253,6 +253,57 @@ def test_the_app_sbom_is_gradle_s_release_classpath_and_the_speech_library(tmp_p
         for abi in sbom.RELEASE_ABIS}
 
 
+# The licences the Tor crates declare (as SPDX): the permissive set, plus
+# MPL-2.0 (option-ext, unmodified) and the Unlicense (async_executors), both
+# owner-approved 2026-11-28. A new one fails here so someone decides it.
+TOR_SPDX = {"0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC", "LLVM-exception", "MIT",
+            "MPL-2.0", "Unicode-3.0", "Unlicense", "Zlib"}
+
+
+def test_the_app_sbom_lists_away_chat_s_tor_and_every_crate_inside_it(tmp_path):
+    deps = tmp_path / "deps.json"
+    deps.write_text(json.dumps(GRADLE_DEPS), encoding="utf-8")
+    doc = sbom.android_bom(REPO, "v9.9.9", deps)
+    _well_formed(doc)
+    graph = {d["ref"]: d["dependsOn"] for d in doc["dependencies"]}
+    (tor,) = [c for c in doc["components"] if c["bom-ref"] == "domovoi-tor"]
+    assert tor["bom-ref"] in graph["com.domovoi.app"] and graph[tor["bom-ref"]] == []
+    assert tor["name"] == "domovoi_tor" and tor["licenses"] == [{"expression": "MIT OR Apache-2.0"}]
+    sums = sbom._sums(REPO / sbom.TOR / "SHA256SUMS")
+    files = {f["name"]: f["hashes"][0]["content"] for f in tor["components"] if f["type"] == "file"}
+    assert files == {f"{sbom.TOR}/jniLibs/{abi}/libdomovoi_tor.so": sums[f"jniLibs/{abi}/libdomovoi_tor.so"]
+                     for abi in sbom.RELEASE_ABIS}
+    crates = {c["name"]: c for c in tor["components"] if c["type"] == "library"}
+    assert crates["arti-client"]["purl"] == "pkg:cargo/arti-client@0.48.0"
+    assert crates["option-ext"]["licenses"] == [{"license": {"id": "MPL-2.0"}}]
+    assert crates["async_executors"]["licenses"] == [{"license": {"id": "Unlicense"}}]
+    terms = set()
+    for c in crates.values():
+        for lic in c["licenses"]:
+            text = lic["license"]["id"] if "license" in lic else lic["expression"]
+            assert "/" not in text, text
+            terms.update(t for t in re.split(r"[\s()]+", text) if t and t not in ("AND", "OR", "WITH"))
+    assert terms <= TOR_SPDX, sorted(terms - TOR_SPDX)
+
+
+def test_the_tor_release_the_sbom_names_is_the_one_both_apps_fetch():
+    info = (REPO / sbom.TOR / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    arti = re.search(r"^arti-client: (\S+)", info, re.M).group(1)
+    release = f"domovoi-tor-arti-{arti}"
+    gradle = (REPO / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert f'val domovoiTorRelease = "{release}"' in gradle
+    swift = (REPO / "ios" / "Vendor" / "domovoi-tor" / "Package.swift").read_text(encoding="utf-8")
+    assert f"/releases/download/{release}\"" in swift
+
+
+def test_a_tor_notice_that_miscounts_its_crates_is_refused():
+    text = "x\n\n2 crates (licence as each crate declares it):\n\nabc 1.0.0    MIT/Apache-2.0\n\nrest\n"
+    with pytest.raises(sbom.Refused, match="says 2 crates but lists 1"):
+        sbom.tor_crates(text)
+    (row,) = sbom.tor_crates(text.replace("2 crates", "1 crates"))
+    assert row == {"name": "abc", "version": "1.0.0", "license": "MIT OR Apache-2.0"}
+
+
 def test_app_gradle_output_that_is_not_the_init_script_s_is_refused(tmp_path):
     deps = tmp_path / "deps.json"
     deps.write_text(json.dumps({**GRADLE_DEPS, "configuration": "debugRuntimeClasspath"}), encoding="utf-8")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -44,6 +45,11 @@ import com.domovoi.app.net.OnStateEvents
 import com.domovoi.app.net.WsEvent
 import com.domovoi.app.net.failureText
 import com.domovoi.app.net.rememberApi
+import com.domovoi.app.net.decode
+import com.domovoi.app.ui.screens.satellites.RoomLink
+import com.domovoi.app.ui.screens.satellites.RoomLinks
+import com.domovoi.app.ui.screens.satellites.RoomsDoc
+import com.domovoi.app.ui.screens.satellites.roomForRow
 import com.domovoi.app.ui.shell.LocalOpenSettingsTab
 import com.domovoi.app.ui.shell.PhoneBar
 import com.domovoi.app.ui.shell.Route
@@ -137,10 +143,20 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     var queueRoom by remember { mutableStateOf<String?>(null) }
     val nowMs = maxOf(tick, System.currentTimeMillis())
 
-    // ── reads (all open) ──
+    // ── reads (open, or the household tier: the acquisitions queue is a
+    // device read since security review round 7; the paired app's token
+    // rides on every one) ──
     val cfg = rememberApi { HomeApi.config(it.api) }
     val health = rememberApi { HomeApi.health(it.api) }
     val sats = rememberApi { HomeApi.rooms(it.api) }
+    // The rooms and the satellites in each (1.5.0): each card's satellite
+    // icons and health are the server's words (GET /api/rooms,
+    // domovoi/room_health.py). Read again with every read of the rooms'
+    // rows, on a battery push and on coming back; a household read, never
+    // asked by an unpaired phone. A failed read keeps the last answer.
+    val roomsDoc = rememberApi(sats.data, paired, eventTypes = HOME_ROOMS_DOC_EVENTS) {
+        if (paired) it.api.get("/api/rooms").decode<RoomsDoc>() else null
+    }
     val timers = rememberApi(eventTypes = TIMER_EVENTS) { HomeApi.timers(it.api) }
     val plugins = rememberApi(eventTypes = PLUGIN_EVENTS) { HomeApi.plugins(it.api) }
     val acq = rememberApi(eventTypes = ACQ_EVENTS) { HomeApi.acquisitions(it.api) }
@@ -244,7 +260,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         val now = System.currentTimeMillis()
         if (now - lastFocus >= HOME_FOCUS_GAP_MS) {
             lastFocus = now
-            cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh()
+            cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh(); roomsDoc.refresh()
             if (now - noticeAt > HOME_UPDATE_NOTICE_GAP_MS) {
                 noticeAt = now
                 updateNotice.refresh()
@@ -262,7 +278,17 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     val dbDown = health.data?.db_reachable == false
     // A Wi-Fi push newer than the last read wins for rx/tx; nothing else.
     val wifiNow = wifiPush?.takeIf { it.first >= satsAt }?.second
-    val rooms = mergeWifi(sats.data.orEmpty(), wifiNow)
+    // A second device's own row lives inside its room: no card of its own
+    // (until the rooms answer, by the rows' own `devices`).
+    val roomList = roomsDoc.data?.rooms
+    val rooms = homeCardRooms(mergeWifi(sats.data.orEmpty(), wifiNow), roomList)
+    // A room no row stands for (its satellites all still waiting to
+    // connect) still gets a card, drawn from the rooms.
+    val waitingRooms = homeWaitingRooms(rooms, roomList)
+    val openRoomLink: (RoomLink) -> Unit = { link ->
+        RoomLinks.open(link)
+        navigate(Route.Satellites)
+    }
 
     // A different server is a different house: nothing it never had can have fired.
     val book = remember(serverUrl) { TimerBook() }
@@ -331,6 +357,12 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     }
     // A newer app on this server (update/AppUpdate.kt): one quiet card, or none.
     val appUpdate = rememberAppUpdateNotice()
+    // Claim approval (1.5.0): "Who's using this phone?" on a phone that is
+    // nobody's (WhoIsUsingCard.kt), and the device key that needs a yes
+    // (the registration's `device_key_pending`): its ask, here too.
+    val whoShown = rememberWhoCardShown()
+    val keyPendings by app.prefs.keyPending.collectAsState()
+    val keyPendingHere = paired && keyPendings[com.domovoi.app.data.ServerCredentials.normalize(serverUrl)] != null
 
     // ── actions (device tier; a refusal routes the phone to pairing) ──
     val busy = remember { mutableStateMapOf<String, Boolean>() }
@@ -488,7 +520,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     }
     val roomsSec: @Composable () -> Unit = {
         HomeRooms(
-            rooms = rooms,
+            rooms = rooms + waitingRooms,
             answered = sats.answered(),
             failed = sats.answered() && sats.data == null,
             dbDown = dbDown,
@@ -498,7 +530,13 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             busy = busy,
             stoppingAll = stoppingAll,
             compact = compact,
-            onOpenRoom = { navigate(Route.Satellites) },
+            onOpenRoom = { id ->
+                if (id.isEmpty()) navigate(Route.Satellites)
+                else openRoomLink(RoomLink(roomId = roomForRow(id, roomList)?.room_id ?: id))
+            },
+            roomInfo = if (coreDown) null else roomList,
+            onOpenSatellite = { room, sat -> openRoomLink(RoomLink(roomId = room, satId = sat)) },
+            onOpenSatellites = { room -> openRoomLink(RoomLink(roomId = room, satellitesTab = true)) },
             onAct = onAct,
             onStopAll = onStopAll,
             onOpenQueue = { queueRoom = it },
@@ -537,6 +575,14 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 item(key = "firstrun") { HomeFirstRun(hintPhrase(hint.phrase)) { navigate(Route.Manual) } }
             }
             if (appUpdate != null) item(key = "app-update") { AppUpdateCard(appUpdate) }
+            if (whoShown) item(key = "who-is-using") { WhoIsUsingCard() }
+            if (keyPendingHere) {
+                item(key = "key-pending") {
+                    com.domovoi.app.ui.components.DomovoiCard(androidx.compose.ui.Modifier.fillMaxWidth()) {
+                        com.domovoi.app.ui.screens.settings.ReconnectNeededNotice()
+                    }
+                }
+            }
             if (twoCol) {
                 item(key = "cols") {
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {

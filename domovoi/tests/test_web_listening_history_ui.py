@@ -100,6 +100,10 @@ _THIS_BROWSER_SCRIPT = r"""
            || h.find({ type: 'button', text: 'instead' });
   out.button = btn ? h.plain(btn).text : null;
   if (btn) { await h.click(btn); await h.settle(); }
+  // "not me" warns first (claim approval: the person's things are hidden).
+  const go = h.find({ type: 'button', text: 'Continue' });
+  out.warned = go ? h.text().join(' | ') : null;
+  if (go) { await h.click(go); await h.settle(); }
   out.claims = h.global('window').__claims || [];
   return out;
 """
@@ -188,6 +192,8 @@ def test_everyone_else_gets_the_admin_and_the_reason(ui) -> None:
 def test_the_this_browser_line(ui) -> None:
     assert ui["claim_unclaimed"]["button"] == "this is me" and ui["claim_unclaimed"]["claims"] == [3]
     assert ui["release_own"]["button"] == "not me" and ui["release_own"]["claims"] == [None]
+    assert "will stop being Alex’s" in ui["release_own"]["warned"]
+    assert "hidden on it until Alex claims it again" in ui["release_own"]["warned"]
     # Alex's without a key: "this is me" again, for Alex.
     assert ui["own_without_key"]["button"] == "this is me" and ui["own_without_key"]["claims"] == [3]
     assert "can’t prove it yet" in ui["own_without_key"]["text"]

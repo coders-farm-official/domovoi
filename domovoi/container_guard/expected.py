@@ -38,6 +38,7 @@ from domovoi.container_guard import holds
 from domovoi.container_guard.compose import ComposeService
 from domovoi.container_guard.model import (
     ALLOWANCES,
+    DECODER_CONTAINER_PREFIX,
     KNOWN,
     ONESHOT,
     RUNNING,
@@ -112,10 +113,21 @@ class ExpectedSet:
         return frozenset(self.containers) | self.plugin_names
 
     def prefixes(self) -> tuple[str, ...]:
-        return (self.mpd_prefix,) if self.mpd_prefix else ()
+        # The decoder prefix is always inspected: any running container
+        # under it that is not an expected slot is tampering
+        # (docs/CONTAINER_GUARD.md), and detect can only say so with the
+        # container's inspect data.
+        mpd = (self.mpd_prefix,) if self.mpd_prefix else ()
+        return (*mpd, DECODER_CONTAINER_PREFIX)
 
     def image_refs(self) -> tuple[str, ...]:
-        return (self.mpd_tag_ref,) if self.mpd_tag_ref else ()
+        """The tags whose image IDs each look reads: the music player's,
+        and those of the recorded-only containers with no record yet
+        (detect.image_verdict)."""
+        refs = [self.mpd_tag_ref] if self.mpd_tag_ref else []
+        refs += sorted({e.image_ref for e in self.containers.values()
+                        if e.recorded_only and not e.image_id and e.image_ref})
+        return tuple(refs)
 
     def anything_expected(self) -> bool:
         return any(e.state in (RUNNING, ONESHOT) for e in self.containers.values())
@@ -223,6 +235,7 @@ def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = N
         required=running,
         image_ref=TOR_IMAGE_TAG,
         image_id=image_id,
+        recorded_only=True,
         hold=hold,
     )
 
@@ -248,13 +261,15 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
         required=False,
         image_ref=LISTENER_IMAGE_TAG,
         image_id=image_id,
+        recorded_only=True,
         hold=hold,
     )
 
 
 # ─── plugins' decode-only containers ──────────────────────────────────────
 
-def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None]) -> list[Expected]:
+def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None],
+                         left_behind: Iterable[str] = ()) -> list[Expected]:
     """One per container slot of each installed plugin with an
     ``[isolated]`` decoder (domovoi/plugins_runtime/isolated.py: one
     container per friend, ``domovoi-plugin-dec-<slug>-<n>``). The core
@@ -264,22 +279,33 @@ def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None]) 
     :func:`domovoi.container_guard.engine.note_decoder_image`, recorded
     before the first run), and nothing else may wear the names. Any other
     running container under the prefix is tampering (``detect``). An
-    installer hold on the plugin holds them too."""
+    installer hold on the plugin holds them too.
+
+    ``left_behind``: slugs of plugins uninstalled in this process whose
+    containers Docker failed to remove (isolated.LEFT_BEHIND). Their slots
+    stay expected the same way, so a leftover running the core's own image
+    is not tampering (R7F-PLUGRUN-5); another image under the name still
+    is."""
     from domovoi.container_guard.model import DECODER_CONTAINER_PREFIX, DECODER_SLOTS
 
     out: list[Expected] = []
+    wanted: list[tuple[str, str]] = []
     for row in rows:
         manifest = getattr(row, "manifest", None) or {}
         if not isinstance(manifest.get("isolated"), dict) or getattr(row, "status", "") == "uninstalled":
             continue
-        slug = row.slug
+        wanted.append((row.slug, getattr(row, "name", row.slug)))
+    for slug in sorted(set(left_behind)):
+        if all(slug != w for w, _ in wanted):
+            wanted.append((slug, slug))
+    for slug, name in wanted:
         for slot in range(DECODER_SLOTS):
             out.append(
                 Expected(
                     name=f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}",
                     owner="core",
                     role="plugin-decoder",
-                    label=f"a decoder of the {getattr(row, 'name', slug)} plugin",
+                    label=f"a decoder of the {name} plugin",
                     state=STOPPED,
                     required=False,
                     image_ref=f"{DECODER_CONTAINER_PREFIX}{slug}:latest",
@@ -374,6 +400,86 @@ def needs_docker(manifest: dict[str, Any] | None) -> bool:
 
 # (slug, container id) -> monotonic time the plugin first said "busy"
 _BUSY_SINCE: dict[tuple[str, str], float] = {}
+# (slug, container id) -> monotonic time it last stopped saying "busy". The
+# busy clock above starts over only once the plugin has said "not busy"
+# for PLUGIN_BUSY_QUIET_SEC in a row: a plugin that answers busy on every
+# other check can't restart its 30 minutes each time (security review
+# round 7, MAINREV G3 / R7-RUNTIME-6). A minute is two of the guard's
+# checks (30 s apart), enough for it to judge the container (a tamper
+# finding needs two looks 25 s apart), and short enough that a plugin
+# whose watchdog says busy for a moment now and then keeps its budget.
+_NOT_BUSY_SINCE: dict[tuple[str, str], float] = {}
+PLUGIN_BUSY_QUIET_SEC = 60.0
+
+
+def _plugin_image_ok(ref: Any, declared: str) -> bool:
+    """A resolver's ``image`` / ``pulling`` held to the manifest's rules: an
+    image reference (the manifest's own pattern) of the repository the
+    manifest declares, at any tag or digest (the plugin chooses the tag)."""
+    from domovoi.container_guard.model import ref_repository
+    from domovoi.plugins_runtime.manifest import _IMAGE_REF_RE
+
+    return (
+        isinstance(ref, str) and bool(_IMAGE_REF_RE.match(ref))
+        and ref_repository(ref) == ref_repository(declared)
+    )
+
+
+def _plugin_name_ok(name: Any) -> bool:
+    """A resolver's ``name`` held to the manifest's rules: a Docker
+    container name that none of the core's own containers use."""
+    from domovoi.container_guard.model import (
+        CONTAINER_NAME_RE,
+        RESERVED_CONTAINER_NAMES,
+        RESERVED_CONTAINER_PREFIXES,
+    )
+
+    return (
+        isinstance(name, str) and bool(CONTAINER_NAME_RE.match(name))
+        and name not in RESERVED_CONTAINER_NAMES
+        and not name.startswith(RESERVED_CONTAINER_PREFIXES)
+    )
+
+
+_REPORT_WARNED: set[tuple[str, str, str, str]] = set()
+
+
+def _warn_report(slug: str, decl: "DeclaredContainer", what: str, value: Any, used: str) -> None:
+    """Logged once per plugin, container and value (the guard asks every
+    30 seconds)."""
+    mark = (slug, decl.id, what, str(value)[:200])
+    if mark in _REPORT_WARNED:
+        return
+    if len(_REPORT_WARNED) > 256:
+        _REPORT_WARNED.clear()
+    _REPORT_WARNED.add(mark)
+    log.warning("container guard: plugin %s reported the %s %r for %s, outside its manifest's "
+                "rules; its %s", slug, what, str(value)[:120], decl.id, used)
+
+
+def checked_report(slug: str, decl: "DeclaredContainer", reported: Any) -> tuple[str, str | None, Any]:
+    """``(name, image, pulling)`` a resolver reported, held to the
+    manifest's rules (MAINREV G3). A name the manifest couldn't declare (a
+    core container's, a reserved prefix) falls back to the manifest's name.
+    An image outside the declared repository (an admin's choice of another
+    build, ``lscr.io/linuxserver/jellyfin`` for ``jellyfin/jellyfin``) or
+    not an image reference at all gives ``image`` None: the container is
+    then known but its image isn't checked, never judged against the
+    manifest's image it doesn't run (that would read as tampering and
+    freeze the house). Both logged once. ``pulling`` outside the
+    repository is None."""
+    name = getattr(reported, "name", None) or decl.name
+    image: str | None = getattr(reported, "image", None) or decl.image
+    pulling = getattr(reported, "pulling", None)
+    if not _plugin_name_ok(name):
+        _warn_report(slug, decl, "container name", name, f"name {decl.name} is used")
+        name = decl.name
+    if not _plugin_image_ok(image, decl.image):
+        _warn_report(slug, decl, "image", image, "image is not checked")
+        image = None
+    if pulling is not None and not _plugin_image_ok(pulling, decl.image):
+        pulling = None
+    return name, image, pulling
 # (slug, container id) -> monotonic time its resolver started failing
 _FAILING_SINCE: dict[tuple[str, str], float] = {}
 
@@ -436,10 +542,12 @@ def plugin_expectation(
         rstate = getattr(reported, "state", RUNNING)
         if rstate == "unmanaged":
             _BUSY_SINCE.pop(key, None)
+            _NOT_BUSY_SINCE.pop(key, None)
             return None
-        name = getattr(reported, "name", None) or decl.name
-        image = getattr(reported, "image", None) or decl.image
-        state = STOPPED if rstate == "stopped" else RUNNING
+        name, image, _ = checked_report(slug, decl, reported)
+        # Outside the declared repository: known, its image not checked
+        # (its settings still are, by T3).
+        state = KNOWN if image is None else STOPPED if rstate == "stopped" else RUNNING
         busy = bool(getattr(reported, "busy", False))
         reason = getattr(reported, "reason", None)
     hold = holds.held(f"plugin:{slug}")
@@ -448,11 +556,15 @@ def plugin_expectation(
     if resolver_failed:
         hold = hold or f"the {plugin_name} plugin couldn't say what it expects"
     if busy:
+        _NOT_BUSY_SINCE.pop(key, None)
         since = _BUSY_SINCE.setdefault(key, now)
         if now - since < PLUGIN_BUSY_MAX_SEC or (image_pulling and now - since < PLUGIN_PULL_MAX_SEC):
             hold = hold or reason or f"the {plugin_name} plugin is working on it"
-    else:
-        _BUSY_SINCE.pop(key, None)
+    elif key in _BUSY_SINCE:
+        quiet = _NOT_BUSY_SINCE.setdefault(key, now)
+        if now - quiet >= PLUGIN_BUSY_QUIET_SEC:
+            _BUSY_SINCE.pop(key, None)
+            _NOT_BUSY_SINCE.pop(key, None)
     return Expected(
         name=name,
         owner=f"plugin:{slug}",
@@ -540,7 +652,8 @@ async def plugin_expectations(
             ):
                 # The image it is moving to (SDK 1.5 ``pulling``), else
                 # the one it reports: still absent means still pulling.
-                ref = getattr(reported, "pulling", None) or getattr(reported, "image", None) or d.image
+                _, image, pulling_ref = checked_report(row.slug, d, reported)
+                ref = pulling_ref or image or d.image
                 try:
                     pulling = (await image_present(ref)) is False
                 except Exception:  # noqa: BLE001 — can't tell: the cap applies

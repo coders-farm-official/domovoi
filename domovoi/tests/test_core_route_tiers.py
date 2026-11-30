@@ -198,6 +198,116 @@ async def test_the_hardware_snapshot_wants_a_household_credential_after_setup(mo
         assert (await c.get("/v1/admin/hardware")).status_code == 200
 
 
+# R7-ROUTE-1 (security review round 7): the process snapshot is a live
+# occupancy feed (the Wi-Fi name, live calls, what plays where, open support
+# sessions), so it is a household read like the dashboard's /api/satellites.
+# Its one caller is the web poll loop, which presents the household token.
+def test_the_process_snapshot_is_a_device_read() -> None:
+    gates = _gates_for("GET", "/v1/admin/snapshot")
+    assert admin_auth.require_device_read in gates
+    assert admin_auth.require_admin_mutation not in gates
+
+
+@pytest.mark.asyncio
+async def test_the_process_snapshot_wants_a_household_credential_after_setup(monkeypatch) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN_TOKEN}, device_token=DEVICE_TOKEN)
+    async with _client() as c:
+        r = await c.get("/v1/admin/snapshot")
+        assert r.status_code == 401
+        assert "wifi_status" not in r.text
+        # Past the gate: the handler then reads the app's live state, which a
+        # client without the lifespan doesn't have, so anything but 401/403.
+        r = await c.get("/v1/admin/snapshot", headers={HEADER: DEVICE_TOKEN})
+        assert r.status_code not in (401, 403), r.text
+        r = await c.get("/v1/admin/snapshot", headers=bearer(ADMIN_TOKEN))
+        assert r.status_code not in (401, 403), r.text
+        assert (await c.get("/v1/admin/snapshot", headers={HEADER: "wrong"})).status_code in (401, 429)
+
+
+def test_the_acquisitions_queue_is_a_device_read() -> None:
+    """Security review round 7: the queue says what the household asked to
+    download, and when, so it is a household read like the snapshot."""
+    gates = _gates_for("GET", "/v1/acquisitions")
+    assert admin_auth.require_device_read in gates
+    assert admin_auth.require_admin_mutation not in gates
+
+
+@pytest.mark.asyncio
+async def test_the_acquisitions_queue_wants_a_household_credential_after_setup(monkeypatch) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN_TOKEN}, device_token=DEVICE_TOKEN)
+    async with _client() as c:
+        r = await c.get("/v1/acquisitions")
+        assert r.status_code == 401 and "acquisitions" not in r.text
+        # Past the gate (the handler then wants Postgres: anything but 401/403).
+        r = await c.get("/v1/acquisitions", headers={HEADER: DEVICE_TOKEN})
+        assert r.status_code not in (401, 403), r.text
+
+
+@pytest.mark.asyncio
+async def test_the_web_availability_hop_presents_the_household_token(monkeypatch) -> None:
+    import httpx
+
+    from web.backend.api import acquisitions as acquisitions_api
+
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        def __init__(self, *a: Any, **k: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *a: Any) -> None:
+            return None
+
+        async def get(self, url: str, headers: Any = None) -> httpx.Response:
+            seen["url"], seen["headers"] = url, dict(headers or {})
+            return httpx.Response(200, json={"fulfillers": [], "can_fulfill_query": False,
+                                             "can_fulfill_url": False},
+                                  request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(admin_auth, "read_device_token_file", lambda: DEVICE_TOKEN)
+    monkeypatch.setattr(acquisitions_api.httpx, "AsyncClient", _Client)
+    out = await acquisitions_api._availability()
+    assert out["core_reachable"] is True
+    assert "/v1/acquisitions" in seen["url"]
+    assert seen["headers"] == {admin_auth.DEVICE_TOKEN_HEADER: DEVICE_TOKEN}
+
+
+@pytest.mark.asyncio
+async def test_the_web_poll_loop_presents_the_household_token_to_the_snapshot(monkeypatch) -> None:
+    """The snapshot's only caller sends the credential it already holds."""
+    import httpx
+
+    from web.backend import domovoi_client
+
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        def __init__(self, *a: Any, **k: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *a: Any) -> None:
+            return None
+
+        async def get(self, url: str, headers: Any = None) -> httpx.Response:
+            seen["url"], seen["headers"] = url, dict(headers or {})
+            return httpx.Response(200, json={"active_rooms": []})
+
+    monkeypatch.setattr(admin_auth, "read_device_token_file", lambda: DEVICE_TOKEN)
+    monkeypatch.setattr(domovoi_client.httpx, "AsyncClient", _Client)
+    snap = await domovoi_client.fetch_admin_snapshot(
+        headers=await domovoi_client.service_auth_headers()
+    )
+    assert snap == {"active_rooms": []}
+    assert seen["url"].endswith("/v1/admin/snapshot")
+    assert seen["headers"] == {admin_auth.DEVICE_TOKEN_HEADER: DEVICE_TOKEN}
+
+
 # Device-tier reads (household token or admin Bearer).
 DEVICE_READS = [
     ("GET", "/v1/voice/activity"),
@@ -774,6 +884,31 @@ def test_device_reads_are_on_the_device_tier(method, path) -> None:
 
 
 FRIEND_HOUSES_HOUSEHOLD = [mp for mp in DEVICE_READS if "/friend-houses" in mp[1]] + FRIEND_HOUSES_DEVICE_WRITES
+
+
+# The core's away chat routes the web calls (review R7-AWAY-5): the device
+# tier without the pre-setup grace, like the web's own enrol route.
+AWAY_CORE = [("POST", "/v1/away/reconcile"), ("GET", "/v1/away/state")]
+
+
+@pytest.mark.parametrize(("method", "path"), AWAY_CORE, ids=[f"{m} {p}" for m, p in AWAY_CORE])
+def test_the_core_away_routes_have_no_pre_setup_grace(method, path) -> None:
+    gates = _gates_for(method, path)
+    assert admin_auth.require_device_after_setup in gates
+    assert admin_auth.require_device in gates
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path"), AWAY_CORE, ids=[f"{m} {p}" for m, p in AWAY_CORE])
+async def test_the_core_away_routes_are_closed_before_setup(method, path, monkeypatch) -> None:
+    """After --reset-admin, enrolled phones and the away onion carry on:
+    nobody on the LAN may reload Tor in a loop or read which devices have
+    away chat."""
+    install_fake_db(monkeypatch, admin=False, device_token=DEVICE_TOKEN)
+    async with _client() as c:
+        for headers in ({}, {HEADER: DEVICE_TOKEN}):
+            r = await c.request(method, path, headers=headers)
+            assert r.status_code == 501, (path, r.status_code, r.text)
 
 
 @pytest.mark.parametrize(("method", "path"), FRIEND_HOUSES_HOUSEHOLD,

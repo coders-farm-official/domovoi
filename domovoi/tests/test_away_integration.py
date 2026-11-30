@@ -372,6 +372,13 @@ async def test_replies_stream_over_a_real_socket_and_resume_after_a_drop(house, 
             (kind, history), = await again.answer(3)
             assert kind == wire.RESP
             assert [m["content"] for m in history["messages"]] == ["count", "one two three four five six seven"]
+            # The dropped connection held nothing: with that reply finished,
+            # the busy slot is free and the next send isn't refused as busy.
+            assert away_bridge.running_run(p["id"]) is None
+            await again.request(4, {"op": "chat.send", "chat_id": sent["chat_id"],
+                                    "client_id": "0b7c4a52-3f1e-4d6a-9e2b-7c1d0a9f8e33", "text": "again"})
+            nxt = await again.recv(15)
+            assert nxt.kind == wire.RESP, nxt.json()
     assert os.environ.get("WEB_PORT") == "16369" and "WEB_HOST" not in os.environ   # put back
 
 

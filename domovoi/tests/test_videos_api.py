@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 import web.backend.api.videos as videos_api
 from domovoi.tests.conftest import requires_db
+from web.backend.api import media_thumbs
 from web.backend.api.files_security import MediaLibrary
 from web.backend.main import app
 
@@ -171,79 +172,250 @@ def test_stream_rejects_non_video_and_escape(registry, roots):
 
 
 # ─── GET /poster ────────────────────────────────────────────────────────────
+# Posters are made by the paced background worker (media_thumbs): a miss
+# answers 204 no-store at once and queues the job; these tests run the
+# queue by hand (worker fixture) rather than racing a background task.
+@pytest.fixture(autouse=True)
+def worker():
+    from web.backend.api import listing_cache
+
+    w = media_thumbs.WORKER
+    w.reset()
+    w.autostart = False
+    w.gap_sec = 0.0
+
+    async def _no_sleep(_s):
+        return None
+
+    async def _quiet():
+        return False
+
+    saved = (w.sleep, w.voice_busy, w.on_ready)
+    w.sleep, w.voice_busy, w.on_ready = _no_sleep, _quiet, None
+    media_thumbs.KNOWN.clear()
+    listing_cache.clear()
+    videos_api._combined.update(parts=(), snap=None)
+    yield w
+    w.sleep, w.voice_busy, w.on_ready = saved
+    w.reset()
+    w.autostart = True
+    w.gap_sec = media_thumbs.GAP_SEC
+    media_thumbs.KNOWN.clear()
+    listing_cache.clear()
+    videos_api._combined.update(parts=(), snap=None)
+
+
+def _drain(w) -> int:
+    return asyncio.run(w.drain())
+
+
 @requires_db
-def test_poster_caches_and_sentinels(registry, roots, poster_dir, monkeypatch):
+def test_poster_caches_and_sentinels(registry, roots, poster_dir, monkeypatch, worker):
     _mkvideo(roots["movies"], "clip.mp4")
     calls = []
 
     async def _fake_extract(src, dest):
         calls.append(src)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"jpegdata")
-        return True
+        return "ok"
 
     monkeypatch.setattr(videos_api, "_extract_poster", _fake_extract)
     with _client() as c:
         first = c.get("/api/videos/poster",
                       params={"library_id": "core:documents", "path": "clip.mp4"})
+        # Never waits for ffmpeg: queued, not cached by the browser.
+        assert first.status_code == 204
+        assert first.headers["cache-control"] == "no-store"
+        assert calls == [] and len(worker.pending_keys()) == 1
+        assert _drain(worker) == 1
         second = c.get("/api/videos/poster",
                        params={"library_id": "core:documents", "path": "clip.mp4"})
-    assert first.status_code == 200
-    assert first.content == b"jpegdata"
+        third = c.get("/api/videos/poster",
+                      params={"library_id": "core:documents", "path": "clip.mp4"})
     assert second.status_code == 200
-    assert len(calls) == 1  # second hit served from cache
+    assert second.content == b"jpegdata"
+    assert second.headers["etag"].startswith('"') and second.headers["cache-control"] == "private, no-cache"
+    assert third.status_code == 200
+    assert len(calls) == 1  # later hits served from cache
 
-    # Extraction failure → 204 + sentinel; the sentinel suppresses re-probing.
+    # A definite failure → 204 + sentinel; the sentinel suppresses re-probing.
     _mkvideo(roots["movies"], "broken.webm")
     fails = []
 
     async def _fail_extract(src, dest):
         fails.append(src)
-        return False
+        return "failed"
 
     monkeypatch.setattr(videos_api, "_extract_poster", _fail_extract)
     with _client() as c:
         p1 = c.get("/api/videos/poster",
                     params={"library_id": "core:documents", "path": "broken.webm"})
+        _drain(worker)
         p2 = c.get("/api/videos/poster",
                     params={"library_id": "core:documents", "path": "broken.webm"})
+        assert worker.pending_keys() == []
     assert p1.status_code == 204 and p2.status_code == 204
+    assert p2.headers["cache-control"] == media_thumbs.FAILED
     assert len(fails) == 1
+    assert len(list(poster_dir.glob("*.none"))) == 1
 
 
 @requires_db
-def test_poster_cache_is_shared_by_every_spelling_of_a_path(registry, roots, poster_dir, monkeypatch):
+def test_poster_timeout_is_not_marked_failed_and_retries_later(registry, roots, poster_dir, monkeypatch, worker):
+    """The bug this replaces: a timeout wrote a permanent ``.none`` under a
+    week-long cache header, so a poster that lost a race never came back."""
+    _mkvideo(roots["movies"], "slow.mp4")
+    outcomes = ["retry", "ok"]
+
+    async def _extract(src, dest):
+        got = outcomes.pop(0)
+        if got == "ok":
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"late")
+        return got
+
+    monkeypatch.setattr(videos_api, "_extract_poster", _extract)
+    now = [1000.0]
+    worker.clock = lambda: now[0]
+    try:
+        with _client() as c:
+            q = {"library_id": "core:documents", "path": "slow.mp4"}
+            assert c.get("/api/videos/poster", params=q).status_code == 204
+            _drain(worker)
+            assert not list(poster_dir.glob("*.none")), "a timeout is never a failure mark"
+            again = c.get("/api/videos/poster", params=q)
+            assert again.status_code == 204 and again.headers["cache-control"] == "no-store"
+            assert worker.pending_keys() == [], "backing off: not queued yet"
+            now[0] += media_thumbs.RETRY_BASE_SEC + 1
+            assert c.get("/api/videos/poster", params=q).status_code == 204
+            assert _drain(worker) == 1
+            assert c.get("/api/videos/poster", params=q).content == b"late"
+    finally:
+        worker.clock = media_thumbs.time.monotonic
+
+
+@requires_db
+def test_poster_url_key_makes_it_immutable_and_etag_answers_304(registry, roots, poster_dir, monkeypatch, worker):
+    _mkvideo(roots["movies"], "clip.mp4")
+
+    async def _fake_extract(src, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"jpegdata")
+        return "ok"
+
+    monkeypatch.setattr(videos_api, "_extract_poster", _fake_extract)
+    with _client() as c:
+        row = c.get("/api/videos/list").json()["videos"][0]
+        assert row["v"] and "mtime_ns" not in row
+        q = {"library_id": "core:documents", "path": "clip.mp4", "v": row["v"]}
+        c.get("/api/videos/poster", params=q)
+        _drain(worker)
+        r = c.get("/api/videos/poster", params=q)
+        assert r.status_code == 200
+        assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert r.headers["etag"] == f'"{row["v"]}"'
+        again = c.get("/api/videos/poster", params=q, headers={"If-None-Match": r.headers["etag"]})
+        assert again.status_code == 304 and again.content == b""
+        other = c.get("/api/videos/poster", params=q, headers={"If-None-Match": '"nope"'})
+        assert other.status_code == 200
+
+
+@requires_db
+def test_a_saved_poster_the_walk_knows_needs_no_stat(registry, roots, poster_dir, monkeypatch, worker):
+    """Once the walk has the row (path, size, mtime), a saved poster is
+    served from it: no safe_join, no is_file, no stat of the video."""
+    _mkvideo(roots["movies"], "clip.mp4")
+
+    async def _fake_extract(src, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"jpegdata")
+        return "ok"
+
+    monkeypatch.setattr(videos_api, "_extract_poster", _fake_extract)
+    with _client() as c:
+        row = c.get("/api/videos/list").json()["videos"][0]
+        c.get("/api/videos/poster", params={"library_id": "core:documents", "path": "clip.mp4"})
+        _drain(worker)
+
+        def _boom(*a, **k):
+            raise AssertionError("touched the library for a saved poster")
+
+        monkeypatch.setattr(videos_api, "_resolve_video", _boom)
+        monkeypatch.setattr(videos_api, "safe_join", _boom)
+        r = c.get("/api/videos/poster",
+                  params={"library_id": "core:documents", "path": "./clip.mp4", "v": row["v"]})
+    assert r.status_code == 200 and r.content == b"jpegdata"
+
+
+@requires_db
+def test_poster_cache_is_shared_by_every_spelling_of_a_path(registry, roots, poster_dir, monkeypatch, worker):
     _mkvideo(roots["movies"], "sub/clip.mp4")
     calls = []
 
     async def _fake_extract(src, dest):
         calls.append(src)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(b"jpegdata")
-        return True
+        return "ok"
 
     monkeypatch.setattr(videos_api, "_extract_poster", _fake_extract)
+    spellings = ("sub/clip.mp4", "./sub/clip.mp4", "sub/./clip.mp4", "sub//clip.mp4", "/sub/clip.mp4")
     with _client() as c:
-        for spelling in ("sub/clip.mp4", "./sub/clip.mp4", "sub/./clip.mp4", "sub//clip.mp4", "/sub/clip.mp4"):
+        for spelling in spellings:
+            r = c.get("/api/videos/poster", params={"library_id": "core:documents", "path": spelling})
+            assert r.status_code == 204, (spelling, r.status_code)
+        assert len(worker.pending_keys()) == 1, "one job for every spelling"
+        _drain(worker)
+        for spelling in spellings:
             r = c.get("/api/videos/poster", params={"library_id": "core:documents", "path": spelling})
             assert r.status_code == 200, (spelling, r.status_code)
     assert len(calls) == 1
-    assert len(list(poster_dir.iterdir())) == 1
+    # (The app's start leaves the one-time "old marks cleared" dot file.)
+    assert len([p for p in poster_dir.iterdir() if not p.name.startswith(".")]) == 1
 
 
 async def test_poster_extraction_runs_through_the_capped_runner(tmp_path, monkeypatch):
+    """One ffmpeg open per poster (no ffprobe), through the capped runner;
+    a timeout is a retry, not a failure."""
     from domovoi.chat_video import media
 
     seen = []
 
     async def _run(argv, **kw):
-        seen.append((argv[0], kw))
+        seen.append((argv[0], argv[argv.index("-ss") + 1], kw))
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr(media, "run_low", _run)
     dest = tmp_path / "p.jpg"
-    assert await videos_api._extract_poster(tmp_path / "v.mp4", dest) is False
-    assert [a for a, _ in seen] == ["ffprobe", "ffmpeg"]
-    assert all(kw["timeout"] == videos_api._FFMPEG_TIMEOUT_SEC and kw["max_output"] for _, kw in seen)
+    assert await videos_api._extract_poster(tmp_path / "v.mp4", dest) == "retry"
+    assert [(a, ss) for a, ss, _ in seen] == [("ffmpeg", "10.00")]
+    assert all(kw["timeout"] == videos_api._FFMPEG_TIMEOUT_SEC and kw["max_output"] for *_, kw in seen)
     assert not dest.exists() and not list(tmp_path.glob("*.part.jpg"))
+
+
+async def test_poster_extraction_falls_back_to_the_first_frame_then_fails_definitely(tmp_path, monkeypatch):
+    from domovoi.chat_video import media
+
+    seeks = []
+
+    async def _run(argv, **kw):
+        seeks.append(argv[argv.index("-ss") + 1])
+        if argv[argv.index("-ss") + 1] == "0.00":
+            Path(argv[-1]).write_bytes(b"frame")
+        return 0, b"", b""
+
+    monkeypatch.setattr(media, "run_low", _run)
+    dest = tmp_path / "p.jpg"
+    # A video shorter than the seek: ffmpeg exits 0 with no frame, then 0 s works.
+    assert await videos_api._extract_poster(tmp_path / "short.mp4", dest) == "ok"
+    assert seeks == ["10.00", "0.00"] and dest.read_bytes() == b"frame"
+
+    async def _no_stream(argv, **kw):
+        return 1, b"", b""
+
+    monkeypatch.setattr(media, "run_low", _no_stream)
+    assert await videos_api._extract_poster(tmp_path / "audio.mp4", tmp_path / "q.jpg") == "failed"
 
 
 # ─── Positions ──────────────────────────────────────────────────────────────

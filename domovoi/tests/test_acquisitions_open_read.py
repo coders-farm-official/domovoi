@@ -12,7 +12,7 @@ from sqlalchemy import text
 from domovoi import main as core_main
 from domovoi.acquisitions import redact_for_household
 from domovoi.db.session import session_scope
-from domovoi.tests.auth_testkit import bearer, install_fake_db, web_client
+from domovoi.tests.auth_testkit import HEADER, bearer, install_fake_db, web_client
 from domovoi.tests.conftest import requires_db
 
 pytestmark = [requires_db, pytest.mark.asyncio]
@@ -48,10 +48,13 @@ async def test_redaction_is_a_fixed_sentence() -> None:
 
 
 async def test_open_listings_hide_the_requester_and_raw_error(row, monkeypatch) -> None:
-    install_fake_db(monkeypatch, admin=True, sessions={"live"})
+    install_fake_db(monkeypatch, admin=True, sessions={"live"}, device_token="household")
     for client, path in ((_core(), "/v1/acquisitions"), (web_client(), "/api/acquisitions")):
         async with client as c:
-            open_row = _mine((await c.get(path)).json())
+            # A household read since security review round 7: nothing at
+            # all without a credential.
+            assert (await c.get(path)).status_code == 401
+            open_row = _mine((await c.get(path, headers={HEADER: "household"})).json())
             assert open_row["requested_by"] is None and open_row["origin_ref"] is None
             assert open_row["error"] == "The download failed."
             admin_row = _mine((await c.get(path, headers=bearer("live"))).json())

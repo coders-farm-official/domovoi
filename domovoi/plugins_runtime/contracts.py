@@ -648,6 +648,31 @@ def check_containers(
                 )
 
 
+def check_uninstall_hook(
+    manifest: PluginManifest, registered: bool, report: ContractReport
+) -> None:
+    """Check 9 (SDK 1.22) — ``ctx.on_uninstall`` against the manifest's
+    ``[uninstall] hook``. They go together: the core finds a DISABLED
+    plugin's hook through the manifest (it loads the plugin for cleanup
+    only when the manifest says there is one), and the uninstall confirm's
+    lines are allowed only with the hook. Either one without the other
+    would make the confirm, or the cleanup, depend on whether the plugin
+    happened to be enabled."""
+    declared = bool(manifest.uninstall and manifest.uninstall.hook)
+    if registered and not declared:
+        report.errors.append(
+            "register() called ctx.on_uninstall, but the manifest does not "
+            "declare [uninstall] hook = true (declare it: a disabled plugin's "
+            "cleanup is found through the manifest)"
+        )
+    elif declared and not registered:
+        report.errors.append(
+            "the manifest declares [uninstall] hook = true, but register() "
+            "never called ctx.on_uninstall (the uninstall confirm would "
+            "promise cleanup that never runs)"
+        )
+
+
 def run_contract_checks(
     *,
     slug: str,
@@ -666,6 +691,7 @@ def run_contract_checks(
     package_dir: Path | None = None,
     container_ids: list[str] | None = None,
     foreign_container_names: list[tuple[str, str]] | None = None,
+    uninstall_hook_registered: bool = False,
 ) -> ContractReport:
     """Run every §13.2 check; returns a report (caller raises
     :class:`ContractError` / sets ``load_error`` on ``errors``)."""
@@ -684,6 +710,7 @@ def run_contract_checks(
         slug, manifest, list(container_ids or []),
         list(foreign_container_names or []), report,
     )
+    check_uninstall_hook(manifest, uninstall_hook_registered, report)
     # The plugin's own declared corpus phrases must route to their owning
     # handler too — "canonical utterances this handler must win" (§2.2).
     own_corpus = [

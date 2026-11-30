@@ -340,7 +340,8 @@ internal val Fetched<*>.errorOrNull: String? get() = (this as? Fetched.Failed)?.
 
 /** Error-card text for a failed fetch — the rememberApi convention (ApiHooks.kt). */
 internal fun fetchErrorText(e: Throwable): String =
-    e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "request failed"
+    if (e is com.domovoi.app.net.ApiException) com.domovoi.app.net.loadErrorText(e)
+    else e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "request failed"
 
 private suspend fun <T> fetched(block: suspend () -> T): Fetched<T> =
     try {
@@ -411,25 +412,28 @@ internal class PersonDetailData(
 internal fun rememberPersonDetail(personId: Long, voiceSamples: Int = 0): PersonDetailData {
     val app = LocalApp.current
     val toast = LocalToast.current
-    var tick by remember(personId) { mutableIntStateOf(0) }
-    var sessions by remember(personId) { mutableStateOf<Fetched<List<PersonSession>>>(Fetched.Ok(emptyList())) }
-    var conversations by remember(personId) { mutableStateOf<Fetched<List<PersonTurn>>>(Fetched.Ok(emptyList())) }
-    var memories by remember(personId) { mutableStateOf<Fetched<List<PersonMemory>>>(Fetched.Ok(emptyList())) }
-    var favorites by remember(personId) { mutableStateOf<Fetched<List<PersonFavorite>>>(Fetched.Ok(emptyList())) }
-    var preferences by remember(personId) {
+    // Who the phone is, as Compose state: what was read for the person goes
+    // and is read again when it changes (net/PersonScope.kt).
+    val who = app.prefs.personScope.observed
+    var tick by remember(personId, who) { mutableIntStateOf(0) }
+    var sessions by remember(personId, who) { mutableStateOf<Fetched<List<PersonSession>>>(Fetched.Ok(emptyList())) }
+    var conversations by remember(personId, who) { mutableStateOf<Fetched<List<PersonTurn>>>(Fetched.Ok(emptyList())) }
+    var memories by remember(personId, who) { mutableStateOf<Fetched<List<PersonMemory>>>(Fetched.Ok(emptyList())) }
+    var favorites by remember(personId, who) { mutableStateOf<Fetched<List<PersonFavorite>>>(Fetched.Ok(emptyList())) }
+    var preferences by remember(personId, who) {
         mutableStateOf<Fetched<Map<String, JsonElement>>>(Fetched.Ok(emptyMap()))
     }
-    var loading by remember(personId) { mutableStateOf(true) }
-    var voiceRooms by remember(personId) { mutableStateOf<List<VoiceRoom>>(emptyList()) }
+    var loading by remember(personId, who) { mutableStateOf(true) }
+    var voiceRooms by remember(personId, who) { mutableStateOf<List<VoiceRoom>>(emptyList()) }
 
     // Its own effect so the other lists don't wait on it, re-read on every
     // refresh and when the person's sample count changes (a room just
     // learned them). Not part of the failure toast: see [loadVoiceRooms].
-    LaunchedEffect(personId, tick, voiceSamples) {
+    LaunchedEffect(personId, tick, voiceSamples, who) {
         loadVoiceRooms { app.api.get("/api/people/$personId/voice-rooms") }?.let { voiceRooms = it }
     }
 
-    LaunchedEffect(personId, tick) {
+    LaunchedEffect(personId, tick, who) {
         loading = true
         sessions = fetched {
             app.api.get("/api/people/$personId/sessions?limit=50").decode<List<PersonSession>>()

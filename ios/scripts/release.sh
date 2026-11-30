@@ -75,6 +75,24 @@ if [ -n "${SSH_CONNECTION:-}" ]; then
 logged-in session, so run it in a Terminal window at the Mac itself."
 fi
 
+# ---- no local binaries in a release ------------------------------------------
+#
+# Each of these swaps a vendored binary for whatever file the variable names,
+# with no checksum: ORT_POD_LOCAL_PATH and ORT_EXTENSIONS_POD_LOCAL_PATH in
+# ios/Vendor/onnxruntime-swift-package-manager/Package.swift, and
+# DOMOVOI_TOR_XCFRAMEWORK for the away chat's Tor framework. They exist for
+# trying a build of those libraries locally. A release is built from the
+# pinned, checksummed copies only, so the archive and the export below never
+# run with one set (R7-APP3-4).
+for override in ORT_POD_LOCAL_PATH ORT_EXTENSIONS_POD_LOCAL_PATH DOMOVOI_TOR_XCFRAMEWORK; do
+	if [ -n "${!override+set}" ]; then
+		die "$override is set in this shell. It replaces a library in the app with a local file,
+and a release is built only from the pinned, checksummed copies. Run
+'unset $override' (or open a new Terminal window) and start again."
+	fi
+done
+# ---- end of the local-binary check -------------------------------------------
+
 ios_dir="$(cd "$(dirname "$0")/.." && pwd)"
 repo_dir="$(cd "$ios_dir/.." && pwd)"
 spec="$ios_dir/project.yml"
@@ -122,6 +140,15 @@ if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
 first: a release is built from a commit and nothing else."
 fi
 commit="$(git rev-parse --short=12 HEAD)"
+
+# ---- the published Tor ------------------------------------------------------
+#
+# DOMOVOI_TOR_XCFRAMEWORK points Vendor/domovoi-tor at a local Tor build that
+# no checksum checks: never in a release. The archive's own build phase
+# refuses it too, and hashes the libdomovoi_tor.a it linked against
+# Vendor/domovoi-tor/SHA256SUMS (scripts/check-tor-binary.sh).
+CONFIGURATION=Release DOMOVOI_TOR_CHECK_ENV_ONLY=1 "$ios_dir/scripts/check-tor-binary.sh" \
+	|| die "unset DOMOVOI_TOR_XCFRAMEWORK: a release links only the published Tor build."
 
 # ---- the version: the iPhone's own -------------------------------------------
 version="$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*/\1/p' "$spec" | head -n 1)"

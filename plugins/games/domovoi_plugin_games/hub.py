@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import OrderedDict
 import hmac
 import itertools
 import logging
@@ -60,6 +61,11 @@ ROOMS_MAX = 200                  # tables the hub holds in all (R7-PLG-1)
 MAIL_TABLES_PER_PLAYER = 8       # by-mail tables one player may host
 MAIL_TABLES_PER_SOURCE = 16      # ... and one device (its address) may open
 CODE_TRIES = 64                  # room codes tried before giving up
+TICK_FAILS_MAX = 5               # a table whose tick fails this many times in a row is closed
+PIC_REF_MIN = 8 * 1024           # a picture (data URL) this long or longer goes to a page once, then by reference
+PIC_IDS_MAX = 512                # pictures the hub remembers an id for
+PIC_IDS_BYTES = 32 * 1024 * 1024  # ... and at most this much of them in all (the oldest go first)
+CONN_PICS_MAX = 64               # pictures a page is assumed to still hold (the page keeps 128)
 OUTBOX_MAX = 1024                # messages waiting for one slow connection before it is closed
 KEY_MIN, KEY_MAX = 16, 128       # a player key's length
 KEY_RE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
@@ -150,6 +156,7 @@ class Conn:
     player: str | None = None
     source: str | None = None                     # the device's address (per-device caps)
     dead: bool = False                            # its outbox filled: the socket is closed
+    sent_pics: "OrderedDict[str, None]" = field(default_factory=lambda: OrderedDict())  # picture ids this page holds
 
     def put(self, msg: dict) -> None:
         """Queue a message; a client too slow to take them is cut off
@@ -195,6 +202,8 @@ class Room:
     resigned: set = field(default_factory=set)    # by mail: players who got up (a computer plays their seat)
     last_change_wall: float = 0.0                 # wall clock, for by-mail timers
     source: str | None = None                     # the device that opened it (per-device caps)
+    tick_fails: int = 0                           # ticks failed in a row (TICK_FAILS_MAX closes it)
+    pushed_state: str = "lobby"                   # the state the views were last pushed in
 
     @property
     def state(self) -> str:
@@ -266,6 +275,16 @@ class Hub:
         self.rooms: dict[str, Room] = {}
         self.seat_of: dict[str, str] = {}      # player id → room code ("@house|code": a friend's table)
         self.keys: dict[str, str] = {}         # our player id → hash of their key (R7-PLG-4)
+        self._pic_ids: "OrderedDict[str, str]" = OrderedDict()   # picture data URL → its id (newest last)
+        self._pic_bytes = 0                                      # total length of the URLs held there
+        self._pic_next = itertools.count(1)
+        # Picture ids are "<this start>-<n>": a page that outlived a server
+        # restart can't match an id from before it to a different picture.
+        self._pic_epoch = secrets_token()[:8]
+        # By-mail tables put aside after failing (their saved rows are kept):
+        # code → {"host", "source"}; they still count toward the table limits
+        # and their codes aren't handed out again until a restart reloads them.
+        self.paused: dict[str, dict] = {}
         self._ids = itertools.count(1)
         self.link: Any = None                  # Play Online (link/link.py), when Friend Houses is there
 
@@ -325,7 +344,63 @@ class Hub:
     def send_local(self, player: str, msg: dict) -> None:
         for c in self.conns.values():
             if c.player == player:
-                c.put(msg)
+                self._out(c, msg)
+
+    def _out(self, conn: Conn, msg: dict) -> None:
+        """Queue a message for one page. A view's pictures (big data URLs,
+        a drawing game's) go to each page ONCE: after that the view carries
+        ``{"$pic": id}`` in their place and the page fills it in from what it
+        kept (games.jsx). A move that changes one thing no longer re-sends
+        every picture to every seat."""
+        if msg.get("t") == "view":
+            pics: dict[str, str] = {}
+            view = self._pic_refs(conn, msg.get("view"), pics, 0)
+            msg = {**msg, "view": view}
+            if pics:
+                msg["pics"] = pics
+        conn.put(msg)
+
+    @staticmethod
+    def not_delivered(conn: Conn, msg: dict) -> None:
+        """A queued message never reached the page (the socket dropped it
+        as too big): the pictures it carried aren't there, so the next view
+        that needs them sends them again."""
+        for pid in msg.get("pics") or {}:
+            conn.sent_pics.pop(pid, None)
+
+    def _pic_id(self, url: str) -> str:
+        pid = self._pic_ids.get(url)
+        if pid is None:
+            pid = f"{self._pic_epoch}-{next(self._pic_next)}"   # never reused, so a page's copy is never wrong
+            self._pic_ids[url] = pid
+            self._pic_bytes += len(url)
+            while len(self._pic_ids) > 1 and (len(self._pic_ids) > PIC_IDS_MAX or self._pic_bytes > PIC_IDS_BYTES):
+                old, _ = self._pic_ids.popitem(last=False)
+                self._pic_bytes -= len(old)
+        else:
+            self._pic_ids.move_to_end(url)
+        return pid
+
+    def _pic_refs(self, conn: Conn, value: Any, pics: dict, depth: int) -> Any:
+        if depth > 12:
+            return value
+        if isinstance(value, str):
+            if len(value) < PIC_REF_MIN or not value.startswith("data:image/"):
+                return value
+            pid = self._pic_id(value)
+            if pid in conn.sent_pics:
+                conn.sent_pics.move_to_end(pid)
+            else:
+                pics[pid] = value
+                conn.sent_pics[pid] = None
+                while len(conn.sent_pics) > CONN_PICS_MAX:
+                    conn.sent_pics.popitem(last=False)
+            return {"$pic": pid}
+        if isinstance(value, dict):
+            return {k: self._pic_refs(conn, v, pics, depth + 1) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._pic_refs(conn, v, pics, depth + 1) for v in value]
+        return value
 
     def _broadcast(self, msg: dict) -> None:
         for c in self.conns.values():
@@ -429,6 +504,10 @@ class Hub:
         profile = clean_profile(msg.get("profile"))
         if conn.player and conn.player != profile.id:
             raise GameError("this connection already has a player")
+        if conn.player:
+            # A page says hello once per connection; a second one would only
+            # make the hub send the room and every view again.
+            raise GameError("you've already said hello on this connection")
         key = clean_key(msg.get("key"))
         minted = None
         bound = self.keys.get(profile.id)
@@ -463,7 +542,7 @@ class Hub:
             room.idle_since = None
             self._push_room(room)
             if room.session is not None:
-                self._reply(conn, {"t": "view", "view": room.session.view(profile.id)})
+                self._out(conn, {"t": "view", "view": room.session.view(profile.id)})
 
     def _holds_key(self, pid: str) -> bool:
         """Is anyone still this player: connected, or sitting at a table
@@ -484,7 +563,7 @@ class Hub:
     def _new_code(self) -> str:
         for _ in range(CODE_TRIES):
             code = "".join(self.rng.choice(CODE_ALPHABET) for _ in range(4))
-            if code not in self.rooms:
+            if code not in self.rooms and code not in self.paused:   # a paused table's row still has its code
                 return code
         raise GameError("there are too many tables right now; try again later")
 
@@ -529,17 +608,18 @@ class Hub:
         # A live table the player sits at is left by the create: it doesn't count.
         here = self.seat_of.get(pid, "")
         leaving = 1 if here in self.rooms and self.rooms[here].mode == "live" else 0
-        if len(self.rooms) - leaving >= ROOMS_MAX:
+        if len(self.rooms) + len(self.paused) - leaving >= ROOMS_MAX:
             raise GameError("there are too many tables right now; try again later")
         if mode != "mail":
             return
-        mine = [r for r in self.rooms.values()
+        mine = [(r.host, r.source) for r in self.rooms.values()
                 if r.mode == "mail" and r.state != "finished" and pid not in r.resigned
                 and (r.host == pid or (source is not None and r.source == source))]
-        if sum(1 for r in mine if r.host == pid) >= MAIL_TABLES_PER_PLAYER:
+        mine += [(p["host"], p["source"]) for p in self.paused.values()]       # paused tables still count
+        if sum(1 for host, _ in mine if host == pid) >= MAIL_TABLES_PER_PLAYER:
             raise GameError(f"you already have {MAIL_TABLES_PER_PLAYER} by-mail tables going; "
                             "finish or leave one first")
-        if source is not None and sum(1 for r in mine if r.source == source) >= MAIL_TABLES_PER_SOURCE:
+        if source is not None and sum(1 for _, src in mine if src == source) >= MAIL_TABLES_PER_SOURCE:
             raise GameError("this device already has a lot of by-mail tables going; "
                             "finish or leave one first")
 
@@ -758,6 +838,16 @@ class Hub:
                 self.profiles.pop(s, None)
         self.rooms.pop(room.code, None)
 
+    def _unload_room(self, room: Room) -> None:
+        """Take a table out of memory only: no goodbye to friend houses and
+        its saved row (a by-mail table's) is kept."""
+        for s in room.seats:
+            if self.seat_of.get(s) == room.code:
+                self.seat_of.pop(s, None)
+            if _is_remote(s) and not self._seated_elsewhere(s, room):
+                self.profiles.pop(s, None)
+        self.rooms.pop(room.code, None)
+
     def _seated_elsewhere(self, pid: str, room: Room) -> bool:
         return any(pid in r.seats for r in self.rooms.values() if r is not room)
 
@@ -933,6 +1023,7 @@ class Hub:
             return
         room.last_change = self.clock()
         room.last_change_wall = self.wall()
+        room.pushed_state = room.state
         for s in room.seats:
             self._send(s, {"t": "view", "view": room.session.view(s)}, room)
 
@@ -948,39 +1039,94 @@ class Hub:
         return min(idle, 1.0 / fastest) if fastest else idle
 
     def tick(self) -> None:
+        """One pass over every table. Each table (and the link) has its own
+        guard: one that raises (a game's bug, or a friend's move that makes
+        its view fail) is logged and skipped, and the rest still tick."""
         now = self.clock()
         if self.link is not None:
-            self.link.tick()
+            try:
+                self.link.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("games: the Play Online tick failed")
         for room in list(self.rooms.values()):
-            tick = getattr(room.session, "tick", None)
-            if tick and room.state == "playing" and tick(now):
-                self._log(room, ["tick"])
-                self._push_views(room)
-                self._after_move(room)
-            self._turn_timer(room, now)
-            if room.mode == "mail":
-                # By mail nobody needs to be connected; a finished table
-                # stays a few days to look back at. One nobody started
-                # within an invite's life goes away (R7-PLG-1), unless
-                # someone is looking at it right now.
-                quiet = self.wall() - room.last_change_wall
-                if room.state == "finished" and quiet > FINISHED_KEEP_SEC:
-                    self._close_room(room)
-                    self._broadcast_rooms()
-                elif (room.state == "lobby" and room.dealing is None and quiet > MAIL_LOBBY_SEC
-                      and not any(self.seat_of.get(s) == room.code and self._connected(s)
-                                  for s in room.seats if not _is_remote(s))):
-                    self._close_room(room)
-                    self._broadcast_rooms()
-                continue
-            if any(self._connected(s) for s in room.seats if not _is_remote(s)):
-                room.idle_since = None
-            elif room.idle_since is None:
-                room.idle_since = now
-            elif now - room.idle_since > ROOM_IDLE_SEC:
-                for s in room.seats:
-                    if not _is_remote(s) and not self._connected(s):
-                        self.profiles.pop(s, None)
+            try:
+                self._tick_room(room, now)
+                room.tick_fails = 0
+            except Exception:  # noqa: BLE001
+                self._tick_failed(room)
+        self._forget_keys()
+
+    def _tick_failed(self, room: Room) -> None:
+        """A table's tick raised. The first failure in a row is logged in
+        full; after TICK_FAILS_MAX in a row the table is closed and its
+        players told, so a table that can never tick again (a game's bug,
+        or a view a friend's move broke) doesn't fill the log for its life."""
+        room.tick_fails += 1
+        if room.tick_fails == 1:
+            log.exception("games: a table (%s) failed its tick", room.code)
+        if room.tick_fails < TICK_FAILS_MAX or room.code not in self.rooms:
+            return
+        here = [s for s in room.seats if not _is_remote(s)]
+        focused = [s for s in here if self.seat_of.get(s) == room.code]
+        if room.mode == "mail":
+            # A by-mail game may be weeks of play: it is only put aside. Its
+            # saved row stays, so a restart with a fixed game brings it back.
+            log.warning("games: pausing by-mail table %s: its tick failed %d times in a row",
+                        room.code, room.tick_fails)
+            self._unload_room(room)
+            self.paused[room.code] = {"host": room.host, "source": room.source}
+            message = f"This {room.game.name} game hit a problem and is paused until Domovoi is updated"
+        else:
+            log.warning("games: closing table %s: its tick failed %d times in a row", room.code, room.tick_fails)
+            try:
+                self._close_room(room)
+            except Exception:  # noqa: BLE001
+                log.exception("games: closing table %s failed", room.code)
+                self._unload_room(room)
+            message = f"the {room.game.name} table stopped working and was closed"
+        for pid in here:
+            self.send_local(pid, {"t": "error", "message": message})
+        for pid in focused:
+            self.send_local(pid, {"t": "left"})
+        self.push_tables(here)
+        self._broadcast_rooms()
+
+    def _tick_room(self, room: Room, now: float) -> None:
+        if room.code not in self.rooms:
+            return                           # closed earlier in this pass
+        tick = getattr(room.session, "tick", None)
+        if tick and room.state == "playing" and tick(now):
+            self._log(room, ["tick"])
+            self._push_views(room)
+            self._after_move(room)
+        elif room.state == "finished" and room.pushed_state == "playing":
+            # The game finished itself between ticks (its own thread, say):
+            # the hub stopped ticking it, so push the final views once here.
+            self._push_views(room)
+            self._after_move(room)
+        self._turn_timer(room, now)
+        if room.mode == "mail":
+            # By mail nobody needs to be connected; a finished table
+            # stays a few days to look back at. One nobody started
+            # within an invite's life goes away (R7-PLG-1), unless
+            # someone is looking at it right now.
+            quiet = self.wall() - room.last_change_wall
+            if room.state == "finished" and quiet > FINISHED_KEEP_SEC:
                 self._close_room(room)
                 self._broadcast_rooms()
-        self._forget_keys()
+            elif (room.state == "lobby" and room.dealing is None and quiet > MAIL_LOBBY_SEC
+                  and not any(self.seat_of.get(s) == room.code and self._connected(s)
+                              for s in room.seats if not _is_remote(s))):
+                self._close_room(room)
+                self._broadcast_rooms()
+            return
+        if any(self._connected(s) for s in room.seats if not _is_remote(s)):
+            room.idle_since = None
+        elif room.idle_since is None:
+            room.idle_since = now
+        elif now - room.idle_since > ROOM_IDLE_SEC:
+            for s in room.seats:
+                if not _is_remote(s) and not self._connected(s):
+                    self.profiles.pop(s, None)
+            self._close_room(room)
+            self._broadcast_rooms()

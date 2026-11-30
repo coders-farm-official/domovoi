@@ -70,6 +70,9 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 harness_parse_args "$@"
 SCRIPT=$(cd "$HERE/.." && pwd)/provision.sh
 REAL_REPO=$(cd "$HERE/../../.." && pwd)
+# The fixture checkout's Postgres pin (its compose file), as the shim's
+# `compose config --images` prints it.
+FIXTURE_PG_IMAGE="postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d"
 WORK=$(mktemp -d)
 KEEP_WORK=${KEEP_WORK:-0}
 cleanup() { if [ "$KEEP_WORK" = 1 ]; then echo "work dir kept: $WORK"; else rm -rf "$WORK"; fi; }
@@ -210,8 +213,10 @@ build_origin() {
     -e "s/^python_sha256=.*/python_sha256=$(sha256sum "$WORK/pbs.tar.gz" | cut -d' ' -f1)/" \
     "$WORK/manifest.kit" >"$o/scripts/linux/provision-manifest.conf"
   cp "$REAL_REPO"/scripts/linux/units/*.service "$REAL_REPO"/scripts/linux/units/*.timer \
+    "$REAL_REPO"/scripts/linux/units/*.path \
     "$REAL_REPO/scripts/linux/units/journald-domovoi.conf" "$o/scripts/linux/units/"
   cp "$REAL_REPO/scripts/linux/cache-trim.py" "$o/scripts/linux/cache-trim.py"
+  cp "$REAL_REPO/scripts/linux/ollama-parallel.py" "$o/scripts/linux/ollama-parallel.py"
   cp "$REAL_REPO/scripts/linux/fh-firewall.sh" "$o/scripts/linux/fh-firewall.sh"
   # The real helpers: provision.sh runs them from the checkout, under the
   # same harness root.
@@ -267,8 +272,10 @@ LOCK
   printf '[project]\nname = "domovoi"\n' >"$o/pyproject.toml"
   printf 'FROM debian:bookworm-slim\n' >"$o/domovoi/Dockerfile.mpd"
   # The search helper's entry as it is since 2026-10-22 (read-only); the
-  # owner_* cases make an older checkout's.
-  printf 'services:\n  searxng:\n    volumes:\n      - ./searxng:/etc/searxng:ro\n' >"$o/domovoi/docker-compose.yml"
+  # owner_* cases make an older checkout's. The Postgres pin is what the
+  # half-made volume check reads the volume with.
+  printf 'services:\n  postgres:\n    image: %s\n  searxng:\n    volumes:\n      - ./searxng:/etc/searxng:ro\n' \
+    "$FIXTURE_PG_IMAGE" >"$o/domovoi/docker-compose.yml"
   printf 'OLLAMA_URL=http://localhost:11434\nWHISPER_MODEL=large-v3\nMPD_HTTP_BASE=auto\n# MUSIC_DIR=\n' >"$o/domovoi/.env.example"
   git -C "$o" add -A && git -C "$o" commit -q -m "fixture A"
   FIXTURE_A=$(git -C "$o" rev-parse HEAD)
@@ -360,6 +367,19 @@ make_kit() {
   fi
   rm -rf "$src" "$dir"
   mkdir -p "$src"
+  # The release's signed manifest for the kit's target, signed with the
+  # harness's throwaway release key (run_prov hands provision.sh its public
+  # half); "unsigned": with another key.
+  local rel=$WORK/kit-release m=DomovoiSetup.manifest.json ns=domovoi-windows-setup-manifest kind=domovoi-windows-setup
+  if [[ $opts == *" mac "* ]]; then m=DomovoiSetup-mac.manifest.json ns=domovoi-mac-setup-manifest kind=domovoi-mac-setup; fi
+  rm -rf "$rel" && mkdir -p "$rel"
+  [ -f "$WORK/release-key" ] || ssh-keygen -q -t ed25519 -N '' -C release -f "$WORK/release-key" >/dev/null
+  [ -f "$WORK/stranger-key" ] || ssh-keygen -q -t ed25519 -N '' -C stranger -f "$WORK/stranger-key" >/dev/null
+  printf '{\n  "commit": "%s",\n  "kind": "%s",\n  "schema": 1,\n  "tag": "v9.9.9",\n  "version": "9.9.9"\n}\n' \
+    "$FIXTURE_A" "$kind" >"$rel/$m"
+  local signer=$WORK/release-key
+  [[ $opts != *" unsigned "* ]] || signer=$WORK/stranger-key
+  ssh-keygen -q -Y sign -f "$signer" -n "$ns" "$rel/$m" >/dev/null 2>&1
   "$JSON_PY" - "$REAL_REPO" "$dir" "$WORK" "$FIXTURE_A" "$opts" "$OLLAMA_CONTENT" "$WHISPER_CONTENT" \
     "$PIPER_CONTENT" "$SPEAKER_CONTENT" "$ORIGIN/scripts/linux/provision-manifest.conf" <<'PY'
 import sys
@@ -388,8 +408,15 @@ c = [
               [Source("images/postgres.tar", b"postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d\n")]),
     Component("container-image", "flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949", "x", "Apache-2.0",
               [Source("images/flyway.tar", b"flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949\n")]),
-    Component("container-image", "domovoi-mpd:latest", "x", "LicenseRef-distro-archive",
-              [Source("images/domovoi-mpd_latest.tar", b"domovoi-mpd:latest\n")]),
+    *([Component("container-image", "domovoi-wake-trainer:latest", "x", "LicenseRef-distro-archive",
+                 [Source("images/domovoi-wake-trainer_latest.tar", b"domovoi-wake-trainer:latest\n")])]
+      if " evil-mpd-name " in opts else
+      [Component("container-image", "domovoi-mpd:latest", "x", "LicenseRef-distro-archive",
+                 [Source("images/domovoi-mpd_latest.tar",
+                         b"domovoi-mpd:latest\n" + (b"domovoi-tor:latest\n" if " evil-mpd " in opts else b""))])]),
+    Component("release", "Domovoi Setup", "9.9.9", "MIT",
+              [Source("release/" + p.name, p) for p in sorted((work / "kit-release").iterdir())],
+              pinned_by="the release's signed manifest"),
     Component("whisper-model", "small.en", "x", "MIT", [
         Source("speech/whisper-small.en/model.bin", whisper.encode()),
         Source("speech/whisper-small.en/config.json", b"{}")]),
@@ -1145,6 +1172,18 @@ if [ "${1-}" = -I ] && [ "${2-}" = -c ] && [[ ${3-} == "#provision:kit"* ]]; the
   echo "python3 kit ${4-}" >>"$SHIM_STATE/calls.log"
   exec "$SHIM_REAL_PYTHON" "$@"
 fi
+# kit_load_image's archive-name check stands in for the snippet over a fake
+# save file (a reference a line, as docker load reads it): each, its digest
+# dropped, must be the expected name; the others are printed.
+if [ "${1-}" = -I ] && [ "${2-}" = -c ] && [[ ${3-} == "# domovoi:archive-names"* ]]; then
+  echo "python3 archive-names $4 $5" >>"$SHIM_STATE/calls.log"
+  bad=0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    [ "${r%@*}" = "$5" ] || { echo "$r"; bad=1; }
+  done <"$4"
+  exit "$bad"
+fi
 if [ "${1-}" = -I ] && [ "${2-}" = -c ] && [[ ${3-} == "# domovoi:checkout-owner"* ]]; then
   echo "python3 checkout-owner $4 $5 $6 $7" >>"$SHIM_STATE/calls.log"
   tracked=$(tr '\0' '\n')
@@ -1372,12 +1411,32 @@ new_case() {
 # options every case needs. Its stdin is /dev/null, so it never asks the AI
 # question (not even when the harness runs in a terminal); PROV_TTY=1 has
 # it take stdin for a terminal, and PROV_STDIN names a file to read it from.
+#
+# The fixture origin has no stable branch, and a run that asks for stable
+# (the default --ref, and the default --track-branch for a tag or SHA)
+# stops there. So against the fixture origin, without a --repo-url or
+# --offline-kit of the case's own, it asks for main by name: --ref main
+# unless the case gives a --ref, --track-branch main unless it gives a
+# --track-branch. PROV_DEFAULT_REF=0 leaves both out, for the cases about
+# the defaults themselves.
 run_prov() {
+  local a def=() ref=1 track=1
   RC=0
   : >"$STATE/calls.log"
+  for a in "$@"; do
+    case $a in
+      --ref | --ref=*) ref=0 ;;
+      --track-branch | --track-branch=*) track=0 ;;
+      --repo-url | --repo-url=* | --offline-kit | --offline-kit=*) ref=0 track=0 ;;
+    esac
+  done
+  [ "${PROV_DEFAULT_REF:-1}" = 1 ] || ref=0 track=0
+  [ "$ref" = 0 ] || def+=(--ref main)
+  [ "$track" = 0 ] || def+=(--track-branch main)
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$WORK/release-key.pub" 2>/dev/null)" \
     ${PROV_TTY:+DOMOVOI_PROVISION_TEST_TTY=1} \
-    bash "$SCRIPT" --repo-url "$ORIGIN" --checkout-dir "$CHECKOUT" "$@" <"${PROV_STDIN:-/dev/null}" >"$CASE/output.log" 2>&1 || RC=$?
+    bash "$SCRIPT" --repo-url "$ORIGIN" --checkout-dir "$CHECKOUT" ${def[@]+"${def[@]}"} "$@" <"${PROV_STDIN:-/dev/null}" >"$CASE/output.log" 2>&1 || RC=$?
   grep '^@@DOMOVOI ' "$CASE/output.log" | sed 's/^@@DOMOVOI //' >"$CASE/progress.jsonl" || true
 }
 # No --timezone: on WSL the zone follows Windows (owner decision
@@ -1627,11 +1686,11 @@ case_full_run_wsl() {
   check "result ok" eq "$(final_field result)" '"ok"'
   check "restart required (wsl.conf changed)" eq "$(final_field restart_required)" true
   check "100% at the end" eq "$(final_field percent)" 100
-  # The fixture origin is a repository before its first release: no stable
-  # branch, so the install follows main and says so.
-  check "two warnings" eq "$(final_field warnings)" 2
-  check "one: signed updates not enforced" said "signed updates are not enforced"
-  check "the other: no release on stable yet" said "has no stable branch yet (no release has been published)"
+  # The fixture origin has no stable branch, so run_prov asks for main by
+  # name: no fallback, no warning about one.
+  check "one warning" eq "$(final_field warnings)" 1
+  check "signed updates not enforced" said "signed updates are not enforced"
+  check "no fallback to main" not_said "no stable branch"
   # GPU: what Ollama found at its last start, for the installer to show.
   check "both GPUs in the final line" grep -qF '"gpu":["NVIDIA GeForce RTX 4070 Ti SUPER","NVIDIA GeForce RTX 4070 Ti SUPER"]' "$CASE/progress.jsonl"
   check "and in result.json" grep -qF '"gpu":["NVIDIA GeForce RTX 4070 Ti SUPER","NVIDIA GeForce RTX 4070 Ti SUPER"]' "$ROOT/var/lib/domovoi-provision/result.json"
@@ -1765,7 +1824,12 @@ case_full_run_wsl() {
   check "no phone-app warning" not_said "The phone app couldn't be downloaded"
   # images, search helper
   check "database images pulled as compose pins them" called "docker compose pull postgres flyway"
-  check "MPD image built as the core does" called " -t domovoi-mpd:latest -f $CHECKOUT/domovoi/Dockerfile.mpd $CHECKOUT/domovoi"
+  # From root's verified copy of the commit, never the working tree
+  # (security review round 7, MAINREV P2).
+  local mpd_ctx; mpd_ctx="$ROOT/run/domovoi-provision/$(git -C "$CHECKOUT" rev-parse HEAD)/domovoi"
+  check "MPD image built from the verified copy" called " -t domovoi-mpd:latest -f $mpd_ctx/Dockerfile.mpd $mpd_ctx"
+  check "not from the working tree" not_called "-f $CHECKOUT/domovoi/Dockerfile.mpd"
+  check "its record says so" has_line "$ROOT/var/lib/domovoi-provision/mpd-image.json" '  "input": "verified-copy",'
   check "with its progress, and an iidfile" called "docker build --progress=plain --iidfile "
   check "the build's progress in the log" said "load build definition from Dockerfile.mpd (shim)"
   check "search helper up (always)" called "docker compose up -d --no-deps searxng"
@@ -2251,7 +2315,7 @@ case_phone_app_failure_is_not_fatal() {
   check "its summary says why, plainly" grep -qF '"step":"phone-app","index":16,"total":24,"state":"done","percent":' "$CASE/progress.jsonl"
   check "in these words" grep -qF "\"message\":\"The phone app couldn't be downloaded: this server needs the internet once, at some point, to put it here (or upload it in Settings)\"" "$CASE/progress.jsonl"
   check "a warning, with fetch's own word" said "WARNING: The phone app couldn't be downloaded: this server needs the internet once, at some point, to put it here (or upload it in Settings) (2 of 2 app files failed"
-  check "counted with the warnings" eq "$(final_field warnings)" 3
+  check "counted with the warnings" eq "$(final_field warnings)" 2
   check "the end of the install repeats it" eq "$(grep -v '^@@DOMOVOI ' "$CASE/output.log" | grep -cF "The phone app couldn't be downloaded")" 2
   check "the second time in the finish step" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The phone app couldn't be downloaded: this server needs the internet once")" 1
   check "phone_app false in the final line" eq "$(final_field phone_app)" false
@@ -2352,7 +2416,7 @@ case_vision_digest_mismatch_installs_without_it() {
   check "warned, with the digests" said "WARNING: $vision has digest 111111111111 after the pull, the manifest pins $(fixture_pin tier_standard_vision_digest | cut -c1-12)"
   check "says chat can't read pictures" said "chat can't read pictures"
   check "says where to add it" said "Settings, Models"
-  check "one warning more" eq "$(final_field warnings)" 3
+  check "one warning more" eq "$(final_field warnings)" 2
   check "the step's message leaves it out"     grep -q '"step":"models".*"state":"done".*not the vision model' "$CASE/progress.jsonl"
   check ".env names it all the same" has_line "$CHECKOUT/domovoi/.env" "OLLAMA_VISION_MODEL=$vision"
   check "the core started" eq "$(state_of start)" done
@@ -3198,7 +3262,7 @@ case_debian_13_bare_metal() {
   check "result ok" eq "$(final_field result)" '"ok"'
   check "said what it is" said "Debian GNU/Linux 13 (trixie), "
   check "no warning about the system" not_said "made for 26.04"
-  check "the same system packages" called "install -y python3 python3-venv python3-dev build-essential pkg-config libasound2-dev git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools zstd ca-certificates curl gnupg tzdata sudo"
+  check "the same system packages" called "install -y python3 python3-venv python3-dev build-essential pkg-config libasound2-dev git ffmpeg mpg123 libchromaprint-tools xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools zstd ca-certificates curl gnupg tzdata sudo openssh-client"
   # Docker
   check "Docker's key from its Debian repository" called "curl https://download.docker.com/linux/debian/gpg"
   check "nothing from its Ubuntu one" not_called "download.docker.com/linux/ubuntu"
@@ -3354,9 +3418,9 @@ case_wsl_zone_follows_windows() {
   run_prov --internet always --skip-models --timezone America/New_York
   check "exit 0" eq "$RC" 0
   check "warned that --timezone is ignored" said "--timezone America/New_York is ignored on WSL"
-  # With signed updates not enforced, and no stable branch yet (the fixture
-  # origin has had no release).
-  check "counted" eq "$(final_field warnings)" 3
+  # With signed updates not enforced (the fixture origin's main is asked
+  # for by name, so no fallback warning).
+  check "counted" eq "$(final_field warnings)" 2
   check "no zone set" not_called "timedatectl"
   check "/etc/localtime as WSL left it" eq "$(cat "$ROOT/etc/localtime.harness-link")" /usr/share/zoneinfo/Etc/UTC
   check "/etc/timezone as WSL left it" eq "$(cat "$ROOT/etc/timezone")" Etc/UTC
@@ -3586,6 +3650,63 @@ case_fh_firewall_opt_out() {
   end_case
 }
 
+# Ollama's answers-at-once helper (1.5.0): the ollama step installs root's
+# copy of the helper, its service and path unit, the state folder and the
+# service user's request folder, and enables the path unit, once; an
+# edited copy is put back; DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves it alone.
+case_ollama_parallel_installed() {
+  new_case ollama_parallel_installed
+  local lib=$ROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "the script is the commit's" cmp -s "$lib" "$REAL_REPO/scripts/linux/ollama-parallel.py"
+  check "the service unit" cmp -s "$ROOT/etc/systemd/system/domovoi-ollama-parallel.service" "$REAL_REPO/scripts/linux/units/domovoi-ollama-parallel.service"
+  check "the path unit" cmp -s "$ROOT/etc/systemd/system/domovoi-ollama-parallel.path" "$REAL_REPO/scripts/linux/units/domovoi-ollama-parallel.path"
+  check "the request folder" test -d "$ROOT/var/lib/domovoi-ollama-parallel/request"
+  check "given to the service user" called "chown domovoi: $ROOT/var/lib/domovoi-ollama-parallel/request"
+  check "the path unit enabled" called "systemctl enable --now domovoi-ollama-parallel.path"
+  check "said so" said "installed the answers-at-once helper"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "second run: ollama skipped" eq "$(state_of ollama)" skip
+  printf 'print("edited")\n' >"$lib"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "an edited copy: ollama ran again" eq "$(state_of ollama)" done
+  check "and put it back" cmp -s "$lib" "$REAL_REPO/scripts/linux/ollama-parallel.py"
+  end_case
+}
+
+# Once the core has decided (the helper's state names a number), a re-run
+# keeps the unit's number instead of working it out again.
+case_ollama_parallel_owned_by_the_core() {
+  new_case ollama_parallel_owned_by_the_core
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  local unit=$ROOT/etc/systemd/system/ollama.service
+  awk '/^Environment=OLLAMA_NUM_PARALLEL=/ { next } { print } /^ExecStart=\/usr\/local\/bin\/ollama serve$/ { print "Environment=OLLAMA_NUM_PARALLEL=3" }' \
+    "$unit" >"$CASE/unit" && cp "$CASE/unit" "$unit"
+  mkdir -p "$ROOT/var/lib/domovoi-ollama-parallel"
+  printf '{\n "applied": 3,\n "at": "2026-11-30T00:00:00Z",\n "error": null,\n "requested": 3,\n "restarted": true\n}\n' \
+    >"$ROOT/var/lib/domovoi-ollama-parallel/applied.json"
+  : >"$STATE/calls.log"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0 again" eq "$RC" 0
+  check "the core's 3 kept" grep -qx 'Environment=OLLAMA_NUM_PARALLEL=3' "$unit"
+  check "Ollama not restarted for it" not_called "systemctl restart ollama.service"
+  end_case
+}
+
+case_ollama_parallel_opt_out() {
+  new_case ollama_parallel_opt_out
+  mkdir -p "$ROOT/etc/default"
+  printf 'DOMOVOI_MANAGE_OLLAMA_PARALLEL=0\n' >"$ROOT/etc/default/domovoi-update"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "exit 0" eq "$RC" 0
+  check "no script" absent "$ROOT/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py"
+  check "no path unit" not_called "domovoi-ollama-parallel.path"
+  check "says why" said "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"
+  end_case
+}
+
 case_cache_trim_opt_out() {
   new_case cache_trim_opt_out
   mkdir -p "$ROOT/etc/default"
@@ -3705,7 +3826,31 @@ case_a_half_made_database_volume_is_made_again() {
   check "the volume removed" called "docker volume rm domovoi-pgdata"
   check "after the container" before "docker rm -f domovoi-postgres" "docker volume rm domovoi-pgdata"
   check "before the database starts" before "docker volume rm domovoi-pgdata" "systemctl start domovoi-db.service"
-  check "read with the container's image, no network, read-only" called "docker run --rm --network none --entrypoint sh -v domovoi-pgdata:/pgdata:ro sha256:0000pgimage"
+  # The verified copy's Postgres pin, never the container's image (the shim
+  # says it runs sha256:0000pgimage), and locked down (MAINREV P1).
+  check "read with the pinned image, locked down" called "docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 999:999 --entrypoint sh -v domovoi-pgdata:/pgdata:ro $FIXTURE_PG_IMAGE"
+  check "not the container's image" not_called "sha256:0000pgimage -c"
+  end_case
+}
+
+# MAINREV P1: the working tree's compose file is the service user's; a
+# Postgres pin edited there (or a tag without a digest) is never what the
+# volume is read with: the verified copy's pin is.
+case_a_half_made_check_ignores_the_working_tree_s_postgres_image() {
+  new_case a_half_made_check_ignores_the_working_tree_s_postgres_image
+  run_prov "${wsl_args[@]}" --skip-models
+  check "first run exit 0" eq "$RC" 0
+  # domovoi-db down, its volume half made, and the working tree's compose
+  # file naming another image.
+  rm -f "$STATE/active/domovoi-db.service"
+  echo 'exited|unhealthy|1|1' >"$STATE/pg-state"
+  printf '%s\n' "Skipping initialization" >"$STATE/pg-logs"
+  printf '%s\n' 1 4 5 "tablespaces 0" >"$STATE/pg-volume"
+  sed -i 's#^    image: postgres:.*#    image: evil/postgres:latest#' "$CHECKOUT/domovoi/docker-compose.yml"
+  check "the working tree names another image" grep -q 'evil/postgres' "$CHECKOUT/domovoi/docker-compose.yml"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "read with the committed pin" called "-v domovoi-pgdata:/pgdata:ro $FIXTURE_PG_IMAGE -c"
+  check "never the edited one" not_called "evil/postgres"
   end_case
 }
 
@@ -4034,6 +4179,7 @@ case_clone_from_a_bundle() {
   RC=0
   : >"$STATE/calls.log"
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$WORK/release-key.pub" 2>/dev/null)" \
     bash "$SCRIPT" --repo-url "$WORK/origin.bundle" --checkout-dir "$CHECKOUT" --ref main "${wsl_args[@]}" --skip-models \
     >"$CASE/output.log" 2>&1 || RC=$?
   grep '^@@DOMOVOI ' "$CASE/output.log" | sed 's/^@@DOMOVOI //' >"$CASE/progress.jsonl" || true
@@ -4506,7 +4652,7 @@ case_ai_models_left_out() {
   check "the models still configured" has_line "$envf" "OLLAMA_MODEL=llama3.2:3b-instruct-q4_K_M"
   check "said at the start" said "AI chat and questions: left out (--no-ai-models)"
   check "said at the end" said "AI chat and questions: off (turn them on later on the dashboard: Settings, Models)"
-  check "no warning of its own (the fixture's two)" eq "$(final_field warnings)" 2
+  check "no warning of its own (the fixture's one)" eq "$(final_field warnings)" 1
   check "never asked" not_said "Include AI chat and questions?"
   end_case
 }
@@ -4705,7 +4851,7 @@ case_ai_features_on_an_older_core() {
   check "exit 0" eq "$RC" 0
   check ".env: AI_FEATURES=false all the same" has_line "$CHECKOUT/domovoi/.env" "AI_FEATURES=false"
   check "warns what that means" said "AI_FEATURES=false is written, but the core of this checkout has no such setting yet"
-  check "one warning more than the fixture's two" eq "$(final_field warnings)" 3
+  check "one warning more than the fixture's one" eq "$(final_field warnings)" 2
   end_case
 }
 
@@ -5044,6 +5190,7 @@ run_gpu() {
   RC=0
   : >"$STATE/calls.log"
   env PATH="$CASE/bin:$PATH" DOMOVOI_PROVISION_ROOT="$ROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 TMPDIR="$CASE/tmp" \
+    DOMOVOI_TEST_RELEASE_KEY="$(cut -d' ' -f1-2 "$WORK/release-key.pub" 2>/dev/null)" \
     bash "$REAL_REPO/scripts/linux/gpu-runtime.sh" "$@" >"$CASE/output.log" 2>&1 || RC=$?
   LAST=$(tail -n 1 "$CASE/output.log")
 }
@@ -5187,15 +5334,28 @@ case_new_install_follows_stable() {
   end_case
 }
 
-case_before_the_first_release_installs_follow_main() {
-  new_case before_the_first_release_installs_follow_main
-  run_prov "${wsl_args[@]}"
+# No stable branch on origin: a run that asked for stable (the default)
+# stops before the checkout, and never falls back to main (not signed).
+case_without_stable_the_default_install_stops() {
+  new_case without_stable_the_default_install_stops
+  PROV_DEFAULT_REF=0 run_prov "${wsl_args[@]}"
+  check "exit 1" eq "$RC" 1
+  check "says why" said "has no stable branch, so there is no signed release to install; Domovoi was not installed"
+  check "and how to get main on purpose" said "run again with --ref main"
+  check "no checkout" test ! -e "$CHECKOUT"
+  check "not installed as main" not_said "this box follows main"
+  end_case
+}
+
+# main asked for by name installs main, without stable on origin.
+case_main_by_name_installs_without_stable() {
+  new_case main_by_name_installs_without_stable
+  PROV_DEFAULT_REF=0 run_prov "${wsl_args[@]}" --ref main
   check "exit 0" eq "$RC" 0
   check "HEAD is main's" eq "$(git -C "$CHECKOUT" rev-parse HEAD)" "$FIXTURE_B"
   check "on main, tracking origin/main" tracks main
-  check "says why" said "has no stable branch yet (no release has been published): installing main"
-  check "and how to move later" said "switch to stable in Settings > About & updates after the first release"
-  check "the checkout keeps what was asked for" eq "$(git -C "$CHECKOUT" config domovoi.intendedChannel)" stable
+  check "no fallback" not_said "no stable branch"
+  check "nothing to remember" eq "$(git -C "$CHECKOUT" config domovoi.intendedChannel || echo unset)" unset
   check "the channel pin written (main is one)" has_line "$ROOT/etc/default/domovoi-update" "$PIN_LINE"
   end_case
 }
@@ -5245,25 +5405,41 @@ case_a_commit_off_main_never_follows_stable() {
   end_case
 }
 
-# The installer's arguments before the first release: its pinned commit,
-# following main instead, with the same warning.
-case_the_installer_before_the_first_release_follows_main() {
-  new_case the_installer_before_the_first_release_follows_main
+# The Windows and Mac Setup's arguments (a pinned commit or tag,
+# following stable) without a stable branch on origin: they stop, and the
+# box never follows main.
+case_the_installer_without_stable_stops() {
+  new_case the_installer_without_stable_stops
   run_prov "${wsl_args[@]}" --ref "$FIXTURE_A" --track-branch stable
-  check "exit 0" eq "$RC" 0
-  check "HEAD is the pinned commit" eq "$(git -C "$CHECKOUT" rev-parse HEAD)" "$FIXTURE_A"
-  check "on main" tracks main
-  check "says why" said "has no stable branch yet (no release has been published): this box follows main"
-  check "the checkout keeps what was asked for" eq "$(git -C "$CHECKOUT" config domovoi.intendedChannel)" stable
+  check "sha: exit 1" eq "$RC" 1
+  check "sha: says why" said "has no stable branch, so there is no signed release to install; Domovoi was not installed"
+  check "sha: no checkout" test ! -e "$CHECKOUT"
+  check "sha: not installed as main" not_said "this box follows main"
+  local o=$CASE/no-stable.git
+  git clone -q --bare "$ORIGIN" "$o"
+  git -C "$o" tag v1.0.0 "$FIXTURE_A"
+  run_prov "${wsl_args[@]}" --repo-url "$o" --ref v1.0.0 --track-branch stable
+  check "tag: exit 1" eq "$RC" 1
+  check "tag: says why" said "has no stable branch, so there is no signed release to install"
+  check "tag: no checkout" test ! -e "$CHECKOUT"
+  # A SHA with no --track-branch: the default is stable, so it stops too.
+  PROV_DEFAULT_REF=0 run_prov "${wsl_args[@]}" --ref "$FIXTURE_A"
+  check "sha, default track: exit 1" eq "$RC" 1
+  check "sha, default track: says why" said "has no stable branch, so there is no signed release to install"
+  check "sha, default track: no checkout" test ! -e "$CHECKOUT"
+  # Following main is fine when asked for by name.
+  run_prov "${wsl_args[@]}" --ref "$FIXTURE_A" --track-branch main
+  check "main by name: exit 0" eq "$RC" 0
+  check "main by name: on main" tracks main
   end_case
 }
 
-# --ref stable asked for by name has no fallback.
+# --ref stable asked for by name stops the same way.
 case_ref_stable_without_one_stops() {
   new_case ref_stable_without_one_stops
   run_prov "${wsl_args[@]}" --ref stable
   check "exit 1" eq "$RC" 1
-  check "says why" said "has no branch stable (--ref takes a branch, a tag such as v1.0.0, or a full commit SHA)"
+  check "says why" said "has no stable branch, so there is no signed release to install"
   end_case
 }
 
@@ -5431,6 +5607,64 @@ case_rerun_refuses_an_unverified_head() {
   check "nothing of the checkout ran" test ! -e "$CASE/ran-os-jobs"
   check "nor the gpu helper" test ! -e "$CASE/ran-gpu-runtime"
   check "progress format" progress_ok
+  end_case
+}
+
+# Stable = signed releases only on a re-run too (R7-SUPPLY-3, review of
+# wf/signed-updates): an installed house (its update unit recorded
+# applied_sha) whose checkout follows stable takes, from a repair or a
+# re-run, only the commit it last applied or one a signed release names;
+# main (the development channel) goes on unsigned.
+
+# installed_on CHANNEL: after a first run, the checkout follows
+# origin/CHANNEL at its HEAD, and the update unit has applied that HEAD.
+installed_on() {
+  local head; head=$(git -C "$CHECKOUT" rev-parse HEAD)
+  git -C "$CHECKOUT" update-ref "refs/remotes/origin/$1" "$head"
+  git -C "$CHECKOUT" checkout -q -B "$1"
+  git -C "$CHECKOUT" config "branch.$1.remote" origin
+  git -C "$CHECKOUT" config "branch.$1.merge" "refs/heads/$1"
+  mkdir -p "$ROOT/var/lib/domovoi-update"
+  echo "$head" >"$ROOT/var/lib/domovoi-update/applied_sha"
+}
+
+# a_new_commit: the service user moves HEAD to a commit no release names.
+a_new_commit() {
+  printf 'x\n' >"$CHECKOUT/unreleased.txt"
+  git -C "$CHECKOUT" add unreleased.txt
+  git -C "$CHECKOUT" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m unreleased
+}
+
+case_rerun_on_stable_refuses_a_head_no_signed_release_names() {
+  new_case rerun_on_stable_refuses_a_head_no_signed_release_names
+  run_prov "${wsl_args[@]}"
+  check "first run exit 0" eq "$RC" 0
+  installed_on stable
+  a_new_commit
+  rm -f "$ROOT/etc/systemd/system/domovoi-core.service"
+  run_prov "${wsl_args[@]}"
+  check "exit 1" eq "$RC" 1
+  check "the plain words" said "This update isn't signed, so Domovoi won't install it."
+  check "says no manifest came" said "came with no signed release manifest"
+  check "the final line says failed" eq "$(final_field result)" '"failed"'
+  check "nothing of it installed" test ! -e "$ROOT/etc/systemd/system/domovoi-core.service"
+  check "the channel asked of the service user" grep -q "^runuser -u domovoi -- git -C $CHECKOUT -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --symbolic-full-name @{u}" "$STATE/calls.log"
+  end_case
+}
+
+case_rerun_on_stable_takes_the_applied_commit_and_main_unsigned() {
+  new_case rerun_on_stable_takes_the_applied_commit_and_main_unsigned
+  run_prov "${wsl_args[@]}"
+  check "first run exit 0" eq "$RC" 0
+  installed_on stable
+  run_prov "${wsl_args[@]}"
+  check "the applied commit: exit 0" eq "$RC" 0
+  check "the applied commit: says so" said "the commit this box last applied, so it runs again as it is"
+  installed_on main
+  a_new_commit
+  run_prov "${wsl_args[@]}"
+  check "main, a new commit: exit 0" eq "$RC" 0
+  check "main: no signature needed" said "the development channel: no release signature is required"
   end_case
 }
 
@@ -5752,7 +5986,7 @@ owner_origin() {
   printf 'SELECT 1;\n' >"$o/domovoi/db/migrations/V001__a.sql"
   git -C "$o" add -A && git -C "$o" commit -q -m "SX_A"
   SX_A=$(git -C "$o" rev-parse HEAD)
-  run_prov "${wsl_args[@]}" --repo-url "$o" --ref "$SX_A"
+  run_prov "${wsl_args[@]}" --repo-url "$o" --ref "$SX_A" --track-branch main
   printf 'use_default_settings: true\nsearch:\n  formats: [html, json]\n' >"$o/domovoi/searxng/settings.yml"
   printf 'services:\n  searxng:\n    volumes:\n      - ./searxng:/etc/searxng:ro\n' >"$o/domovoi/docker-compose.yml"
   printf 'SELECT 2;\n' >"$o/domovoi/db/migrations/V002__b.sql"
@@ -6089,6 +6323,44 @@ case_kit_model_not_the_pinned_build_stops() {
   end_case
 }
 
+# provision.sh checks the kit's release signature itself (review round 7,
+# R7-OPS-6): a manifest signed by another key stops it before anything.
+case_kit_not_signed_by_the_release_key_stops() {
+  kit_case kit_not_signed_by_the_release_key_stops unsigned || return 0
+  run_prov --offline-kit "$KIT" --internet never
+  check "stopped" eq "$RC" 1
+  check "says it is not a signed release" said "is not a Domovoi release signed with Domovoi's release key"
+  check "nothing installed" not_called "apt-get"
+  check "nothing loaded" not_called "docker load"
+  end_case
+}
+
+# The music player's archive loads under its own name only (review round 7,
+# R7-OPS-6): one that would also bring domovoi-tor:latest stops the install
+# before docker load.
+case_kit_music_player_with_another_name_stops() {
+  kit_case kit_music_player_with_another_name_stops evil-mpd || return 0
+  run_prov --offline-kit "$KIT" --internet never --timezone Etc/UTC
+  check "stopped" eq "$RC" 1
+  check "names the other image" said "domovoi-tor:latest"
+  check "the archive was read first" called "python3 archive-names"
+  check "never loaded" absent "$STATE/images/domovoi-tor_latest"
+  check "  nor the music player" absent "$STATE/images/domovoi-mpd_latest"
+  end_case
+}
+
+# The stick doesn't choose the music player's name (review round 7, M2): a
+# kit whose only unpinned image is domovoi-wake-trainer:latest has no music
+# player, and the install stops before loading it.
+case_kit_music_player_named_by_the_stick_stops() {
+  kit_case kit_music_player_named_by_the_stick_stops evil-mpd-name || return 0
+  run_prov --offline-kit "$KIT" --internet never --timezone Etc/UTC
+  check "stopped" eq "$RC" 1
+  check "says there is no music player image" said "has no music player image named domovoi-mpd:latest or domovoi-mpd:<tag>"
+  check "never loaded" absent "$STATE/images/domovoi-wake-trainer_latest"
+  end_case
+}
+
 case_kit_damaged_file_stops() {
   kit_case kit_damaged_file_stops || return 0
   printf 'X' >>"$KIT/ollama/ollama-linux-amd64.tar.zst"
@@ -6182,6 +6454,8 @@ case_kit_without_the_wake_word_warns() {
 CASES=(
   case_rerun_takes_nothing_from_the_working_tree
   case_rerun_refuses_an_unverified_head
+  case_rerun_on_stable_refuses_a_head_no_signed_release_names
+  case_rerun_on_stable_takes_the_applied_commit_and_main_unsigned
   case_dry_run_with_a_checkout_changes_nothing
   case_help_and_usage_errors
   case_import_check_names_no_dropped_package
@@ -6269,11 +6543,12 @@ CASES=(
   case_ref_sha_follows_the_track_branch
   case_ref_off_the_track_branch_stops
   case_new_install_follows_stable
-  case_before_the_first_release_installs_follow_main
+  case_without_stable_the_default_install_stops
+  case_main_by_name_installs_without_stable
   case_a_release_on_stable_by_tag_or_sha
   case_a_commit_newer_than_stable_waits_for_the_next_release
   case_a_commit_off_main_never_follows_stable
-  case_the_installer_before_the_first_release_follows_main
+  case_the_installer_without_stable_stops
   case_ref_stable_without_one_stops
   case_a_branch_of_its_own_gets_no_channel_pin
   case_the_channel_pin_respects_the_administrator
@@ -6322,6 +6597,9 @@ CASES=(
   case_journal_kept_on_disk
   case_cache_trim_installed
   case_cache_trim_opt_out
+  case_ollama_parallel_installed
+  case_ollama_parallel_owned_by_the_core
+  case_ollama_parallel_opt_out
   case_fh_firewall_installed
   case_fh_firewall_opt_out
   case_starts_do_not_block_on_ready
@@ -6331,6 +6609,7 @@ CASES=(
   case_a_failed_database_without_a_container_says_so
   case_a_database_still_starting_is_named
   case_a_half_made_database_volume_is_made_again
+  case_a_half_made_check_ignores_the_working_tree_s_postgres_image
   case_a_database_volume_with_data_is_left_alone
   case_a_first_start_still_running_is_left_alone
   case_a_half_made_volume_with_a_long_log_is_made_again
@@ -6380,6 +6659,9 @@ CASES=(
   case_kit_over_another_install_is_refused
   case_kit_missing_a_part_is_refused
   case_kit_model_not_the_pinned_build_stops
+  case_kit_not_signed_by_the_release_key_stops
+  case_kit_music_player_with_another_name_stops
+  case_kit_music_player_named_by_the_stick_stops
   case_kit_damaged_file_stops
   case_kit_download_path_stops_loudly
   case_kit_without_the_wake_word_warns

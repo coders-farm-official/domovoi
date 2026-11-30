@@ -50,7 +50,7 @@ final class RoomAdminTests: XCTestCase {
             coreSha: "bbbb222", restarting: false, asking: false
         )
         XCTAssertTrue(behind.restartEnabled && behind.upgradeEnabled && behind.upgradePrimary)
-        XCTAssertEqual("Upgrade room", behind.upgradeLabel)
+        XCTAssertEqual("Upgrade satellite", behind.upgradeLabel)
         XCTAssertNil(behind.notOffered)
 
         let current = RoomMaintenanceButtons(
@@ -95,12 +95,13 @@ final class RoomAdminTests: XCTestCase {
     }
 
     func testTheConfirmsAreTheDashboards() {
+        // 1.5.0: one satellite, by its name (the dashboard's SatMaintenance).
         XCTAssertEqual(
-            "Restart the kitchen room? It'll drop offline for a few seconds while the service bounces.",
-            RoomAdminWords.restartConfirm("kitchen")
+            "Restart Kitchen Pi? It'll drop offline for a few seconds while the service bounces.",
+            RoomAdminWords.restartConfirm("Kitchen Pi")
         )
-        XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: "abc1234").hasPrefix("Upgrade the kitchen room to abc1234?\n\n"))
-        XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: nil).hasPrefix("Upgrade the kitchen room to the latest domovoi code?"))
+        XCTAssertTrue(RoomAdminWords.upgradeConfirm("Kitchen Pi", coreSha: "abc1234").hasPrefix("Upgrade Kitchen Pi to abc1234?\n\n"))
+        XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: nil).hasPrefix("Upgrade kitchen to the latest domovoi code?"))
         XCTAssertTrue(RoomAdminWords.upgradeConfirm("kitchen", coreSha: nil).contains("If the new code won't start, it rolls back automatically."))
         XCTAssertEqual(
             "Save and restart the kitchen room? It'll drop offline for a few seconds while it applies the change.",
@@ -129,7 +130,11 @@ final class RoomAdminTests: XCTestCase {
             .replacingOccurrences(of: "\" +\n        \"", with: "")
         for words in [
             RoomAdminWords.maintenanceOrPhone, RoomAdminWords.configOrPhone, RoomAdminWords.configEdit,
-            RoomAdminWords.advancedOnDashboard, RoomAdminWords.restart, RoomAdminWords.upgrade,
+            // Not `restart` and `upgrade`: 1.5.0 takes the dashboard's
+            // "Restart satellite" / "Upgrade satellite" (satellites.jsx
+            // SatMaintenance), which the Android port adopts on its own
+            // branch; RoomSatellitesTests pins them.
+            RoomAdminWords.advancedOnDashboard,
             RoomAdminWords.save, RoomAdminWords.undo,
         ] {
             XCTAssertTrue(flat.contains("\"\(words)\""), words)
@@ -268,8 +273,27 @@ final class RoomAdminTests: XCTestCase {
         fh.answer("POST", "/api/satellites/kitchen/upgrade", #"{"detail":"an upgrade is already running"}"#, status: 409)
         let out = await zone.upgrade("kitchen")
         XCTAssertTrue(out.reread)
-        XCTAssertTrue(out.said.hasPrefix("upgrade failed"), out.said)
+        XCTAssertEqual("an upgrade is already running", out.said, "the house's sentence alone (core-0090)")
         XCTAssertEqual(out.said, zone.problem)
+    }
+
+    /// R7F-IOS-REST-1: a satellite action goes only to the house its id was
+    /// read from; another house active by then sends nothing.
+    @MainActor
+    func testASatelliteActionIsPinnedToItsHouse() async {
+        let fh = FhHouse()
+        let zone = RoomAdminModel(admin: await signedIn(fh))
+        fh.answer("POST", "/api/satellites/kitchen/restart", #"{"ok":true}"#)
+        fh.answer("POST", "/api/satellites/kitchen/upgrade", #"{"requested":true}"#)
+        let restarted = await zone.restart("kitchen", house: "http://192.168.1.99:6369")
+        XCTAssertEqual(RoomAdminWords.houseChanged, restarted)
+        let upgraded = await zone.upgrade("kitchen", house: "http://192.168.1.99:6369")
+        XCTAssertEqual(RoomAdminWords.houseChanged, upgraded.said)
+        XCTAssertFalse(upgraded.reread)
+        XCTAssertNil(sent("POST", "/api/satellites/kitchen/restart"), "sent to a house the id wasn't read from")
+        XCTAssertNil(sent("POST", "/api/satellites/kitchen/upgrade"))
+        let here = await zone.restart("kitchen", house: server)
+        XCTAssertEqual("restarting kitchen…", here)
     }
 
     @MainActor

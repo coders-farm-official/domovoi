@@ -24,11 +24,13 @@ class PersonDetailErrorsTest {
         assertEquals(listOf(1, 2), ok.orElse(emptyList()))
         assertNull(ok.errorOrNull)
         assertEquals(emptyList<Int>(), failed.orElse(emptyList()))
-        assertEquals(boom.message, failed.errorOrNull)
+        // core-0090: the house's sentence, never "500 Internal Server Error: {…}".
+        assertEquals("inconsistent types deduced for parameter", failed.errorOrNull)
     }
 
     @Test fun fetchErrorText_followsTheRememberApiConvention() {
-        assertEquals(boom.message, fetchErrorText(boom))
+        assertEquals("inconsistent types deduced for parameter", fetchErrorText(boom))
+        assertEquals("Couldn't load this. Try again.", fetchErrorText(ApiException(404, "404 Not Found: {\"detail\":\"Not Found\"}")))
         assertEquals("Failed to connect to /10.0.2.2:6390", fetchErrorText(IOException("Failed to connect to /10.0.2.2:6390")))
         assertEquals("request failed", fetchErrorText(IllegalStateException()))
         assertEquals("request failed", fetchErrorText(IllegalStateException("   ")))

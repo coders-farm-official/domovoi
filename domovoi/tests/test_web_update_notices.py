@@ -63,7 +63,7 @@ _SCRIPT = r"""
 const w = h.global('window'); h.render(); await w.__settle(h);
 const view = () => {
   const one = (cls) => { const e = h.find((x) => w.__cls(x).includes(cls)); return e ? w.__deep(e).trim() : null; };
-  const box = h.find((x) => x.type === 'input' && x.props.type === 'checkbox');
+  const box = h.find((x) => x.type === 'input' && x.props.type === 'checkbox' && !x.props['aria-label']);
   const items = h.findAll((x) => x.type === 'li').map((li) => ({
     text: w.__deep(li), kids: [].concat(li.props.children).map((c) => typeof c) }));
   return {
@@ -129,7 +129,7 @@ CHECK = {"behind": 3, "ahead": 0, "upstream": True, "upstream_sha": "f" * 40, "e
 #: 80 code points (domovoi/release_highlights.py), so JS ``.length`` is wrong.
 CAT = "🐱"
 AT_80, AT_81, AT_8, AT_7 = CAT + "a" * 79, CAT + "a" * 80, CAT + "a" * 7, CAT + "a" * 6
-UNTICK = "await h.change((x) => x.type === 'input' && x.props.type === 'checkbox', false);"
+UNTICK = "await h.change((x) => x.type === 'input' && x.props.type === 'checkbox' && !x.props['aria-label'], false);"
 
 SCENARIOS = {
     "active": _scenario(_version(_updates(latest=_latest(), relation="same"))),

@@ -84,7 +84,11 @@ const els = h.tree();
 return Object.assign({
   blob,
   html: els.filter((e) => e.props && e.props.dangerouslySetInnerHTML).length,
-  onerror: els.filter((e) => e.props && (e.props.onerror || e.props.onError) && e.type === 'img').length,
+  // An onerror made from untrusted markup would be a string; a tile's own
+  // React handler (useMediaThumb: a picture not made yet) is a function.
+  onerror: els.filter((e) => e.props && e.type === 'img'
+    && [e.props.onerror, e.props.onError].some((v) => v != null && typeof v !== 'function')).length,
+  img_handlers: els.filter((e) => e.type === 'img' && typeof e.props.onError === 'function').length,
   imgs: els.filter((e) => e.type === 'img').length,
   hrefs: els.filter((e) => e.type === 'a').map((e) => e.props.href),
   inputs: els.filter((e) => e.type === 'input').map((e) => e.props['aria-label'] || e.props.type),

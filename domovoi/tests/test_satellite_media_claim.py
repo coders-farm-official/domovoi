@@ -240,6 +240,20 @@ def test_a_pass_outlives_neither_its_credentials():
     assert _claim(_client(), p).json()["reason"] == "forgotten"
 
 
+def test_setup_details_stay_viewable_and_are_never_cached():
+    """R7-ROUTE-2 made the read Bearer-only (pinned in test_web_media_auth.py)
+    and nothing else: the details can be shown again, after the card helper
+    used the pass too (its "the dashboard shows it too" stays true), and the
+    answer is never cached."""
+    p = _remember()
+    first = asyncio.run(media_api.media_job_credentials(7))
+    assert first.headers["cache-control"] == "no-store"
+    assert _claim(_client(), p).status_code == 200
+    again = json.loads(asyncio.run(media_api.media_job_credentials(7)).body)
+    assert again["ap"] == {"ssid": "Domovoi-Setup-3FA9", "psk": "k7tqmzr4wd"}
+    assert again["console"] == {"username": "domovoi", "password": "consolepw22"}
+
+
 def test_the_claim_needs_the_preflight_header_like_every_write():
     p = _remember()
     c = TestClient(app, base_url=BASE, client=("127.0.0.1", 50123))

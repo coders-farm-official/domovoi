@@ -31,9 +31,21 @@ import SwiftUI
 /// recorded: "an offline card read `19d ago` on 2026-10-14 for rooms heard
 /// minutes before the core froze" (`web/backend/schemas.py:518-528`). This is
 /// the one place the port deliberately does not copy the Kotlin.
-struct RoomsCardView: View {
+///
+/// ### 1.5.0: the room's satellites, and its health
+///
+/// A card is a room (``RoomsCard``): its row of `GET /api/satellites`, and
+/// its room of `GET /api/rooms`. Above the footer's "active now" / "last
+/// heard" line, one small icon per satellite (``RoomSatelliteIconsRow``),
+/// each opening the room on that satellite, and the room's health in words;
+/// the card's leading edge carries the room's colour. The icons are beside
+/// the link, not in it: a button can't live inside a button, so the link is
+/// the card's upper part and the icons and the footer sit under it in the
+/// same card. A room with no row yet (every satellite still waiting) is
+/// still a card: its name and its satellites.
+struct RoomsCardView<Destination: View>: View {
 
-    let room: RoomsSatellite
+    let card: RoomsCard
 
     /// ``RoomsModel/extraSec`` — the ticker's extrapolation, so the clock
     /// moves between reads without drifting away from the server's reading.
@@ -43,27 +55,56 @@ struct RoomsCardView: View {
     /// that every row of one frame says the same time.
     let nowMs: Int64
 
+    /// The room screen the card's link pushes.
+    @ViewBuilder let destination: () -> Destination
+
+    /// A satellite icon (its id) or the "+N" (nil) was tapped.
+    let onOpenSatellite: (String?) -> Void
+
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The row the card's lines read; a card with no row draws none of them.
+    private var room: RoomsSatellite { card.row ?? RoomsSatellite(roomID: card.id) }
 
     private var elapsed: Double { roomsElapsedSec(room.nowPlaying, extraSec: extraSec) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            identity
-            song
-            footer
+            NavigationLink {
+                destination()
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    identity
+                    if card.row != nil {
+                        song
+                    } else if let house = card.room {
+                        Text(RoomSatelliteWords.count(house.satellites.count))
+                            .font(.footnote)
+                            .foregroundStyle(Color.fgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+                // One element, so VoiceOver reads the room and its state as a
+                // thing to open rather than as separate labels in a button.
+                .accessibilityElement(children: .combine)
+            }
+            .buttonStyle(.plain)
+            if let house = card.room, RoomSatIcons.drawn(house) {
+                RoomSatelliteIconsRow(room: house, onOpen: onOpenSatellite)
+            }
+            if card.row != nil {
+                footer
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
         .background(
             .quaternary.opacity(0.4),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
-        // One element, so VoiceOver reads the room and its state as a thing
-        // to open rather than as five separate labels in a button.
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .roomHealthAccent(card.room?.health)
     }
 
     /// The dot, the id, and the one pill.
@@ -73,17 +114,21 @@ struct RoomsCardView: View {
     /// every announce toast says back.
     private var identity: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            // `live:` is Android's pulse, which nothing in this app animates
-            // yet (``ToneDot``). The pill beside it says the word.
-            ToneDot(tone: room.online ? .ok : .idle, live: room.online)
-            Text(room.roomID)
+            if card.row != nil {
+                // `live:` is Android's pulse, which nothing in this app
+                // animates yet (``ToneDot``). The pill beside it says the word.
+                ToneDot(tone: room.online ? .ok : .idle, live: room.online)
+            }
+            Text(card.title)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
-            HomeTonePill(
-                label: room.online ? RoomsStrings.online : RoomsStrings.offline,
-                tone: room.online ? .ok : .idle
-            )
+            if card.row != nil {
+                HomeTonePill(
+                    label: room.online ? RoomsStrings.online : RoomsStrings.offline,
+                    tone: room.online ? .ok : .idle
+                )
+            }
             Spacer(minLength: 0)
         }
     }

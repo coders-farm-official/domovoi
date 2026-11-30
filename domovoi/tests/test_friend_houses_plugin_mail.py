@@ -438,6 +438,82 @@ async def test_the_10s_deadline_frees_the_slot_and_ignores_a_late_result(house, 
     assert [(r[1], r[2]) for r in await _inbox()] == [("decoded", 1)]
 
 
+async def test_a_handler_that_blocks_past_the_deadline_is_charged_though_it_returned(
+        house, tmp_path, monkeypatch) -> None:
+    """Round 7, R7-FHMAIL-2: a handler that never awaits holds the event
+    loop, so the wait's timer can't fire and the task is "done" when the
+    wait looks. Wall time decides: the result stands (the row is handled),
+    and the friend's breaker is charged as for a timeout."""
+    monkeypatch.setattr(pm, "HANDLER_DEADLINE_SEC", 0.05)
+    friend = await add_friend(tmp=tmp_path)
+    got: list[int] = []
+
+    async def blocking(house_id, mail_id, seq, value):
+        time.sleep(0.2)                    # no await: the loop is held
+        got.append(seq)
+
+    house.api.mail_handler = blocking
+    await pm.store_mail(inbound(friend, house.keys, {"a": "b"})[0])
+    await settle()
+    assert got == [1]
+    assert await _inbox() == []            # handled: its result stands
+    assert [e[1:] for e in (await _pair())["fault_events"]] == [[iso.W_HANDLER, iso.KIND_HANDLER]]
+
+
+async def test_an_honest_handler_is_not_charged_for_something_else_holding_the_loop(
+        house, tmp_path, monkeypatch) -> None:
+    """Security delta on bb215d42: only the handler's OWN steps count. Here
+    it returns at once, and other code then holds the loop past the
+    deadline before the dispatcher looks: the wall time is long, the
+    handler's own time is not, and nothing is charged."""
+    monkeypatch.setattr(pm, "HANDLER_DEADLINE_SEC", 0.1)
+    friend = await add_friend(tmp=tmp_path)
+    loop = asyncio.get_running_loop()
+
+    async def honest(*a):
+        loop.call_soon(time.sleep, 0.3)        # someone else blocks the loop
+
+    house.api.mail_handler = honest
+    await pm.store_mail(inbound(friend, house.keys, {"a": "b"})[0])
+    await settle()
+    assert await _inbox() == []
+    assert (await _pair())["fault_events"] == []
+
+
+async def test_a_quick_handler_is_not_charged(house, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(pm, "HANDLER_DEADLINE_SEC", 5.0)
+    friend = await add_friend(tmp=tmp_path)
+
+    async def quick(*a):
+        return None
+
+    house.api.mail_handler = quick
+    await pm.store_mail(inbound(friend, house.keys, {"a": "b"})[0])
+    await settle()
+    assert await _inbox() == []
+    assert (await _pair())["fault_events"] == []
+
+
+@pytest.mark.parametrize("seq", [2 ** 53 + 1, 2 ** 63, 2 ** 64 - 1])
+async def test_a_seq_out_of_range_is_refused_before_any_insert_and_charged(
+        house, tmp_path, caplog, seq) -> None:
+    """Round 7, R7-FHMAIL-7: a seq past the design's 2^53 (and the BIGINT
+    columns) never reaches the INSERT or a logged statement: refused,
+    charged one refusal, nothing stored, the mark untouched."""
+    friend = await add_friend(tmp=tmp_path)
+    event, _env = inbound(friend, house.keys, {"secret": "payload-words"}, seq=seq)
+    caplog.set_level("DEBUG")
+    assert await pm.store_mail(event) == ("not_allowed", 0)
+    assert await _inbox() == []
+    pair = await _pair()
+    assert int(pair["in_mark"]) == 0
+    assert pair["refusal_times"], "the refusal was not counted"
+    assert "payload-words" not in caplog.text and str(seq) not in caplog.text
+    # The bound itself is still taken.
+    ok, _ = inbound(friend, house.keys, {"a": "b"}, seq=pm.SEQ_MAX)
+    assert await pm.store_mail(ok) == "stored"
+
+
 async def test_the_sweep_treats_a_handling_row_older_than_60s_as_a_timeout(house, tmp_path) -> None:
     friend = await add_friend(tmp=tmp_path)
     await pm.store_mail(inbound(friend, house.keys, {"a": "b"})[0])

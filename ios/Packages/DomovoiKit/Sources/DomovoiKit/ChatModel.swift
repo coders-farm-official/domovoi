@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// The Chat screen: the household's threads, the archived view, the search, the
 /// three writes a thread takes, and the conversation with its live reply.
@@ -61,6 +62,20 @@ public final class ChatModel {
     /// turned off on a house that has its models (``Capabilities/aiEnabled``).
     public private(set) var aiEnabled = true
 
+    /// The open thread's read said whether AI is off (`ai_off`,
+    /// core-0103), and its sentence. Nil: it didn't say.
+    private var threadAiOff: (off: Bool, notice: String?)?
+
+    /// The house asked away chat to wait (`retry_after`): no send until it
+    /// has run out.
+    public private(set) var awayWaiting = false
+    @ObservationIgnored private var awayHold: Task<Void, Never>?
+
+    /// Away chat was refused with ERR `ai_off`: how away chat learns it
+    /// from a house whose away list and history don't carry the switch
+    /// (before core-0107; a newer one's `ai_off` is read as at home).
+    var awayAiOff = false
+
     /// What is typed in the search field — which is also what makes the list a
     /// search, from the first keystroke rather than from the answer.
     ///
@@ -115,6 +130,29 @@ public final class ChatModel {
     private var debounce: Task<Void, Never>?
     private var stream: Task<Void, Never>?
     private var pinKeys: Set<String>
+
+    // MARK: away chat (1.5.0, ``ChatAwayLink``)
+
+    /// The away path, while the phone is away from home and away chat runs
+    /// (``AwayChatController``): the list, the history, a send, a resume and a
+    /// cancel go over it instead of the home server's routes. Nil: today's
+    /// path. A box, so the reads built in `init` see the current one.
+    private let awayBox = ChatAwayBox()
+
+    /// The pictures this phone sent from away this session, by the id of the
+    /// message that carried them: drawn in place of the placeholder a
+    /// picture the phone doesn't hold gets (v1: pictures aren't downloadable
+    /// away).
+    public private(set) var awayPictures: [Int64: Data] = [:]
+
+    /// Away sends that never reached the house, by their message's ordinal:
+    /// what "Tap to retry" sends again, with the same `client_id` (§8 item 3),
+    /// so a send the house did store isn't stored twice.
+    private var unsentAway: [Int: AwayUnsent] = [:]
+
+    /// Told after each away request, with its failure (nil: it worked), so
+    /// the header can follow (``AwayChatController/linkAnswered()``).
+    @ObservationIgnored public var awayAnswered: (@MainActor (Error?) -> Void)?
 
     // MARK: private chats (1.5.0, ``ChatPrivacyRules``)
 
@@ -208,17 +246,29 @@ public final class ChatModel {
 
         let client = container.client
         let scope = self.scope
-        self.threads = ApiRead(in: container, eventTypes: Self.listEvents) {
-            try await client.get(ChatPrivacyRules.threadsPath(archived: false, all: scope.showingAll), as: ChatThreadList.self)
+        let away = self.awayBox
+        // Keyed by who asks, person included: a private chat belongs to the
+        // device AND its person (core-0133: no owner sees shared chats only,
+        // and a re-claim brings them back), so any identity change empties
+        // the lists at once (``PersonScope``).
+        self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
+            if let link = away.link { return try await link.threads(archived: false) }
+            return try await client.get(ChatPrivacyRules.threadsPath(archived: false, all: scope.showingAll), as: ChatThreadList.self)
         }
-        self.archivedThreads = ApiRead(in: container, eventTypes: Self.listEvents) {
-            try await client.get(ChatPrivacyRules.threadsPath(archived: true, all: scope.showingAll), as: ChatThreadList.self)
+        self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
+            if let link = away.link { return try await link.threads(archived: true) }
+            return try await client.get(ChatPrivacyRules.threadsPath(archived: true, all: scope.showingAll), as: ChatThreadList.self)
         }
         // No `eventTypes`: what Ollama has installed does not change because a
         // chat did, and `chat.changed` arrives on every message.
         self.models = ApiRead(in: container) {
-            try await client.get(ChatPath.models, as: ChatModelsInfo.self)
+            // Not on the away path: the five requests don't include it.
+            if away.link != nil { throw AwayClosed.closedHere }
+            return try await client.get(ChatPath.models, as: ChatModelsInfo.self)
         }
+        // Last, because it captures `self`: who asks moved, and nothing read
+        // as the last asker may be drawn again.
+        container.personScope.observe(self, on: .person) { chat in chat.identityChanged() }
     }
 
     // MARK: - the house, and this phone's own address for it
@@ -348,8 +398,14 @@ public final class ChatModel {
     }
 
     private func search(_ trimmed: String) async {
+        // Away there is no search (v1): the screen offers none.
+        guard awayBox.link == nil else { return }
         let client = container.client
         let path = ChatRules.threadSearchPath(query: trimmed)
+        // Another house or asking device by the time it answers: the hits
+        // are the old one's (``identityChanged()``), whatever the cancel did.
+        let epoch = houseEpoch
+        let asked = container.store.serverURL
         do {
             let found = try await client.get(path, as: ChatThreadList.self)
             // **The hits are sorted by date and nothing else.** `?q=` with no
@@ -357,11 +413,12 @@ public final class ChatModel {
             // (`chat.py:235`), so running them through `orderChats` would
             // silently drop every archived match. `ChatHome.kt:320` does the
             // same, deliberately.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, stillHome(epoch) else { return }
             hits = ChatRules.searchHits(withPins(ChatRules.rows(of: found)))
+            hitsBase = asked
             searchFailed = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, stillHome(epoch) else { return }
             hits = []
             searchFailed = true
         }
@@ -382,7 +439,11 @@ public final class ChatModel {
 
     /// What a row's menu offers, with the pin state this phone has.
     public func actions(for row: ChatRow) -> [String] {
-        ChatRules.rowActions(row.pinned(isPinned(row)))
+        let all = ChatRules.rowActions(row.pinned(isPinned(row)))
+        // Away, only what the five requests and this phone can do: a pin is
+        // this phone's, and sharing reads the chat through `chat.history`.
+        guard onAway else { return all }
+        return all.filter { [ChatStrings.actionPin, ChatStrings.actionUnpin, ChatStrings.actionShare].contains($0) }
     }
 
     // MARK: - the three writes
@@ -404,7 +465,7 @@ public final class ChatModel {
         // instead of the rejected one in the header for as long as the chat is
         // open. Android gets the same for free from `titleOf`.
         write(verb: ChatStrings.verbRename, method: "PATCH", path: ChatPath.thread(id),
-              body: ChatPath.patchBody(title: name))
+              body: ChatPath.patchBody(title: name), onlyTo: rowServer)
     }
 
     /// `PATCH /threads/{id}` with `archived`. The server's, so it shows on
@@ -416,7 +477,8 @@ public final class ChatModel {
             method: "PATCH",
             path: ChatPath.thread(id),
             body: ChatPath.patchBody(archived: archived),
-            said: archived ? ChatStrings.archivedToast : ChatStrings.movedBackToast
+            said: archived ? ChatStrings.archivedToast : ChatStrings.movedBackToast,
+            onlyTo: rowServer
         )
     }
 
@@ -437,7 +499,8 @@ public final class ChatModel {
         guard row.canDelete, let id = row.threadID else { return }
         setPinned(row, false)
         if openThread == id { closeChat() }
-        write(verb: ChatStrings.verbDelete, method: "DELETE", path: ChatPath.thread(id), body: nil)
+        write(verb: ChatStrings.verbDelete, method: "DELETE", path: ChatPath.thread(id), body: nil,
+              onlyTo: rowServer)
     }
 
     /// One write, its refusal worded, and both lists read again afterwards.
@@ -445,19 +508,34 @@ public final class ChatModel {
     /// Both: an archive moves a thread from one view to the other, so reading
     /// only the one the row came from leaves the other stale (Android's
     /// `refresh()` does the same, `ServerChatPlace.kt:95`).
+    /// The server the rows on screen were read from (the lists', or the
+    /// search's): a write a row drives goes only there (R7-APP2-1). With
+    /// nothing read, the active server: a list read from another one is
+    /// dropped the moment the address changes (``ApiRead/refresh()``), so no
+    /// row of it can be on screen to drive a write.
+    private var rowServer: String {
+        threads.dataBase ?? archivedThreads.dataBase ?? hitsBase ?? container.store.serverURL
+    }
+
+    /// Where ``hits`` were read from.
+    private var hitsBase: String?
+
     private func write(
         verb: String,
         method: String,
         path: String,
         body: Data?,
-        said: String? = nil
+        said: String? = nil,
+        onlyTo: String
     ) {
+        // Away, the house takes no writes but a send (§6).
+        guard awayBox.link == nil else { return }
         let client = container.client
         let epoch = houseEpoch
         Task { @MainActor [weak self] in
             var said: String? = said
             do {
-                try await client.send(method: method, path: path, body: body)
+                try await client.send(method: method, path: path, body: body, onlyTo: onlyTo)
             } catch let trouble as DomovoiError {
                 said = isAiOffRefusal(trouble) ? aiChatOffText : failureText(verb, trouble)
             } catch {
@@ -487,9 +565,15 @@ public final class ChatModel {
         let client = container.client
         let title = row.title
         let epoch = houseEpoch
+        let away = awayBox.link
         Task { @MainActor [weak self] in
-            guard let list = try? await client.get(ChatPath.messages(id), as: ChatMessageList.self)
-            else { return }
+            let read: ChatMessageList?
+            if let away {
+                read = try? await away.messages(id)
+            } else {
+                read = try? await client.get(ChatPath.messages(id), as: ChatMessageList.self)
+            }
+            guard let list = read else { return }
             // ``houseEpoch``: this one hands a whole conversation to the share
             // sheet, so a read from the house the person has left would put
             // the *other house's* words into whatever they share next.
@@ -521,9 +605,12 @@ public final class ChatModel {
         newChat = false
         storedTitle = title
         storedAccess = nil
+        threadAiOff = nil
         unsharing = false
         transcript.clear()
-        loadMessages(id)
+        // Away, a reply still being written for this phone is picked up once
+        // the rows are in (`chat.stream`).
+        loadMessages(id, resume: awayBox.link != nil)
     }
 
     /// A new chat. **Nothing is made on the server** until the first message
@@ -535,6 +622,7 @@ public final class ChatModel {
         newChat = true
         storedTitle = nil
         storedAccess = nil
+        threadAiOff = nil
         shareNew = false
         unsharing = false
         transcript.clear()
@@ -556,16 +644,16 @@ public final class ChatModel {
 
     /// Whether the composer is offered.
     ///
-    /// **Not while the house's AI is off**: the screen says so and offers no
-    /// composer, because a message box that cannot send is the thing
-    /// [[no-misleading-controls]] is about.
+    /// **Also while the house's AI is off** (1.5.0, core-0100): typed chat
+    /// still runs house commands, so the box stays and the screen says AI is
+    /// off at the top (``aiOffNotice``); only the model-only controls go
+    /// (``modelControlsOffered``). A turn that needs the model is refused by
+    /// the house with its own sentence, shown as the reply.
     ///
     /// A reply being written does **not** take the composer away — the box
     /// stays live so the next message can be typed while the last one
-    /// finishes. That is ``canSend``'s question, not this one, and the two
-    /// were conflated here: this comment used to claim the `sending` guard
-    /// (`ChatScreen.kt:736`) as well, which the expression has never carried.
-    public var composerOffered: Bool { aiEnabled && conversationOpen && openWritable }
+    /// finishes. That is ``canSend``'s question, not this one.
+    public var composerOffered: Bool { conversationOpen && openWritable }
 
     /// Whether a send would be taken **now**.
     ///
@@ -579,7 +667,7 @@ public final class ChatModel {
     /// ``composerOffered`` is that composer's precondition, so
     /// `.disabled(!canSend)` there says *a reply is being written* and nothing
     /// else. The views carry the rest of the reasoning.
-    public var canSend: Bool { composerOffered && !sending }
+    public var canSend: Bool { composerOffered && !sending && !awayWaiting }
 
     /// Show one page more of the open thread (``ChatTranscriptWindow``, D64).
     ///
@@ -590,12 +678,41 @@ public final class ChatModel {
         transcript.showEarlier()
     }
 
-    /// What the screen says in place of the whole conversation when the house's
-    /// AI features are off (`RouteNotes.kt:10`, already ported as
-    /// ``ShellStrings/unavailableNote(label:isChat:aiEnabled:needsCapability:)``).
-    public var aiOffNote: (title: String, detail: String)? {
-        guard !aiEnabled else { return nil }
-        return ShellStrings.unavailableNote(label: ChatStrings.title, isChat: true, aiEnabled: false)
+    /// Whether the house's AI is off, by the newest word on it: the open
+    /// thread's read, the list's, the capabilities' `features.ai`, and away,
+    /// an ERR `ai_off` (core-0103).
+    public var aiOff: Bool {
+        if let threadAiOff { return threadAiOff.off }
+        if let listed = threads.data?.aiOff { return listed }
+        if onAway { return awayAiOff }
+        return !aiEnabled
+    }
+
+    /// The line at the top of every chat while the house's AI is off: the
+    /// house's own `ai_off_notice`, else the shared sentence. Nil while AI
+    /// is on. A new chat's first reply already starts with it
+    /// (`stats.ai_off_notice`) and is shown as it is.
+    public var aiOffNotice: String? {
+        guard aiOff else { return nil }
+        return threadAiOff?.notice ?? threads.data?.aiOffNotice ?? ChatStrings.aiOffNotice
+    }
+
+    /// Whether the controls that only the model can answer are drawn: a
+    /// picture, a video, the per-chat internet switch. Not while AI is off.
+    public var modelControlsOffered: Bool { !aiOff }
+
+    /// Whether Yes / No buttons go under `message` (core-0104): a reply that
+    /// asks a yes/no question (`stats.yes_no`), while it is the newest
+    /// message and nothing is being sent. They send "yes" / "no".
+    public func offersYesNo(_ message: ChatLiveMessage) -> Bool {
+        message.role == "assistant" && message.stats?.yesNo == true && !message.pending
+            && transcript.messages.last?.ordinal == message.ordinal && canSend
+    }
+
+    /// A Yes / No button: its word, as the reply.
+    @discardableResult
+    public func answerYesNo(_ yes: Bool) -> Bool {
+        send(yes ? ChatStrings.yesReply : ChatStrings.noReply)
     }
 
     /// Why a picture cannot be read here, when that is certain
@@ -610,10 +727,14 @@ public final class ChatModel {
         return visionMissingText(models.data?.visionModel)
     }
 
-    private func loadMessages(_ id: Int64) {
+    private func loadMessages(_ id: Int64, resume: Bool = false) {
         let client = container.client
         let who = deviceID
         let epoch = houseEpoch
+        if let away = awayBox.link {
+            loadAway(id, link: away, who: who, epoch: epoch, resume: resume)
+            return
+        }
         Task { @MainActor [weak self] in
             do {
                 let list = try await client.get(ChatPath.messages(id), as: ChatMessageList.self)
@@ -626,6 +747,7 @@ public final class ChatModel {
                 // person has left when nothing at all is open.
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
                 if let thread = list.thread, thread.id == id { self.storedAccess = thread }
+                if let off = list.aiOff { self.threadAiOff = (off, list.aiOffNotice) }
                 self.transcript.load(list.messages, thisDeviceID: who)
             } catch let trouble as DomovoiError {
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
@@ -660,9 +782,22 @@ public final class ChatModel {
     ///   clip is the message, and the server's reply ("I'm watching
     ///   party.mp4 (2:31) now. …") comes back at once with no model asked.
     @discardableResult
-    public func send(_ text: String, videoToken: String? = nil) -> Bool {
+    public func send(_ text: String, videoToken: String? = nil, picture: AwayPicture? = nil) -> Bool {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let video = videoToken.flatMap { $0.isEmpty ? nil : $0 }
+        if let away = awayBox.link {
+            // Away (1.5.0): words and a picture; no video.
+            guard video == nil, !content.isEmpty || picture != nil, canSend, conversationOpen else { return false }
+            if content.unicodeScalars.count > AwayWire.maxText {
+                // Kept in the box, and said: the house would refuse it.
+                toast = AwayStrings.tooLong
+                return false
+            }
+            sendAway(AwayUnsent(clientID: AwayRequest.newClientID(), content: content, picture: picture,
+                                chatID: openThread), link: away)
+            return true
+        }
+        guard picture == nil else { return false }
         guard !content.isEmpty || video != nil, canSend, conversationOpen else { return false }
         sending = true
         transcript.beginSend(content: content, atISO: nowISO())
@@ -681,12 +816,14 @@ public final class ChatModel {
                 // Nothing to say and nothing to settle: every caller that can
                 // overtake a send goes through `cancelStream()`, which has
                 // already put `sending` back.
+                let made = self.openThread == nil
                 guard let id = try await self.ensureThread(epoch) else { return }
                 await self.run(
                     path: ChatPath.messages(id),
                     body: ChatPath.sendBody(content: content, deviceID: who, videoToken: video),
                     verb: ChatStrings.verbSend,
-                    on: epoch
+                    on: epoch,
+                    madeThread: made ? id : nil
                 )
                 // **A video's chip hangs off the person's own row**, by its
                 // id (`message_id`), and the server never sends that row back
@@ -726,7 +863,8 @@ public final class ChatModel {
     /// and the transcript puts the old reply back.
     @discardableResult
     public func retry() -> Bool {
-        guard let id = openThread, canSend, transcript.beginRetry() else { return false }
+        // Away there is no retry: the five requests don't include it.
+        guard awayBox.link == nil, let id = openThread, canSend, transcript.beginRetry() else { return false }
         sending = true
         let epoch = houseEpoch
         stream = Task { @MainActor [weak self] in
@@ -743,7 +881,12 @@ public final class ChatModel {
     }
 
     /// One streamed round trip: open it, apply every event, then settle.
-    private func run(path: String, body: Data?, verb: String, on epoch: Int) async {
+    ///
+    /// - Parameter madeThread: the thread this send made for itself, if it
+    ///   made one. An AI-off refusal deletes that thread at the house
+    ///   (core-0103), so the chat goes back to being a new one here rather
+    ///   than leaving a ghost.
+    private func run(path: String, body: Data?, verb: String, on epoch: Int, madeThread: Int64? = nil) async {
         let client = container.client
         do {
             let events = try await client.events(method: "POST", path: path, body: body)
@@ -753,6 +896,17 @@ public final class ChatModel {
                 // transcript of the new one.
                 guard !Task.isCancelled, stillHome(epoch) else { break }
                 react(to: transcript.apply(event))
+            }
+        } catch let trouble as DomovoiError where isAiOffRefusal(trouble) && !transcript.retrying {
+            // AI off (core-0103): the house's sentence is the reply, nothing
+            // was stored, and a chat made for this message is gone.
+            guard stillHome(epoch) else { return }
+            transcript.refusedReply(trouble.failure.flatMap { serverDetail(in: $0.body) } ?? ChatStrings.aiOffNotice)
+            threadAiOff = (true, threadAiOff?.notice)
+            if let madeThread, openThread == madeThread {
+                openThread = nil
+                newChat = true
+                storedAccess = nil
             }
         } catch let trouble as DomovoiError {
             guard stillHome(epoch) else { return }
@@ -879,7 +1033,8 @@ public final class ChatModel {
     public var openWritable: Bool { openAccess?.writable ?? true }
 
     /// The chip under the conversation's title, or nil when nothing is said
-    /// (an older server, or a keyless phone's new chat: the household's).
+    /// (an older server's open chat). A keyless phone's new chat says
+    /// "Shared with the household".
     public var privacyLine: String? {
         if let access = openAccess {
             return ChatPrivacyRules.line(shared: access.shared == true, sharedScreen: isSharedScreen)
@@ -892,13 +1047,14 @@ public final class ChatModel {
     public var privacyShared: Bool {
         if isSharedScreen { return true }
         if let access = openAccess { return access.shared == true }
-        return shareNew
+        return shareNew || !hasDeviceKey
     }
 
     /// The "Share with household" switch is drawn: for the owner or an admin
     /// of an open chat, or for a new chat on a phone with a key; never on a
     /// shared screen.
     public var showsShareSwitch: Bool {
+        if onAway { return false }
         if let access = openAccess { return ChatPrivacyRules.showsShareSwitch(access, sharedScreen: isSharedScreen) }
         return newChat && hasDeviceKey && !isSharedScreen
     }
@@ -942,7 +1098,7 @@ public final class ChatModel {
 
     /// `PATCH /threads/{id}` with `shared` (the owning phone, or an admin).
     private func setShared(_ want: Bool) {
-        guard let id = openThread else { return }
+        guard awayBox.link == nil, let id = openThread else { return }
         let client = container.client
         let epoch = houseEpoch
         Task { @MainActor [weak self] in
@@ -974,7 +1130,7 @@ public final class ChatModel {
 
     /// The admin's filter is offered (``ChatPrivacyRules/offersScope(_:showingAll:)``).
     public var offersScope: Bool {
-        ChatPrivacyRules.offersScope(
+        !onAway && ChatPrivacyRules.offersScope(
             (threads.data?.threads ?? []) + (archivedThreads.data?.threads ?? []), showingAll: allChats
         )
     }
@@ -1040,6 +1196,35 @@ public final class ChatModel {
     /// The app moved house. Everything here is the old house's — the thread
     /// ids, which two houses can both have, most of all.
     public func serverChanged() {
+        forgetConversations()
+        threads.serverChanged()
+        archivedThreads.serverChanged()
+        models.serverChanged()
+    }
+
+    /// Who asks changed (``PersonScope``, ``PersonScope/Part/person``): "this
+    /// is me" or "not me" from any screen, the house saying the phone changed
+    /// hands, another server, a forget, the token or the device key coming or
+    /// going, a shared-screen answer, an admin grant. A private chat belongs
+    /// to the device and its person (core-0133). Run synchronously in the
+    /// same turn as the change, so the chats, open conversation, search,
+    /// share text, pictures and unsent away messages read as the old asker
+    /// are gone before SwiftUI draws again; the two lists empty themselves on
+    /// the same signal and read again if Chat is in use. Every task in flight
+    /// is dropped (``houseEpoch``).
+    public func identityChanged() {
+        forgetConversations()
+        identityTick += 1
+    }
+
+    /// Bumped by ``identityChanged()``: what a view watches to drop what it
+    /// holds itself for the conversation (the away composer's words and the
+    /// picture held for the next send).
+    public private(set) var identityTick = 0
+
+    /// Everything this model holds about conversations, dropped, and every
+    /// task in flight for them made stale.
+    private func forgetConversations() {
         // **First**, so that every task already in flight for the old house
         // fails ``stillHome(_:)`` from here on, whatever order its continuation
         // runs in.
@@ -1052,6 +1237,7 @@ public final class ChatModel {
         transcript.clear()
         filter = ""
         hits = nil
+        hitsBase = nil
         searchFailed = false
         showArchived = false
         renaming = nil
@@ -1062,13 +1248,18 @@ public final class ChatModel {
         unsharing = false
         allChats = false
         scope.showingAll = false
+        // A picture is keyed by the message id, which is the other house's
+        // (core-0078: the wrong-key class).
+        awayPictures = [:]
+        unsentAway = [:]
+        threadAiOff = nil
+        awayAiOff = false
+        awayHold?.cancel()
+        awayWaiting = false
         // The pins are **not** cleared: they are keyed by address, so the
         // other house's are simply not matched, and coming home finds them
         // where they were.
         pinKeys = book.all
-        threads.serverChanged()
-        archivedThreads.serverChanged()
-        models.serverChanged()
     }
 
     public func stop() {
@@ -1101,5 +1292,219 @@ public struct ChatShare: Equatable, Sendable {
     public init(title: String, text: String) {
         self.title = title
         self.text = text
+    }
+}
+
+// MARK: - away chat (1.5.0)
+
+/// An away send, kept as it went: what "Tap to retry" sends again.
+struct AwayUnsent: Sendable {
+    let clientID: String
+    let content: String
+    let picture: AwayPicture?
+    let chatID: Int64?
+}
+
+/// The away link, readable from the reads `init` builds (any thread).
+final class ChatAwayBox: Sendable {
+    private let box = Mutex<(any ChatAwayLink)?>(nil)
+    var link: (any ChatAwayLink)? {
+        get { box.withLock { $0 } }
+        set { box.withLock { $0 = newValue } }
+    }
+}
+
+extension ChatModel {
+
+    /// The chat on screen is going the away path.
+    public var onAway: Bool { awayBox.link != nil }
+
+    /// Go the away path (`link`), or back to today's (nil): what
+    /// ``AwayChatController`` hands over as the phone leaves home, the engine
+    /// starts or stops, or the phone gets home. Everything in flight on the
+    /// old path is dropped (``houseEpoch``'s rule), the lists are read again,
+    /// and an open chat is read again on the new path.
+    public func useAway(_ link: (any ChatAwayLink)?) {
+        let was = awayBox.link
+        guard (was as AnyObject?) !== (link as AnyObject?) else { return }
+        houseEpoch += 1
+        debounce?.cancel()
+        cancelStream()
+        awayBox.link = link
+        filter = ""
+        hits = nil
+        searchFailed = false
+        allChats = false
+        scope.showingAll = false
+        unsharing = false
+        threadAiOff = nil
+        unsentAway = [:]
+        refreshLists()
+        if let openThread {
+            transcript.clear()
+            loadMessages(openThread, resume: link != nil)
+        }
+    }
+
+    /// Stop this phone's reply in the open chat (`chat.cancel`). The stream
+    /// ends with the house's `cancelled` error and the partial reply is kept,
+    /// as at home.
+    public func cancelAwayReply() {
+        guard let link = awayBox.link, let id = openThread, sending else { return }
+        Task { _ = try? await link.cancel(id) }
+    }
+
+    /// Whether the open chat's reply can be stopped from here.
+    public var canCancelAwayReply: Bool { onAway && sending && openThread != nil }
+
+    fileprivate func loadAway(_ id: Int64, link: any ChatAwayLink, who: String?, epoch: Int, resume: Bool) {
+        Task { @MainActor [weak self] in
+            do {
+                let list = try await link.messages(id)
+                guard let self, self.stillHome(epoch), self.openThread == id else { return }
+                if let thread = list.thread, thread.id == id { self.storedAccess = thread }
+                if let off = list.aiOff { self.threadAiOff = (off, list.aiOffNotice) }
+                self.transcript.load(list.messages, thisDeviceID: who)
+                self.awayAnswered?(nil)
+                if resume { self.resumeAway(id, link: link, epoch: epoch) }
+            } catch {
+                guard let self, self.stillHome(epoch), self.openThread == id else { return }
+                self.awayAnswered?(error)
+                if (error as? AwayErr)?.code == "not_found" {
+                    self.gone()
+                    return
+                }
+                self.toast = awayFailureLine(error)
+            }
+        }
+    }
+
+    /// `chat.stream`: a reply the house is still writing for this phone in
+    /// `id`, after a dropped connection or a reopened app.
+    private func resumeAway(_ id: Int64, link: any ChatAwayLink, epoch: Int) {
+        guard !sending else { return }
+        stream = Task { @MainActor [weak self] in
+            guard let events = try? await link.resume(id) else { return }
+            guard let self, self.stillHome(epoch), self.openThread == id, !Task.isCancelled,
+                  self.transcript.beginResume() else { return }
+            self.sending = true
+            await self.consumeAway(events, epoch: epoch, hadPicture: false)
+            guard self.stillHome(epoch) else { return }
+            self.endStream()
+            if !Task.isCancelled, self.openThread == id { self.loadMessages(id) }
+        }
+    }
+
+    /// A send over the away path: the user turn goes on screen at once, the
+    /// house stores it (making the chat when this is a new one), and the
+    /// reply streams in. When it has landed the chat is read again, so the
+    /// rows are the house's own (a reply too large for one event is only
+    /// whole there, §8 item 4).
+    ///
+    /// A send that never got the house's answer (the connection failed
+    /// first, or the house refused it) is marked "Not sent. Tap to retry"
+    /// under the message itself, with why (core-0098); the box isn't filled
+    /// again, the marked message is the way to send it again. An AI-off
+    /// refusal is the house's sentence as the reply (core-0103), nothing
+    /// stored.
+    fileprivate func sendAway(_ draft: AwayUnsent, link: any ChatAwayLink) {
+        let picture = draft.picture
+        sending = true
+        transcript.beginSend(content: draft.content, atISO: nowISO(), pictures: picture == nil ? 0 : 1)
+        let epoch = houseEpoch
+        let chatID = draft.chatID
+        stream = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let start: AwaySendStart
+            do {
+                start = try await link.send(chatID: chatID, clientID: draft.clientID, text: draft.content, picture: picture)
+            } catch {
+                guard self.stillHome(epoch) else { return }
+                self.awayAnswered?(error)
+                let err = error as? AwayErr
+                if err?.code == "not_found" {
+                    self.endStream()
+                    self.gone()
+                    return
+                }
+                if err?.code == "ai_off" {
+                    self.awayAiOff = true
+                    // The newest word, over an earlier read's `ai_off: false`.
+                    self.threadAiOff = (true, self.threadAiOff?.notice)
+                    self.transcript.refusedReply(AwayStrings.line(for: err!))
+                    self.endStream()
+                    return
+                }
+                let retryable = AwayStrings.retryable(error)
+                // Stopped as asked (DTOR_ERR_STOPPED): no reason to give,
+                // only the way to send it again.
+                let why = error as? AwayTransportError == .stopped ? "" : awayFailureLine(error, hadPicture: picture != nil)
+                if let ordinal = self.transcript.failSend(why,
+                                                          retryable: retryable), retryable {
+                    self.unsentAway[ordinal] = draft
+                }
+                // The house's retry_after: the send button waits it out.
+                if let wait = err?.retryAfter, wait > 0 { self.holdAwaySends(seconds: wait) }
+                self.endStream()
+                return
+            }
+            guard self.stillHome(epoch), !Task.isCancelled else { return }
+            if let picture { self.awayPictures[start.messageID] = picture.jpeg }
+            if chatID == nil {
+                // The chat this send made, unless the person moved on.
+                guard self.newChat, self.openThread == nil else { return }
+                self.openThread = start.chatID
+                self.newChat = false
+            } else if self.openThread != chatID {
+                return
+            }
+            let ok = await self.consumeAway(start.events, epoch: epoch, hadPicture: picture != nil)
+            guard self.stillHome(epoch) else { return }
+            self.endStream()
+            if ok, !Task.isCancelled, self.openThread == start.chatID { self.loadMessages(start.chatID) }
+        }
+    }
+
+    /// Hold sends for `seconds` (the house's `retry_after`).
+    private func holdAwaySends(seconds: Int) {
+        awayWaiting = true
+        awayHold?.cancel()
+        let wait = self.wait
+        awayHold = Task { @MainActor [weak self] in
+            try? await wait(Int64(seconds) * 1000)
+            guard !Task.isCancelled else { return }
+            self?.awayWaiting = false
+        }
+    }
+
+    /// "Not sent. Tap to retry": the same message again, with the same
+    /// `client_id` (§8 item 3), so a send the house stored before the
+    /// connection dropped is answered once and not stored twice.
+    @discardableResult
+    public func retryUnsent(_ message: ChatLiveMessage) -> Bool {
+        guard let link = awayBox.link, canSend, let draft = unsentAway[message.ordinal],
+              transcript.takeUnsent(message.ordinal) != nil else { return false }
+        unsentAway[message.ordinal] = nil
+        sendAway(draft, link: link)
+        return true
+    }
+
+    /// Apply a reply's events; false when the connection failed under it
+    /// (said where the reply is).
+    @discardableResult
+    private func consumeAway(_ events: AsyncThrowingStream<ServerEvent, Error>, epoch: Int, hadPicture: Bool) async -> Bool {
+        do {
+            for try await event in events {
+                guard !Task.isCancelled, stillHome(epoch) else { break }
+                react(to: transcript.apply(event))
+            }
+            awayAnswered?(nil)
+            return true
+        } catch {
+            guard stillHome(epoch) else { return false }
+            awayAnswered?(error)
+            transcript.failLive(awayFailureLine(error, hadPicture: hadPicture))
+            return false
+        }
     }
 }

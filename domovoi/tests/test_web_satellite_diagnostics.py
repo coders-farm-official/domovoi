@@ -1,6 +1,6 @@
-"""The room drawer's Diagnostics tab (1.5.0): only for a connected device
-that declared `diagnostics` (no misleading controls); Run all shows each
-probe's result with a timestamp, and a probe can be run again on its own.
+"""A satellite's Diagnostics (1.5.0, in the room drawer's Satellites tab):
+only for a connected device that declared `diagnostics` (no misleading
+controls); Run all shows each probe's result with a timestamp, and a probe can be run again on its own.
 
 Driven through domovoi/tests/jsx_interact_harness.js like
 test_web_satellite_supports.py. No DB; needs ``node``.
@@ -23,9 +23,11 @@ HARNESS = Path(__file__).with_name("jsx_interact_harness.js")
 _SCRIPT = r"""
 const w = h.global('window'); h.render(); await w.__settle(h);
 await h.click((e) => w.__cls(e).includes('sat-card')); await w.__settle(h);
-const tab = h.find({ type: 'button', title: 'Diagnostics' });
+// The satellite's own view in the room drawer's Satellites tab (1.5.0).
+await h.click({ type: 'button', title: 'Satellites' }); await w.__settle(h);
+const tab = h.find({ type: 'button', text: 'Diagnostics' });
 if (!tab) return { tab: false };
-await h.click({ type: 'button', title: 'Diagnostics' }); await w.__settle(h);
+await h.click({ type: 'button', text: 'Diagnostics' }); await w.__settle(h);
 const before = h.text().join(' | ');
 await h.click((e) => e.type === 'button' && w.__deep(e).includes('Run all')); await w.__settle(h);
 const after = h.text().join(' | ');

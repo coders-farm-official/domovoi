@@ -190,6 +190,22 @@ final class FriendHousesAdminTests: XCTestCase {
         XCTAssertNil(sent("GET", "/api/friend-houses/friends")?.value(forHTTPHeaderField: "Authorization"))
     }
 
+    /// R7-APP3-8: admin lapsed to kept, the zone's lists go.
+    @MainActor
+    func testForgetClearsEverythingReadWithAdmin() async {
+        let fh = FhHouse()
+        let zone = FriendHousesAdminModel(admin: await signedIn(fh))
+        await zone.load(viaAct: false)
+        XCTAssertNotNil(zone.requests)
+        XCTAssertFalse(zone.blocked.isEmpty)
+        zone.forget()
+        XCTAssertNil(zone.requests)
+        XCTAssertTrue(zone.friends.isEmpty)
+        XCTAssertTrue(zone.blocked.isEmpty)
+        XCTAssertTrue(zone.conversations.isEmpty)
+        XCTAssertNil(zone.problem)
+    }
+
     @MainActor
     func testWithoutAdminThereIsNothingToShow() async {
         let fh = FhHouse()

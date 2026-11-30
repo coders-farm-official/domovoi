@@ -428,6 +428,20 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "bool", tier="hot",
     ),
     FieldSpec(
+        "ollama_parallel", "Answers at once", "Models",
+        "How many requests the AI models answer at the same time. Spoken "
+        "questions always go first, then typed chat, then background work "
+        "such as stories and photo descriptions. Automatic decides from this "
+        "server's free memory and processor and checks again every few "
+        "minutes; each extra answer at once needs about 1.2 GB more memory. "
+        "1, 2 or 3 fixes the number. A new number restarts the AI models "
+        "while nothing is asking them anything.",
+        "choice", tier="hot",
+        choices=["auto", "1", "2", "3"],
+        choice_labels={"auto": "Automatic", "1": "1 at a time", "2": "2 at once", "3": "3 at once"},
+        keywords=("parallel", "concurrent", "queue", "at once", "simultaneous"),
+    ),
+    FieldSpec(
         "ollama_cold_start_notice", "Say \"one moment\" when an answer is slow", "Models",
         "When a spoken question has waited about 3 seconds with no answer "
         "yet, say a short line instead of staying silent: \"Just a moment, "

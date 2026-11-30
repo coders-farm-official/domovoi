@@ -832,7 +832,8 @@ class AssistantController(
             var withVision = tryVision
             try {
                 withContext(io) {
-                    check(store.isInstalled(chatModel)) { "the model is not on the phone" }
+                    // Hashed against its pin before the first load (ModelStore.verify).
+                    store.requireVerified(chatModel)
                     created.load(file, wanted, if (tryVision) visionBackend() else null)
                 }
             } catch (e: CancellationException) {
@@ -882,6 +883,8 @@ class AssistantController(
             if (tryVision) check!!.end()
             readVision()
             _state.update { it.copy(engine = EngineState.Failed(wanted, plainReason(e))) }
+            // A failed checksum deleted the model: the setup card offers it again.
+            if (e is ModelStore.FailedChecksum) withContext(io) { readDisk() }
             return@withLock null
         }
         if (tryVision) check!!.end()
@@ -3694,6 +3697,10 @@ class AssistantController(
         jobEngine?.let { e -> if (e.isLoaded) return e to (jobEngineBackend ?: LlmBackend.GPU) }
         closeEngine()
         runCatching { beforeLoad() }
+        if (!withContext(io) { store.verify(chatModel) }) {
+            withContext(io) { readDisk() }
+            return null
+        }
         val file = store.fileFor(chatModel, chatModel.files.single())
         for (b in if (cpuFallback) listOf(LlmBackend.GPU, LlmBackend.CPU) else listOf(LlmBackend.GPU)) {
             val e = make()
@@ -4206,7 +4213,7 @@ class AssistantController(
                     ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 },
                 micRefusal = { MicArbiter.refusal(MicOwnership.Owner.ASSISTANT) },
-                reports = ReplyReportStore(File(app.filesDir, "assistant-reports")),
+                reports = PhoneChats.reports(app.filesDir),
                 appVersion = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }
                     .getOrNull().orEmpty(),
                 clockStyle = { ClockStyle.system(android.text.format.DateFormat.is24HourFormat(app)) },

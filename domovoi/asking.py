@@ -26,10 +26,10 @@ from typing import Any
 
 #: The cue after a yes/no question.
 YES_NO = "Say yes or no."
-#: After "How long should the timer be?".
-HOW_LONG = "Say how long."
+#: After "How long should the timer be?": an example, never the question again.
+HOW_LONG = "Say a time, like ten minutes."
 #: After "What time should it go off?" / "When should I remind you?".
-A_TIME = "Say a time."
+A_TIME = "Say a time, like seven thirty."
 
 _ORDINALS = ("the first", "the second", "the third")
 

@@ -29,6 +29,7 @@ import logging
 import queue
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -47,9 +48,14 @@ PORTAL_PORT = 80
 # Bind every interface rather than PORTAL_IP. Binding a specific address
 # races the AP's address assignment — the socket is created microseconds
 # after nmcli returns, and if the address isn't up yet bind() fails with
-# EADDRNOTAVAIL and takes the whole service down. An unprovisioned device
-# has no network but the setup AP and loopback, so there is nothing else to
-# be exposed on.
+# EADDRNOTAVAIL and takes the whole service down. But a Pi 3/4/5 with a
+# network cable has the house LAN on that socket too, where no setup key is
+# needed, and loopback reaches it from code on the device itself (security
+# review round 7, R7-SATROOT-1). So the handler answers only a request that
+# arrived on the setup network's own address (the transport's ``ip``,
+# PORTAL_IP on a device) from another device on that network's /24, and
+# closes every other connection unanswered: see
+# :func:`_arrived_on_setup_network`.
 BIND_HOST = "0.0.0.0"
 AP_CONNECTION = "domovoi-setup"
 
@@ -233,6 +239,25 @@ _IFACE_POLL_SEC = 1.0
 _NMCLI_TIMEOUT_SEC = 30.0
 
 
+def _bind_to_interface(server: Any, iface: str) -> None:
+    """Take connections only from the hotspot's interface
+    (``SO_BINDTODEVICE``; security review R7F-SAT-2). The peer rule in the
+    handler holds only while replies to 192.168.4.0/24 leave by the
+    hotspot; on a house LAN that is itself 192.168.4.0/24, a connection
+    over the cable could pass it. Linux only, and best effort: where it
+    can't be set (no permission, an older kernel), the address and peer
+    checks still stand, and it is logged."""
+    opt = getattr(socket, "SO_BINDTODEVICE", None)
+    sock = getattr(server, "socket", None)
+    if opt is None or sock is None:
+        return
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, opt, iface.encode("ascii") + b"\0")
+    except (OSError, UnicodeEncodeError) as e:
+        log.warning("setup portal: couldn't tie the listening socket to %s (%s); "
+                    "the address checks still apply", iface, e)
+
+
 def _no_iface() -> str:
     return (f"no Wi-Fi interface after {_IFACE_WAIT_SEC:.0f}s — is the "
             "radio rfkill-blocked for want of a wireless country?")
@@ -406,7 +431,7 @@ class PortalTransport:
         #
         # Possible only because the socket binds 0.0.0.0: it needs no address
         # from an interface that doesn't exist yet.
-        self._start_server()
+        self._start_server(iface=iface)
         try:
             self._start_ap(iface=iface)
         except Exception:
@@ -495,15 +520,18 @@ class PortalTransport:
         ask the customer to match what they saw."""
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
-            path = self.state_dir / "approval_code"
-            path.write_text(self.approval_code + "\n", encoding="utf-8")
             # Written by root, read by the satellite client — see
-            # provisioning_mode.give_to_satellite_user.
+            # provisioning_mode.give_to_satellite_user. The folder is the
+            # account's, so the file is written never through a link, and
+            # is the account's and 0600 before it gets its name
+            # (net_settings.write_account_file; security review round 7,
+            # R7-SAT-3).
+            from satellite.net_settings import write_account_file
             from satellite.provisioning_mode import give_to_satellite_user
 
             give_to_satellite_user(self.state_dir)
-            give_to_satellite_user(path)
-            path.chmod(0o600)
+            write_account_file(self.state_dir / "approval_code",
+                               (self.approval_code + "\n").encode("utf-8"), mode=0o600)
         except OSError as e:
             # Not fatal: the satellite still adopts, the dashboard just has
             # nothing to match against and falls back to plain approval.
@@ -781,9 +809,11 @@ class PortalTransport:
 
     # ── HTTP server ──────────────────────────────────────────────────────
 
-    def _start_server(self) -> None:
+    def _start_server(self, iface: str | None = None) -> None:
         handler = _make_handler(self)
         self._server = self._server_factory((self.bind_host, self.port), handler)
+        if iface and self.bind_host == "0.0.0.0":
+            _bind_to_interface(self._server, iface)
         self._thread = threading.Thread(
             target=self._server.serve_forever, name="domovoi-portal", daemon=True
         )
@@ -865,6 +895,41 @@ class PortalTransport:
         self._queue.put(payload)
 
 
+def _arrived_on_setup_network(connection: Any, ip: str, peer: Any = None) -> bool:
+    """Whether a connection came over the setup network: it reached the
+    portal on the setup network's own address ``ip`` (the LOCAL,
+    server-side address), AND it came from another device on that
+    network's /24 (``peer``, the client's address).
+
+    Both, because Linux takes a packet for 192.168.4.1 on any interface:
+    a host on the house LAN that routes 192.168.4.1 through the Pi's cable
+    address arrives with that local address too. Its own address is not
+    in 192.168.4.0/24, though, and a host whose address is could not get
+    the replies back over the cable (the Pi sends them over the hotspot),
+    so the peer rule closes that. Code on the device itself, which reaches
+    192.168.4.1 from 192.168.4.1 or from loopback, is refused as well:
+    nothing on the device posts the form. Anything that can't be read is
+    no (security review round 7, R7-SATROOT-1)."""
+    import ipaddress
+
+    try:
+        local = connection.getsockname()
+    except (OSError, AttributeError):
+        return False
+    host = local[0] if isinstance(local, tuple) and local else local
+    if not isinstance(host, str) or host != ip:
+        return False
+    other = peer[0] if isinstance(peer, tuple) and peer else peer
+    if not isinstance(other, str):
+        return False
+    try:
+        address = ipaddress.ip_address(other)
+        network = ipaddress.ip_network(f"{ip}/24", strict=False)
+    except ValueError:
+        return False
+    return address in network and address != ipaddress.ip_address(ip)
+
+
 def _make_handler(transport: PortalTransport):
     """Handler bound to one transport. A factory rather than attributes on
     the class so two portals can't collide in tests."""
@@ -886,6 +951,22 @@ def _make_handler(transport: PortalTransport):
         # they are indistinguishable without this line.
         def log_message(self, fmt: str, *args: Any) -> None:
             log.info("portal %s - %s", self.address_string(), fmt % args)
+
+        def handle(self) -> None:
+            # Only the setup network: a request that came in over a network
+            # cable (the house LAN, no setup key needed) or loopback gets
+            # no form, no approval code and no answer at all. Checked
+            # before a byte of the request is read.
+            if not _arrived_on_setup_network(self.connection, transport.ip, self.client_address):
+                self.close_connection = True
+                try:
+                    local = self.connection.getsockname()[0]
+                except (OSError, AttributeError, IndexError, TypeError):
+                    local = "?"
+                log.warning("portal: refused a connection from %s on %s (not the setup network)",
+                            self.client_address[0] if self.client_address else "?", local)
+                return
+            super().handle()
 
         # ── helpers ──
         def _send(self, body: str, status: int = 200,

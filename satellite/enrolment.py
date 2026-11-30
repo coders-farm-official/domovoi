@@ -216,8 +216,9 @@ def room_id_for(name: str) -> str:
 
 def check_room_name(name: str) -> str:
     """``name`` exactly as a payload may carry it, or raise ``bad_room``:
-    at most 64 code points (not UTF-16 units), no control or format
-    characters (Unicode Cc, Cf), and a room id can be made from it. Not
+    at most 64 code points (not UTF-16 units), no control, format or
+    line-separating characters (Unicode Cc, Cf, Zl, Zp), and a room id can
+    be made from it. Not
     trimmed here — :func:`build` trims what a person typed; a parsed name
     is kept as it came (its id ignores white space at either end anyway)."""
     if not name:
@@ -227,7 +228,10 @@ def check_room_name(name: str) -> str:
             "bad_room",
             f"the room name is longer than {MAX_ROOM_NAME_LEN} characters",
         )
-    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in name):
+    # Zl and Zp (U+2028, U+2029) too: Python's splitlines breaks a line on
+    # them, so a room name holding one became config lines of its own
+    # (security review round 7, R7-SATROOT-3).
+    if any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in name):
         raise EnrolmentError("bad_room", "the room name has control characters")
     room_id_for(name)
     return name

@@ -172,7 +172,7 @@ public func thisPhoneBlock(
         let one = elsewhere == 1
         small = "\(elsewhere) \(other)phone\(one ? "" : "s") or browser\(one ? "" : "s") \(one ? "is" : "are") \(name)’s"
     }
-    if !shared && !mine && elsewhere > 0 { small += " · an admin has to say yes to add this one" }
+    if !shared && !mine && elsewhere > 0 { small += " · one of \(name)’s devices or an admin has to say yes to add this one" }
     return ThisPhoneBlock(line: line, action: action, small: small)
 }
 

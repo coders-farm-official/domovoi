@@ -77,6 +77,17 @@ internal const val ROOM_CONFIG_READ_ONLY =
  */
 @Composable
 fun SatSettingsTab(room: String) {
+    // Kept on the server for every room (domovoi/quiet_hours.py). 1.5.0: a
+    // satellite's own settings moved to the room's Satellites tab
+    // ([SatDeviceSettings]), as on the dashboard.
+    SatQuietHoursSection(room)
+}
+
+/** One satellite's own settings ([room] is its satellite id: the device
+ *  routes take it, contract §8; [who] its name, for the confirm), in the
+ *  room's Satellites tab. */
+@Composable
+fun SatDeviceSettings(room: String, who: String = room) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val context = LocalContext.current
@@ -93,10 +104,6 @@ fun SatSettingsTab(room: String) {
         app.adminLocker.promptHost = context
         onDispose { if (app.adminLocker.promptHost === context) app.adminLocker.promptHost = null }
     }
-
-    // Kept on the server for every room (domovoi/quiet_hours.py), so it is
-    // here whether or not the room's device takes remote settings.
-    SatQuietHoursSection(room)
 
     val state = rememberApi(room) {
         it.api.get(satPath(room, "/config")).decode<SatConfigResponse>()
@@ -204,7 +211,7 @@ fun SatSettingsTab(room: String) {
             if (confirmSave) {
                 ConfirmDialog(
                     title = RoomAdminWords.SAVE,
-                    body = RoomAdminWords.saveConfirm(room),
+                    body = RoomAdminWords.saveConfirm(who),
                     confirmLabel = "save",
                     onConfirm = {
                         val changes = configChanges(fields, edits)

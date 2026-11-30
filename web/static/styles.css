@@ -1916,6 +1916,66 @@ a.home-att-row:hover { background: var(--brand-soft); }
   font-size: 11px; color: var(--fg-muted); font-variant-numeric: tabular-nums;
 }
 .home-room-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+
+/* Satellites inside their room (1.5.0; components.jsx SatelliteHealthIcons).
+   One small icon per satellite, coloured by the server's health through
+   the ink tokens, with a shape mark in its corner so colour is never alone:
+   dot ok, triangle warn, square down, ring off. The room's roll-up is a
+   word label with its own icon, and a thin accent on the card's left edge. */
+.sat-hicons { display: flex; align-items: center; justify-content: flex-end; gap: 2px; flex-wrap: wrap; min-width: 0; }
+.sat-hicons .room-health-label { margin-right: auto; }
+.room-health-label { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted); min-width: 0; }
+.room-health-label[data-health="ok"] { color: var(--ok-ink); }
+.room-health-label[data-health="warn"] { color: var(--warn-ink); }
+.room-health-label[data-health="deaf"] { color: var(--err-ink); }
+.sat-hicon {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: var(--r-sm); text-decoration: none;
+  color: var(--fg-muted); transition: background var(--dur-fast) var(--ease);
+}
+a.sat-hicon:hover, .sat-hmore:hover { background: var(--brand-soft); }
+.sat-hicon.static { width: 22px; height: 22px; }
+.sat-hicon[data-state="ok"] { color: var(--ok-ink); }
+.sat-hicon[data-state="warn"] { color: var(--warn-ink); }
+.sat-hicon[data-state="down"] { color: var(--err-ink); }
+.sat-hicon[data-state="off"] { color: var(--fg-muted); }
+.sat-hmark {
+  position: absolute; right: 2px; bottom: 3px; width: 7px; height: 7px;
+  background: var(--idle); border-radius: 1px; box-shadow: 0 0 0 1px var(--card);
+}
+.sat-hmark.inline { position: static; display: inline-block; flex: none; box-shadow: none; }
+[data-state="ok"] > .sat-hmark, .sat-hmark[data-state="ok"] { background: var(--ok); border-radius: 50%; }
+[data-state="warn"] > .sat-hmark, .sat-hmark[data-state="warn"] {
+  background: var(--warn); border-radius: 0; width: 8px; box-shadow: none;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+[data-state="down"] > .sat-hmark, .sat-hmark[data-state="down"] { background: var(--err); border-radius: 1px; }
+[data-state="off"] > .sat-hmark, .sat-hmark[data-state="off"] {
+  background: var(--card); border: 1.5px solid var(--idle); border-radius: 50%; box-sizing: border-box;
+}
+.sat-hmore {
+  display: none; align-items: center; height: 28px; padding: 0 6px; border-radius: var(--r-sm);
+  font-family: var(--ff-mono); font-size: 11px; color: var(--fg-muted); text-decoration: none;
+}
+/* Home's room card: the icons are a row of their own at the bottom. */
+.home-room { flex-wrap: wrap; }
+.home-room-sats { flex-basis: 100%; padding-left: 16px; }
+.home-room[data-health="ok"] { box-shadow: inset 3px 0 0 var(--ok), var(--inner-highlight); }
+.home-room[data-health="warn"] { box-shadow: inset 3px 0 0 var(--warn), var(--inner-highlight); }
+.home-room[data-health="deaf"] { box-shadow: inset 3px 0 0 var(--err), var(--inner-highlight); }
+/* The Rooms page's card: the icons sit just above its "active now" line,
+   beside the card's button (a link can't live in a button). */
+.sat-card-wrap { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.sat-card-wrap > .sat-card { flex: 1; width: 100%; }
+.sat-card-wrap .sat-card-sats { position: absolute; left: 16px; right: 12px; bottom: 44px; z-index: 1; }
+.sat-card-wrap[data-health]::before {
+  content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; z-index: 1;
+  border-radius: 0 2px 2px 0; pointer-events: none;
+}
+.sat-card-wrap[data-health="ok"]::before { background: var(--ok); }
+.sat-card-wrap[data-health="warn"]::before { background: var(--warn); }
+.sat-card-wrap[data-health="deaf"]::before { background: var(--err); }
+.sat-card-wrap[data-health="empty"]::before { content: none; }
 /* The photos-and-videos backlog chip (home.jsx HomeMediaChip): a link, so
    it wraps on a phone rather than running off the edge. */
 .home-media-chip { height: auto; min-height: 22px; padding: 3px 10px; max-width: 100%; text-decoration: none; overflow-wrap: anywhere; }
@@ -1998,6 +2058,11 @@ a.home-att-row:hover { background: var(--brand-soft); }
   /* Every one-tap control is a 44px target on a phone. */
   .home-room-actions .btn, .home-timer .btn, .home-sec-head .btn,
   .home-sec-announce .btn { height: 44px; min-width: 44px; justify-content: center; }
+  /* A room's satellite icons: four on a phone, then "+N"; each a 44px
+     target (components.jsx SatelliteHealthIcons). */
+  .sat-hicon.extra { display: none; }
+  .sat-hmore { display: inline-flex; height: 44px; }
+  a.sat-hicon { width: 40px; height: 44px; }
   .home-sec-announce input { height: 44px; }
   .home-sec-announce .broadcast-send-label { display: none; }   /* the megaphone says it */
   .home-link { min-height: 44px; display: inline-flex; align-items: center; }
@@ -2963,6 +3028,48 @@ span.photos-moment { cursor: default; }
 .lt-edit { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .lt-edit-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--fg-muted); min-width: 0; }
 .lt-edit-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+/* Cover art → Check files (library_tools.jsx LtCoverCheck): groups, then
+   folders that open on demand, then rows; the names repair's job. */
+.cc { padding: 10px 16px; border-top: 1px solid var(--border-soft); font-size: 12px; }
+.cc-aside { color: var(--fg-muted); }
+.cc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.cc-all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cc-group { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.cc-group-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg); }
+.cc-count { font-family: var(--ff-mono); font-size: 11px; color: var(--fg-muted);
+            background: var(--sunken); border-radius: var(--r-full); padding: 1px 8px; }
+.cc-folder { border-top: 1px solid var(--border-soft); }
+.cc-folder-head { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.cc-tick { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
+.cc-disclose { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; padding: 4px 6px;
+               background: none; border: 0; border-radius: var(--r-sm); color: var(--fg); font: inherit;
+               text-align: left; cursor: pointer; }
+.cc-disclose:hover { background: var(--brand-soft); }
+.cc-disclose:focus-visible { outline: 2px solid var(--brand-ring); outline-offset: 1px; }
+.cc-folder-name { overflow-wrap: anywhere; min-width: 0; }
+.cc-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 6px; align-items: start;
+          padding: 4px 0 4px 6px; }
+.cc-row-acts { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.cc-path { overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cc-kept { display: inline-flex; color: var(--fg-muted); }
+.cc-names { color: var(--fg-muted); overflow-wrap: anywhere; }
+.cc-more { padding: 4px 0 6px 30px; }
+.cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cc-job { display: flex; flex-direction: column; gap: 6px; }
+.cc-job:empty { display: none; }
+.cc-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.cc-plan { max-height: 40vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-sm);
+           background: var(--sunken); padding: 6px 10px; color: var(--fg); font-size: 12px; }
+.cc-plan:focus-visible { outline: 2px solid var(--brand-ring); }
+.cc-plan-folder + .cc-plan-folder { margin-top: 8px; }
+.cc-plan-head { color: var(--fg-muted); font-size: 11px; padding-bottom: 2px; border-bottom: 1px solid var(--border-soft); }
+.cc-plan-file { overflow-wrap: anywhere; padding: 2px 0; }
+@media (max-width: 760px) {
+  .cc-tick, .cc-folder-head { min-height: 44px; min-width: 44px; }
+  .cc-disclose, .cc-all, .cc .btn { min-height: 44px; }
+  .cc-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .cc-more { padding-left: 50px; }
+}
 @media (max-width: 760px) {
   .sn-head { display: none; }
   .sn-row { grid-template-columns: 44px minmax(0, 1fr); padding-left: 4px; }

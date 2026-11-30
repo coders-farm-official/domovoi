@@ -454,6 +454,41 @@ async def test_turning_locations_off_deletes_every_position_and_name(ph, monkeyp
 
 
 @requires_db
+async def test_a_shared_screen_cannot_find_photos_by_their_place(ph, monkeypatch) -> None:
+    """Round 7, R7-MEDIA-3: blanking the place in the answer is not enough;
+    a town's name typed at the kitchen tablet must not find the pictures
+    taken there. What the picture shows still finds it."""
+    from domovoi.media_understanding import search
+    from domovoi.tests.auth_testkit import HEADER, install_fake_db, web_client
+
+    _put(ph, "p.jpg", _jpeg(taken="2023:07:04 15:30:00", gps=True))
+    await _sync(ph)
+    await _drain(_runner(now=lambda: NIGHT))
+    async with session_scope() as s:
+        await s.execute(text("INSERT INTO devices (device_id, name, shared_screen) "
+                             "VALUES ('placetest-kitchen', 'Kitchen', true)"))
+        assert [h["path"] for h in (await search.search(s, search.parse_query("portland")))["items"]] \
+            == ["p.jpg"]
+        blind = await search.search(s, search.parse_query("portland"), places=False)
+        assert blind["items"] == []
+        for q in ("oregon", "Portland Oregon", "photos from portland 2023"):
+            assert (await search.search(s, search.parse_query(q), places=False))["items"] == [], q
+        seen = (await search.search(s, search.parse_query("bridge"), places=False))["items"]
+        assert [(h["path"], h["place"]) for h in seen] == [("p.jpg", None)]
+    install_fake_db(monkeypatch, admin=True, sessions={"adm"}, device_token="household")
+    async with web_client() as c:
+        kitchen = {**c.headers, HEADER: "household", "X-Domovoi-Device-Id": "placetest-kitchen"}
+        r = await c.get("/api/media/search", params={"q": "portland"}, headers=kitchen)
+        assert r.status_code == 200 and r.json()["items"] == [], r.text
+        r = await c.get("/api/media/search", params={"q": "bridge"}, headers=kitchen)
+        assert [x["path"] for x in r.json()["items"]] == ["p.jpg"]
+        # Anyone else still finds it by its place.
+        r = await c.get("/api/media/search", params={"q": "portland"},
+                        headers={**c.headers, HEADER: "household"})
+        assert [x["path"] for x in r.json()["items"]] == ["p.jpg"]
+
+
+@requires_db
 async def test_who_sees_places(ph, monkeypatch) -> None:
     from domovoi.tests.auth_testkit import HEADER, bearer, install_fake_db, web_client
 

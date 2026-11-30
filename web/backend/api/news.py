@@ -34,7 +34,7 @@ from sqlalchemy import text
 from domovoi import egress
 from domovoi import net_safety
 from domovoi import home_location, news_service
-from domovoi.admin_auth import require_device
+from domovoi.admin_auth import require_device, require_device_read
 from domovoi.clients import news_feeds as news_feeds_client
 from domovoi.clients.news_feeds import CATEGORY_KEYS
 from web.backend.db import session_scope
@@ -49,6 +49,13 @@ router = APIRouter(prefix="/api/news", tags=["news"])
 # kept. Some of them also reach out to the network, which is the other
 # reason not to leave them open to anything on the LAN.
 DEVICE = [Depends(require_device)]
+
+# What the house keeps about a PERSON (their followed topics, the stories
+# fetched for them, their briefing) is read by a paired device or an admin
+# only, like their memories, favorites and preferences (owner decision
+# 2026-09-26; security review round 7, R7-ROUTE-4). The read half of the
+# device tier: the household token, an admin Bearer or the dashboard cookie.
+READ = [Depends(require_device_read)]
 
 
 # ─── Schemas ─────────────────────────────────────────────────────────────
@@ -117,7 +124,7 @@ async def list_categories() -> list[str]:
 # ─── Topics ──────────────────────────────────────────────────────────────
 
 
-@router.get("/people/{person_id}/topics", response_model=list[NewsTopic])
+@router.get("/people/{person_id}/topics", response_model=list[NewsTopic], dependencies=READ)
 async def list_topics(person_id: int) -> list[NewsTopic]:
     async with session_scope() as s:
         await _ensure_person(s, person_id)
@@ -225,7 +232,7 @@ async def delete_topic(topic_id: int) -> None:
 # ─── Feeds ───────────────────────────────────────────────────────────────
 
 
-@router.get("/topics/{topic_id}/feeds", response_model=list[NewsFeed])
+@router.get("/topics/{topic_id}/feeds", response_model=list[NewsFeed], dependencies=READ)
 async def list_topic_feeds(topic_id: int) -> list[NewsFeed]:
     async with session_scope() as s:
         rows = await s.execute(
@@ -366,7 +373,7 @@ async def validate_feed(feed_id: int) -> NewsFeed:
 # ─── Items (saved feed) ──────────────────────────────────────────────────
 
 
-@router.get("/people/{person_id}/items", response_model=list[NewsItem])
+@router.get("/people/{person_id}/items", response_model=list[NewsItem], dependencies=READ)
 async def list_items(
     person_id: int, limit: int = Query(default=50, ge=1, le=200)
 ) -> list[NewsItem]:
@@ -421,7 +428,7 @@ async def favorite_item(item_id: int, payload: NewsItemFavorite) -> NewsItem:
 # ─── Briefing ────────────────────────────────────────────────────────────
 
 
-@router.get("/people/{person_id}/briefing", response_model=NewsBriefing)
+@router.get("/people/{person_id}/briefing", response_model=NewsBriefing, dependencies=READ)
 async def get_briefing(person_id: int) -> NewsBriefing:
     async with session_scope() as s:
         await _ensure_person(s, person_id)

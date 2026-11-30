@@ -849,11 +849,17 @@ class NewsHandler(Handler):
             ]
         text_ = "\n\n".join(p for p in paragraphs if p)
         await self._remember_read(ctx, session, items, text_)
+        # Headlines are a feed's words: the chat model's history keeps a
+        # stand-in ("tell me more" is answered from what _remember_read
+        # kept, not from the model's history; R7-FH-1).
         return Response(
             text=text_,
             session_id=ctx.session_id,
             matched_handler=self.name,
             expect_followup=ctx.session_id is not None,
+            history_text=f"I read {len(items)} news "
+                         f"{'headline' if len(items) == 1 else 'headlines'} aloud.",
+            outside_text=True,
         )
 
     async def _with_lead(
@@ -999,6 +1005,8 @@ class NewsHandler(Handler):
             session_id=ctx.session_id,
             matched_handler=self.name,
             expect_followup=ask,
+            history_text="I read more of a news story aloud.",
+            outside_text=True,
         )
 
     def _can_read_article(

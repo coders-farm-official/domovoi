@@ -181,9 +181,42 @@ extension StubHouseUITests {
     }
 
     /// The pushed room screen's own navigation title.
+    ///
+    /// 1.5.0: the title is the room's **name** from `GET /api/rooms` when the
+    /// house serves it (`Kitchen`), else its id (`kitchen`), so the match
+    /// ignores case.
     @MainActor
     func roomsPushedTitle(_ app: XCUIApplication, _ room: String) -> XCUIElement {
-        app.navigationBars.staticTexts[room]
+        app.navigationBars.staticTexts
+            .matching(NSPredicate(format: "label ==[c] %@", room))
+            .firstMatch
+    }
+
+    /// Open the pushed room's Satellites tab and its own satellite (1.5.0:
+    /// the volume, the health lines, maintenance and the device's settings
+    /// live there now), and say whether that satellite's view came up.
+    ///
+    /// Against a house that serves `GET /api/rooms` the tab is a list, and
+    /// the room's satellite is the first row (`Open <name>, <health>`);
+    /// against one that doesn't, the tab draws the room's own device at once.
+    @MainActor
+    func roomsOpenSatellite(_ app: XCUIApplication) -> Bool {
+        guard roomsTab(app, RoomsStringsUnderTest.tabSatellites) else { return false }
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open ")).firstMatch
+        let facts = containing(app, RoomsStringsUnderTest.satelliteIDLabel)
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if facts.exists { return true }
+            if row.exists {
+                row.tap()
+                if facts.waitForExistence(timeout: 20) { return true }
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        print("=== THE SATELLITE DID NOT OPEN — tree follows ===")
+        print(app.debugDescription)
+        return false
     }
 
     /// Leave a pushed room the way a person does, and say whether the roster
@@ -725,11 +758,8 @@ extension StubHouseUITests {
             containing(app, RoomsStringsUnderTest.lastConnected).exists,
             "the overview has no `last connected` row"
         )
-        XCTAssertTrue(
-            containing(app, "kitchen-pi").exists,
-            "the health read's host name is not on screen — this is the value "
-                + "only this room's own health document carries"
-        )
+        // (The health read's host name, `kitchen-pi`, is the satellite's own
+        // now: ``testRooms_RebootNeededSaysWhatToDo`` reads it there.)
         // The push itself: a navigation bar carrying this room's id, which
         // only a pushed destination draws.
         XCTAssertTrue(
@@ -844,8 +874,10 @@ extension StubHouseUITests {
     func testRooms_VolumeSendsTheLevelOnce() throws {
         let app = roomsOpen()
         XCTAssertTrue(roomsOpenRoom(app, "kitchen"), "the kitchen card did not open")
+        // 1.5.0: the volume is the satellite's, in the Satellites tab.
+        XCTAssertTrue(roomsOpenSatellite(app), "the kitchen's satellite did not open")
         let slider = app.sliders.firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 20), "no volume slider on the overview")
+        XCTAssertTrue(slider.waitForExistence(timeout: 20), "no volume slider on the satellite")
         // **The slider has to be on the window before it can be dragged.**
         // It is built at y 922 in a page whose viewport ends at 770, and on
         // train S004 this case dragged it there: `adjust` does **not** scroll
@@ -1223,6 +1255,8 @@ extension StubHouseUITests {
         for mode in [Self.ordinaryTypeSize, "UICTContentSizeCategoryAccessibilityXXXL"] {
             let app = roomsOpen(mode: mode)
             XCTAssertTrue(roomsOpenRoom(app, "kitchen"), "the kitchen card did not open at \(mode)")
+            // Maintenance is the satellite's (1.5.0).
+            XCTAssertTrue(roomsOpenSatellite(app), "the kitchen's satellite did not open at \(mode)")
             evidence(app, "rooms-24-no-admin-\(mode)")
             for forbidden in RoomsStringsUnderTest.adminControls {
                 XCTAssertFalse(
@@ -1934,6 +1968,8 @@ extension StubHouseUITests {
     func testRooms_RebootNeededSaysWhatToDo() throws {
         let app = roomsOpen()
         XCTAssertTrue(roomsOpenRoom(app, "kitchen"), "the kitchen card did not open")
+        // The health document is the satellite's own (1.5.0).
+        XCTAssertTrue(roomsOpenSatellite(app), "the kitchen's satellite did not open")
         XCTAssertTrue(
             roomsWaitFor(app, RoomsStringsUnderTest.rebootNeeded),
             "a room whose health says a reboot is wanted does not say so"
@@ -1955,6 +1991,11 @@ extension StubHouseUITests {
             containing(app, "wpa_supplicant").exists,
             "the boot step's own detail is not on screen"
         )
+        XCTAssertTrue(
+            containing(app, "kitchen-pi").exists,
+            "the health read's host name is not on screen — this is the value "
+                + "only this satellite's own health document carries"
+        )
         // **The other room draws none of it**: `study` answers
         // `{"latest": null}`, so a panel built from a stale read would show
         // the kitchen's reason here.
@@ -1963,6 +2004,7 @@ extension StubHouseUITests {
             "the kitchen would not pop, so the study was never reached"
         )
         XCTAssertTrue(roomsOpenRoom(app, "study"), "the study card did not open")
+        XCTAssertTrue(roomsOpenSatellite(app), "the study's satellite did not open")
         XCTAssertTrue(
             roomsWaitFor(app, RoomsStringsUnderTest.upgradeIsOnTheDashboard),
             "the study's maintenance section did not draw"
@@ -1989,7 +2031,9 @@ extension StubHouseUITests {
     func testRooms_ConfigFieldsAreReadOnly() throws {
         let app = roomsOpen()
         XCTAssertTrue(roomsOpenRoom(app, "kitchen"), "the kitchen card did not open")
-        XCTAssertTrue(roomsTab(app, RoomsStringsUnderTest.tabSettings), "no settings tab")
+        // 1.5.0: the configuration is the satellite's own; the room's
+        // Settings tab keeps quiet hours.
+        XCTAssertTrue(roomsOpenSatellite(app), "the kitchen's satellite did not open")
         XCTAssertTrue(roomsWaitFor(app, "microphone"), "the config fields are not drawn")
         evidence(app, "rooms-27-config")
         XCTAssertTrue(
@@ -2136,23 +2180,25 @@ extension StubHouseUITests {
     func testRooms_VolumeIsNotLiveForAnOfflineRoom() throws {
         let app = roomsOpen()
         XCTAssertTrue(roomsOpenRoom(app, "study"), "the study card did not open")
-        let slider = app.sliders.firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 20), "the study has no volume slider")
-        XCTAssertFalse(
-            slider.isEnabled,
-            "the volume slider is live for an offline room, and every POST it sends 404s"
-        )
-        XCTAssertFalse(
-            app.buttons[RoomsStringsUnderTest.louder].isEnabled,
-            "the `louder` nudge is live for an offline room"
-        )
+        // 1.5.0: the volume is the satellite's, drawn only while it is
+        // connected, as the dashboard does: an offline satellite has none.
+        XCTAssertTrue(roomsOpenSatellite(app), "the study's satellite did not open")
         evidence(app, "rooms-20b-volume-offline")
+        XCTAssertFalse(
+            app.sliders.firstMatch.exists && app.sliders.firstMatch.isEnabled,
+            "the volume slider is live for an offline satellite, and every POST it sends 404s"
+        )
+        XCTAssertFalse(
+            app.buttons[RoomsStringsUnderTest.louder].exists && app.buttons[RoomsStringsUnderTest.louder].isEnabled,
+            "the `louder` nudge is live for an offline satellite"
+        )
 
         XCTAssertTrue(
             roomsLeaveRoom(app, "study", swipe: false),
             "the study would not pop, so the kitchen was never reached"
         )
         XCTAssertTrue(roomsOpenRoom(app, "kitchen"), "the kitchen card did not open")
+        XCTAssertTrue(roomsOpenSatellite(app), "the kitchen's satellite did not open")
         let live = app.sliders.firstMatch
         XCTAssertTrue(live.waitForExistence(timeout: 20), "the kitchen has no volume slider")
         XCTAssertTrue(live.isEnabled, "the volume slider is disabled for a room that IS online")
@@ -3603,9 +3649,15 @@ enum RoomsStringsUnderTest {
     static let tabNotes = "notes"
     static let tabTimers = "timers"
     static let tabSettings = "settings"
+    /// 1.5.0's tab and the satellite view's first fact.
+    static let tabSatellites = "satellites"
+    static let satelliteIDLabel = "satellite id"
 
     /// Every control Android draws that this phone cannot work, by the label
     /// it would carry. ``testRooms_NoAdminControlsAreDrawn`` asserts none of
     /// them exists; each would 401, 403 or 501 every time.
-    static let adminControls = ["restart", "upgrade", "save & restart", "start", "reboot"]
+    static let adminControls = [
+        "restart", "upgrade", "save & restart", "start", "reboot",
+        "Restart satellite", "Upgrade satellite", "Upgrade all",
+    ]
 }

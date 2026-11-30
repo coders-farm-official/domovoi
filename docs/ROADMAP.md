@@ -16,15 +16,31 @@ Being worked on: the next release, 1.5.0. Its changes will be listed
 under "1.5.0 (unreleased)" in the [release notes](RELEASE_NOTES.md) as
 they reach `main`.
 
-- **Rooms with several satellites, and moving a satellite to another
-  room.** Built for 1.5.0; see [rooms and their satellites](SPARE_DEVICE_SATELLITES.md#rooms-and-their-satellites).
+Built for 1.5.0 so far:
+
+- **Chat with the house from away,** from the phone app, with a signed
+  setup.
+- **Listen along:** a phone plays what a room is playing.
+- **Satellites inside their room,** several to a room; see
+  [rooms and their satellites](SPARE_DEVICE_SATELLITES.md#rooms-and-their-satellites).
+- **Games and cards built in,** on the dashboard's Play page.
+- **Photos and videos,** set up the first time you open them.
+- **The offline kit:** a server with internet copies what an install
+  needs to a USB drive, for a Linux, Windows or Mac install that never
+  goes online, and for adding rooms and updating later.
+- **Typed house commands** in chat, and questions you can hear are
+  questions.
+- **Who's using this phone or browser,** and a person's own devices
+  approving a second one.
+- **The round 7 security fixes.**
 
 ## Next
 
 Planned, not started or only begun.
 
-- **The iPhone app.** Coming: its own track, apart from the server's
-  releases, with no dates yet.
+- **The iPhone app in the App Store.** The app works today when
+  installed by hand; a store build is being prepared, on its own track
+  apart from the server's releases.
 - **The Android app on F-Droid,** beside Google Play and the GitHub
   releases. The part that makes it possible is done and shipped: the app's
   release builds are reproducible, so F-Droid can check them and publish
@@ -42,12 +58,15 @@ Wanted, not yet scheduled.
   "write a cover letter" in Chat already works.
 - **The USB stick tried on more real computers,** to take it out of
   preview (so far it has been tried in virtual machines) ([hardware validation](HARDWARE_VALIDATION.md)).
-- **Old smart speakers as satellites.** Some early Echo models can be unlocked
-  and reflashed with open firmware; "Add a room" could walk you through
-  turning one into a Domovoi satellite.
-- **An offline kit:** a server that has internet copies its models, the
-  phone app and the installer to a USB drive, for an install that never
-  goes online.
+- **Routines,** such as "Goodnight" and "Good morning": one phrase that
+  does several things.
+- **Back up the whole house and move it to a new machine.**
+- **"Is my house OK?"** One place, and one question, for the house's
+  health.
+- **Phone backup to the house,** with Photos in the phone apps.
+- **Cooking mode:** recipes step by step by voice, from common recipe
+  formats.
+- **Photos and documents shared between friend houses.**
 - **More Linux distributions,** such as Fedora and Arch, if people ask
   for them. Say so in [Discussions](https://github.com/coders-farm-official/domovoi/discussions).
 - **TLS on the household network,** from the

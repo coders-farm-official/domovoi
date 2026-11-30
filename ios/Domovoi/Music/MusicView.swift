@@ -216,7 +216,10 @@ struct MusicView: View {
                             // anchor, the follow flag and the position, and is
                             // the shape a lyrics line that never moves takes.
                             // ``syncRoomLyrics(_:)`` below owns the dictionary.
-                            lyrics: { roomLyrics[$0.roomID] }
+                            lyrics: { roomLyrics[$0.roomID] },
+                            listen: model.listenAlong.map {
+                                ListenAlongJoin(model: $0, paired: model.isPaired)
+                            }
                         )
                     }
                     MusicTabBar(
@@ -267,7 +270,7 @@ struct MusicView: View {
                                 // now-playing read already named, so its
                                 // model is the one already synced.
                                 lyrics: player.lyricsRoom.flatMap { roomLyrics[$0] },
-                                rooms: music.castRooms
+                                rooms: MusicPlayOn.rooms(music.nowPlaying.data, failed: music.nowPlaying.error != nil)
                             )
                         }
                     }

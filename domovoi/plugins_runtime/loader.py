@@ -63,6 +63,35 @@ log = logging.getLogger(__name__)
 # in all (WorkerRunner.stop_owner's default).
 _ON_DISABLE_SEC = 5.0
 _WORKER_STOP_SEC = 10.0
+# The uninstall hook's budget (SDK 1.22), for all of one plugin's
+# ctx.on_uninstall callbacks together (and, for a disabled plugin, the
+# cleanup-only import and register() before them). On time out the
+# uninstall goes on and says the cleanup failed.
+#
+# A plugin that declares [[containers]] gets 180 s: a purge may be a
+# compose down plus several `docker volume rm`, each a Docker CLI call that
+# can take ~30 s on a slow Docker (WSL, a busy disk), and a stop alone is
+# 10 s before Docker kills the container. Every other plugin gets 60 s, so
+# the admin's uninstall still answers within about a minute when a cleanup
+# hangs.
+_ON_UNINSTALL_SEC = 60.0
+_ON_UNINSTALL_CONTAINERS_SEC = 180.0
+
+
+# How load_plugin words a failure of the plugin's own code in the registry
+# row's last_error (import, register()), as opposed to a contract refusal.
+_CODE_FAILURE_PREFIXES = ("import failed:", "register() raised:")
+_NO_REGISTER_SUFFIX = " does not expose register(ctx)"
+
+
+def uninstall_budget(manifest: PluginManifest) -> float:
+    """The seconds ``manifest``'s plugin gets for its uninstall hook."""
+    if manifest.containers:
+        return _ON_UNINSTALL_CONTAINERS_SEC
+    return _ON_UNINSTALL_SEC
+# How long a timed-out uninstall callback gets to unwind once cancelled
+# before the uninstall stops waiting for it.
+_UNINSTALL_CANCEL_GRACE_SEC = 2.0
 
 
 def installed_root() -> Path:
@@ -115,6 +144,8 @@ class PluginContext:
         self.routers: list[Any] = []
         self.capabilities: list[str] = []
         self.disable_callbacks: list[Callable[[], Awaitable[None]]] = []
+        # ctx.on_uninstall (SDK 1.22): run with "keep" or "purge".
+        self.uninstall_callbacks: list[Callable[[str], Awaitable[None]]] = []
         # [[containers]] id -> resolver (SDK 1.5; read by the container guard).
         self.containers: dict[str, Any] = {}
         self._config_registered = False
@@ -206,6 +237,21 @@ class PluginContext:
     def on_disable(self, cb: Callable[[], Awaitable[None]]) -> None:
         self.disable_callbacks.append(cb)
 
+    #: True only for the cleanup-only load of a DISABLED plugin being
+    #: uninstalled (:class:`CleanupContext`): nothing registered then is
+    #: started, mounted or offered; only ``on_uninstall`` callbacks run.
+    cleanup_only: bool = False
+
+    def on_uninstall(self, cb: Callable[[str], Awaitable[None]]) -> None:
+        """SDK 1.22: an async callback run when the plugin is uninstalled,
+        with ``"keep"`` or ``"purge"`` (the admin's data choice), before
+        its files and (on purge) its schema go. Stop and remove what the
+        plugin runs outside the core here, such as its Docker containers.
+        Needs ``[uninstall] hook = true`` in the manifest."""
+        if not callable(cb):
+            raise TypeError("on_uninstall needs an async callable")
+        self.uninstall_callbacks.append(cb)
+
     def add_canned_sounds(self, sounds: list[Any]) -> None:
         self.sdk.assets.add_canned_sounds(sounds)
 
@@ -242,6 +288,130 @@ class PluginContext:
         return names
 
 
+class CleanupContext(PluginContext):
+    """The context of a cleanup-only load (SDK 1.22): a DISABLED plugin
+    being uninstalled, whose manifest declares ``[uninstall] hook = true``.
+
+    A disabled plugin is not loaded, so its ``on_uninstall`` callback was
+    never registered. The core imports it and runs ``register()`` against
+    this context so the callback can be found, with the plugin's settings
+    (``add_config``) and SDK facade live as usual. Everything else is only
+    recorded, never applied: no handler joins the router, no worker or
+    startup hook starts, no route is mounted, no capability, lookup source,
+    context provider, sound or reapply hook is offered, and nothing
+    registered here (``on_disable`` included) is called.
+    ``ctx.cleanup_only`` is True, so a ``register()`` that does real work up
+    front (opens a client, reads a file) can skip it."""
+
+    cleanup_only = True
+
+    def add_handler(self, handler: Handler) -> None:
+        handler.plugin_slug = self.slug
+        self.handlers.append(handler)
+
+    def add_worker(self, worker: Worker | LongRunWorker) -> None:
+        self.workers.append(worker)
+
+    def add_startup_hook(
+        self,
+        fn: Callable[[], Awaitable[None]],
+        *,
+        name: str,
+        requires_online: bool = False,
+        after: str | None = None,
+    ) -> None:
+        return None
+
+    def add_capability(self, name: str, impl: object) -> None:
+        self.capabilities.append(name)
+
+    def add_lookup_source(self, source: object) -> None:
+        return None
+
+    def on_reapply(self, field_name: str, cb: Callable[[], None]) -> None:
+        return None
+
+    def add_canned_sounds(self, sounds: list[Any]) -> None:
+        return None
+
+    def add_context_provider(
+        self, key: str, fn: Callable[[], Awaitable[Any]]
+    ) -> None:
+        return None
+
+
+@dataclass
+class UninstallCleanup:
+    """What a plugin's uninstall hook did (SDK 1.22): the reason it failed,
+    in plain words, or None when it finished. ``skipped``: it never ran,
+    because the plugin's code failed to load before (``error`` says so)."""
+
+    error: str | None = None
+    skipped: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+def _plain_reason(e: BaseException) -> str:
+    """An exception as a short reason an admin can read: its message's
+    first line, without control characters, capped; never a traceback."""
+    lines = str(e).strip().splitlines()
+    text = "".join(ch for ch in (lines[0] if lines else "") if ch.isprintable()).strip()
+    if not text:
+        return f"it raised {type(e).__name__}"
+    return text[:200] + ("..." if len(text) > 200 else "")
+
+
+async def _run_uninstall_callbacks(
+    slug: str,
+    data: str,
+    prepare: Callable[[], Awaitable[list[Callable[[str], Awaitable[None]]]]],
+    *,
+    budget: float,
+) -> UninstallCleanup:
+    """Run ``prepare()`` (which yields the callbacks) and then every
+    callback with ``data``, under one ``budget`` (:func:`uninstall_budget`). Every
+    callback runs even when one before it failed; the failures are joined.
+    A callback still running at the deadline is cancelled and given
+    ``_UNINSTALL_CANCEL_GRACE_SEC``; one that swallows the cancel is left
+    behind, never waited on."""
+    errors: list[str] = []
+
+    async def run_all() -> None:
+        for cb in await prepare():
+            try:
+                await cb(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — reported, not raised
+                errors.append(_plain_reason(e))
+
+    task = asyncio.ensure_future(run_all())
+    try:
+        done, _ = await asyncio.wait({task}, timeout=budget)
+    except asyncio.CancelledError:
+        # The uninstall itself is cancelled (core shutdown): the plugin's
+        # cleanup must not run on after the lifecycle lock is released.
+        task.cancel()
+        raise
+    if not done:
+        task.cancel()
+        await asyncio.wait({task}, timeout=_UNINSTALL_CANCEL_GRACE_SEC)
+        errors.append(f"it did not finish within {budget:.0f} seconds")
+    elif not task.cancelled() and task.exception() is not None:
+        errors.append(_plain_reason(task.exception()))
+    elif task.cancelled():
+        errors.append("it was cancelled")
+    if errors:
+        reason = "; ".join(errors)
+        log.warning("plugin %s uninstall cleanup failed: %s", slug, reason)
+        return UninstallCleanup(error=reason)
+    log.info("plugin %s uninstall cleanup finished (%s)", slug, data)
+    return UninstallCleanup()
+
+
 @dataclass
 class LoadedPlugin:
     slug: str
@@ -267,6 +437,13 @@ class PluginLoader:
         # slug → the version whose code this process imported (cached in
         # sys.modules for good, through disable and uninstall alike).
         self.imported_versions: dict[str, str] = {}
+        # slug → why its code failed to import or register() in this
+        # process (cleared by a load that succeeds). An uninstall skips the
+        # cleanup-only load of such a plugin (:meth:`uninstall_cleanup`).
+        self.load_failures: dict[str, str] = {}
+        # slug → the version whose code loaded successfully in this process
+        # (the registry's ran_version, V091, is the record across restarts).
+        self.ran_versions: dict[str, str] = {}
 
     def bind_app(self, app: Any) -> None:
         self._app = app
@@ -336,6 +513,7 @@ class PluginLoader:
             if first_import and code_imported(slug):
                 # A failed import still leaves part of the package cached.
                 self.imported_versions[slug] = manifest.version
+            self.load_failures[slug] = f"import failed: {e}"
             await self._record_status(
                 slug, "load_error", f"import failed: {e}",
                 update=update_registry_status,
@@ -350,6 +528,7 @@ class PluginLoader:
         register_fn = getattr(module, "register", None)
         if not callable(register_fn):
             msg = f"{manifest.entry_core} does not expose register(ctx)"
+            self.load_failures[slug] = msg
             await self._record_status(
                 slug, "load_error", msg, update=update_registry_status
             )
@@ -367,6 +546,7 @@ class PluginLoader:
             if asyncio.iscoroutine(result):
                 await result
         except Exception as e:
+            self.load_failures[slug] = f"register() raised: {e}"
             await self._teardown_context(slug, ctx, sdk)
             await self._record_status(
                 slug, "load_error", f"register() raised: {e}",
@@ -395,6 +575,7 @@ class PluginLoader:
             package_dir=install_dir / manifest.package_name,
             container_ids=list(ctx.containers),
             foreign_container_names=await self._foreign_container_names(exclude=slug),
+            uninstall_hook_registered=bool(ctx.uninstall_callbacks),
         )
         for warning in report.warnings:
             log.warning("plugin %s: %s", slug, warning)
@@ -437,6 +618,8 @@ class PluginLoader:
             degraded_reasons=degraded,
         )
         self.loaded[slug] = lp
+        self.load_failures.pop(slug, None)
+        self.ran_versions[slug] = manifest.version
         if getattr(manifest, "isolated", None) is not None:
             # Its decode-only containers (core 1.5.0): the pool is registered
             # here; the image is built and a friend's container started on
@@ -455,6 +638,13 @@ class PluginLoader:
             slug, status, "; ".join(notes) or None,
             update=update_registry_status,
         )
+        if update_registry_status:
+            # The record that this version's code has run here (V091): a
+            # later uninstall of it while disabled may load it for cleanup.
+            try:
+                await reg.update_plugin(slug, ran_version=manifest.version)
+            except Exception as e:  # noqa: BLE001 — best-effort like the status
+                log.debug("could not write plugin %s ran_version: %s", slug, e)
         log.info(
             "plugin %s v%s loaded (%d handler(s), %d worker(s)%s)",
             slug, manifest.version, len(ctx.handlers), len(ctx.workers),
@@ -464,7 +654,8 @@ class PluginLoader:
 
     async def unload_plugin(
         self, slug: str, *, worker_timeout: float = _WORKER_STOP_SEC,
-    ) -> None:
+        uninstall: str | None = None,
+    ) -> UninstallCleanup | None:
         """Full §3.4 teardown: routers (404 gate) → on_disable hooks →
         workers → handlers → SDK teardown (capabilities, subscriptions,
         stamps, open-enum values, canned sounds, state) → config. The gate
@@ -474,12 +665,36 @@ class PluginLoader:
         Bounded: each on_disable callback gets ``_ON_DISABLE_SEC`` and the
         plugin's workers ``worker_timeout`` in all, so one plugin that
         hangs on the way out cannot hold a disable, an upgrade or the
-        core's shutdown open."""
+        core's shutdown open.
+
+        ``uninstall`` ("keep" or "purge", SDK 1.22): this unload is an
+        uninstall, so the plugin's ``on_uninstall`` callbacks run too, and
+        the answer says how they went (None: it has none). They run after
+        the gate closes and the plugin's workers stop (so no worker of its
+        own restarts a container the hook just stopped, and the container
+        guard no longer expects its containers, the plugin being out of
+        ``loaded``) and before the ``on_disable`` callbacks and the SDK
+        teardown, so the plugin's settings, state and facade are live."""
         set_plugin_enabled(slug, False)
         ai_features.set_plugin_ai(slug, None)
         lp = self.loaded.pop(slug, None)
         if lp is None:
-            return
+            return None
+        cleanup: UninstallCleanup | None = None
+        if uninstall is not None and lp.context.uninstall_callbacks:
+            callbacks = list(lp.context.uninstall_callbacks)
+
+            async def prepare() -> list[Callable[[str], Awaitable[None]]]:
+                return callbacks
+
+            try:
+                await WORKERS.stop_owner(slug, timeout=worker_timeout)
+                cleanup = await _run_uninstall_callbacks(
+                    slug, uninstall, prepare, budget=uninstall_budget(lp.manifest),
+                )
+            except Exception as e:  # noqa: BLE001 — the teardown below must run
+                log.warning("plugin %s uninstall cleanup failed: %s", slug, e, exc_info=True)
+                cleanup = UninstallCleanup(error=f"it failed unexpectedly: {_plain_reason(e)}")
         for cb in lp.context.disable_callbacks:
             try:
                 await asyncio.wait_for(cb(), timeout=_ON_DISABLE_SEC)
@@ -503,6 +718,167 @@ class PluginLoader:
         for key in [k for k, (owner, _) in CONTEXT_PROVIDERS.items() if owner == slug]:
             del CONTEXT_PROVIDERS[key]
         log.info("plugin %s unloaded", slug)
+        return cleanup
+
+    async def uninstall_cleanup(
+        self,
+        slug: str,
+        data: str,
+        *,
+        declared: bool,
+        install_dir: Path,
+        load_error: str | None = None,
+        has_run: bool = False,
+        ran_version: str | None = None,
+    ) -> UninstallCleanup | None:
+        """Run ``slug``'s uninstall hook (SDK 1.22) and, when it is loaded,
+        unload it. None when the plugin has no hook: nothing of it runs and
+        nothing is unloaded here, so the uninstall goes exactly as it did
+        before the hook existed.
+
+        * Loaded (enabled): :meth:`unload_plugin` with ``uninstall``, which
+          runs the callbacks the live ``register()`` registered.
+        * Not loaded (disabled, or it failed to load) and ``declared`` (the
+          stored manifest's ``[uninstall] hook = true``): a cleanup-only
+          load (:class:`CleanupContext`) finds the callbacks; the SDK and
+          settings it set up are torn down after. Skipped (``skipped``)
+          when the plugin's code failed to import or register before, in
+          this process or as the registry row's ``load_error``: running
+          code that broke once more could hang the core. Skipped too unless
+          ``has_run``: this version's code loaded before (in this process,
+          or the row's ``ran_version``), so the cleanup-only load is never
+          the first time a plugin's code runs.
+
+        The installer refuses an uninstall while the plugin waits for a
+        restart after an upgrade (:attr:`pending_restart`), so the code
+        here is never older than the manifest that asks for the hook."""
+        lp = self.loaded.get(slug)
+        if lp is not None:
+            if lp.context.uninstall_callbacks:
+                return await self.unload_plugin(slug, uninstall=data)
+            if declared:
+                # Loaded code without the hook under a manifest with it: only
+                # an upgrade waiting for a restart, which the installer
+                # refuses first. Kept as a guard, never a silent success.
+                await self.unload_plugin(slug)
+                return UninstallCleanup(error="it registered no cleanup step")
+            return None
+        if not declared:
+            return None
+        if self.failed_to_load(slug, load_error):
+            log.warning(
+                "plugin %s uninstall cleanup skipped: its code failed to load (%s)",
+                slug, self.load_failures.get(slug) or load_error,
+            )
+            return UninstallCleanup(error="it failed to load", skipped=True)
+        if not has_run:
+            log.warning(
+                "plugin %s uninstall cleanup skipped: its code never ran here", slug,
+            )
+            return UninstallCleanup(error="it never ran", skipped=True)
+        return await self._cleanup_only_hook(slug, data, install_dir, ran_version=ran_version)
+
+    def failed_to_load(self, slug: str, load_error: str | None = None) -> bool:
+        """Whether ``slug``'s code failed to import or register: in this
+        process (:attr:`load_failures`), or as recorded on its registry row
+        (``load_error``, the row's ``last_error`` while its status is
+        ``load_error``, in the words :meth:`load_plugin` writes)."""
+        if slug in self.load_failures:
+            return True
+        if not load_error:
+            return False
+        text = str(load_error)
+        return text.startswith(_CODE_FAILURE_PREFIXES) or text.endswith(_NO_REGISTER_SUFFIX)
+
+    async def _cleanup_only_hook(
+        self, slug: str, data: str, install_dir: Path, *, ran_version: str | None = None,
+    ) -> UninstallCleanup:
+        """A disabled plugin's uninstall hook: import it (cached if this
+        process imported it before), run ``register()`` against a
+        :class:`CleanupContext`, run its ``on_uninstall`` callbacks, tear
+        the context down. Any failure on the way is the answer's reason."""
+        if not bootstrap.dlls_registered:
+            return UninstallCleanup(error="the core was not ready to run it")
+        install_dir = install_dir.resolve()
+        try:
+            manifest = parse_manifest(
+                (install_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
+            )
+        except Exception as e:  # noqa: BLE001 — OSError, ManifestError, a bad encoding
+            log.warning("plugin %s uninstall cleanup: manifest unreadable: %s", slug, e)
+            return UninstallCleanup(error="its files could not be read")
+        if manifest.slug != slug:
+            return UninstallCleanup(error="its files belong to another plugin")
+        if ran_version is not None and manifest.version != ran_version:
+            # The files on disk are not the version whose code ran here (a
+            # bundled plugin's files pulled before the restart that syncs
+            # its row, say): never their first run (R7F-PLUGRUN-1).
+            log.warning(
+                "plugin %s uninstall cleanup skipped: its files are %s, but %s is what ran",
+                slug, manifest.version, ran_version,
+            )
+            return UninstallCleanup(error="it never ran", skipped=True)
+
+        try:
+            sdk = build_sdk(
+                slug,
+                version=manifest.version,
+                data_dir=Path.home() / ".domovoi" / "plugins" / "data" / slug,
+                permissions=dict(manifest.permissions),
+            )
+        except Exception as e:  # noqa: BLE001 — reported, never raised
+            log.warning("plugin %s uninstall cleanup: no SDK: %s", slug, e, exc_info=True)
+            return UninstallCleanup(error=f"it failed unexpectedly: {_plain_reason(e)}")
+        ctx = CleanupContext(slug, sdk)
+
+        async def prepare() -> list[Callable[[str], Awaitable[None]]]:
+            dir_str = str(install_dir)
+            if dir_str not in sys.path:
+                sys.path.insert(0, dir_str)
+            first_import = not code_imported(slug)
+            if first_import:
+                importlib.invalidate_caches()
+            try:
+                # In a worker thread: an import that hangs (or is just slow)
+                # then holds a thread, not the event loop, and the budget
+                # still ends the cleanup. register() runs on the loop (it
+                # may be async and touches loop-bound state); a sync one
+                # that blocks is the remaining risk, as at any load.
+                module = await asyncio.to_thread(
+                    importlib.import_module, manifest.entry_core
+                )
+            except Exception as e:
+                self.load_failures[slug] = f"import failed: {e}"
+                raise RuntimeError(f"it could not be loaded: {_plain_reason(e)}") from e
+            finally:
+                if first_import and code_imported(slug):
+                    # Cached for good, like any import: a reinstall of this
+                    # slug is staged for a restart (installer.confirm_install).
+                    self.imported_versions[slug] = manifest.version
+            register_fn = getattr(module, "register", None)
+            if not callable(register_fn):
+                raise RuntimeError("it has no register(ctx)")
+            try:
+                result = register_fn(ctx)
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception as e:
+                self.load_failures[slug] = f"register() raised: {e}"
+                raise RuntimeError(f"its register() failed: {_plain_reason(e)}") from e
+            if not ctx.uninstall_callbacks:
+                raise RuntimeError("it registered no cleanup step")
+            return list(ctx.uninstall_callbacks)
+
+        try:
+            return await _run_uninstall_callbacks(
+                slug, data, prepare, budget=uninstall_budget(manifest),
+            )
+        finally:
+            try:
+                sdk.teardown()
+            except Exception as e:  # noqa: BLE001 — the uninstall goes on
+                log.warning("plugin %s cleanup-only teardown failed: %s", slug, e)
+            PLUGIN_CONFIG.unregister(slug)
 
     async def shutdown(self, *, worker_timeout: float = _WORKER_STOP_SEC) -> None:
         """Unload every plugin (core shutdown)."""
@@ -760,6 +1136,8 @@ class PluginLoader:
                 name=manifest.name, version=manifest.version,
                 domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
                 license=manifest.license, manifest=manifest.raw,
+                # Other code than the zip copy that ran (R7F-PLUGRUN-1).
+                ran_version=None,
             )
         except BaseException:
             if parked is not None and not old_dir.exists():
@@ -852,6 +1230,12 @@ class PluginLoader:
                 domovoi_api=manifest.domovoi_api, publisher=manifest.publisher,
                 license=manifest.license, manifest=manifest.raw,
             )
+            if manifest.raw != (row.manifest or {}) or manifest.version != row.version:
+                # The checkout brought other code: it hasn't run until it
+                # loads (R7F-PLUGRUN-1).
+                fields["ran_version"] = None
+        if "install_dir" in fields:
+            fields["ran_version"] = None
         if fields:
             await reg.update_plugin(slug, **fields)
 

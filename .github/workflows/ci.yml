@@ -41,7 +41,7 @@
 #            job and checks them (apksigcopier included); nothing published.
 #   windows  windows/ (or a file its tests read) changed: build.ps1, the C#
 #            unit tests, and the installer when Inno Setup is on the runner.
-#   ios      ios/ (or a workflow) changed: the iPhone app's package tests on
+#   ios      ios/ or native/ (or a workflow) changed: the iPhone app's package tests on
 #            macOS and the app + UI-test target compiled for the Simulator,
 #            unsigned (the Simulator UI trains stay on the owner's Mac).
 #   mac      mac/ (or a workflow) changed: the Mac server's package
@@ -136,15 +136,20 @@ jobs:
             echo "harness=$(has '^(scripts/linux/|scripts/dev/(run-linux-harness\.sh|.*harness\.Dockerfile)$|\.github/workflows/)')"
             # The app's build and tests read beyond android/
             # (android/app/build.gradle.kts: the phonemizer, voice clips,
-            # drafts, docs/uml fixtures, the manual, satellite_media).
-            echo "android=$(has '^(android/|domovoi/|docs/uml/|web/static/manual-content\.json$|\.github/workflows/)')"
+            # drafts, docs/uml fixtures, the manual, satellite_media), and
+            # native/ is the source of both apps' native libraries (away
+            # chat's Tor, native/domovoi-tor: libdomovoi_tor.so and the
+            # iPhone's DomovoiTor.xcframework), so it counts for android,
+            # android_apk and ios alike.
+            echo "android=$(has '^(android/|native/|domovoi/|docs/uml/|web/static/manual-content\.json$|\.github/workflows/)')"
             # What the release APK is built from (android/app/build.gradle.kts:
-            # voiceAssets, manualAssets, draftAssets), the build image, the
-            # line-ending rules, and this workflow: two clean builds each.
-            echo "android_apk=$(has '^(android/|domovoi/(phonemizer|voice_clips|drafts|doc_qa)/|web/static/manual-content\.json$|\.gitattributes$|\.github/workflows/ci\.yml$)')"
+            # voiceAssets, manualAssets, draftAssets, domovoiTorLibs), the
+            # build image, the line-ending rules, and this workflow: two
+            # clean builds each.
+            echo "android_apk=$(has '^(android/|native/|domovoi/(phonemizer|voice_clips|drafts|doc_qa)/|web/static/manual-content\.json$|\.gitattributes$|\.github/workflows/ci\.yml$)')"
             # build.ps1's tests read domovoi/lan_name/vectors.json.
             echo "windows=$(has '^(windows/|domovoi/lan_name/|\.github/workflows/)')"
-            echo "ios=$(has '^(ios/|\.github/workflows/)')"
+            echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -356,11 +361,18 @@ jobs:
       # Line coverage of the shipped code ([tool.coverage.run] in
       # pyproject.toml; sys.monitoring, a few per cent slower), written per
       # shard and combined by the coverage job.
+      # A test still running after 5 minutes prints every thread's stack
+      # (faulthandler; it keeps running), so a hung shard names its test
+      # (shard 1 at 97addbb4 sat at 98% until the job's timeout, unnamed).
+      # The step stops at 25 minutes (a shard takes about 10), leaving the
+      # job time to upload what it has.
       - name: pytest -n 4 (with coverage)
+        timeout-minutes: 25
         run: |
           mkdir -p .test-results
           xargs -a "$RUNNER_TEMP/shard.txt" -d '\n' \
             python -m pytest -n 4 -p no:cacheprovider -q -ra --durations=15 \
+              -o faulthandler_timeout=300 \
               --cov --cov-report= \
               --junitxml=".test-results/junit-${{ matrix.shard }}.xml"
           if [ -f .coverage ]; then mv .coverage ".test-results/coverage-${{ matrix.shard }}"; fi

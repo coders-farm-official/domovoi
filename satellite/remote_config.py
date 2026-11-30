@@ -22,10 +22,13 @@ So, on every board:
 * **A spare computer** (``generic_pc``) takes none of the sections it never
   declared (Wi-Fi, LEDs, mic gain, display).
 * **Plain scalar values**: booleans, numbers, and strings of at most
-  :data:`MAX_STRING` characters with no control characters. Whether a value
-  is *valid* is then the config loader's question (an unsafe ALSA device
-  name, an unknown ack mode... fail ``Config.from_toml`` and nothing is
-  written).
+  :data:`MAX_STRING` characters with no control characters and nothing
+  that breaks a line (U+0085, U+2028, U+2029; ``config_writer``).
+* **The value its key holds** (:data:`VALUE_RULES`): a boolean for a
+  switch, a number in the dashboard's range, one of the four log levels.
+  Whether a value is otherwise *valid* is then the config loader's
+  question (an unsafe ALSA device name, an unknown ack mode... fail
+  ``Config.from_toml`` and nothing is written).
 
 :func:`describe` gives every accepted change as one line, which the "ask
 me" permission shows in full before anything is applied.
@@ -63,6 +66,62 @@ SETTABLE: frozenset[str] = frozenset({
     "mic_gain.enabled", "mic_gain.target_dbfs",
     "wifi.enabled", "wifi.min_healthy_mbits",
 })
+#: The log levels a set_config may write: the dashboard's four
+#: (domovoi/satellite_config_schema.py ``log.level``).
+LOG_LEVELS: tuple[str, ...] = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+#: What each settable key holds, checked at the frame (security review
+#: round 7, R7-SATROOT-2): ``("bool",)``; ``("int", lo, hi)`` and
+#: ``("number", lo, hi)`` with the dashboard's range; ``("text",)``;
+#: ``("device",)``, a name or a device number; ``("choice", values)``.
+#: A string where a boolean belongs loaded as true, and a log level the
+#: loader never looked at stopped the client at every start, so the type,
+#: the range and the level are the frame's question, not only the loader's.
+#: The other choice settings (``wake.ack_mode``, ``display.*``) are
+#: refused by the loader itself, so a newer server's new choice is too.
+#: domovoi/tests/test_satellite_config.py holds this equal to the schema.
+VALUE_RULES: dict[str, tuple[Any, ...]] = {
+    "wake.threshold": ("number", 0.0, 1.0),
+    "wake.ack_mode": ("text",),
+    "wake.patience_frames": ("int", 1, 5),
+    "wake.cooldown_sec": ("number", 0.0, 10.0),
+    "barge_in.enabled": ("bool",),
+    "barge_in.require_wake_word": ("bool",),
+    "barge_in.min_speech_ms": ("int", 100, 2000),
+    "barge_in.vad_aggressiveness_during_tts": ("int", 0, 3),
+    "listen.vad_aggressiveness": ("int", 0, 3),
+    "listen.silence_timeout": ("number", 0.3, 5.0),
+    "listen.max_record_seconds": ("number", 5.0, 60.0),
+    "listen.followup_pre_speech_timeout": ("number", 2.0, 20.0),
+    "listen.early_commit": ("bool",),
+    "listen.speech_pause_ms": ("int", 90, 600),
+    "listen.response_deadline_sec": ("number", 0.0, 600.0),
+    "listen.response_backstop_sec": ("number", 0.0, 900.0),
+    "noise_gate.dbfs": ("number", -80.0, -10.0),
+    "noise_gate.auto_calibrate": ("bool",),
+    "greeting.funny_chance": ("number", 0.0, 1.0),
+    "playback.gain": ("number", 1.0, 5.0),
+    "playback.tts_prebuffer_sec": ("number", 0.0, 2.0),
+    "mic.enabled": ("bool",),
+    "display.idle_mode": ("text",),
+    "display.power_method": ("text",),
+    "sounds.sync_enabled": ("bool",),
+    "log.level": ("choice", LOG_LEVELS),
+    "audio.input_device": ("device",),
+    "audio.output_device": ("device",),
+    "audio.output_mixer_card": ("device",),
+    "audio.output_mixer_control": ("text",),
+    "music.alsa_device": ("device",),
+    "music.buffer_sec": ("number", 0.0, 10.0),
+    "leds.enabled": ("bool",),
+    "leds.num_leds": ("int", 1, 64),
+    "leds.brightness": ("int", 0, 255),
+    "mic_gain.enabled": ("bool",),
+    "mic_gain.target_dbfs": ("number", -70.0, -40.0),
+    "wifi.enabled": ("bool",),
+    "wifi.min_healthy_mbits": ("number", 1.0, 50.0),
+}
+
 #: What a spare computer never takes (it declared none of them).
 PC_EXCLUDED_SECTIONS: tuple[str, ...] = ("wifi.", "leds.", "mic_gain.", "display.")
 
@@ -107,7 +166,35 @@ def _scalar(value: Any) -> bool:
     if isinstance(value, float):
         return math.isfinite(value)
     if isinstance(value, str):
-        return len(value) <= MAX_STRING and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
+        from satellite.config_writer import line_breaking_character
+
+        return len(value) <= MAX_STRING and line_breaking_character(value) is None
+    return False
+
+
+def value_ok(key: str, value: Any) -> bool:
+    """Whether ``value`` is what ``key`` holds (:data:`VALUE_RULES`). A key
+    with no rule takes nothing."""
+    rule = VALUE_RULES.get(key)
+    if rule is None:
+        return False
+    kind = rule[0]
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind in ("int", "number"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        if kind == "int" and not isinstance(value, int):
+            return False
+        if isinstance(value, float) and not math.isfinite(value):
+            return False
+        return rule[1] <= value <= rule[2]
+    if kind == "text":
+        return isinstance(value, str)
+    if kind == "device":
+        return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+    if kind == "choice":
+        return isinstance(value, str) and value in rule[1]
     return False
 
 
@@ -125,6 +212,7 @@ def screen(changes: Any, *, pc: bool, windows: bool = False) -> tuple[dict[str, 
             and key in SETTABLE
             and not (pc and key.startswith(PC_EXCLUDED_SECTIONS))
             and _scalar(value)
+            and value_ok(key, value)
             and _device_names_ok(key, value, windows)
         )
         if ok:

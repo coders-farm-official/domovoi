@@ -97,7 +97,8 @@ const smCacheRows = (cache, dockerAvailable) => {
  * modal is the only place they appear for a zip build. Its copy says so.
  *
  * They live in the web process's memory and nowhere else, so a restart
- * loses them.
+ * loses them. The server answers them to the admin's Bearer only, never
+ * to the dashboard cookie alone (security review round 7, R7-ROUTE-2).
  */
 const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
   const ap = creds.ap;
@@ -178,7 +179,7 @@ const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
   );
 };
 
-const MediaJobRow = ({ j, onShowCredentials, cardHelper, macHelper, byHand }) => {
+const MediaJobRow = ({ j, onShowCredentials, onDownload, cardHelper, macHelper, byHand }) => {
   const live = j.status === 'running' || j.status === 'pending';
   return (
     <div style={{ padding: '10px 0', borderTop: '1px solid var(--border-soft)' }}>
@@ -191,8 +192,12 @@ const MediaJobRow = ({ j, onShowCredentials, cardHelper, macHelper, byHand }) =>
         </span>
         <span style={{ flex: 1 }}/>
         {j.status === 'done' && j.has_artifact && (
-          <a className="mono" style={{ fontSize: 12, color: 'var(--brand-ink)' }}
-             href={`${API_BASE}/api/satellites/media/jobs/${j.id}/download`}>
+          // A button, not a link: the zip is a Bearer-only read
+          // (R7-ROUTE-2), and a plain link can't carry the Bearer.
+          <a className="mono" style={{ fontSize: 12, color: 'var(--brand-ink)', cursor: 'pointer' }}
+             role="button" tabIndex={0}
+             onClick={() => onDownload(j)}
+             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDownload(j); } }}>
             {cardHelper ? 'download for the card helper' : 'download zip'}
           </a>
         )}
@@ -312,6 +317,9 @@ const PrepareMediaCard = ({ fire }) => {
       // A zip build's passwords exist nowhere else, so the modal says so.
       setCreds({ ...c, zip: job.target_kind === 'zip' });
     } catch (e) {
+      // A dismissed sign-in prompt owns its own story (the read is
+      // Bearer-only, R7-ROUTE-2).
+      if (isAuthFailure(e) || e.authCancelled) return;
       // 404 is the normal case after a dashboard restart, not a fault. A
       // card written from here still carries the files; a zip never did.
       fire(e.status !== 404
@@ -319,6 +327,27 @@ const PrepareMediaCard = ({ fire }) => {
         : job.target_kind === 'zip'
           ? 'setup details are no longer in memory, and the zip never had them — prepare the zip again'
           : 'setup details are no longer in memory — read domovoi/ap.json from the card');
+    }
+  };
+
+  // Save the zip with the admin's Bearer (a plain link can't carry it, and
+  // the zip is a Bearer-only read: R7-ROUTE-2). The server names the file.
+  const downloadZip = async (job) => {
+    try {
+      const r = await apiFetchRaw(`/api/satellites/media/jobs/${job.id}/download`);
+      if (!r.ok) throw new Error(`the server said ${r.status}`);
+      const cd = r.headers.get('content-disposition') || '';
+      const m = /filename="([^"]+)"/.exec(cd);
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = m ? m[1] : 'domovoi-satellite-overlay.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if (!isAuthFailure(e) && !e.authCancelled) fire(`couldn't download the zip: ${apiErrorText(e)}`);
     }
   };
 
@@ -603,7 +632,7 @@ const PrepareMediaCard = ({ fire }) => {
           {jobs.length > 0 && (
             <div style={{ marginTop: 10 }}>
               {jobs.slice(0, 5).map(j => (
-                <MediaJobRow key={j.id} j={j} onShowCredentials={showCredentials}
+                <MediaJobRow key={j.id} j={j} onShowCredentials={showCredentials} onDownload={downloadZip}
                              cardHelper={cardHelper} macHelper={macHelper} byHand={byHand}/>
               ))}
             </div>

@@ -384,6 +384,61 @@ def test_other_reaches_nothing_documents_withholds(fake_auth, folder):
     assert up.status_code == 400 and not (folder / "server.key").exists()
 
 
+def _withheld_tree(folder):
+    """A backup folder with withheld folders inside it, each holding a
+    file whose own name is ordinary (round 7, R7-MEDIA-2)."""
+    base = folder / "Backup"
+    for sub, name in ((".ssh", "config"), (".aws", "credentials"), (".domovoi", "settings"),
+                      ("tls", "notes"), (".kube", "config"), ("Deep/.ssh", "known_hosts")):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+        (base / sub / name).write_text("secret")
+    (base / "photo.jpg").write_bytes(b"\xff\xd8")
+    (base / "Deep" / "song.mp3").write_bytes(b"x")
+    return base
+
+
+def test_a_folder_zip_leaves_out_what_is_inside_a_withheld_folder(fake_auth, folder):
+    import io
+    import zipfile
+
+    _withheld_tree(folder)
+    with _client() as c:
+        z = c.get("/api/files/download", params={"library_id": OTHER_LIBRARY_ID, "path": "Backup"})
+    assert z.status_code == 200, z.text
+    names = sorted(zipfile.ZipFile(io.BytesIO(z.content)).namelist())
+    assert names == ["Deep/song.mp3", "photo.jpg"], names
+
+
+def test_a_move_refuses_what_is_inside_a_withheld_folder(fake_auth, folder):
+    _withheld_tree(folder)
+    sources = ["Backup/.ssh/config", "Backup/.aws/credentials", "Backup/.domovoi/settings",
+               "Backup/tls/notes", "Backup/Deep/.ssh/known_hosts", "Backup/.ssh"]
+    with _client() as c:
+        r = c.post("/api/files/move", json={
+            "source_library_id": OTHER_LIBRARY_ID, "paths": sources,
+            "target_library_id": OTHER_LIBRARY_ID, "target_path": "Installers", "device_id": DEV})
+        # Nor into one: a withheld folder is no destination either.
+        into = c.post("/api/files/move", json={
+            "source_library_id": OTHER_LIBRARY_ID, "paths": ["todo"],
+            "target_library_id": OTHER_LIBRARY_ID, "target_path": "Backup/.ssh", "device_id": DEV})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["moved"] == []
+    assert sorted(f.split(":", 1)[0] for f in body["failed"]) == sorted(sources)
+    # Inside a withheld folder: as browse and download answer it. The
+    # folder itself keeps its own "bad name" (a secret-shaped name).
+    assert [f for f in body["failed"] if not f.endswith(": not found")] == ["Backup/.ssh: bad name"]
+    assert (folder / "Backup" / ".aws" / "credentials").exists()
+    assert not (folder / "Installers" / "credentials").exists()
+    assert into.status_code == 404 and (folder / "todo").exists()
+    # An ordinary file beside them still moves.
+    with _client() as c:
+        ok = c.post("/api/files/move", json={
+            "source_library_id": OTHER_LIBRARY_ID, "paths": ["Backup/photo.jpg"],
+            "target_library_id": OTHER_LIBRARY_ID, "target_path": "Installers", "device_id": DEV})
+    assert ok.json()["moved"] == ["Installers/photo.jpg"]
+
+
 # ─── Other only downloads ──────────────────────────────────────────────────
 def test_other_files_download_and_nothing_else_reads_them(fake_auth, folder):
     with _client() as c:

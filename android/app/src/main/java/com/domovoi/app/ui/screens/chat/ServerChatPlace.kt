@@ -76,22 +76,57 @@ internal fun rememberServerChatPlace(): ChatPlace {
     val keysTick by app.prefs.deviceKeysChanged.collectAsState()
     // An admin's "All chats in the house" (`scope=all`).
     var all by rememberSaveable { mutableStateOf(false) }
-    val threads = rememberApi("chat-threads", keysTick, all, eventTypes = setOf("chat.changed")) {
+    // Who the list is read as (R7-APP-1): whose phone the server says this
+    // is, the household token, and whether it called this a shared screen.
+    // Any change reads the list again, and the old one is never shown for
+    // the new answer (rememberApi; net/PersonScope.kt clears it at once).
+    val asWho = rememberChatReader()
+    val threads = rememberApi("chat-threads", keysTick, all, asWho, eventTypes = setOf("chat.changed")) {
         it.api.get(threadListPath(archived = false, all = all)).decode<ThreadList>().threads
     }
-    val archived = rememberApi("chat-threads-archived", keysTick, all, eventTypes = setOf("chat.changed")) {
+    val archived = rememberApi("chat-threads-archived", keysTick, all, asWho, eventTypes = setOf("chat.changed")) {
         it.api.get(threadListPath(archived = true, all = all)).decode<ThreadList>().threads
     }
     // Whether the server's chat model is installed: the first default place.
     val models = rememberApi("chat-models") {
         it.api.get("/api/chat/models").decode<ChatModelsInfo>()
     }
-    return ServerChatPlace(app, toast, threads, archived, serverHasChatModel(models.data), all) { all = it }
+    // The server these rows were read from: a delete, rename or archive goes
+    // there only (never to a server the app moved to meanwhile).
+    val listServer by app.prefs.serverUrl.collectAsState()
+    return ServerChatPlace(app, toast, listServer, threads, archived, serverHasChatModel(models.data), all) { all = it }
 }
+
+/** Who the active server's chat list is read as, as one value that
+ *  changes with any of: the owner it last named, the household token (as a
+ *  digest), its shared-screen answer. */
+internal data class ChatReader(val owner: Long?, val token: String, val shared: Boolean?)
+
+@Composable
+private fun rememberChatReader(): ChatReader {
+    val app = LocalApp.current
+    val server by app.prefs.serverUrl.collectAsState()
+    val owners by app.prefs.deviceOwners.collectAsState()
+    val token by app.prefs.deviceToken.collectAsState()
+    val shared by app.prefs.sharedScreens.collectAsState()
+    return chatReader(server, owners, token, shared)
+}
+
+internal fun chatReader(
+    server: String,
+    owners: Map<String, com.domovoi.app.net.DeviceOwner>,
+    token: String?,
+    shared: Map<String, Boolean>,
+): ChatReader = ChatReader(
+    owner = owners[com.domovoi.app.data.ServerCredentials.normalize(server)]?.id,
+    token = com.domovoi.app.net.PersonScope.Key.digest(token),
+    shared = com.domovoi.app.data.ServerCredentials.sharedAnswerFor(shared, server),
+)
 
 private class ServerChatPlace(
     private val app: AppContainer,
     private val toast: (String) -> Unit,
+    private val server: String,
     private val threads: ApiState<List<ThreadRow>>,
     private val archivedThreads: ApiState<List<ThreadRow>>,
     override val ready: Boolean?,
@@ -125,7 +160,7 @@ private class ServerChatPlace(
 
     override fun delete(row: ChatRow) {
         app.scope.launch {
-            runCatching { app.api.delete("/api/chat/threads/${row.id}") }
+            runCatching { app.api.delete("/api/chat/threads/${row.id}", onlyTo = server) }
                 .onFailure { toast(failureText("delete", it)) }
             refresh()
         }
@@ -135,7 +170,7 @@ private class ServerChatPlace(
         val name = title.trim()
         if (name.isEmpty()) return
         app.scope.launch {
-            runCatching { app.api.patch("/api/chat/threads/${row.id}", buildJsonObject { put("title", name) }) }
+            runCatching { app.api.patch("/api/chat/threads/${row.id}", buildJsonObject { put("title", name) }, onlyTo = server) }
                 .onFailure { toast(failureText("rename", it)) }
             refresh()
         }
@@ -143,7 +178,7 @@ private class ServerChatPlace(
 
     override fun setArchived(row: ChatRow, archived: Boolean) {
         app.scope.launch {
-            runCatching { app.api.patch("/api/chat/threads/${row.id}", buildJsonObject { put("archived", archived) }) }
+            runCatching { app.api.patch("/api/chat/threads/${row.id}", buildJsonObject { put("archived", archived) }, onlyTo = server) }
                 .onSuccess { toast(if (archived) "archived" else "moved back to chats") }
                 .onFailure { toast(failureText(if (archived) "archive" else "move back", it)) }
             refresh()
@@ -173,6 +208,7 @@ private class ServerChatPlace(
             thread, frame, titleOf = titleOf,
             rowOf = { id -> id?.let { i -> rows.firstOrNull { it.id == i } } },
             onCreated = { threads.refresh() },
+            onDropped = { threads.refresh() },
         )
     }
 }

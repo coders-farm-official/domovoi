@@ -68,6 +68,17 @@ public final class RoomsModel {
         "music.now_playing.changed",
     ]
 
+    /// The pushes that mean "re-read the rooms and their satellites' health"
+    /// (contract §1: the ones the roster's own re-reads come from).
+    public static let houseRoomEvents: Set<String> = [
+        "satellites.presence.changed",
+        "satellites.wifi.changed",
+        "satellites.dropins.changed",
+        "satellites.display.changed",
+        "satellites.pending.changed",
+        "room_battery.changed",
+    ]
+
     /// The ticker's period (`SatellitesScreen.kt:101`).
     public static let tickMs: Int64 = 1000
 
@@ -81,6 +92,10 @@ public final class RoomsModel {
 
     /// The roster, re-read on the four pushes.
     public let roster: ApiRead<[RoomsSatellite]>
+
+    /// The rooms, each with its satellites and their health (1.5.0,
+    /// `GET /api/rooms`). Re-read on ``houseRoomEvents`` and on focus.
+    public let houseRooms: ApiRead<HouseRoomsDoc>
 
     /// The server's own git SHA — one read for the whole screen rather than
     /// one per opened room, which is what Android's `rememberApi` inside the
@@ -96,6 +111,18 @@ public final class RoomsModel {
 
     public private(set) var openRoomID: String?
     public private(set) var tab: RoomsTab = .overview
+
+    /// The satellite open inside the Satellites tab, or nil for its list.
+    public private(set) var openSatelliteID: String?
+
+    /// Each room's "Upgrade all", kept here so a run outlives the tab, keyed
+    /// by house and room (``upgradeKey(_:house:)``): two houses can both have a
+    /// `kitchen`. Not observed: a view reads the run itself, which is.
+    @ObservationIgnored private var upgradeRuns: [String: RoomUpgradeAll] = [:]
+    /// The task running each house-and-room's "Upgrade all", cancelled when
+    /// the app moves house or the screen goes (``serverChanged()``,
+    /// ``stop()``). Also what keeps a second tap from starting a second run.
+    @ObservationIgnored private var upgradeTasks: [String: Task<Void, Never>] = [:]
     public private(set) var toast: String?
 
     /// What is typed into the broadcast field.
@@ -179,6 +206,9 @@ public final class RoomsModel {
         self.roster = ApiRead(in: container, eventTypes: Self.rosterEvents) {
             try await client.get(RoomsApi.roster, as: [RoomsSatellite].self)
         }
+        self.houseRooms = ApiRead(in: container, eventTypes: Self.houseRoomEvents) {
+            try await client.get(RoomsApi.houseRooms, as: HouseRoomsDoc.self)
+        }
         self.version = ApiRead(in: container) {
             try await client.get(RoomsApi.version, as: RoomsVersionInfo.self)
         }
@@ -218,12 +248,135 @@ public final class RoomsModel {
     public var coreSha: String? { version.data?.sha }
 
     /// What the roster list draws, as one decision rather than four `if`s in a
-    /// view (`SatellitesScreen.kt:152-159`).
+    /// view (`SatellitesScreen.kt:152-159`). A house whose rooms have no row
+    /// yet (every satellite still waiting) still has cards (contract §5).
     public var content: RoomsListContent {
-        if roster.loading && rooms.isEmpty { return .loading }
-        if let error = roster.error, rooms.isEmpty { return .failed(error) }
-        if rooms.isEmpty { return .empty }
+        let rooms = self.rooms
+        let houseRoomList = houseRooms.data?.rooms ?? []
+        if roster.loading && rooms.isEmpty && houseRoomList.isEmpty { return .loading }
+        if let error = roster.error, rooms.isEmpty, houseRoomList.isEmpty { return .failed(error) }
+        if rooms.isEmpty && houseRoomList.isEmpty { return .empty }
         return .rooms(rooms)
+    }
+
+    // MARK: - rooms and their satellites (1.5.0)
+
+    /// The rooms of `GET /api/rooms`, or nil while that read has not answered
+    /// (then the cards are the rows, as before).
+    public var houseRoomList: [HouseRoom]? { houseRooms.data?.rooms }
+
+    /// The Rooms screen's cards: one per room, a second device's own row
+    /// folded into its room, and a room with no row still drawn.
+    public var cards: [RoomsCard] { roomsCards(rows: rooms, rooms: houseRoomList) }
+
+    public func houseRoom(_ roomID: String) -> HouseRoom? { houseRooms.data?.room(roomID) }
+
+    /// What a card opens.
+    public func target(of card: RoomsCard) -> RoomsLinkTarget {
+        roomsCardTarget(card, rooms: houseRoomList ?? [])
+    }
+
+    /// Contract §7's rule over what this screen has read.
+    public func resolve(satelliteID: String?, roomID: String?) -> RoomsLinkTarget {
+        resolveRoomsLink(
+            satelliteID: satelliteID, roomID: roomID,
+            rooms: houseRoomList ?? [], rowIDs: rooms.map(\.roomID)
+        )
+    }
+
+    /// Whether both reads a link is resolved against have answered.
+    public var canResolveLinks: Bool { roster.answered && houseRooms.answered }
+
+    /// A satellite's own row for its controls (volume, maintenance).
+    public func deviceRow(_ sat: HouseSatellite) -> RoomsSatellite {
+        satelliteDeviceRow(sat, rows: rooms)
+    }
+
+    /// The satellite with this id, as the rooms read has it; for a satellite
+    /// in no room yet, made from its own row.
+    public func satellite(_ id: String) -> HouseSatellite? {
+        if let s = houseRooms.data?.satellite(id) { return s }
+        return rooms.first { $0.roomID == id }.map(loneSatellite)
+    }
+
+    /// The active house, as ``upgradeRuns`` and ``upgradeTasks`` key it.
+    private var activeHouse: String { ServerCredentials.normalize(container.store.serverURL) }
+
+    private func upgradeKey(_ roomID: String, house: String? = nil) -> String {
+        "\(house ?? activeHouse)\n\(roomID)"
+    }
+
+    /// A room's "Upgrade all" on the active house, made the first time it is
+    /// asked for. Pinned to that house: every upgrade it asks for goes only
+    /// there, and it stops (``RoomUpgradeAll/run(_:)`` throws) the moment
+    /// the app is on another.
+    public func upgradeAll(for roomID: String) -> RoomUpgradeAll {
+        let house = activeHouse
+        let key = upgradeKey(roomID, house: house)
+        if let run = upgradeRuns[key] { return run }
+        let admin = container.admin
+        let client = container.client
+        let store = container.store
+        let api = RoomAdminApi(client: admin.client)
+        let wait = self.wait
+        let run = RoomUpgradeAll(deps: RoomUpgradeAllDeps(
+            upgrade: { id in
+                try await admin.act { h, srv in
+                    // Never the house switched to meanwhile, where the same
+                    // id can be another device.
+                    guard ServerCredentials.normalize(srv) == house else { throw CancellationError() }
+                    return try await api.upgrade(id, headers: h, onlyTo: srv)
+                }
+            },
+            readRooms: { try? await client.get(RoomsApi.houseRooms, as: HouseRoomsDoc.self) },
+            now: TokenHealth.monotonicMs,
+            sleep: wait,
+            stillHome: { ServerCredentials.normalize(store.serverURL) == house }
+        ))
+        upgradeRuns[key] = run
+        return run
+    }
+
+    /// Whether a room's "Upgrade all" is under way on the active house.
+    public func upgradeAllRunning(_ roomID: String) -> Bool {
+        upgradeTasks[upgradeKey(roomID)] != nil
+    }
+
+    /// Run "Upgrade all" for a room, then say how it went and read again.
+    /// One run per house and room: a second tap while one is going (or
+    /// before its task has started) does nothing, so no empty toast.
+    public func runUpgradeAll(_ room: HouseRoom) {
+        let house = activeHouse
+        let key = upgradeKey(room.roomID, house: house)
+        guard upgradeTasks[key] == nil else { return }
+        let run = upgradeAll(for: room.roomID)
+        guard !run.busy else { return }
+        let targets = roomUpgradeTargets(room).map {
+            (id: $0.satelliteID, name: satelliteDisplayName($0, roomName: room.name))
+        }
+        guard !targets.isEmpty else { return }
+        let epoch = houseEpoch
+        upgradeTasks[key] = Task { @MainActor [weak self] in
+            let said = try? await run.run(targets)
+            guard let self else { return }
+            // Cancelled: ``cancelUpgrades()`` already took its entry, and a
+            // run started since may hold the key now.
+            guard !Task.isCancelled else { return }
+            self.upgradeTasks[key] = nil
+            // Moved house or the screen went: nothing is said.
+            guard let said, !said.isEmpty, self.stillHome(epoch),
+                  self.activeHouse == house else { return }
+            self.say(said)
+            self.houseRooms.refresh()
+            self.roster.refresh()
+        }
+    }
+
+    /// Cancel every "Upgrade all" in flight (the app moved house, or the
+    /// screen went).
+    private func cancelUpgrades() {
+        for task in upgradeTasks.values { task.cancel() }
+        upgradeTasks = [:]
     }
 
     // MARK: - opening a room
@@ -270,13 +423,28 @@ public final class RoomsModel {
     /// idempotent across a cover after all, and the uncover put the tab strip
     /// back to `overview` and re-issued the overview's reads. Nothing on
     /// either callback writes anything now.
-    public func open(_ roomID: String) {
+    ///
+    /// 1.5.0: `satellite` opens the room on its Satellites tab with that
+    /// device open, and a room with no row of its own (nothing set up yet)
+    /// starts on its Satellites tab, as the dashboard's drawer does.
+    public func open(_ roomID: String, satellite: String? = nil, satellitesTab: Bool = false) {
         guard openRoomID != roomID else { return }
         openRoomID = roomID
-        tab = .overview
+        // A room the rooms read knows and the roster has no row for.
+        let rowless = !rooms.contains { $0.roomID == roomID } && houseRoom(roomID) != nil
+        tab = satellite != nil || satellitesTab || rowless ? .satellites : .overview
+        openSatelliteID = satellite
         let reads = reads(for: roomID)
-        reads.refresh(for: .overview)
+        reads.refresh(for: tab)
         version.refresh()
+        houseRooms.refresh()
+    }
+
+    /// Open one satellite inside the Satellites tab, or nil for the list.
+    public func openSatellite(_ id: String?) {
+        if tab != .satellites { tab = .satellites }
+        openSatelliteID = id
+        if let id { reads(for: id).refreshDevice() }
     }
 
     /// No room is open: the screen that was drawing one has gone.
@@ -347,6 +515,7 @@ public final class RoomsModel {
     /// the version and the health document, and nothing else until a tab is
     /// looked at.
     public func select(_ tab: RoomsTab) {
+        if tab != .satellites { openSatelliteID = nil }
         self.tab = tab
         openReads?.refresh(for: tab)
     }
@@ -474,9 +643,17 @@ public final class RoomsModel {
             }
         }
         roster.refresh()
+        houseRooms.refresh()
         version.refresh()
         capabilities.refresh()
         restartTickLoop()
+    }
+
+    /// The app came back to the front: read the rooms again (on focus).
+    public func cameToFront() {
+        guard onScreen else { return }
+        roster.refresh()
+        houseRooms.refresh()
     }
 
     /// The screen is gone: every read stops, the tick stops, the per-room
@@ -507,11 +684,13 @@ public final class RoomsModel {
         call?.abandon()
         tickLoop?.cancel(); tickLoop = nil
         volumeDebounce?.cancel(); volumeDebounce = nil
+        cancelUpgrades()
         if let eventSink {
             container.removeStateEventSink(eventSink)
             self.eventSink = nil
         }
         roster.stop()
+        houseRooms.stop()
         version.stop()
         capabilities.stop()
         for reads in byRoom.values { reads.stop() }
@@ -530,6 +709,7 @@ public final class RoomsModel {
     public func received(_ event: StateEvent) {
         guard onScreen else { return }
         roster.received(event)
+        houseRooms.received(event)
         openReads?.received(event)
     }
 
@@ -549,6 +729,9 @@ public final class RoomsModel {
         call = nil
         openRoomID = nil
         tab = .overview
+        openSatelliteID = nil
+        cancelUpgrades()
+        upgradeRuns = [:]
         broadcastDraft = ""
         broadcasting = false
         payloadKey = ""
@@ -557,6 +740,7 @@ public final class RoomsModel {
         for reads in byRoom.values { reads.stop() }
         byRoom = [:]
         roster.serverChanged()
+        houseRooms.serverChanged()
         version.serverChanged()
         capabilities.serverChanged()
     }
@@ -597,6 +781,8 @@ public enum RoomsListContent: Equatable, Sendable {
 /// DECISIONS.
 public enum RoomsTab: String, Equatable, Sendable, CaseIterable, Identifiable {
     case overview
+    /// 1.5.0: the room's satellites, each one's own controls inside it.
+    case satellites
     case sessions
     case conversations
     case recentlyPlayed
@@ -609,6 +795,7 @@ public enum RoomsTab: String, Equatable, Sendable, CaseIterable, Identifiable {
     public var label: String {
         switch self {
         case .overview: return RoomsStrings.tabOverview
+        case .satellites: return RoomSatelliteWords.tab
         case .sessions: return RoomsStrings.tabSessions
         case .conversations: return RoomsStrings.tabConversations
         case .recentlyPlayed: return RoomsStrings.tabRecentlyPlayed
@@ -792,6 +979,7 @@ public final class RoomsRoomModel {
         guard first else { return }
         switch tab {
         case .overview: health.refresh()
+        case .satellites: break
         case .sessions:
             sessions.refresh()
             // The sessions tab shows each session's own turns, so it needs
@@ -806,6 +994,19 @@ public final class RoomsRoomModel {
             config.refresh()
         }
     }
+
+    /// The reads one satellite's view needs, the first time it is opened:
+    /// its health document and its settings (this model is keyed by the
+    /// satellite's own id, contract §8).
+    public func refreshDevice() {
+        if refreshed.insert(.overview).inserted { health.refresh() }
+        if !deviceConfigRead {
+            deviceConfigRead = true
+            config.refresh()
+        }
+    }
+
+    @ObservationIgnored private var deviceConfigRead = false
 
     /// The quiet-hours mode on screen: the draft, else the server's, else the
     /// house's (`SatQuietHours.kt:118`).

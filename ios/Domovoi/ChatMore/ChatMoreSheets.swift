@@ -416,9 +416,11 @@ struct ChatMoreFileShareSheet: View {
         }
         .task {
             guard url == nil else { return }
-            let target = FileManager.default.temporaryDirectory
-                .appendingPathComponent(name.isEmpty ? "draft" : name)
-            guard (try? bytes.write(to: target, options: .atomic)) != nil else { return }
+            // In the chat-share folder, which a change of owner and the next
+            // launch empty (``SharedTempFiles``), never loose in tmp.
+            guard let target = try? SharedTempFiles.newFile(kind: SharedTempFiles.chatShare,
+                                                            named: name.isEmpty ? "draft" : name),
+                  (try? bytes.write(to: target, options: .atomic)) != nil else { return }
             url = target
         }
     }

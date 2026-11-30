@@ -80,6 +80,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import com.domovoi.app.net.failureText
 
 /** Favorites page size — the server pages them; /badge supplies the total. */
 private const val FAVORITES_PAGE_SIZE = 20
@@ -184,7 +185,7 @@ fun StationsScreen() {
                     favState.refresh()
                     recentState.refresh()
                 }
-                .onFailure { toast("forget failed: ${it.message}") }
+                .onFailure { toast(failureText("forget", it)) }
         }
     }
 
@@ -364,7 +365,7 @@ private fun RecentRow(s: Station, onPlay: (Station) -> Unit, onChanged: () -> Un
             }.onSuccess {
                 toast(if (s.favorited) "unfavorited ${s.name}" else "favorited ${s.name}")
                 onChanged()
-            }.onFailure { toast("favorite failed: ${it.message}") }
+            }.onFailure { toast(failureText("favorite", it)) }
             busy = false
         }
     }
@@ -544,7 +545,7 @@ private fun FavoriteRow(
                 toast("${s.name}: sampling every ${v}s")
                 editing = false
                 refresh()
-            }.onFailure { toast("save failed: ${it.message}") }
+            }.onFailure { toast(failureText("save", it)) }
         }
     }
 

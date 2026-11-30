@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import tomllib
 
+import pytest
+
 from satellite.config_writer import apply_changes
 
 _SRC = """\
@@ -66,3 +68,32 @@ def test_multiple_edits_still_parse() -> None:
     out = apply_changes(_SRC, {"wake.threshold": 0.8, "barge_in.enabled": False})
     # No exception == valid TOML.
     assert tomllib.loads(out)
+
+
+# ─── round 7 (R7-SATROOT-3): lines are "\n" lines, nothing else ──────────
+
+def test_lines_split_on_newline_only() -> None:
+    """U+2028 inside a value is one line of the file, not two, so an edit
+    of another key keeps it whole and an edit of its own key replaces it."""
+    src = '[audio]\ninput_device = "a b = 1"\n[wake]\nthreshold = 0.5\n'
+    other = apply_changes(src, {"wake.threshold": 0.6})
+    assert other == src.replace("0.5", "0.6")
+    own = apply_changes(src, {"audio.input_device": "mic"})
+    assert own == '[audio]\ninput_device = "mic"\n[wake]\nthreshold = 0.5\n'
+
+
+def test_the_shape_of_the_file_is_kept() -> None:
+    assert apply_changes("", {"wake.threshold": 0.5}) == "\n[wake]\nthreshold = 0.5\n"
+    assert apply_changes("[wake]\nthreshold = 0.1", {"wake.threshold": 0.5}) == "[wake]\nthreshold = 0.5\n"
+    assert apply_changes("[wake]\n\nthreshold = 0.1\n\nx = 1\n", {"wake.threshold": 0.5}) == \
+        "[wake]\n\nthreshold = 0.5\n\nx = 1\n"
+    # A file with CRLF line ends still finds its sections and keys.
+    crlf = apply_changes("[wake]\r\nthreshold = 0.1\r\n", {"wake.threshold": 0.5})
+    assert tomllib.loads(crlf)["wake"]["threshold"] == 0.5
+
+
+@pytest.mark.parametrize("ch", ["\n", "\r", "\x0b", "\x0c", "\x00", "\x1f", "\x7f", "\x85", "\x9f",
+                                " ", " "])
+def test_a_value_may_carry_no_line_breaking_character(ch) -> None:
+    with pytest.raises(ValueError, match="line-breaking"):
+        apply_changes(_SRC, {"audio.input_device": f"mic{ch}x"})

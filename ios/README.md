@@ -14,6 +14,101 @@ fixtures: `docs/uml/satellite-fixtures.json`,
 `docs/uml/spare-device-enrol-fixture.json`, `domovoi/phonemizer/golden.json`
 and the core-signed identity answers.
 
+## Install it on your own iPhone
+
+The app isn't on the App Store yet, but you can build it from this
+repository and put it on your own iPhone today. The app talks to a Domovoi
+server on your home network, so set that up first (the main
+[README](../README.md)).
+
+### What you need
+
+- **A Mac with Xcode**: a current Xcode from the Mac App Store (the project
+  needs Swift 6 and the iOS 18 SDK), opened once so it finishes installing.
+  Also [Homebrew](https://brew.sh) and XcodeGen: `brew install xcodegen`.
+- **An iPhone on iOS 18 or later** (iPhone XS / XR and newer). An iPad works
+  too, though its layouts have only been tried in the Simulator.
+- **A USB cable**, or the phone already paired with the Mac over Wi-Fi.
+- **An Apple ID.** A free one works, but the app stops opening after
+  **7 days**, and you run the script again to renew it. A free Apple ID can
+  also have only 3 such apps on a phone at a time. A paid Apple Developer
+  account ($99 a year) makes a build that lasts a year.
+
+### Once, on the Mac: your team ID
+
+1. Open Xcode > Settings > Accounts, press **+** and add your Apple ID.
+2. Select it, choose **Manage Certificates…**, press **+** and pick
+   **Apple Development**. This makes the certificate that signs your builds.
+3. Find your **team ID**, ten letters and digits:
+   - With a paid account, it's at developer.apple.com > Account > Membership.
+   - With a free Apple ID, open the **Keychain Access** app, go to My
+     Certificates, double-click **Apple Development: *your name***, and
+     read **Organizational Unit**. If there is more than one, use the newest.
+
+### Once, on the iPhone: Developer Mode
+
+Plug the phone into the Mac, unlock it and tap **Trust** when it asks about
+this computer. Then, on the phone, open Settings > Privacy & Security >
+**Developer Mode**, turn it on and let the phone restart. If Developer Mode
+isn't listed, it appears after Xcode has seen the phone once: leave it
+plugged in with Xcode open for a minute, or run the script below once.
+
+### Build and install
+
+```bash
+git clone https://github.com/coders-farm-official/domovoi.git
+cd domovoi
+DOMOVOI_TEAM_ID=ABCDE12345 DOMOVOI_BUNDLE_ID=com.yourname.domovoi ios/scripts/install-on-phone.sh
+```
+
+Put your own team ID in place of `ABCDE12345`, and your own name in the
+bundle ID. **Each bundle ID belongs to the first team that registers it**,
+so it has to be one nobody else has used. Keep it the same every time: a
+different one installs as a second, separate app. The script refuses
+`com.domovoi.app`, which belongs to the App Store build.
+
+The script pulls the latest code on the branch you have checked out
+(`--no-pull` builds what you have; `--branch` picks another), builds the
+app, and installs it on the phone. `ios/scripts/install-on-phone.sh --help`
+lists the options. The first build takes several minutes.
+
+### The first time it opens
+
+iOS won't open an app from a new developer until you trust it. On the phone,
+open Settings > General > **VPN & Device Management**, tap your Apple ID
+under Developer App, and tap **Trust**. Then open Domovoi on your home
+Wi-Fi and allow it to find devices on your local network when iOS asks: that
+is how it finds the server (you can also type the server's address, such as
+`http://192.168.1.20:6369`). To pair the phone, it asks for the household
+token, which an admin copies from the dashboard under Settings → Phones &
+browsers → Household token.
+
+To update the app, or to renew a free Apple ID's 7 days, run the same
+command again. Your pairing and settings are kept, as long as the bundle ID
+stays the same.
+
+### What works, and what isn't finished
+
+The iPhone app follows the Android app, screen for screen. On your home
+network it has the house's Home screen, music and the other players, chat
+with the house, files, lists, calendars, rooms, and room mode (the phone as
+a room with its own wake word, with the screen kept on). What isn't there
+yet:
+
+- **No App Store or TestFlight build.** Building it yourself is the only
+  way, and with a free Apple ID that means renewing it every 7 days.
+- **Away from home, only Chat.** Chat from away (1.5.0) reaches the house
+  over its away onion once it is set up at home (Settings → Chat & AI →
+  Chat); everything else works on your home network only.
+- **No chat on the phone itself.** Chat is always answered by your server.
+- **Notifications only while the app is open.** There is no push and no
+  background check.
+- **Room mode needs the app on screen**, because iOS doesn't let an app
+  keep the microphone in the background.
+- **iPad layouts** have been tried in the Simulator only, and the app has
+  been tested on few real iPhones so far. Please report what you find in
+  the repository's issues.
+
 ## What is here
 
 | | |
@@ -34,8 +129,9 @@ and the core-signed identity answers.
   tested in the Simulator only. Features that need iOS 26 hide themselves
   below it.
 - **`com.domovoi.app`**, the same as Android, but only in the Release
-  configuration. Debug builds carry `org.codersfarm.domovoi.dev`, so a
-  personal-team build can never register the real ID.
+  configuration. Debug builds carry `org.codersfarm.domovoi.dev`, or the
+  `DOMOVOI_BUNDLE_ID` you give `install-on-phone.sh`, so a personal-team
+  build can never register the real ID.
 - **Version: three integers**, because Apple takes nothing else; TestFlight
   builds are the release candidates. Build numbers are the **YYMMDDNN**
   sequence shared with Android, and only ever go up.
@@ -43,11 +139,13 @@ and the core-signed identity answers.
   `NSAllowsLocalNetworking` plus exceptions for `.home.arpa`, `.lan`,
   `.internal` and `.home`, and the app enforces its own `CleartextPolicy` on
   top, because `NSAllowsLocalNetworking` admits public IP addresses too.
-- **Chat is answered by the home server only.** The phone does not offer
-  itself as a place to chat in this version, and Apple's on-device model is
-  not used (owner answer Q11, 2026-11-14: `AppleAssistantEngine` is compiled
-  but unreachable in a shipping build; `AssistantEngineHost`). The phone's own
-  chat comes back with a model file of our own.
+- **Chat is answered by the home server only** (and away chat). The phone
+  is never a place to chat in 1.0, on any iPhone, Apple Intelligence phones
+  included: one gate, `AssistantSupport.phoneChatOffered = false` (owner
+  decision 2026-11-30), which every phone-place check reads, a debug build's
+  fake engine included. Apple's model is not used either (owner answer Q11,
+  2026-11-14: `AppleAssistantEngine` is compiled but unreachable;
+  `AssistantEngineHost`).
 - **No speech-recognition permission.** Apple's speech recognition is not
   used, so that prompt never appears (`DomovoiAppTests` checks the key is
   absent).
@@ -87,6 +185,138 @@ beside Lists with the inbox's unread count as its badge
   links, no previews, line breaks kept), never logged, and never in a URL: a
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
+
+## Away chat
+
+Chat with your house when the phone is away from home (1.5.0), over Tor to
+the house's own away onion, with the same chats and answers as at home
+(`Away*.swift` in DomovoiKit, `Domovoi/Chat/AwayChatView.swift`). The wire is
+Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
+
+- **Set up at home only**: when someone claims their profile on the phone
+  ("this is me", "this phone belongs to") and right after pairing, the app
+  offers it ("Chat with your house when you're away? You can turn this off
+  any time.", Yes / Not now), but only at home and only when
+  `GET /api/away/status` says the house has it on; Settings → Chat & AI →
+  Chat has it for everyone else. Turning it off away from home (this phone's
+  own settings) sends `away.leave` over the Noise channel and wipes the keys
+  once the house has removed the phone. Two X25519
+  keys (Tor client authorization, Noise static) are made on the phone; the
+  private halves stay in the Keychain, `WhenUnlockedThisDeviceOnly`, never
+  synchronised, and are wiped when it is turned off, the server is forgotten
+  or switched, the household token for that server is forgotten or replaced
+  ("forget the token" turns it off at the house first), the person chooses
+  "Start fresh on this phone", or the house says it isn't enrolled any more.
+- **A private chat belongs to the device AND the person it was made under.**
+  "This is me", "not me" and a re-claim never touch the device id, the
+  device key or the away keys. A registration the house answers with
+  `device_key_ok: false` keeps the id and the key and says "This phone needs
+  an admin to reconnect it to its chats."; only "Start fresh on this phone"
+  (behind a confirm) or forgetting the server starts over under a new id.
+  Registration sends the claim key this phone holds, which the house needs
+  before it mints a claimed row's first device key. When the answer carries
+  `device_key_pending`, the phone says why and offers to ask the person's
+  devices (or an admin) to confirm it (`kind: "device_key"`); the key that
+  ask is handed is kept apart, inactive, in its own Keychain service, and
+  becomes the phone's device key only after the yes.
+- **Claim approval** (1.5.0, `ClaimModel`). "This is me" for a person
+  another device holds offers "Ask <Name>'s devices" (and "Sign in as
+  admin"): the ask is read every 3 s and on `claim_request_answered`, and a
+  yes is collected once, stored as after "This is me". A phone that is a
+  person's, holding its device key, shows "A phone wants to be <Name>'s
+  too: … Is it yours?" from `claim_request`. Home shows "Who's using this
+  phone?" on a paired phone that is nobody's; its "Not now" hides it for 7
+  days on this phone, and goes when the phone stops being someone's. The
+  cat on it moves now and then, never in a loop, and is still under Reduce
+  Motion.
+- **Caches keyed by who asks are cleared at once** (``PersonScope``): the
+  chat lists, the open conversation and away chat's state when the asking
+  device moves (server, pinned key, household token, device id or key,
+  shared screen, admin grant), and person-scoped answers when whose phone it
+  is moves (a claim from any screen, or the house's `device_owner_changed`).
+  A request started under the old identity is dropped when it lands.
+- **A change of owner leaves nothing of the previous owner on the phone**
+  (``PersonLeftovers``). Behind the blocking screen, at that server: the
+  "listening as" pick they made goes (the listener follows the new owner),
+  so do the chats they pinned and the phone's audiobook places (one place
+  per book, not per listener, so it would show their listening and be sent
+  into the next listener's row; their places on the house stay there).
+  The admin sign-in ends too, the hour's session and the day's grant (owner
+  decision), unless the phone was nobody's. The same blocking refresh runs
+  however the owner moves: a claim or "not me", the house's
+  `device_owner_changed` naming another owner, a registration answering
+  another owner or a shared screen, or "Start fresh on this phone".
+  Every path a person takes to move the owner away from someone ("not me",
+  claiming the phone for someone else from People, the clear dialog or
+  Settings' "This phone belongs to", "Start fresh") is warned first; a first
+  claim of a nobody's phone is not. Kept: the listening-history outbox (each
+  row names its listener and is only sent, never shown). The warning's
+  "Keep" / "Delete" / "Cancel" question about chats kept only on the phone
+  (`ShellModel.asksAboutPhoneChats`) is asked only when there are any, so it
+  never shows in 1.0, where the phone is never a place to chat; it is kept
+  for when it is. A change nobody at the phone made never deletes them.
+- **A reinstall starts away chat over.** Deleting the app leaves its
+  Keychain items, so the first launch of an install (no mark in
+  `UserDefaults`) wipes away chat's keys before anything reads them. The
+  device key, the claim keys and the household token are left as they are.
+- **The house signs what it enrolled** (R7-TOR-1, ``AwaySigned``): the
+  enrolment and the status answer over plain LAN HTTP, so each call sends a
+  fresh challenge and the app believes only a document signed by the server
+  identity it pinned at pairing (never the key the answer carries), over that
+  challenge, echoing the two keys this phone made and its device id. The
+  signed onion, port and house key are the ones kept. Anything else keeps
+  nothing ("Away chat couldn't be set up safely. Try again at home."); when
+  the house signed keys that aren't this phone's it is also asked to drop
+  them, and Settings offers "Try again". At home the signed status is asked
+  once per run: keys that aren't this phone's are dropped and away chat is
+  set up again ("Away chat was set up again for this phone."); an unsigned or
+  unverifiable status is "not checked", asked again next time, never a reason
+  to set up again. An enrolment that lands after the keys were wiped (the
+  server forgotten, a start-over) is not kept.
+- **Tor runs only while the chat screen is open and the phone is away** (the
+  shell's out-of-reach screen), never in the background, and stops shortly
+  after the chat closes (``AwayChatController``). At home chat is today's
+  path. Start, open and stop of the engine are serialised, and a new session
+  opens nothing until the previous one's stop has finished. Any onion state
+  but `ready` ("starting", "publishing", or one this build doesn't know) is
+  "Your house is getting ready. This can take a minute or two.", and the
+  chat keeps connecting. Tor's folders are never in a backup (the cache is
+  under Caches) and the client-authorization file never outlives a launch.
+- **What the chat says**: one sentence per refusal code, shared with
+  Android (busy, rate, unavailable, internal, ai_off); a send the house never
+  answered is marked "Not sent. Tap to retry" under the message, and the
+  retry reuses its `client_id`. `retry_after` and HOUSE_HELLO's
+  `max_picture` are honoured. With the house's AI off, chat keeps its box
+  and says so at the top; Yes / No buttons go under a reply that asks
+  (`stats.yes_no`).
+- **The engine** is Arti 2.8.0, from the shared Rust crate
+  `native/domovoi-tor` (Android's too), linked in as
+  `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;
+  about 4.8 MB of the arm64 binary). Not in git: the local package
+  `Vendor/domovoi-tor` downloads it from the domovoi-models release and
+  checks its SHA-256 (`Vendor/README.md`; `DOMOVOI_TOR_XCFRAMEWORK` builds
+  against a local build instead, for Debug only: SwiftPM checks no checksum
+  for a local path, so the app's "Check the Tor library" build phase,
+  `scripts/check-tor-binary.sh`, fails a Release build when the variable is
+  set, and fails it unless the `libdomovoi_tor.a` it linked hashes to its
+  line in `Vendor/domovoi-tor/SHA256SUMS`; a Debug build gets a warning.
+  `release.sh` refuses the variable before it archives). ``DomovoiTorEngine`` is its
+  three C calls and ``EngineAwayTransport`` runs it; that is what
+  ``AwayTransports/forApp()`` returns. A DEBUG build launched with
+  `-domovoi-away-direct 127.0.0.1:PORT` talks plain TCP to a loopback house
+  instead.
+- **Noise** is `Noise_IK_25519_ChaChaPoly_SHA256` on CryptoKit, checked
+  against cacophony's vector and bytes the house's own `noise.py` wrote
+  (`scripts/make-away-noise-fixture.py`).
+- **End to end against a real house**: `scripts/away_loopback_house.py` serves
+  the dashboard API and the real away listener on loopback (it says how), and
+  `AwayLoopbackE2ETests` enrols ("publishing", then ready), chats, sends a
+  picture, resends a send cut off before its answer, meets ERR busy, ERR
+  rate and AI off, answers a yes/no question, is cut off by a turn-off and
+  leaves from away, over the direct transport. `AwayTorE2ETests` does it over real
+  Tor on a Simulator (`xcodebuild test` with
+  `TEST_RUNNER_AWAY_TOR_E2E_HOUSE`), against a maintainer's house behind a C
+  tor onion with client authorization; it says what it needs.
 
 ## Building and testing
 

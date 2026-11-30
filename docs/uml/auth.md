@@ -83,8 +83,9 @@ with its own clock; the tabs of the browser that signed in share it.
 The dashboard keeps the token in page memory only. For a window after the
 session's last admin action (60 minutes by default and at most,
 `ADMIN_RELOAD_WINDOW_MIN`) a reloaded page takes its sign-in back with
-`POST /api/auth/resume`: same origin only, and the cookie is a secret of its
-own, never the token. A resume is not an admin action.
+`POST /api/auth/resume`: same origin only, with the resume key the sign-in
+answer carried (kept in the page's own storage, V092), and the cookie is a
+secret of its own, never the token. A resume is not an admin action.
 
 Sessions are listable and revocable (`GET /api/auth/sessions`,
 `DELETE /api/auth/sessions/{token_hash}`; `POST /api/auth/logout` revokes the

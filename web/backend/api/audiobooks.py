@@ -25,7 +25,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import text
-from starlette.background import BackgroundTask
 
 from domovoi.admin_auth import require_device, require_device_read
 from domovoi.config import settings as core_settings
@@ -60,19 +59,24 @@ def _audiobooks_dir() -> Path:
     return Path(core_settings.audiobooks_dir).expanduser().resolve(strict=False)
 
 
+# A constant reason: never the server's absolute path (R7-ROUTE-11).
+_OUTSIDE_DETAIL = "refusing that path: it is not inside AUDIOBOOKS_DIR"
+
+
 def _safe_within(target: Path) -> Path:
-    base = _audiobooks_dir()
-    resolved = target.resolve(strict=False)
-    try:
-        resolved.relative_to(base)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"refusing path {str(target)!r}: not inside AUDIOBOOKS_DIR",
-        )
-    if not resolved.is_file():
+    """``target`` with every link followed, held inside AUDIOBOOKS_DIR (400
+    otherwise, a link that points out included) and an existing file (404
+    otherwise). The check is realpath + a prefix test on the separator, the
+    form CodeQL reads as a path sanitiser; everything after uses ``full``."""
+    base = os.path.realpath(_audiobooks_dir())
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    full = os.path.realpath(os.path.join(base, os.fspath(target)))
+    if not full.startswith(prefix):
+        log.warning("audiobooks: refused a path outside AUDIOBOOKS_DIR: %s", target)
+        raise HTTPException(status_code=400, detail=_OUTSIDE_DETAIL)
+    if not os.path.isfile(full):
         raise HTTPException(status_code=404, detail="audio file missing on disk")
-    return resolved
+    return Path(full)
 
 
 class PositionSave(BaseModel):
@@ -297,7 +301,9 @@ async def reindex(request: Request) -> dict[str, int]:
         return await index_and_tell_players(request)
     except Exception as e:
         log.warning("audiobook reindex failed: %s", e)
-        raise HTTPException(status_code=502, detail=f"reindex failed: {e}")
+        # The log has the detail; the answer never carries it (an OSError
+        # names the server's paths: R7-ROUTE-11).
+        raise HTTPException(status_code=502, detail="reindex failed — see the server's log") from e
 
 
 # ─── Audio (Range) ──────────────────────────────────────────────────────
@@ -350,12 +356,19 @@ async def book_audio(
     return serve_audio_range(resolved, request, download_name=dl_name)
 
 
-@router.get("/{book_id}/download")
-async def download_book(book_id: int) -> FileResponse:
+@router.get("/{book_id}/download", dependencies=[Depends(require_device_read)])
+async def download_book(book_id: int) -> Response:
     """Save a whole book to the requesting device. Single-file books come
-    back as the file itself (attachment); folder books are zipped (stored,
-    not compressed — it's already-compressed audio) into a temp file that a
-    background task removes after the response is sent."""
+    back as the file itself (attachment); folder books are zipped as the
+    response goes out (``files._zip_stream``: about one chunk in memory,
+    nothing on disk), so a client that walks away stops the work.
+
+    A device read since security review round 7 (R7-ROUTE-7): saving a
+    whole book is a save-to-device action, and it used to copy the book
+    into a temp zip per request for anyone on the network. The household
+    token (header or ``?device_token=``, which the dashboard's save link
+    carries), an admin or the dashboard cookie; the ``<audio>`` tag only
+    needs ``/audio``, which stays open like music's."""
     async with session_scope() as s:
         row = (
             await s.execute(
@@ -376,47 +389,38 @@ async def download_book(book_id: int) -> FileResponse:
             headers=attachment_headers(title + target.suffix.lower()),
         )
 
+    from domovoi.workers.audiobook_indexer import inside_library
+
+    base = _audiobooks_dir()
     folder = Path(row["file_path"]).resolve(strict=False)
-    try:
-        folder.relative_to(_audiobooks_dir())
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"refusing path {row['file_path']!r}: not inside AUDIOBOOKS_DIR",
-        )
+    if not inside_library(folder, base):
+        raise HTTPException(status_code=400, detail=_OUTSIDE_DETAIL)
     if not folder.is_dir():
         raise HTTPException(status_code=404, detail="book folder missing on disk")
+    # Every entry is resolved and held inside AUDIOBOOKS_DIR, as /audio
+    # (_safe_within) and the indexer (inside_library) already do: a
+    # chapter-named link to a file outside the library (the server's .env,
+    # say) is left out, never zipped (security review round 7, R7-MEDIA2-2).
+    # The zip reads the resolved file, so a link swapped after this check
+    # still can't point it elsewhere through the name.
     files = sorted(
-        p for p in folder.iterdir()
-        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS
+        (p.name, p.resolve(strict=False)) for p in folder.iterdir()
+        if p.suffix.lower() in AUDIO_EXTENSIONS and inside_library(p, base) and p.is_file()
     )
     if not files:
         raise HTTPException(status_code=404, detail="book folder has no audio files")
 
-    import anyio
+    import zipfile
 
-    def _build_zip() -> str:
-        import tempfile
-        import zipfile
+    from web.backend.api.files import _zip_stream
 
-        tmp = tempfile.NamedTemporaryFile(prefix="domovoi-book-", suffix=".zip", delete=False)
-        try:
-            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
-                for p in files:
-                    zf.write(p, arcname=f"{title}/{p.name}")
-        except BaseException:
-            tmp.close()
-            os.unlink(tmp.name)
-            raise
-        tmp.close()
-        return tmp.name
-
-    zip_path = await anyio.to_thread.run_sync(_build_zip)
-    return FileResponse(
-        zip_path,
+    return StreamingResponse(
+        # STORED: the chapters are compressed audio already, so deflating
+        # them only costs the server's time (as the old temp-file zip did).
+        _zip_stream([(real, f"{title}/{name}") for name, real in files],
+                    compress_type=zipfile.ZIP_STORED),
         media_type="application/zip",
         headers=attachment_headers(title + ".zip"),
-        background=BackgroundTask(os.unlink, zip_path),
     )
 
 

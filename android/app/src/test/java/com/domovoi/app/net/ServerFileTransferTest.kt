@@ -1,9 +1,12 @@
 package com.domovoi.app.net
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 
 /**
  * 2026-10-28: a Files download handed `http://<server>:6369/api/files/download?...`
@@ -50,6 +53,40 @@ class ServerFileTransferTest {
         // The old helpers that did it are gone.
         val filesIo = File(root, "com/domovoi/app/net/FilesIo.kt").readText()
         assertTrue("openFileDownload" !in filesIo && "filesDownloadUrl" !in filesIo)
+    }
+
+    /** R7-APP3-1: the name an opened file is written under may be the
+     *  house's (a picture's name from the imagegen history). Whatever it
+     *  holds, the file lands directly in its open-files folder, scrubbed. */
+    @Test fun aServersFileNameNeverLeavesTheOpenFilesFolder() {
+        val root = Files.createTempDirectory("open").toFile()
+        try {
+            val dir = File(root, "open-files/one").apply { mkdirs() }
+            val canon = dir.canonicalFile
+            val names = listOf(
+                "../../../files/datastore/domovoi.preferences_pb",
+                "a/b/c.png", "/data/data/x/files/models/m.bin", "..", ".", "",
+                "..%2F..%2Fx.png", "%2e%2e%2fx.png", "..\\..\\x.png", "sub/../../x.png",
+            )
+            for (n in names) {
+                val out = try {
+                    ServerFileTransfer.cacheTarget(dir, n)
+                } catch (_: IOException) {
+                    continue   // refused: also fine
+                }
+                assertEquals("\"$n\" left its folder", canon, out.canonicalFile.parentFile)
+                assertTrue("\"$n\" kept a separator", '/' !in out.name && '\\' !in out.name)
+                // Writing it touches nothing outside.
+                out.writeText("x")
+                assertTrue(out.canonicalFile.isFile)
+            }
+            assertEquals(listOf("one"), File(root, "open-files").list()!!.toList())
+            assertFalse(File(root, "files").exists())
+            // A plain name is kept as it was.
+            assertEquals(File(dir, "dog_00012_.png"), ServerFileTransfer.cacheTarget(dir, "dog_00012_.png"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun openedFilesAreSharedFromTheirOwnCacheFolder() {

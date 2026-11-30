@@ -26,7 +26,7 @@ final class PairingFieldModelTests: XCTestCase {
     ) -> PairingFieldModel {
         PairingFieldModel(
             store: store,
-            check: { _ in
+            check: { _, _ in
                 calls.mutate { $0 += 1 }
                 return answer
             },
@@ -230,7 +230,7 @@ final class PairingFieldModelTests: XCTestCase {
         let saved = Shared<[String]>([])
         let field = PairingFieldModel(
             store: store,
-            check: { _ in
+            check: { _, _ in
                 // The switch lands while "checking…" is up: a `Save &
                 // reconnect` on the same panel, or a trust decision in the
                 // connection sheet.
@@ -249,6 +249,24 @@ final class PairingFieldModelTests: XCTestCase {
         XCTAssertNil(store.token(for: other), "and NOT under the server it was never offered to")
         XCTAssertEqual(0, cleared.current, "the pairing refusal on screen is now another server's")
         XCTAssertEqual([], saved.current, "and nothing claims this phone is paired with it")
+    }
+
+    /// R7-APP2-4: the check is handed the server read before the await, so
+    /// the client can refuse when its own active server has moved on.
+    func testTheCheckIsToldTheServerTheTokenWillBeFiledUnder() async {
+        let asked = Shared<[String]>([])
+        let store = InMemoryShellStore(serverURL: server)
+        let field = PairingFieldModel(
+            store: store,
+            check: { _, target in
+                asked.mutate { $0.append(target) }
+                return .accepted
+            }
+        )
+        field.typed = token
+        _ = await field.submit()
+        XCTAssertEqual([server], asked.current)
+        XCTAssertEqual(token, store.token(for: server))
     }
 
     /// With no switch, the accepted branch does everything it always did —
@@ -313,7 +331,7 @@ final class PairingFieldModelTests: XCTestCase {
         let field = PairingFieldModel(
             store: InMemoryShellStore(serverURL: server),
             label: ShellStrings.replace,
-            check: { _ in
+            check: { _, _ in
                 arrived.set(true)
                 for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
                 return .accepted

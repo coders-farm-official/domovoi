@@ -45,6 +45,18 @@ class AppUpdatesTest {
 
     private fun ok(body: String) = MockResponse().setBody(body).setHeader("Content-Type", "application/json")
 
+    @Test fun anOfferIsAskedOnlyOfTheServerItIsFiledUnder() = runBlocking {
+        // R7F-ANDROID-ID-5: the app is at another house now: nothing is
+        // sent, and nothing is filed under the one asked about.
+        val base = server.url("/").toString().trimEnd('/')
+        val api = ApiClient(baseUrlProvider = { "http://192.168.1.30:6369" })
+        server.enqueue(ok(webAnswer))
+        assertNull(AppUpdates.offer(api, base))
+        assertEquals("nothing sent", 0, server.requestCount)
+        val here = ApiClient(baseUrlProvider = { base })
+        assertEquals(base, AppUpdates.offer(here, base)!!.server)
+    }
+
     @Test fun theDashboardsAnswerIsReadAndKeptForHalfAnHour() = runBlocking {
         val base = server.url("/").toString().trimEnd('/')
         val api = ApiClient(baseUrlProvider = { base })
@@ -53,6 +65,7 @@ class AppUpdatesTest {
         val offer = AppUpdates.offer(api, base, now = { clock })!!
         assertEquals("/api/devices/android-app", server.takeRequest().path)
         assertEquals("http://192.168.1.20:6370/join", offer.joinUrl)
+        assertEquals("the server asked, not the answer's word", base, offer.server)
         assertEquals(OfferedRelease("1.0.1", 26110101, "ab".repeat(32)), offer.release)
         assertEquals(listOf(true, false), offer.apks.map { it.ready })
 
@@ -96,7 +109,8 @@ class AppUpdatesTest {
         server.enqueue(ok(webAnswer))
         server.enqueue(ok("""{"release": null, "apks": [], "ready": false}"""))
         AppUpdates.offer(api, base)
-        val other = AppUpdates.offer(api, "$base/other")
+        // Each asked while the app is at it (the read goes to that server only).
+        val other = AppUpdates.offer(ApiClient(baseUrlProvider = { "$base/other" }), "$base/other")
         assertNull(other!!.release)
         assertEquals(2, server.requestCount)
     }

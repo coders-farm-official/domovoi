@@ -73,7 +73,7 @@ class AiOffRefusalTest {
             } catch (e: ApiException) {
                 assertNull(e.refusal)
                 assertFalse(isAiOffRefusal(e))
-                assertTrue(photoFailureText(e, 35).startsWith("upload failed"))
+                assertEquals("busy", photoFailureText(e, 35))  // its own sentence, as sent (core-0090)
             }
         } finally {
             server.shutdown()

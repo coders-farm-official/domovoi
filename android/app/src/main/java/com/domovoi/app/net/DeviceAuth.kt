@@ -124,7 +124,10 @@ class DeviceAuthInterceptor(
         // that server issued. Like the claim key it goes only once the
         // server has proved who it is, token or not.
         val deviceKey = if (TokenScope.sameServer(base, request.url) && DeviceKeyRoutes.carries(request.url.encodedPath)) {
-            headerSafeDeviceKey(raw?.let(deviceKeyFor))
+            // A `device_key` claim request's own calls present the key it was
+            // handed (inactive until the yes) instead of the one held; for
+            // the active server alone, on those routes alone.
+            headerSafeDeviceKey(pendingDeviceKey(request, raw) ?: raw?.let(deviceKeyFor))
         } else {
             null
         }
@@ -134,7 +137,7 @@ class DeviceAuthInterceptor(
             if (claimed || deviceKey != null) gate?.requireAdmitted(base!!)
             return chain.proceed(bare)
         }
-        val token = headerSafeToken(raw?.let(tokenFor)) ?: return withoutToken()
+        val token = headerSafeToken(raw?.let(tokenFor) ?: partingToken(request, raw, base)) ?: return withoutToken()
         val server: String = raw ?: return chain.proceed(unclaimed)
         if (health != null) {
             // Refused once: never again, until a new token (or the person)
@@ -153,6 +156,65 @@ class DeviceAuthInterceptor(
         }
         return response
     }
+}
+
+/**
+ * The household token "forget the token" just dropped, for the goodbye calls
+ * made right after it (the house revoking the away keys, the calendars
+ * withdrawn): the phone forgets the token and the away keys FIRST, without
+ * waiting on the house, and those calls still prove they are this phone.
+ * Carried in the coroutine context of the calls made for it
+ * (`withContext(PartingToken(server, token)) { … }`); [ApiClient] tags its
+ * requests with it, and [DeviceAuthInterceptor] uses it only when no token
+ * is held for [server], only for [server] itself while it is the active
+ * one, and after the same proof as the token always needs.
+ */
+class PartingToken(val server: String, val token: String) :
+    kotlin.coroutines.AbstractCoroutineContextElement(PartingToken) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<PartingToken>
+    override fun toString(): String = "PartingToken(…)"
+}
+
+/** The [PartingToken] tagged on [request], when it is for the active
+ *  server [raw], the request goes to that server itself, and it is one of
+ *  the goodbye calls ([PartingRoutes]: a DELETE on its two paths). */
+internal fun partingToken(request: Request, raw: String?, base: okhttp3.HttpUrl?): String? {
+    val parting = request.tag(PartingToken::class.java) ?: return null
+    if (raw == null || !TokenScope.sameServer(base, request.url)) return null
+    if (!PartingRoutes.carries(request.method, request.url.encodedPath, base)) return null
+    val norm = com.domovoi.app.data.ServerCredentials::normalize
+    return parting.token.takeIf { norm(parting.server) == norm(raw) }
+}
+
+/**
+ * The only calls a [PartingToken] goes on (core-0191 hardening): the two
+ * goodbyes "forget the token" sends, each a DELETE: the away keys revoked
+ * (`/api/away/enroll`) and this phone's calendars withdrawn
+ * (`/api/calendar/phones/{device_id}`). Paths are read after the saved
+ * server's own path, if it has one.
+ */
+internal object PartingRoutes {
+    private val PATHS = listOf(
+        Regex("^/api/away/enroll$"),
+        Regex("^/api/calendar/phones/[A-Za-z0-9._:%-]+$"),
+    )
+
+    fun carries(method: String, encodedPath: String, base: okhttp3.HttpUrl? = null): Boolean {
+        if (!method.equals("DELETE", ignoreCase = true)) return false
+        val prefix = base?.encodedPath?.trimEnd('/').orEmpty()
+        val path = if (prefix.isNotEmpty() && encodedPath.startsWith("$prefix/")) encodedPath.removePrefix(prefix) else encodedPath
+        return PATHS.any { it.matches(path) }
+    }
+}
+
+/** The [PendingDeviceKey] tagged on [request], when it is for the active
+ *  server [raw] and the request is one of its claim request's own calls
+ *  ([PendingKeyRoutes]). */
+internal fun pendingDeviceKey(request: Request, raw: String?): String? {
+    val pending = request.tag(PendingDeviceKey::class.java) ?: return null
+    if (raw == null || !PendingKeyRoutes.carries(request.url.encodedPath)) return null
+    val norm = com.domovoi.app.data.ServerCredentials::normalize
+    return pending.secret.takeIf { norm(pending.server) == norm(raw) }
 }
 
 /** Put the token on a request this app builds itself (the WS upgrades).

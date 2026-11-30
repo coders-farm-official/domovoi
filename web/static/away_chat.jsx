@@ -8,7 +8,8 @@
  * setting to allow it: under "never" it is off, and the page says so.
  *
  * Data:
- *   GET    /api/away/phones                  · { on, house, phones: [{ device_id, name, platform, enrolled_at, current }] }
+ *   GET    /api/away/phones                  · { on, house, phones: [{ device_id, name, platform, enrolled_at, last_enrolled_at, current }],
+ *                                               log: [{ at, device_id, name, kind: 'enrolled' | 'set_up_again' }] (newest first) }
  *   PUT    /api/away/setting                 · { on }            (admin)
  *   DELETE /api/away/phones/{device_id}      ·                   (admin)
  */
@@ -18,6 +19,19 @@ const AWAY_HOUSE_WORDS = {
   away_off: 'off for the house',
   internet_off: 'off: the internet setting is “never”',
 };
+
+// "21:31" today, "3 Dec, 21:31" on another day.
+const awayWhen = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
+};
+
+const awayLogLine = (l) => (l.kind === 'set_up_again'
+  ? `Away chat was set up again for ${l.name}, ${awayWhen(l.at)}`
+  : `Away chat was turned on for ${l.name}, ${awayWhen(l.at)}`);
 
 const AwayChatPanel = () => {
   const admin = useAdminSignedIn();
@@ -59,6 +73,7 @@ const AwayChatPanel = () => {
   }
   if (!data) return <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>loading…</div>;
   const phones = data.phones || [];
+  const log = data.log || [];
   return (
     <div className="away-chat" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {toastNode}
@@ -95,6 +110,8 @@ const AwayChatPanel = () => {
                   <div style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</div>
                   <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
                     {p.platform || 'phone'} · set up {new Date(p.enrolled_at).toLocaleDateString()}
+                    {p.last_enrolled_at && p.last_enrolled_at !== p.enrolled_at
+                      && ` · last set up ${awayWhen(p.last_enrolled_at)}`}
                     {!p.current && ' · not active: this device was registered again or is a shared screen'}
                   </div>
                 </div>
@@ -104,6 +121,18 @@ const AwayChatPanel = () => {
           </div>
         )}
       </Card>
+      {log.length > 0 && (
+        <Card title="Recent setups" sub="Each time a phone turned chat from away on, or set it up again with new keys. If you don't recognise one, remove that phone above.">
+          <div role="list" data-away-log="">
+            {log.map((l, i) => (
+              <div role="listitem" key={`${l.at}-${i}`}
+                   style={{ padding: '8px 16px', fontSize: 13, borderTop: '1px solid var(--border)' }}>
+                {awayLogLine(l)}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
     </div>
   );
 };

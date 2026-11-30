@@ -32,7 +32,7 @@ import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.net.decode
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.screens.music.apiErrorText
-import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import com.domovoi.app.ui.screens.settings.SettingsDropdown
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.CancellationException
@@ -136,7 +136,7 @@ private fun JoinRequestRow(r: JoinRequest, rooms: List<JoinRoom>, onDone: () -> 
         val picked = (choice as? JoinChoice.NewRoom)?.let { JoinChoice.NewRoom(newName) } ?: choice
         scope.launch {
             note = try {
-                val path = "/api/satellites/approvals/${encComponent(r.id)}/" + if (approve) "approve" else "reject"
+                val path = "/api/satellites/approvals/${pathSegment(r.id)}/" + if (approve) "approve" else "reject"
                 val reply = app.admin.act { h, srv ->
                     if (approve) app.api.post(path, joinApproveBody(code, picked), h, onlyTo = srv)
                     else app.api.post(path, null, h, onlyTo = srv)

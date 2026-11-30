@@ -2,7 +2,7 @@ package com.domovoi.app.ui.screens.satellites
 
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.ui.components.Tone
-import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
@@ -139,9 +139,28 @@ data class Satellite(
     // What the device declared (S0): null from a Pi, which sends no list
     // (it can do everything a Pi does), and from an older server.
     val supports: List<String>? = null,
+    // 1.5.0, satellites inside their room: what kind of device it is, its
+    // pairing, and (a room's row) the devices it holds. All optional.
+    val sat_type: String? = null,
+    val board: String? = null,
+    val pairing: SatPairing? = null,
+    val devices: List<SatDeviceRef>? = null,
 ) {
     val online: Boolean get() = status == "online"
 }
+
+@Serializable
+data class SatPairing(val paired: Boolean = false, val paired_at: String? = null, val last_seen_at: String? = null)
+
+/** One device a room's row lists: its id and (contract rev 3) its own
+ *  board and supports; the row's top-level ones describe the speaker. */
+@Serializable
+data class SatDeviceRef(
+    val satellite_id: String? = null,
+    val connected: Boolean? = null,
+    val board: String? = null,
+    val supports: List<String>? = null,
+)
 
 @Serializable
 data class SatSession(
@@ -370,7 +389,7 @@ internal const val TIMER_SCOPE_HELP =
 /** `/api/satellites/<room><tail>`, the room id escaped as ONE path segment:
  *  a `/`, `?`, `#` or `%` in it must not change which URL this is. */
 internal fun satPath(room: String, tail: String = ""): String =
-    "/api/satellites/${encComponent(room)}$tail"
+    "/api/satellites/${pathSegment(room)}$tail"
 
 internal fun timerScopePath(room: String): String = satPath(room, "/timer-announcements")
 

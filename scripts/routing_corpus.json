@@ -1883,6 +1883,12 @@
     {"utterance": "let him know dinner's ready", "handler": null, "tags": ["intercom"], "note": "2026-11-28 Core: 'him' points at no one the router keeps; left to the model"},
     {"utterance": "tell them a joke", "handler": null, "tags": ["intercom"], "note": "2026-11-28: a joke, never a message"},
     {"utterance": "tell sam a joke", "handler": null, "tags": ["intercom"], "note": "2026-11-28: a joke for Sam, never a message"},
-    {"utterance": "tell the truth", "handler": null, "tags": ["intercom"], "note": "2026-11-28: an everyday 'tell' object, never a name"}
+    {"utterance": "tell the truth", "handler": null, "tags": ["intercom"], "note": "2026-11-28: an everyday 'tell' object, never a name"},
+    {"utterance": "can you announce that im omw home please?", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29 owner, away chat: by voice at once; typed and away read back first"},
+    {"utterance": "Nice! can you broadcast in the office that its working", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29 owner, away chat: 'Nice!' is filler; went to the chat model, which pretended ('Office informed: ...')"},
+    {"utterance": "announce in office its working and online", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29 owner, away chat: the office only, never every room as the words 'in office ...'"},
+    {"utterance": "broadcast to the kitchen dinner is ready", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29: the room said after the verb is where it goes"},
+    {"utterance": "Great, announce dinner is ready.", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29: an approval word with its punctuation is filler"},
+    {"utterance": "cool down the room", "handler": null, "tags": ["intercom"], "note": "2026-11-29: no punctuation after 'cool': a word of the request, never filler"}
   ]
 }

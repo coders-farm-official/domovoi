@@ -364,3 +364,94 @@ def test_the_published_word_is_pinned():
     word = wake_default.PUBLISHED["domovoi_v1"]
     assert word.pinned
     assert re.fullmatch(r"[0-9a-f]{64}", word.sha256) and word.size > 100_000
+
+
+# ── the start-up task and the room map (a live voice run, 1.5.0) ─────────
+
+
+class _NoDb:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _boot_task_fakes(monkeypatch, on_fetch):
+    """`_wake_default_boot` with the published word missing and a fetch
+    that succeeds, calling ``on_fetch`` while it runs; returns what each
+    `give_pending` was handed."""
+    import domovoi.main as core_main
+
+    handed: list[dict] = []
+
+    async def household_default(_s):
+        return "domovoi_v1"
+
+    async def ensure_published(slug, force=False):
+        on_fetch()
+        return True, "fetched"
+
+    async def give_pending(sessions, **_kw):
+        handed.append(sessions)
+        return []
+
+    monkeypatch.setattr(core_main, "session_scope", lambda: _NoDb())
+    monkeypatch.setattr(wake_default, "remove_unverified_published", lambda: None)
+    monkeypatch.setattr(wake_default, "household_default", household_default)
+    monkeypatch.setattr(wake_default, "published_ready", lambda slug: False)
+    monkeypatch.setattr(wake_default, "ensure_published", ensure_published)
+    monkeypatch.setattr(wake_default, "give_pending", give_pending)
+    return core_main, handed
+
+
+@pytest.mark.asyncio
+async def test_the_boot_fetch_gives_the_word_to_the_room_map_of_when_it_arrives(
+    monkeypatch, caplog,
+):
+    """The fetch finished on a fast boot before start-up had made the room
+    map: "start-up check failed: 'State' object has no attribute
+    'active_sessions'", and the rooms waiting for the word got it only at
+    their next hello. The map is read when the word has arrived."""
+    import domovoi.main as core_main
+
+    sessions = {"kitchen": object()}
+
+    def made_meanwhile():
+        core_main.app.state.active_sessions = sessions
+
+    _, handed = _boot_task_fakes(monkeypatch, made_meanwhile)
+    monkeypatch.delattr(core_main.app.state, "active_sessions", raising=False)
+    try:
+        with caplog.at_level("WARNING", logger=core_main.log.name):
+            await core_main._wake_default_boot()
+    finally:
+        monkeypatch.delattr(core_main.app.state, "active_sessions", raising=False)
+    assert handed == [sessions]
+    assert handed[0] is sessions
+    assert "start-up check failed" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_boot_fetch_without_a_room_map_yet_never_fails(monkeypatch, caplog):
+    core_main, handed = _boot_task_fakes(monkeypatch, lambda: None)
+    monkeypatch.delattr(core_main.app.state, "active_sessions", raising=False)
+    with caplog.at_level("WARNING", logger=core_main.log.name):
+        await core_main._wake_default_boot()
+    assert handed == [{}]
+    assert "start-up check failed" not in caplog.text
+
+
+def test_start_up_makes_the_room_map_before_the_wake_default_task():
+    """The lifespan makes ``app.state.active_sessions`` before it starts
+    `_wake_default_boot`, and never replaces it afterwards (a second
+    assignment would hand that task a stale dict)."""
+    import inspect
+
+    import domovoi.main as core_main
+
+    src = inspect.getsource(core_main.lifespan)
+    made = [m.start() for m in re.finditer(r"app\.state\.active_sessions = \{\}\n", src)]
+    task = src.index("_wake_default_boot(), name=")
+    assert len(made) == 1, made
+    assert made[0] < task

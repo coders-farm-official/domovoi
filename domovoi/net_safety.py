@@ -553,6 +553,12 @@ def vet_outbound_url(url: str, *, require_resolution: bool = True) -> OutboundTa
         if require_resolution:
             raise UnsafeOutboundURL(url, f"host {host!r} does not resolve")
         return OutboundTarget(text, scheme, host, effective_port, ())
+    if egress.internet_turned_off() and any(is_public_address(ip) for ip in addresses):
+        # A local-looking name (one label, .local, .lan) that resolves to a
+        # public address is the internet all the same: a resolver that
+        # answers unknown names, a search domain, an mDNS answer (R7-MEDIA-7).
+        egress._log_refusal(host)
+        raise egress.InternetTurnedOff(url)
     for ip in addresses:
         if not is_public_address(ip):
             raise UnsafeOutboundURL(url, f"host {host!r} resolves to a non-public address")

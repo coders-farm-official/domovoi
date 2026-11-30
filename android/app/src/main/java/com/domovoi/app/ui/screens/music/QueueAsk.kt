@@ -1,5 +1,9 @@
 package com.domovoi.app.ui.screens.music
 
+import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.houseDetail
+import com.domovoi.app.net.isAdminRefusal
+import com.domovoi.app.net.plainHouseDetail
 import com.domovoi.app.player.PlayTarget
 import java.net.URLEncoder
 import kotlin.random.Random
@@ -54,6 +58,21 @@ internal fun encComponent(s: String): String = URLEncoder.encode(s, "UTF-8")
     .replace("%28", "(")
     .replace("%29", ")")
     .replace("%7E", "~")
+
+/**
+ * [id] (a room, satellite, session or request id, often from the house) as
+ * ONE path segment: [encComponent], but "", "." and ".." are refused
+ * (R7F-ANDROID-REST-2): OkHttp resolves dot segments, even percent-encoded,
+ * so `/api/satellites/../upgrade` would be another route. The house's ids
+ * never are (domovoi/room_ids.py); a hostile one is a failed call.
+ */
+internal fun pathSegment(id: String): String {
+    if (id.isEmpty() || id == "." || id == "..") throw java.io.IOException(NOT_A_PATH_SEGMENT)
+    return encComponent(id)
+}
+
+/** Why a call with such an id isn't made. */
+internal const val NOT_A_PATH_SEGMENT = "the house sent an id that can't be used here"
 
 /** The text the box asks about, or null while it is too short to ask. */
 internal fun queueSearchTerm(typed: String): String? =
@@ -138,7 +157,24 @@ internal const val QUEUE_SEARCHING = "searching…"
 internal fun queueNothingMatches(term: String) = "Nothing matches \"$term\". Try an artist, an album or a genre."
 internal fun queueSearchFailed(err: String) = "Couldn't search the library: $err"
 internal fun queueNothingToAdd(label: String) = "Nothing to add from $label."
-internal fun queueAddFailed(label: String, err: String) = "Couldn't add $label: $err"
+internal fun queueAddFailed(label: String) = "Couldn't add $label. Try again."
+
+/**
+ * A failed add to a queue: the house's own sentence alone, with no
+ * "Couldn't add X:" in front of it (through [plainHouseDetail]: a technical
+ * detail reads [com.domovoi.app.net.HOUSE_PLAY_FALLBACK]). With no sentence
+ * from the house (an admin-only refusal, a transport failure, a bare
+ * status), the plain line it had before ([queueAddFailed]).
+ */
+internal fun queueAddFailedText(label: String, e: Throwable): String =
+    houseQueueDetail(e) ?: queueAddFailed(label)
+
+/** The house's sentence for a refused queue change, through
+ *  [plainHouseDetail]; null when it gave none (or only an admin-only
+ *  refusal, which the caller's own line says). */
+internal fun houseQueueDetail(e: Throwable): String? =
+    (e as? ApiException)?.takeUnless { isAdminRefusal(it.status, it.body) }
+        ?.let(::houseDetail)?.let(::plainHouseDetail)
 
 /** "Playing next: X" / "Added: X", with "(n songs)" for more than one;
  *  "… in <room>: X" for a room's queue (the web's Room queue tab and cast add). */

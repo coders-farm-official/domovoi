@@ -184,6 +184,26 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
   // 6. /api is never intercepted: state must stay live.
   cases.api_not_intercepted = dispatch(req('/api/music/state')) === undefined;
 
+  // 6b. A credential in the query (the kiosk's display.html?device_token=…)
+  //     goes out on the request but is never part of a cache key
+  //     (R7-WEB-2); other parameters stay.
+  fetches.length = 0;
+  resp = await dispatch(req('/display.html?room=kitchen&device_token=SECRET1&theme=light',
+                            { mode: 'navigate' }));
+  await settle(); await settle();
+  const runtime = await sandbox.caches.open(vm.runInContext('RUNTIME_CACHE', sandbox));
+  await dispatch(req('/api/music/library/7/cover?device_token=SECRET2'));
+  await settle(); await settle();
+  const allKeys = [];
+  for (const n of Object.keys(store)) {
+    for (const k of await store[n].keys()) allKeys.push(k.url);
+  }
+  cases.token_stripped = {
+    fetched: fetches.map((f) => f.url),
+    keys: allKeys.filter((u) => /display\.html|cover/.test(u)),
+    runtime_keys: (await runtime.keys()).map((r) => r.url),
+  };
+
   // 7. Offline: a navigation still boots; a subresource must NOT be handed
   //    a page of HTML where a script tag was expected.
   networkDown = true;

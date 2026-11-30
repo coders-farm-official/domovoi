@@ -85,7 +85,7 @@ Open the room in Settings → Household → Rooms first: its card and its Health
 | The setup page says **"Couldn't join that network. Check the password"**, and the password is right | A card prepared by a version older than 1.0.0 let the Pi offer WPA3 to a WPA2/WPA3 mixed router; a Pi Zero 2 W can't finish WPA3 | Update the server and prepare the card again: the join now uses WPA2 on a mixed router, and says the real reason when it fails. See [satellite/PROVISIONING.md §8.5](../satellite/PROVISIONING.md#85-which-home-wi-fi-networks-a-satellite-can-join) |
 | Satellites go offline after you **change the router's Wi-Fi security**, and a power cycle doesn't help | A Pi Zero 2 W can't use WPA3-only | Mixed WPA2/WPA3 and WPA2 rejoin by themselves. With WPA3-only the ring turns red and the room's log says *"the router switched to WPA3-only; this speaker needs WPA2/WPA3 mixed mode"*; set the router back to mixed and it rejoins within 5 minutes. See [satellite/PROVISIONING.md §8.5](../satellite/PROVISIONING.md#85-which-home-wi-fi-networks-a-satellite-can-join) |
 | A phone says **"Couldn't connect to network"** to a new satellite's `Domovoi-Setup-<id>` network, with the right key | A card prepared by a version older than 1.0.0 offered WPA3 on the setup network, which some phones take and the Pi can't serve | Update the server, prepare the card again and rewrite it: the setup network is plain WPA2 on 2.4 GHz channel 1, 6 or 11. Meanwhile, set up from another phone. To see what the satellite did, put its card in any PC and open `domovoi/device-info.json`: `setup_network.line` says whether the network came up, on which channel, and how many phones joined it; `error` holds the last failure. `"channel": 1\|6\|11` and `"pmf": "optional"` in `domovoi/ap.json` on the same partition override the defaults (read at every boot) |
-| Satellite card shows **setup hotspot** / the Health section (room drawer, Settings tab) says **setup hotspot on** | The satellite is hosting its setup network instead of being on the house Wi-Fi | It recovers by itself (and reboots after 15 min if it cannot); after the satellite upgrade and one reboot the hotspot profile is gone for good (PROVISIONING.md §8.4) |
+| Satellite card shows **setup hotspot** / the Health section (room drawer, **Satellites** tab, the satellite's Settings) says **setup hotspot on** | The satellite is hosting its setup network instead of being on the house Wi-Fi | It recovers by itself (and reboots after 15 min if it cannot); after the satellite upgrade and one reboot the hotspot profile is gone for good (PROVISIONING.md §8.4) |
 | Wi-Fi on a satellite card is amber or red | The signal at the satellite: amber -60 to -70 dBm, red below -70 | Move the satellite or the router closer, or away from metal and appliances. The Mbit/s next to it is the last frame's rate and says nothing on its own: an idle link reads 1 Mbit/s |
 | Health section says **reboot needed** | The satellite was upgraded; three settings are applied at boot. Or it says **system packages missing (mpg123 …)**: a package its setup did not install, which the boot step installs online | Unplug it for a few seconds and plug it back in, with the Wi-Fi up. For packages, the log then says `base packages (installed as root at boot): …`; if it says `no_network` or `failed`, reboot again once the network is good |
 | A satellite on a weak signal (around -75 dBm) drops off the Wi-Fi and stays red for minutes | The link itself went down | It tries to rejoin after 2 minutes, again 2.5 minutes after a failed try, and reboots after about 10 minutes, waiting longer after each recent reboot. Move it or the router closer: below -70 dBm the link will keep dropping |
@@ -155,7 +155,7 @@ which one **speaks for the room**.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Two satellites chime or answer for one wake word | One of them is older than 1.5.0, so it can't hand over the turn: it records on its own. The server drops its duplicate, but its chime still plays | Upgrade that satellite (its **Overview** tab, **Upgrade room**, or **Upgrade satellite**) |
+| Two satellites chime or answer for one wake word | One of them is older than 1.5.0, so it can't hand over the turn: it records on its own. The server drops its duplicate, but its chime still plays | Upgrade that satellite (the room's **Satellites** tab, the satellite, **Upgrade satellite**, or **Upgrade all** for the room) |
 | Answers, music or alarms sound doubled, like an echo | The room's speakers are more than a few milliseconds apart, or two satellites are close enough to hear each other's speaker | In the room's drawer press **Tune the speakers** (nothing may be playing). If it says a speaker kept its old setting, move the satellites closer to each other for the run, or somewhere quieter, and try again. Setting **Tune speakers on their own** (Settings → Rooms) does it each time a satellite joins |
 | A speaker in the room plays nothing | It is an older satellite or phone app (they play only when the room has no other satellite), or it isn't connected | Check its row in the room's drawer, upgrade or update it. A Bluetooth speaker or headphones on a device is that device's own output: check it there |
 | **Tune the speakers** is missing, or says tuning needs two speakers | Fewer than two connected speakers in the room can take part (older ones can't) | Connect and update the satellites, stop anything playing in the room, then try again |
@@ -202,7 +202,18 @@ Tools → Cover art and press **Check files**. The check runs on the server
 Domovoi wrote a cover into whose tag now lacks a title, artist or album
 the library still has, or a year or genre the library once read from that
 file, with a count per folder and the names the library has for each. It
-changes nothing. On the server you can run the same check:
+changes nothing. The list is split by what Domovoi can prove: **Lost from
+the tag** (the kept original tag had the name, the library read it from
+that file's tag, or nothing but the file's own tag can have given it: not
+the file name, not song recognition, MusicBrainz or an edit),
+**Never in the tag** (the file had no ID3v2 tag before Domovoi's write, or
+the kept original tag lacked the name; the library got the name from the
+file name, song recognition, an edit or an old ID3v1 tag at the end of the
+file), and **Can't tell** (the name is also in the file name or in the
+file's ID3v1 tag, or song recognition, MusicBrainz, an edit or a plugin
+may have set it: Domovoi never recorded where a title, artist or album
+came from). Each group is listed by folder; open a folder to see its
+files. On the server you can run the same check:
 `python -m domovoi.cover_art_check` (add `--json` for everything; inside
 the WSL distro on Windows).
 
@@ -214,11 +225,16 @@ the rest of the folders it names.
 
 **What can be restored.** For writes before 1.5.0 Domovoi kept only the
 pictures it replaced (**Undo** still puts those back), not the rest of the
-tag, so it can't put lost frames back into the files itself. Restore the
-listed files from a backup, or type the names back in with a tag editor,
-using the names the check lists. A file whose tag never held a name (its
-title came from the file name or from song recognition) shows up too, so
-compare before you change anything. From 1.5.0 Domovoi keeps each written
+tag, so it can't bring back lost lyrics, ReplayGain or other frames:
+restore those from a backup. The title, artist and album the library has
+can be put back: tick files in the list (or **Select all**, or a folder's
+box) and press **Put names back**. One confirmation lists every name per
+file, with counts per folder and per group, and says when some of the
+names were never (or maybe never) in the file's tag. It runs on the server
+one file at a time, with progress; only the missing title, artist and
+album are added, nothing in the tag is replaced, and a file whose tag
+doesn't read cleanly is skipped untouched. **Undo** takes the names out of
+one file, and **Undo all from this run** out of every file of a run. From 1.5.0 Domovoi keeps each written
 file's whole original tag: Undo puts it back when nobody changed the tag
 since, and the check lists any frame of it the file no longer has.
 
@@ -389,7 +405,7 @@ First stop on the Pi: `systemctl status domovoi-satellite` and `journalctl -u do
 | `.local` hostname doesn't resolve from the Pi | mDNS flakiness | Use the server's LAN IP in `domovoi_url`, or fix mDNS; conversely, from Windows, install Bonjour to resolve the Pi's `.local` name |
 | Connection refused | Core not running, or Windows firewall blocking inbound 6370 | Confirm the core is up (`http://<server>:6370/v1/health` from another machine); add an inbound allow rule for the port in Windows Defender Firewall |
 | Service inactive after reboot | systemd unit not enabled | `sudo systemctl enable --now domovoi-satellite` (PROVISIONING.md §8) |
-| Dashboard **Restart room** button reports failure | Missing self-restart sudoers entry on the Pi | Add the one-line entry from PROVISIONING.md §8.1 — exactly `<user> ALL=(root) NOPASSWD: /usr/bin/systemctl --no-block restart domovoi-satellite.service` (sudo matches the whole argument list; `--no-block` is load-bearing) |
+| Dashboard **Restart satellite** button reports failure | Missing self-restart sudoers entry on the Pi | Add the one-line entry from PROVISIONING.md §8.1 — exactly `<user> ALL=(root) NOPASSWD: /usr/bin/systemctl --no-block restart domovoi-satellite.service` (sudo matches the whole argument list; `--no-block` is load-bearing) |
 | Voice "fix the wifi" / the Wi-Fi watcher does nothing | Missing sudoers entry, or the recovery refused to guess | Add the entry from PROVISIONING.md §6.7 (`nmcli connection up id domovoi-home` on a NetworkManager unit, `wpa_cli … reassociate` otherwise). A log line `wifi recovery not run: …` says why it held back: the house network was not in the last scan while the link was up, or the setup hotspot profile is still on the unit (reboot it after the satellite upgrade, §8.4) |
 | TTS chops mid-word for hours at a time | AP rate-control wedge (rx bitrate stuck at 1 Mbit/s) | The satellite's Wi-Fi watcher auto-reassociates once it has lost the server and the server stops answering; say "fix the wifi" to trigger it immediately, or tune `[wifi]` in the satellite config |
 | The satellite's clock or time zone differs from the server's (log lines in the wrong zone, or dated months ago) | A Pi has no battery clock and Pi OS ships in Europe/London; a hand-built unit has no `domovoi-sync-time` helper, or the sudoers line for it is missing | A prepared card syncs both from the server at stage 1, stage 2 and on every connect (look for `time sync:` in the satellite log). On a hand-built unit run `sudo timedatectl set-timezone <zone>` once, or install the helper per PROVISIONING.md §8.2 |
@@ -398,7 +414,7 @@ First stop on the Pi: `systemctl status domovoi-satellite` and `journalctl -u do
 
 When a satellite went offline while nobody was using it, the Pi's own log is often gone (it lives in memory), but the server keeps what the satellite reported. Open the room in Settings → Household → Rooms; the **Settings** tab has a **Health** section and, under it, a **Last outage** block; the **Logs** tab has a **retained on the server** view beside the live ring.
 
-**Reading the Health section** (the room drawer's Settings tab). One sample a minute while the satellite is connected, and the last one is kept when it goes offline (the pill says *kept from before it went offline*). What to look at:
+**Reading the Health section** (the room drawer's **Satellites** tab: open the satellite, then its Settings). One sample a minute while the satellite is connected, and the last one is kept when it goes offline (the pill says *kept from before it went offline*). What to look at:
 
 | Field | Healthy | What a bad value means |
 |---|---|---|
@@ -468,7 +484,7 @@ but that is a net under the problem, not a fix for it.
 | A turn's `user_text` is the previous turn's `assistant_text` | Barge-in firing on speaker echo | Set `[barge_in] require_wake_word` back to `true` for the room (dashboard → satellite → Settings); it is the default, so someone turned it off. Only the wake word then interrupts, and the echoed frames are not carried into the capture |
 | Same, but you want to keep talk-over interruption | Detector tuned below the residual echo floor | Raise `[barge_in] min_speech_ms` (250 → 500–700), raise `vad_aggressiveness_during_tts` (→ 3), raise `[noise_gate] dbfs` (the XVF3800 profile ships a deliberately permissive −60 dB) |
 | Turns tagged `barge-in` in the Conversations tab that you didn't start | Same root cause; the pill is the diagnostic | The Logs tab shows the matching `barge-in detected` line with its timestamp |
-| The wake greeting appears at the start of transcripts, or a turn is dropped as `greeting echo` | Older satellite software plays the greeting while it is already listening | Upgrade the satellite (Settings → Household → Rooms → the room → **Upgrade room**). A current one plays the greeting to the end, then listens, and its log shows `wake ack: … listening N ms after the wake word`. Until then, check `[music] alsa_device` — on an XVF3800 it must be the array (`plughw:CARD=Array,DEV=0`), not `default` |
+| The wake greeting appears at the start of transcripts, or a turn is dropped as `greeting echo` | Older satellite software plays the greeting while it is already listening | Upgrade the satellite (Settings → Household → Rooms → the room → **Satellites** → the satellite → **Upgrade satellite**). A current one plays the greeting to the end, then listens, and its log shows `wake ack: … listening N ms after the wake word`. Until then, check `[music] alsa_device` — on an XVF3800 it must be the array (`plughw:CARD=Array,DEV=0`), not `default` |
 | Long recordings of room conversation as one "command" | A barge opened a capture with no pre-speech timeout | It runs to `[listen] max_record_seconds` (default 30 s). Lower it, or stop the barge from misfiring above |
 
 ### Music: on the server

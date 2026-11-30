@@ -152,6 +152,10 @@ class AdminSession(
                 buildJsonObject {
                     put("password", password)
                     put("label", label.take(LABEL_MAX))
+                    // The session is bound to this phone (V090, core-0189):
+                    // a change of whose it is ends it at the server. The
+                    // device key goes too (DeviceKeyRoutes), and proves it.
+                    signInDeviceId(deviceId())?.let { put("device_id", it) }
                 },
                 onlyTo = server,
             ) as? JsonObject
@@ -171,9 +175,31 @@ class AdminSession(
         val idleMin = reply.long("idle_timeout_min")
         val idleSec = reply.long("idle_in_sec")
         live = Live(server, token, idleMin, fingerprint)
+        ownerEndedAtMs = null
         _state.value = State.SignedIn(server, idleSec?.let { now() + it * 1000 } ?: idleMin?.let { now() + it * 60_000 })
         SignIn.Ok
     }
+
+    /** When an owner change last ended admin here ([ownerChanged]), or null. */
+    @Volatile
+    private var ownerEndedAtMs: Long? = null
+
+    /**
+     * Whose this phone is changed away from a person (owner decision
+     * 2026-11-30): admin ends here, the session and today's grant, as the
+     * server ends every session bound to this phone (core-0189). An admin
+     * call's refusal in the moments after is that, not an error: it reads
+     * as signed out ([NotSignedIn]).
+     */
+    fun ownerChanged() {
+        ownerEndedAtMs = now()
+        forget()
+        dropGrant()
+    }
+
+    /** A refusal of an admin call now is the owner change's sign-out. */
+    internal fun endedByOwnerChange(): Boolean =
+        ownerEndedAtMs?.let { now() - it in 0 until OWNER_END_GRACE_MS } == true
 
     /**
      * Keep admin on this phone for the rest of the day: take the day's grant
@@ -349,7 +375,12 @@ class AdminSession(
             }
             return result
         } catch (e: ApiException) {
-            if (isAdminRefusal(e.status, e.body) && live == l) forget()
+            if (isAdminRefusal(e.status, e.body)) {
+                if (live == l) forget()
+                // The server revoked it with the owner change: signed out,
+                // as the phone already is, with no error to show.
+                if (endedByOwnerChange()) throw NotSignedIn()
+            }
             throw e
         }
     }
@@ -486,6 +517,10 @@ class AdminSession(
     }
 
     companion object {
+        /** How long after an owner change an admin refusal still reads as
+         *  its sign-out ([AdminSession.ownerChanged]). */
+        const val OWNER_END_GRACE_MS = 2 * 60_000L
+
         /** The login's label limit (LoginRequest.label, max_length 120);
          *  the phone keeps it shorter (a grant's label is 1-60). */
         const val LABEL_MAX = 60
@@ -521,7 +556,7 @@ class AdminSession(
                 401 -> "wrong admin password"
                 409 -> "this Domovoi has no admin yet; finish setting it up on the dashboard"
                 429 -> detail ?: e.retryAfterSec?.let { "too many tries; try again in $it s" } ?: "too many tries; try again later"
-                else -> detail ?: "sign-in failed (HTTP ${e.status})"
+                else -> detail ?: "sign-in failed. Try again."
             }
         }
 
@@ -568,6 +603,13 @@ object AdminSessions {
         sessions.removeAll { it.get() == null }
     }
 
+    /** Whose this phone is changed away from a person: admin ends on it
+     *  ([AdminSession.ownerChanged]). */
+    fun ownerChanged() {
+        for (ref in sessions) ref.get()?.ownerChanged()
+        sessions.removeAll { it.get() == null }
+    }
+
     /** The active server changed: each session's [AdminSession.state] is
      *  recomputed for it. */
     fun refreshAll() {
@@ -580,3 +622,8 @@ object AdminSessions {
         for (ref in sessions) ref.get()?.startedOver(server)
     }
 }
+
+/** The device id a sign-in names (core-0189): this phone's id at the active
+ *  server, when it is one the server takes (3-64 of `[A-Za-z0-9._:-]`). */
+fun signInDeviceId(id: String?): String? =
+    id?.trim()?.takeIf { it.length in 3..64 && it.all { c -> c.isLetterOrDigit() && c.code < 128 || c in "._:-" } }

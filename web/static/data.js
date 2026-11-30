@@ -1619,6 +1619,36 @@ const useStateEvents = (eventTypes, onEvent) => {
   }, [eventTypes.join(',')]);
 };
 
+// A poster or thumbnail tile (/api/videos/poster, /api/images/thumb). The
+// server never makes one while the page waits: a picture not made yet
+// answers 204 (the <img> errors) and is queued, one at a time
+// (web/backend/api/media_thumbs.py); `media_thumbs.ready` names it once it
+// is saved, and a tile still waiting asks again. Returns
+// { src, waiting, onError }: draw the placeholder while `waiting`.
+const mediaThumbIdent = (url) => {
+  try {
+    const q = new URL(url, window.location.href).searchParams;
+    const kind = /\/api\/videos\/poster\?/.test(url) ? 'poster' : 'thumb';
+    return [kind, q.get('library_id') || '', q.get('path') || '',
+            kind === 'thumb' ? (q.get('size') || 'm') : ''].join('\n');
+  } catch { return null; }
+};
+const useMediaThumb = (url) => {
+  const [tries, setTries] = React.useState(0);
+  const [waiting, setWaiting] = React.useState(false);
+  React.useEffect(() => { setTries(0); setWaiting(false); }, [url]);
+  const ident = React.useMemo(() => (url ? mediaThumbIdent(url) : null), [url]);
+  useStateEvents(['media_thumbs.ready'], (ev) => {
+    if (!waiting || !ident) return;
+    const items = (ev && ev.data && Array.isArray(ev.data.items)) ? ev.data.items : [];
+    const hit = items.some((it) => it && [it.kind, it.library_id || '', it.path || '',
+      it.kind === 'thumb' ? (it.size || 'm') : ''].join('\n') === ident);
+    if (hit) { setWaiting(false); setTries((n) => n + 1); }
+  });
+  const src = url && tries ? `${url}${url.includes('?') ? '&' : '?'}r=${tries}` : url;
+  return { src, waiting, onError: () => setWaiting(true) };
+};
+
 // Sidebar count badges. Computed from the same lists each page uses;
 // kept here so the App shell can render counts without each page
 // having to lift state up. (No satellites count since 2026-10-11:
@@ -1820,6 +1850,22 @@ const DeviceIdentity = (() => {
   let registered = null;   // in-flight / resolved registration promise
   let keyRetried = false;  // started over under a new id once (lost device key)
 
+  /* The device key this browser needs a yes for (R7-CHAT-1, a first key
+   * for a row with a person or chats; or a lost one): the registration's
+   * `device_key_pending`, or null. ClaimApprovalHost shows the "ask"
+   * notice from it. */
+  let lastKeyPending = null;
+  const keyPendingListeners = new Set();
+  const rememberKeyPending = (row) => {
+    if (!row || !('device_key_ok' in row)) return;
+    const next = row.device_key_pending || null;
+    const changed = JSON.stringify(next) !== JSON.stringify(lastKeyPending);
+    lastKeyPending = next;
+    if (changed) keyPendingListeners.forEach((fn) => { try { fn(next); } catch {} });
+  };
+  const keyPending = () => lastKeyPending;
+  const subscribeKeyPending = (fn) => { keyPendingListeners.add(fn); return () => keyPendingListeners.delete(fn); };
+
   const register = () => {
     if (registered) return registered;
     registered = apiFetch('/api/devices/register', {
@@ -1843,12 +1889,18 @@ const DeviceIdentity = (() => {
       // a key this browser no longer presents (site data cleared, a cookie
       // lost) can't be this browser's any more: start over under a new id,
       // once. The old id's private chats stay, for the house's admins.
-      if (row && row.device_key_ok === false && !row.device_key && !keyRetried) {
+      // A server from 1.5.0 on says how to get a key back under the SAME id
+      // instead (`device_key_pending`: ask the person's devices or an
+      // admin, CLAIM-APPROVAL.md "Recovering a device"), so the browser
+      // never starts over by itself there: a new id would leave its chats
+      // behind.
+      if (row && row.device_key_ok === false && !row.device_key && !row.device_key_pending && !keyRetried) {
         keyRetried = true;
         try { localStorage.removeItem(ID_KEY); } catch {}
         registered = null;
         return register();
       }
+      rememberKeyPending(row);
       if (row && row.name) cacheName(row.name);
       return remember(row);
     }).catch((e) => {
@@ -1940,14 +1992,21 @@ const DeviceIdentity = (() => {
    * nobody has claimed, or releasing its own, is this browser's to do;
    * a person another device has claimed is an admin's, so that refusal
    * opens the sign-in prompt and is sent again once an admin is in. */
-  const setPerson = async (personId) => {
-    const row = await apiPut(`/api/devices/${encodeURIComponent(id())}/person`,
-                             { person_id: personId == null ? null : Number(personId) });
+  /* `opts.noPrompt`: the caller answers a refusal itself (claim approval:
+   * "claimed_elsewhere" offers "Ask Sam's devices" before the sign-in). */
+  const setPerson = async (personId, opts) => {
+    const noPrompt = !!(opts && opts.noPrompt);
+    const row = await apiFetch(`/api/devices/${encodeURIComponent(id())}/person`, {
+      method: 'PUT',
+      body: JSON.stringify({ person_id: personId == null ? null : Number(personId) }),
+      noPrompt,
+    });
     return remember(row);
   };
 
   return { id, name: cachedName, suggestedName, register, refresh, rename, boot,
-           canRegister, sharedScreen, subscribeShared, owner, subscribeOwner, setPerson };
+           canRegister, sharedScreen, subscribeShared, owner, subscribeOwner, setPerson,
+           keyPending, subscribeKeyPending, remember };
 })();
 
 // ─── Time helpers (page-local NOW vs reference NOW) ─────────────────
@@ -2041,6 +2100,7 @@ Object.assign(window, {
   mutationErrorText, reportMutationFailure, deviceBlockReason, clipSentence,
   requirementsConflictText,
   useApiList, useApiObject, useStateEvents, useSidebarCounts,
+  useMediaThumb,
   useDebouncedValue,
   liveNow, liveRelTime,
   isGuestViewer, useGuestViewer, RoomQueueIntent, openRoomQueue,

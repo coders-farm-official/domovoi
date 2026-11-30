@@ -689,7 +689,7 @@ public final class PodcastsModel {
                     said = PodcastStrings.unsubscribeFailed(PodcastStrings.notConfirmed)
                 }
             } catch let trouble as DomovoiError {
-                said = PodcastStrings.unsubscribeFailed(trouble.message)
+                said = houseFailure(trouble, PodcastStrings.unsubscribeFailed)
             } catch {
                 said = PodcastStrings.unsubscribeFailed("\(error)")
             }

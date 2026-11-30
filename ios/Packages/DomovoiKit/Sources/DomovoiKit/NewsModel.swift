@@ -21,9 +21,11 @@ import Observation
 ///
 /// ### What this screen does not need that Files did
 ///
-/// Nothing is dropped for authentication. The `/api/news` reads are open and
-/// every write is `require_device` (`news.py:52`) — the household token this
-/// app already holds — so the whole Android screen ports, controls and all.
+/// Nothing is dropped for authentication. The `/api/news` reads of a person
+/// are `require_device_read` (security review round 7, R7-ROUTE-4; only the
+/// category list is open) and every write is `require_device` — the
+/// household token this app already holds — so the whole Android screen
+/// ports, controls and all.
 /// The roster is the one read that can be refused: `/api/people` is
 /// `require_device_read` (`people.py:60-80`), and an unpaired phone gets a
 /// 401 there, which this screen shows as the roster's own failure with a

@@ -75,7 +75,10 @@ NO_PHONE_TEXT = (
 
 def people_allowed(ctx: Context) -> bool:
     """Whether this turn may search by a person's face: a voice that voice ID
-    recognized, or a phone's chat mic (household tier). Never a guest."""
+    recognized, or a phone's chat mic (household tier). Never a guest, and
+    never a device marked as a shared screen (R7-MEDIA-3)."""
+    if ctx.shared_screen:
+        return False
     return ctx.person_id is not None or ctx.from_phone
 
 
@@ -142,7 +145,7 @@ class MediaSearchHandler(Handler):
     async def _answer(self, req: ask.Request, ctx: Context, session: AsyncSession) -> Response:
         people = people_allowed(ctx)
         try:
-            found = await ask.find(session, req.q, people=people)
+            found = await ask.find(session, req.q, people=people, places=not ctx.shared_screen)
         except ask.SearchFailed as e:
             # The kind of error only: never the words.
             log.warning("media_search: the search failed: %s", e)

@@ -695,6 +695,13 @@ class SatelliteDevice(BaseModel):
     support_shell: bool = False
     support_key_pinned: bool = False
     support_key_changed: bool = False
+    # THIS device's board and the abilities its hello declared (live; the
+    # board falls back to the stored one). supports null: not connected,
+    # or it declared none (a Pi, which does everything; a phone board with
+    # null offers no Restart or config). The row's own `board`/`supports`
+    # are the room speaker's, for older readers.
+    board: str | None = None
+    supports: list[str] | None = None
 
 
 class Satellite(BaseModel):

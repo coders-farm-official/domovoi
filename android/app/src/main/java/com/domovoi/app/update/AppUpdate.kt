@@ -2,6 +2,8 @@ package com.domovoi.app.update
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import com.domovoi.app.net.TokenScope
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -59,12 +61,15 @@ data class OfferedApk(
 )
 
 /** A server's answer: the dashboard's `/api/devices/android-app`, or the
- *  core's `/v1/android-app` with [joinUrl] filled in by the caller. */
+ *  core's `/v1/android-app` with [joinUrl] filled in by the caller.
+ *  [server] is the address it was asked of (never read from the answer):
+ *  the join page must be on that host ([AppUpdate.joinLink]). */
 @Serializable
 data class AppOffer(
     @SerialName("join_url") val joinUrl: String? = null,
     val release: OfferedRelease? = null,
     val apks: List<OfferedApk> = emptyList(),
+    @Transient val server: String? = null,
 )
 
 /** What this install is, read once from the package manager ([InstallFacts]). */
@@ -166,11 +171,15 @@ object AppUpdate {
         supportedAbis.firstNotNullOfOrNull { abi -> apks.firstOrNull { it.abi == abi && abi in RELEASE_ABIS } }
 
     /** The join page at [joinUrl] for [abi] as an update (`?abi=…&update=1`),
-     *  or null unless [joinUrl] is an http(s) address of a join page. */
-    fun joinLink(joinUrl: String?, abi: String): String? {
+     *  or null unless [joinUrl] is an http(s) address of a join page on the
+     *  host of [server], the server the phone asked (R7-APP-4: the answer
+     *  comes from an open route over plain HTTP, so its link is not trusted
+     *  to point anywhere else). Null gives the "on the dashboard" words. */
+    fun joinLink(joinUrl: String?, abi: String, server: String?): String? {
         if (abi !in RELEASE_ABIS) return null
         val url = joinUrl?.trim()?.toHttpUrlOrNull() ?: return null
         if (url.encodedPath.trimEnd('/') != JOIN_PATH) return null
+        if (!TokenScope.sameHost(TokenScope.baseOf(server), url)) return null
         return url.newBuilder()
             .encodedPath(JOIN_PATH)
             .query(null)
@@ -200,7 +209,7 @@ object AppUpdate {
         }
         if (apk == null) return UpdateState.NoApkForThisPhone(rel.versionName)
         if (!apk.ready) return UpdateState.NotOnServer(rel.versionName, offered)
-        return UpdateState.Available(rel.versionName, offered, apk.abi, joinLink(offer.joinUrl, apk.abi))
+        return UpdateState.Available(rel.versionName, offered, apk.abi, joinLink(offer.joinUrl, apk.abi, offer.server))
     }
 
     /** Whether [state] is a notice to show, given what was dismissed. */

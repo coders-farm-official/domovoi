@@ -104,7 +104,26 @@ public enum RedirectPolicy {
         // The device key likewise (1.5.0): to the active server's own key
         // routes on the request made to it, and never on a hop.
         next.setValue(nil, forHTTPHeaderField: deviceKeyHeader)
+        // And every other `X-Domovoi-*` header, whatever it is called
+        // (R7-APP-5): the calendar key (``CalendarKeyVault/header``) rode a
+        // hop because it was not on the list above, so the list is no longer
+        // the rule. The house's own headers are credentials or say who is
+        // asking; each goes on the request made to the server that asked for
+        // it, and a redirect is not that request. A header added later is
+        // stripped without anyone remembering a line here.
+        stripHouseHeaders(from: &next)
         return next
+    }
+
+    /// The prefix every Domovoi-specific header carries.
+    static let houseHeaderPrefix = "x-domovoi-"
+
+    /// Remove every `X-Domovoi-*` header from `request`, whatever its case.
+    static func stripHouseHeaders(from request: inout URLRequest) {
+        guard let fields = request.allHTTPHeaderFields else { return }
+        for name in fields.keys where name.lowercased().hasPrefix(houseHeaderPrefix) {
+            request.setValue(nil, forHTTPHeaderField: name)
+        }
     }
 
     /// Kotlin's `sameConnection`: one scheme, one host, one port. A URL

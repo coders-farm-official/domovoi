@@ -888,8 +888,8 @@ uninstall() {
   $SUDO /usr/bin/rm -f "$UNINSTALLER"
   $SUDO /usr/bin/rmdir "$ROOT_LIB" 2>/dev/null || true
   forget_sudo
-  say "Done. In the dashboard, retire the room too once it shows offline"
-  say "(Settings -> Rooms -> the room -> Retire room): that frees its name and removes its music player."
+  say "Done. In the dashboard, retire the satellite too once it shows offline"
+  say "(Settings -> Rooms -> the room -> Satellites -> this one -> Retire satellite): that frees its name and removes its music player."
 }
 
 if [ "$UNINSTALL" = 1 ]; then

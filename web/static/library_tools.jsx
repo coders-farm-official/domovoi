@@ -30,14 +30,15 @@ const LtConfirm = ({ ask, busy, onCancel, onConfirm }) => {
                   display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
          onClick={busy ? undefined : onCancel}>
       <div role="dialog" aria-modal="true" aria-label={ask.title} onClick={(e) => e.stopPropagation()}
-           style={{ width: 'min(480px, 100%)', background: 'var(--card)',
+           style={{ width: ask.wide ? 'min(640px, 100%)' : 'min(480px, 100%)', background: 'var(--card)',
                     border: '1px solid var(--border)', borderRadius: 'var(--r-lg)',
-                    boxShadow: 'var(--shadow-md), var(--inner-highlight)', overflow: 'hidden' }}>
+                    boxShadow: 'var(--shadow-md), var(--inner-highlight)', overflow: 'hidden',
+                    maxHeight: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '13px 16px', borderBottom: '1px solid var(--border-soft)' }}>
           <strong style={{ fontSize: 14 }}>{ask.title}</strong>
         </div>
         <div style={{ padding: '14px 16px', fontSize: 13, color: 'var(--fg-muted)',
-                      display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', minHeight: 0 }}>
           {ask.body}
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 16px',
@@ -303,22 +304,280 @@ const LT_COVER_STATE = {
   written: 'written into the file', cached: 'shown from Domovoi’s copy', skipped: 'not written',
 };
 
-/* Read-only: files Domovoi wrote a cover into that lost tag frames it can
- * detect (the writer's fault before 1.5.0). The check runs on the server
- * as one job (a second press shows the running one), reads the files and
- * changes nothing, so it has no confirmation. */
+/* Check files: the MP3 files Domovoi wrote a cover into whose tag now lacks
+ * a name the library has (the writer's fault before 1.5.0). The check runs
+ * on the server as one job (a second press shows the running one), reads
+ * the files and changes nothing, so it has no confirmation. Its list is
+ * split by what the library can prove: lost from the tag, never in the
+ * tag, or can't tell (domovoi/cover_art_check.py, "Lost, or never there"),
+ * each grouped by folder, folders closed until opened (a folder's rows are
+ * drawn only then, LT_CC_PAGE at a time).
+ *
+ * Put names back (a one-off repair, owner decision 2026-11-30): the ticked
+ * files get the library's title, artist and album appended to their tag
+ * (domovoi/cover_art_names.py), after ONE confirmation that lists every
+ * name per file, from the server's plan (POST .../names/preview). It runs
+ * as one paced job; each file and each run has an Undo. */
 const LT_FIELD = { title: 'title', artist: 'artist', album: 'album', year: 'year', genre: 'genre' };
 const LT_CHECK = '/api/music/library-tools/cover-art/check';
+const LT_NAMES = '/api/music/library-tools/cover-art/names';
+const LT_CC_PAGE = 200;          // rows drawn at once in an open folder
+const LT_CC_WRITTEN = ['title', 'artist', 'album'];
 
-const LtCoverCheck = () => {
+const LT_CC_GROUPS = [
+  { id: 'lost', label: 'Lost from the tag',
+    sub: 'The file’s tag had these names and doesn’t now.' },
+  { id: 'never', label: 'Never in the tag',
+    sub: 'The file’s ID3v2 tag didn’t have these names before Domovoi’s cover write. The library got them elsewhere: the file name, song recognition, an edit, or an old ID3v1 tag at the end of the file.' },
+  { id: 'unknown', label: 'Can’t tell',
+    sub: 'Domovoi didn’t record where these names came from: the tag, the file name or song recognition.' },
+];
+const LT_CC_GROUP_WORD = { lost: 'lost from the tag', never: 'never in the tag', unknown: 'can’t tell' };
+
+/* Why, per name ("group:reason" from the check), as a count line. */
+const LT_CC_REASON = {
+  'lost:original_tag': 'in the kept original tag',
+  'lost:read_from_tag': 'read from the file’s tag',
+  'lost:not_file_name': 'not in the file name',
+  'never:no_tag': 'in files that had no tag',
+  'never:original_tag': 'not in the kept original tag',
+  'unknown:file_name': 'also in the file name',
+  'unknown:renamed': 'set by song recognition or an edit',
+  'unknown:plugin': 'from a plugin',
+  'unknown:id3v1': 'also in the file’s ID3v1 tag',
+  'unknown:musicbrainz': 'albums MusicBrainz may have filled in',
+  'unknown:unreadable': 'in tags that don’t read',
+};
+
+const ltPlural = (n, one, many) => `${n} ${n === 1 ? one : (many || `${one}s`)}`;
+const ltBase = (path) => String(path || '').split('/').pop();
+const ltFolderName = (f) => (f === '.' ? 'top of the music folder' : f);
+const ltCcPickable = (it) => /\.mp3$/i.test(it.path) && !it.problem
+  && it.missing.some(n => LT_CC_WRITTEN.includes(n) && String(it.library[n] || '').trim()
+                          && !(it.empty_frames || []).includes(n));
+
+/* A checkbox that can show "some" (aria-checked mixed). */
+const LtTick = ({ checked, some, disabled, onChange, label }) => {
+  const ref = React.useRef(null);
+  React.useEffect(() => { if (ref.current) ref.current.indeterminate = !!some && !checked; }, [some, checked]);
+  return <input ref={ref} type="checkbox" checked={checked} disabled={disabled}
+                onChange={(e) => onChange(e.target.checked)} aria-label={label}/>;
+};
+
+const LtCcRow = ({ it, group, picked, onPick }) => {
+  const pickable = ltCcPickable(it);
+  const kept = it.original_tag ? 'Whole original tag kept' : it.picture_snapshot ? 'Original pictures kept' : null;
+  return (
+    <div className="cc-row">
+      <span className="cc-tick">
+        <LtTick checked={picked} disabled={!pickable} onChange={onPick}
+                label={pickable ? `put names back into ${ltBase(it.path)}` : `${ltBase(it.path)}: nothing to put back`}/>
+      </span>
+      <div style={{ minWidth: 0 }}>
+        <div className="mono cc-path">
+          {ltBase(it.path)}
+          {kept && <span role="img" aria-label={kept} title={kept} className="cc-kept">
+            <Icon name={it.original_tag ? 'file-check' : 'image'} size={12}/></span>}
+        </div>
+        <div className="cc-names">
+          {it.missing.map((n, i) => {
+            const g = it.names && it.names[n] ? it.names[n].group : group;
+            return (
+              <span key={n}>{i ? ' · ' : ''}{LT_FIELD[n] || n} “{it.library[n]}”
+                {g !== group && <span className="cc-aside"> ({LT_CC_GROUP_WORD[g] || g})</span>}
+              </span>
+            );
+          })}
+          {it.lost_frames.length > 0 && <span>{it.missing.length ? ' · ' : ''}gone from the kept original tag: {it.lost_frames.join(', ')}</span>}
+          {it.problem && <span className="cc-aside"> ({it.problem})</span>}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const LtCcFolder = ({ id, group, folder, count, rows, sel, setPicked }) => {
+  const [open, setOpen] = React.useState(false);
+  const [shown, setShown] = React.useState(LT_CC_PAGE);
+  const pickable = rows.filter(ltCcPickable).map(it => it.track_id);
+  const nSel = pickable.filter(t => sel.has(t)).length;
+  return (
+    <div className="cc-folder">
+      <div className="cc-folder-head">
+        <span className="cc-tick">
+          <LtTick checked={pickable.length > 0 && nSel === pickable.length} some={nSel > 0}
+                  disabled={!pickable.length} onChange={(on) => setPicked(pickable, on)}
+                  label={`select all in ${ltFolderName(folder)}`}/>
+        </span>
+        <button type="button" className="cc-disclose" aria-expanded={open} aria-controls={id}
+                onClick={() => setOpen(o => !o)}>
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14}/>
+          <span className="mono cc-folder-name">{ltFolderName(folder)}</span>
+          <span className="cc-count">{count}{nSel ? ` · ${nSel} ticked` : ''}</span>
+        </button>
+      </div>
+      {open && (
+        <div id={id}>
+          {rows.slice(0, shown).map(it => (
+            <LtCcRow key={it.track_id} it={it} group={group} picked={sel.has(it.track_id)}
+                     onPick={(on) => setPicked([it.track_id], on)}/>
+          ))}
+          {rows.length > shown && (
+            <div className="cc-more">
+              <Button icon="chevrons-down" onClick={() => setShown(s => s + LT_CC_PAGE)}>
+                Show {Math.min(LT_CC_PAGE, rows.length - shown)} more of {rows.length}</Button>
+            </div>
+          )}
+          {rows.length < count && <div className="cc-more cc-aside">
+            {rows.length} of {count} listed: the list stops at 1000 files.</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* The confirmation's body: the plan from the server, every name per file. */
+const LtCcPlan = ({ p }) => {
+  const byFolder = {};
+  p.files.forEach(f => { (byFolder[f.folder] = byFolder[f.folder] || []).push(f); });
+  const reasons = {};
+  p.left_out.forEach(x => { reasons[x.reason] = (reasons[x.reason] || 0) + 1; });
+  const ng = p.name_groups || {};
+  return (<>
+    <div>Only the title, artist and album, added to each file’s tag. Nothing already in a tag is
+      replaced. You can undo each file, or the whole run.</div>
+    <div className="mono">
+      Files: {p.groups.lost} lost from the tag · {p.groups.never} never in the tag · {p.groups.unknown} can’t tell
+    </div>
+    {p.maybe_new > 0 && <div style={{ color: 'var(--warn-ink)' }}>
+      For some files this adds names their tag never had: {ltPlural(ng.never || 0, 'name')} {ng.never === 1 ? 'was' : 'were'} never
+      in the tag, and for {ltPlural(ng.unknown || 0, 'name')} Domovoi can’t tell.</div>}
+    <div className="cc-plan" tabIndex={0} aria-label="names to put back, by folder">
+      {p.folders.map(fo => (
+        <div key={fo.folder} className="cc-plan-folder">
+          <div className="cc-plan-head mono">{ltFolderName(fo.folder)} · {ltPlural(fo.count, 'file')}</div>
+          {byFolder[fo.folder].map(f => (
+            <div key={f.track_id} className="cc-plan-file">
+              <span className="mono">{ltBase(f.path)}</span>
+              {': '}{Object.entries(f.names).map(([n, v]) => `${LT_FIELD[n] || n} “${v}”`).join(' · ')}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+    <div><strong>{ltPlural(p.names, 'name')} into {ltPlural(p.total, 'file')}</strong> in {ltPlural(p.folders.length, 'folder')}.</div>
+    {p.left_out.length > 0 && <div>
+      {ltPlural(p.left_out.length, 'ticked file')} left out: {Object.entries(reasons).map(([r, n]) => `${n} ${r}`).join(' · ')}.</div>}
+  </>);
+};
+
+/* The names job (a run, or the undo of one) and the runs so far. */
+const LtCcNames = ({ fire, confirm, names, reload }) => {
+  const [undone, setUndone] = React.useState(() => new Set());
+  const [open, setOpen] = React.useState(false);
+  const [shown, setShown] = React.useState(LT_CC_PAGE);
+  if (!names) return null;
+  const job = names.job || {};
+  const runs = names.runs || [];
+  const undoRun = (run) => confirm.ask({
+    title: `Take out the names this run added?`, confirmLabel: 'Undo all from this run', icon: 'rotate-ccw',
+    body: <div>{ltPlural(run.files - run.undone, 'file')} get{run.files - run.undone === 1 ? 's' : ''} its
+      tag back as it was before the run (only the added names come out of a tag that was changed since).
+      One file at a time, with progress.</div>,
+    run: async () => {
+      try { await apiPost(`${LT_NAMES}/undo-run`, { run_id: run.run_id }); }
+      catch (e) { reportMutationFailure(fire, 'undo the run', e); }
+      reload();
+    },
+  });
+  const undoOne = (r) => confirm.ask({
+    title: 'Take the names back out of this file?', confirmLabel: 'Undo', icon: 'rotate-ccw',
+    body: <div><span className="mono">{ltBase(r.path)}</span> gets its tag back as it was before
+      (only the added names come out, if the tag was changed since).</div>,
+    run: async () => {
+      try {
+        await apiPost(`${LT_NAMES}/${r.track_id}/undo`);
+        setUndone(s => new Set(s).add(r.track_id));
+        fire('names taken out');
+      } catch (e) { reportMutationFailure(fire, 'undo', e); }
+      reload();
+    },
+  });
+  const running = job.state === 'running';
+  const results = job.results || [];
+  const c = job.counts || {};
+  const reasons = {};
+  results.filter(r => r.reason).forEach(r => { reasons[r.reason] = (reasons[r.reason] || 0) + 1; });
+  const thisRun = runs.find(r => r.run_id === job.run_id);
+  const earlier = runs.filter(r => r.run_id !== job.run_id && r.undone < r.files);
+  return (
+    <div className="cc-job">
+      {running && <div className="mono" role="status">
+        {job.kind === 'undo' ? 'Taking names out…' : 'Putting names back…'} {job.done} of {job.total}</div>}
+      {job.state === 'failed' && <div style={{ color: 'var(--err-ink)' }}>{job.error}</div>}
+      {job.state === 'done' && (<>
+        <div className="mono" role="status">
+          {job.kind === 'undo'
+            ? `Names taken out of ${ltPlural(c.undone || 0, 'file')}`
+            : `Names put back into ${ltPlural(c.written || 0, 'file')}`}
+          {c.skipped ? ` · ${c.skipped} skipped` : ''}{c.failed ? ` · ${c.failed} failed` : ''}
+        </div>
+        {Object.keys(reasons).length > 0 && <div className="cc-aside">
+          {Object.entries(reasons).map(([r, n]) => `${r} (${n})`).join(' · ')}</div>}
+        {job.kind === 'write' && <div className="cc-aside">Check files again to see what’s left.</div>}
+        <div className="cc-actions">
+          {job.kind === 'write' && thisRun && thisRun.undone < thisRun.files &&
+            <Button icon="rotate-ccw" onClick={() => undoRun(thisRun)}>Undo all from this run</Button>}
+          {results.length > 0 && <button type="button" className="cc-disclose" aria-expanded={open}
+                                         aria-controls="cc-run-files" onClick={() => setOpen(o => !o)}>
+            <Icon name={open ? 'chevron-down' : 'chevron-right'} size={14}/>
+            <span>Files in this {job.kind === 'undo' ? 'undo' : 'run'}</span>
+            <span className="cc-count">{results.length}</span>
+          </button>}
+        </div>
+        {open && <div id="cc-run-files">
+          {results.slice(0, shown).map(r => (
+            <div key={r.track_id} className="cc-row cc-row-acts">
+              <div style={{ minWidth: 0 }}>
+                <div className="mono cc-path">{r.path}</div>
+                <div className="cc-names">{r.outcome}{r.fields.length ? `: ${r.fields.join(', ')}` : ''}
+                  {r.reason ? ` (${r.reason})` : ''}</div>
+              </div>
+              {job.kind === 'write' && r.outcome === 'written' && !undone.has(r.track_id)
+                ? <Button icon="rotate-ccw" onClick={() => undoOne(r)}>Undo</Button> : <span/>}
+            </div>
+          ))}
+          {results.length > shown && <div className="cc-more">
+            <Button icon="chevrons-down" onClick={() => setShown(s => s + LT_CC_PAGE)}>Show more</Button></div>}
+        </div>}
+      </>)}
+      {!running && earlier.map(r => (
+        <div key={r.run_id} className="cc-run">
+          <span>Names put back {relTime(r.at ? new Date(r.at * 1000).toISOString() : null)}:
+            {' '}{ltPlural(r.files, 'file')}{r.undone ? `, ${r.undone} undone` : ''}</span>
+          <Button icon="rotate-ccw" onClick={() => undoRun(r)}>Undo all from this run</Button>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const LtCoverCheck = ({ fire, confirm }) => {
   const [job, setJob] = React.useState(null);
   const [error, setError] = React.useState(null);
+  const [names, setNames] = React.useState(null);
+  const [sel, setSel] = React.useState(() => new Set());
   const running = job && job.state === 'running';
+  const namesRunning = names && names.job && names.job.state === 'running';
+  const loadNames = React.useCallback(async () => {
+    try { setNames(await apiGet(LT_NAMES)); } catch { /* shown by the next action */ }
+  }, []);
   React.useEffect(() => {
     let live = true;
     apiGet(LT_CHECK).then(j => { if (live) setJob(j); }).catch(() => {});
+    loadNames();
     return () => { live = false; };
-  }, []);
+  }, [loadNames]);
   React.useEffect(() => {
     if (!running) return undefined;
     const t = setTimeout(async () => {
@@ -327,23 +586,71 @@ const LtCoverCheck = () => {
     }, 1500);
     return () => clearTimeout(t);
   }, [job, running]);
+  React.useEffect(() => {
+    if (!namesRunning) return undefined;
+    const t = setTimeout(loadNames, 1500);
+    return () => clearTimeout(t);
+  }, [names, namesRunning, loadNames]);
   const start = async () => {
     setError(null);
+    setSel(new Set());
     try { setJob(await apiPost(LT_CHECK)); }
     catch (e) { setError(e); }
   };
   const d = job && job.state === 'done' ? job.result : null;
+  const items = (d && d.items) || [];
+  const pickable = React.useMemo(() => items.filter(ltCcPickable).map(it => it.track_id), [items]);
+  const setPicked = (ids, on) => setSel(s => {
+    const n = new Set(s);
+    ids.forEach(t => (on ? n.add(t) : n.delete(t)));
+    return n;
+  });
+  const putBack = async () => {
+    let plan;
+    try { plan = await apiPost(`${LT_NAMES}/preview`, { track_ids: [...sel] }); }
+    catch (e) { reportMutationFailure(fire, 'put names back', e); return; }
+    if (!plan.total) { fire('none of the ticked files has a name to put back'); return; }
+    confirm.ask({
+      title: `Put ${ltPlural(plan.names, 'name')} back into ${ltPlural(plan.total, 'file')}?`,
+      confirmLabel: 'Put names back', icon: 'file-pen', wide: true,
+      body: <LtCcPlan p={plan}/>,
+      run: async () => {
+        try {
+          await apiPost(LT_NAMES, { track_ids: plan.files.map(f => f.track_id), digest: plan.digest });
+          setSel(new Set());
+        } catch (e) {
+          // The server rebuilt the plan and it isn't the one confirmed.
+          if (e && e.status === 409 && /list changed/.test(String(e.message))) fire('The list changed; review it again.');
+          else reportMutationFailure(fire, 'put names back', e);
+        }
+        loadNames();
+      },
+    });
+  };
+  const byGroup = {};
+  items.forEach(it => {
+    const g = (byGroup[it.group] = byGroup[it.group] || {});
+    (g[it.folder] = g[it.folder] || []).push(it);
+  });
+  const kept = (d && d.kept) || {};
+  const nSel = pickable.filter(t => sel.has(t)).length;
   return (
-    <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border-soft)', fontSize: 12 }}>
+    <div className="cc">
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button icon="search" disabled={running} onClick={start}>
           {running ? `Checking… ${job.done} of ${job.total || '?'}` : 'Check files'}
         </Button>
-        <span style={{ color: 'var(--fg-muted)', flex: '1 1 240px' }}>
-          Before 1.5.0, writing a cover could drop tag frames from some MP3 files. This lists the
-          files Domovoi wrote into whose tag lacks a title, artist, album, year or genre the library
-          still has. Lost lyrics, ReplayGain or chapters from before 1.5.0 can't be detected: only a
-          backup shows those. It only reads; nothing is changed.
+        <span style={{ color: 'var(--fg-muted)', flex: '1 1 240px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <span>Lists MP3 files whose tags were damaged by older cover-art writes.</span>
+          <InfoTip label="About this check">
+            Before 1.5.0, writing a cover could drop tag frames from some MP3 files. The check lists
+            the files Domovoi wrote into whose tag lacks a title, artist, album, year or genre the
+            library has, and splits them by what Domovoi can prove: the tag had the name, the tag
+            never had it (it came from the file name or song recognition), or it can’t tell. The
+            check only reads. Lost lyrics, ReplayGain or chapters from before 1.5.0 can’t be
+            detected: only a backup shows those. Put names back writes the library’s title, artist
+            and album into the files you tick, after one confirmation, with Undo.
+          </InfoTip>
         </span>
       </div>
       {(error || (job && job.state === 'failed')) && <div style={{ marginTop: 8, color: 'var(--err-ink)' }}>
@@ -358,46 +665,50 @@ const LtCoverCheck = () => {
           {d.suspects === 0
             ? <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>No file Domovoi wrote shows a loss it can detect.</div>
             : (
-              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ color: 'var(--fg-muted)' }}>
-                  The names below are what the library still has. For files written before 1.5.0
-                  Domovoi kept only the pictures it replaced, not the rest of the tag, so it can't put
-                  these back into the files itself. Restore the files from a backup, or type the names
-                  back in with a tag editor. A file whose tag never held a name (it came from the file
-                  name or song recognition) shows here too.
+              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="cc-aside">
+                  {kept.pictures ? `Original pictures kept for ${ltPlural(kept.pictures, 'file')}. ` : ''}
+                  {kept.original_tag ? `Whole original tag kept for ${ltPlural(kept.original_tag, 'file')}. ` : ''}
+                  {kept.none ? `Nothing kept for ${ltPlural(kept.none, 'file')}. ` : ''}
+                  Cover Undo is per file, in the list below.
                 </div>
-                <div>
-                  <strong>By folder</strong>
-                  {d.folders.map(f => (
-                    <div key={f.folder} className="mono" style={{ overflowWrap: 'anywhere' }}>
-                      {f.count} · {f.folder}
-                    </div>
-                  ))}
+                <div className="cc-bar">
+                  <label className="cc-all">
+                    <LtTick checked={pickable.length > 0 && nSel === pickable.length} some={nSel > 0}
+                            disabled={!pickable.length || namesRunning}
+                            onChange={(on) => setPicked(pickable, on)} label="select all"/>
+                    <span>Select all</span>
+                  </label>
+                  <Button variant="primary" icon="file-pen" disabled={!nSel || namesRunning} onClick={putBack}>
+                    Put names back{nSel ? ` (${nSel})` : ''}…</Button>
                 </div>
-                {d.items.map(it => (
-                  <div key={it.track_id} style={{ borderTop: '1px solid var(--border-soft)', paddingTop: 6 }}>
-                    <div className="mono" style={{ overflowWrap: 'anywhere' }}>{it.path}</div>
-                    <div style={{ color: 'var(--fg-muted)', overflowWrap: 'anywhere' }}>
-                      {it.missing.length > 0 && <span>
-                        Missing {it.missing.map(n => LT_FIELD[n] || n).join(', ')}. The library has{' '}
-                        {it.missing.map(n => `${LT_FIELD[n] || n} “${it.library[n]}”`).join(', ')}.{' '}
-                      </span>}
-                      {it.lost_frames.length > 0 && <span>
-                        No longer in the file, from its kept original tag: {it.lost_frames.join(', ')}.{' '}
-                      </span>}
-                      {it.original_tag ? 'Domovoi kept the whole original tag.'
-                        : it.picture_snapshot ? 'Domovoi kept the original pictures only.'
-                        : 'Domovoi kept no copy of this file’s pictures.'}
-                      {it.problem ? ` (${it.problem})` : ''}
-                    </div>
-                  </div>
-                ))}
-                {d.truncated && <div style={{ color: 'var(--fg-muted)' }}>
-                  The first {d.items.length} of {d.suspects}; the folder counts cover them all.</div>}
+                <LtCcNames fire={fire} confirm={confirm} names={names} reload={loadNames}/>
+                {LT_CC_GROUPS.map(g => {
+                  const n = (d.groups || {})[g.id] || 0;
+                  if (!n) return null;
+                  const folders = (d.group_folders || []).filter(f => f.group === g.id);
+                  const why = Object.entries(d.reasons || {}).filter(([k]) => k.startsWith(`${g.id}:`));
+                  return (
+                    <section key={g.id} className="cc-group" aria-label={g.label}>
+                      <h4 className="cc-group-title">{g.label} <span className="cc-count">{n}</span></h4>
+                      <div className="cc-aside">{g.sub}</div>
+                      {why.length > 0 && <div className="cc-aside">
+                        Names: {why.map(([k, c]) => `${c} ${LT_CC_REASON[k] || k.split(':')[1]}`).join(' · ')}</div>}
+                      {folders.map((f, i) => (
+                        <LtCcFolder key={f.folder} id={`cc-${g.id}-${i}`} group={g.id} folder={f.folder}
+                                    count={f.count} rows={(byGroup[g.id] || {})[f.folder] || []}
+                                    sel={sel} setPicked={setPicked}/>
+                      ))}
+                    </section>
+                  );
+                })}
+                {d.truncated && <div className="cc-aside">
+                  The first {d.items.length} of {d.suspects} files are listed; the counts cover them all.</div>}
               </div>
             )}
         </div>
       )}
+      {!d && <LtCcNames fire={fire} confirm={confirm} names={names} reload={loadNames}/>}
     </div>
   );
 };
@@ -430,7 +741,7 @@ const LtCover = ({ fire, confirm }) => {
           · {c.no_art || 0} no art available · {c.skipped || 0} not written · {c.undone || 0} undone
         </div>
       </div>
-      <LtCoverCheck/>
+      <LtCoverCheck fire={fire} confirm={confirm}/>
       {(d.items || []).map(it => (
         <div key={it.track_id} style={{ display: 'grid', gridTemplateColumns: '40px 1fr auto', gap: 10,
                                         alignItems: 'center', padding: '8px 16px', borderTop: '1px solid var(--border-soft)' }}>

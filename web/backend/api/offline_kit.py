@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from domovoi.admin_auth import require_admin_mutation, require_admin_read
+from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_admin_security
 
 from web.backend.domovoi_client import (
     auth_forward_headers,
@@ -141,14 +141,16 @@ async def offline_kit_update_status(request: Request):
     return bridge_response(status, doc) if status != 200 else doc
 
 
-@router.post("/update", dependencies=[Depends(require_admin_mutation)])
+# The update from a kit: security tier at both hops (it ends in the root
+# update unit, like version/pull), 501 before setup (review round 7, R7-ROUTE-6).
+@router.post("/update", dependencies=[Depends(require_admin_security)])
 async def offline_kit_update_begin(request: Request):
     """The body is the kit's kit.json. 409/422 ``{reason, message}`` when
     the kit can't update this server; else the files to send."""
     return await _forward_raw("POST", "/v1/admin/offline-kit/update", request, _KIT_JSON_MAX)
 
 
-@router.put("/update/{sid}/file", dependencies=[Depends(require_admin_mutation)])
+@router.put("/update/{sid}/file", dependencies=[Depends(require_admin_security)])
 async def offline_kit_update_file(sid: str, request: Request, path: str = Query(..., max_length=1024),
                                   offset: int = Query(..., ge=0)):
     """One chunk of one kit file at ``offset`` (the raw body)."""
@@ -158,7 +160,7 @@ async def offline_kit_update_file(sid: str, request: Request, path: str = Query(
     return await _forward_raw("PUT", f"/v1/admin/offline-kit/update/{sid}/file?{q}", request, _CHUNK_MAX)
 
 
-@router.post("/update/{sid}/apply", dependencies=[Depends(require_admin_mutation)])
+@router.post("/update/{sid}/apply", dependencies=[Depends(require_admin_security)])
 async def offline_kit_update_apply(sid: str, request: Request):
     """Check the release, move to it and start the update."""
     if not _SID_RE.fullmatch(sid):
@@ -168,7 +170,7 @@ async def offline_kit_update_apply(sid: str, request: Request):
     return bridge_response(status, doc) if status != 200 else doc
 
 
-@router.delete("/update", dependencies=[Depends(require_admin_mutation)])
+@router.delete("/update", dependencies=[Depends(require_admin_security)])
 async def offline_kit_update_cancel(request: Request):
     """Stop the update from a kit and remove what was uploaded."""
     status, doc = await delete_admin("/v1/admin/offline-kit/update", timeout=60.0,

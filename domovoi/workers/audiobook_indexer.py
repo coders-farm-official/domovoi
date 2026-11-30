@@ -149,6 +149,19 @@ def chapter_files(folder: Path) -> list[Path]:
     )
 
 
+_FFPROBE_TIMEOUT_SEC = 30.0
+#: A book's chapter list (hundreds of chapters, titles included) fits well
+#: inside this; past it the answer is dropped.
+_FFPROBE_OUTPUT_CAP = 2 * 1024 * 1024
+
+
+def ffprobe_chapters_argv(path: Path) -> list[str]:
+    """ffprobe for a book's chapters and duration, and nothing else."""
+    return ["ffprobe", "-v", "quiet", "-threads", "1", "-print_format", "json",
+            "-show_entries", "format=duration:chapter=start_time:chapter_tags=title",
+            str(path)]
+
+
 async def _ffprobe_chapters(path: Path) -> tuple[list[dict[str, Any]] | None, int | None]:
     """Return (chapters, duration_sec) via ffprobe. Best-effort — a missing
     ffprobe binary or an unparseable file yields (None, None).
@@ -156,16 +169,20 @@ async def _ffprobe_chapters(path: Path) -> tuple[list[dict[str, Any]] | None, in
     Chapters come back as ``[{"title": str, "start_sec": int}, ...]`` sorted
     by start time. Duration is the container's format-level duration.
     """
+    # Through the capped helper runner, like every other ffprobe/ffmpeg:
+    # lowest priority, one thread, a memory cap, a capped answer, and killed
+    # at the deadline (R7-MEDIA-6). Asked only for the fields read below.
+    from domovoi.chat_video import media
+
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "quiet", "-print_format", "json",
-            "-show_chapters", "-show_format", str(path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        code, out, _err = await media.run_low(
+            ffprobe_chapters_argv(path), timeout=_FFPROBE_TIMEOUT_SEC, stdout=True,
+            max_output=_FFPROBE_OUTPUT_CAP,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
-    except (FileNotFoundError, asyncio.TimeoutError, OSError) as e:
-        log.debug("ffprobe unavailable/failed for %s: %s", path, e)
+    except (FileNotFoundError, asyncio.TimeoutError, OSError, media.OutputTooLarge) as e:
+        log.debug("ffprobe unavailable/failed for %s: %s", path, type(e).__name__)
+        return None, None
+    if code != 0:
         return None, None
     try:
         data = json.loads(out.decode(errors="replace") or "{}")

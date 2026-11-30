@@ -26,6 +26,7 @@ using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Domovoi.Windows.Helper
 {
@@ -34,12 +35,39 @@ namespace Domovoi.Windows.Helper
         const string DiskName = "ext4.vhdx";
         public const int BackupMaxBytes = 16 * 1024;
 
+        // On the held handle: owned by Administrators or SYSTEM AND closed to
+        // everyone else (protected rules, only SYSTEM and Administrators
+        // allowed), as the uninstaller makes it. Owner alone isn't enough:
+        // an administrator's program can make an Administrators-owned folder
+        // in ProgramData that inherits ProgramData's "Users may add files"
+        // (security review round 7).
+        static bool Trusted(SafeFileHandle h)
+        {
+            return Folders.OwnerTrusted(h) && Folders.AdminOnly(HeldFolder.ReadSecurity(h, false));
+        }
+
         static bool Trusted(string dir)
         {
-            if (!Directory.Exists(dir) || Folders.IsReparse(dir)) return false;
-            var sec = Directory.GetAccessControl(dir, AccessControlSections.Owner);
-            var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            return owner != null && (owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+            bool created;
+            try
+            {
+                using (SafeFileHandle h = Folders.OpenAdmin(dir, HeldFolder.ReadControl, false, null, out created))
+                    return h != null && Trusted(h);
+            }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        // The disk out of the held kept folder into the held distro folder:
+        // opened relative to the one (a plain file with one name, not a link)
+        // and renamed relative to the other, never looked up by path.
+        public static void MoveDisk(SafeFileHandle kept, SafeFileHandle distro, string keptPath)
+        {
+            using (SafeFileHandle f = HeldFolder.OpenFileIn(kept, DiskName))
+            {
+                if (f == null) throw new InvalidOperationException(Path.Combine(keptPath, DiskName) + " is gone");
+                HeldFolder.MoveInto(f, distro, DiskName);
+            }
         }
 
         // The kept folders, newest first.
@@ -83,12 +111,26 @@ namespace Domovoi.Windows.Helper
             string full = Path.GetFullPath(dir).TrimEnd('\\');
             if (!Candidates().Exists(c => string.Equals(c, full, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(full + " is not a folder of Domovoi's kept data (" + Paths.KeptPrefix + "<time>, made by the uninstaller)");
-            if (!Directory.Exists(Paths.Distro) || Folders.IsReparse(Paths.Distro))
-                throw new InvalidOperationException(Paths.Distro + " isn't ready (the account step makes it)");
             if (File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException(Paths.DistroDisk + " is already there; Setup won't replace a disk");
-            string src = Path.Combine(full, DiskName);
-            File.Move(src, Paths.DistroDisk);
+            // Every account may make folders in ProgramData: the kept folder
+            // is checked again on one held handle (no link, the path asked
+            // for, Administrators' own and closed to everyone else), and the
+            // disk is opened and moved relative to the held folders, so
+            // nothing can be swapped in between (security review round 7).
+            bool created;
+            using (SafeFileHandle kept = Folders.OpenAdmin(full, HeldFolder.ReadControl | HeldFolder.Delete, false, null, out created))
+            {
+                if (kept == null) throw new InvalidOperationException(full + " is gone");
+                if (!Trusted(kept)) throw new InvalidOperationException(full + " is not an administrators-only folder; Setup won't take a disk from it");
+                using (SafeFileHandle distro = Folders.OpenAdmin(Paths.Distro, 0, false, null, out created))
+                {
+                    if (distro == null) throw new InvalidOperationException(Paths.Distro + " isn't ready (the account step makes it)");
+                    MoveDisk(kept, distro, full);
+                }
+                try { HeldFolder.DeleteIfEmpty(kept); }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
             // The disk kept the rules it had in the kept folder (moves keep a
             // file's security): give it the distro folder's, which let the
             // new domovoi-svc use it.
@@ -96,7 +138,6 @@ namespace Domovoi.Windows.Helper
             fs.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
             fs.SetAccessRuleProtection(false, false);
             File.SetAccessControl(Paths.DistroDisk, fs);
-            try { Directory.Delete(full); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             o.Say("moved the kept disk from " + full + " back into " + Paths.Distro + " (DomovoiHost imports it in place)");
         }
 

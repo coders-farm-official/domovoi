@@ -617,9 +617,13 @@ class PeopleRepository:
         after this, they can no longer be found. Their faces become
         unnamed (``faces.unname_faces``), not kept as confirmed faces of
         nobody."""
+        from domovoi import admin_auth
         from domovoi.media_understanding.faces import unname_faces
 
         await unname_faces(self.s, person_id)
+        # Their phones and browsers stop being theirs: admin on them ends,
+        # as on any owner change (owner decision 2026-11-30).
+        await admin_auth.end_admin_on_person_devices(self.s, person_id)
         result = await self.s.execute(
             text("DELETE FROM people WHERE id = :id"),
             {"id": person_id},
@@ -1117,9 +1121,17 @@ class VoiceSample:
     """One ``voice_profiles`` row as "forget me" and room learning read it
     (:meth:`VoiceProfilesRepository.person_samples`).
 
-    ``claimed``: added by a name claim. ``claim_of``: learned from a voice
-    recognized only through the claim with that id. Either way not the
-    person's own voice (:attr:`own`)."""
+    ``claimed``: added with a claim mark (V029). ``claimed_by_self``: that
+    mark names the person themselves (``claimed_by_person_id``) AND the save
+    checked the clip against their own samples (V093
+    ``self_claim_checked``): a room learned from their own recognized
+    voice, which is their own sample, as ``all_for_model``'s ``by_claim``
+    reads it (round 7 R7-VOICE-1). A self-named claim without the check
+    (written before 1.5.0, or by any other writer) stays a claim (round 7
+    final R7F-VOICECHAT-1 and -4).
+    ``claim_of``: learned from a voice recognized only through the claim
+    with that id. A claim by anyone else, or anything learned through one,
+    is not the person's own voice (:attr:`own`)."""
 
     id: int
     embedding: bytes
@@ -1127,16 +1139,22 @@ class VoiceSample:
     room_id: str | None
     claimed: bool
     claim_of: int | None
+    claimed_by_self: bool = False
+
+    @property
+    def by_claim(self) -> bool:
+        """Stands on somebody else's name claim (or one learned through it)."""
+        return (self.claimed and not self.claimed_by_self) or self.claim_of is not None
 
     @property
     def own(self) -> bool:
-        return not self.claimed and self.claim_of is None
+        return not self.by_claim
 
     @property
     def claim_root(self) -> int | None:
         """The claim this sample stands on: itself, or the one it was
         learned through; None for the person's own voice."""
-        if self.claimed:
+        if self.claimed and not self.claimed_by_self:
             return self.id
         return self.claim_of
 
@@ -1186,6 +1204,7 @@ class VoiceProfilesRepository:
         claim_of: int | None = None,
         satellite_id: str | None = None,
         learned: bool = False,
+        self_claim_checked: bool = False,
     ) -> int:
         """One sample. ``satellite_id``: the mic that heard it (V073;
         default: the device whose id is ``room_id``, as every device's
@@ -1195,20 +1214,24 @@ class VoiceProfilesRepository:
         ``claim_of``: a learned sample that rests on that claim.
         ``learned``: saved by the identifier on its own after confident
         matches (job 4), not enrolled on purpose (V076); a device moved to
-        another room drops its learned samples."""
+        another room drops its learned samples. ``self_claim_checked``
+        (V093): a claim naming the person themselves counts as their own
+        voice only with this, which only the room-learning save passes,
+        after it held the clip against their own samples; any other
+        self-named claim stays a claim."""
         row = await self.s.execute(
             text(
                 """
                 INSERT INTO voice_profiles
                     (person_id, embedding, model, room_id, satellite_id, sample_seconds,
                      source, claimed_at, claim_room, claimed_by_person_id, claim_of,
-                     learned)
+                     learned, self_claim_checked)
                 VALUES
                     (:person_id, :embedding, :model, :room_id, :satellite_id,
                      :sample_seconds, :source,
                      CASE WHEN :claimed THEN NOW() END, :claim_room,
                      (SELECT id FROM people WHERE id = :claimed_by), :claim_of,
-                     :learned)
+                     :learned, :self_checked)
                 RETURNING id
                 """
             ),
@@ -1224,11 +1247,52 @@ class VoiceProfilesRepository:
                 "claimed": bool(claimed),
                 "claim_room": claim_room if claimed else None,
                 "claimed_by": claimed_by if claimed else None,
+                "self_checked": bool(
+                    claimed and self_claim_checked and claimed_by is not None
+                    and int(claimed_by) == int(person_id)
+                ),
                 "claim_of": claim_of,
                 "learned": bool(learned),
             },
         )
-        return int(row.scalar_one())
+        new_id = int(row.scalar_one())
+        by_claim = (claimed and claimed_by != person_id) or claim_of is not None
+        if source == self.SATELLITE and room_id is not None and by_claim:
+            await self._trim_room_claims(person_id, room_id, keep_id=claim_of)
+        return new_id
+
+    #: At most this many of a person's satellite samples in one room stand
+    #: on somebody's name claim (round 7 R7-VOICE-1); the oldest go first.
+    #: Claims can't pile up until a claimant's voice is the person's mean.
+    ROOM_CLAIM_CAP = 3
+
+    async def _trim_room_claims(self, person_id: int, room_id: str, *, keep_id: int | None = None) -> int:
+        """Drop ``person_id``'s oldest claim samples in ``room_id`` past
+        :data:`ROOM_CLAIM_CAP` (claimed by a voice not recognized as them,
+        or learned through such a claim; what rooms learned through a
+        dropped claim goes with it). Their own samples are never touched,
+        nor ``keep_id`` (the claim the new sample stands on, which would
+        take it along)."""
+        result = await self.s.execute(
+            text(
+                """
+                DELETE FROM voice_profiles
+                 WHERE id IN (
+                       SELECT id FROM voice_profiles
+                        WHERE person_id = :pid AND room_id = :room AND source = 'satellite'
+                          AND ((claimed_at IS NOT NULL
+                                AND claimed_by_person_id IS DISTINCT FROM person_id)
+                               OR claim_of IS NOT NULL)
+                        ORDER BY id DESC
+                        OFFSET :keep
+                   )
+                   AND id <> :keep_id
+                """
+            ),
+            {"pid": person_id, "room": room_id, "keep": self.ROOM_CLAIM_CAP,
+             "keep_id": -1 if keep_id is None else int(keep_id)},
+        )
+        return int(result.rowcount or 0)
 
     async def drop_learned_by(self, satellite_id: str) -> int:
         """Delete the samples a device's mic learned on its own (V076),
@@ -1287,7 +1351,8 @@ class VoiceProfilesRepository:
         result = await self.s.execute(
             text(
                 """
-                SELECT id, embedding, source, room_id, claimed_at, claim_of
+                SELECT id, embedding, source, room_id, claimed_at, claim_of,
+                       (claimed_by_person_id IS NOT DISTINCT FROM person_id AND self_claim_checked) AS by_self
                   FROM voice_profiles
                  WHERE person_id = :pid AND model = :model
                  ORDER BY id
@@ -1299,6 +1364,7 @@ class VoiceProfilesRepository:
             VoiceSample(
                 id=int(r[0]), embedding=bytes(r[1]), source=str(r[2]), room_id=r[3],
                 claimed=r[4] is not None, claim_of=None if r[5] is None else int(r[5]),
+                claimed_by_self=bool(r[6]),
             )
             for r in result.all()
         ]
@@ -1368,8 +1434,8 @@ class VoiceProfilesRepository:
         return int(result.rowcount or 0)
 
     async def all_for_model(
-        self, model: str
-    ) -> list[tuple[int, int, bytes, str | None, float | None]]:
+        self, model: str, *, with_claims: bool = False,
+    ) -> list[tuple]:
         """Return ``(profile_id, person_id, embedding_bytes, room_id,
         sample_seconds)`` for every SATELLITE profile matching ``model`` —
         what a satellite's turn is matched against. Phone samples are never
@@ -1381,21 +1447,31 @@ class VoiceProfilesRepository:
         Pulls every row on every match call. At household scale (a few
         dozen samples max) this is microseconds; if it ever becomes hot
         we can move the cosine sim into a postgres extension or cache.
+
+        ``with_claims``: each row gets a sixth value, whether the sample
+        stands on somebody's name claim (V029): claimed by a voice that was
+        not recognized as this person, or learned through such a claim. A
+        sample like that never holds the person to its room (round 7
+        R7-VOICE-1, ``voice_identifier.held_to_room``).
         """
         result = await self.s.execute(
             text(
                 """
-                SELECT id, person_id, embedding, room_id, sample_seconds
+                SELECT id, person_id, embedding, room_id, sample_seconds,
+                       ((claimed_at IS NOT NULL
+                         AND NOT (claimed_by_person_id IS NOT DISTINCT FROM person_id AND self_claim_checked))
+                        OR claim_of IS NOT NULL) AS by_claim
                 FROM voice_profiles
                 WHERE model = :model AND source = 'satellite'
                 """
             ),
             {"model": model},
         )
-        return [
-            (int(r[0]), int(r[1]), bytes(r[2]), r[3], None if r[4] is None else float(r[4]))
-            for r in result.all()
-        ]
+        rows = []
+        for r in result.all():
+            row = (int(r[0]), int(r[1]), bytes(r[2]), r[3], None if r[4] is None else float(r[4]))
+            rows.append(row + (bool(r[5]),) if with_claims else row)
+        return rows
 
     async def phone_matching_rows(
         self, model: str

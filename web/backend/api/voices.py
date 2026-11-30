@@ -29,6 +29,7 @@ shipped voice's built-in clip before it is downloaded, or is not shown.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -41,6 +42,7 @@ from domovoi.canned_sounds import voice_slug
 from domovoi.config import settings
 from domovoi.db.repositories import VoicesRepository
 from domovoi.voice_sample import piper_sample_source
+from web.backend.api.files_security import os_error_detail
 from web.backend.api.voice import clip_response
 from web.backend.db import session_scope
 from web.backend.domovoi_client import (
@@ -96,10 +98,11 @@ async def _save_under_budget(upload: UploadFile, dest: Path, budget: int, what: 
                 fh.write(chunk)
     except OSError as e:
         # Disk full, permission denied, path gone: the operator needs to
-        # read which one, not a bare 500.
+        # read which one, not a bare 500 — in words, never the OSError's
+        # text with the server's path in it (R7-ROUTE-11).
         dest.unlink(missing_ok=True)
         raise HTTPException(
-            status_code=500, detail=f"could not save {what}: {e}"
+            status_code=500, detail=os_error_detail(f"couldn't save {what}", e)
         ) from e
     except BaseException:
         dest.unlink(missing_ok=True)
@@ -129,6 +132,19 @@ class VoicePatch(BaseModel):
 
 def _voices_dir() -> Path:
     return Path(settings.voice_models_dir)
+
+
+def _voice_file(vdir: Path, filename: str) -> Path:
+    """``vdir/filename`` with every link followed, refused (400) unless it
+    stays inside ``vdir``. The slug is already filesystem-safe; this is the
+    realpath + separator-prefix check CodeQL reads as a path sanitiser, and
+    it also refuses a file there that is a link pointing out."""
+    base = os.path.realpath(vdir)
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    full = os.path.realpath(os.path.join(base, filename))
+    if not full.startswith(prefix):
+        raise HTTPException(status_code=400, detail="refusing that voice file name")
+    return Path(full)
 
 
 async def _trigger_rerender(request: Request) -> None:
@@ -303,12 +319,12 @@ async def _store_piper_voice(
 
     vdir = _voices_dir()
     vdir.mkdir(parents=True, exist_ok=True)
-    onnx_path = vdir / f"{slug}.onnx"
-    json_path = vdir / f"{slug}.onnx.json"
+    onnx_path = _voice_file(vdir, f"{slug}.onnx")
+    json_path = _voice_file(vdir, f"{slug}.onnx.json")
     # Staged names, so a refused upload (or a name collision) never leaves a
     # half-written model where the synth path would find it.
-    onnx_part = vdir / f"{slug}.onnx.part"
-    json_part = vdir / f"{slug}.onnx.json.part"
+    onnx_part = _voice_file(vdir, f"{slug}.onnx.part")
+    json_part = _voice_file(vdir, f"{slug}.onnx.json.part")
 
     await _save_under_budget(onnx, onnx_part, _MAX_ONNX_BYTES, "model file")
     try:
@@ -344,7 +360,7 @@ async def _store_piper_voice(
         # a model that isn't on disk.
         async with session_scope() as s:
             await VoicesRepository(s).delete(new_id)
-        raise HTTPException(status_code=500, detail=f"could not save model: {e}") from e
+        raise HTTPException(status_code=500, detail=os_error_detail("couldn't save the model", e)) from e
 
     await _trigger_rerender(request)
     sample, problem = _speakability("piper", slug)

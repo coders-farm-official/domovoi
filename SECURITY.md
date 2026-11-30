@@ -134,7 +134,12 @@ fallback scripts, have the first two only.
   file's line.
 - **Signatures.** `DomovoiSetup.exe` is signed with Domovoi's release key
   (`DomovoiSetup.exe.sig`; a Windows install checks it before it updates),
-  and the APKs with the app's signing key, whose certificate SHA-256 the
+  and so is `DomovoiSetup.manifest.json`, which names the release's tag and
+  commit: from 1.5.0 a Linux server (and the Windows and Mac installs'
+  Linux side) on the `stable` channel installs a commit only when that
+  signed manifest names it, checked by the core and again by root's update
+  verifier ([docs/LINUX_HOST.md, Release channels](docs/LINUX_HOST.md#release-channels)).
+  The development channel (`main`) is unsigned, by choice. The APKs with the app's signing key, whose certificate SHA-256 the
   release notes give (`apksigner verify --print-certs <file>`).
 - **Build provenance.** The release workflow
   (`.github/workflows/release.yml`) records a GitHub artifact attestation
@@ -162,3 +167,21 @@ libraries) and, on a release that carries the Android app,
 `domovoi-android.cdx.json`. Any CycloneDX-aware scanner can check them
 against vulnerability databases. They are in `SHA256SUMS` and attested
 like every other file.
+
+## Where the release key lives
+
+- Releases are signed with a key held as a secret of the repository's
+  `release` environment in GitHub Actions. The key is used only after the
+  maintainer approves a release run.
+- So signed updates protect a house on the `stable` channel from anything
+  short of a takeover of the maintainer's own GitHub account (which uses
+  two-factor sign-in), or code merged to `main`, which runs in the release
+  job while the key is loaded (`scripts/release/finish_release.py` runs
+  from `main`'s tip).
+- A house on the `main` channel is not covered by signatures. It relies on
+  TLS to GitHub only: whoever can change `main` can run code on that house
+  at its next update.
+- A hand-made install (`git clone`, then `provision.sh`) checks no release
+  signature. The one-command Linux install and the Windows and Mac Setup
+  do. If the repository has no `stable` branch, an install that asks for
+  `stable` stops; it never falls back to `main`.

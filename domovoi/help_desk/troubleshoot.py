@@ -179,6 +179,14 @@ def _outage_notes(report: dict[str, Any]) -> list[str]:
     return notes
 
 
+def _room_link(room: str) -> str:
+    """The room drawer on that satellite (Settings → Rooms; the dashboard's
+    satellites.jsx roomDrawerTarget opens the room it is in now)."""
+    from urllib.parse import quote
+
+    return f"#settings/rooms/sat/{quote(room, safe='')}"
+
+
 def _room_findings(st: State, now: datetime) -> list[Finding]:
     out: list[Finding] = []
     for r in st.rooms:
@@ -195,19 +203,19 @@ def _room_findings(st: State, now: datetime) -> list[Finding]:
             details += _sample_notes(sample, offline=True)
             details += _outage_notes(report)
             out.append(Finding(f"offline:{room}", "warn", f"{room} is offline · it can't hear anyone right now",
-                               "#settings/satellites", details=tuple(details), room=room))
+                               _room_link(room), details=tuple(details), room=room))
         elif status == "waiting":
             out.append(Finding(f"waiting:{room}", "warn", f"{room} was set up but hasn't connected yet",
-                               "#settings/satellites", details=(
+                               _room_link(room), details=(
                                    "it has never connected: check it is powered and on the same Wi-Fi",), room=room))
         elif status == "online":
             notes = _sample_notes(sample, offline=False)
             if notes:
                 out.append(Finding(f"room:{room}", "warn", f"{room} is online but reported a problem",
-                                   "#settings/satellites", details=tuple(notes), room=room))
+                                   _room_link(room), details=tuple(notes), room=room))
             elif report and outage.get("reported_at") and _recent(outage.get("reported_at"), now):
                 out.append(Finding(f"outage:{room}", "info", f"{room} was offline recently and came back",
-                                   "#settings/satellites", details=tuple(_outage_notes(report)), room=room))
+                                   _room_link(room), details=tuple(_outage_notes(report)), room=room))
     return out
 
 

@@ -27,6 +27,7 @@ class ServerRemoveTest {
     private val seen = Collections.synchronizedList(mutableListOf<RecordedRequest>())
     @Volatile private var setupComplete = true
     @Volatile private var loginReply: MockResponse? = null
+    @Volatile private var loginDevice: String? = null
     @Volatile private var deleteReply: MockResponse? = null
     /** What the identity gate says about the server; proven by default. */
     @Volatile private var verdict: IdentityVerdict = IdentityVerdict.Verified("SHA256:test", pinnedNow = false)
@@ -40,7 +41,9 @@ class ServerRemoveTest {
                 return when (request.path) {
                     "/api/auth/status" -> MockResponse().setBody("""{"setup_complete": $setupComplete, "authenticated": false}""")
                     "/api/auth/login" -> loginReply ?: run {
-                        val pw = DomovoiJson.parseToJsonElement(request.body.readUtf8()).jsonObject["password"]!!.jsonPrimitive.content
+                        val body = DomovoiJson.parseToJsonElement(request.body.readUtf8()).jsonObject
+                        loginDevice = body["device_id"]?.jsonPrimitive?.content
+                        val pw = body["password"]!!.jsonPrimitive.content
                         if (pw == "right-password") MockResponse().setBody("""{"ok": true, "token": "tok-123"}""")
                         else MockResponse().setResponseCode(401).setBody("""{"detail": "wrong password"}""")
                     }
@@ -66,10 +69,10 @@ class ServerRemoveTest {
      *  token's own identity gate never runs. */
     private fun api() = ApiClient({ server.url("").toString().trimEnd('/') })
 
-    private fun remover() = ServerRemove(api()) { base ->
+    private fun remover() = ServerRemove(api(), admit = { base ->
         admitted += base.toString()
         IdentityAdmission.verified(verdict, base)
-    }
+    }, deviceId = { "android-1a2b" })
 
     private fun paths() = seen.map { it.path }
 
@@ -85,6 +88,8 @@ class ServerRemoveTest {
         assertEquals("true", body["recursive"]!!.jsonPrimitive.content)
         assertEquals("DomovoiApp", delete.getHeader("X-Requested-With"))
         assertEquals("Bearer tok-123", seen.first { it.path == "/api/auth/logout" }.getHeader("Authorization"))
+        // The one-off sign-in is bound to this phone too (core-0189).
+        assertEquals("android-1a2b", loginDevice)
     }
 
     @Test fun aWrongPasswordRemovesNothing() = runBlocking {

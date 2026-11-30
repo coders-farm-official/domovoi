@@ -938,11 +938,39 @@ async def _records() -> list[Any]:
     return await reg.list_plugins()
 
 
+# What an open caller reads in place of a plugin's own error text (security
+# review round 7, R7-ROUTE-5): that it failed, never the exception (it can
+# carry install paths), like the web's WEB_LOAD_ERROR_OPEN.
+PLUGIN_ERROR_OPEN = "the plugin failed to load"
+
+
+async def plugin_details_visible(request: Request) -> bool:
+    """Whether ``request`` may read the plugin list's details: each
+    plugin's source repo, its error text, what its workers say, and the
+    update answer (repo names, release notes). An admin (Bearer or the
+    dashboard cookie, which renders) or anyone before setup; an unpaired
+    LAN caller reads the inventory without them (R7-ROUTE-5). A check
+    that can't run reads as no."""
+    from domovoi.admin_auth import check_admin_request
+
+    try:
+        return await check_admin_request(request) in ("ok", "pre-setup", "cookie-only")
+    except Exception:  # noqa: BLE001 — can't tell: the open answer
+        return False
+
+
 @update_check_router.get("/v1/plugins/updates")
-async def api_updates() -> dict[str, Any]:
+async def api_updates(request: Request) -> dict[str, Any]:
     """Each GitHub-sourced plugin's update answer (open read, the plugin
-    list's tier). Notes are plain text."""
-    return CHECKER.view(await _records())
+    list's tier). Notes are plain text. Only an admin (or anyone before
+    setup) reads the per-plugin answers, which name each repo, private
+    ones included, and carry release notes: anyone else gets the same
+    shape with an empty ``plugins`` map and ``details_hidden`` true
+    (R7-ROUTE-5)."""
+    view = CHECKER.view(await _records())
+    if not await plugin_details_visible(request):
+        view = {**view, "plugins": {}, "details_hidden": True}
+    return view
 
 
 @update_check_router.post(

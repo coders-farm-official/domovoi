@@ -49,6 +49,11 @@ class _Docker:
     async def reload(self) -> None:
         self.calls.append("reload")
 
+    async def image_current(self) -> bool:
+        return self.container != "absent" and self.image_ok
+
+    image_ok = True
+
 
 def _friend(n: int) -> store.FriendRow:
     return store.FriendRow(f"f{n}", bytes([n]) * 32, bytes([n + 1]) * 32, bytes(range(32)),
@@ -66,7 +71,7 @@ def house(tmp_path, monkeypatch):
     listener = {"running": False}
     monkeypatch.setattr(svc, "_root", lambda: tmp_path / "friend-houses")
     monkeypatch.setattr(fid, "keys_path", lambda: tmp_path / "friend-houses" / "house-keys.json")
-    for name in ("state", "start", "stop", "restart", "reload"):
+    for name in ("state", "start", "stop", "restart", "reload", "image_current"):
         monkeypatch.setattr(rt, name, getattr(docker, name))
 
     @asynccontextmanager
@@ -134,6 +139,7 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 0.0)
     monkeypatch.setattr(svc, "firewall_state", lambda: "in_place")
     monkeypatch.setitem(svc._STATE, "applied", None)
+    monkeypatch.setitem(svc._STATE, "applied_digest", None)
     monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
     # "Came online" is read from was_on: a test that ran earlier in this
     # worker (any order under xdist) must not leave the house already on.
@@ -350,6 +356,115 @@ def test_the_guard_expects_tor_running_only_when_wanted() -> None:
     assert on.state == RUNNING and on.required
     assert off.state == STOPPED and not off.required
     assert on.pin == "id"  # only the image the core built
+
+
+def test_a_same_tag_image_the_house_didn_t_build_is_flagged() -> None:
+    """Review round 7, container guard G1: Tor and the listener pass only
+    with the image ID the core built and recorded; a same-tag image with
+    another ID is tampering; with nothing on record yet it is "no data"
+    only while the container runs the image its tag names now (the runtime
+    adopts and records that one at its next start), else foreign; never
+    passed by its tag name."""
+    from domovoi.container_guard import detect
+    from domovoi.container_guard.expected import listener_expectation
+    from domovoi.container_guard.model import DockerView, Observed
+
+    view = DockerView(ok=True, tag_ids={"domovoi-tor:latest": "sha256:planted",
+                                        "domovoi-fh-listener:latest": "sha256:planted"})
+    for make, tag, name in ((lambda i: tor_expectation(running=True, image_id=i), "domovoi-tor:latest", "domovoi-tor"),
+                            (lambda i: listener_expectation(image_id=i), "domovoi-fh-listener:latest",
+                             "domovoi-fh-listener")):
+        planted = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
+                           image_id="sha256:planted")
+        assert detect.image_verdict(make("sha256:built"), planted, view) == detect.FOREIGN
+        assert detect.image_verdict(make(None), planted, view) == detect.NO_DATA, "the tag's own image, not yet recorded"
+        other = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
+                         image_id="sha256:elsewhere")
+        assert detect.image_verdict(make(None), other, view) == detect.FOREIGN, "not the tag's image: foreign"
+        assert detect.image_verdict(make(None), planted, DockerView(ok=True)) == detect.FOREIGN, "tag unread"
+        built = Observed(id="c1", name=name, status="running", running=True, config_image=tag,
+                         image_id="sha256:built")
+        assert detect.image_verdict(make("sha256:built"), built, view) == detect.OK
+    # The looks read those tags while nothing is on record (and only then).
+    from domovoi.container_guard.expected import ExpectedSet
+
+    exp = ExpectedSet()
+    exp.add([tor_expectation(running=True, image_id=None), listener_expectation(image_id="sha256:built")])
+    assert exp.image_refs() == ("domovoi-tor:latest",)
+
+
+@pytest.mark.parametrize("which", ["tor", "listener"])
+async def test_only_the_recorded_image_runs_and_a_house_without_a_record_adopts_once(monkeypatch, which) -> None:
+    """ensure_image (Tor and the listener): the image under the tag is
+    reused when it is the recorded one; with no record at all it is adopted
+    once (recorded, logged, never rebuilt: a rebuild pulls, which an offline
+    house can't); one that differs from a record is rebuilt, and the
+    rebuild is what gets recorded (review round 7, G1)."""
+    from datetime import datetime, timezone
+
+    from domovoi.container_guard import engine as guard_engine
+    from domovoi.friend_houses import listener_runtime as lrt
+
+    mod, note_name = (rt, "note_tor_image") if which == "tor" else (lrt, "note_listener_image")
+    built, noted = [], []
+    label = rt.dockerfile_sha() if which == "tor" else lrt.build_sha(lrt.context_tar())
+    current = mod.ImageInfo("sha256:current", label, datetime.now(timezone.utc))
+
+    async def image_info():
+        return current
+
+    async def build_image():
+        built.append(1)
+        return "sha256:rebuilt"
+
+    async def note(image_id):
+        noted.append(image_id)
+
+    monkeypatch.setattr(mod, "image_info", image_info)
+    monkeypatch.setattr(mod, "build_image", build_image)
+    monkeypatch.setattr(guard_engine, note_name, note)
+    assert current.stale() is None
+
+    def recorded(value):
+        async def read():
+            return value
+        monkeypatch.setattr(mod, "_recorded", read)
+
+    recorded("sha256:current")
+    assert await mod.ensure_image() == "sha256:current" and not built and not noted
+    recorded(None)
+    assert await mod.ensure_image() == "sha256:current" and not built and noted == ["sha256:current"]
+    noted.clear()
+    recorded("sha256:other")
+    assert await mod.ensure_image() == "sha256:rebuilt" and built and noted == ["sha256:rebuilt"]
+    # A record that can't be read is not "no record": nothing is adopted,
+    # rebuilt or started (the current container stays as it is).
+    built.clear()
+    noted.clear()
+
+    async def unreadable():
+        raise rt.RecordUnreadable("the database didn't answer")
+
+    monkeypatch.setattr(mod, "_recorded", unreadable)
+    with pytest.raises(rt.DockerFailed):
+        await mod.ensure_image()
+    assert not built and not noted
+
+    async def guard_down():
+        raise ConnectionError("no database")
+
+    from domovoi.container_guard import engine as guard_engine2
+
+    monkeypatch.undo()
+    monkeypatch.setattr(mod, "image_info", image_info)
+    monkeypatch.setattr(mod, "build_image", build_image)
+    monkeypatch.setattr(guard_engine2, note_name, note)
+    monkeypatch.setattr(guard_engine2, "tor_image_record" if which == "tor" else "listener_image_record", guard_down)
+    with pytest.raises(rt.RecordUnreadable):
+        await mod._recorded()
+    with pytest.raises(rt.DockerFailed):
+        await mod.ensure_image()
+    assert not built and not noted
 
 
 @linux_only

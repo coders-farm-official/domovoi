@@ -1,8 +1,10 @@
 """Putting a front cover into a music file, and taking it out again (V058).
 
 The one place Domovoi changes a music file. Used by the Cover Art Archive
-worker (``domovoi/workers/library_cover_art.py``) to write a cover, and by
-the dashboard's **Undo** to put a file back as it was. Domovoi's tag
+worker (``domovoi/workers/library_cover_art.py``) to write a cover, by
+the dashboard's **Undo** to put a file back as it was, and by the one-off
+names repair (``domovoi/cover_art_names.py``), which goes through the same
+verified copy and rename. Domovoi's tag
 library only reads (``domovoi.media_tags``; mutagen is GPL and not used),
 so this writes the two formats whose structure lets a picture be swapped
 without touching anything else, from the format specifications:
@@ -71,12 +73,15 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import struct
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 #: Pictures Domovoi treats as "the cover": ID3/FLAC type 3 (front) and 0
 #: (other — what a tagger that doesn't ask writes).
@@ -283,9 +288,11 @@ def _walk_id3(data: bytes, major: int, start: int, end: int) -> list[_Frame]:
 
     * syncsafe walks it and plain integers don't, or both give the same
       frames: syncsafe;
-    * plain integers walk it, syncsafe doesn't, and a size field on that
-      walk has a byte with the high bit set (which syncsafe never has, so
-      syncsafe is proven wrong): plain;
+    * plain integers walk it, syncsafe doesn't, a size field on that walk
+      has a byte with the high bit set (which syncsafe never has, so
+      syncsafe is proven wrong), and it holds no chapters (``CHAP`` /
+      ``CTOC``, whose inner frames would keep plain sizes in a tag
+      rewritten as syncsafe): plain;
     * anything else (both walk it, differently; plain alone without that
       proof; neither): skipped, the file left byte for byte as it was."""
     if start > end:
@@ -299,7 +306,11 @@ def _walk_id3(data: bytes, major: int, start: int, end: int) -> list[_Frame]:
             frames = safe if _keys(safe) == _keys(plain) else None
         elif safe is not None:
             frames = safe
-        elif plain is not None and _high_bit_size(data, start, plain):
+        elif plain is not None and _high_bit_size(data, start, plain) \
+                and not any(f.fid in ("CHAP", "CTOC") for f in plain):
+            # (Chapters are skipped: the frames inside CHAP / CTOC keep
+            # their plain sizes while the rewritten tag says syncsafe, so a
+            # reader would read their inner frames wrongly.)
             frames = plain
         else:
             frames = None
@@ -648,10 +659,15 @@ def _put_back(path: Path, raw: bytes, written_len: int, audio_hash: str) -> None
 
 
 def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before: tuple[int, int],
-                  expect_cover: bytes | None, *, head: bytes | None = None) -> tuple[int, int]:
+                  expect_cover: bytes | None, *, head: bytes | None = None,
+                  expect_names: tuple[Any, Any, Any] | None = None,
+                  ) -> tuple[int, int]:
     """Write ``frames`` as the file's tag / metadata (or, with ``head``,
     exactly those bytes: Undo's whole original tag) through a verified copy
-    and an atomic rename; returns the new (size, mtime_ns)."""
+    and an atomic rename; returns the new (size, mtime_ns). The library's
+    reader must find the same title, artist and album after as before, or
+    ``expect_names`` when given (the names repair, ``cover_art_names``;
+    :data:`ANY_NAME` in it skips that one: the frame check alone decides)."""
     from domovoi import media_tags
 
     exact = head is not None
@@ -686,6 +702,13 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
                 _check_frames(tmp, parsed.kind, frames)
             except CoverWriteSkipped as e:
                 raise CoverWriteSkipped(f"{e}; the file was left as it was") from e
+            # A second opinion: the library's own reader must find the same
+            # title, artist and album in the copy as in the file (or the
+            # names a repair means to write).
+            if not _names_match(expect_names if expect_names is not None else _names(before),
+                                _names(after)):
+                raise CoverWriteSkipped("the written copy's names read differently; "
+                                        "the file was left as it was")
         if expect_cover is not None and current_cover(tmp, parsed.kind) != expect_cover:
             raise CoverWriteSkipped("the written copy lacks the cover; the file was left as it was")
         if _stat_key(path) != stat_before:
@@ -694,15 +717,51 @@ def _replace_head(path: Path, parsed: _Parsed, frames: list[_Frame], stat_before
     except BaseException:
         _unlink(tmp)
         raise
+    # The file IS written from here on: a check that can't read it now
+    # (an OSError) doesn't make it "not written".
     if not exact:
-        # Once more, in place: should the file's frames differ after all,
-        # its original tag goes back and the write is refused.
+        # Once more, in place: should the file's frames or names differ
+        # after all, its original tag goes back and the write is refused.
         try:
             _check_frames(path, parsed.kind, frames)
+            try:
+                now = media_tags.read(path)
+            except OSError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise CoverWriteSkipped("the written file's tags don't read") from e
+            if not _names_match(expect_names if expect_names is not None else _names(before),
+                                _names(now)):
+                raise CoverWriteSkipped("the written file's names read differently")
         except CoverWriteSkipped as e:
             _put_back(path, parsed.raw, len(head), audio_hash)
             raise CoverWriteSkipped(f"{e}; the original tag was put back") from e
-    return _stat_key(path)
+        except OSError as e:
+            log.warning("cover art: written, but the check in place couldn't read the file: %s",
+                        e.strerror or e)
+    try:
+        return _stat_key(path)
+    except OSError:
+        return stat_before[0] - parsed.head_len + len(head), stat_before[1]
+
+
+#: In ``expect_names``: any value (a field the reader may fill from an
+#: ID3v1 tag at the end of the file once its ID3v2 frame is gone).
+ANY_NAME = object()
+
+
+def _names_match(expected: tuple[Any, ...], got: tuple[Any, ...]) -> bool:
+    return all(e is ANY_NAME or e == g for e, g in zip(expected, got, strict=True))
+
+
+def _names(f: Any) -> tuple[str | None, str | None, str | None]:
+    """Title, artist and album as the library's tag reader finds them."""
+    tags = getattr(f, "tags", None) if f is not None else None
+    if tags is None:
+        return None, None, None
+    return (tags.first("TIT2", "title", "\xa9nam", "Title"),
+            tags.first("TPE1", "artist", "\xa9ART", "Artist"),
+            tags.first("TALB", "album", "\xa9alb", "Album"))
 
 
 # ─── snapshots ───────────────────────────────────────────────────────────
@@ -720,9 +779,15 @@ def _frame_json(parsed: _Parsed, fr: _Frame) -> dict[str, Any]:
 def _write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        _unlink(Path(tmp))
+        raise
 
 
 def read_snapshot(path: str | os.PathLike[str] | None) -> dict[str, Any] | None:

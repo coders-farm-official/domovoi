@@ -1,0 +1,199 @@
+# Functional test tools
+
+Command-line tools that start a throwaway Domovoi and drive it the way a
+person, a satellite or the phone app would. They are for checking a change
+by hand or from a script on a development machine.
+
+- They run **on demand**. Nothing in CI starts them, and `pytest` does not
+  collect them.
+- They **never** target a real house. Each tool starts or talks to its own
+  throwaway instance: its own Postgres container (tmpfs, removed on `down`),
+  its own core and web on their own ports, and its own home folder under
+  the tool's run folder.
+- Every tool **refuses** these ports, on any host, with an error:
+  **6369** (web dashboard), **6370** (core voice API), **6432** (an
+  install's Postgres) and **11434** (Ollama). The check lives in
+  `_safety.py`; `domovoi/tests/test_functional_suite_safety.py` tests it.
+
+Run folders (`runs/`, `voice-runs/`, `rs-runs/`, `android-runs/`, `cache/`)
+are git-ignored. They hold logs, the run's admin bearer and device token,
+and evidence. Do not commit them. The admin password is never stored.
+
+## What you need
+
+- The repo installed for development: `pip install -e ".[dev,real-clients]"`
+  from the repo root (see `requirements.txt` here for what each tool uses).
+- Docker (ft.py, vt.py), and `ffmpeg` / `ffprobe` on `PATH` (fixtures,
+  speech files).
+- For at.py: the Android SDK (`adb`, the emulator and an AVD), and a JDK
+  to build the debug APK.
+
+The tools find the repo from their own location. `DOMOVOI_REPO` points
+them at another checkout, such as a worktree.
+
+## ft.py: the web dashboard
+
+A throwaway dashboard with fixtures: two audiobooks, a podcast and two news
+feeds served by a local feed server, three pictures, two short videos and
+three documents. All of it is generated (ffmpeg tones and test patterns,
+hand-written RSS), so a run does not need the internet.
+
+| Port | What |
+|---|---|
+| 6390 | web dashboard |
+| 6391 | fixture feed server |
+| 6394 | core (with `--with-core`) |
+| 6435 | Postgres container |
+
+Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
+
+`up` flags:
+
+- `--with-core` also starts a real core on the same database and unstubs
+  the web. Admin is claimed through the normal first-run flow. The
+  password is `FT_ADMIN_PASSWORD` if set (to sign in to the throwaway
+  dashboard by hand), else random; it is never written to disk. Only the
+  bearer it mints is kept, in `runs/current.json`.
+- `--plugin ZIP` (repeatable, needs `--with-core`) installs and enables a
+  plugin zip through the core's staged install.
+- `--whisper-model`, `--whisper-device cpu|cuda`, `--whisper-compute-type`.
+- `--ollama-url` (default: a dead port, so the core sees Ollama as down;
+  point it at a throwaway Ollama on another port), `--ollama-model`,
+  `--ollama-tool-model`.
+- `--env KEY=VAL` (repeatable) adds environment for the web and the core.
+- `--skip-fixture pictures|videos|documents`, `--bind HOST`, `--usb-gadget`.
+
+`seed RECIPE` writes deterministic rows straight into the run's database:
+`person`, `voice-profile`, `denylist`, `offline-room`, `files-block`,
+`preferences`, `library`, `timer`, `android`, or `all`. Each recipe is
+idempotent.
+
+`room` holds a satellite WebSocket session open on the run's core (hello
+first, acks `music_start` and `ping`), so "play in a room" works without a
+satellite.
+
+Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, or `mobile` for a second
+instance on ports 6690/6691/6694/6636 that can run at the same time),
+`FT_RUNS_DIR`, `FT_WAKE`.
+
+Sample flow:
+
+```bash
+cd tests/functional
+python ft.py up --with-core
+python ft.py seed all
+python ft.py status          # open the dashboard URL it prints in a browser
+python ft.py room --room ft-kitchen --token <token printed by seed> --seconds 60
+python ft.py down
+```
+
+## vt.py: the voice path
+
+A throwaway core with real speech recognition and text-to-speech, its own
+Postgres, a six-track music library and four fixture radio stations (served
+on 6393 for the bundled radio plugin).
+
+| Port | What |
+|---|---|
+| 6392 | core |
+| 6393 | fixture radio streams |
+| 6434 | Postgres container |
+
+Commands:
+
+- `up` (flags: `--whisper-model` default `small`, `--whisper-device`,
+  `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
+  a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
+  `--env KEY=VAL`, `--fastlane-model-dir`), `down`, `status`.
+- `say TEXT` posts a transcript to `/v1/intent` (everything but speech
+  recognition).
+- `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,
+  offline, as 16 kHz mono.
+- `speak FILE.wav` acts as a satellite over `/v1/stream/{room}`: audio in,
+  transcript, reply text and reply audio out. `--realtime` paces frames like
+  a Pi and prints timings; `--then` sends follow-ups on the same session.
+- `listen` holds a satellite session open and prints what arrives.
+- `log`, `sql`.
+
+Every turn is appended to `voice-runs/turns.jsonl`. Environment:
+`DOMOVOI_REPO`, `VT_RUNS_DIR`.
+
+Sample flow:
+
+```bash
+cd tests/functional
+python vt.py up --whisper-model tiny
+python vt.py say "what time is it"
+python vt.py tts "set a timer for five minutes" -o timer.wav
+python vt.py speak timer.wav --room vt-sat
+python vt.py down
+```
+
+## rs.py: the real satellite
+
+Runs the repo's own `satellite/client.py` (the `windows_pc` profile)
+against vt.py's core, with no microphone or speakers. It uses the
+satellite's test hooks (`satellite/debug_audio.py`): WAV files dropped into
+the run's `mic/` folder are what the microphone hears, and everything the
+satellite plays is written to `sink/` as WAV files. HOME is a throwaway
+folder, and the satellite is pinned to the vt.py core's fingerprint.
+
+Commands: `up` (`--room`, `--repo`, `--wake-word`, `--greeting/--no-greeting`,
+`--wait/--no-wait`), `say PHRASE...` (`--when REGEX`, `--gap`, `--timeout`),
+`wait REGEX`, `mark`, `leds`, `heard` (`--transcribe` needs the optional
+faster-whisper), `log`, `down`.
+
+Environment: `RS_REPO`, `RS_RUNS_DIR`, `VT_RUNS_DIR`.
+
+Sample flow:
+
+```bash
+cd tests/functional
+python vt.py up --whisper-model tiny
+python rs.py up --room lab
+python rs.py say "hey jarvis" "what time is it" --gap 1.5
+python rs.py heard
+python rs.py leds
+python rs.py down
+python vt.py down
+```
+
+## at.py: the Android app
+
+Drives the debug APK on an emulator over `adb`: build, install, launch,
+read the accessibility tree, tap by text, type, swipe, the notification
+shade, screenshots, logcat, pushing files. `connect` adds ft.py's throwaway
+server in the app's server picker (the host is `10.0.2.2` from inside the
+emulator) and pairs the app with the run's device token; `pair` writes the
+token straight into the app's own preferences (debug builds only).
+
+Commands: `boot`, `stop`, `build`, `install`, `launch`, `status`, `tree`,
+`find`, `tap`, `type`, `hide-keyboard`, `key`, `wait`, `shot`, `logcat`,
+`connect`, `pair`, `swipe`, `notif`, `push`. Each has `--help`.
+
+Environment: `DOMOVOI_REPO`, `ANDROID_HOME` or `ANDROID_SDK_ROOT`, `AT_AVD`
+(default `domovoi-api35`), `AT_SERIAL` (default `emulator-5554`),
+`AT_RUNS_DIR`, and `FT_LANE` / `FT_RUNS_DIR` to pick the ft.py run.
+
+Sample flow:
+
+```bash
+cd tests/functional
+FT_LANE=mobile python ft.py up --with-core
+python at.py boot
+python at.py install --build
+python at.py launch --clear
+FT_LANE=mobile python at.py connect
+FT_LANE=mobile python ft.py seed android
+python at.py tap "Music"
+python at.py shot music
+python at.py stop
+FT_LANE=mobile python ft.py down
+```
+
+## _safety.py
+
+`check_port`, `check_url`, `check_text` and `check_env` raise
+`LiveTargetRefused` (a `SystemExit`) for the four refused ports. The tools
+check their own default ports when imported, every URL they call or hand to
+a child process, and every `--env` value.

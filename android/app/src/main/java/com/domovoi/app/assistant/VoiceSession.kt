@@ -199,7 +199,7 @@ class VoiceSession(
     }
 
     private fun start() {
-        if (job?.isActive == true) return
+        if (busy()) return
         blocker()?.let {
             _problems.tryEmit(it)
             return
@@ -207,16 +207,32 @@ class VoiceSession(
         _heardSpeech.value = false
         lastStopMs = null
         _phase.value = VoicePhase.Listening
-        job = scope.launch { runTurn { spokenTurn() } }
+        job = after(job) { runTurn { spokenTurn() } }
+    }
+
+    /**
+     * A turn is still running. A turn that has already said Idle (the last
+     * thing its `finally` does) is over, though its coroutine may not have
+     * completed yet: a tap in that moment used to be dropped without a word
+     * (core-0097, FoldCheckVoiceTest's flake on a busy CI runner), the mic
+     * button doing nothing right as the last reply ended.
+     */
+    private fun busy(): Boolean = job?.isActive == true && _phase.value != VoicePhase.Idle
+
+    /** Launches [block] once [previous] (a turn winding down) has completed,
+     *  so two turns never overlap. */
+    private fun after(previous: Job?, block: suspend () -> Unit): Job = scope.launch {
+        previous?.join()
+        block()
     }
 
     /** Reads [reply]'s deltas aloud as it streams (a typed turn with spoken
      *  replies on). Returns at once; the reply runs in the session. */
     fun answerAloud(reply: suspend (onDelta: (String) -> Unit) -> Unit) {
-        if (job?.isActive == true) return
+        if (busy()) return
         lastStopMs = null
         _phase.value = VoicePhase.Thinking
-        job = scope.launch {
+        job = after(job) {
             runTurn {
                 // A voice that will not start still leaves the written reply.
                 val spoken = openVoice()?.let { speakWith(it) }

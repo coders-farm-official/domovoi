@@ -61,17 +61,19 @@ const ChatMedia = (() => {
     window.open(rawImageUrl(item), '_blank', 'noopener');
   };
 
+  /* A picture not made yet (204) loads when the worker says it is saved
+   * (useMediaThumb, data.js). */
   const Thumb = ({ item }) => {
-    const [failed, setFailed] = React.useState(false);
-    const src = thumbUrl(item);
-    if (!src || failed) {
+    const thumb = useMediaThumb(thumbUrl(item));
+    const src = thumb.src;
+    if (!src || thumb.waiting) {
       return (
         <div className="chat-media-thumb chat-media-thumb-empty">
           <Icon name={item.kind === 'video' ? 'film' : 'image'} size={20}/>
         </div>
       );
     }
-    return <img className="chat-media-thumb" src={src} alt="" loading="lazy" onError={() => setFailed(true)}/>;
+    return <img className="chat-media-thumb" src={src} alt="" loading="lazy" onError={thumb.onError}/>;
   };
 
   const Card = ({ item, onOpen }) => {

@@ -42,9 +42,14 @@ object AppUpdates {
         }
         val offer = try {
             // Untracked: an open read says nothing about this phone's pairing.
-            api.getUntracked(WEB_PATH).decode<AppOffer>()
+            // Sent to [server] only, so the answer filed under it is its own
+            // (R7F-ANDROID-ID-5).
+            api.getUntracked(WEB_PATH, onlyTo = server).decode<AppOffer>().copy(server = server)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.domovoi.app.net.ServerChangedException) {
+            // The app moved meanwhile: nothing asked, nothing kept.
+            return null
         } catch (e: Exception) {
             null
         }
@@ -56,7 +61,7 @@ object AppUpdates {
      *  being [coreUrl]'s (the core the room proved). Null if unreadable. */
     fun fromCore(coreUrl: String, body: String): AppOffer? = runCatching {
         DomovoiJson.decodeFromString(AppOffer.serializer(), body)
-            .copy(joinUrl = coreUrl.trimEnd('/') + AppUpdate.JOIN_PATH)
+            .copy(joinUrl = coreUrl.trimEnd('/') + AppUpdate.JOIN_PATH, server = coreUrl)
     }.getOrNull()
 
     /** Forget every answer (tests). */

@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import os
 import re
@@ -185,7 +186,23 @@ CHAT_CALLBACK_HEADER = "X-Chat-Callback"
 # 429s until the window drains. Sized well above any believable fat-finger
 # rate so honest users never hit it.
 GLOBAL_LOGIN_WINDOW_SEC = 300.0
+# A source with no failure for this long is forgotten (its streak and its
+# wait start over), so the ledger doesn't grow with every address that
+# ever failed (security review R7F-ROUTES-2). Far past any wait it could
+# still owe (BACKOFF_CAP_SEC). Swept at most once a LOGIN_SWEEP_SEC.
+LOGIN_FORGET_AFTER_SEC = 3600.0
+LOGIN_SWEEP_SEC = 60.0
 GLOBAL_LOGIN_MAX_FAILURES = 50
+# Security review round 7 (R7-ROUTE-12): once the ceiling trips it holds
+# back only the networks that failed inside the window (an IPv6 /64, an
+# IPv4 address), so one LAN host cycling addresses can no longer lock the
+# admin out of signing in. Networks with no failure in the window share
+# this small reserve while the ceiling is tripped, one slot each. A request
+# that presents the household token or a live admin cookie (a paired
+# browser) is held by its own ladder and by the paired callers' own,
+# higher ceiling, which unpaired failures never fill.
+GLOBAL_LOGIN_RESERVE = 10
+GLOBAL_LOGIN_PAIRED_MAX_FAILURES = 30
 
 COOKIE_NAME = "domovoi_admin"
 
@@ -711,9 +728,14 @@ async def create_session(
     *,
     phone_grant_id: int | None = None,
     hard_expires_at: datetime | None = None,
+    device_id: str | None = None,
 ) -> str:
     """Mint a 256-bit bearer token; store only its sha256. Returns the
     raw token — the ONLY time it exists outside the caller's memory.
+
+    ``device_id``: the phone or browser it was signed in on (V090). A change
+    of whose that device is revokes every session bound to it
+    (:func:`revoke_device_sessions`).
 
     Called once the password (login) or the setup code plus a new
     password (first-run setup) has been proved, so the row is stamped
@@ -729,14 +751,15 @@ async def create_session(
     await prune_dead_sessions(session)
     token = secrets.token_hex(32)  # 256 bits
     signed_in = "NULL" if phone_grant_id is not None else "now()"
+    bound = await sessions_have_device(session)
     await session.execute(
         text(
             "INSERT INTO admin_sessions "
             "(token_hash, label, expires_at, signed_in_at, last_used_at, "
-            "phone_grant_id, hard_expires_at) "
+            "phone_grant_id, hard_expires_at" + (", device_id" if bound else "") + ") "
             "VALUES (:h, :label, LEAST(now() + make_interval(mins => :idle_min), "
             "CAST(:hard AS timestamptz)), "
-            f"{signed_in}, now(), :grant, :hard)"
+            f"{signed_in}, now(), :grant, :hard" + (", :dev" if bound else "") + ")"
         ),
         {
             "h": _sha256(token),
@@ -744,9 +767,67 @@ async def create_session(
             "idle_min": int(SESSION_IDLE_TIMEOUT_MIN),
             "grant": phone_grant_id,
             "hard": hard_expires_at,
+            "dev": device_id,
         },
     )
     return token
+
+
+_SESSIONS_HAVE_DEVICE = False
+
+
+async def sessions_have_device(session: AsyncSession) -> bool:
+    """Whether V090's ``admin_sessions.device_id`` is there (cached once
+    it is)."""
+    global _SESSIONS_HAVE_DEVICE
+    if not _SESSIONS_HAVE_DEVICE:
+        row = (await session.execute(text(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'admin_sessions' AND column_name = 'device_id'"
+        ))).first()
+        _SESSIONS_HAVE_DEVICE = row is not None
+    return _SESSIONS_HAVE_DEVICE
+
+
+async def end_admin_on_person_devices(session: AsyncSession, person_id: int) -> list[str]:
+    """A person is being deleted: their phones and browsers stop being
+    theirs (the FK's ON DELETE SET NULL), which is an owner change like any
+    other (owner decision 2026-11-30). So, before the delete: every such
+    device's phone admin grant and bound admin sessions end, and its claim
+    key goes (it would act as nobody). Returns the device ids, for the
+    caller's ``device_owner_changed`` events."""
+    try:
+        async with session.begin_nested():
+            ids = [str(r[0]) for r in (await session.execute(
+                text("SELECT device_id FROM devices WHERE owner_person_id = :p"), {"p": person_id},
+            )).all()]
+            if not ids:
+                return []
+            await session.execute(
+                text("DELETE FROM admin_phone_grants WHERE device_id = ANY(:ids)"), {"ids": ids},
+            )
+            for d in ids:
+                await revoke_device_sessions(session, d)
+            await session.execute(
+                text("UPDATE devices SET claim_key_hash = NULL, owner_claimed_at = NULL "
+                     "WHERE owner_person_id = :p"),
+                {"p": person_id},
+            )
+            return ids
+    except Exception as e:  # noqa: BLE001 — a database before V051/V074
+        log.info("person %s: devices' admin not ended (%s)", person_id, type(e).__name__)
+        return []
+
+
+async def revoke_device_sessions(session: AsyncSession, device_id: str) -> int:
+    """End every admin session signed in on ``device_id`` (V090): a change
+    of whose that device is ends admin on it (owner decision 2026-11-30)."""
+    if not device_id or not await sessions_have_device(session):
+        return 0
+    rows = (await session.execute(
+        text("DELETE FROM admin_sessions WHERE device_id = :d RETURNING 1"), {"d": device_id},
+    )).all()
+    return len(rows)
 
 
 async def validate_token(
@@ -923,6 +1004,50 @@ async def issue_session_cookie(session: AsyncSession, token: str) -> str:
     return cookie
 
 
+# The resume key (V092, security review R7F-ROUTES-1). The cookie reaches
+# every port of this host, and the resume's same-origin check reads only
+# headers a non-browser client sets at will, so the cookie alone must never
+# be enough to take the Bearer back. Login and setup also mint this second
+# secret: it goes out in the sign-in ANSWER only, the dashboard keeps it in
+# its own page storage (scoped by the browser to this exact origin, port
+# included), and the row keeps only its sha256. :func:`resume_session`
+# needs both. A session with no key (one from before V092, a phone grant's,
+# a script's that never asked) never resumes.
+
+RESUME_KEY_HEADER = "X-Domovoi-Resume-Key"
+
+_SESSIONS_HAVE_RESUME_KEY = False
+
+
+async def sessions_have_resume_key(session: AsyncSession) -> bool:
+    """Whether V092's ``admin_sessions.resume_key_hash`` is there (cached
+    once it is)."""
+    global _SESSIONS_HAVE_RESUME_KEY
+    if not _SESSIONS_HAVE_RESUME_KEY:
+        row = (await session.execute(text(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'admin_sessions' AND column_name = 'resume_key_hash'"
+        ))).first()
+        _SESSIONS_HAVE_RESUME_KEY = row is not None
+    return _SESSIONS_HAVE_RESUME_KEY
+
+
+async def issue_resume_key(session: AsyncSession, token: str) -> str | None:
+    """Give the session ``token`` names a resume key and return it (a fresh
+    256-bit secret; the row keeps its sha256). None on a database before
+    V092: that session simply never resumes. Called by login and setup
+    right after :func:`issue_session_cookie`; the value goes into the
+    sign-in answer and nowhere else."""
+    if not await sessions_have_resume_key(session):
+        return None
+    key = secrets.token_urlsafe(32)  # 256 bits
+    await session.execute(
+        text("UPDATE admin_sessions SET resume_key_hash = :rk WHERE token_hash = :h"),
+        {"rk": _sha256(key), "h": _sha256(token)},
+    )
+    return key
+
+
 async def validate_cookie(session: AsyncSession, cookie: str | None) -> bool:
     """:func:`validate_token` for the browser cookie: True iff it names a
     live session. Read-only: the cookie authorizes no change, so nothing it
@@ -1043,7 +1168,7 @@ async def resume_deadline(
     of 0, or a window that has closed). Moves nothing — the status probe
     calls it on every page load."""
     window = clamp_reload_window(window_min)
-    if not cookie or window <= 0:
+    if not cookie or window <= 0 or not await sessions_have_resume_key(session):
         return None
     row = (
         await session.execute(
@@ -1051,7 +1176,10 @@ async def resume_deadline(
                 f"SELECT {_RESUME_DEADLINE_SQL} AS until, "
                 f"ceil(EXTRACT(EPOCH FROM ({_RESUME_DEADLINE_SQL} - now())))::int "
                 "AS remaining "
-                f"FROM admin_sessions WHERE {_RESUME_LIVE_SQL}"
+                f"FROM admin_sessions WHERE {_RESUME_LIVE_SQL} "
+                # A session with no resume key (before V092) never resumes,
+                # so the probe never says it can.
+                "AND resume_key_hash IS NOT NULL"
             ),
             {"ch": _sha256(cookie), "w": window, **_clock_params()},
         )
@@ -1062,25 +1190,33 @@ async def resume_deadline(
 
 
 async def resume_session(
-    session: AsyncSession, cookie: str | None, window_min: int
+    session: AsyncSession, cookie: str | None, window_min: int,
+    resume_key: str | None = None,
 ) -> tuple[str, ResumeWindow] | None:
     """The resume itself: find the live session the browser ``cookie``
-    names, inside its reload window, and unwrap its Bearer with the
-    cookie. Returns ``(token, window)``, or None when the session is not
-    resumable for any reason. The unwrapped token must hash to the row's
-    own ``token_hash``, or nothing is returned.
+    names, inside its reload window, check the page's ``resume_key``
+    against the one the sign-in minted for THAT session (V092,
+    R7F-ROUTES-1: the cookie reaches every port of the host, the key only
+    this origin's page storage), and unwrap its Bearer with the cookie.
+    Returns ``(token, window)``, or None when the session is not resumable
+    for any reason: no key, a wrong key, a key of another session, a
+    session that has none. The unwrapped token must hash to the row's own
+    ``token_hash``, or nothing is returned.
 
     Read-only, on purpose: a resume is not an admin action (see the
     section comment), so the idle clock does not move. A session ended
     between this read and the page's next request simply answers that
     request 401, as it would have a moment later anyway."""
     window = clamp_reload_window(window_min)
-    if not cookie or window <= 0:
+    if not cookie or not resume_key or window <= 0:
+        return None
+    if not await sessions_have_resume_key(session):
         return None
     row = (
         await session.execute(
             text(
-                f"SELECT token_hash, cookie_token, {_RESUME_DEADLINE_SQL} AS until, "
+                f"SELECT token_hash, cookie_token, resume_key_hash, "
+                f"{_RESUME_DEADLINE_SQL} AS until, "
                 f"ceil(EXTRACT(EPOCH FROM ({_RESUME_DEADLINE_SQL} - now())))::int "
                 "AS remaining "
                 f"FROM admin_sessions WHERE {_RESUME_LIVE_SQL}"
@@ -1089,6 +1225,11 @@ async def resume_session(
         )
     ).first()
     if row is None:
+        return None
+    if not row.resume_key_hash or not hmac.compare_digest(
+        _sha256(resume_key), row.resume_key_hash
+    ):
+        log.info("a session cookie matched, but without its own resume key; not resumed")
         return None
     token = unwrap_token(row.cookie_token, cookie)
     if token is None or not hmac.compare_digest(_sha256(token), row.token_hash):
@@ -1695,7 +1836,7 @@ async def exchange_phone_grant(
         hard = min(hard, datetime.now(timezone.utc) + timedelta(seconds=max_session_sec))
     token = await create_session(
         session, label=f"phone: {row.label}", phone_grant_id=row.id,
-        hard_expires_at=hard,
+        hard_expires_at=hard, device_id=device_id,
     )
     return token, row.expires_at
 
@@ -1943,6 +2084,33 @@ async def require_admin_read(request: Request) -> None:
     result = await check_admin_request(request)
     if result in ("ok", "pre-setup", "cookie-only"):
         return
+    raise HTTPException(status_code=401, detail="admin session required")
+
+
+async def require_admin_bearer_read(request: Request) -> None:
+    """Dependency for admin GETs that hand out a SECRET a person still
+    needs before setup is finished: a prepared satellite card's setup
+    network key and console password, and the card files that can be
+    traded for that key (security review round 7, R7-ROUTE-2).
+
+    Bearer-only after setup, like :func:`require_admin_security_read`
+    (the 2026-10-14 rule: the dashboard cookie reaches every port of its
+    host, so a cookie must never read a secret; a cookie alone is 403, and
+    a reloaded tab takes its Bearer back through ``POST /api/auth/resume``).
+    Unlike that gate it keeps the pre-setup grace, because the card itself
+    is prepared on the grace (``require_admin_mutation``) and there is no
+    cookie to replay before an admin exists. It moves no idle clock."""
+    result = await check_admin_request(request)
+    if result in ("ok", "pre-setup"):
+        return
+    if result == "cookie-only":
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "this needs the admin sign-in in this tab (Authorization: "
+                "Bearer) — the dashboard cookie does not read it"
+            ),
+        )
     raise HTTPException(status_code=401, detail="admin session required")
 
 
@@ -2479,7 +2647,14 @@ class LoginBackoff:
     the per-source backoff can be sidestepped by an attacker who rotates
     the source key, ``retry_after`` also throttles once aggregate failures
     within :data:`GLOBAL_LOGIN_WINDOW_SEC` cross
-    :data:`GLOBAL_LOGIN_MAX_FAILURES`, until the window drains.
+    :data:`GLOBAL_LOGIN_MAX_FAILURES`, until the window drains. Since
+    security review round 7 (R7-ROUTE-12) the tripped ceiling holds back
+    only the networks (an IPv6 /64, an IPv4 address) that failed inside
+    the window; the rest share :data:`GLOBAL_LOGIN_RESERVE` slots per
+    window, one per network. A ``trusted`` caller (a paired browser: the
+    household token or a live admin cookie) is counted against its own
+    ceiling, :data:`GLOBAL_LOGIN_PAIRED_MAX_FAILURES`, which unpaired
+    failures never fill.
 
     Two knobs exist for the second user of this class, the household
     device-token throttle (:data:`DEVICE_TOKEN_BACKOFF`); both default to
@@ -2497,35 +2672,118 @@ class LoginBackoff:
         self.global_ceiling = global_ceiling
         # source → (consecutive_failures, last_failure_monotonic)
         self._failures: dict[str, tuple[int, float]] = {}
-        # Monotonic timestamps of ALL recent failures (any source) for the
-        # global ceiling. Pruned to the window on read/write.
+        # Monotonic timestamps of recent failures from UNPAIRED callers
+        # (any source) for the global ceiling. Pruned to the window on
+        # read/write.
         self._global: list[float] = []
-        # source -> the global timestamp of its outstanding reservation
-        self._reserved: dict[str, float] = {}
+        # The same for PAIRED callers (the household token or a live admin
+        # cookie), against their own, higher ceiling (R7-ROUTE-12), so a
+        # LAN host spraying without a credential never holds them, and a
+        # household-token holder cycling addresses is still capped.
+        self._paired: list[float] = []
+        # source -> (the timestamp of its outstanding reservation, whether
+        # it was counted against the paired ceiling)
+        self._reserved: dict[str, tuple[float, bool]] = {}
         # source -> the last-failure time before its reservation, so a
         # released attempt leaves the wait where it was
         self._prior_last: dict[str, float] = {}
+        # network -> when it drew on the reserve (R7-ROUTE-12), one slot per
+        # IPv6 /64 or IPv4 address, pruned to the window like the failures.
+        self._reserve_used: dict[str, float] = {}
+        # network -> its last failure, so "failed in the window" is one
+        # lookup, not a scan of every source that ever failed (R7F-ROUTES-2).
+        self._net_last: dict[str, float] = {}
+        self._swept_at = 0.0
+
+    @staticmethod
+    def _network(source: str) -> str:
+        """What a reserve slot and "failed in the window" are counted per:
+        an IPv6 source's /64 (one host can hold a whole /64 and pick a new
+        address for every try), an IPv4 address as itself, anything else
+        (a test's name) as itself."""
+        try:
+            ip = ipaddress.ip_address(source)
+        except ValueError:
+            return source
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                return str(ip.ipv4_mapped)
+            return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+        return str(ip)
 
     def _prune_global(self, now: float) -> None:
         cutoff = now - GLOBAL_LOGIN_WINDOW_SEC
         if self._global and self._global[0] < cutoff:
             self._global = [t for t in self._global if t >= cutoff]
+        if self._paired and self._paired[0] < cutoff:
+            self._paired = [t for t in self._paired if t >= cutoff]
+        for net in [n for n, t in self._reserve_used.items() if t < cutoff]:
+            del self._reserve_used[net]
+        if now - self._swept_at >= LOGIN_SWEEP_SEC:
+            self._swept_at = now
+            for net in [n for n, t in self._net_last.items() if t < cutoff]:
+                del self._net_last[net]
+            forget = now - LOGIN_FORGET_AFTER_SEC
+            for src in [s for s, (_n, last) in self._failures.items()
+                        if last < forget and s not in self._reserved]:
+                del self._failures[src]
+                self._prior_last.pop(src, None)
 
-    def _global_retry_after(self, now: float) -> float:
+    def _tripped(self, now: float) -> bool:
+        if not self.global_ceiling:
+            return False
+        self._prune_global(now)
+        return len(self._global) >= GLOBAL_LOGIN_MAX_FAILURES
+
+    def _failed_in_window(self, source: str, now: float) -> bool:
+        """Whether this source's network (``_network``) has a failure in the
+        window: a new address inside the same /64 is not a fresh source."""
+        last = self._net_last.get(self._network(source))
+        return last is not None and last >= now - GLOBAL_LOGIN_WINDOW_SEC
+
+    def _renet(self, source: str) -> None:
+        """Recompute the last failure of ``source``'s network after one of
+        its sources was cleared (a success, a released attempt). A scan,
+        but only on those paths, which a guesser can't drive."""
+        net = self._network(source)
+        lasts = [last for src, (_n, last) in self._failures.items() if self._network(src) == net]
+        if lasts:
+            self._net_last[net] = max(lasts)
+        else:
+            self._net_last.pop(net, None)
+
+    def _global_retry_after(self, source: str, now: float, trusted: bool) -> float:
         if not self.global_ceiling:
             return 0.0
-        self._prune_global(now)
-        if len(self._global) < GLOBAL_LOGIN_MAX_FAILURES:
+        if trusted:
+            # The paired callers' own ceiling.
+            self._prune_global(now)
+            if len(self._paired) < GLOBAL_LOGIN_PAIRED_MAX_FAILURES:
+                return 0.0
+            return max(0.0, (self._paired[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
+        if not self._tripped(now):
             return 0.0
+        if not self._failed_in_window(source, now):
+            net = self._network(source)
+            if net in self._reserve_used or len(self._reserve_used) < GLOBAL_LOGIN_RESERVE:
+                return 0.0
+            # The reserve is spent too: until its oldest use ages out (or,
+            # with no reserve at all, until the ceiling drains).
+            if self._reserve_used:
+                oldest = min(self._reserve_used.values())
+                return max(0.0, (oldest + GLOBAL_LOGIN_WINDOW_SEC) - now)
         # Ceiling tripped — blocked until the oldest in-window failure ages
         # out and drops the count back under the ceiling.
         return max(0.0, (self._global[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
 
-    def retry_after(self, source: str) -> float:
+    def retry_after(self, source: str, *, trusted: bool = False) -> float:
         """Seconds the source must still wait, or 0.0 when allowed — the
-        greater of the per-source backoff and the global ceiling."""
+        greater of the per-source backoff and the ceiling that applies: the
+        paired callers' own for a ``trusted`` caller; for anyone else the
+        global one, which a network with no failure in the window passes
+        within the reserve."""
         now = time.monotonic()
-        wait = self._global_retry_after(now)
+        wait = self._global_retry_after(source, now, trusted)
         entry = self._failures.get(source)
         if entry is not None:
             failures, last = entry
@@ -2535,13 +2793,21 @@ class LoginBackoff:
                 wait = max(wait, (last + delay) - now)
         return max(0.0, wait)
 
-    def _count(self, source: str) -> float:
+    def _count(self, source: str, trusted: bool = False) -> float:
         now = time.monotonic()
         failures, _ = self._failures.get(source, (0, 0.0))
         self._failures[source] = (failures + 1, now)
-        self._global.append(now)
+        self._net_last[self._network(source)] = now
+        (self._paired if trusted else self._global).append(now)
         self._prune_global(now)
         return now
+
+    def _uncount(self, reserved: tuple[float, bool]) -> None:
+        stamp, trusted = reserved
+        try:
+            (self._paired if trusted else self._global).remove(stamp)
+        except ValueError:
+            pass
 
     def record_failure(self, source: str) -> None:
         """A confirmed failure. If the attempt was :meth:`reserve`d this
@@ -2550,15 +2816,20 @@ class LoginBackoff:
         if self._reserved.pop(source, None) is None:
             self._count(source)
 
-    def reserve(self, source: str) -> None:
+    def reserve(self, source: str, *, trusted: bool = False) -> None:
         """Count the attempt BEFORE the expensive verify. The check in
         :meth:`retry_after` and the record used to sit either side of an
         ``await`` (the DB read + argon2), so several attempts from one
         source could all pass the check before any of them was recorded.
         Reserving up front closes that window: the attempt is a failure
-        until :meth:`record_success` says otherwise."""
+        until :meth:`record_success` says otherwise. ``trusted``: a paired
+        caller, counted against the paired ceiling, drawing nothing from
+        the reserve."""
+        now = time.monotonic()
+        if not trusted and self._tripped(now) and not self._failed_in_window(source, now):
+            self._reserve_used.setdefault(self._network(source), now)
         self._prior_last[source] = self._failures.get(source, (0, 0.0))[1]
-        self._reserved[source] = self._count(source)
+        self._reserved[source] = (self._count(source, trusted), trusted)
 
     def release(self, source: str) -> None:
         """Hand back an outstanding reservation WITHOUT a verdict: the check
@@ -2570,10 +2841,7 @@ class LoginBackoff:
         prior_last = self._prior_last.pop(source, None)
         if reserved is None:
             return
-        try:
-            self._global.remove(reserved)
-        except ValueError:
-            pass
+        self._uncount(reserved)
         entry = self._failures.get(source)
         if entry is not None:
             failures, last = entry
@@ -2583,6 +2851,7 @@ class LoginBackoff:
                 self._failures[source] = (
                     failures - 1, last if prior_last is None else prior_last
                 )
+        self._renet(source)
 
     def record_success(self, source: str) -> None:
         # Clears the source's OWN streak. A reservation this attempt made
@@ -2594,16 +2863,18 @@ class LoginBackoff:
         self._prior_last.pop(source, None)
         reserved = self._reserved.pop(source, None)
         if reserved is not None:
-            try:
-                self._global.remove(reserved)
-            except ValueError:
-                pass
+            self._uncount(reserved)
+        self._renet(source)
 
     def reset(self) -> None:
+        self._net_last.clear()
+        self._swept_at = 0.0
         self._failures.clear()
         self._global.clear()
+        self._paired.clear()
         self._reserved.clear()
         self._prior_last.clear()
+        self._reserve_used.clear()
 
 
 LOGIN_BACKOFF = LoginBackoff()
@@ -2661,22 +2932,42 @@ def device_token_throttled_error(conn: Any) -> HTTPException:
     )
 
 
-def enforce_login_backoff(request: Request) -> str:
+def enforce_login_backoff(request: Request, *, trusted: bool = False) -> str:
     """Raise 429 (with Retry-After) while the source is throttled;
     otherwise RESERVE the attempt (it counts as a failure from this
     moment, before any ``await`` or argon2 work) and return the source
     key. The caller reports the outcome with ``LOGIN_BACKOFF.record_success``
-    (releases the reservation) or ``record_failure`` (confirms it)."""
+    (releases the reservation) or ``record_failure`` (confirms it).
+    ``trusted``: the request comes from a paired browser
+    (:func:`login_caller_is_paired`): it is counted against the paired
+    callers' own ceiling, never the global one unpaired hosts fill
+    (R7-ROUTE-12); its own per-source ladder still holds it."""
     source = request_source(request)
-    wait = LOGIN_BACKOFF.retry_after(source)
+    wait = LOGIN_BACKOFF.retry_after(source, trusted=trusted)
     if wait > 0:
         raise HTTPException(
             status_code=429,
             detail=f"too many failed attempts — retry in {wait:.0f}s",
             headers={"Retry-After": str(max(1, int(wait + 0.999)))},
         )
-    LOGIN_BACKOFF.reserve(source)
+    LOGIN_BACKOFF.reserve(source, trusted=trusted)
     return source
+
+
+async def login_caller_is_paired(request: Request) -> bool:
+    """Whether a sign-in attempt comes from a paired browser or phone: it
+    presents the household token (``X-Device-Token``) or a live admin
+    cookie. Such a caller is held by the paired callers' own ceiling
+    (:data:`GLOBAL_LOGIN_PAIRED_MAX_FAILURES`), not the global one
+    (R7-ROUTE-12), so a LAN host spraying wrong passwords from many
+    addresses can't keep the house's own devices from signing in. A check
+    that can't run reads as no (the ceiling applies)."""
+    try:
+        if await check_device_request(request) in ("ok", "admin"):
+            return True
+        return await check_admin_request(request) in ("ok", "cookie-only")
+    except Exception:  # noqa: BLE001 — can't tell: the ceiling applies
+        return False
 
 
 # ─── Outbound-fetch rate limit (in-memory, §7.3 / §4.8) ───────────────────
@@ -2695,6 +2986,14 @@ class SlidingWindowLimiter:
         self.max_per_window = max_per_window
         self.window_sec = window_sec
         self._hits: dict[str, list[float]] = {}
+
+    def has_room(self, source: str) -> bool:
+        """Whether one more request from ``source`` would be allowed now,
+        without counting it (for a check made against two limits, so a
+        refusal by one spends nothing of the other)."""
+        now = time.monotonic()
+        hits = [t for t in self._hits.get(source, []) if now - t < self.window_sec]
+        return len(hits) < self.max_per_window
 
     def allow(self, source: str) -> bool:
         now = time.monotonic()

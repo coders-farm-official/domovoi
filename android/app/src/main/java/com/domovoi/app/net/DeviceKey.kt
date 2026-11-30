@@ -40,8 +40,9 @@ const val WANT_DEVICE_KEY = "want_device_key"
  * the deliveries' catch-up read, the state socket, the phone admin grant,
  * a person's music mix, listening history, up next and the room plays that
  * say whose music a room follows, faces, the shared-screen checks of photo
- * search, and the device's own row ("this is me", the registration itself:
- * `device_key_ok` is only true when the registration presents it). Nothing
+ * search, the device's own row ("this is me", the registration itself:
+ * `device_key_ok` is only true when the registration presents it), and away
+ * chat's setup (`/api/away`: enrol, turn off, status). Nothing
  * else: the key proves nothing anywhere else, so it goes nowhere else.
  */
 object DeviceKeyRoutes {
@@ -57,10 +58,19 @@ object DeviceKeyRoutes {
         "/api/faces",
         "/api/media/search",
         "/api/devices",
+        // Away chat's setup (1.5.0): enrol, turn off, status. The house
+        // resolves the phone from its key alone.
+        "/api/away",
+        // Claim approval (1.5.0): an approver's answer, proven by its key
+        // (the asker's own routes are under /api/devices).
+        "/api/claim-requests",
     )
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
     private val EXACT = setOf(
+        // An admin sign-in is bound to the phone its key proves (core-0189).
+        "/api/auth/login",
+        "/api/auth/setup",
         "/api/music/play",
         "/api/music/play-playlist",
         "/api/music/play-track",
@@ -70,10 +80,15 @@ object DeviceKeyRoutes {
     /** `/api/people/{id}/music-mix`. */
     private val MUSIC_MIX = Regex("^/api/people/[^/]+/music-mix/?$")
 
+    /** `/api/people/{id}/claim-requests` and `/api/people/{id}/devices`:
+     *  read by the person's own devices, proven by the key (claim approval). */
+    private val PERSON_CLAIMS = Regex("^/api/people/[^/]+/(claim-requests|devices)/?$")
+
     fun carries(path: String): Boolean {
         val p = path.substringBefore('?')
         if (p in EXACT) return true
         if (MUSIC_MIX.matches(p)) return true
+        if (PERSON_CLAIMS.matches(p)) return true
         return PREFIXES.any { p == it || p.startsWith("$it/") }
     }
 }
@@ -100,12 +115,46 @@ interface DeviceKeyBook {
     /** The device id this phone registers under at [server]. */
     fun deviceIdFor(server: String): String
 
-    /** The key for [server] is lost (`device_key_ok: false`): forget it and
-     *  start over there under a NEW device id, which is returned. The old
-     *  id's private chats stay on the server, for its admins. Other servers
-     *  keep their ids and keys. */
+    /** Forget the key for [server] and start over there under a NEW
+     *  device id, which is returned. ONLY on the person's own "Start fresh
+     *  on this phone" (after a warning), never on its own (core-0131): the
+     *  old id's private chats stay on the server, out of this phone's
+     *  reach. Other servers keep their ids and keys. */
     fun startOverAt(server: String): String
+
+    /** Whether [server] last answered `device_key_ok: false`: this phone
+     *  needs an admin to reconnect it to its chats ([RECONNECT_NEEDED]).
+     *  The id and key are kept meanwhile. */
+    fun reconnectNeededAt(server: String): Boolean
+
+    fun setReconnectNeeded(server: String, needed: Boolean)
+
+    /** Whether the keys could not be READ (the vault failed to open: a
+     *  Keystore hiccup), as opposed to holding none. A `device_key_ok:
+     *  false` then says nothing about a key lost, so no admin note and no
+     *  "Start fresh" follow from it. An implementation may try the read
+     *  again here. */
+    fun deviceKeysUnreadable(): Boolean = false
+
+    /** The registration's `device_key_pending` at [server] (null: none):
+     *  what the note asks for (net/ClaimApproval.kt). Not a secret. */
+    fun setKeyPending(server: String, pending: KeyPending?) {}
+
+    fun keyPendingAt(server: String): KeyPending? = null
+
+    /** The inactive key a `device_key` claim request was handed at
+     *  [server], with that request's id: never sent but on its own calls,
+     *  and the device key only after the yes. Null: none. */
+    fun pendingDeviceKeyFor(server: String): Pair<String, String>? = null
+
+    /** Keep ([key] and [requestId]) or forget (null) the inactive key. True
+     *  once it is on disk. */
+    fun rememberPendingDeviceKey(server: String, key: String?, requestId: String?): Boolean = false
 }
+
+/** What the app says while a server answers `device_key_ok: false`
+ *  (core-0131; the iPhone says the same). */
+const val RECONNECT_NEEDED = "This phone needs an admin to reconnect it to its chats."
 
 /** What a registration answer says about the device key. */
 sealed interface DeviceKeyAnswer {
@@ -138,10 +187,17 @@ fun deviceKeyAnswer(answer: JsonObject): DeviceKeyAnswer {
     }
 }
 
-/** A fresh device id for a phone starting over: `android-` and 12 hex
- *  digits (the server takes 3–64 of `[A-Za-z0-9._:-]`). Longer than the
- *  first id's 4 so it can't land on another phone's row. */
+/** A fresh device id: `android-` and 12 hex digits from SecureRandom (the
+ *  server takes 3–64 of `[A-Za-z0-9._:-]`), for a new install's first id
+ *  ([firstDeviceId]) and for a phone starting over. Long enough that it
+ *  can't land on another phone's row (older installs kept a 4-digit one). */
 fun newDeviceId(random: java.util.Random = java.security.SecureRandom()): String {
     val bytes = ByteArray(6).also { random.nextBytes(it) }
     return "android-" + bytes.joinToString("") { "%02x".format(it) }
 }
+
+/** This install's first device id: the one [saved] from before (an
+ *  existing install keeps its own, whatever its length), else a new one
+ *  like [newDeviceId] (R7-APP-7: no longer 4 hex digits from Random). */
+fun firstDeviceId(saved: String?, random: java.util.Random = java.security.SecureRandom()): String =
+    saved ?: newDeviceId(random)

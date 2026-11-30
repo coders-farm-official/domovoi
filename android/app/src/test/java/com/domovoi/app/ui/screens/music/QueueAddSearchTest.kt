@@ -35,6 +35,11 @@ class QueueAddSearchTest {
     private val web: String = listOf("../../web/static/player.jsx", "../web/static/player.jsx")
         .map(::File).first { it.isFile }.readText()
 
+    /** components.jsx: the shared helpers (queueAddErrorText) player.jsx calls. */
+    private val webComponents: String =
+        listOf("../../web/static/components.jsx", "../web/static/components.jsx")
+            .map(::File).first { it.isFile }.readText()
+
     /** The string literals of `const <name> = [ … ];` in player.jsx. */
     private fun webList(name: String): List<String> {
         val body = Regex("""const $name = \[(.*?)\];""", RegexOption.DOT_MATCHES_ALL).find(web)?.groupValues?.get(1)
@@ -90,13 +95,17 @@ class QueueAddSearchTest {
             queueNothingMatches("{dq}"),
             queueSearchFailed("\${apiErrorText(e)}"),
             queueNothingToAdd("\${label(row)}"),
-            queueAddFailed("\${label(row)}", "\${apiErrorText(e)}"),
             playNextLabel("\${label(row)}"),
             addToQueueLabel("\${label(row)}"),
             QUEUE_SEARCH_LABEL, QUEUE_SEARCHING,
             SAVE_AS_PLAYLIST, SAVE_AS_PLAYLIST_HINT, SAVE_AS_PLAYLIST_NONE, PLAYLIST_NAME_PROMPT,
             saveFailedNote("\${apiErrorText(e)}"),
         )) assertTrue("not on the web: $line", line in web)
+
+        // A failed add without the house's own sentence (components.jsx
+        // queueAddErrorText): never the raw error, the same as the web.
+        assertTrue("Couldn't add \${name}\${where ?" in webComponents)
+        assertEquals("Couldn't add Road trip. Try again.", queueAddFailed("Road trip"))
 
         // The saved note carries the count (Up next P5): the web's line, then ours.
         assertTrue("Saved as \"\${name.trim()}\" (\${n} song\${n === 1 ? '' : 's'})." in web)
@@ -325,7 +334,23 @@ class QueueAddSearchTest {
         answers["/api/music/queue/office/add"] = MockResponse().setResponseCode(403)
             .setBody("""{"detail":"office's queue is blocked for this device"}""")
         val status = adder(r).addFind(QueueTarget.Room("office"), QueueFind.Song(lantern), next = false)
-        assertEquals("Couldn't add Lantern: office's queue is blocked for this device", status)
+        // The house's sentence alone, no "Couldn't add Lantern:" in front.
+        assertEquals("office's queue is blocked for this device", status)
+    }
+
+    @Test fun aTechnicalRefusalIsNotShown() = runBlocking {
+        val r = CastRig().also { rig = it }
+        answers["/api/music/queue/office/add"] = MockResponse().setResponseCode(502)
+            .setBody("""{"detail":"MPD error: No such song"}""")
+        val status = adder(r).addFind(QueueTarget.Room("office"), QueueFind.Song(lantern), next = false)
+        assertEquals("The house couldn't play it there. Try again.", status)
+    }
+
+    @Test fun aRefusalWithNoSentenceKeepsThePlainLine() = runBlocking {
+        val r = CastRig().also { rig = it }
+        answers["/api/music/queue/office/add"] = MockResponse().setResponseCode(500).setBody("oops")
+        val status = adder(r).addFind(QueueTarget.Room("office"), QueueFind.Song(lantern), next = false)
+        assertEquals("Couldn't add Lantern. Try again.", status)
     }
 
     // ── a room's queue routes ────────────────────────────────────────────

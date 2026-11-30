@@ -220,14 +220,34 @@ async def claim_admin(client: AsyncClient, password: str = STRONG_PW) -> str:
     return r.json()["token"]
 
 
+# cookie -> the resume key the same sign-in answer carried (V092): what the
+# dashboard page keeps in its own storage beside the browser's cookie.
+RESUME_KEYS: dict[str, str] = {}
+
+
 def session_cookie(response) -> str:
     """The browser cookie a login / setup answer set: its own secret since
-    V028, NOT the Bearer the body carries."""
+    V028, NOT the Bearer the body carries. Also remembers the answer's
+    resume key under it (:func:`resume_key_for`)."""
     for header in response.headers.get_list("set-cookie"):
         name, _, rest = header.partition("=")
         if name.strip() == COOKIE:
-            return rest.split(";", 1)[0]
+            cookie = rest.split(";", 1)[0]
+            try:
+                key = response.json().get("resume_key")
+            except Exception:  # noqa: BLE001 — not a JSON answer
+                key = None
+            if key:
+                RESUME_KEYS[cookie] = key
+            return cookie
     raise AssertionError(f"no {COOKIE} cookie in {response.headers!r}")
+
+
+def resume_key_for(cookie: str | None) -> dict[str, str]:
+    """The ``X-Domovoi-Resume-Key`` header the dashboard page would send
+    with this cookie's resume, or nothing when the sign-in gave none."""
+    key = RESUME_KEYS.get(cookie or "")
+    return {admin_auth.RESUME_KEY_HEADER: key} if key else {}
 
 
 async def claim_admin_with_cookie(

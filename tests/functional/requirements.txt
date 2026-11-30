@@ -1,0 +1,21 @@
+# Python packages the functional test tools use beyond the standard library.
+#
+# Required, and already Domovoi's own dependencies (pip install -e . covers them):
+#   asyncpg     ft.py, vt.py: the throwaway Postgres            (Apache-2.0)
+#   websockets  ft.py room, vt.py speak/listen (via uvicorn[standard])  (BSD-3-Clause)
+#   openpyxl    fixtures: the sample .xlsx (skipped when missing)       (MIT)
+#
+# vt.py tts (and rs.py say, which calls it) render speech with the repo's own
+# Piper engine, which needs the real-clients extra: pip install -e ".[real-clients]"
+# (onnxruntime and numpy: MIT, BSD-3-Clause).
+#
+# Optional:
+#   faster-whisper  rs.py heard --transcribe  (MIT). Install it the way Domovoi
+#   does, without its declared PyAV dependency (which bundles LGPL libraries):
+#       pip install --no-deps -r requirements-no-deps.in
+#   rs.py prints "(faster-whisper not installed)" without it.
+#
+# Not Python packages, needed on PATH: docker (ft.py, vt.py), ffmpeg and
+# ffprobe (fixtures, vt.py tts), and for at.py the Android SDK (adb, emulator).
+#
+# Nothing to install from this file today; it lists what the tools need.

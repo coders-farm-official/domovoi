@@ -127,6 +127,13 @@ const Auth = (() => {
 
   const DEVICE_TOKEN_HEADER = 'X-Device-Token';
   const DEVICE_TOKEN_KEY = 'domovoi-device-token';
+  // The resume key (security review R7F-ROUTES-1): a second secret the
+  // sign-in answer carries, which POST /api/auth/resume needs beside the
+  // cookie. The browser sends the cookie to every port of this host; it
+  // keeps localStorage per origin, port included, so another service on
+  // this box never reads the key. Not the Bearer: alone it unlocks nothing.
+  const RESUME_KEY_HEADER = 'X-Domovoi-Resume-Key';
+  const RESUME_KEY_STORE = 'domovoi-resume-key';
 
   // What gets STORED: the token exactly as it was given, with the outer
   // whitespace trimmed and nothing else. An admin may set the household
@@ -159,6 +166,18 @@ const Auth = (() => {
   // server — they are different households with different tokens.
   const perServer = (key) => (base() ? `${key}@${base()}` : key);
   const deviceTokenKey = () => perServer(DEVICE_TOKEN_KEY);
+  const readResumeKey = () => {
+    try { return localStorage.getItem(perServer(RESUME_KEY_STORE)) || null; } catch { return null; }
+  };
+  const writeResumeKey = (value) => {
+    try {
+      if (value) localStorage.setItem(perServer(RESUME_KEY_STORE), value);
+      else localStorage.removeItem(perServer(RESUME_KEY_STORE));
+    } catch { /* no storage: a reload asks for the password */ }
+  };
+  // The key THIS tab's sign-in got, so its sign-out removes only that one
+  // (another tab may have signed in since and stored its own).
+  let ownResumeKey = null;
   // A token held for this page only, never written to storage: the phone
   // app hands its token to the document editor's page (doc_page.jsx) this
   // way, so nothing stays in the WebView after it closes, and a page served
@@ -283,7 +302,15 @@ const Auth = (() => {
   // "Failed to fetch", "NetworkError when attempting to fetch resource" —
   // which read as "your password failed". It is re-thrown as `unreachable`
   // so the login modal can say what actually happened.
-  const post = async (path, body) => {
+  //
+  // A sign-in names this browser (V090, owner decision 2026-11-30): the
+  // session is bound to it, and a change of whose this browser is ends it
+  // on the server. The id data.js's DeviceIdentity keeps; null before it
+  // made one (the server then reads the registration cookie, if any).
+  const signInDeviceId = () => {
+    try { return localStorage.getItem('domovoi-client-id') || null; } catch { return null; }
+  };
+  const post = async (path, body, extraHeaders) => {
     if (!trusted()) {
       const err = new Error('this server has not been trusted yet — pick it in the server switcher first');
       err.status = 0;
@@ -294,7 +321,8 @@ const Auth = (() => {
     try {
       r = await fetch(`${base()}${path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest',
+                   ...(extraHeaders || {}) },
         credentials: 'include', // receive/carry the GET-state cookie
         body: JSON.stringify(body || {}),
       });
@@ -468,8 +496,10 @@ const Auth = (() => {
     resuming = (async () => {
       let data = null;
       try {
-        // post(): the cookie rides along, with the preflight-forcing header.
-        data = await post('/api/auth/resume', {});
+        // post(): the cookie rides along, with the preflight-forcing header,
+        // and the key only this origin's storage holds (R7F-ROUTES-1).
+        const key = readResumeKey();
+        data = await post('/api/auth/resume', {}, key ? { [RESUME_KEY_HEADER]: key } : null);
       } catch (e) {
         // Unreachable: the window stays and nothing else changes, so the
         // next action tries again. Any answer that is not a yes closes it.
@@ -484,6 +514,8 @@ const Auth = (() => {
         return false;
       }
       token = data.token;
+      // The key that resumed it is this tab's sign-in's key now.
+      ownResumeKey = readResumeKey();
       signOutError = null;
       signedOutReason = null;
       status = Object.assign({}, status, { setup_complete: true, authenticated: true });
@@ -556,6 +588,10 @@ const Auth = (() => {
   // (a new opening, modalSeq) is a new prompt and is left alone.
   const signedIn = async (newToken, data) => {
     token = newToken;
+    // The sign-in's resume key: what lets a reload of this browser take
+    // it back. An older server sends none, and nothing is stored.
+    ownResumeKey = (data && typeof data.resume_key === 'string' && data.resume_key) || null;
+    writeResumeKey(ownResumeKey);
     status = { setup_complete: true, authenticated: true };
     // The answer says when a reload stops being signed in (the window
     // starts now). An older server says nothing, and nothing is assumed.
@@ -934,7 +970,7 @@ const Auth = (() => {
 
     async setup(setupCode, password) {
       const data = await post('/api/auth/setup', {
-        setup_code: setupCode, password,
+        setup_code: setupCode, password, device_id: signInDeviceId(),
       });
       // Setup ROTATES the household token: whatever this browser held
       // from the pre-setup window is stale now. signedIn fetches the
@@ -944,9 +980,14 @@ const Auth = (() => {
     },
 
     async login(password, label) {
+      // A paired browser says so (its household token, when the server
+      // still takes it): the sign-in is then held by this address's own
+      // wait only, never by the house-wide failed-login ceiling another
+      // LAN host can trip (security review round 7, R7-ROUTE-12).
+      const paired = usableDeviceToken();
       const data = await post('/api/auth/login', {
-        password, label: label || 'dashboard',
-      });
+        password, label: label || 'dashboard', device_id: signInDeviceId(),
+      }, paired ? { [DEVICE_TOKEN_HEADER]: paired } : null);
       // An admin login pairs the browser without a prompt (autoPair).
       await signedIn(sessionToken(data), data);
       return data;
@@ -997,6 +1038,8 @@ const Auth = (() => {
       signOutError = null;
       token = null;
       signedOutReason = null;
+      if (ownResumeKey && readResumeKey() === ownResumeKey) writeResumeKey(null);
+      ownResumeKey = null;
       if (status) status.authenticated = false;
       // The session is gone server-side and its cookie with it: nothing
       // left to resume, and no hour left to count.

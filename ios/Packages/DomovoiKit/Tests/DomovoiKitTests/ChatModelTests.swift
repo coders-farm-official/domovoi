@@ -750,25 +750,100 @@ final class ChatModelTests: XCTestCase {
         XCTAssertNil(model.openThread, "and no thread was left behind")
     }
 
-    /// The house's AI switch: no composer at all, and the screen says why.
-    func testTheComposerIsNotOfferedWhenTheHousesAiIsOff() async {
+    /// The house's AI switch (1.5.0, core-0100/0103): the composer stays,
+    /// because typed chat still runs house commands, and the screen says AI
+    /// is off at the top; only the model-only controls go.
+    func testWithTheHousesAiOffTheComposerStaysAndTheNoticeIsShown() async {
         let (model, _, _) = rig()
         model.start()
         await settleUntil({ !model.rows.isEmpty })
         guard let row = model.rows.first else { return XCTFail("no rows") }
         model.open(row)
+        await settleUntil({ model.transcript.messages.count == 2 })
         XCTAssertTrue(model.composerOffered, "absent means on")
-        XCTAssertNil(model.aiOffNote)
+        XCTAssertNil(model.aiOffNotice)
+        XCTAssertTrue(model.modelControlsOffered)
         model.capabilitiesChanged(Capabilities(features: ["ai": false]))
-        XCTAssertFalse(model.composerOffered)
-        XCTAssertFalse(model.canSend)
-        XCTAssertFalse(model.send("anything"), "and a send that cannot work does not go out")
-        XCTAssertEqual(
-            ShellStrings.unavailableNote(label: ChatStrings.title, isChat: true, aiEnabled: false).title,
-            model.aiOffNote?.title
-        )
+        XCTAssertTrue(model.composerOffered, "the box stays: house commands still work")
+        XCTAssertTrue(model.canSend)
+        XCTAssertEqual(model.aiOffNotice, ChatStrings.aiOffNotice)
+        XCTAssertFalse(model.modelControlsOffered, "no picture, video or internet switch")
         model.capabilitiesChanged(Capabilities(features: [:]))
-        XCTAssertTrue(model.composerOffered, "a manifest with no switch is not a switch turned off")
+        XCTAssertNil(model.aiOffNotice, "a manifest with no switch is not a switch turned off")
+    }
+
+    /// `ai_off` / `ai_off_notice` on the reads (core-0103) are the notice.
+    func testTheReadsSayWhetherAiIsOff() async {
+        let (model, house, _) = rig()
+        let notice = "AI is off on this house, so I can only do house commands, like timers, music and announcements."
+        house.transcript.set("""
+        {"messages":[{"id":10,"role":"assistant","content":"\(notice)\\n\\nTimer set.","stats":{"ai_off_notice":true}}],
+         "ai_off":true,"ai_off_notice":"\(notice)"}
+        """)
+        model.start()
+        await settleUntil({ !model.rows.isEmpty })
+        guard let row = model.rows.first else { return XCTFail("no rows") }
+        model.open(row)
+        await settleUntil({ model.transcript.messages.count == 1 })
+        XCTAssertEqual(model.aiOffNotice, notice)
+        XCTAssertEqual(model.transcript.messages.first?.content, notice + "\n\nTimer set.",
+                       "the first reply is shown as it is: the line isn't added again")
+        XCTAssertEqual(model.transcript.messages.first?.stats?.aiOffNotice, true)
+        let list = try? DomovoiClient.decode(Data(#"{"threads":[],"ai_off":false,"ai_off_notice":null}"#.utf8),
+                                             as: ChatThreadList.self)
+        XCTAssertEqual(list?.aiOff, false)
+        XCTAssertNil(list?.aiOffNotice)
+    }
+
+    /// A send refused with 409 + `X-Domovoi-Refusal: ai-off`: the house's
+    /// sentence is the reply, the box stays, and a new chat made for the
+    /// message (deleted at the house) leaves no ghost here.
+    func testAnAiOffRefusalIsTheReplyAndLeavesNoGhostThread() async {
+        let (model, house, _) = rig()
+        model.start()
+        await settleUntil({ model.threads.data != nil })
+        house.streamStatus.set(409)
+        house.streamRefusal.set("ai-off")
+        model.startNewChat()
+        XCTAssertTrue(model.send("what's the capital of peru?"))
+        await settleUntil({ !model.sending }, "the refused send")
+        XCTAssertEqual(model.transcript.messages.map(\.content),
+                       ["what's the capital of peru?", "AI features are turned off for this home"],
+                       "the house's own sentence, as the reply")
+        XCTAssertNil(model.transcript.messages.last?.error, "words, not an error")
+        XCTAssertNil(model.openThread, "the chat made for it is gone at the house")
+        XCTAssertTrue(model.newChat)
+        XCTAssertNotNil(model.aiOffNotice)
+        XCTAssertTrue(model.canSend, "the box stays usable")
+    }
+
+    /// Yes / No under a reply that asks (core-0104), only while it is the
+    /// newest message; each sends its word.
+    func testYesNoButtonsUnderAQuestionWhileItIsTheNewest() async {
+        let (model, house, _) = rig()
+        house.transcript.set("""
+        {"messages":[
+          {"id":10,"role":"user","content":"announce dinner"},
+          {"id":11,"role":"assistant","content":"Should I announce it in every room? Say yes or no.","stats":{"yes_no":true,"expect_followup":true}}
+        ]}
+        """)
+        model.start()
+        await settleUntil({ !model.rows.isEmpty })
+        guard let row = model.rows.first else { return XCTFail("no rows") }
+        model.open(row)
+        await settleUntil({ model.transcript.messages.count == 2 })
+        let question = model.transcript.messages[1]
+        XCTAssertTrue(model.offersYesNo(question))
+        XCTAssertFalse(model.offersYesNo(model.transcript.messages[0]), "not under the person's own words")
+        house.seen.set([])
+        XCTAssertTrue(model.answerYesNo(true))
+        XCTAssertFalse(model.offersYesNo(question), "answered: a newer message exists")
+        await settleUntil({ !model.sending })
+        let body = StubURLProtocol.recorded.last { $0.url?.path.hasSuffix("/messages") == true && $0.httpMethod == "POST" }?.httpBody ?? Data()
+        let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        XCTAssertEqual(sent["content"] as? String, "yes")
+        let plain = ChatLiveMessage(role: "assistant", content: "ok", stats: ChatStats())
+        XCTAssertFalse(model.offersYesNo(plain))
     }
 
     // MARK: - try again
@@ -1323,8 +1398,8 @@ final class ChatModelTests: XCTestCase {
         model.open(thread: 7, title: "lentil soup")
         await settleUntil({ model.toast != nil }, "the failed read")
         XCTAssertTrue(
-            model.toast?.hasPrefix("open chat failed") == true,
-            "the verb is the read's: \(model.toast ?? "nil")"
+            model.toast == "the thread is being rebuilt",
+            "the house's sentence alone (core-0090): \(model.toast ?? "nil")"
         )
         XCTAssertFalse(
             model.toast?.hasPrefix("send failed") == true,

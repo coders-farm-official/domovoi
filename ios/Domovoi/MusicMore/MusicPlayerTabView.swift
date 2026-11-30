@@ -49,7 +49,8 @@ struct MusicPlayerTabView: View {
     /// a library id to look one up by.
     let lyrics: MusicRoomLyricsModel?
 
-    /// The rooms the **server** reported, for the cast menu.
+    /// The rooms the **server** reported, for "Play on…": empty while the
+    /// house isn't answering (``MusicPlayOn/rooms(_:failed:)``).
     let rooms: [String]
 
     /// The panel tab picked **for one song** — its key
@@ -70,6 +71,8 @@ struct MusicPlayerTabView: View {
                 head
                 if player.maySeek { seek }
                 transport
+                // "Play on…" by the transport, labelled (core-0087/0088).
+                MusicPlayOnButton(player: player, rooms: rooms)
                 if player.maySetSpeed { speeds }
                 sleep
                 if !player.chapters.isEmpty { chapters }
@@ -244,7 +247,9 @@ struct MusicPlayerTabView: View {
 
     // MARK: - the transport
 
-    /// Previous, play-or-pause, next, stop, cast.
+    /// Previous, play-or-pause, next, stop. Where the queue plays is the
+    /// labelled "Play on…" under it (``MusicPlayOnButton``), not an icon at
+    /// the end of this row (the owner couldn't find that one).
     ///
     /// The row **wraps** at an accessibility text size rather than squeezing,
     /// as every other control row in this app does.
@@ -284,37 +289,6 @@ struct MusicPlayerTabView: View {
         // (``MusicLocalQueueModel/stopGroup``).
         control("stop.fill", groupStopLabel(player.stopGroup, plain: MusicTransportAction.stop.label)) {
             player.engine?.stop()
-        }
-        castControl
-    }
-
-    /// Cast to a room, or come back from one.
-    ///
-    /// Drawn only when ``MusicLocalQueueModel/mayCast`` — a menu over a queue
-    /// nothing in which can play in a room is the control Android shipped
-    /// before 2026-09-30, "casting to office" over a silent room.
-    @ViewBuilder
-    private var castControl: some View {
-        if player.isRemote {
-            control("iphone", MusicMoreStrings.cast) {
-                Task { @MainActor in
-                    guard let engine = player.engine else { return }
-                    _ = await engine.playHere()
-                }
-            }
-        } else if player.mayCast, !rooms.isEmpty {
-            Menu {
-                ForEach(rooms, id: \.self) { room in
-                    Button(MusicStrings.playIn(room: room)) { player.cast(to: room) }
-                }
-            } label: {
-                Image(systemName: "airplayaudio")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.brandInk)
-            .accessibilityLabel(MusicMoreStrings.cast)
         }
     }
 

@@ -80,7 +80,7 @@ HEADROOM = 512 * 1024 * 1024
 #: Ubuntu packages apply-update.sh installs when a box lacks them
 #: (ADDED_PACKAGES there; a test holds the two together): when one is
 #: missing, the kit's Ubuntu packages are sent too.
-ADDED_PACKAGES = ("xorriso", "tesseract-ocr", "tesseract-ocr-eng", "dosfstools", "mtools")
+ADDED_PACKAGES = ("xorriso", "tesseract-ocr", "tesseract-ocr-eng", "dosfstools", "mtools", "openssh-client")
 #: The update unit's request file: one line, ``commit=<40 hex>``.
 REQUEST = "request"
 
@@ -310,7 +310,9 @@ def _rooms_file(kind: str, path: str) -> bool:
     (apply-update.sh, offline_rooms)."""
     from domovoi import kit_rooms
 
-    return (kind == "rooms" and path.startswith("rooms/")) or (
+    # Only what kit_rooms takes (server_copy): an older kit's Pi OS debs,
+    # which it refuses, aren't sent at all.
+    return (kind == "rooms" and path.startswith("rooms/") and kit_rooms.server_copy(path) is not None) or (
         path.startswith("wake/") and path[len("wake/"):] in kit_rooms.OWW_ON_KIT)
 
 
@@ -348,11 +350,8 @@ def plan_need(doc: dict[str, Any], target: tuple[str, str, str]) -> list[dict[st
             why = "rooms"
         if why:
             picked.append((first.get(path, 3), path, {"entry": entry, "why": why}))
-    # The Windows room Setup is held to the release's SHA256SUMS on the stick.
-    if any(p == f"rooms/{kit_rooms.SETUP_ASSET}" for _o, p, _i in picked):
-        for _comp, entry in _logical_entries(doc):
-            if entry["path"] == "release/SHA256SUMS":
-                picked.append((3, entry["path"], {"entry": entry, "why": "rooms"}))
+    # The Windows room Setup is held to the release's signed manifest
+    # (kit_rooms), which is always sent first.
     picked.sort(key=lambda t: (t[0], t[1]))
     need = []
     for _o, _p, item in picked:
@@ -622,6 +621,65 @@ def _git(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
                        timeout=timeout, env=env)
 
 
+#: Why a kit update was undone after its fast-forward: the release's signed
+#: manifest couldn't be handed to root, which would then refuse every
+#: restart of that commit, and a second try from the same kit would be
+#: refused as "not newer" (security review R7F-KIT-2). So the checkout goes
+#: back and the same kit can be tried again.
+KIT_HANDOFF_FAILED_REFUSAL = (
+    "The release's signature couldn't be recorded for the update service, so nothing was changed. "
+    "Check the server's disk, then try this kit again"
+)
+
+
+def _move_back(head: str, commit: str) -> bool:
+    """Blocking. Put the checkout back at ``head`` after a fast-forward to
+    ``commit`` whose release couldn't be handed to root. ``reset --keep``:
+    HEAD and the tree move back, and a local change is never thrown away
+    (it refuses instead). True when HEAD is ``head`` afterwards."""
+    from domovoi import git_version
+
+    with git_version._checkout_lock():
+        if git_version._full_sha("HEAD") != commit:
+            return git_version._full_sha("HEAD") == head
+        r = _git("reset", "--keep", head)
+        if r.returncode != 0:
+            log.error("kit update: couldn't move the checkout back to %s: %s", head[:12],
+                      (r.stderr or "").strip()[-200:])
+        return git_version._full_sha("HEAD") == head
+
+
+def _stage_release_for_root(commit: str) -> list[str]:
+    """The kit's signed release manifest naming ``commit`` (already checked
+    by prepare_apply, _release_problem) and its signature, written as blobs
+    for the update unit's verifier as an online pull leaves them (stable =
+    signed releases only, R7-SUPPLY-3: root refuses a stable HEAD no signed
+    manifest names; git_version.stage_release_manifest). Returns the blob
+    shas, for git_version.publish_release_manifest once the fast-forward
+    worked (a failed kit update must not take the slot from a release
+    waiting for its restart). With none here, ``[]``: nothing is left and
+    root refuses that update on stable, which is the safe side. Raises
+    :class:`Refusal` when one is here but can't be written."""
+    from domovoi import git_version
+
+    for spec in fmt.RELEASE_MANIFESTS.values():
+        m = files_dir() / spec["manifest"]
+        try:
+            manifest = m.read_bytes()
+            sig = m.with_name(m.name + ".sig").read_bytes()
+            named = json.loads(manifest.decode("utf-8")).get("commit")
+        except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+            continue
+        if named != commit:
+            continue
+        shas, problem = git_version.stage_release_manifest(manifest, sig)
+        if problem:
+            raise Refusal("checkout", f"The kit's signed release couldn't be handed to the update service: {problem}")
+        return shas
+    log.warning("kit update: no signed release manifest for %s to hand to the update service", commit[:12])
+    return []
+
+
 def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
     """Fetch the kit's release out of ``bundle`` into the checkout and
     fast-forward to it, by the rules a pull follows (git_version.pull):
@@ -661,16 +719,35 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
         elif old != commit and not git_version._ancestor(commit, old):
             raise Refusal("checkout", f"This server has seen another origin/{channel} that {tag} is not "
                                       "on, so it can't update from this kit.")
+        staged = _stage_release_for_root(commit)
+        notice = None
         baseline = git_version._rollback_baseline()
         proc, _notice = git_version._fast_forward(commit)
         if proc.returncode != 0:
             raise Refusal("checkout", "The checkout couldn't be moved to the kit's release: "
                                       + git_version._git_failure(proc, "git merge failed"))
+        if staged:
+            problem = git_version.publish_release_manifest(staged)
+            if problem:
+                # Rare (a git error in this checkout's own .git). Root would
+                # refuse every restart of this commit, and the same kit would
+                # then be refused as not newer, leaving an offline house with
+                # no way on (R7F-KIT-2). So the checkout goes back to where
+                # it was and the kit can be tried again.
+                log.error("kit update: %s was checked out, but its signed release couldn't be handed "
+                          "to the update service (%s); moving the checkout back", commit[:12], problem)
+                git_version.invalidate_sha_cache()
+                if _move_back(head, commit):
+                    raise Refusal("checkout", KIT_HANDOFF_FAILED_REFUSAL)
+                raise Refusal("checkout", "The release's signature couldn't be recorded for the update "
+                                          "service, and the checkout couldn't be moved back either; the "
+                                          "restart will be refused. Check the server's disk, then press "
+                                          "Pull in About & updates while the server is online")
         git_version.invalidate_sha_cache()
         git_version.invalidate_signature_cache()
         if baseline:
             git_version._write_prev_sha(baseline)
-        return {"prev_sha": baseline, "signature": signature}
+        return {"prev_sha": baseline, "signature": signature, "notice": notice}
     except git_version._CheckoutBusy:
         raise Refusal("busy", "A restart or update is under way. Try again once it has finished.") from None
     finally:
@@ -719,7 +796,7 @@ def prepare_apply(sid: str) -> dict[str, Any]:
         tmp.write_bytes(f"commit={state['commit']}\n".encode("ascii"))
         os.chmod(tmp, 0o644)
         os.replace(tmp, req)
-        state.update(state="applying", error=None, applied_at=int(time.time()),
+        state.update(state="applying", error=moved.get("notice"), applied_at=int(time.time()),
                      prev_sha=moved.get("prev_sha"))
         _save(state)
         return _public(state)

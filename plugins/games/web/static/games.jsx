@@ -179,9 +179,44 @@ const liveUrl = (token) => {
   return `${secure ? 'wss' : 'ws'}://${h}:${CORE_PORT}/v1/plugins/games/live${q}`;
 };
 
+/* The hub sends each big picture once per connection and then
+ * {"$pic": id} in its place (hub.Hub._out): keep what arrived, fill the
+ * references back in before a game sees its view. */
+const PICS_KEEP = 128;
+function fillPictures(cache, pics, view) {
+  if (pics && typeof pics === 'object') {
+    Object.keys(pics).forEach((id) => {
+      if (typeof pics[id] === 'string') { cache.delete(id); cache.set(id, pics[id]); }
+    });
+  }
+  const used = new Set();
+  const fill = (v, depth) => {
+    if (depth > 12 || v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map((x) => fill(x, depth + 1));
+    const keys = Object.keys(v);
+    if (keys.length === 1 && keys[0] === '$pic' && typeof v.$pic === 'string') {
+      used.add(v.$pic);
+      const url = cache.get(v.$pic);
+      if (url !== undefined) { cache.delete(v.$pic); cache.set(v.$pic, url); }
+      return url || '';
+    }
+    const out = {};
+    keys.forEach((k) => { out[k] = fill(v[k], depth + 1); });
+    return out;
+  };
+  const filled = fill(view, 0);
+  // Trim only after filling, and never a picture this view shows.
+  for (const id of Array.from(cache.keys())) {
+    if (cache.size <= PICS_KEEP) break;
+    if (!used.has(id)) cache.delete(id);
+  }
+  return filled;
+}
+
 function useHub(profile, onTaken) {
   const [state, setState] = React.useState({ status: 'idle', games: [], rooms: [], room: null, view: null, error: null });
   const wsRef = React.useRef(null);
+  const picsRef = React.useRef(new Map());     // pictures this page was sent, by id
   const token = deviceToken();
 
   React.useEffect(() => {
@@ -199,6 +234,7 @@ function useHub(profile, onTaken) {
       };
       ws.onmessage = (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.t === 'view') m = { ...m, view: fillPictures(picsRef.current, m.pics, m.view) };
         if (m.t === 'error' && m.code === 'profile_taken' && onTaken) { onTaken(profile.id); return; }
         setState((s) => {
           switch (m.t) {
@@ -287,8 +323,12 @@ const buildInfo = {};
 const fetchBuild = (base) => buildInfo[base] || (buildInfo[base] = fetch(`${base}/build.json`, { cache: 'no-store' })
   .then((r) => (r.ok ? r.json() : null)).catch(() => null));
 
+let unityCanvasSeq = 0;
 function UnityHost({ base, onMessage, onInstance, aspect = '16 / 10' }) {
   const canvasRef = React.useRef(null);
+  // Unity 2022.3's WebGL runtime binds its input to "#" + canvas.id: an
+  // empty id is "'#' is not a valid selector" and the build never runs.
+  const canvasId = React.useMemo(() => `domovoi-unity-${++unityCanvasSeq}`, []);
   const handler = React.useRef(onMessage);
   handler.current = onMessage;
   const [progress, setProgress] = React.useState(0);
@@ -316,7 +356,7 @@ function UnityHost({ base, onMessage, onInstance, aspect = '16 / 10' }) {
   }, [base]);
   return (
     <div style={{ position: 'relative', width: '100%', aspectRatio: aspect, background: '#000', borderRadius: 10, overflow: 'hidden' }}>
-      <canvas ref={canvasRef} tabIndex={-1} style={{ width: '100%', height: '100%', display: 'block' }} />
+      <canvas ref={canvasRef} id={canvasId} tabIndex={-1} style={{ width: '100%', height: '100%', display: 'block' }} />
       {(progress < 1 || error) && (
         <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#fff', fontSize: 13 }}>
           {error ? `could not start: ${error}` : `loading ${Math.round(progress * 100)}%`}
@@ -600,6 +640,24 @@ function Lobby({ hub }) {
   );
 }
 
+/* One game's page failing (a bug, or a view it can't draw) shows a small
+ * note in its place instead of taking the whole Play page down. */
+class GameBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(err) { try { console.error('games: a game page failed', err); } catch (_) { /* nothing */ } }
+  componentDidUpdate(prev) { if (prev.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false }); }
+  render() {
+    if (this.state.failed) {
+      return <Card padded><Row style={{ justifyContent: 'space-between' }}>
+        <div style={{ color: 'var(--fg-muted)' }}>This game couldn't be shown.</div>
+        <Button onClick={() => this.setState({ failed: false })}>try again</Button>
+      </Row></Card>;
+    }
+    return this.props.children;
+  }
+}
+
 function RoomView({ hub }) {
   const { room, view, you } = hub;
   const me = room.me || you;          // at a friend's table the host names us its own way
@@ -664,7 +722,9 @@ function RoomView({ hub }) {
         )}
       </Card>
       {view && (Game
-        ? <Game view={view} act={act} room={room} me={me} players={room.players} />
+        ? <GameBoundary resetKey={`${room.where || room.code}:${g.id}`}>
+            <Game view={view} act={act} room={room} me={me} players={room.players} />
+          </GameBoundary>
         : <Card title="game" padded><pre style={{ whiteSpace: 'pre-wrap', fontSize: 11 }}>{JSON.stringify(view, null, 2)}</pre></Card>)}
     </div>
   );

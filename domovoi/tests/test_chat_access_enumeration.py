@@ -167,6 +167,16 @@ SQL_ALLOWED: dict[str, tuple[str, str]] = {
     "web/backend/api/chat_videos.py::thread_videos": (HELPER, "the checked thread's videos"),
     "web/backend/realtime.py::_snapshot_chat": (DIGEST, "an opaque digest: no count, time or id"),
     "web/backend/realtime.py::_snapshot_help_deliveries": (DIGEST, "ids and times, never a title"),
+    # Claim approval (1.5.0): whether an id owns chats decides if its first
+    # device key needs a yes (R7-CHAT-1); a yes/no, no content leaves.
+    "web/backend/api/claim_requests.py::_owns_chats": (AGGREGATE, "does an id own a chat: yes or no"),
+    # A device that was nobody's taking a person keeps the chats it made
+    # meanwhile (owner_person_id NULL -> the person); nothing is read out.
+    "web/backend/api/devices.py::adopt_ownerless_chats": (WORKER, "tags its own ownerless chats with its new person"),
+    # The admin's "move earlier chats to this device": counts and owner ids
+    # for the admin's pick, and the move itself (admin tier at the gate).
+    "web/backend/api/device_moves.py::counts": (ADMIN, "counts of what would move, no content"),
+    "web/backend/api/device_moves.py::earlier_ids": (ADMIN, "ids owning chats, counts and newest times"),
 }
 
 #: Helpers that do the chat_access check themselves; a GATED route that

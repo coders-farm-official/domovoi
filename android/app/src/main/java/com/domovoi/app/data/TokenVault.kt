@@ -68,18 +68,27 @@ class TokenVault(
     /** The tokens, by server. Empty — and said so — when there is nothing,
      *  or when what is there cannot be opened (a key the phone lost, a
      *  corrupt file): the phone then asks to pair again. */
-    fun read(): Map<String, String> {
+    fun read(): Map<String, String> = readOrNull() ?: emptyMap()
+
+    /** [read], but null when a record is there and could not be read (an
+     *  unknown format, or the sealer failed to open it), where [read] says
+     *  empty: "none held" and "couldn't tell" are not the same answer. */
+    /** A record is there in a format this app doesn't know: no later read
+     *  will ever open it. */
+    fun unknownFormat(): Boolean = store.load()?.let { !it.startsWith(PREFIX) } == true
+
+    fun readOrNull(): Map<String, String>? {
         val raw = store.load() ?: return emptyMap()
         if (!raw.startsWith(PREFIX)) {
             log("token vault: unknown format; starting empty")
-            return emptyMap()
+            return null
         }
         return try {
             val plain = sealer.open(Base64.getDecoder().decode(raw.removePrefix(PREFIX)))
             ServerCredentials.decodeTokens(String(plain, Charsets.UTF_8))
         } catch (e: Exception) {
             log("token vault: could not open the sealed tokens (${e.javaClass.simpleName}); starting empty")
-            emptyMap()
+            null
         }
     }
 

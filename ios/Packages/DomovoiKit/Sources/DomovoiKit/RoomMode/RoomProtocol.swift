@@ -1,5 +1,16 @@
 import Foundation
 
+/// What kind of device a room-mode phone is, as its hello says
+/// (`form_factor`, 1.5.0): an iPad is a `tablet`, anything else a `phone`.
+public enum RoomFormFactor: String, Equatable, Sendable {
+    case phone
+    case tablet
+
+    /// From UIKit's idiom, as a flag so this folder needs no UIKit:
+    /// `UIDevice.current.userInterfaceIdiom == .pad` is a tablet.
+    public init(isPad: Bool) { self = isPad ? .tablet : .phone }
+}
+
 /// The room phone's side of the satellite protocol on `/v1/stream/{room}`
 /// (docs/uml/satellite-protocol.md; the core's contract comment at the top of
 /// domovoi/streaming.py) — `roommode/RoomProtocol.kt`. Frames only, no I/O:
@@ -60,6 +71,11 @@ public enum RoomProtocol {
     /// `in=` asked to join, sent only until the phone is approved
     /// (``RoomKeeping/requestedRoom``); it pre-selects the approval card's
     /// room, and a value that is not a room id is left out.
+    ///
+    /// 1.5.0: `formFactor` is what kind of device this is, `phone` or
+    /// `tablet` (``RoomFormFactor``), sent as the top-level `form_factor`
+    /// beside `board` so the server can pick the room card's icon. Additive:
+    /// left out when nil, and a server that doesn't know it ignores it.
     public static func hello(
         roomID: String,
         wakeWord: String,
@@ -69,7 +85,8 @@ public enum RoomProtocol {
         micEnabled: Bool = true,
         wakeWords: [String] = [],
         wakeWordsMax: Int? = nil,
-        requestedRoom: String? = nil
+        requestedRoom: String? = nil,
+        formFactor: RoomFormFactor? = nil
     ) -> Frame {
         var f: Frame = [
             "type": .string("hello"),
@@ -90,6 +107,7 @@ public enum RoomProtocol {
         if !words.isEmpty { f["wake_words"] = .array(words.map { .string($0) }) }
         if let wakeWordsMax { f["wake_words_max"] = .int(Int64(min(max(wakeWordsMax, 1), RoomWakeWords.maxPerRoom))) }
         if let requestedRoom, RoomEnrolmentParser.isRoomID(requestedRoom) { f["requested_room"] = .string(requestedRoom) }
+        if let formFactor { f["form_factor"] = .string(formFactor.rawValue) }
         return f
     }
 

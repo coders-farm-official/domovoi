@@ -281,6 +281,14 @@ public final class AdminDeletesModel {
         }
     }
 
+    /// Admin lapsed from signed in (to kept, or out): the block lists go
+    /// (R7-APP3-8). The next load reads them again.
+    public func forget() {
+        queueBlocks = nil
+        filesBlocks = nil
+        problem = nil
+    }
+
     public func lift(queue: Bool, _ b: DeviceBlock) async -> String {
         let id = b.id
         switch await run("remove", { api, h, srv in try await api.lift(queue: queue, id: id, headers: h, onlyTo: srv) }) {

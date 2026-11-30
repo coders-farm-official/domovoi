@@ -133,4 +133,43 @@ class ListenLogTest {
         l.stopped()
         assertTrue(o.all().isEmpty())
     }
+
+    @Test fun aForgottenServersWaitingListensGoAndOthersStay() {
+        // R7-APP-6: Prefs.forgetServer's hook (AppContainer) calls this.
+        val o = outbox()
+        fun row(id: String, at: String) = OutboxRow(
+            id = id, server = at, trackId = 812, deviceId = "android-1a2b",
+            startedAt = "2026-11-12T18:03:11Z", playedSec = 20, durationSec = 200, outcome = "skipped",
+        )
+        o.add(row("a", server))
+        o.add(row("b", "http://10.0.0.6:6369"))
+        o.add(row("c", server))
+        val l = log(o)
+        l.forgetServer("  $server/ ")
+        assertEquals("the address as saved, any spelling of it", listOf("b"), o.all().map { it.id })
+        l.forgetServer("")
+        assertEquals(listOf("b"), o.all().map { it.id })
+    }
+
+    @Test fun beforeAnOwnerChangeTheOpenListenIsClosedAsItStandsAndKept() = runBlocking {
+        // Item 7: the song playing goes up as the old owner's, made before
+        // the change (the pick it has now), and closes only once.
+        val o = outbox()
+        val l = log(o)
+        pick = "7"
+        l.transition(song, natural = false, local = true, playing = true)
+        mono += 30_000
+        val row = l.closeOpen()!!
+        assertEquals(7L, row.listenerPersonId)
+        assertEquals(30, row.playedSec)
+        assertTrue("written only when kept", o.all().isEmpty())
+        l.keepAndSend(row)
+        assertEquals(listOf(row.id), o.all().map { it.id })
+        // The player's own stop after it finds nothing open.
+        l.stopped()
+        assertEquals(1, o.all().size)
+        assertNull(l.closeOpen())
+        l.keepAndSend(null)
+        assertEquals(1, o.all().size)
+    }
 }

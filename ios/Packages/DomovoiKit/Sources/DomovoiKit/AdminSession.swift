@@ -108,6 +108,10 @@ public final class AdminSession: Sendable {
         var live: Live?
         var state: State = .signedOut
         var onChange: (@Sendable (State) -> Void)?
+        /// Whose the phone is changed since the last sign-in (core-0189):
+        /// the house revoked every session bound to this phone, so an admin
+        /// refusal now is "signed out", never an error to show.
+        var afterOwnerChange = false
     }
 
     private let inner = Mutex(Inner())
@@ -191,7 +195,13 @@ public final class AdminSession: Sendable {
         } catch {
             return .refused(Self.proofRefusal(error))
         }
-        let body = Self.json(["password": password, "label": String(label.prefix(Self.labelMax))])
+        // The session is bound to this phone (core-0189, V090): its device
+        // id here, and its device key in the header (``DeviceKeyRoutes``),
+        // so a change of whose the phone is ends it at the house.
+        var fields = ["password": password, "label": String(label.prefix(Self.labelMax))]
+        let dev = deviceID()
+        if !dev.isEmpty { fields["device_id"] = dev }
+        let body = Self.json(fields)
         let data: Data
         do {
             data = try await client.raw(method: "POST", path: "/api/auth/login", body: body, onlyTo: server)
@@ -214,6 +224,7 @@ public final class AdminSession: Sendable {
         update { inner in
             inner.live = Live(server: server, token: token, idleMin: idleMin, fingerprint: fingerprint)
             inner.state = .signedIn(server: server, idleUntilMs: idleUntil, keptUntilMs: nil)
+            inner.afterOwnerChange = false
         }
         return .ok
     }
@@ -364,6 +375,7 @@ public final class AdminSession: Sendable {
             inner.state = .signedIn(
                 server: g.server, idleUntilMs: idleUntil.map { min($0, hardEnd) } ?? hardEnd, keptUntilMs: hardEnd
             )
+            inner.afterOwnerChange = false
         }
         return .ok
     }
@@ -461,12 +473,23 @@ public final class AdminSession: Sendable {
             }
             return result
         } catch {
-            if let f = (error as? DomovoiError)?.failure, isAdminRefusal(status: f.status, body: f.body),
-               currentLive() == l {
-                forget()
+            if let f = (error as? DomovoiError)?.failure, isAdminRefusal(status: f.status, body: f.body) {
+                if currentLive() == l { forget() }
+                // Right after an owner change the house has ended this
+                // session (core-0189): signed out, not an error to show.
+                if inner.withLock({ $0.afterOwnerChange }) { throw NotSignedIn() }
             }
             throw error
         }
+    }
+
+    /// Whose the phone is changed (not its first claim): the house ends
+    /// every admin session bound to it (core-0189). Signs out here too, and
+    /// marks it, so a call already on its way that the house now refuses
+    /// reads as signed out (``NotSignedIn``), never as an error.
+    public func ownerChanged() async {
+        inner.withLock { $0.afterOwnerChange = true }
+        await signOut()
     }
 
     // ---- ending it ---------------------------------------------------------
@@ -513,8 +536,8 @@ public final class AdminSession: Sendable {
         refresh()
     }
 
-    /// This phone started over at `server` under a new device id (it lost
-    /// its device key there; ``DeviceKeyStore/startOver(at:)``): a grant kept
+    /// This phone started over at `server` under a new device id (the
+    /// person's "Start fresh"; ``DeviceKeyStore/startOver(at:)``): a grant kept
     /// for that server was issued to the old id, which the server no longer
     /// takes, so it goes now rather than at the next Face ID. A password
     /// session is not bound to the id and stays.

@@ -412,6 +412,18 @@ packages); Debian 13, Linux Mint and Pop!_OS install with internet.
 **What it checks before it runs anything from the stick**, each step
 before the next:
 
+0. **The tools it needs.** git, `ssh-keygen`, python3 and `sha256sum`
+   are what the checks below run on. One that is missing (a stock Ubuntu
+   26.04 Desktop lacks git) is installed from the stick's copy of Ubuntu's
+   archive, which apt holds to Ubuntu's own signing key. Before that, the
+   stick's release manifest must already be signed with Domovoi's release
+   key (`ssh-keygen -Y verify`), so packages are taken only from a stick
+   that carries a signed Domovoi release. The limits, plainly: on a
+   computer without `ssh-keygen` (openssh-client), that one package comes
+   from the stick before any Domovoi check, and apt's date checks are off
+   for the stick (a kit can be months old), so a changed stick could offer
+   an older, still Ubuntu-signed package. Install openssh-client from
+   somewhere you trust first to close that.
 1. **Checksums.** `kit.json`, the release's signed manifest and Domovoi's
    source (`source/domovoi.bundle`) against the stick's `SHA256SUMS`, so a
    bad copy is caught at once ("This stick has a damaged file: ... Make
@@ -485,7 +497,18 @@ tag (`--ref v1.0.0`, read as a tag only, never a branch of that name; any
 other name is the tag of that name when there is one, `stable` and `main`
 always the branches) or a full commit SHA (that commit only); with a tag or a SHA, `--track-branch`
 names the channel it follows (default `stable`). After the checkout, HEAD
-must be the commit `--ref` named, or nothing is installed. On top
+must be the commit `--ref` named, or nothing is installed. If the
+repository has no `stable` branch, a run that asks for `stable` (the
+default, and the Windows and Mac Setup's) stops: it never falls back to
+`main`. Only `--ref main` (or `--track-branch main`) installs `main`.
+
+**This way checks no release signature.** A hand-made install (`git clone`
+and then `provision.sh`) trusts the clone you just made, the same as
+running any script from it. Nothing checks that the commit is a signed
+release. The one command (`install.sh`) and the Windows and Mac Setup do
+check it. To get the same check by hand, use `install.sh`, or give
+`--ref` a release tag you checked yourself. Later updates on `stable` are
+checked either way. On top
 of the manual steps it pre-downloads what the core would otherwise fetch
 at its first boot: the Ollama models for the box's memory (`--tier`), the
 Whisper model, the Piper voice and the room image; and the phone app
@@ -799,7 +822,11 @@ more than one request at once (a voice turn needn't wait behind a chat
 reply): `Environment=OLLAMA_NUM_PARALLEL=2` (3 from 48 GB, 4 with room
 on the GPUs). Each extra request costs about 1.2 GB of memory; see
 [CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once) for the
-tiers and their cost.
+tiers and their cost. That is only the first number: the core measures
+the headroom while it runs and changes the line itself, through a small
+root helper ([How many answers at once](#how-many-answers-at-once)); from
+its first change on, the installer and updates keep whatever number the
+unit has.
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now ollama
@@ -1410,6 +1437,58 @@ spent playing a reply or music, or in a call or a chat. Either way the
 satellite shows red, plays "Sorry, I didn't get an answer from the
 server", and listens for the wake word again. Both work with older cores
 too.
+
+### How many answers at once
+
+Ollama reads how many requests it answers at once
+(`OLLAMA_NUM_PARALLEL`) only when it starts, from its unit, which is
+root's. The core decides the number while it runs, from the headroom it
+measures ([CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once)),
+and a small root helper puts it there:
+
+- The core writes one digit, 1 to 4, into
+  `/var/lib/domovoi-ollama-parallel/request/parallel` (the `request`
+  folder is the service user's; `/var/lib/domovoi-ollama-parallel` is
+  root's). It writes only when the number changes, and only while no
+  model request is open, so the restart below cuts no answer off.
+- `domovoi-ollama-parallel.path` sees the file change and starts
+  `domovoi-ollama-parallel.service`, a oneshot that runs, as root,
+  `/usr/bin/python3 -I -S
+  /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py`, a root-owned
+  copy of [`scripts/linux/ollama-parallel.py`](../scripts/linux/ollama-parallel.py)
+  (standard library only).
+- The helper takes the digit only if the file is a plain file (never a
+  link or a pipe) of at most 16 bytes holding exactly one digit 1-4 and an
+  optional newline. It changes `/etc/systemd/system/ollama.service` only
+  if that unit is Domovoi's own (`ExecStart=/usr/local/bin/ollama serve`):
+  the `Environment=OLLAMA_NUM_PARALLEL=` line out, and for 2 or more one
+  line back right under `ExecStart=`, the text `provision.sh` writes.
+  **Only when the unit's text changed** does it run `systemctl
+  daemon-reload` and `systemctl restart ollama.service`.
+- It writes what it did to `/var/lib/domovoi-ollama-parallel/applied.json`
+  (root's, readable by all): `requested`, `applied` (the number now in the
+  unit), `restarted`, `at` and `error`. The core reads it to know the
+  number took; `provision.sh` reads it, and once it names a number keeps
+  the unit's number instead of working one out by tier.
+- At most 6 runs in 10 minutes (the unit's start limit). Past it the path
+  unit fails and stops watching; the core asks systemd (`systemctl
+  is-active domovoi-ollama-parallel.path`, no root needed) before every
+  request and writes none while it isn't, and the next update or
+  provision run clears the failed marks (`systemctl reset-failed`) and
+  starts it again. The core asks at most once an hour anyway (at once
+  only when memory runs low or the setting is changed by hand).
+- A refused or missing request leaves `applied` empty (`null`), so it
+  never reads as the core's number.
+
+`provision.sh` (the ollama step) and every update run install the script
+and both units, make the two folders and enable and start the path unit,
+only where Ollama is Domovoi's own unit (never with `--ollama-url`).
+`DOMOVOI_MANAGE_OLLAMA_PARALLEL=0` in `/etc/default/domovoi-update` leaves
+the helper's files as they are and turns the path unit off (`systemctl
+disable --now domovoi-ollama-parallel.path`) where one is in place, so
+the core no longer restarts Ollama; a box that never had it doesn't get
+it, and Ollama keeps the number in its unit. What a run did: `journalctl
+-u domovoi-ollama-parallel` and the state file.
 
 ### The file-cache trim
 
@@ -2204,6 +2283,33 @@ verifier keeps it from root through the update, not from them. (The
 service user is also in the `docker` group, which is root-equivalent on
 its own; see [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#signed-updates-what-they-bound).)
 
+**Signed releases only, unless the checkout follows `main`.** Unless the
+checkout follows exactly `origin/main` (the development channel), `prepare`
+also requires that the commit is the one in `applied_sha` (already running:
+a restart of a box at unreleased code still works), or one that comes after
+it, never before, and that a signed Domovoi release names
+([Release channels](#release-channels)): it fetches
+`refs/domovoi/release/*` from the checkout into the mirror (by upload-pack
+as the service user, bounded like the HEAD fetch), checks the manifest's
+signature with `ssh-keygen -Y verify` against the release key written into
+the verifier itself, and that the manifest names this very commit. A
+channel it can't tell (no upstream at all) counts as not `main`. Without
+that the run is refused at a `release` step, before any copy is made:
+"This update isn't signed, so Domovoi won't install it." The only move
+backwards is `apply-update.sh`'s own rollback inside one run. The verifier
+and the unit are replaced only after a healthy run, so an update that
+aborts or rolls back keeps the verifier the running code goes with.
+`provision.sh` runs the same gate (it is in the shared verified-copy block)
+on every re-run of an installed house: a repair, a Mac package upgrade or
+`install.sh` run again. A new install stands on its installer's check:
+`install.sh` refuses a `stable` tip no signed release names before it runs
+`provision.sh`, and the Windows and Mac Setup, themselves signed, pin the
+commit they install. The channel is the checkout's upstream as the service
+user reads it, the same word the branch pin's check takes: the service
+account can choose the `main` channel, which is no new power, since it is
+root-equivalent through the `docker` group today. What this bounds is the
+repository on GitHub moving `stable` to a commit no release signed.
+
 **Existing installs** need nothing done by hand: the first **Restart to
 apply changes** after pulling this runs the old unit's `apply-update.sh`
 from the checkout one last time, and that script hands over to the
@@ -2232,6 +2338,18 @@ its checkout step it makes the verified copy (the same code, carried in
 manifest, the Ollama pin, the units, the drop-ins and its helpers only from
 there; the files it only hashes or reads a line of (the locks, the compose
 file) it reads as the service user.
+
+**Root's git never runs in the checkout** (security review round 7,
+R7-OPS-1). The checkout's `.git/config` and objects are the service
+user's, and a config there (an fsmonitor, a hooks folder, a promisor
+remote's upload-pack, a filter) could make a root git run a command. So
+`provision.sh` checks HEAD's signature only in root's mirror (the verified
+copy's `vx_verify`), and `install-update-unit.sh` runs its signature and
+branch pre-flight checks in the verifier's mirror (`/var/lib/domovoi-update/mirror.git`)
+with no config from the system or a home folder, hooks and fsmonitor off;
+when the mirror doesn't hold HEAD yet, those pre-flight checks run as the
+service user instead (they only say whether the unit would refuse; the
+verifier checks again, as root, in its mirror, before every run).
 
 **By hand, run root's scripts from a verified copy, never from the
 checkout.** The installed verifier makes one (`export`); before the first
@@ -2358,8 +2476,55 @@ and two branches a box can follow for updates:
 
 | Channel | What it holds | Who follows it |
 |---|---|---|
-| `stable` | The latest release's commit, nothing else. It only ever fast-forwards, once a release is complete (`git push origin "v1.0.1^{commit}:refs/heads/stable"`), and never gets a release candidate. | New installs: `provision.sh`'s default, and a release build of the Windows installer. |
-| `main` | Every change, as it lands. Release candidates are tags on it. | Boxes installed before the channels, until someone switches them; whoever wants changes before they are released. |
+| `stable` | The latest release's commit, nothing else. It only ever fast-forwards, once a release is complete (`git push origin "v1.0.1^{commit}:refs/heads/stable"`), and never gets a release candidate. **Signed releases only**: an update installs a commit only when a signed release names it (below). | New installs: `provision.sh`'s default, and a release build of the Windows installer. |
+| `main` | Every change, as it lands, **unsigned**. Release candidates are tags on it. In Settings this is the **Development channel (unsigned)** switch, off by default. | Whoever tests Domovoi for Coders Farm. Boxes installed before the channels follow it until someone switches them. |
+
+**Stable = signed releases only** (from 1.5.0, owner decision 2026-11-30).
+On `stable`, **Check for updates** and **Update Domovoi** take only a commit
+that a signed release names: the release's `DomovoiSetup.manifest.json`,
+signed with Domovoi's release key (the key `install.sh`, the update
+notice, the offline kit and the Windows and Mac updaters pin), must name
+the very commit `stable` points at. The core checks it before the tree
+moves (`git_version.pull`), and root checks it again before anything of the
+commit runs ([The update verifier](#the-update-verifier)): the pull leaves
+the manifest and its signature in the checkout as two refs
+(`refs/domovoi/release/manifest`, `refs/domovoi/release/manifest-sig`), the
+verifier fetches them into its own mirror with HEAD and checks the
+signature itself, with the key in its own root-owned copy. No signed
+manifest, a bad signature, or a manifest that names another commit: the
+update is refused, nothing changes, and the card says **This update isn't
+signed, so Domovoi won't install it.** (The kit update leaves the kit's
+signed manifest the same way.) A box on `stable` at code no signed release
+holds yet (switched from `main`, or past the latest release) stays as it
+is: it restarts as before (root lets the commit it last applied run again),
+and the card offers to wait for the next signed release or to turn on
+development updates. It is never moved back without an explicit choice.
+The rule fails closed: only a checkout that follows exactly `origin/main`
+updates unsigned; any other branch, and one whose channel can't be told,
+takes signed releases only. Turning development updates off while a pulled
+update waits for its restart is refused ("restart first"), so a house is
+never left between the two. "Waits for its restart" means the update
+service has not applied it yet (its `applied_sha`), even if the core
+already runs it after a reboot. Root checks the signature with `ssh-keygen`
+(`openssh-client`, which `provision.sh` installs). Without it, every
+update on `stable` is refused with "ssh-keygen is missing on this server",
+not as unsigned.
+
+**What protects a house on `main`:** only TLS to GitHub. Nothing checks a
+release signature there. Whoever can change `main` on GitHub can run code
+as root on that house at its next update.
+
+**The development channel** (`main`): turned on in Settings → Updates with
+**Development channel (unsigned)**, beside the warning "Development updates
+aren't signed. Use them only if you test Domovoi for Coders Farm." On it,
+the tip of `main` updates as it always has, with no release signature (the
+SSH commit signatures of [Signed updates](#signed-updates) still apply
+where they are set up). A house that already followed `main` when 1.5.0
+arrived keeps following it, so the switch reads as on, and the Version card
+shows once: "Your house follows development updates, which aren't signed.
+You can switch to signed releases in Settings → Updates." (until an admin
+presses **Got it**; `git config domovoi.devChannelNotice`). Nothing about
+such a house's updates changes.
 
 The channel is the branch the checkout tracks, so the check, **Update
 Domovoi**, the rolled-back `bad_sha` and the update unit's pin all follow
@@ -2367,7 +2532,8 @@ it. Settings → System → About & updates shows:
 
 - the release label of the code that runs: `1.0.0` on a release, `1.0.0 +
   14 (abc1234)` past one (`git describe --tags --match "v[0-9]*"`);
-- **updates**: the channel, and for an admin a choice between the two;
+- **updates**: the channel, and for an admin the **Development channel
+  (unsigned)** switch with its warning;
 - **Check for updates by itself** (ticked by default, an admin's): with the
   internet answer **Yes**, the server checks once a day and at start, and a
   newer **signed** release shows on Home and here with its three
@@ -2375,10 +2541,15 @@ it. Settings → System → About & updates shows:
   make a notice; the card says how many changes the box is past the latest
   release instead;
 - after **Check for updates**, on `stable`: "Domovoi 1.0.1 is available",
-  "the latest release", or, on a box that runs code newer than the latest
-  release (switched from `main`), that updates resume with the next
-  release that includes it; on `main`: how many commits behind, and how
-  far past the latest release it is.
+  "the latest release", "This update isn't signed, so Domovoi won't
+  install it." (nothing to press), or, on a box that runs code newer than
+  the latest release (switched from `main`), that it stays as it is until
+  the next signed release that includes it, with **Turn on development
+  updates**; on `main`: how many commits behind, and how far past the
+  latest release it is. Highlights come from the signed release's own
+  commit; only on the development channel, when that file has none, from
+  `main`'s copy, and then they are labelled as from the development
+  channel, unsigned.
 
 **Switching** (an admin, security tier: `POST /api/config/version/channel`)
 makes the local branch of that name at the commit the box already runs and
@@ -2389,11 +2560,12 @@ step. `main` → `stable` never takes a box backwards: past the latest
 release, it waits for the next one. `stable` → `main` is a fast-forward
 away. A switch is refused, changing nothing, while an update runs, under
 **No** (it fetches), for a channel the update unit's pin doesn't allow, for
-a box whose code is on neither branch's line, and before the first release
-(`stable` doesn't exist yet). Nothing switches by itself: an install that
-asked for `stable` before there was one follows `main` (it remembers what
-was asked for, `git config domovoi.intendedChannel stable`), and the
-Version card says so once the first release is out.
+a box whose code is on neither branch's line, and when the repository has
+no `stable` branch. Nothing switches by itself. An install that asks for
+`stable` when there is no `stable` branch is refused; it never follows
+`main` instead. (Installs from before 1.5.0 that took `main` this way
+remember what was asked for, `git config domovoi.intendedChannel stable`,
+and the Version card says so.)
 
 The branches are fetched first, then the tags on their own (never
 forced). A published tag never moves; if one upstream ever did, git keeps

@@ -568,7 +568,14 @@ installed with Domovoi (core, dashboard, satellite, bundled plugins):
   code does the job; when one can't be avoided, raise it with the
   maintainer instead of adding it. MPL-2.0 is acceptable for third-party
   code we use unmodified (certifi and tqdm on the server, Eigen inside the
-  phone's native libraries); never patch such files.
+  phone's native libraries, option-ext inside away chat's Tor); never patch
+  such files. One crate in away chat's Tor is under the Unlicense alone
+  (async_executors 0.7.0); like option-ext, the owner approved it on
+  2026-11-28, and both apps credit it by name. Also owner-approved
+  (2026-11-30), for the crates inside away chat's Tor: Unicode-3.0 (the
+  ICU crates and unicode-ident), Zlib (foldhash, slotmap, zlib-rs) and
+  CC0-1.0 (notify). Anything else outside this
+  list is the owner's call, asked before it lands.
 * **Fonts** may be under the SIL Open Font License 1.1, with the licence
   text kept beside the font files: the Liberation Sans and Serif fonts in
   `domovoi/drafts/fonts/` (used for drafts) are, and are credited in
@@ -606,6 +613,25 @@ the project's source, then add (or confirm) its rule in
 The unit tests read the build's own list of libraries and fail until every
 one has a permissive rule its POM agrees with; the app's licences screen is
 made from the same list.
+
+**Away chat's Tor** (`native/domovoi-tor`, 1.5.0) is a Rust crate both
+apps share: Arti, with the app's JNI and C calls. Neither app's build
+needs Rust: Gradle and SwiftPM download the libraries published on the
+domovoi-models release and stop on any SHA-256 other than the one the
+repository records (`android/native/domovoi-tor/SHA256SUMS`,
+`ios/Vendor/domovoi-tor/`). To work on the crate itself, `cargo test
+--locked` in that folder runs its tests, and
+`bash native/domovoi-tor/build-android.sh` (Rust, cargo-ndk and the NDK at
+the pinned versions) and `bash native/domovoi-tor/build-ios.sh` (on a Mac,
+with Xcode) build the libraries and compare them with the recorded hashes;
+the Android build takes a local build with `-Pdomovoi.tor.fromSource`, the
+iPhone's with `DOMOVOI_TOR_XCFRAMEWORK`. A change to the crate or its
+`Cargo.lock` means both platforms rebuilt, both licence notices written
+again (`python3 native/domovoi-tor/third_party_licences.py`, and again
+with `--ios`), each new crate's licence checked as above, and a new
+domovoi-models release, which the owner approves first.
+[native/domovoi-tor/README.md](../native/domovoi-tor/README.md) has the
+pins and the steps.
 
 Printing and scanning (`domovoi/printing/`, 2026-10-21) is Domovoi's own
 IPP, PWG Raster/URF, mDNS and eSCL code, plus two permissive libraries,
@@ -1050,7 +1076,11 @@ workflow runs the same scripts. In order:
    **The Windows update's signatures.** When the tag pins Domovoi's release
    key (`windows/installer/release-signing.pub`), finish-release also
    writes `DomovoiSetup.manifest.json` (kind, tag, version, the tag's
-   commit, the Setup's size and SHA-256) and signs the Setup and the
+   commit, the Setup's size and SHA-256, and since 1.5.0 `kit_files`: the
+   size and SHA-256 of each offline-kit file only the release builds,
+   today `rooms/DomovoiSatelliteSetup.exe`, `KIT_FILES` in
+   `scripts/release/finish_release.py`; the Mac manifest carries the same)
+   and signs the Setup and the
    manifest with `ssh-keygen -Y sign` and the key's private half:
    `-SigningKey <file>` (`--signing-key`, or `DOMOVOI_RELEASE_SIGNING_KEY`),
    a file outside the checkout that the script never reads itself

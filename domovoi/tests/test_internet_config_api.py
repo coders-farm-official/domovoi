@@ -188,7 +188,8 @@ async def test_a_persist_failure_reverts_the_answer(box, monkeypatch) -> None:
 
     monkeypatch.setattr(config_env_writer, "write_env_values", flaky)
     body = await _post({"changes": {"internet_access": "never", "music_alias_fetch_enabled": True}})
-    assert body["rejected"]["internet_access"].startswith(".env write failed")
+    # A fixed sentence, never the OSError's text (R7-ROUTE-11).
+    assert body["rejected"]["internet_access"] == "couldn't save the settings"
     assert "internet_access" not in body["applied"]
     assert settings.internet_access == ""                           # reverted
     assert settings.music_alias_fetch_enabled is True               # the other change stands

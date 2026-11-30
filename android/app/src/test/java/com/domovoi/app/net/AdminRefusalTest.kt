@@ -38,6 +38,6 @@ class AdminRefusalTest {
         assertEquals(ADMIN_ONLY, e.message)
         assertEquals(ADMIN_ONLY, failureText("rescan", e))
         val other = ApiException(409, "409 Conflict: taken", body = """{"detail":"taken"}""")
-        assertEquals("delete failed: 409 Conflict: taken", failureText("delete", other))
+        assertEquals("taken", failureText("delete", other))
     }
 }

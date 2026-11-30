@@ -57,6 +57,12 @@ final class SetupCommandsTests: XCTestCase {
         let o = try parseInstall(argv)
         XCTAssertEqual(o.internet, "always")
         XCTAssertEqual(o.mediaNames, ["Music", "Videos"])
+        // A Setup-page Repair (an account clicked it) still refuses a media
+        // folder MediaGuard refuses; an update's repair (no account) warns
+        // instead (R7F-HOSTS-4).
+        XCTAssertTrue(o.isRepair)
+        XCTAssertFalse(o.mediaRefusalWarns)
+        XCTAssertTrue(try parseInstall(["install", "--system", "--repair", "--no-kit"]).mediaRefusalWarns, "HelperUpdate's repair")
         // And a repair with no install to repair says so.
         try FileManager.default.removeItem(at: layout.installRecord)
         XCTAssertThrowsError(try parseInstall(argv)) { XCTAssertTrue("\($0)".contains("isn't installed"), "\($0)") }

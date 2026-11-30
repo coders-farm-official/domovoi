@@ -29,10 +29,17 @@ public func roomAdminHeld(_ state: AdminSession.State, sharedScreen: Bool) -> Bo
     return true
 }
 
-/// What the device declared (S0): a Pi sends no list, so everything
-/// (`satCan`).
+/// What the device declared (S0, `satCan`): its list when it sent one; with
+/// none, a Pi does everything and a phone in room mode (`android_room`,
+/// `ios_room`) offers nothing it would refuse — no Restart, no config.
 public func roomsCan(_ room: RoomsSatellite, _ ability: String) -> Bool {
-    room.supports?.contains(ability) ?? true
+    if let supports = room.supports { return supports.contains(ability) }
+    return !roomsIsPhoneBoard(room.board)
+}
+
+/// The boards of a phone or tablet in room mode.
+public func roomsIsPhoneBoard(_ board: String?) -> Bool {
+    board == "android_room" || board == "ios_room"
 }
 
 /// The two maintenance buttons, as Android draws them (`MaintenanceSection`):
@@ -61,6 +68,9 @@ public struct RoomMaintenanceButtons: Equatable, Sendable {
 
 /// `RoomAdminWords`, word for word.
 public enum RoomAdminWords {
+    /// A satellite action whose house changed before it went (R7F-IOS-REST-1).
+    public static let houseChanged = "The house changed, so nothing was sent."
+
     /// The maintenance line, signed out (not on a shared screen).
     public static let maintenanceOrPhone =
         "restarting and upgrading a room are done from the dashboard on a computer, or sign in as admin on this phone"
@@ -79,8 +89,10 @@ public enum RoomAdminWords {
         "These can take the room offline (a wrong audio device, LED or mic-gain value leaves it without a mic or "
         + "sound until its config is fixed on the device), so they are changed from the dashboard on a computer."
 
-    public static let restart = "Restart room"
-    public static let upgrade = "Upgrade room"
+    /// 1.5.0: the buttons act on one satellite, inside its room (the
+    /// dashboard's SatMaintenance).
+    public static let restart = "Restart satellite"
+    public static let upgrade = "Upgrade satellite"
     public static let upgrading = "Upgrading…"
     public static let save = "Save and restart"
     public static let saving = "Saving…"
@@ -93,14 +105,15 @@ public enum RoomAdminWords {
     public static let upgradeConfirmButton = "upgrade"
     public static let saveConfirmButton = "save"
 
-    /// The dashboard's confirm, word for word (satellites.jsx restartSat).
-    public static func restartConfirm(_ room: String) -> String {
-        "Restart the \(room) room? It'll drop offline for a few seconds while the service bounces."
+    /// The dashboard's confirm, word for word (satellites.jsx restartSat):
+    /// `who` is the satellite's name, else its id.
+    public static func restartConfirm(_ who: String) -> String {
+        "Restart \(who)? It'll drop offline for a few seconds while the service bounces."
     }
 
     /// The dashboard's confirm, word for word (satellites.jsx upgradeSat).
-    public static func upgradeConfirm(_ room: String, coreSha: String?) -> String {
-        "Upgrade the \(room) room to \(coreSha ?? "the latest domovoi code")?\n\n"
+    public static func upgradeConfirm(_ who: String, coreSha: String?) -> String {
+        "Upgrade \(who) to \(coreSha ?? "the latest domovoi code")?\n\n"
             + "It pulls the new room software from the Domovoi server, backs up its current "
             + "tree, and restarts — dropping offline for a few seconds. If the new code won't "
             + "start, it rolls back automatically.\n\n"
@@ -313,11 +326,15 @@ public struct RoomAdminApi: Sendable {
         )
     }
 
-    public func upgrade(_ room: String, headers: [String: String], onlyTo: String) async throws {
-        _ = try await client.raw(
+    /// The version the satellite should come back on (`expected_sha`), when
+    /// the server said.
+    @discardableResult
+    public func upgrade(_ room: String, headers: [String: String], onlyTo: String) async throws -> String? {
+        let data = try await client.raw(
             method: "POST", path: RoomsApi.room(room) + "/upgrade",
             headers: headers, onlyTo: onlyTo
         )
+        return roomUpgradeExpectedSha(data)
     }
 
     public func saveConfig(
@@ -353,17 +370,29 @@ public final class RoomAdminModel {
         api = RoomAdminApi(client: admin.client)
     }
 
-    /// The toast: `restarting kitchen…`, or why not.
-    public func restart(_ room: String) async -> String {
+    /// The toast: `restarting Kitchen Pi…`, or why not. `room` is the
+    /// satellite's own id (contract §8), `who` its name in sentences.
+    ///
+    /// `house`: the house the id was read from (when the confirm opened). The
+    /// call goes only there: another house active by then is a
+    /// `CancellationError`, and nothing is sent (R7F-IOS-REST-1), as "Upgrade
+    /// all" does.
+    public func restart(_ room: String, who: String? = nil, house: String? = nil) async -> String {
         restarting = true
         problem = nil
         defer { restarting = false }
         let api = api
+        let who = who ?? room
         do {
-            try await admin.act { h, srv in try await api.restart(room, headers: h, onlyTo: srv) }
-            return RoomAdminWords.restarting(room)
+            try await admin.act { h, srv in
+                try Self.pinned(srv, to: house)
+                try await api.restart(room, headers: h, onlyTo: srv)
+            }
+            return RoomAdminWords.restarting(who)
+        } catch is CancellationError {
+            return RoomAdminWords.houseChanged
         } catch {
-            let why = Self.problem("restart", error)
+            let why = Self.problem("restart", error, who: who)
             problem = why
             return why
         }
@@ -371,16 +400,22 @@ public final class RoomAdminModel {
 
     /// The toast, and whether the room list should be read again (asked for,
     /// or a 409: one already under way).
-    public func upgrade(_ room: String) async -> (said: String, reread: Bool) {
+    public func upgrade(_ room: String, who: String? = nil, house: String? = nil) async -> (said: String, reread: Bool) {
         asking = true
         problem = nil
         defer { asking = false }
         let api = api
+        let who = who ?? room
         do {
-            try await admin.act { h, srv in try await api.upgrade(room, headers: h, onlyTo: srv) }
-            return (RoomAdminWords.upgradingRoom(room), true)
+            try await admin.act { h, srv in
+                try Self.pinned(srv, to: house)
+                try await api.upgrade(room, headers: h, onlyTo: srv)
+            }
+            return (RoomAdminWords.upgradingRoom(who), true)
+        } catch is CancellationError {
+            return (RoomAdminWords.houseChanged, false)
         } catch {
-            let why = Self.problem("upgrade", error)
+            let why = Self.problem("upgrade", error, who: who)
             problem = why
             return (why, (error as? DomovoiError)?.failure?.status == 409)
         }
@@ -407,11 +442,34 @@ public final class RoomAdminModel {
     /// Admin ended (or the screen became a shared one).
     public func forget() { problem = nil }
 
-    static func problem(_ action: String, _ error: any Error) -> String {
+    /// The admin's house is the one the action was asked of, or nothing goes.
+    nonisolated static func pinned(_ server: String, to house: String?) throws {
+        guard let house else { return }
+        if ServerCredentials.normalize(server) != ServerCredentials.normalize(house) { throw CancellationError() }
+    }
+
+    /// Why an action didn't work. A 404 for a satellite (`who`) whose detail
+    /// says "not connected" is its route's word for offline: since 1.5.0 a
+    /// known satellite's id answers for that device only, so it is said
+    /// plainly (contract §8). Any other 404 (a route an older core doesn't
+    /// have, an id the house doesn't know) is said as the house sent it.
+    static func problem(_ action: String, _ error: any Error, who: String? = nil) -> String {
         if let why = (error as? AdminSession.AdminUnavailable)?.reason { return why }
         if error is AdminSession.NotSignedIn { return adminOnly }
-        if let failure = error as? DomovoiError { return failureText(action, failure) }
+        if let failure = error as? DomovoiError {
+            if let who, let f = failure.failure, f.status == 404, saysNotConnected(f) {
+                return RoomSatelliteWords.isOffline(who)
+            }
+            return failureText(action, failure)
+        }
         return "\(action) failed"
+    }
+
+    /// The house's 404 says the device isn't connected ("… is not
+    /// connected", "room … not connected"), as opposed to any other 404.
+    static func saysNotConnected(_ f: ApiFailure) -> Bool {
+        let text = (f.body.isEmpty ? f.message : f.body).lowercased()
+        return text.contains("not connected") || text.contains("isn't connected")
     }
 }
 

@@ -54,21 +54,54 @@ except that a listing read in the last :data:`IN_USE_SEC` is never evicted
 to make room: a library bigger than the whole budget stays cached alone
 while someone scrolls it (the budget is exceeded, and a warning logged)
 rather than being re-walked on every page. It goes once it idles.
+
+**Kept across restarts** (2026-11-29, the disk-pace work). A library walk
+asked for with ``persist=True`` (the Videos walk) is also written to a
+small file under ``~/.domovoi/cache/listings``. After a restart the first
+read loads it instead of walking: it is checked exactly like a listing in
+memory (every folder's mtime, then :data:`MAX_AGE_SEC` counted in wall
+time from when it was walked), so a folder that changed while the server
+was down still re-walks. :func:`invalidate` deletes the library's files
+with its in-memory listings; ``refresh=true`` walks and rewrites. On a
+house whose media folders sit on a Windows drive reached from WSL, a cold
+walk is a stat per file over drvfs — the restart was paying it in full.
+
+**How long a listing lives.** Folder mtimes catch every add, remove and
+rename, and every write through this process invalidates at once, so
+:data:`MAX_AGE_SEC` only backstops a file rewritten in place (its folder's
+mtime doesn't move). It is six hours; a host media watcher (the Mac's,
+``domovoi/host_media.py`` → ``media_files_changed``) invalidates sooner.
+:func:`sweep_in_use` runs at most every :data:`SWEEP_EVERY_SEC`, not on
+every 1.5 s state tick: each sweep stats every folder a viewed listing
+read, which over drvfs is real disk work.
+
+**Row lookups without the disk** (:func:`find_row`): the poster route asks
+for a walked row by its library and path — the file's size and mtime are
+already in it — so a saved poster is served with no registry rebuild and
+no stat of the video.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Hashable, Optional
 
 log = logging.getLogger(__name__)
 
-MAX_AGE_SEC = 300.0
+MAX_AGE_SEC = 6 * 3600.0
+# The in-use sweep (the state poll's tick asks every 1.5 s) runs at most
+# this often.
+SWEEP_EVERY_SEC = 20.0
+# The on-disk format of a kept listing; a file of another version is ignored.
+PERSIST_VERSION = 1
 MAX_SNAPSHOTS = 64
 # The memory budget and its per-row estimate (see the module docstring).
 MAX_CACHE_BYTES = 256 * 1024 * 1024
@@ -100,6 +133,15 @@ class Snapshot:
     )
     _memo: "OrderedDict[Hashable, Any]" = field(default_factory=OrderedDict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _by_rel: Optional[dict[str, dict[str, Any]]] = None
+
+    def row_by_rel(self, rel: str) -> Optional[dict[str, Any]]:
+        """The walked row whose ``rel`` is ``rel`` (an index built once per
+        snapshot; a snapshot is never mutated, it is replaced)."""
+        with self._lock:
+            if self._by_rel is None:
+                self._by_rel = {r["rel"]: r for r in self.rows if "rel" in r}
+            return self._by_rel.get(rel)
 
     def est_bytes(self) -> int:
         return len(self.rows) * (ROW_BYTES + VIEW_ROW_BYTES * len(self._views))
@@ -159,7 +201,8 @@ _build_locks: dict[Hashable, threading.Lock] = {}
 # is handed back to its caller but not kept.
 _generations: dict[str, int] = {}
 _global_generation = 0
-stats = {"hits": 0, "builds": 0}
+stats = {"hits": 0, "builds": 0, "restored": 0}
+_last_sweep = [float("-inf")]
 
 
 def _library_of(key: Hashable) -> Optional[str]:
@@ -171,20 +214,36 @@ def get(
     build: Callable[[], Snapshot],
     *,
     force: bool = False,
+    persist: bool = False,
 ) -> Snapshot:
     """The snapshot for ``key``, built (or rebuilt) when missing, stale or
     ``force``. Sync — callers run it in a worker thread. One build per key
     at a time: concurrent page requests for a cold list wait for the one
     walk instead of each starting their own. ``key[0]`` must be the
-    library id (that is what :func:`invalidate` matches)."""
+    library id (that is what :func:`invalidate` matches). With ``persist``
+    the listing is also kept on disk (``key`` must be a tuple of strings)
+    and a cold read loads it from there, checked like any other."""
     lib = _library_of(key)
     with _lock:
         build_lock = _build_locks.setdefault(key, threading.Lock())
     with build_lock:
         with _lock:
+            gen = (_global_generation, _generations.get(lib, 0) if lib else 0)
             snap = _snapshots.get(key)
             if snap is not None:
                 _snapshots.move_to_end(key)
+        if snap is None and persist and not force:
+            snap = _restore(key)
+            if snap is not None and snap.fresh():
+                stats["restored"] += 1
+                snap.used_at = time.monotonic()
+                with _lock:
+                    if (_global_generation, _generations.get(lib, 0) if lib else 0) == gen:
+                        _snapshots[key] = snap
+                        _snapshots.move_to_end(key)
+                        _evict(keep=key)
+                return snap
+            snap = None
         if snap is not None and not force and snap.fresh():
             stats["hits"] += 1
             snap.used_at = time.monotonic()
@@ -193,13 +252,138 @@ def get(
             gen = (_global_generation, _generations.get(lib, 0) if lib else 0)
         snap = build()
         stats["builds"] += 1
+        kept = False
         with _lock:
             now = (_global_generation, _generations.get(lib, 0) if lib else 0)
             if now == gen:
                 _snapshots[key] = snap
                 _snapshots.move_to_end(key)
                 _evict(keep=key)
+                kept = True
+        if kept and persist:
+            _save(key, snap, gen)
         return snap
+
+
+# ─── Kept on disk (persist=True) ─────────────────────────────────────────────
+def persist_dir() -> Path:
+    """Where kept listings live (read at call time: tests move HOME)."""
+    return Path(os.path.expanduser("~/.domovoi/cache/listings"))
+
+
+def _lib_tag(library_id: str) -> str:
+    return hashlib.sha1(library_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _persist_path(key: Hashable) -> Optional[Path]:
+    lib = _library_of(key)
+    if lib is None or not isinstance(key, tuple) or not all(isinstance(k, str) for k in key):
+        return None
+    whole = hashlib.sha1(json.dumps(list(key)).encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    return persist_dir() / f"{_lib_tag(lib)}-{whole}.json"
+
+
+def _save(key: Hashable, snap: Snapshot, gen: tuple[int, int]) -> None:
+    """Write ``snap`` beside the others, whole or not at all. A write that
+    an :func:`invalidate` overtook is deleted again."""
+    path = _persist_path(key)
+    if path is None:
+        return
+    body = {
+        "version": PERSIST_VERSION,
+        "key": list(key),   # type: ignore[arg-type]
+        "walked_at": time.time() - (time.monotonic() - snap.built_at),
+        "rows": snap.rows, "hay": snap.hay, "dirs": snap.dirs,
+        "truncated": snap.truncated, "stopped": snap.stopped,
+    }
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(body, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError) as e:
+        log.debug("listing cache: could not keep %s on disk: %s", path.name, e)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return
+    lib = _library_of(key)
+    with _lock:
+        now = (_global_generation, _generations.get(lib, 0) if lib else 0)
+    if now != gen:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _restore(key: Hashable) -> Optional[Snapshot]:
+    """The kept listing for ``key``, its age carried over in wall time; None
+    when there is none or it can't be read."""
+    path = _persist_path(key)
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            body = json.load(f)
+    except (OSError, ValueError):
+        return None
+    try:
+        if body.get("version") != PERSIST_VERSION or tuple(body.get("key") or ()) != key:
+            return None
+        rows, hay, dirs = body["rows"], body["hay"], body["dirs"]
+        if not (isinstance(rows, list) and isinstance(hay, list) and isinstance(dirs, dict)
+                and len(rows) == len(hay)):
+            return None
+        age = max(0.0, time.time() - float(body["walked_at"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    now = time.monotonic()
+    return Snapshot(
+        rows=rows, hay=hay, dirs={str(k): int(v) for k, v in dirs.items()},
+        truncated=bool(body.get("truncated")), stopped=body.get("stopped"),
+        built_at=now - age, used_at=now,
+        # Never trusted unchecked: the first fresh() stats every folder.
+        validated_at=float("-inf"),
+    )
+
+
+def _forget_on_disk(library_id: Optional[str]) -> None:
+    folder = persist_dir()
+    pattern = "*.json" if library_id is None else f"{_lib_tag(library_id)}-*.json"
+    try:
+        doomed = list(folder.glob(pattern))
+    except OSError:
+        return
+    for p in doomed:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def find_row(
+    library_id: str, rel: str, family: str, root: Optional[str] = None,
+) -> Optional[tuple[Path, dict[str, Any]]]:
+    """``(library root, walked row)`` for ``rel`` in a cached walk of
+    ``library_id`` (rooted at ``root`` when given) whose key's third part
+    is ``family`` ("videos"), or None. Reads memory only: no stat, no
+    freshness check (a stale row is at worst an older poster, until the
+    sweep or an invalidate replaces it)."""
+    with _lock:
+        snaps = [
+            (k, s) for k, s in _snapshots.items()
+            if not s.expired and _library_of(k) == library_id
+            and len(k) >= 3 and k[2] == family   # type: ignore[arg-type]
+            and (root is None or k[1] == root)   # type: ignore[index]
+        ]
+    for k, s in snaps:
+        row = s.row_by_rel(rel)
+        if row is not None:
+            return Path(k[1]), row   # type: ignore[index]
+    return None
 
 
 def _evict(keep: Hashable) -> None:
@@ -244,6 +428,7 @@ def invalidate(library_id: Optional[str] = None) -> None:
             _global_generation += 1
         else:
             _generations[library_id] = _generations.get(library_id, 0) + 1
+    _forget_on_disk(library_id)
 
 
 def changes() -> dict[str, int]:
@@ -260,7 +445,7 @@ def changes() -> dict[str, int]:
         return out
 
 
-def sweep_in_use() -> list[str]:
+def sweep_in_use(*, force: bool = False) -> list[str]:
     """The libraries whose listing someone is looking at (read in the last
     :data:`IN_USE_SEC`) that changed on disk since it was walked: a folder
     it read has a new mtime, or is gone — a file landed or left through any
@@ -271,9 +456,15 @@ def sweep_in_use() -> list[str]:
     :data:`VALIDATE_ALWAYS_DIRS` folders is checked at most every
     :data:`VALIDATE_EVERY_SEC`, as a request would; its age alone
     (:data:`MAX_AGE_SEC`) is not a change, so an idle page is not re-read
-    every few minutes for nothing."""
+    every few minutes for nothing.
+
+    At most once per :data:`SWEEP_EVERY_SEC` (``force`` aside): a call
+    sooner returns ``[]`` and reads nothing."""
     now = time.monotonic()
     with _lock:
+        if not force and now - _last_sweep[0] < SWEEP_EVERY_SEC:
+            return []
+        _last_sweep[0] = now
         candidates = [
             (key, snap) for key, snap in _snapshots.items()
             if not snap.expired and now - snap.used_at < IN_USE_SEC and _library_of(key)
@@ -313,3 +504,6 @@ def clear() -> None:
         _generations.clear()
         stats["hits"] = 0
         stats["builds"] = 0
+        stats["restored"] = 0
+        _last_sweep[0] = float("-inf")
+    _forget_on_disk(None)

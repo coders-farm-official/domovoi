@@ -514,14 +514,44 @@ def test_a_ticket_never_lands_in_the_access_log():
     assert "Abc-123_x" not in line
 
 
-def test_the_ticket_store_is_bounded(monkeypatch):
+def test_the_ticket_store_is_bounded_without_voiding_anyone(monkeypatch):
+    """Round 7, R7-MEDIA-5: a full table refuses the next mint (429); it
+    never drops a live ticket, so one device can't void another's
+    pending download."""
+    from fastapi import HTTPException
+
     monkeypatch.setattr(files_api, "_tickets", {})
     monkeypatch.setattr(files_api, "_TICKET_MAX", 3)
-    first = files_api._mint_ticket("core:music", "a")
-    for i in range(5):
-        files_api._mint_ticket("core:music", f"b{i}")
+    first = files_api._mint_ticket("core:music", "a", address="192.168.1.30", device="pc")
+    for i in range(2):
+        files_api._mint_ticket("core:music", f"b{i}", address="192.168.1.41", device=f"d{i}")
+    with pytest.raises(HTTPException) as e:
+        files_api._mint_ticket("core:music", "c", address="192.168.1.42", device="tablet")
+    assert e.value.status_code == 429
     assert len(files_api._tickets) == 3
-    assert files_api._redeem_ticket(first) is None
+    assert files_api._redeem_ticket(first) == ("core:music", "a")
+
+
+def test_one_device_or_address_cannot_take_the_whole_table(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(files_api, "_tickets", {})
+    for i in range(files_api._TICKETS_PER_DEVICE):
+        files_api._mint_ticket("core:music", f"a{i}", address="192.168.1.41", device="kid")
+    with pytest.raises(HTTPException) as e:
+        files_api._mint_ticket("core:music", "more", address="192.168.1.41", device="kid")
+    assert e.value.status_code == 429
+    # Another device id from the same address gets its own share, up to the
+    # address's cap; another address is untouched.
+    left = files_api._TICKETS_PER_ADDRESS - files_api._TICKETS_PER_DEVICE
+    for i in range(left):
+        files_api._mint_ticket("core:music", f"b{i}", address="192.168.1.41", device=f"spoof{i}")
+    with pytest.raises(HTTPException):
+        files_api._mint_ticket("core:music", "spoofed", address="192.168.1.41", device="spoof-x")
+    assert files_api._mint_ticket("core:music", "pc", address="192.168.1.30", device="pc")
+    # Spent or expired tickets free their place.
+    monkeypatch.setattr(files_api.time, "monotonic", lambda: 10.0 ** 9)
+    assert files_api._mint_ticket("core:music", "later", address="192.168.1.41", device="kid")
 
 
 def test_a_paired_device_saves_into_documents_through_files(claimed, libraries):
@@ -633,7 +663,6 @@ def test_reading_satellite_media_needs_an_admin_session(claimed, path):
 # registry, so the far side of the gate can be checked without either.
 SATELLITE_MEDIA_DB_FREE_READS = [
     "/api/satellites/media/targets",
-    "/api/satellites/media/jobs/1/credentials",
 ]
 
 
@@ -645,6 +674,47 @@ def test_an_admin_reads_satellite_media(claimed, path):
     c = _client()
     assert c.get(path, headers=ADMIN).status_code in (200, 404)
     assert c.get(path, headers=COOKIE_ONLY).status_code in (200, 404)
+
+
+# R7-ROUTE-2 (security review round 7): a card's setup network key and
+# console password, and the zip whose claim.json a program on this PC can
+# trade for that key, are secrets: Bearer-only, like the household token
+# read (the 2026-10-14 rule). The cookie alone is 403.
+SATELLITE_MEDIA_SECRET_READS = [
+    "/api/satellites/media/jobs/1/credentials",
+    "/api/satellites/media/jobs/1/download",
+]
+
+
+@pytest.mark.parametrize("path", SATELLITE_MEDIA_SECRET_READS)
+def test_card_secrets_are_bearer_only_reads(claimed, path):
+    c = _client()
+    r = c.get(path, headers=COOKIE_ONLY)
+    assert r.status_code == 403, r.text
+    assert "Bearer" in r.json()["detail"]
+    assert c.get(path).status_code == 401
+    assert c.get(path, headers=DEVICE).status_code == 401
+
+
+def test_an_admin_bearer_reads_card_setup_details(claimed):
+    c = _client()
+    assert c.get("/api/satellites/media/jobs/1/credentials", headers=ADMIN).status_code == 404
+
+
+def test_card_secret_routes_wear_the_bearer_only_gate():
+    from domovoi import admin_auth
+    from domovoi.tests.route_walk import iter_route_contexts
+    from domovoi.tests.test_route_auth_matrix import _dependency_calls
+
+    seen = set()
+    for rc in iter_route_contexts(app.routes):
+        path = getattr(rc, "path", None)
+        if path in ("/api/satellites/media/jobs/{job_id}/credentials",
+                    "/api/satellites/media/jobs/{job_id}/download"):
+            calls = list(_dependency_calls(getattr(rc, "dependant", None)))
+            assert admin_auth.require_admin_bearer_read in calls, path
+            seen.add(path)
+    assert len(seen) == 2
 
 
 def test_preparing_media_still_needs_an_admin_bearer(claimed):

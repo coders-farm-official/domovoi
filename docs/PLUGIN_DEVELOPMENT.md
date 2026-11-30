@@ -387,7 +387,7 @@ runs in `domovoi plugin dev`, `pack`, and the install pipeline.
 | `publisher` | Shown on the install preview. Bundled radio declares `"Coders Farm"`. |
 | `license` | SPDX-style string. |
 | `description` | One or two sentences — shown on the install preview. |
-| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.21.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
+| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.22.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
 | `homepage` | Optional URL. |
 | `help` | Optional (SDK 1.8): a short Markdown help file inside the plugin, e.g. `"HELP.md"`. Domovoi's help desk indexes it with the manual (see [your plugin's help file](#your-plugins-help-file-sdk-18)). Optional for third-party plugins; **required for Coders Farm's own**. |
 | `accent` | Optional. Your dashboard page's colour, `"#rrggbb"` (or `"#rgb"`): its primary buttons, links, selection washes and the frame the dashboard draws around it. Checked for contrast at load; see [the frame and your accent](#the-frame-and-your-accent). Without it the page gets the neutral plugin slate. |
@@ -948,12 +948,65 @@ label = "the Jellyfin server"       # plain words for the banner
 | `image` | An image reference. **Pin by digest** (`@sha256:` + 64 hex) and the guard checks the container runs exactly that image. A **tag only** gets a weaker check: the container must have been created from that repository and tag; a different image retagged under the same name isn't detected. Either way, another image of the same repository pulled from a registry is reported as **outdated** (a failure: recreate it), another repository as tampering. While the plugin is disabled (or failed to load) a running container is checked against the repository only, any tag. |
 | `required` | Default `true`. |
 | `label` | Up to 80 characters; default `the <plugin name> container`. |
-| `allow` | Security settings this container may run with: `privileged`, `host_network`, `host_pid`, `docker_socket`, `root_mount`. Each is otherwise tampering. Declaring any needs a `permissions.warnings` entry saying why. |
+| `allow` | Security settings this container may run with: `privileged`, `host_network`, `host_pid`, `docker_socket`, `root_mount`, and since core 1.5.0 `added_capabilities` (a `--cap-add` outside Docker's default set; adding defaults back after `--cap-drop ALL` needs nothing), `devices` (any `--device`, such as `/dev/dri` for hardware video decoding), `unconfined` (seccomp, AppArmor or system paths `unconfined`), `host_ipc`, `host_uts`, `host_userns`, `system_mount` (a bind mount of `/etc`, `/proc`, `/sys` or `/var/lib/docker`, or anything under them; `/etc/localtime` and `/etc/timezone` need nothing). Each is otherwise tampering (the 1.5.0 words are reported amber, without freezing, in 1.5.0 only: declare the ones you need now). Declaring any needs a `permissions.warnings` entry saying why. |
+
+**Publish ports on `127.0.0.1`, not on every interface.** A container your
+plugin creates should publish its ports on the loopback address by
+default, so only the core (and your plugin's own pages, through the
+core) can reach it:
+
+```python
+# docker run, as your plugin's reconcile builds it
+args = ["run", "-d", "--name", "domovoi-vidsrv",
+        "-p", "127.0.0.1:8920:8920",       # not "-p 8920:8920" (all interfaces)
+        "vid/server:1.2@sha256:<64 hex>"]
+```
+
+```yaml
+# or a compose file your plugin ships
+services:
+  vidsrv:
+    ports:
+      - "127.0.0.1:8920:8920"              # not "8920:8920"
+```
+
+A bare `-p 8920:8920` (or `ports: ["8920:8920"]`) listens on every
+interface, so anyone on the LAN, a guest's phone included, reaches the
+server directly, past Domovoi's sign-in and the household tiers. Domovoi's
+round 7 security review found three plugins whose managed containers were
+published that way. Publish on another address only behind a setting the
+household turns on knowingly (for example "let TVs on the network reach
+the video server"), off by default, and say so on the install screen
+(`permissions.warnings`).
 
 A plugin that needs Docker (a `docker` system requirement) and declares no
 containers still installs and runs; it simply isn't watched, and its card
 on the Plugins page says "containers not watched". A core older than SDK
 1.5 ignores the table.
+
+### `[uninstall]` — cleaning up on uninstall (SDK 1.22)
+
+For a plugin that runs something outside the core, such as a server in a
+Docker container: declare the uninstall hook (§4.23) and, optionally, the
+line the uninstall dialog shows for each data choice.
+
+```toml
+[uninstall]
+hook = true      # register() calls ctx.on_uninstall
+keep = "Stops and removes the Jellyfin container. Its library database stays for a reinstall."
+purge = "Stops and removes the Jellyfin container and deletes its volume and library database."
+```
+
+| Key | Rules |
+|---|---|
+| `hook` | `true` when `register()` calls `ctx.on_uninstall`. Default `false`. The two go together: the hook without `hook = true`, or `hook = true` without the hook, fails the load contract. The core needs the manifest to know whether to load a **disabled** plugin for its cleanup. |
+| `keep`, `purge` | Optional. One line of plain text each (no line breaks or control characters, nothing that reads as HTML), at most 240 characters, shown as text in the uninstall dialog under that choice. Say what really happens to the server and its data. Allowed only with `hook = true`: without the hook nothing of the plugin runs on uninstall, so the line would describe something that never happens, and the manifest is refused. |
+
+No other keys. Without the table nothing changes: the plugin uninstalls as
+it always has, and a plugin that declares `[[containers]]` gets the
+dialog's own line that uninstalling leaves them running. A core older
+than SDK 1.22 ignores the table; ask for `domovoi_api = ">=1.22,<2.0"`
+if your plugin depends on the cleanup.
 
 ### `[isolated]` — the decode-only containers (core 1.5.0)
 
@@ -1183,7 +1236,7 @@ from domovoi.sdk import (
 
 `PluginSDK` instances are **injected** — your `register(ctx)` receives a
 `PluginContext` whose `ctx.sdk` is your facade. You never construct one.
-`domovoi.sdk.API_VERSION` (currently `"1.21.0"`) is the semver your
+`domovoi.sdk.API_VERSION` (currently `"1.22.0"`) is the semver your
 `domovoi_api` range is checked against. What each minor version added:
 
 | SDK | Added |
@@ -1207,6 +1260,7 @@ from domovoi.sdk import (
 | 1.19 | `sdk.friend_houses` (apps with friends: `friends()`, `send_mail`, `send_image`, `on_mail`, `on_friends_changed`), `FriendText`, `FriendImage`, `friend_sentence`, `friend_reply` and per-plugin friend ids (§4.22). A plugin holding the `friend_houses` permission has every handler reply filtered for speech, with a stand-in in the history |
 | 1.20 | `sdk.speech.interim(ctx, text)`: a short line said in the room now, as the opening of the turn's reply, while your handler keeps working, never in the turn's first `INTERIM_AFTER_SEC` (about 3 s) (§4.17) |
 | 1.21 | `playback.relay_file(room_id, path)`: a room's music player plays a file from your plugin's own data folder through the core's relay, so your audio never has to live in the music library (§4.5, "Your own audio files") |
+| 1.22 | `ctx.on_uninstall(cb)` and `ctx.cleanup_only`, the manifest's `[uninstall]` table (`hook`, `keep`, `purge`): clean up what your plugin runs outside the core when it is uninstalled, and say so in the uninstall dialog (§3, §4.23) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -1228,6 +1282,8 @@ what makes disable/uninstall a clean teardown:
 | `ctx.add_config(SettingsModel, fieldspecs)` | Register your settings; the validated live instance lands on `ctx.sdk.config`. |
 | `ctx.on_reapply(field_name, cb)` | Callback after a `tier="reapply"` config field is written. |
 | `ctx.on_disable(cb)` | Async teardown callback, the first plugin code run on disable/uninstall (by then the plugin's routes already answer 404). |
+| `ctx.on_uninstall(cb)` | SDK 1.22: async `cb(data)`, `data` `"keep"` or `"purge"`, run once when the plugin is uninstalled, enabled or disabled, before its files and schema go. Needs `[uninstall] hook = true` (§4.23). |
+| `ctx.cleanup_only` | SDK 1.22: `True` while `register()` runs only so a disabled plugin's uninstall hook can be found (§4.23). |
 | `ctx.add_canned_sounds(sounds)` | Shortcut for `sdk.assets.add_canned_sounds`. |
 | `ctx.add_context_provider(key, fn)` | Contribute a key to the per-turn Context extras (keys are exclusive across plugins). |
 | `ctx.add_container(id, resolve=None)` | SDK 1.5: tell the container guard how to see one of your `[[containers]]` right now (§4.18). |
@@ -2206,9 +2262,9 @@ never call Docker. It returns a `ContainerExpectation`:
 
 | Field | Meaning |
 |---|---|
-| `name`, `image` | What you **last created** the container with (None: the manifest's values). Not a setting the household just changed: until your watchdog recreates the container it still runs the old image, and the guard would read the difference as a swapped image. |
+| `name`, `image` | What you **last created** the container with (None: the manifest's values). Not a setting the household just changed: until your watchdog recreates the container it still runs the old image, and the guard would read the difference as a swapped image. Since core 1.5.0 they are held to the manifest's rules: a name your manifest couldn't declare is ignored for the manifest's name; an image outside the repository it declares (any tag or digest of it is fine) leaves the container known but its image unchecked. |
 | `state` | `"running"` (must exist and run — every failure rule applies), `"stopped"` (you stopped it on purpose; it may be stopped or gone, and if it runs it must run your image), or `"unmanaged"` (`ContainerExpectation.unmanaged()`: you don't manage it right now; not watched at all). |
-| `busy` | You are creating, pulling or recreating it this minute. The guard waits instead of reporting it missing or swapped — for 30 minutes, then it checks anyway, so a container you can never bring up still alerts. |
+| `busy` | You are creating, pulling or recreating it this minute. The guard waits instead of reporting it missing or swapped — for 30 minutes, then it checks anyway, so a container you can never bring up still alerts. The 30 minutes start over only once you have said "not busy" for a minute in a row. |
 | `pulling` | While `busy`: the image you are moving the container TO. Past the 30 minutes the guard keeps waiting while that image (else `image`) isn't on the host yet (a long pull), up to 6 hours in all. |
 | `reason` | Shown on the guard's status while busy or unmanaged. |
 
@@ -2561,6 +2617,106 @@ loopback with real sessions and the real listener (no Tor, no Docker):
 house B with the real plugin mail service (the test database) storing,
 acknowledging and delivering a mail to your `on_mail`, or house A with
 your plugin's `send_mail` and the real sender.
+
+### 4.23 Cleaning up on uninstall — `ctx.on_uninstall` (SDK 1.22)
+
+A plugin that starts things outside the core, a Docker container above
+all, has to stop them itself: the core removes the plugin's files, row
+and (on purge) schema, but it doesn't know what your containers hold or
+whether the household wants their volumes. Register a callback:
+
+```python
+async def _on_uninstall(data: str) -> None:
+    # data: "keep" or "purge", the admin's choice in the uninstall dialog.
+    await server.stop_and_remove(sdk)              # the container
+    if data == "purge":
+        await server.remove_volume(sdk)            # and what it stored
+
+if hasattr(ctx, "on_uninstall"):                   # a core before SDK 1.22
+    ctx.on_uninstall(_on_uninstall)
+```
+
+and declare it in the manifest (`[uninstall] hook = true`, §3), with the
+`keep` and `purge` lines the dialog shows.
+
+**When it runs.** Once per uninstall, before anything of the plugin is
+removed: first your callbacks, then the plugin's schema (on purge), the
+pip packages only it used, its files and its registry row.
+
+* **Enabled plugin:** inside the unload. The plugin's routes already
+  answer 404 and its workers have stopped (none of them can start the
+  container again), its settings (`sdk.config`), state and SDK are still
+  live, and the container guard no longer expects its containers. Then
+  `on_disable` runs and the usual teardown follows.
+* **Disabled plugin** (or one that failed to load): it isn't loaded, so
+  its callback was never registered. The core finds it through the
+  manifest's `hook = true`: it imports your core module and runs
+  `register()` in **cleanup-only** mode. `ctx.cleanup_only` is `True`;
+  your settings (`ctx.add_config`) and `ctx.sdk` work as usual, but
+  nothing else you register is applied: no handler, worker, startup hook,
+  route, capability, lookup source, context provider, sound or reapply
+  hook, and no `on_disable`. Then only your `on_uninstall` callbacks run,
+  and the SDK and settings are torn down. Keep `register()` cheap and free
+  of side effects (the rule anyway), or skip real work when
+  `ctx.cleanup_only` is set. Import or `register()` failures count as a
+  failed cleanup.
+
+The core asks the manifest, not your code, so a disabled plugin is never
+imported unless it declares the hook. The import runs in a worker thread,
+so a slow or hanging import holds a thread, not the core, and the budget
+below still ends the cleanup; `register()` runs on the core's event loop,
+so a sync `register()` that blocks would still stall the core while it
+blocks (keep it cheap). Cases where no hook runs:
+
+* **This version's code never ran here.** The cleanup-only load is never
+  the first time a plugin's code runs: it happens only when this version
+  loaded successfully on the house before (the registry's `ran_version`,
+  written at every successful load, or a load earlier in the same
+  process). A plugin installed or upgraded while disabled gets no cleanup;
+  the answer says "<plugin>'s cleanup was skipped because it never ran"
+  (`cleanup.skipped: true`).
+* **The admin chose not to run it.** The uninstall dialog says plainly that
+  uninstalling a disabled plugin runs its cleanup code, and offers
+  **Remove without running its code** (for an enabled plugin, **Remove
+  without running its cleanup**): the request's `cleanup: "skip"`. The
+  answer says the cleanup was skipped because the admin chose so. The
+  default is `"run"`.
+
+* **Its code failed to load before** (an import error or a `register()`
+  that raised, in this process or as the plugin's recorded load error):
+  the cleanup-only load is skipped, since running code that broke once
+  more could hang the core. The uninstall goes on and says "<plugin>'s
+  cleanup was skipped because it failed to load; its server may still be
+  running" (`cleanup.skipped: true`). A load refused by a contract check
+  is not a code failure: its cleanup still runs.
+* **An upgrade waits for a restart** (the core still runs the old code):
+  the uninstall is refused (`409`, `restart_required`, "Restart Domovoi
+  first to run <plugin>'s cleanup"), since the old code may not have the
+  hook the new manifest promises.
+* **A tombstoned bundled plugin** (already uninstalled): its cleanup ran
+  at that uninstall; a second uninstall (to purge kept data, say) runs
+  none.
+
+**Budget and failures.** All of a plugin's `on_uninstall` callbacks (and,
+when disabled, the cleanup-only import and `register()`) share one budget:
+**180 seconds** for a plugin whose manifest declares `[[containers]]`,
+**60 seconds** for any other. A stop alone can take 10 s (Docker's grace
+before a kill), and each Docker CLI call can take ~30 s on a slow Docker
+(WSL, a busy disk), so **batch the work**: one `docker compose down -v`
+(containers, network and volumes in one call) rather than a `down` followed
+by a `docker volume rm` per volume; or one `docker rm -f a b c` and one
+`docker volume rm x y z`. A callback still running at the deadline is
+cancelled. A callback that raises or runs out of time never blocks
+the uninstall: the plugin is removed anyway, a WARNING is logged, the
+uninstall answer adds `cleanup: {ok: false, error}` and `warning`, and the
+dialog says "<plugin>'s cleanup failed: <reason>; its server may still be
+running". The reason is your exception's message (first line, 200
+characters), so raise errors with plain words, without secrets. Every
+callback runs even when an earlier one failed.
+
+Be idempotent: the container may already be gone (removed by hand, or the
+household runs its own server). With `keep`, leave anything a reinstall
+should pick up again (its volume, its database).
 
 ## 5. Worked example — the bundled radio plugin
 
@@ -3036,7 +3192,9 @@ caught understating its behavior is a plugin nobody should install.
 
 ### 6.9 Uninstall data policy
 
-Uninstall asks **keep** (default) or **purge**:
+Uninstall asks **keep** (default) or **purge**. A plugin with an
+uninstall hook (§4.23) runs it first, with the choice, and its `keep` /
+`purge` lines (§3, `[uninstall]`) appear in the dialog:
 
 * *keep* — your Postgres schema and `~/.domovoi/plugins/data/<slug>` survive.
   Reinstalling later runs migration catch-up against the kept schema and the

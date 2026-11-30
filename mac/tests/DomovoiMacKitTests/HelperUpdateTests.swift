@@ -67,6 +67,8 @@ final class HelperUpdateTests: XCTestCase {
         h.trust = { _ in true }
         h.home = { [unowned self] uid in uid == 501 ? self.home.path : nil }
         h.ownerOf = { _ in 501 }
+        // The fixtures are this test's account's: it stands for 501.
+        h.ownsCopy = { file, account in file == getuid() && account == 501 }
         h.now = { Date(timeIntervalSince1970: 1_800_000_000) }
         return h
     }

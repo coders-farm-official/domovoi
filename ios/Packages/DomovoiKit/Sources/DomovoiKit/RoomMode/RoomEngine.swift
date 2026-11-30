@@ -77,6 +77,9 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         var responseEndSeen = false
         var expectFollowup = false
         var pendingMusic: String?
+        /// The host this session dialed (the enrolled core's address,
+        /// looked up): the core points music streams at it.
+        var dialedHost: String?
         var inCall = false
         /// The speaker is on the call's 16 kHz track (not a reply's).
         var callTrack = false
@@ -211,7 +214,8 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         device: any RoomDeviceFacts,
         directory: URL,
         acquireMic: @escaping @Sendable () -> (@Sendable () -> Void)?,
-        micRefusal: @escaping @Sendable () -> String?
+        micRefusal: @escaping @Sendable () -> String?,
+        formFactor: RoomFormFactor = .phone
     ) -> RoomEngine {
         let network = RoomNetwork()
         let gain = RoomGain()
@@ -234,7 +238,7 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             acquireMic: acquireMic, micRefusal: micRefusal,
             http: network, transport: network, wifi: RoomWifiWatch(),
             speaker: speaker, clips: clips, music: RoomMusic(), gain: gain, audio: session,
-            echoCanceller: echoCanceller
+            echoCanceller: echoCanceller, formFactor: formFactor
         ))
     }
 
@@ -607,6 +611,8 @@ public struct RoomEngineParts: Sendable {
     /// How many wake words this phone runs at once (its hello's
     /// `wake_words_max`, 1.4.0): ``RoomWakeWords/deviceMax(physicalMemory:)``.
     public var wakeWordsMax: Int
+    /// Phone or tablet: the hello's `form_factor` (1.5.0).
+    public var formFactor: RoomFormFactor
     /// Monotonic milliseconds.
     public var clock: @Sendable () -> Int64
     /// Wall seconds (the health frame's `ts`).
@@ -634,6 +640,7 @@ public struct RoomEngineParts: Sendable {
         audio: any RoomAudioSessionHooks = RoomNoAudioSession(),
         echoCanceller: Bool,
         wakeWordsMax: Int = RoomWakeWords.deviceMax(),
+        formFactor: RoomFormFactor = .phone,
         clock: @escaping @Sendable () -> Int64 = RoomClock.monotonicMS,
         wall: @escaping @Sendable () -> Double = RoomClock.wallSeconds,
         healthIntervalMS: Int64 = RoomEngine.healthIntervalMS,
@@ -656,6 +663,7 @@ public struct RoomEngineParts: Sendable {
         self.audio = audio
         self.echoCanceller = echoCanceller
         self.wakeWordsMax = min(max(wakeWordsMax, 1), RoomWakeWords.maxPerRoom)
+        self.formFactor = formFactor
         self.clock = clock
         self.wall = wall
         self.healthIntervalMS = healthIntervalMS

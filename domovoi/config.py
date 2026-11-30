@@ -498,6 +498,26 @@ class Settings(BaseSettings):
     # background — instead of on the first question, which then waits the
     # whole cold start (~54 s on an all-CPU host). Off = load on first use.
     ollama_warmup: bool = True
+    # How many requests the house's Ollama answers at once
+    # (domovoi/model_slots.py; docs/CPU_HOST.md, "Answers at once"):
+    # "auto" decides from this box's free memory, processor cores and the
+    # loaded models, checks again every few minutes, and restarts Domovoi's
+    # own Ollama with a new number only while nothing is asking it
+    # anything; "1", "2" or "3" fixes it. Voice turns go first either way.
+    ollama_parallel: str = "auto"
+
+    @field_validator("ollama_parallel", mode="before")
+    @classmethod
+    def _ollama_parallel_choice(cls, value: object) -> str:
+        """One of auto, 1, 2, 3; anything else is auto (a typo in .env
+        must not stop the server from booting)."""
+        text = str(value if value is not None else "").strip().lower()
+        if text in ("auto", "1", "2", "3"):
+            return text
+        if text:
+            logging.getLogger(__name__).warning(
+                "OLLAMA_PARALLEL=%r is not one of auto, 1, 2, 3; using auto", value)
+        return "auto"
     # Read timeout (seconds) for a call to a model Ollama doesn't have
     # loaded yet: the load and the prompt prefill come before the first
     # byte, so the ordinary ollama_timeout_sec could cut a slow load off
@@ -678,6 +698,21 @@ class Settings(BaseSettings):
                          value, ADMIN_RELOAD_WINDOW_MAX_MIN, ADMIN_RELOAD_WINDOW_MAX_MIN)
             return ADMIN_RELOAD_WINDOW_MAX_MIN
         return minutes
+
+    # The port the core serves on (`python -m domovoi.main` runs uvicorn
+    # there, on every interface). Not a dashboard setting: satellites,
+    # phones, the web process and the installers all expect 6370. A second
+    # core on one machine (a test or development run) sets CORE_PORT; the
+    # URLs the core hands out for itself, such as the player relay a
+    # room's music player fetches (domovoi/player_route.py), follow it.
+    core_port: int = 6370
+
+    @field_validator("core_port")
+    @classmethod
+    def _core_port_in_range(cls, v: int) -> int:
+        if not 0 < v < 65536:
+            raise ValueError(f"core_port must be 1-65535, got {v}")
+        return v
 
     # ─── WebSocket keep-alives ─────────────────────────────────────────
     # Without periodic pings, a Pi's WS can go silently dead under flaky

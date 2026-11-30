@@ -20,3 +20,38 @@ github.com/coders-farm-official/domovoi-models; the checksums are upstream's
 `pod-archive-onnxruntime-c-1.24.2.zip`). To move to a newer ONNX Runtime,
 replace this folder with that version's files (and their checksum) from a
 source you trust, and keep this note current.
+
+## domovoi-tor (away chat's Tor: Arti)
+
+Not a third-party package: `DomovoiTor.xcframework` is built from the
+repository's own `native/domovoi-tor` crate (Arti 2.8.0, the Tor Project's
+Tor in Rust, MIT OR Apache-2.0, and the crates its `Cargo.lock` pins) by
+`native/domovoi-tor/build-ios.sh`: a static library for the iPhone
+(`ios-arm64`) and a universal one for the Simulator
+(`ios-arm64_x86_64-simulator`), each with `domovoi_tor.h` as the module
+`DomovoiTorFFI`. It is not in git. Zipped reproducibly, it is the
+`DomovoiTor.xcframework.zip` asset of the `domovoi-tor-arti-0.48.0` release
+of github.com/coders-farm-official/domovoi-models; `Package.swift` here is
+`.binaryTarget(url:checksum:)` for it, so SwiftPM downloads it and refuses
+any other bytes. `SHA256SUMS` holds the zip's hash (the package's
+`checksum`) and every file's in it (`DomovoiTorLibraryTests` checks them),
+`BUILD-INFO.txt` says what built it. DomovoiKit depends on this package,
+iOS only.
+
+Before a release exists, or offline, build against a local build instead:
+
+```bash
+bash native/domovoi-tor/build-ios.sh
+export DOMOVOI_TOR_XCFRAMEWORK=../../../native/domovoi-tor/target/ios/DomovoiTor.xcframework.zip
+ios/scripts/build-sim.sh
+```
+
+(the path is relative to this folder; SwiftPM doesn't check a local file's
+checksum). **Debug builds only**: the app's "Check the Tor library" build
+phase (`ios/scripts/check-tor-binary.sh`) fails a Release build while the
+variable is set, and fails it unless the `libdomovoi_tor.a` Xcode linked
+hashes to its slice's line in `SHA256SUMS` (that also catches a local build
+Xcode kept after the variable went; File > Packages > Reset Package Caches
+clears it). A Debug build only warns. `ios/scripts/release.sh` refuses the
+variable before it archives. Its licence notice is
+`ios/licences/notices/domovoi-tor/THIRD-PARTY-LICENSES.txt`.

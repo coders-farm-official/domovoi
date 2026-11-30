@@ -61,6 +61,18 @@ public struct ChatLiveMessage: Equatable, Sendable {
     /// see that the omission was a decision rather than an oversight.
     public var hasAttachments: Bool
 
+    /// How many pictures the row carries (`images`). Away chat (1.5.0) draws
+    /// a placeholder for each one this phone doesn't hold itself.
+    public var pictures: Int
+
+    /// This phone's own message that never reached the house (away chat,
+    /// core-0098): why, said directly under it, with "Not sent. Tap to
+    /// retry". Nil for every message the house has.
+    public var notSent: String?
+    /// Whether sending it again could work (a dropped connection, busy,
+    /// rate, unavailable): "Not sent. Tap to retry" is offered only then.
+    public var notSentRetryable: Bool = false
+
     /// The list's identity, assigned once when the message joins the
     /// transcript and never reused.
     ///
@@ -84,6 +96,8 @@ public struct ChatLiveMessage: Equatable, Sendable {
         speakerName: String? = nil,
         retryable: Bool = false,
         hasAttachments: Bool = false,
+        pictures: Int = 0,
+        notSent: String? = nil,
         ordinal: Int = 0
     ) {
         self.role = role
@@ -100,6 +114,8 @@ public struct ChatLiveMessage: Equatable, Sendable {
         self.speakerName = speakerName
         self.retryable = retryable
         self.hasAttachments = hasAttachments
+        self.pictures = pictures
+        self.notSent = notSent
         self.ordinal = ordinal
     }
 
@@ -126,6 +142,7 @@ public struct ChatLiveMessage: Equatable, Sendable {
         if let code = row.stats?.errorCode { errorCode = code }
         retryable = row.retryable
         hasAttachments = row.hasAttachments
+        pictures = row.images.count
         if row.error == nil { content = row.content }
     }
 
@@ -171,6 +188,7 @@ extension ChatMessage {
             speakerName: speakerName,
             retryable: retryable,
             hasAttachments: hasAttachments,
+            pictures: images.count,
             ordinal: ordinal
         )
     }
@@ -325,11 +343,14 @@ public struct ChatTranscript: Equatable, Sendable {
         // reading position in the thread that was open, and carrying it into
         // the next one would open a short chat scrolled to nowhere.
         window.reset()
+        // A message that never reached the house isn't in its rows: it stays,
+        // at the end, until it is sent again (core-0098).
+        let unsent = messages.filter { $0.notSent != nil }
         messages = rows.map { row in
             let message = row.live(ordinal: nextOrdinal, thisDeviceID: thisDeviceID)
             nextOrdinal += 1
             return message
-        }
+        } + unsent
         return true
     }
 
@@ -350,14 +371,27 @@ public struct ChatTranscript: Equatable, Sendable {
     /// The user row is stamped **here** and not by the server: the server sends
     /// no row back for it, and the two clocks agree to the second on a LAN
     /// (`ChatScreen.kt:747`).
-    public mutating func beginSend(content: String, atISO: String) {
+    public mutating func beginSend(content: String, atISO: String, pictures: Int = 0) {
         append(ChatLiveMessage(
             role: "user",
             content: content,
             createdAt: atISO,
-            device: ChatStrings.thisPhone
+            device: ChatStrings.thisPhone,
+            hasAttachments: pictures > 0,
+            pictures: pictures
         ))
         appendPendingReply()
+    }
+
+    /// Pick up a reply the house is still writing (away chat's `chat.stream`,
+    /// 1.5.0): a pending reply after the rows already loaded, which the
+    /// stream's first `delta` (everything so far) fills. False while a reply
+    /// is already live here.
+    @discardableResult
+    public mutating func beginResume() -> Bool {
+        guard liveIndex == nil else { return false }
+        appendPendingReply()
+        return true
     }
 
     /// Take the last reply out and put a pending one in its place (`retry`,
@@ -422,6 +456,12 @@ public struct ChatTranscript: Equatable, Sendable {
         case "error":
             guard let payload: ChatStreamError = event.payload(),
                   let detail = payload.detail else { return .unreadable(event.name) }
+            if payload.code == "ai_off" {
+                // AI off (core-0103): the house's sentence is the reply, in
+                // words rather than as an error.
+                messages[index].content = detail
+                return .failed(detail: detail, code: payload.code, model: payload.model)
+            }
             messages[index].error = detail
             messages[index].errorCode = payload.code
             // Only when the server named one: a refusal that names no model
@@ -513,6 +553,44 @@ public struct ChatTranscript: Equatable, Sendable {
     public mutating func failLive(_ text: String) {
         guard let index = liveIndex, messages.indices.contains(index) else { return }
         messages[index].error = text
+    }
+
+    /// A send that never reached the house (away chat, core-0098): the
+    /// pending reply goes, and the person's own message is marked not sent,
+    /// with `line` directly under it. Returns that message's ordinal.
+    @discardableResult
+    public mutating func failSend(_ line: String, retryable: Bool = true) -> Int? {
+        guard let index = liveIndex, messages.indices.contains(index) else { return nil }
+        messages.remove(at: index)
+        liveIndex = nil
+        stashed = nil
+        replaced = false
+        let mine = index - 1
+        guard messages.indices.contains(mine), messages[mine].role == "user" else { return nil }
+        messages[mine].notSent = line
+        messages[mine].notSentRetryable = retryable
+        return messages[mine].ordinal
+    }
+
+    /// Take a not-sent message out, to send it again (it goes back at the
+    /// end, with its reply under it). Nil while a reply is running.
+    public mutating func takeUnsent(_ ordinal: Int) -> ChatLiveMessage? {
+        guard liveIndex == nil,
+              let i = messages.firstIndex(where: { $0.ordinal == ordinal && $0.notSent != nil && $0.notSentRetryable })
+        else { return nil }
+        return messages.remove(at: i)
+    }
+
+    /// The house refused to answer with a sentence of its own (AI off,
+    /// core-0103): it is the reply, words rather than an error, and nothing
+    /// was stored.
+    public mutating func refusedReply(_ text: String) {
+        guard let index = liveIndex, messages.indices.contains(index) else { return }
+        messages[index].content = text
+        messages[index].pending = false
+        liveIndex = nil
+        stashed = nil
+        replaced = false
     }
 
     /// Put the stashed reply back where the live one is.

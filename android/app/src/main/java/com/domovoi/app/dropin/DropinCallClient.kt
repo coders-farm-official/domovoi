@@ -15,6 +15,7 @@ import com.domovoi.app.data.Prefs
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.intOrNull
@@ -144,12 +145,13 @@ class DropinCallClient(
     }
 
     private suspend fun resolveWsUrl(roomId: String): String {
-        val info = api.get("/api/satellites/${encComponent(roomId)}/dropin/phone-info").jsonObject
-        val webHost = URI(prefs.serverUrl.value).host ?: "localhost"
-        val host = info["domovoi_host"]?.jsonPrimitive?.contentOrNull ?: webHost
-        val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
-        val scheme = if (prefs.serverUrl.value.startsWith("https")) "wss" else "ws"
-        return "$scheme://$host:$port/v1/dropin/${encComponent(roomId)}?phone_id=${encComponent(prefs.deviceId)}"
+        // Read once, and the call pinned to it: the answer is that server's,
+        // and the socket goes to that server's host (onlyTo; a switch
+        // meanwhile sends nothing).
+        val server = prefs.serverUrl.value
+        val info = api.get("/api/satellites/${pathSegment(roomId)}/dropin/phone-info", onlyTo = server).jsonObject
+        return dropinSocketUrl(server, info, roomId, prefs.deviceId)
+            ?: throw java.io.IOException(DROPIN_NO_ADDRESS)
     }
 
     private fun startPlayback() {
@@ -253,4 +255,25 @@ class DropinCallClient(
         "disabled" -> "drop-in is turned off in settings"
         else -> "refused: $code"
     }
+}
+
+/** Why a call can't start when there is no address for it: no saved
+ *  server, or a port the house gave that isn't one. */
+internal const val DROPIN_NO_ADDRESS = "couldn't work out the house's address for the call"
+
+/**
+ * The drop-in socket's address from the house's `phone-info` answer [info]:
+ * the core's port on the saved server's OWN host, always. The answer's
+ * `domovoi_host` is never followed (R7-APP3-5: the call, the phone's id and
+ * its audio never go wherever an answer points), and never a reason to
+ * refuse either: a house whose DOMOVOI_URL names its LAN address while the
+ * phone saved its host name is the same house (core-0191 Low).
+ */
+internal fun dropinSocketUrl(serverUrl: String, info: kotlinx.serialization.json.JsonObject, roomId: String, deviceId: String): String? {
+    val savedHost = runCatching { URI(serverUrl.trim()).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
+    if (port !in 1..65535) return null
+    val scheme = if (serverUrl.trim().startsWith("https", ignoreCase = true)) "wss" else "ws"
+    val room = runCatching { com.domovoi.app.ui.screens.music.pathSegment(roomId) }.getOrNull() ?: return null
+    return "$scheme://$savedHost:$port/v1/dropin/$room?phone_id=${encComponent(deviceId)}"
 }

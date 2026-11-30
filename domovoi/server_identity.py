@@ -55,7 +55,7 @@ import secrets
 import socket
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +84,14 @@ SUPPORT_CONTEXT = b"domovoi-support-v1"
 # label after the context (satellite/server_identity.py holds the same), so
 # a frame signed one way can never pass as one signed the other way.
 SUPPORT_FROM_SATELLITE = b"satellite-to-server"
+# Away chat (1.5.0, design note AWAY-ENROLL-SIGNING): what the house holds
+# for a phone, signed so the app can check it before keeping anything. The
+# enrolment answer and the at-home status re-check each have their own
+# separator, so neither can stand in for the other, nor for anything above.
+AWAY_ENROLL_CONTEXT = b"domovoi-away-enroll-v1"
+AWAY_STATUS_CONTEXT = b"domovoi-away-status-v1"
+AWAY_ENROLL_KIND = "away_enroll"
+AWAY_STATUS_KIND = "away_status"
 
 CODE_CHANNEL = "satellite-code"
 PLUGIN_CHANNEL = "satellite-plugins"
@@ -234,6 +242,50 @@ def support_reply_message(doc: Any) -> bytes:
     it sends about a support session: the context, the direction label,
     then the canonical document."""
     return SUPPORT_CONTEXT + b"\n" + SUPPORT_FROM_SATELLITE + b"\n" + canonical_json(doc)
+
+
+def away_message(doc: Any) -> bytes:
+    """The bytes signed for an away chat document: the context its
+    ``kind`` names (:data:`AWAY_ENROLL_CONTEXT` for ``away_enroll``,
+    :data:`AWAY_STATUS_CONTEXT` for ``away_status``), a newline, then the
+    canonical document. Both phone apps build the identical bytes
+    (``domovoi/tests/data/away_enroll_vector.json`` pins them)."""
+    kind = doc.get("kind") if isinstance(doc, dict) else None
+    if kind == AWAY_ENROLL_KIND:
+        context = AWAY_ENROLL_CONTEXT
+    elif kind == AWAY_STATUS_KIND:
+        context = AWAY_STATUS_CONTEXT
+    else:
+        raise ValueError("an away document's kind is away_enroll or away_status")
+    return context + b"\n" + canonical_json(doc)
+
+
+def away_doc(kind: str, *, device_id: str, noise_pub: str, tor_auth_pub: str, onion: str,
+             port: int, house_noise_pub: str, proto: int, issued_at: int,
+             challenge: str | None = None) -> dict[str, Any]:
+    """An away chat document (design note AWAY-ENROLL-SIGNING §3/§4): the
+    phone's two keys as the house stored them (``noise_pub`` unpadded
+    base64url, ``tor_auth_pub`` upper-case base32 without padding), the
+    onion, its port, the house's away Noise key, the protocol number and
+    the issue time, all ASCII strings or JSON integers. ``challenge`` (the
+    phone's nonce, when it sent one) is carried only when given, so a
+    document without one is byte for byte the contract's."""
+    if kind not in (AWAY_ENROLL_KIND, AWAY_STATUS_KIND):
+        raise ValueError("an away document's kind is away_enroll or away_status")
+    doc: dict[str, Any] = {
+        "kind": kind,
+        "device_id": device_id,
+        "noise_pub": noise_pub,
+        "tor_auth_pub": tor_auth_pub,
+        "onion": onion,
+        "port": int(port),
+        "house_noise_pub": house_noise_pub,
+        "proto": int(proto),
+        "issued_at": int(issued_at),
+    }
+    if challenge is not None:
+        doc["challenge"] = challenge
+    return doc
 
 
 def manifest_digest(manifest: Any) -> str:
@@ -482,7 +534,9 @@ def dialed_address_is_ours(addr: str, *, can_bind=None, vouched=None,
 
 @dataclass(frozen=True)
 class ServerIdentity:
-    seed: bytes
+    # The private half: never in a repr, so never in a log line or a
+    # traceback that prints the object.
+    seed: bytes = field(repr=False)
     public: bytes
     # Where the key was read from; the manifest serial store sits beside
     # it. None means "the install's own" (:func:`identity_path`).
@@ -536,6 +590,17 @@ class ServerIdentity:
             "public_key": self.public_key_b64,
             "doc": doc,
             "signature": b64(self.sign(support_message(doc))),
+        }
+
+    def signed_away(self, doc: dict[str, Any]) -> dict[str, str | dict[str, Any]]:
+        """An away chat document (:func:`away_doc`) and this key's
+        signature over it (:func:`away_message`), as the ``signed`` field
+        of ``POST /api/away/enroll`` and ``GET /api/away/status``."""
+        return {
+            "algorithm": ALGORITHM,
+            "public_key": self.public_key_b64,
+            "doc": doc,
+            "signature": b64(self.sign(away_message(doc))),
         }
 
     def serials_path(self) -> Path:
@@ -805,6 +870,16 @@ def load_or_create(path: Path | None = None) -> ServerIdentity:
         )
     _CACHE[key] = identity
     return identity
+
+
+def load_existing(path: Path | None = None) -> ServerIdentity | None:
+    """This install's identity as the file holds it NOW, or None when there
+    is no usable key file. Never generates one, and never caches: for the
+    web process, which signs with the key the core made and publishes on
+    ``/v1/health``, so it must never mint a second key of its own, and must
+    pick up a rotation or restore without a restart."""
+    target = identity_path() if path is None else path
+    return _read_identity(target)
 
 
 def reset_cache() -> None:

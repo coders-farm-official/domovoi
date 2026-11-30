@@ -129,8 +129,15 @@ async def _rows(thread_id: int) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _keyless(thread_id: int) -> str:
+    """The only phone_id a keyless typed caller may name: its chat's own
+    session (round 7 R7-CHAT-3), as the web names it."""
+    return f"chat-{thread_id}"
+
+
 async def _text(c: AsyncClient, thread_id: int, said: str, **extra: Any) -> dict[str, Any]:
-    r = await c.post("/v1/phone/text", json={"text": said, "phone_id": PHONE, "thread_id": thread_id, **extra})
+    body = {"text": said, "phone_id": _keyless(thread_id), "thread_id": thread_id, **extra}
+    r = await c.post("/v1/phone/text", json=body)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -154,35 +161,44 @@ async def _device(device_id: str, *, person: str | None = None, shared_screen: b
 @requires_db
 @pytest.mark.asyncio
 async def test_the_announce_sequence(db_session, open_gate, rooms) -> None:
+    shot = "Alex, Sam and Jo need another shot"
     tid = await _thread()
     async with _client() as c:
         first = await _text(c, tid, SHOT)
         await _fanned_out()
         assert first["handled"] is True and first["matched_handler"] == "intercom", first
-        assert first["reply"] == "Broadcasting to the house."
+        # Typed, every announcement is read back first (owner, 2026-11-29);
         # "that" introduces what is said; it is not said.
-        assert rooms["kitchen"].said == ["Alex, Sam and Jo need another shot"]
-        assert rooms["office"].said == ["Alex, Sam and Jo need another shot"]
+        assert first["reply"] == _read_back(shot)
+        assert all(sat.said == [] for sat in rooms.values())
+        yes = await _text(c, tid, "yes")
+        await _fanned_out()
+        assert yes["reply"] == "Broadcasting to the house."
+        assert rooms["kitchen"].said == rooms["office"].said == [shot]
 
-        # A pointer at it makes it again, in this phone's session for the thread.
+        # A pointer at it reads it back again, in this phone's session for the thread.
         again = await _text(c, tid, "Announce that")
-        await _fanned_out()
         assert again["matched_handler"] == "intercom" and again["session_id"] == first["session_id"]
-        rooms_again = await _text(c, tid, "Announce it to the rooms please")
+        assert again["reply"] == _read_back(shot)
+        await _text(c, tid, "yes")
         await _fanned_out()
-        assert rooms_again["reply"] == "Broadcasting to the house."
+        rooms_again = await _text(c, tid, "Announce it to the rooms please")
+        assert rooms_again["reply"] == _read_back(shot)
+        done = await _text(c, tid, "yes")
+        await _fanned_out()
+        assert done["reply"] == "Broadcasting to the house."
     for sat in rooms.values():
-        assert sat.said == ["Alex, Sam and Jo need another shot"] * 3   # never "that", never "it to the rooms please"
+        assert sat.said == [shot] * 3   # never "that", never "it to the rooms please"
 
     rows = await _rows(tid)
-    assert [r["role"] for r in rows] == ["user", "assistant"] * 3
+    assert [r["role"] for r in rows] == ["user", "assistant"] * 6
     assert {r["source"] for r in rows} == {"typed"}
     reply = rows[1]
     assert reply["stats"]["model_role"] == "action"
     assert reply["stats"]["matched_handler"] == "intercom" and reply["stats"]["matched_path"] == "fast"
     async with SessionLocal() as s:
         logged = (await s.execute(text("SELECT room_id, transcript FROM intents_log ORDER BY id"))).all()
-    assert [r[0] for r in logged] == [ROOM] * 3
+    assert [r[0] for r in logged] == [f"phone-{_keyless(tid)}"] * 6
 
 
 @requires_db
@@ -219,9 +235,9 @@ async def test_a_question_or_a_long_message_after_the_ask_is_never_broadcast(
 ) -> None:
     tid = await _thread()
     async with _client() as c:
-        await _text(c, tid, "Announce that", fast_paths_only=True)
-        body = await _text(c, tid, reply.strip(), fast_paths_only=True)
-        later = await _text(c, tid, "yes", fast_paths_only=True)
+        await _text(c, tid, "Announce that")
+        body = await _text(c, tid, reply.strip())
+        later = await _text(c, tid, "yes")
     await _fanned_out()
     assert all(sat.said == [] for sat in rooms.values())
     assert not body.get("reply", "").startswith("Announce")
@@ -259,8 +275,10 @@ async def test_announce_that_reads_the_persons_request_never_an_old_pretend_repl
     async with _client() as c:
         # A keyless caller, as the web names one: its rows have no device.
         body = await _text(c, tid, "Announce that", phone_id=f"chat-{tid}")
+        assert body["reply"] == _read_back("Alex, Sam and Jo need another shot")   # typed: read back
+        yes = await _text(c, tid, "yes", phone_id=f"chat-{tid}")
     await _fanned_out()
-    assert body["reply"] == "Broadcasting to the house."
+    assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == ["Alex, Sam and Jo need another shot"]
 
 
@@ -410,11 +428,11 @@ async def test_the_houses_own_words_typed_are_read_back_then_broadcast(
 ) -> None:
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, said, fast_paths_only=True)
+        first = await _text(c, tid, said)
         assert first["handled"] is True and first["matched_handler"] == "intercom", (said, first)
         if announced is None:
             assert first["reply"] == WHAT_TO_ANNOUNCE_TEXT and first["expect_followup"] is True
-            told = await _text(c, tid, "Dinner is ready", fast_paths_only=True)
+            told = await _text(c, tid, "Dinner is ready")
             assert told["reply"] == _read_back("Dinner is ready")
             announced = "Dinner is ready"
         else:
@@ -422,7 +440,7 @@ async def test_the_houses_own_words_typed_are_read_back_then_broadcast(
             assert first["expect_followup"] is True
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())   # nothing until the yes
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert (yes["reply"], yes["matched_handler"]) == ("Broadcasting to the house.", "intercom")
     assert rooms["kitchen"].said == rooms["office"].said == [announced]
@@ -433,8 +451,8 @@ async def test_the_houses_own_words_typed_are_read_back_then_broadcast(
 async def test_no_to_the_typed_read_back_announces_nothing(db_session, open_gate, rooms) -> None:
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, POLITE, fast_paths_only=True)
-        no = await _text(c, tid, "no", fast_paths_only=True)
+        first = await _text(c, tid, POLITE)
+        no = await _text(c, tid, "no")
     await _fanned_out()
     assert first["reply"] == READ_BACK
     assert no["reply"] == "Okay, I won't announce anything."
@@ -569,12 +587,12 @@ async def test_a_message_for_someone_typed_is_read_back_then_announced(
 ) -> None:
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, said, fast_paths_only=True)
+        first = await _text(c, tid, said)
         assert (first["matched_handler"], first["reply"]) == ("intercom", read_back), (said, first)
         assert first["expect_followup"] is True
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())   # nothing until the yes
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == done
     room = "kitchen" if "kitchen" in read_back else "office"   # Wrenna: the office, unsaid
@@ -619,15 +637,18 @@ async def test_no_reply_for_a_person_names_the_room_they_are_in(db_session, open
     tid = await _thread()
     async with _client() as c:
         for said in PERSON_SAYINGS:
-            first = await _text(c, tid, said, fast_paths_only=True)
+            first = await _text(c, tid, said)
             replies.append(first["reply"])
             if first["reply"] == WHAT_TO_ANNOUNCE_TEXT:
-                back = await _text(c, tid, "Dinner is ready", fast_paths_only=True)
+                back = await _text(c, tid, "Dinner is ready")
                 replies.append(back["reply"])
                 assert back["reply"] == _read_back("Wrenna, Dinner is ready", "to Wrenna")
-            yes = await _text(c, tid, "yes", fast_paths_only=True)
+            yes = await _text(c, tid, "yes")
             replies.append(yes["reply"])
             assert yes["reply"].startswith("Announcing to Wrenna"), (said, yes)
+            # Every phrasing, not the typed pace (R7-CHAT-6, its own test).
+            phone_voice.TYPED_ANNOUNCE_LIMITER.reset()
+            phone_voice.TYPED_ANNOUNCE_HOUSE_LIMITER.reset()
     await _fanned_out()
     for reply in replies:
         _names_no_room(reply)
@@ -640,16 +661,16 @@ async def test_typed_offers_every_room_for_a_person_whose_room_isnt_known(db_ses
     await _forget_where(wren.id)
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, "Tell Wrenna that the car is here", fast_paths_only=True)
+        first = await _text(c, tid, "Tell Wrenna that the car is here")
         assert first["reply"] == ("I don't know which room Wrenna is in. "
                                   + _read_back("Wrenna, the car is here"))
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
         assert yes["reply"] == "Broadcasting to the house."
         await _fanned_out()
         assert rooms["kitchen"].said == rooms["office"].said == ["Wrenna, the car is here"]
         for sat in rooms.values():
             sat.said.clear()
-        unknown = await _text(c, tid, "let Grandma know we're here", fast_paths_only=True)
+        unknown = await _text(c, tid, "let Grandma know we're here")
         assert unknown["reply"] == "I can't send messages to Grandma. I can announce it at home."
         assert unknown["handled"] is True
     await _fanned_out()
@@ -657,7 +678,7 @@ async def test_typed_offers_every_room_for_a_person_whose_room_isnt_known(db_ses
 
 
 #: "let me know when …": a timer instead (the house can't sense the pizza).
-#: Typed; by voice "Say how long." follows (domovoi/asking.py).
+#: Typed; by voice "Say a time, like ten minutes." follows (domovoi/asking.py).
 WHEN_READY = "I can't tell when it's ready, but I can set a timer. How long should it be?"
 WHEN_ELSE = "I can't tell when that happens, but I can set a timer. How long should it be?"
 
@@ -671,14 +692,14 @@ WHEN_ELSE = "I can't tell when that happens, but I can set a timer. How long sho
 ])
 async def test_let_me_know_when_offers_a_timer_by_voice_and_typed(db_session, open_gate, said, asked) -> None:
     first = await _say(said)
-    assert (first.matched_handler, first.text, first.expect_followup) == ("timer", asked + " Say how long.", True)
+    assert (first.matched_handler, first.text, first.expect_followup) == ("timer", asked + " Say a time, like ten minutes.", True)
     set_ = await _say("20 minutes", session_id=first.session_id)
     assert set_.text == "Timer set for 20 minutes."
     tid = await _thread()
     async with _client() as c:
-        typed = await _text(c, tid, said, fast_paths_only=True)
+        typed = await _text(c, tid, said)
         assert (typed["matched_handler"], typed["reply"]) == ("timer", asked)
-        typed_set = await _text(c, tid, "20 minutes", fast_paths_only=True)
+        typed_set = await _text(c, tid, "20 minutes")
         assert typed_set["reply"] == "Timer set for 20 minutes."
     async with SessionLocal() as s:
         await s.execute(text("DELETE FROM timers"))
@@ -748,11 +769,11 @@ async def test_an_offline_room_is_offered_every_room_typed(db_session, open_gate
                                                             announced) -> None:
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, said, fast_paths_only=True)
+        first = await _text(c, tid, said)
         assert (first["reply"], first["expect_followup"]) == (asked, True), said
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == rooms["office"].said == [announced]
@@ -763,13 +784,13 @@ async def test_an_offline_room_is_offered_every_room_typed(db_session, open_gate
 async def test_a_room_gone_offline_before_the_yes_is_offered_every_room(db_session, open_gate, rooms) -> None:
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, "tell the office the printer is free", fast_paths_only=True)
+        first = await _text(c, tid, "tell the office the printer is free")
         assert first["reply"] == _read_back("the printer is free", "to the office")
         del core_app.state.active_sessions["office"]   # its satellite drops
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
         assert yes["reply"] == ("The office isn't connected right now. "
                                 "Should I announce it to every room instead?")
-        again = await _text(c, tid, "yes", fast_paths_only=True)
+        again = await _text(c, tid, "yes")
     await _fanned_out()
     assert again["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == ["the printer is free"] and rooms["office"].said == []
@@ -789,11 +810,11 @@ async def test_let_them_know_is_every_room_by_voice_and_typed(db_session, open_g
     assert bare.text == WHAT_TO_ANNOUNCE_TEXT and bare.expect_followup
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, "let them know dinner's ready", fast_paths_only=True)
+        first = await _text(c, tid, "let them know dinner's ready")
         assert first["reply"] == _read_back("dinner's ready")
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == rooms["office"].said == ["dinner's ready"]
@@ -815,11 +836,11 @@ async def test_tell_them_to_is_the_instruction_as_given_by_voice_and_typed(db_se
     assert known.announce_text == "Alex says: wash your hands."
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, "tell the house to keep it down", fast_paths_only=True)
+        first = await _text(c, tid, "tell the house to keep it down")
         assert first["reply"] == _read_back("Keep it down.") and first["expect_followup"]
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == rooms["office"].said == ["Keep it down."]
@@ -863,7 +884,7 @@ async def test_a_joke_for_everyone_with_ai_off_announces_nothing(db_session, ope
         fact = await _say("tell everyone a fun fact")
         tid = await _thread()
         async with _client() as c:
-            typed = await _text(c, tid, "tell everyone a joke", fast_paths_only=True)
+            typed = await _text(c, tid, "tell everyone a joke")
     await _fanned_out()
     assert joke.text == typed["reply"] == ai_features.off_request_line("tell me a joke")
     assert fact.text == "I can't make one up right now."
@@ -876,15 +897,15 @@ async def test_a_joke_for_everyone_with_ai_off_announces_nothing(db_session, ope
 async def test_a_joke_for_everyone_typed_is_asked_and_only_a_yes_says_it(db_session, open_gate, rooms) -> None:
     tid = await _thread()
     async with _client() as c:
-        first = await _text(c, tid, "tell everyone a joke", fast_paths_only=True)
+        first = await _text(c, tid, "tell everyone a joke")
         assert (first["matched_handler"], first["reply"], first["expect_followup"]) == ("intercom", JOKE_ASKED, True)
-        no = await _text(c, tid, "no", fast_paths_only=True)
+        no = await _text(c, tid, "no")
         assert no["reply"] == "Okay."
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())
-        again = await _text(c, tid, "tell everyone a joke", fast_paths_only=True)
+        again = await _text(c, tid, "tell everyone a joke")
         assert again["reply"] == JOKE_ASKED
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == rooms["office"].said
@@ -1052,18 +1073,31 @@ async def test_a_satellite_setting_is_the_fixed_line(db_session, open_gate) -> N
 
 @requires_db
 @pytest.mark.asyncio
-async def test_fast_paths_only_leaves_a_question_to_the_chat_and_writes_nothing(db_session, open_gate) -> None:
+async def test_a_typed_turn_is_always_fast_paths_only_and_writes_nothing_it_leaves(
+    db_session, open_gate, monkeypatch,
+) -> None:
+    """Round 7 R7-CHAT-3: the client no longer chooses. "fast_paths_only":
+    false in the body is ignored: a question no fast path takes is left to
+    the chat, no model is asked, and nothing is written or logged."""
+    asked: list[str] = []
+
+    async def _no_model(*a: Any, **k: Any) -> Any:
+        asked.append("model")
+        raise AssertionError("a typed turn never asks a model")
+
+    for name in ("route", "qa", "stream_qa", "qa_with_uncertainty", "stream_voice_answer"):
+        monkeypatch.setattr(ollama.OllamaStubClient, name, _no_model)
     tid = await _thread()
     async with _client() as c:
-        body = await _text(c, tid, "write me a poem about cats", fast_paths_only=True)
-        answered = await _text(c, tid, "write me a poem about cats")
-    assert body["handled"] is False and body["messages"] == [] and body["matched_path"] == "deferred"
-    # Without it the house's own Q&A answers, as for the mic.
-    assert answered["handled"] is True and answered["matched_path"] == "qa"
-    assert len(await _rows(tid)) == 2
+        body = await _text(c, tid, "write me a poem about cats")
+        asked_off = await _text(c, tid, "write me a poem about cats", fast_paths_only=False)
+    for b in (body, asked_off):
+        assert b["handled"] is False and b["messages"] == [] and b["matched_path"] == "deferred", b
+    assert asked == []
+    assert await _rows(tid) == []
     async with SessionLocal() as s:
         logged = (await s.execute(text("SELECT count(*) FROM intents_log"))).scalar_one()
-    assert logged == 1
+    assert logged == 0
 
 
 @requires_db
@@ -1077,9 +1111,9 @@ async def test_a_row_already_written_gets_one_reply_only(db_session, open_gate) 
         await s.commit()
     async with _client() as c:
         body = await _text(c, tid, "what time is it", user_message_id=uid)
-        twice = await c.post("/v1/phone/text", json={"text": "what time is it", "phone_id": PHONE,
+        twice = await c.post("/v1/phone/text", json={"text": "what time is it", "phone_id": _keyless(tid),
                                                      "thread_id": tid, "user_message_id": uid})
-        other = await c.post("/v1/phone/text", json={"text": "set a timer", "phone_id": PHONE,
+        other = await c.post("/v1/phone/text", json={"text": "set a timer", "phone_id": _keyless(tid),
                                                      "thread_id": tid, "user_message_id": uid})
     assert body["matched_handler"] == "clock" and body["messages"][0]["id"] == uid
     assert twice.status_code == 409 and twice.json()["code"] == "already_answered"
@@ -1299,25 +1333,27 @@ async def _send(c: AsyncClient, tid: int, content: str) -> dict[str, Any]:
 @requires_db
 @pytest.mark.asyncio
 async def test_the_owners_announce_sequence_from_the_dashboard(db_session, web, rooms) -> None:
+    shot = "Alex, Sam and Jo need another shot"
+    said = [SHOT, "yes", "Announce that", "yes", "Announce it to the rooms please", "yes"]
     tid = await _thread()
     async with _web() as c:
-        first = await _send(c, tid, SHOT)
-        second = await _send(c, tid, "Announce that")
-        third = await _send(c, tid, "Announce it to the rooms please")
+        replies = [await _send(c, tid, s) for s in said]
         listed = (await c.get(f"/api/chat/threads/{tid}/messages")).json()["messages"]
     await _fanned_out()
-    for done in (first, second, third):
-        assert done["content"] == "Broadcasting to the house."
+    # Typed, each is read back first (owner, 2026-11-29); a yes announces it.
+    assert [d["content"] for d in replies] == [_read_back(shot), "Broadcasting to the house."] * 3
+    for done in replies:
         assert done["stats"]["model_role"] == "action" and done["stats"]["matched_handler"] == "intercom"
         assert done["retryable"] is False and done["source"] == "typed"
     assert web.model_calls == 0
-    assert _texts(web) == [SHOT, "Announce that", "Announce it to the rooms please"]
-    assert web.calls[0]["json"]["fast_paths_only"] is True and web.calls[0]["json"]["plays_here"] is False
+    assert _texts(web) == said
+    # Fast paths only is the core's rule, not a field the web sends (R7-CHAT-3).
+    assert "fast_paths_only" not in web.calls[0]["json"] and web.calls[0]["json"]["plays_here"] is False
     for sat in rooms.values():
-        assert sat.said == ["Alex, Sam and Jo need another shot"] * 3
+        assert sat.said == [shot] * 3
     # One row each: the typed one (the web's) and the reply (the core's).
-    assert [(m["role"], m["content"]) for m in listed][:2] == [("user", SHOT), ("assistant", "Broadcasting to the house.")]
-    assert len(listed) == 6
+    assert [(m["role"], m["content"]) for m in listed][:2] == [("user", SHOT), ("assistant", _read_back(shot))]
+    assert len(listed) == 12
 
 
 @requires_db
@@ -1507,11 +1543,20 @@ async def test_an_away_send_reaches_the_house_as_its_phone(away_db, monkeypatch,
             r = await c.post("/api/away/bridge", json=body, headers={**base, away_api.BRIDGE_HEADER: secret})
             assert r.status_code == 200, r.text
             out = lines(r.content)
+            await _fanned_out()
+            final = out[-1]["b"]
+            assert final["type"] == "done", out
+            # Away is typed: read back first (owner, 2026-11-29), then a yes.
+            assert final["message"]["content"] == _read_back("dinner is ready")
+            assert rooms["kitchen"].said == []
+            body["request"] = {"op": "chat.send", "chat_id": out[0]["b"]["chat_id"],
+                               "client_id": str(uuid.uuid4()), "text": "yes"}
+            r = await c.post("/api/away/bridge", json=body, headers={**base, away_api.BRIDGE_HEADER: secret})
+            assert r.status_code == 200, r.text
+            yes = lines(r.content)
         await _fanned_out()
-        final = out[-1]["b"]
-        assert final["type"] == "done", out
-        assert final["message"]["content"] == "Broadcasting to the house."
-        (call,) = web.calls
+        assert yes[-1]["b"]["message"]["content"] == "Broadcasting to the house."
+        call, _yes_call = web.calls
         assert call["json"]["phone_id"] == p["id"] and call["json"]["text"] == "announce dinner is ready"
         assert call["headers"][chat_access.AWAY_DEVICE_HEADER] == p["id"]
         assert call["headers"][chat_access.AWAY_BRIDGE_HEADER] == secret
@@ -1909,7 +1954,7 @@ async def test_the_core_never_runs_the_chats_own_handlers_or_a_model_for_typed_c
 ) -> None:
     tid = await _thread()
     async with _client() as c:
-        body = await _text(c, tid, said, fast_paths_only=True)
+        body = await _text(c, tid, said)
     assert body["handled"] is False and body["messages"] == [], body
     assert tool_model.calls == []
     async with SessionLocal() as s:
@@ -1933,7 +1978,7 @@ async def test_long_or_multi_line_messages_never_reach_the_house(db_session, web
     assert _texts(web) == []
     assert long_["stats"]["model_role"] == lines["stats"]["model_role"] == "chat"
     async with _client() as core:
-        body = await _text(core, tid, "set a timer for 5 minutes " + "x" * 400, fast_paths_only=True)
+        body = await _text(core, tid, "set a timer for 5 minutes " + "x" * 400)
     assert body["handled"] is False
 
 
@@ -1976,14 +2021,19 @@ async def test_a_keyless_caller_cant_name_a_keyed_phone(db_session, open_gate) -
                         {"d": keyed, "h": uuid.uuid4().hex * 2})
         await s.commit()
     tid = await _thread()
-    for turn in (
-        phone_voice.run_phone_text_turn(core_app, phone_id=keyed, thread_id=tid, text_="what time is it",
-                                        viewer=Viewer()),
-        phone_voice.run_phone_turn(core_app, phone_id=keyed, thread_id=tid, audio=b"\\0" * 64, viewer=Viewer()),
-    ):
+    refusals = []
+    for phone_id, viewer in ((keyed, Viewer()), ("android-unkeyed", Viewer()), (keyed, Viewer(device_id="x"))):
         with pytest.raises(phone_voice.PhoneTurnRefused) as e:
-            await turn
-        assert (e.value.status, e.value.code) == (403, "not_this_phone")
+            await phone_voice.run_phone_text_turn(core_app, phone_id=phone_id, thread_id=tid,
+                                                  text_="what time is it", viewer=viewer)
+        refusals.append((e.value.status, e.value.code, e.value.detail))
+    # One refusal whatever the id: it says nothing about which ids hold a key.
+    assert set(refusals) == {(403, "not_this_phone", phone_voice.NOT_THIS_PHONE_DETAIL)}
+    # By voice, a keyless caller naming any phone speaks in its chat's own
+    # session, never the named phone's (round 7 R7-CHAT-3).
+    voiced = await phone_voice.run_phone_turn(core_app, phone_id=keyed, thread_id=tid, audio=b"\\0" * 64,
+                                              viewer=Viewer())
+    assert voiced["room_id"] == f"phone-chat-{tid}"
     # The web's own name for a keyless caller, and the phone with its key.
     ok = await phone_voice.run_phone_text_turn(core_app, phone_id=f"chat-{tid}", thread_id=tid,
                                                text_="what time is it", viewer=Viewer())
@@ -2028,8 +2078,7 @@ async def test_a_hop_that_times_out_writes_nothing_and_says_it_is_still_working(
     assert [x["role"] for x in rows] == ["user"]
     # The core's reply, when it lands, is the only one.
     async with _client() as core:
-        late = await _text(core, tid, "set a timer for 5 minutes", user_message_id=rows[0]["id"],
-                           fast_paths_only=True)
+        late = await _text(core, tid, "set a timer for 5 minutes", user_message_id=rows[0]["id"])
     assert late["matched_handler"] == "timer"
     assert [x["role"] for x in await _rows(tid)] == ["user", "assistant"]
 
@@ -2046,7 +2095,7 @@ async def test_one_reply_per_message_whoever_writes_first(db_session, web) -> No
     assert down["stats"]["error_code"] == "core_unreachable"
     user_id = (await _rows(tid))[0]["id"]
     async with _client() as core:
-        r = await core.post("/v1/phone/text", json={"text": "set a timer for 5 minutes", "phone_id": PHONE,
+        r = await core.post("/v1/phone/text", json={"text": "set a timer for 5 minutes", "phone_id": _keyless(tid),
                                                      "thread_id": tid, "user_message_id": user_id})
     assert r.status_code == 409 and r.json()["code"] == "already_answered"
     assert [x["role"] for x in await _rows(tid)] == ["user", "assistant"]
@@ -2089,14 +2138,15 @@ async def test_a_play_with_no_player_records_nothing(db_session, open_gate) -> N
     await _a_song()
     tid = await _thread()
     async with _client() as c:
-        body = await _text(c, tid, "play glass harbor", fast_paths_only=True)
-        nothing = await _text(c, tid, "play the song about purple elephants", fast_paths_only=True)
+        body = await _text(c, tid, "play glass harbor")
+        nothing = await _text(c, tid, "play the song about purple elephants")
     assert body["reply"] == phone_voice.CHAT_NO_PLAYER_TEXT
     # Nothing found: the chat's model answers it, not the house's line.
     assert nothing["handled"] is False
     async with SessionLocal() as s:
         plays = (await s.execute(text("SELECT count(*) FROM media_plays"))).scalar_one()
-        ctx_rows = (await s.execute(text("SELECT context FROM sessions WHERE room_id = :r"), {"r": ROOM})).all()
+        ctx_rows = (await s.execute(text("SELECT context FROM sessions WHERE room_id = :r"),
+                                    {"r": f"phone-{_keyless(tid)}"})).all()
     assert plays == 0
     assert all("last_played_track" not in (dict(r[0] or {})) for r in ctx_rows)
 
@@ -2115,7 +2165,7 @@ async def test_announce_that_reads_only_this_phones_own_requests(db_session, ope
         ), {"t": tid, "q": SHOT, "d": other})
         await s.commit()
     body = await phone_voice.run_phone_text_turn(core_app, phone_id=mine, thread_id=tid, text_="Announce that",
-                                                 viewer=Viewer(device_id=mine), fast_paths_only=True)
+                                                 viewer=Viewer(device_id=mine))
     await _fanned_out()
     assert body["reply"] == "What should I announce?"
     assert all(sat.said == [] for sat in rooms.values())
@@ -2182,7 +2232,7 @@ async def test_chat_matches_the_mic(db_session, open_gate, rooms, tool_model, sa
     mic_fast = mic.matched_path in ("fast", "confirmation")
     tool_model.calls.clear()
     async with _client() as c:
-        typed = await _text(c, typed_tid, said, fast_paths_only=True, plays_here=True)
+        typed = await _text(c, typed_tid, said, plays_here=True)
     assert tool_model.calls == []
     if mic_fast:
         assert typed["handled"] is True and typed["matched_handler"] == mic.matched_handler, (said, typed)
@@ -2197,12 +2247,15 @@ async def test_a_polite_request_asked_as_a_question_is_done_from_the_dashboard(d
     tid = await _thread()
     async with _web() as c:
         announced = await _send(c, tid, "Can you announce that dinner is ready?")
+        yes = await _send(c, tid, "yes")
         louder = await _send(c, tid, "Could you turn it up?")
         pause = await _send(c, tid, "can you pause the music?")
         joke = await _send(c, tid, "Can you tell me a joke?")
     await _fanned_out()
-    # As a typed "announce dinner is ready": done, said back, not pretended.
-    assert announced["content"] == "Broadcasting to the house."
+    # As a typed "announce dinner is ready": read back, done on the yes,
+    # never pretended.
+    assert announced["content"] == _read_back("dinner is ready")
+    assert yes["content"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == ["dinner is ready"]
     # The dashboard has no player: the house's own plain line, not the model's.
     for done in (louder, pause):
@@ -2218,7 +2271,7 @@ async def test_remember_to_is_a_memory_typed_and_by_voice(db_session, open_gate,
     tid = await _thread()
     typed = await phone_voice.run_phone_text_turn(
         core_app, phone_id=owned, thread_id=tid, text_="Remember to call Mom.",
-        viewer=Viewer(device_id=owned), fast_paths_only=True,
+        viewer=Viewer(device_id=owned),
     )
     voice = await _say("remember to water the plants", person_id=alex)
     assert typed["reply"] == "I'll remember: call Mom." and typed["matched_handler"] == "memory"
@@ -2235,8 +2288,8 @@ async def test_remember_to_is_a_memory_typed_and_by_voice(db_session, open_gate,
 async def test_remember_to_with_a_time_is_a_reminder_typed_and_by_voice(db_session, open_gate, tool_model) -> None:
     tid = await _thread()
     async with _client() as c:
-        typed = await _text(c, tid, "remember to call mom at 5", fast_paths_only=True)
-        later = await _text(c, tid, "remember to call mom in 20 minutes", fast_paths_only=True)
+        typed = await _text(c, tid, "remember to call mom at 5")
+        later = await _text(c, tid, "remember to call mom in 20 minutes")
     voice = await _say("remember to call mom tomorrow at 9")
     assert typed["matched_handler"] == later["matched_handler"] == voice.matched_handler == "reminder"
     async with SessionLocal() as s:
@@ -2337,12 +2390,12 @@ async def test_asking_to_announce_something_asks_what_typed(db_session, open_gat
     assert typed_chat.hands_to_router(plan, said), (said, plan)   # never the chat model's
     tid = await _thread()
     async with _client() as c:
-        asked = await _text(c, tid, said, fast_paths_only=True)
+        asked = await _text(c, tid, said)
         assert (asked["matched_handler"], asked["reply"]) == ("intercom", WHAT_TO_ANNOUNCE_TEXT), (said, asked)
         assert asked["expect_followup"] is True
-        back = await _text(c, tid, "Dinner is ready", fast_paths_only=True)
+        back = await _text(c, tid, "Dinner is ready")
         assert back["reply"] == _read_back("Dinner is ready")
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == "Broadcasting to the house."
     assert rooms["kitchen"].said == rooms["office"].said == ["Dinner is ready"]
@@ -2428,11 +2481,11 @@ async def test_the_room_named_wins_by_voice(db_session, rooms, alex, said, room,
 async def test_the_room_named_wins_typed(db_session, open_gate, rooms, alex, said, room, announced) -> None:
     tid = await _thread()
     async with _client() as c:
-        back = await _text(c, tid, said, fast_paths_only=True)
+        back = await _text(c, tid, said)
         assert (back["matched_handler"], back["reply"]) == ("intercom", _read_back(announced, f"to the {room}")), said
         await _fanned_out()
         assert all(sat.said == [] for sat in rooms.values())   # nothing until the yes
-        yes = await _text(c, tid, "yes", fast_paths_only=True)
+        yes = await _text(c, tid, "yes")
     await _fanned_out()
     assert yes["reply"] == f"Announcing in the {room}."
     assert rooms[room].said == [announced]
@@ -2534,3 +2587,286 @@ def test_the_web_chat_never_shows_a_raw_failed_send() -> None:
     assert "errorCode === 'chat_failed'" in jsx and "ChatDetails.SEND_FAILED_SUB" in jsx
     assert "const SEND_FAILED_TEXT = 'Something went wrong. Try again.';" in details
     assert "SEND_FAILED_TEXT, SEND_FAILED_SUB, sendFailureText" in details
+
+
+# ─── Round 7: the core's typed route is fast paths only ───────────────────
+#
+# R7-CHAT-2: a household device linked to a person posted "forget me", then
+# "yes", straight to the core with "fast_paths_only": false, and the voice
+# profile handler deleted the person. R7-CHAT-3: the client chose fast
+# paths only, and a keyless caller could name another phone's session.
+# R7-CHAT-6: typed announcements had no pace.
+
+
+@pytest.fixture
+def as_device():
+    """Resolve the core route's viewer as the keyed device given."""
+    def _as(device_id: str) -> None:
+        core_app.dependency_overrides[chat_access.chat_viewer] = lambda: Viewer(device_id=device_id)
+    yield _as
+    core_app.dependency_overrides.pop(chat_access.chat_viewer, None)
+
+
+async def _people(pid: int) -> int:
+    async with SessionLocal() as s:
+        return (await s.execute(text("SELECT count(*) FROM people WHERE id = :p"), {"p": pid})).scalar_one()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_typed_forget_me_deletes_nobody_even_asking_for_the_tool_model(
+    db_session, open_gate, as_device, tool_model,
+) -> None:
+    owned = f"android-{uuid.uuid4().hex[:8]}"
+    alex = await _device(owned, person="alex")
+    as_device(owned)
+    tid = await _thread()
+    async with _client() as c:
+        for said in ("forget me", "yes", "forget everything about me", "yes"):
+            r = await c.post("/v1/phone/text", json={
+                "text": said, "phone_id": owned, "thread_id": tid, "fast_paths_only": False,
+            })
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["matched_handler"] != "voice_profile", (said, body)
+            assert body["handled"] is False, (said, body)
+    assert await _people(alex) == 1
+    assert tool_model.calls == []
+    async with SessionLocal() as s:
+        pending = (await s.execute(text(
+            "SELECT count(*) FROM sessions WHERE room_id = :r "
+            "AND (context::jsonb) ? 'pending_confirmation'"
+        ), {"r": f"phone-{owned}"})).scalar_one()
+    assert pending == 0
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_router_refuses_the_chats_own_handlers_on_any_typed_turn(db_session) -> None:
+    """Whoever builds the turn: a typed Context with no skip list and
+    fast_paths_only off still never reaches voice_profile or a model."""
+    from domovoi.models import Context, Intent
+    from domovoi.router import route
+
+    owned = f"android-{uuid.uuid4().hex[:8]}"
+    alex = await _device(owned, person="alex")
+    ctx = Context(room_id=f"phone-{owned}", online=True, app=core_app, person_id=alex,
+                  device_kind="phone", trigger="typed", fast_paths_only=False, skip_handlers=())
+    async with SessionLocal() as s:
+        response = await route(Intent(transcript="forget me", room_id=ctx.room_id), ctx, s)
+        await s.commit()
+    assert response.matched_path == "deferred" and response.matched_handler is None
+    assert ctx.fast_paths_only is True
+    assert await _people(alex) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_voice_profile_handler_refuses_a_typed_forget_and_a_typed_yes() -> None:
+    import time as _time
+
+    from domovoi.handlers.voice_profile import _FORGET_NEEDS_VOICE_TEXT, VoiceProfileHandler
+    from domovoi.models import Context
+
+    h = VoiceProfileHandler()
+    typed = Context(room_id="phone-android-x", online=True, person_id=7, trigger="typed")
+    assert (await h._forget(typed, object())).text == _FORGET_NEEDS_VOICE_TEXT
+    assert (await h._ask_forget(7, "Alex", typed, object())).text == _FORGET_NEEDS_VOICE_TEXT
+    parked = {"person_id": 7, "name": "Alex", "expires_at": _time.time() + 60,
+              "origin_room": "phone-android-x"}
+    reply = await h._handle_forget_reply(parked, "yes", typed, object())
+    assert reply is not None and reply.text == _FORGET_NEEDS_VOICE_TEXT
+    # A spoken turn with no voiceprint (and no admin): "unheard", nothing
+    # deleted, whatever the person's samples are.
+    unheard = Context(room_id="kitchen", online=True, person_id=7, trigger="wake_word")
+    assert await h._forget_scope(unheard, object()) == ("unheard", [])
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_forget_me_by_voice_still_asks_and_deletes(db_session) -> None:
+    """The mic and a satellite keep "forget me": a voice on the turn asks,
+    and the yes from the same place deletes the person."""
+    from domovoi.clients.voice_embedder import EMBEDDING_DIM
+    from domovoi.models import Context, Intent
+    from domovoi.router import route
+
+    owned = f"android-{uuid.uuid4().hex[:8]}"
+    alex = await _device(owned, person="alex")
+    room = f"phone-{owned}"
+    voice = b"\x00" * (EMBEDDING_DIM * 4)
+    session_id = None
+    replies = []
+    for said in ("forget me", "yes"):
+        ctx = Context(room_id=room, session_id=session_id, online=True, app=core_app, person_id=alex,
+                      device_kind="phone", trigger="push_to_talk", embedding_bytes=voice)
+        async with SessionLocal() as s:
+            response = await route(Intent(transcript=said, room_id=room, session_id=session_id), ctx, s)
+            await s.commit()
+        session_id = response.session_id
+        replies.append(response)
+    assert replies[0].matched_handler == "voice_profile" and replies[0].expect_followup is True
+    assert "forgotten you" in replies[1].text
+    assert await _people(alex) == 0
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_typed_route_still_runs_house_commands_whatever_the_body_says(db_session, open_gate) -> None:
+    tid = await _thread()
+    async with _client() as c:
+        body = await _text(c, tid, "set a timer for 5 minutes", fast_paths_only=False)
+    assert body["handled"] is True and body["matched_handler"] == "timer"
+    async with SessionLocal() as s:
+        await s.execute(text("DELETE FROM timers"))
+        await s.commit()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_keyless_typed_caller_speaks_only_in_its_chats_session(db_session, open_gate) -> None:
+    unkeyed = f"android-{uuid.uuid4().hex[:8]}"
+    await _device(unkeyed)                     # a 1.4.x phone: a row with no key
+    tid, other_tid = await _thread(), await _thread()
+    async with _client() as c:
+        for phone_id in (unkeyed, f"chat-{other_tid}", "chat-keyless"):
+            r = await c.post("/v1/phone/text", json={"text": "yes", "phone_id": phone_id, "thread_id": tid})
+            assert r.status_code == 403 and r.json()["code"] == "not_this_phone", (phone_id, r.text)
+        ok = await _text(c, tid, "what time is it")
+    assert ok["matched_handler"] == "clock" and ok["room_id"] == f"phone-chat-{tid}"
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_typed_announcements_are_paced_per_device(db_session, open_gate, rooms) -> None:
+    tid = await _thread()
+    async with _client() as c:
+        sent = []
+        for n in range(1, 5):
+            first = await _text(c, tid, f"announce that round {n} is ready")
+            if first["reply"] == _read_back(f"round {n} is ready"):
+                # Typed: read back first (owner, 2026-11-29); the yes sends it.
+                first = await _text(c, tid, "yes")
+            sent.append(first)
+        await _fanned_out()
+    assert [b["reply"] for b in sent[:3]] == ["Broadcasting to the house."] * 3
+    assert sent[3]["reply"] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
+    assert sent[3]["expect_followup"] is False
+    assert rooms["kitchen"].said == [f"round {n} is ready" for n in range(1, 4)]
+    rows = await _rows(tid)
+    assert rows[-1]["content"] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
+    assert rows[-1]["stats"]["fixed_reply"] == "announce_pace"
+
+
+def test_the_announce_pace_is_house_wide_and_one_device_spends_only_its_share() -> None:
+    phone_voice.reset_for_tests()
+    try:
+        allowed = [phone_voice.announce_pace_allowed(f"dev-{n}") for n in range(12)]
+        phone_voice.reset_for_tests()
+        # One device looping: its own share, then refused, and the rest of
+        # the house still has its share left.
+        one = [phone_voice.announce_pace_allowed("device:loop") for _ in range(6)]
+        others = [phone_voice.announce_pace_allowed(f"device:other-{n}") for n in range(3)]
+    finally:
+        phone_voice.reset_for_tests()
+    assert allowed == [True] * phone_voice.TYPED_ANNOUNCE_PER_HOUSE + [False] * 2
+    assert one == [True] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE + [False] * 3
+    assert others == [True] * 3
+
+
+def test_a_full_house_spends_nothing_of_a_devices_share() -> None:
+    """The house limit is checked before the device's slot is counted: a
+    refusal because the house is full leaves the device its whole share."""
+    phone_voice.reset_for_tests()
+    try:
+        for n in range(phone_voice.TYPED_ANNOUNCE_PER_HOUSE):
+            assert phone_voice.announce_pace_allowed(f"device:fill-{n}")
+        refused = [phone_voice.announce_pace_allowed("device:late") for _ in range(5)]
+        phone_voice.TYPED_ANNOUNCE_HOUSE_LIMITER.reset()
+        later = [phone_voice.announce_pace_allowed("device:late") for _ in range(4)]
+    finally:
+        phone_voice.reset_for_tests()
+    assert refused == [False] * 5
+    assert later == [True] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE + [False]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_keyless_caller_gets_one_share_however_many_chats_it_opens(db_session, open_gate, rooms) -> None:
+    """A keyless caller's announcements count against its address, not its
+    chat's session: opening another chat buys no fresh share."""
+    threads = [await _thread() for _ in range(2)]
+    replies = []
+    async with _client() as c:
+        for n in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1):
+            tid = threads[n % 2]
+            first = await _text(c, tid, f"announce that round {n} is ready")
+            if first["reply"] == _read_back(f"round {n} is ready"):
+                # Typed: read back first (owner, 2026-11-29); the yes sends it.
+                first = await _text(c, tid, "yes")
+            replies.append(first["reply"])
+    await _fanned_out()
+    assert replies[:-1] == ["Broadcasting to the house."] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE
+    assert replies[-1] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_announcements_by_the_chat_mic_are_paced_too(db_session, open_gate, rooms, monkeypatch) -> None:
+    import domovoi.voice_identifier as vi
+
+    class _Whisper:
+        async def transcribe(self, pcm):
+            return SHOT
+
+        async def transcribe_wav_bytes(self, wav):
+            return SHOT
+
+    async def _identify(pcm, **kw):
+        return SimpleNamespace(person_id=None, presence_tier="low", embedding=None, best_similarity=None,
+                               denylisted=False, runner_up_similarity=None, ambiguous=False)
+
+    monkeypatch.setattr(phone_voice, "get_whisper_client", lambda: _Whisper())
+    monkeypatch.setattr(vi, "identify", _identify)
+    pcm = b"\x10\x00" * 16_000
+    tid = await _thread()
+    replies = []
+    async with _client() as c:
+        for _ in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1):
+            r = await c.post("/v1/phone/voice", data={"phone_id": PHONE, "thread_id": str(tid), "speak": "false"},
+                             files={"audio": ("t.pcm", pcm, "application/octet-stream")})
+            assert r.status_code == 200, r.text
+            replies.append(r.json()["reply"])
+    await _fanned_out()
+    assert replies[-1] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT
+    assert len(rooms["kitchen"].said) == phone_voice.TYPED_ANNOUNCE_PER_DEVICE
+
+
+@pytest.mark.asyncio
+async def test_the_dashboards_announce_is_paced_for_a_household_caller(rooms, monkeypatch) -> None:
+    """POST /v1/admin/announce (the web's per-room and announce-all routes):
+    a household caller gets 429 with the plain sentence past its share."""
+    from domovoi.admin_auth import require_device
+
+    async def _not_admin(request):
+        return False
+
+    monkeypatch.setattr(admin_auth, "request_is_proven_admin", _not_admin)
+
+    async def _addr(request):
+        return "addr:192.168.1.30"
+
+    monkeypatch.setattr(phone_voice, "announce_source", _addr)
+    for name, sat in rooms.items():
+        sat.room_id = name                     # what the route reports back
+    core_app.dependency_overrides[require_device] = lambda: None
+    phone_voice.reset_for_tests()
+    try:
+        async with _client() as c:
+            codes = [(await c.post("/v1/admin/announce", json={"message": "dinner"})).status_code
+                     for _ in range(phone_voice.TYPED_ANNOUNCE_PER_DEVICE + 1)]
+            last = await c.post("/v1/admin/announce", json={"message": "dinner"})
+    finally:
+        core_app.dependency_overrides.pop(require_device, None)
+        phone_voice.reset_for_tests()
+    assert codes == [200] * phone_voice.TYPED_ANNOUNCE_PER_DEVICE + [429]
+    assert last.json()["detail"] == phone_voice.CHAT_ANNOUNCE_PACE_TEXT

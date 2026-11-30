@@ -165,7 +165,11 @@ final class HomeModelTests: XCTestCase {
             1, every.filter { $0.hasPrefix("/api/health?challenge=") }.count,
             "the identity probe, once: \(every)"
         )
-        let asked = every.filter { !$0.hasPrefix("/api/health?challenge=") }
+        // `/api/rooms` (1.5.0): the satellites' health, read each time the
+        // rooms land, named here rather than absorbed into the count.
+        // (It follows the rooms read, so it may not have gone out yet.)
+        XCTAssertLessThanOrEqual(every.filter { $0 == "/api/rooms" }.count, 1, "the rooms' health, at most once: \(every)")
+        let asked = every.filter { !$0.hasPrefix("/api/health?challenge=") && $0 != "/api/rooms" }
         XCTAssertTrue(asked.contains("/api/config"))
         XCTAssertTrue(asked.contains("/api/health"))
         XCTAssertTrue(asked.contains("/api/satellites"), "all rooms in one call, no cap")
@@ -632,8 +636,10 @@ final class HomeModelTests: XCTestCase {
 
         XCTAssertEqual(1, model.rooms.fetches, "the mount asked a moment ago")
         XCTAssertEqual(1, model.timers.fetches, "and so did this one")
+        // `/api/rooms` (1.5.0) follows each rooms read and is not one of the
+        // seven: the satellites' health, read once the rooms land.
         let asked = StubURLProtocol.recorded.compactMap { request -> String? in
-            guard let path = request.url?.path else { return nil }
+            guard let path = request.url?.path, path != "/api/rooms" else { return nil }
             return path == "/api/health" && request.url?.query != nil ? nil : path
         }
         XCTAssertEqual(
@@ -722,12 +728,20 @@ final class HomeModelTests: XCTestCase {
     /// Local midnight rolls the window with nothing watching for it: the
     /// window is the read's key and the tick advances at least every 30 s, so
     /// the day turning is noticed by a clock that is already running.
+    ///
+    /// Independent of the machine's zone and speed: the rig gives the model
+    /// UTC (`timeZone:`), and every instant here is a UTC one. The socket is
+    /// **live**, so the poll loop never starts: its wait is also 30 s, so with
+    /// 30 s waits passed through it applied `.pollTick` in a tight loop, and
+    /// `appliedTriggers` (the last 64) lost `.dayRolledOver` before the
+    /// assertion below on a machine that ran it fast enough. Only the tick
+    /// loop passes through now; the health loop's 60 s wait parks.
     func testTheCalendarWindowRollsOverWhenTheDayTurns() async {
         answerEveryPath()
         let wall = Shared<Int64>(isoMs("2026-10-29T23:59:00Z")!)
         let waits = Waits()
-        waits.passThrough.set([30_000])
-        let (model, _, _, _) = rig(waits: waits, wall: wall)
+        waits.passThrough.set([HomeClock.tickPeriodMs(counting: false)])
+        let (model, _, _, _) = rig(waits: waits, wall: wall, liveNow: Shared(true))
         let before = model.calendarWindowStart
         XCTAssertEqual(isoMs("2026-10-29T00:00:00Z"), before)
 

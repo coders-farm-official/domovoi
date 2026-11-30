@@ -407,7 +407,10 @@ final class ManualModelTests: XCTestCase {
         let (model, _, _) = rig(visibility: aiOff)
         model.start()
         await settleUntil({ model.doc != nil })
-        XCTAssertFalse(model.linkIsLive(kind: "route", target: "chat"))
+        // Chat stays with the house's AI off (1.5.0, core-0100); a route
+        // with no screen in this app is the dead link.
+        XCTAssertTrue(model.linkIsLive(kind: "route", target: "chat"))
+        XCTAssertFalse(model.linkIsLive(kind: "route", target: "nowhere"))
         XCTAssertTrue(
             model.linkIsLive(kind: "route", target: "settings/rooms"),
             "the link beside it is still a link"

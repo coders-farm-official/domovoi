@@ -42,7 +42,22 @@ struct RoomsDetailView: View {
     /// **The roster's row, as it is now** — never a copy taken when the room
     /// was opened. A room that goes offline while its detail is up has to say
     /// so, which is why ``RoomsRoomScreen`` looks it up on every redraw.
-    let room: RoomsSatellite
+    ///
+    /// 1.5.0: nil for a room with no row of its own (every satellite still
+    /// waiting to connect): then only the tabs that need no row are offered,
+    /// as the dashboard's drawer does.
+    let row: RoomsSatellite?
+
+    /// The room as `GET /api/rooms` has it (its name, its satellites and
+    /// their health), or nil: a satellite in no room yet, or a server before
+    /// 1.5.0.
+    let houseRoom: HouseRoom?
+
+    /// The id the screen was pushed with.
+    let openID: String
+
+    /// A satellite in no room yet: the screen is about that one device.
+    let lone: Bool
 
     /// This room's reads, resolved by ``RoomsRoomScreen`` from the id it was
     /// pushed with — and **not** ``RoomsModel/openReads``.
@@ -66,10 +81,22 @@ struct RoomsDetailView: View {
     /// The room's queue sheet is up (21b5ccfb, `SatelliteDetail.kt:715`).
     @State private var queueRoom: RoomQueueSheetItem?
 
+    /// The tabs this room offers: the overview and the settings need its
+    /// row (`ROOM_TABS`' `row: true`).
+    private var tabs: [RoomsTab] {
+        RoomsTab.allCases.filter { row != nil || ($0 != .overview && $0 != .settings) }
+    }
+
+    /// The tab drawn: the model's, unless this room doesn't offer it.
+    private var shown: RoomsTab { tabs.contains(model.tab) ? model.tab : .satellites }
+
+    /// A row the history tabs can address when the room has none of its own.
+    private var room: RoomsSatellite { row ?? RoomsSatellite(roomID: openID, status: "offline") }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
-            RoomsTabStrip(tab: model.tab, onPick: { model.select($0) })
+            RoomsTabStrip(tabs: tabs, tab: shown, onPick: { model.select($0) })
             tabBody
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -87,20 +114,42 @@ struct RoomsDetailView: View {
     /// this line is what the dot and the status pill belong to. Android draws
     /// the same pair in its header.
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            ToneDot(tone: room.online ? .ok : .idle, live: room.online)
-            Text(room.roomID)
-                .font(.title3)
-                .accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: false, vertical: true)
-            HomeTonePill(
-                label: room.status ?? RoomsStrings.offline,
-                tone: room.online ? .ok : .idle
-            )
-            Spacer(minLength: 8)
-            // The room's queue, one tap from the room (21b5ccfb).
-            RoomQueueButton(room: room.roomID, tools: shell.queueTools()) {
-                queueRoom = RoomQueueSheetItem(room: room.roomID)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let row {
+                    ToneDot(tone: row.online ? .ok : .idle, live: row.online)
+                }
+                Text(houseRoom?.name ?? openID)
+                    .font(.title3)
+                    .accessibilityAddTraits(.isHeader)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let row {
+                    HomeTonePill(
+                        label: row.status ?? RoomsStrings.offline,
+                        tone: row.online ? .ok : .idle
+                    )
+                }
+                Spacer(minLength: 8)
+                // The room's queue, one tap from the room (21b5ccfb).
+                if let row, !lone {
+                    RoomQueueButton(room: row.roomID, tools: shell.queueTools()) {
+                        queueRoom = RoomQueueSheetItem(room: row.roomID)
+                    }
+                }
+            }
+            // How many satellites, and the room's health in words with its
+            // shape (the drawer's header); "not in a room yet" for a lone one.
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if lone {
+                    Text(RoomSatelliteWords.notInARoomShort)
+                        .font(.caption)
+                        .foregroundStyle(Color.fgMuted)
+                } else if let houseRoom {
+                    Text(RoomSatelliteWords.count(houseRoom.satellites.count))
+                        .font(.caption)
+                        .foregroundStyle(Color.fgMuted)
+                    if let h = houseRoom.health { RoomHealthLabel(health: h) }
+                }
             }
         }
     }
@@ -108,9 +157,13 @@ struct RoomsDetailView: View {
     @ViewBuilder
     private var tabBody: some View {
         if let reads = reads {
-            switch model.tab {
+            switch shown {
             case .overview:
                 RoomsOverviewView(shell: shell, model: model, reads: reads, room: room)
+            case .satellites:
+                RoomsSatellitesTabView(
+                    shell: shell, model: model, room: lone ? nil : houseRoom, openID: openID, lone: lone
+                )
             case .sessions:
                 RoomsSessionsView(model: model, reads: reads)
             case .conversations:
@@ -222,11 +275,19 @@ struct RoomsRoomScreen: View {
         model.rooms.first { $0.roomID == open.roomID }
     }
 
+    /// The room as `GET /api/rooms` has it now; nil for a lone satellite.
+    private var houseRoom: HouseRoom? {
+        open.lone ? nil : model.houseRoom(open.roomID)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let room = room {
-                    RoomsDetailView(shell: shell, model: model, room: room, reads: reads)
+                if room != nil || houseRoom != nil {
+                    RoomsDetailView(
+                        shell: shell, model: model, row: room, houseRoom: houseRoom,
+                        openID: open.roomID, lone: open.lone, reads: reads
+                    )
                 } else {
                     // The room left the roster while this screen was up — a
                     // rename on the dashboard, or a room that was forgotten.
@@ -242,7 +303,7 @@ struct RoomsRoomScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle(RoomsStrings.roomTitle(open.roomID))
+        .navigationTitle(RoomsStrings.roomTitle(houseRoom?.name ?? open.roomID))
         .navigationBarTitleDisplayMode(.inline)
         // **One callback, and nothing on the way out.** Review round 4's
         // must, which is the third round this screen's lifetime has taken.
@@ -276,7 +337,10 @@ struct RoomsRoomScreen: View {
         // writes anything, because it is no longer asked.
         .onAppear {
             guard hold == nil else { return }
-            hold = RoomsScreenHold(model, roomID: open.roomID)
+            // 1.5.0: and on the satellite (or the Satellites tab) it was
+            // pushed for.
+            hold = RoomsScreenHold(model, roomID: open.roomID, satellite: open.satelliteID,
+                                   satellitesTab: open.satellitesTab)
             reads = model.reads(for: open.roomID)
         }
         // **The hand-off is HERE as well as on ``RoomsView``, because this is
@@ -350,13 +414,16 @@ struct RoomsRoomScreen: View {
 /// so does Android's own `ScrollableTabRow` elsewhere.
 struct RoomsTabStrip: View {
 
+    /// The tabs this room offers (1.5.0: a room with no row of its own has
+    /// no overview and no settings).
+    var tabs: [RoomsTab] = RoomsTab.allCases
     let tab: RoomsTab
     let onPick: (RoomsTab) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                ForEach(RoomsTab.allCases) { one in
+                ForEach(tabs) { one in
                     Button {
                         onPick(one)
                     } label: {

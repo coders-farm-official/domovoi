@@ -26,7 +26,10 @@ router level, directly or through another dependency):
   token OR an admin Bearer;
 * :func:`domovoi.admin_auth.require_chat_callback` — the per-boot secret
   the chat agent's generated proxy tools carry (the one machine-to-machine
-  caller that can hold neither tier's credential).
+  caller that can hold neither tier's credential);
+* :func:`domovoi.model_slots_routes.require_slot_secret` — the per-boot
+  secret the core writes for the web process alone (the model queue's
+  hold; the device token is deliberately refused there).
 
 The guest gates (``domovoi.guest_queue.require_device_or_active_room_guest``
 on the core, ``web.backend.api.music_queue.require_device_or_guest`` on the
@@ -70,6 +73,7 @@ from fastapi import FastAPI
 from domovoi import admin_auth
 from domovoi.auth import require_admin
 from domovoi.main import app as core_app
+from domovoi.model_slots_routes import require_slot_secret
 from domovoi.tests.route_walk import iter_route_contexts
 from web.backend.main import app as web_app
 from web.backend.schemas import ConversationTurn, Favorite, Memory, VoiceNote
@@ -81,6 +85,7 @@ AUTH_GATES: tuple[Any, ...] = (
     admin_auth.require_admin_security,
     admin_auth.require_device,
     admin_auth.require_chat_callback,
+    require_slot_secret,
     require_admin,
 )
 
@@ -305,6 +310,16 @@ SECURITY_TIER_ROUTES = [
     # The update channel (stable / main): what every later pull, and so
     # the update unit's root run, follows.
     ("core", "POST", "/v1/admin/version/channel"),
+    # The update from an offline kit (1.5.0, P5) ends in the root update
+    # unit, like pull and restart: no pre-setup grace (round 7, R7-ROUTE-6).
+    ("core", "POST", "/v1/admin/offline-kit/update"),
+    ("core", "PUT", "/v1/admin/offline-kit/update/{sid}/file"),
+    ("core", "POST", "/v1/admin/offline-kit/update/{sid}/apply"),
+    ("core", "DELETE", "/v1/admin/offline-kit/update"),
+    ("web", "POST", "/api/offline-kit/update"),
+    ("web", "PUT", "/api/offline-kit/update/{sid}/file"),
+    ("web", "POST", "/api/offline-kit/update/{sid}/apply"),
+    ("web", "DELETE", "/api/offline-kit/update"),
     ("core", "POST", "/v1/admin/satellite/upgrade"),
     ("core", "POST", "/v1/admin/satellites/{room_id}/pairing/preseed"),
     ("core", "DELETE", "/v1/admin/satellites/{room_id}/pairing"),
@@ -443,6 +458,20 @@ SPEECH_READS: list[tuple[str, str]] = [
     ("web", "/api/chat/threads/{thread_id}/drafts"),
     # a recording of somebody in the house saying the wake phrase
     ("web", "/api/wake-words/{wake_word_id}/clips/{name}/audio"),
+    # a person's followed topics (free text: the nearest cousin of
+    # favorites), the stories fetched for them and their briefing
+    # (security review round 7, R7-ROUTE-4)
+    ("web", "/api/news/people/{person_id}/topics"),
+    ("web", "/api/news/topics/{topic_id}/feeds"),
+    ("web", "/api/news/people/{person_id}/items"),
+    ("web", "/api/news/people/{person_id}/briefing"),
+    # voice opt-outs: when and in which room each person opted out, and a
+    # phone's note used to name its device id (R7-VOICE-4)
+    ("web", "/api/denylist"),
+    # the acquisitions queue: what the household asked to download, and
+    # when (security review round 7), at both hops
+    ("web", "/api/acquisitions"),
+    ("core", "/v1/acquisitions"),
 ]
 
 # Speech that was already gated one tier HIGHER before the decision: the
@@ -497,12 +526,7 @@ SPEECH_ADJACENT_LEFT_OPEN: dict[tuple[str, str], str] = {
         "a room's \"Only reminders for this device\" flag — anyone in the house may see how a "
         "room behaves (the write is device tier)"
     ),
-    ("web", "/api/news/people/{person_id}/topics"): "a person's followed topics — the nearest cousin of favorites",
-    ("web", "/api/news/people/{person_id}/items"): "public stories fetched for a person's topics",
-    ("web", "/api/news/people/{person_id}/briefing"): "a summary of those stories",
     ("web", "/api/wake-words/{wake_word_id}/clips"): "clip names, quality metrics, an amplitude envelope — no audio",
-    ("web", "/api/denylist"): "opt-out rows: a date and an admin's note, never the embedding",
-    ("web", "/api/acquisitions"): "the media request queue — search text or a URL",
 }
 
 # Household PRESENCE and the calendar: paired devices only too (owner
@@ -588,6 +612,11 @@ HOUSEHOLD_STATE_READS: dict[tuple[str, str], str] = {
     ("web", "/api/faces/groups/{group_id}"): "one group's faces: which photos, where in them",
     ("web", "/api/faces/people/{person_id}/items"): "every photo and video a person is in",
     ("web", "/api/faces/denylist"): "the forgotten faces' ids and dates; admin inside",
+    # Claim approval (1.5.0): names of asking devices and of a person's
+    # devices; the person's own proven devices and admins only, inside.
+    ("web", "/api/people/{person_id}/claim-requests"): "a person's waiting asks: device names; approvers inside",
+    ("web", "/api/people/{person_id}/devices"): "a person's phones and browsers and who approved them; inside",
+    ("web", "/api/people/self-add"): "whether new people can add themselves",
 }
 
 # Faces training (1.5.0): every write is the device tier at the gate, with

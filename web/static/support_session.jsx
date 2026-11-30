@@ -7,7 +7,7 @@
  *    room): "Support session open on Kitchen, 23 min left", with End (any
  *    paired household device may end one). Live through
  *    `support_sessions.changed` on the state socket.
- *  - SatSupportControl: the satellite drawer's Settings tab (admin): the
+ *  - SatSupportControl: a satellite's Settings in the room drawer (admin): the
  *    "Allow support sessions" switch (off by default; turning it on needs
  *    a password sign-in within 5 minutes) and Open support session.
  *  - The terminal: the Open dialog asks for the password AGAIN, then the
@@ -353,7 +353,7 @@
     );
   };
 
-  /* ── the satellite drawer's Settings tab ──────────────────────── */
+  /* ── a satellite's Settings (room drawer, Satellites tab) ─────── */
   const SatSupportControl = ({ s, fire, refresh }) => {
     const admin = useAdminSignedIn();
     const [busy, setBusy] = React.useState(false);

@@ -16,7 +16,12 @@ Endpoints:
   machinery with video MIME types (``.mkv`` rides as x-matroska; Chromium
   demuxes Matroska, other browsers fall back to save-to-device).
 * ``GET /poster`` — one ffmpeg-extracted frame per video, cached under
-  ``video_posters_dir`` with a ``.none`` sentinel (cover-art pattern).
+  ``video_posters_dir`` with a ``.none`` sentinel (cover-art pattern). Made
+  by the one paced background worker (``media_thumbs``): a miss answers
+  ``204`` + ``no-store`` at once and ``media_thumbs.ready`` says when the
+  frame is saved. A list row carries ``v``, the poster's cache key, for
+  the URL (``&v=``): a saved poster then comes back ``immutable``, and is
+  found from the cached walk's own row (no registry rebuild, no stat).
 * ``GET /position`` / ``POST /position`` / ``DELETE /position`` — per-
   (device × person) resume rows, mirroring the podcasts store; saves fire
   ``video_positions_changed`` NOTIFY → ``video_positions.changed`` WS event.
@@ -42,12 +47,13 @@ import asyncio
 import hashlib
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any, Literal, Optional
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -65,7 +71,7 @@ from web.backend.api.files_security import (
     is_sensitive_name,
     safe_join,
 )
-from web.backend.api import listing_cache, paging
+from web.backend.api import listing_cache, media_thumbs, paging
 from web.backend.api.media_walk import walk_library_files
 from web.backend.db import session_scope
 
@@ -87,28 +93,22 @@ router = APIRouter(
 LEGACY_UNPAGED_PER_LIBRARY = 2000
 
 # ffmpeg poster extraction: frame size + subprocess wall-clock cap. The
-# programs run through the chat-video helper runner (lowest priority, a
-# memory cap, killed at the deadline, output capped), at most
-# _POSTER_SLOTS at once.
+# program runs through the chat-video helper runner (lowest priority, a
+# memory cap, killed at the deadline, output capped), one at a time in the
+# paced background worker (media_thumbs). One open per poster: a fixed
+# seek (no ffprobe for the duration first), falling back to the first frame
+# for a video shorter than that.
 _POSTER_WIDTH = 480
 _FFMPEG_TIMEOUT_SEC = 20.0
-_POSTER_SLOTS = 2
-_poster_gates: dict[int, asyncio.Semaphore] = {}
-
-
-def _poster_gate() -> asyncio.Semaphore:
-    """This event loop's poster semaphore (a test client runs its own loop)."""
-    loop = asyncio.get_running_loop()
-    gate = _poster_gates.get(id(loop))
-    if gate is None:
-        _poster_gates.clear()
-        gate = _poster_gates[id(loop)] = asyncio.Semaphore(_POSTER_SLOTS)
-    return gate
+POSTER_SEEK_SEC = 10.0
+# An in-process caller (the core's room screens, domovoi/room_media.py)
+# has no socket to hear "ready" on: it waits this long for the worker.
+_IN_PROCESS_WAIT_SEC = 20.0
 
 
 # ─── Registry resolution (files.py pattern) ──────────────────────────────────
 async def _resolve_library(library_id: str) -> MediaLibrary:
-    reg = {lib.id: lib for lib in await build_libraries()}
+    reg = await media_thumbs.libraries(build_libraries)
     lib = reg.get(library_id)
     if lib is not None:
         return lib
@@ -144,11 +144,19 @@ _VIDEO_SORT_KEYS: dict[str, Any] = {
 
 def _library_snapshot(lib: MediaLibrary, force: bool) -> listing_cache.Snapshot:
     """This library's cached walk (listing_cache: re-walked only when a
-    folder it read changed, it aged out, or a write invalidated it)."""
+    folder it read changed, it aged out, or a write invalidated it; kept on
+    disk across restarts). Each row carries ``v``, its poster's cache key."""
 
     def build() -> listing_cache.Snapshot:
         meta: dict[str, Any] = {}
         rows = walk_library_files(lib, VIDEO_EXTENSIONS, None, meta)
+        # The key path the poster route computes for the same file
+        # (media_thumbs.canonical_rel: NFC, casefolded where the disk
+        # ignores case — probed once per library, not per file).
+        fold = bool(rows) and media_thumbs.folds_case(lib.root_path, lib.root_path / rows[0]["rel"])
+        for r in rows:
+            r["v"] = _poster_cache_key(lib.id, media_thumbs.key_rel(r["rel"], fold),
+                                       r["size"], r.pop("mtime_ns"))
         hay = [f"{r['name']}\n{r['rel']}".lower() for r in rows]
         return listing_cache.Snapshot(
             rows=rows, hay=hay, dirs=meta.get("dirs", {}),
@@ -156,7 +164,7 @@ def _library_snapshot(lib: MediaLibrary, force: bool) -> listing_cache.Snapshot:
         )
 
     key = (lib.id, str(lib.root_path), "videos")
-    return listing_cache.get(key, build, force=force)
+    return listing_cache.get(key, build, force=force, persist=True)
 
 
 # The every-library list, joined from the per-library snapshots. Rebuilt
@@ -278,23 +286,46 @@ async def list_videos(
     Every library is walked whole — no count cap — and the walk is cached
     between requests (``listing_cache``). ``truncated`` says the listing is
     short of the disk: ``truncated_reason`` "time" (a walk ran past
-    media_walk's time budget) or "unpaged" (the old-client bound)."""
+    media_walk's time budget) or "unpaged" (the old-client bound).
+
+    The libraries are read one after another, never in parallel (a house on
+    a drvfs drive pays a Windows round trip per stat; media_walk's gate
+    keeps it to one walk per process as well)."""
     libs = await build_libraries()
-    results = await asyncio.gather(
-        *(anyio.to_thread.run_sync(_library_snapshot, lib, refresh) for lib in libs),
-        return_exceptions=True,
-    )
     parts: list[tuple[MediaLibrary, listing_cache.Snapshot]] = []
-    for lib, res in zip(libs, results):
-        if isinstance(res, BaseException):
-            log.warning("videos: walk failed for %s: %s", lib.id, res)
-            continue
-        parts.append((lib, res))
+    failed = False
+    for lib in libs:
+        try:
+            parts.append((lib, await anyio.to_thread.run_sync(_library_snapshot, lib, refresh)))
+        except Exception as e:  # noqa: BLE001 — one unreadable drive never hides the rest
+            log.warning("videos: walk failed for %s: %s", lib.id, e)
+            failed = True
+    if not failed and parts and not any(p.truncated for _, p in parts):
+        _sweep_orphan_posters(parts)
     return await anyio.to_thread.run_sync(
         lambda: _videos_answer(
             libs, parts, sort=sort, needle=(q or "").strip().lower(), library_id=library_id,
             limit=limit, cursor=cursor, offset=offset,
         )
+    )
+
+
+_orphan_sweep: dict[str, Any] = {"at": float("-inf"), "task": None}
+
+
+def _sweep_orphan_posters(parts: list[tuple[MediaLibrary, listing_cache.Snapshot]]) -> None:
+    """After a complete walk of every library: the posters no current video
+    has are deleted (media_thumbs.collect_orphans: once a day, past a
+    two-week grace), in a worker thread, without holding up the answer."""
+    now = time.monotonic()
+    if now - _orphan_sweep["at"] < media_thumbs.GC_EVERY_SEC:
+        return
+    _orphan_sweep["at"] = now
+    live = {r["v"] for _, p in parts for r in p.rows if r.get("v")}
+    cache_dir = Path(core_settings.video_posters_dir).expanduser()
+    _orphan_sweep["task"] = asyncio.get_running_loop().create_task(
+        asyncio.to_thread(media_thumbs.collect_orphans, cache_dir, live),
+        name="video-poster-orphans",
     )
 
 
@@ -324,90 +355,132 @@ def _poster_cache_key(library_id: str, rel: str, st_size: int, st_mtime_ns: int)
     return h
 
 
-async def _helper(argv: list[str], *, stdout: bool = False) -> tuple[int, bytes] | None:
-    """``argv`` through the chat-video helper runner; (returncode, stdout),
-    or None when it couldn't run, timed out (killed) or wrote too much."""
+async def _extract_poster(src: Path, dest: Path) -> media_thumbs.Outcome:
+    """One scaled poster frame via ffmpeg, one open: a fixed seek of
+    :data:`POSTER_SEEK_SEC` (past a black lead-in), then the first frame
+    for a video shorter than that. Written beside ``dest`` and moved into
+    place only when whole.
+
+    ``"failed"`` only when ffmpeg ran and gave no frame at either seek (it
+    exited non-zero, or found no video stream): that is what writes the
+    ``.none`` mark. A timeout, a missing ffmpeg or an I/O error is
+    ``"retry"`` — never marked, tried again later."""
     from domovoi.chat_video import media
 
-    try:
-        rc, out, _err = await media.run_low(argv, timeout=_FFMPEG_TIMEOUT_SEC, stdout=stdout,
-                                            max_output=64 * 1024)
-    except (FileNotFoundError, asyncio.TimeoutError, OSError, media.OutputTooLarge):
-        return None
-    return rc, out
-
-
-async def _ffprobe_duration(path: Path) -> float | None:
-    """Container duration in seconds via ffprobe. Best-effort → None."""
-    got = await _helper(["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-                         "-of", "default=noprint_wrappers=1:nokey=1", str(path)], stdout=True)
-    try:
-        return float(got[1].decode().strip()) if got is not None else None
-    except ValueError:
-        return None
-
-
-async def _extract_poster(src: Path, dest: Path) -> bool:
-    """One scaled poster frame via ffmpeg. Seeks ~10% in (min 1 s, max 90 s)
-    so the frame isn't a black lead-in; retries at 0 s for very short files.
-    Written beside ``dest`` and moved into place only when whole."""
-    duration = await _ffprobe_duration(src)
-    seek = min(max((duration or 0.0) * 0.10, 1.0), 90.0)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.stem + ".part.jpg")
     try:
-        for ss in (seek, 0.0):
-            got = await _helper([
+        for ss in (POSTER_SEEK_SEC, 0.0):
+            argv = [
                 "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "1", "-ss", f"{ss:.2f}", "-i", str(src),
                 "-frames:v", "1", "-vf", f"scale={_POSTER_WIDTH}:-2",
                 "-q:v", "4", "-y", str(part),
-            ])
-            if got is None:
-                return False
-            if got[0] == 0 and part.is_file() and part.stat().st_size > 0:
+            ]
+            try:
+                rc, _out, _err = await media.run_low(argv, timeout=_FFMPEG_TIMEOUT_SEC,
+                                                     max_output=64 * 1024)
+            except (FileNotFoundError, asyncio.TimeoutError, OSError, media.OutputTooLarge):
+                return "retry"
+            if rc == 0 and part.is_file() and part.stat().st_size > 0:
                 part.replace(dest)
-                return True
+                return "ok"
             part.unlink(missing_ok=True)
-        return False
+        return "failed"
     finally:
         part.unlink(missing_ok=True)
+
+
+def _walked_poster(lib: MediaLibrary, path: str) -> tuple[Path, str, int] | None:
+    """``(video file, poster key, size)`` from the cached Videos walk's own
+    row for this path — memory only: no stat, nothing built from the
+    caller's string but a dictionary lookup (the walk already pruned
+    hidden, secret-shaped and escaping entries). None when the walk hasn't
+    seen it (the caller resolves it the slow way)."""
+    rel = media_thumbs.normal_spelling(path)
+    if rel is None:
+        return None
+    hit = listing_cache.find_row(lib.id, rel, "videos", root=str(lib.root_path))
+    if hit is None or not hit[1].get("v"):
+        return None
+    root, row = hit
+    return root / rel, str(row["v"]), int(row.get("size") or 0)
+
+
+async def _make_walked_poster(lib: MediaLibrary, path: str, jpg: Path) -> str:
+    """Make a poster for a path the cached walk knows: the row only names
+    the key; the file ffmpeg opens is resolved and confined to the library
+    now (R7F-MEDIA-2), since a walked file or a folder above it may have
+    become a link out of the library since the walk."""
+    try:
+        target = await asyncio.to_thread(_resolve_video, lib, path)
+    except HTTPException:
+        return "failed"
+    return await _extract_poster(target, jpg)
 
 
 @router.get("/poster")
 async def poster(
     library_id: str = Query(...),
     path: str = Query(...),
+    v: Optional[str] = Query(None, max_length=64,
+                             description="The poster's cache key from the list row: makes the answer immutable"),
+    request: Request = None,  # type: ignore[assignment]
 ):
-    """Cached poster frame for one video. 204 when extraction isn't possible
-    (missing ffmpeg, unreadable file) — the client shows a placeholder tile.
-    Cache key includes size+mtime so an edited file re-extracts; it names
-    the file by its resolved place in the library, so every spelling of one
-    path shares one entry."""
+    """Poster frame for one video, made by the paced background worker
+    (``media_thumbs``). Never waits for ffmpeg: a poster not made yet is
+    queued and the answer is ``204`` with ``Cache-Control: no-store``; the
+    state socket's ``media_thumbs.ready`` names it once saved. ``204`` with
+    a day's cache when ffmpeg definitely can't read the file.
+
+    A saved poster carries its cache key as a strong ``ETag`` (``304`` for
+    a matching ``If-None-Match``), and ``private, max-age=31536000,
+    immutable`` when the URL's ``v`` is that key. The key covers the
+    library, the path and the file's size and mtime, so an edited file is
+    a new URL; it names the file by its resolved place in the library, so
+    every spelling of one path shares one entry. A path the cached walk
+    knows is answered from its row without touching the library's disk
+    (the registry itself is reused for a few seconds, media_thumbs)."""
+    inm = request.headers.get("if-none-match") if request is not None else None
     lib = await _resolve_library(library_id)
-    target = _resolve_video(lib, path)
-    st = target.stat()
+    walked = _walked_poster(lib, path)
+    if walked is not None:
+        target, key, size = walked
+    else:
+        # The in-memory row is keyed by the tidied spelling (bounded LRU);
+        # the poster's cache key by the canonical path, so every spelling
+        # of one file is one poster (security review round 7).
+        spelled = media_thumbs.normal_spelling(path)
+        known_key = ("poster", library_id, str(lib.root_path), spelled)
+        known = media_thumbs.KNOWN.get(known_key) if spelled is not None else None
+        if known is not None:
+            target, key, size = known
+        else:
+            target = _resolve_video(lib, path)
+            st = target.stat()
+            rel = media_thumbs.canonical_rel(lib.root_path, target)
+            key = _poster_cache_key(library_id, rel, st.st_size, st.st_mtime_ns)
+            size = st.st_size
+            if spelled is not None:
+                media_thumbs.KNOWN.put(known_key, target, key, size)
     cache_dir = Path(core_settings.video_posters_dir).expanduser()
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    rel = target.relative_to(lib.root_path).as_posix()
-    key = _poster_cache_key(library_id, rel, st.st_size, st.st_mtime_ns)
     jpg = cache_dir / f"{key}.jpg"
     sentinel = cache_dir / f"{key}.none"
-
-    headers = {"Cache-Control": "public, max-age=604800"}
-    if jpg.is_file():
-        return FileResponse(jpg, media_type="image/jpeg", headers=headers)
-    if sentinel.is_file():
-        return Response(status_code=204, headers=headers)
-
-    async with _poster_gate():
-        # Another request may have made it while this one waited.
+    resp = media_thumbs.answer(
+        key=key, kind="poster", out=jpg, sentinel=sentinel, media_type="image/jpeg",
+        request_v=v if isinstance(v, str) else None, if_none_match=inm,
+        make=(lambda: _make_walked_poster(lib, path, jpg)) if walked is not None
+        else (lambda: _extract_poster(target, jpg)),
+        ident={"kind": "poster", "library_id": library_id, "path": path},
+        est_bytes=min(size, media_thumbs.POSTER_READ_EST) if size else media_thumbs.POSTER_READ_EST,
+    )
+    if request is None and resp.status_code == 204 and not sentinel.is_file():
+        # In process (a room's screen): no socket to say "ready" on.
+        deadline = time.monotonic() + _IN_PROCESS_WAIT_SEC
+        while time.monotonic() < deadline and not (jpg.is_file() or sentinel.is_file()):
+            await asyncio.sleep(0.25)
         if jpg.is_file():
-            return FileResponse(jpg, media_type="image/jpeg", headers=headers)
-        if sentinel.is_file():
-            return Response(status_code=204, headers=headers)
-        if await _extract_poster(target, jpg):
-            return FileResponse(jpg, media_type="image/jpeg", headers=headers)
-        sentinel.touch()
-    return Response(status_code=204, headers=headers)
+            return FileResponse(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    return resp
 
 
 # ─── Resume positions (podcasts-store pattern, keyed by library+rel) ─────────

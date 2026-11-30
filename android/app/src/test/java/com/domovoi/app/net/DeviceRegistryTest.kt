@@ -56,8 +56,16 @@ class DeviceRegistryTest {
         override fun startOverAt(server: String): String {
             startedOver++
             deviceKeys.remove(k(server))
+            reconnect.remove(k(server))
             return "android-new$startedOver".also { ids[k(server)] = it }
         }
+        val reconnect = HashSet<String>()
+        override fun reconnectNeededAt(server: String) = k(server) in reconnect
+        override fun setReconnectNeeded(server: String, needed: Boolean) {
+            if (needed) reconnect += k(server) else reconnect -= k(server)
+        }
+        var unreadable = false
+        override fun deviceKeysUnreadable() = unreadable
     }
 
     @Before fun up() {
@@ -91,6 +99,43 @@ class DeviceRegistryTest {
         registerWith(api, book, book, base, "Pixel 8", "Android 15; Pixel 8")
 
     // ── The register body ────────────────────────────────────────────────
+
+    /** 1.5.0: the listener line on room cards shows the name the owner set
+     *  on the phone (Settings.Global.DEVICE_NAME), trimmed; with none, a
+     *  plain fallback, never a model string. */
+    @Test fun theListenerNameIsTheUserSetNameElseThePlainFallback() {
+        assertEquals("Sam's phone", listenerName("Sam's phone", PHONE_NAME_FALLBACK))
+        assertEquals("Sam's phone", listenerName("  Sam's phone \n", PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", listenerName(null, PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", listenerName("", PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", listenerName("   ", PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", PHONE_NAME_FALLBACK)
+    }
+
+    /** No model string is ever sent as the phone's name: DeviceRegistry
+     *  reads Build.MODEL only for the user agent. */
+    @Test fun theRegisteredNameNeverComesFromTheModel() {
+        val src = listOf(java.io.File("src/main/java/com/domovoi/app/net/DeviceRegistry.kt"), java.io.File("app/src/main/java/com/domovoi/app/net/DeviceRegistry.kt")).first { it.isFile }.readText()
+        val register = src.substringAfter("suspend fun registerDevice(").substringBefore("\n}")
+        assertTrue(register, "app.phoneName()" in register)
+        assertFalse(src, "suggestedDeviceName" in src)
+        val nameCode = src.substringAfter("const val PHONE_NAME_FALLBACK").substringBefore("/** Upsert this device")
+        assertFalse(nameCode, "Build." in nameCode)
+    }
+
+    @Test fun aRegistrationThatHangsEndsAtItsCallTimeout() = runBlocking {
+        // Main (Low): registerWith runs not cancellable under the lock, so
+        // each call has an overall limit; a house that never answers fails it.
+        assertEquals(20_000L, REGISTER_CALL_TIMEOUT_MS)
+        web.enqueue(json(200, row(null)).setHeadersDelay(3, java.util.concurrent.TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        val failed = runCatching { api.post("/api/devices/register", kotlinx.serialization.json.buildJsonObject { }, onlyTo = base, callTimeoutMs = 300) }.exceptionOrNull()
+        assertTrue("$failed", failed is java.io.IOException)
+        assertTrue("ended at the limit", (System.nanoTime() - t0) / 1_000_000 < 2_500)
+        val src = java.io.File(listOf("src/main/java", "app/src/main/java").first { java.io.File(it).isDirectory },
+            "com/domovoi/app/net/DeviceRegistry.kt").readText()
+        assertTrue(src.substringAfter("private suspend fun registerLocked(").contains("callTimeoutMs = REGISTER_CALL_TIMEOUT_MS"))
+    }
 
     @Test fun theRegisterBodyHasNoOwner() = runBlocking {
         val b = registerPayload("android-1a2b", "Pixel 8", "Android 15; Pixel 8")

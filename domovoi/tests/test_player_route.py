@@ -104,3 +104,73 @@ async def test_docker_not_answering_is_no_route(monkeypatch) -> None:
 
     monkeypatch.setattr(mpd_provisioner, "_run_docker", failing)
     assert await pr.player_route("kitchen") is None
+
+
+# ─── The core's own port (a voice run on 1.5.0) ──────────────────────────
+# The relay URL a room's player fetches named port 6370 whatever port the
+# core served on: a second core on the machine (a test or development
+# run) handed its rooms URLs that reached the other core, or nothing.
+
+
+@pytest.fixture
+def core_on_6394(monkeypatch):
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "core_port", 6394)
+    return 6394
+
+
+def test_the_core_port_defaults_to_6370() -> None:
+    from domovoi.config import Settings
+
+    assert Settings.model_fields["core_port"].default == 6370
+    assert pr.core_port() == 6370
+    assert PlayerRoute(host="172.17.0.1", peer="172.17.0.3").port == 6370
+
+
+@pytest.mark.parametrize("kind", ["linux", "wsl", "mac", "windows", "darwin"])
+def test_a_core_on_another_port_hands_out_routes_on_it(core_on_6394, kind) -> None:
+    route = pr.route_for_kind(kind, BRIDGE)
+    assert route.port == 6394
+    assert route.url("/v1/player-relay/t").split("/")[2].endswith(":6394")
+
+
+async def test_a_core_on_another_port_gives_relay_urls_on_it(core_on_6394) -> None:
+    from domovoi import player_relay
+
+    route = await pr.player_route("kitchen")           # stubs: loopback
+    player_relay.reset_for_tests()
+    try:
+        url = player_relay.mint("kitchen", "http://192.168.1.20:8051/live.mp3", route)
+    finally:
+        player_relay.reset_for_tests()
+    assert url.startswith("http://127.0.0.1:6394/")
+
+
+def test_the_core_listens_on_its_port(core_on_6394, monkeypatch) -> None:
+    """`python -m domovoi.main` serves on the same setting the routes read."""
+    import contextlib
+    import sys
+    import types
+
+    import domovoi.main as core_main
+    from domovoi import lifecycle, loop_watchdog
+
+    ran: dict = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(
+        run=lambda app, **kw: ran.update(kw)))
+    monkeypatch.setattr(loop_watchdog, "install", lambda _s: None)
+    monkeypatch.setattr(lifecycle, "exit_watchdog", lambda _sec: contextlib.nullcontext())
+    monkeypatch.setattr(sys, "argv", ["domovoi.main"])
+    core_main.main()
+    assert ran["port"] == 6394
+
+
+@pytest.mark.parametrize("bad", [0, 65536, -1])
+def test_a_core_port_out_of_range_is_refused(bad) -> None:
+    from pydantic import ValidationError
+
+    from domovoi.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(core_port=bad)

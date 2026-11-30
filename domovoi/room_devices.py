@@ -79,6 +79,11 @@ class RoomDevices:
         else:
             self._room[satellite_id] = room_id
 
+    def is_known_satellite(self, satellite_id: str) -> bool:
+        """Whether this id names a satellite (a row of ``satellites``, or a
+        device connected now), not only a room."""
+        return satellite_id in self._room or satellite_id in self.satellites
+
     def room_of(self, satellite_id: str) -> str | None:
         live = self.satellites.get(satellite_id)
         if live is not None:

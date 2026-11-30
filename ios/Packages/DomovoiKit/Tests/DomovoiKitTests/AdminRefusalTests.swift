@@ -36,6 +36,6 @@ final class AdminRefusalTests: XCTestCase {
 
         let paired = DomovoiClient.failure(response: response, body: device, deviceTokenRequired: true)
         XCTAssertEqual("401: \(device)", paired.message)
-        XCTAssertEqual("rescan failed: 401: \(device)", failureText("rescan", paired))
+        XCTAssertEqual("X-Device-Token or admin session required", failureText("rescan", paired), "the house's sentence alone (core-0090)")
     }
 }

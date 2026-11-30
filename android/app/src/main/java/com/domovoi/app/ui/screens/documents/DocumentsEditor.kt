@@ -47,6 +47,7 @@ import com.domovoi.app.ui.shell.keyboardCrowdsTheWindow
 import com.domovoi.app.ui.theme.Domovoi
 import com.domovoi.app.ui.theme.MonoFamily
 import kotlinx.coroutines.launch
+import com.domovoi.app.net.failureText
 
 private sealed class EditorStatus {
     data object Loading : EditorStatus()
@@ -281,7 +282,7 @@ internal fun TextEditorOverlay(source: FileSource, libraryId: String, relPath: S
                     dirty = false
                     toast("saved")
                 }
-                .onFailure { toast("save failed: ${it.message}") }
+                .onFailure { toast(failureText("save", it)) }
             saving = false
         }
     }

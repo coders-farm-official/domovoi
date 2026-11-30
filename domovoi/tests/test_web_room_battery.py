@@ -304,12 +304,22 @@ _SETTINGS = r"""
            fired: h.fnCalls.map((c) => [c.name].concat(c.args)) };
 """
 
+# The room drawer (1.5.0): the room's own Settings tab (quiet hours), then
+# the Satellites tab, where a satellite in no room yet is opened on its
+# own, and its Settings (the phone's battery switches).
 _DRAWER = r"""
   h.render(); await h.settle(); h.rerender();
-  await h.click((e) => e.type === 'button' && String(e.props.title || e.props['aria-label'] || '').includes('Settings'));
-  await h.settle(); h.rerender();
   const cls = (e) => String((e && e.props && e.props.className) || '').split(' ');
-  return { text: h.text().join(' | '), switches: h.findAll((e) => cls(e).includes('sat-battery-settings')).length };
+  await h.click((e) => e.type === 'button' && e.props.title === 'Settings');
+  await h.settle(); h.rerender();
+  const roomText = h.text().join(' | ');
+  const quiet = h.findAll((e) => cls(e).includes('sat-quiet-settings')).length;
+  await h.click((e) => e.type === 'button' && e.props.title === 'Satellites');
+  await h.settle(); h.rerender();
+  await h.click({ type: 'button', text: 'Settings' });
+  await h.settle(); h.rerender();
+  return { text: roomText + ' | ' + h.text().join(' | '), quiet,
+           switches: h.findAll((e) => cls(e).includes('sat-battery-settings')).length };
 """
 
 ROOMS_HOUSE = {"viewer": {"known": True, "unclaimed": False, "paired": True, "isAdmin": True},
@@ -345,12 +355,12 @@ SCENARIOS = {
                  "fnProps": ["fire"], "setup": SETUP,
                  "api": {"GET /api/satellites/den/battery-alerts": {"room_id": "den", "say": True, "notify": True}},
                  "script": _SETTINGS},
-    "drawer_phone": {"files": FILES, "component": "SatDrawer", "props": {"s": phone(), "sats": [phone()]},
+    "drawer_phone": {"files": FILES, "component": "RoomDrawer", "props": {"row": phone(), "sats": [phone()]},
                      "fnProps": ["onClose", "fire", "refresh"], "setup": SETUP,
                      "api": {"GET /api/satellites/den/battery-alerts": {"room_id": "den", "say": True, "notify": True}},
                      "script": _DRAWER},
-    "drawer_laptop": {"files": FILES, "component": "SatDrawer",
-                      "props": {"s": room("study", board="linux_pc", supports=["sounds"]),
+    "drawer_laptop": {"files": FILES, "component": "RoomDrawer",
+                      "props": {"row": room("study", board="linux_pc", supports=["sounds"]),
                                 "sats": [room("study", board="linux_pc", supports=["sounds"])]},
                       "fnProps": ["onClose", "fire", "refresh"], "setup": SETUP, "script": _DRAWER},
 }
@@ -504,11 +514,8 @@ QUIET_SCENARIOS = {
   await h.change((e) => e.type === 'input' && e.props.type === 'radio' && e.props.value === 'off', true); await h.settle(); h.rerender();
   return { text: h.text().join(' | '), before, times, writes: h.global('__writes').slice() };
 """},
-    "drawer_pi": {"files": FILES, "component": "SatDrawer", "props": {"s": room("kitchen"), "sats": [room("kitchen")]},
-                  "fnProps": ["onClose", "fire", "refresh"], "setup": SETUP, "script": _DRAWER.replace(
-                      "switches: h.findAll((e) => cls(e).includes('sat-battery-settings')).length",
-                      "switches: h.findAll((e) => cls(e).includes('sat-battery-settings')).length, "
-                      "quiet: h.findAll((e) => cls(e).includes('sat-quiet-settings')).length")},
+    "drawer_pi": {"files": FILES, "component": "RoomDrawer", "props": {"row": room("kitchen"), "sats": [room("kitchen")]},
+                  "fnProps": ["onClose", "fire", "refresh"], "setup": SETUP, "script": _DRAWER},
 }
 
 

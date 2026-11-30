@@ -382,7 +382,7 @@ nothing else; `--purge` removes the satellite's own files from
 `~/.domovoi`, never a Domovoi server's, and on a headless box the
 `domovoi-sat` account. Then **retire
 the room in the dashboard** once it shows offline (Settings → Household → Rooms →
-the room → **Retire room**): that frees the name and removes the room's
+the room → **Satellites** → the satellite → **Retire satellite**): that frees the name and removes the room's
 music player, which the container guard would otherwise keep expecting.
 
 ### When it doesn't work
@@ -1177,7 +1177,7 @@ way.
 The satellite is the whole computer. To use it for something else, install
 another system over it (or start it from a new stick for another room).
 Retire the room in the dashboard too (**Settings → Household → Rooms → the room →
-Retire room**).
+Satellites → the satellite → Retire satellite**).
 
 ### When it doesn't work
 

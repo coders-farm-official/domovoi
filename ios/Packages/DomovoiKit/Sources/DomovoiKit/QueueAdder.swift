@@ -137,7 +137,7 @@ public final class QueueAdder {
                 room: target.roomID
             )
         } catch let trouble {
-            return QueueStrings.addFailed(label, queueErrorText(trouble))
+            return QueueStrings.addFailure(label, trouble)
         }
     }
 
@@ -149,7 +149,7 @@ public final class QueueAdder {
             try await add(target, tracks: [track], next: next)
             return QueueStrings.songQueued(target, title: title, next: next)
         } catch let trouble {
-            return QueueStrings.addFailed("\"\(title)\"", queueErrorText(trouble))
+            return QueueStrings.addFailure("\"\(title)\"", trouble)
         }
     }
 }

@@ -214,15 +214,26 @@ async def test_an_upgraded_app_gets_its_key_on_its_next_start_without_pairing_ag
     a registration that doesn't ask for a key (a 1.4.x app) mints none, so
     nothing is minted that nobody keeps; the first one that asks (the
     updated app, or any browser) gets it, with no pairing; a repeat
-    registration with the stored key changes nothing."""
+    registration with the stored key changes nothing. Since R7-CHAT-1 a
+    row that OWNS chats (migrated ones) gets its first key only after a yes
+    (test_claim_approval.py): here the household token alone is answered
+    ``device_key_pending``, and the chat stays hidden until then."""
     dev = f"android-{uuid.uuid4().hex[:10]}"
+    owner = f"android-{uuid.uuid4().hex[:10]}"
     async with session_scope() as s:
         await s.execute(text("INSERT INTO devices (device_id, name) VALUES (:d, 'old phone')"), {"d": dev})
-        # Its chat from before the upgrade (V086 made it private to this id).
+        await s.execute(text("INSERT INTO devices (device_id, name) VALUES (:d, 'old phone 2')"), {"d": owner})
+        # A chat from before the upgrade (V086 made it private to its id).
         tid = (await s.execute(text("INSERT INTO chat_threads (title, owner_device_id, shared) "
-                                    "VALUES ('mine', :d, false) RETURNING id"), {"d": dev})).scalar_one()
+                                    "VALUES ('mine', :d, false) RETURNING id"), {"d": owner})).scalar_one()
     try:
         async with web_client() as c:
+            pending = (await c.post("/api/devices/register",
+                                    json={"device_id": owner, "want_device_key": True})).json()
+            assert pending["device_key"] is None and pending["device_key_ok"] is None
+            assert pending["device_key_pending"]["reason"] == "chats"
+            assert pending["device_key_pending"]["via"] == ["admin"]
+            assert chat_access.DEVICE_KEY_COOKIE not in c.cookies
             old = (await c.post("/api/devices/register", json={"device_id": dev})).json()
             assert old["device_key"] is None and old["device_key_ok"] is None
             assert chat_access.DEVICE_KEY_COOKIE not in c.cookies
@@ -238,11 +249,13 @@ async def test_an_upgraded_app_gets_its_key_on_its_next_start_without_pairing_ag
                 stored = (await s.execute(text("SELECT device_key_hash FROM devices WHERE device_id = :d"),
                                           {"d": dev})).scalar_one()
             assert stored == hashlib.sha256(key.encode()).hexdigest()
-            # Its chat from before the upgrade is its own again.
+            # Another id's chat is not this key's.
             r = await c.get(f"/api/chat/threads/{tid}/messages", headers={**RW, KEY: key})
-            assert r.status_code == 200 and r.json()["thread"]["mine"] is True
+            assert r.status_code == 404
     finally:
         await _cleanup(tid)
+        async with session_scope() as s:
+            await s.execute(text("DELETE FROM devices WHERE device_id IN (:a, :b)"), {"a": dev, "b": owner})
 
 
 @requires_db
@@ -262,14 +275,19 @@ async def test_a_claimed_row_takes_its_first_key_only_with_its_claim_key() -> No
         await s.execute(text("INSERT INTO devices (device_id, name, owner_person_id, owner_claimed_at, claim_key_hash) "
                              "VALUES (:d, 'dad phone', :p, now(), :h)"),
                         {"d": dev, "p": pid, "h": devices_api.claim_key_hash(claim)})
-        tid = (await s.execute(text("INSERT INTO chat_threads (title, owner_device_id, shared) "
-                                    "VALUES ('dad''s', :d, false) RETURNING id"), {"d": dev})).scalar_one()
+        # Made under Dad (V090 gives a migrated chat its device's person).
+        tid = (await s.execute(text("INSERT INTO chat_threads (title, owner_device_id, shared, owner_person_id) "
+                                    "VALUES ('dad''s', :d, false, :p) RETURNING id"),
+                               {"d": dev, "p": pid})).scalar_one()
     try:
         async with web_client() as c:
             for headers in ({}, {**RW, devices_api.CLAIM_KEY_HEADER: "not-the-claim-key"}):
                 r = (await c.post("/api/devices/register", json={"device_id": dev, "want_device_key": True},
                                   headers=headers or None)).json()
-                assert r["device_key"] is None and r["device_key_ok"] is False
+                # Since R7-CHAT-1: not "lost" (the app must not start over)
+                # but waiting for a yes, under the same id.
+                assert r["device_key"] is None and r["device_key_ok"] is None
+                assert r["device_key_pending"]["reason"] == "person"
                 assert chat_access.DEVICE_KEY_COOKIE not in c.cookies
             # Nothing was minted, and the claim is untouched.
             async with session_scope() as s:

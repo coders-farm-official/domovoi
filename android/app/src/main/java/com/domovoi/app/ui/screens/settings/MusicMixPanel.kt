@@ -136,7 +136,7 @@ internal fun MusicMixPanel() {
             }
             data == null -> item(key = "loading") {
                 Text(
-                    mixReadProblem(mix.error) ?: "reading…",
+                    mixReadProblem(mix.error, mix.status) ?: "reading…",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Domovoi.colors.fgMuted,
                 )
@@ -201,9 +201,9 @@ internal fun MusicMixPanel() {
 }
 
 /** What to say when the household's mix can't be read. */
-internal fun mixReadProblem(error: String?): String? = when {
+internal fun mixReadProblem(error: String?, status: Int? = null): String? = when {
     error == null -> null
-    error.startsWith("404") -> "This home server is older than the music mix. Update Domovoi to choose how Up next picks songs."
+    status == 404 -> "This home server is older than the music mix. Update Domovoi to choose how Up next picks songs."
     else -> "couldn’t read the music mix: $error"
 }
 
@@ -311,7 +311,7 @@ internal fun PersonMusicMixSection(personId: Long, name: String, showHead: Boole
         if (showHead) SectionLabel(PERSON_MIX_HEAD)
         if (pm == null) {
             Text(
-                if (read.error != null) mixReadProblem(read.error) ?: "" else "reading…",
+                if (read.error != null) mixReadProblem(read.error, read.status) ?: "" else "reading…",
                 style = MaterialTheme.typography.bodySmall,
                 color = Domovoi.colors.fgMuted,
             )

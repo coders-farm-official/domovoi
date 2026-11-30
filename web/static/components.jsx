@@ -676,6 +676,64 @@ const IconButton = ({ name, ...rest }) => (
   </button>
 );
 
+/* ---- Info tip ----------------------------------------------- */
+/* A small (i) button that shows a longer explanation. It opens on hover,
+ * on keyboard focus and on click or tap (touch screens have no hover).
+ * A click pins it open; Esc or a tap outside closes it. The text sits
+ * in a plain panel next to the button and is announced as the button's
+ * description while it shows. */
+let _infoTipSeq = 0;
+const InfoTip = ({ label, children, width = 320 }) => {
+  const [hover, setHover] = React.useState(false);
+  const [pinned, setPinned] = React.useState(false);
+  const [focused, setFocused] = React.useState(false);
+  const wrapRef = React.useRef(null);
+  const btnRef = React.useRef(null);
+  const idRef = React.useRef(null);
+  if (idRef.current == null) { _infoTipSeq += 1; idRef.current = `info-tip-${_infoTipSeq}`; }
+  const open = hover || pinned || focused;
+  const close = () => { setHover(false); setPinned(false); setFocused(false); };
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) close(); };
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setHover(false); setPinned(false); setFocused(false);
+    };
+    document.addEventListener('pointerdown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <span ref={wrapRef} style={{ position: 'relative', display: 'inline-flex', verticalAlign: 'middle' }}
+          onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHover(true); }}
+          onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHover(false); }}>
+      <button ref={btnRef} type="button" className="btn btn-ghost btn-icon" aria-label={label}
+              aria-expanded={open} aria-describedby={open ? idRef.current : undefined}
+              onClick={() => { if (pinned) close(); else setPinned(true); }}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}>
+        <Icon name="info" size={14}/>
+      </button>
+      {open && (
+        <span id={idRef.current} role="tooltip"
+              style={{ position: 'absolute', top: '100%', left: 0, zIndex: 50, marginTop: 4,
+                       width, maxWidth: 'calc(100vw - 32px)', padding: '8px 10px',
+                       background: 'var(--surface)', color: 'var(--fg)',
+                       border: '1px solid var(--border)', borderRadius: 8,
+                       boxShadow: 'var(--shadow-md)', fontSize: 12, lineHeight: 1.45,
+                       whiteSpace: 'normal', textAlign: 'left' }}>
+          {children}
+        </span>
+      )}
+    </span>
+  );
+};
+
 /* ---- Cover art ---------------------------------------------- */
 /* GET /api/music/library/{id}/cover (web/backend/api/music.py
  * track_cover) answers with the picture built into the file, else the
@@ -990,8 +1048,15 @@ const fmtDur = (sec) => {
  * connected device declared it can do (domovoi/satellite_abilities.py);
  * null means it sent no list — every Pi — and then everything is offered,
  * exactly as before. Shared here because the Satellites tab and the Wake
- * words tab both ask. */
-const satCan = (s, ability) => !s || !Array.isArray(s.supports) || s.supports.includes(ability);
+ * words tab both ask. A phone in room mode always sends its list, so a
+ * null list on a phone board (offline, or not known) offers nothing: a
+ * Restart or config it would refuse is a misleading control. */
+const SAT_PHONE_BOARDS = ['android_room', 'ios_room'];
+const satCan = (s, ability) => {
+  if (!s) return true;
+  if (Array.isArray(s.supports)) return s.supports.includes(ability);
+  return !SAT_PHONE_BOARDS.includes(s.board);
+};
 const SAT_BOARD_LABELS = { linux_pc: 'Linux PC', windows_pc: 'Windows PC', android_room: 'Android room' };
 /* The board badge: the spare-device kinds by name, any other board only
  * when the device declared a list. A Pi (adopted board, no list) gets
@@ -1000,6 +1065,107 @@ const satBoardLabel = (s) => {
   if (!s || !s.board) return null;
   if (SAT_BOARD_LABELS[s.board]) return SAT_BOARD_LABELS[s.board];
   return Array.isArray(s.supports) ? s.board : null;
+};
+
+/* ---- Satellites inside their room (1.5.0) ----------------------------
+ * A room is a place; a satellite is a device in it. Health is the
+ * server's, defined once (domovoi/room_health.py, on GET /api/rooms): each
+ * satellite carries `kind` and `health` {state: ok|warn|down|off, reasons,
+ * label, hears}, each room `health` {state: ok|warn|deaf|empty, label}.
+ * Nothing here works health out: it only draws what the server said, and
+ * never by colour alone (a label, an aria name and a shape go with it). */
+// Icon by kind: a Pi or a spare PC, a phone in room mode, a tablet.
+// A video satellite gets none yet.
+const SAT_KIND_ICON = { voice: 'audio-lines', phone: 'smartphone', tablet: 'tablet' };
+const SAT_HEALTH_TONE = { ok: 'ok', warn: 'warn', down: 'err', off: 'idle' };
+const ROOM_HEALTH_TONE = { ok: 'ok', warn: 'warn', deaf: 'err', empty: 'idle' };
+// The shape that goes with a room's colour: never colour alone.
+const ROOM_HEALTH_ICON = { ok: 'circle-check', warn: 'triangle-alert', deaf: 'circle-x' };
+const satelliteName = (sat, roomName) =>
+  (sat && sat.name) || (roomName ? `Satellite for the ${roomName}` : (sat && sat.satellite_id) || 'satellite');
+// "Kitchen phone, online, needs upgrade": what a tooltip and a screen reader say.
+const satHealthName = (sat, roomName) => {
+  const label = sat && sat.health && sat.health.label;
+  return `${satelliteName(sat, roomName)}${label ? `, ${label}` : sat && sat.connected ? ', online' : ', offline'}`;
+};
+/* The room drawer's address (Settings → Rooms): the room, or the room on
+ * one satellite (its Satellites tab, that device open). The page reads it
+ * on load and on every change (satellites.jsx roomDrawerTarget), so a link
+ * from Home, Health or a notification lands in the drawer. */
+const roomDrawerHref = (roomId, satId) =>
+  `#settings/rooms/room/${encodeURIComponent(roomId)}${satId ? `/sat/${encodeURIComponent(satId)}` : ''}`;
+const satDrawerHref = (satId) => `#settings/rooms/sat/${encodeURIComponent(satId)}`;
+/* The room a GET /api/satellites row belongs to (`rooms`: GET /api/rooms's
+ * list): the room with its id, else the room holding the satellite of that
+ * id (a second device has a row of its own). Null when neither. */
+const roomForRow = (row, rooms) => {
+  const roomList = Array.isArray(rooms) ? rooms : [];
+  if (!row) return null;
+  return roomList.find((r) => r.room_id === row.room_id)
+    || roomList.find((r) => (r.satellites || []).some((x) => x.satellite_id === row.room_id))
+    || null;
+};
+/* A row that is a satellite of ANOTHER room, already drawn by that room's
+ * card: the Rooms page and Home don't draw it as a room of its own. A room
+ * with no row of its own (its satellites all still waiting to connect, so
+ * no music player yet) is drawn by its first satellite's row, which then
+ * stands in for the room. Before GET /api/rooms answers (or for a guest,
+ * who can't read it) a row another row lists among its `devices` is hidden
+ * too, so the card doesn't show and then vanish. */
+const rowIsOtherRoomsSatellite = (row, rooms, rows) => {
+  const rowList = Array.isArray(rows) ? rows : [];
+  if (!row) return false;
+  if (Array.isArray(rooms)) {
+    if (rooms.some((r) => r.room_id === row.room_id)) return false;
+    const home = roomForRow(row, rooms);
+    if (!home) return false;
+    if (rowList.some((x) => x.room_id === home.room_id)) return true;
+    const ids = new Set((home.satellites || []).map((x) => x.satellite_id));
+    const first = rowList.find((x) => ids.has(x.room_id));
+    return !!first && first.room_id !== row.room_id;
+  }
+  return rowList.some((x) => x !== row && x.room_id !== row.room_id
+    && (x.devices || []).some((d) => d.satellite_id === row.room_id));
+};
+
+/* One small icon per satellite of a room, each a link to the room drawer
+ * on that satellite, coloured by its health with a shape mark in the
+ * corner (dot ok, triangle warn, square down, ring off) and its health in
+ * words as the aria name and tooltip. Before them, the room's roll-up in
+ * words with its own shape. On a phone the row shows four and "+N". */
+const SAT_ICONS_PHONE_MAX = 4;
+const SatelliteHealthIcons = ({ room, className = '' }) => {
+  if (!room || !Array.isArray(room.satellites)) return null;
+  const shown = room.satellites.filter((s) => SAT_KIND_ICON[s.kind || 'voice']);
+  const rh = room.health;
+  if (!shown.length && !(rh && rh.state && rh.state !== 'empty')) return null;
+  const more = shown.length - SAT_ICONS_PHONE_MAX;
+  return (
+    <div className={`sat-hicons ${className}`.trim()} data-health={rh ? rh.state : undefined}>
+      {rh && rh.state !== 'empty' && (
+        <span className="room-health-label" data-health={rh.state} title={`${room.name}: ${rh.label}`}>
+          {ROOM_HEALTH_ICON[rh.state] && <Icon name={ROOM_HEALTH_ICON[rh.state]} size={12}/>}
+          <span>{rh.label}</span>
+        </span>
+      )}
+      {shown.map((s, i) => {
+        const state = (s.health && s.health.state) || (s.connected ? 'ok' : 'down');
+        const name = satHealthName(s, room.name);
+        return (
+          <a key={s.satellite_id} href={roomDrawerHref(room.room_id, s.satellite_id)}
+             className={`sat-hicon${i >= SAT_ICONS_PHONE_MAX ? ' extra' : ''}`} data-state={state}
+             title={name} aria-label={name}>
+            <Icon name={SAT_KIND_ICON[s.kind || 'voice']} size={14}/>
+            <span className="sat-hmark" aria-hidden="true"/>
+          </a>
+        );
+      })}
+      {more > 0 && (
+        <a className="sat-hmore" href={roomDrawerHref(room.room_id)}
+           aria-label={`${more} more satellites in the ${room.name}`}>+{more}</a>
+      )}
+    </div>
+  );
 };
 
 /* ---- Toast (page-level helper) ----------------------------- */
@@ -5374,6 +5540,40 @@ const QueueSectionHead = ({ children, className = '' }) => (
   <div className={`q-sec${className ? ` ${className}` : ''}`}>{children}</div>
 );
 
+/* ── A failed add to a queue, in words a person can read (1.5.0) ────────
+ * The house's own sentence (`{detail: "…"}`, `{detail: {code, message}}`,
+ * `{detail: {error: {message}}}`) is said alone, with no "Couldn't add X:"
+ * in front of it. One that reads like a program's error rather than a
+ * sentence (an "error:" anywhere, MPD, errno, a traceback, an exception
+ * name such as KeyError) is "The house couldn't play it there. Try again."
+ * instead: the same rule and sentence as both phone apps (Android
+ * plainHouseDetail, iPhone roomPlayErrorText). No sentence from the house
+ * at all (the request never got there, or a bare status): "Couldn't add X.
+ * Try again.", never a status or a body. */
+const HOUSE_PLAY_FALLBACK = "The house couldn't play it there. Try again.";
+const houseLooksTechnical = (text) => /error\s*:/i.test(text)
+  || /\bmpd\b|\berrno\b|traceback/i.test(text)
+  // Case-sensitive: "KeyError", not the plain word "error".
+  || /\b[A-Za-z_][A-Za-z0-9_.$]*(?:Error|Exception)\b/.test(text);
+const houseSentence = (e) => {
+  const nested = e && e.detail && e.detail.detail;
+  const said = (typeof nested === 'string' && nested)
+    || (nested && typeof nested === 'object' && typeof nested.message === 'string' && nested.message)
+    || (nested && typeof nested === 'object' && nested.error && typeof nested.error.message === 'string'
+        && nested.error.message)
+    || '';
+  return said.trim() || null;
+};
+const plainHouseDetail = (text) => {
+  const said = String(text || '').trim();
+  return !said || houseLooksTechnical(said) ? HOUSE_PLAY_FALLBACK : said;
+};
+const queueAddErrorText = (e, name, where = null) => {
+  const said = houseSentence(e);
+  if (said) return plainHouseDetail(said);
+  return `Couldn't add ${name}${where ? ` to ${where}` : ''}. Try again.`;
+};
+
 /* ── "play next" / "add to queue" on a song row (P5) ────────────────────
  * One menu for every library song row: Library and search, an artist's,
  * album's or genre's songs, a playlist's songs, a room's Recently played.
@@ -5440,7 +5640,7 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
       if (typeof playerAddTracks === 'function') say(await playerAddTracks(p, list, next, name));
     } catch (e) {
       if (typeof isAuthFailure === 'function' && isAuthFailure(e)) return;
-      say(`Couldn't add ${name}${where ? ` to ${where}` : ''}: ${apiErrorText(e)}`);
+      say(queueAddErrorText(e, name, where));
     }
   };
   const items = [
@@ -5487,7 +5687,7 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
 /* expose to other Babel scripts */
 Object.assign(window, {
   Icon, DomovoiGlyph, SleepingDomovoi, HeadphonesDomovoi, StatusDot, Pill, PreviewTag, PREVIEW_MEANS, RoomChip, Avatar,
-  Card, Empty, Button, IconButton, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,
+  Card, Empty, Button, IconButton, InfoTip, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,
   CORE_NAV_ITEMS, NAV_GROUPS, resolveNavTree, NavGroupsStore,
   NavLayoutStore, useNavLayout, navLayoutFull, navGroupId, navLayoutEdit, buildNavItems, navItemsFor, FacesPageStore, facesPageOn, useFacesPage, CapabilitiesStore, useAiFeatures, aiFeaturesOn, AI_ONLY_ROUTES, PluginNavIcon, useDarkTheme, usePluginBadges,
   PluginPageFrame, pluginAccentStyle, ToastNotice,
@@ -5500,6 +5700,8 @@ Object.assign(window, {
   FirstRun, welcomeShows, FirstRunWelcome, FirstRunAllSet, copyToClipboard,
   ConnectAsk, connectShows, ConnectPrompt,
   satCan, satBoardLabel, SAT_BOARD_LABELS,
+  SAT_KIND_ICON, SAT_HEALTH_TONE, ROOM_HEALTH_TONE, ROOM_HEALTH_ICON, satelliteName, satHealthName,
+  roomDrawerHref, satDrawerHref, roomForRow, rowIsOtherRoomsSatellite, SatelliteHealthIcons,
   DeleteConfirmDialog, useDeleteConfirm, askConfirm, askPrompt, TrustServerPrompt, WriteBlockedNotice,
   CaptureChip, useAdminSignedIn, adminReloadState, useAdminReloadState, AdminSignedOutNotice,
   PluginAiOffNotice,

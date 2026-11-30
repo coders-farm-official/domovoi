@@ -796,7 +796,7 @@ final class DomovoiClientTests: XCTestCase {
         StubURLProtocol.enqueue(.json(#"{"detail":"boom"}"#, status: 500))
         let error = await failure { try await makeClient().post("/api/podcasts/poll", as: [String: String].self) }
         let text = failureText("Poll", error!)
-        XCTAssertEqual(text, #"Poll failed: 500: {"detail":"boom"}"#)
+        XCTAssertEqual(text, "boom", "the house's sentence alone (core-0090)")
         XCTAssertFalse(text.contains("offline"))
     }
 
@@ -807,7 +807,7 @@ final class DomovoiClientTests: XCTestCase {
             failureText("Poll", .notPermitted(CleartextPolicy.refusalMessage("203.0.113.5"))),
             "Poll failed: plain http to 203.0.113.5 is only allowed on the home network; use https://"
         )
-        XCTAssertEqual(failureText("Poll", .httpError(ApiFailure(status: 502, message: ""))), "Poll failed: HTTP 502")
+        XCTAssertEqual(failureText("Poll", .httpError(ApiFailure(status: 502, message: ""))), "Poll failed. Try again.")
     }
 
     private struct Health: Decodable, Equatable {

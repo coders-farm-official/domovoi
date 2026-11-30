@@ -206,7 +206,7 @@ async def _dev_register(path: Path, manifest: PluginManifest) -> None:
             domovoi_api=manifest.domovoi_api, enabled=True, bundled=False,
             install_source="dev", source_ref=None,
             install_dir=str(path), manifest=manifest.raw, status="ok",
-            last_error=None,
+            last_error=None, ran_version=None,  # other code (R7F-PLUGRUN-1)
         )
     else:
         raise ManifestError(

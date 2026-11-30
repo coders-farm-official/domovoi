@@ -47,6 +47,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -204,7 +205,7 @@ async def _control_port_host_ip(name: str) -> str | None:
 
 
 async def _start_container(name: str) -> None:
-    rc, _, err = await _run_docker("start", name, timeout=30.0)
+    rc, _, err = await _run_docker("start", "--", name, timeout=30.0)
     if rc != 0:
         raise RuntimeError(f"docker start {name}: {err.strip()[:200]}")
 
@@ -323,6 +324,84 @@ def _warn_hourly(key: str, msg: str, *args: object) -> None:
         log.debug(msg, *args)
 
 
+# ─── how a room's player runs (R7-SUPPLY2-3) ──────────────────────────────
+#
+# Like every other Domovoi container: no capabilities, no new privileges, a
+# read-only root (MPD writes only its data volume, /var/lib/mpd, and /tmp),
+# memory and process caps, and not root. It runs as the core's own account,
+# the one that can read the media library (on Linux the media folders are
+# the service account's, mode 0750; on WSL the drvfs mounts carry its uid),
+# and its data volume is handed to that account first (_own_data_volume):
+# MPD refuses to start when its database file isn't writable, and a player
+# made before this ran as root, so the volume's files are root's.
+#
+# Bump RUN_SHAPE when these arguments change: it is part of the
+# CONF_LABEL fingerprint, so every room's player is made again with them
+# (the same rollout as a changed mpd.conf: at the core's start, a playing
+# room once it has been quiet for CONF_QUIET_SEC).
+
+RUN_SHAPE = "hardened-1"
+#: The caps on one room's player. A large library's database and the
+#: decoders fit well inside them; MPD runs a handful of threads.
+RUN_MEMORY = "1g"
+RUN_PIDS = "128"
+
+
+def run_user() -> str:
+    """``uid:gid`` a room's player runs as: the core's own (a Windows dev
+    box, where Docker Desktop's mounts are readable by every uid, gets a
+    fixed unprivileged one, as the Friend Houses containers do)."""
+    if hasattr(os, "getuid"):
+        return f"{os.getuid()}:{os.getgid()}"
+    return "10001:10001"
+
+
+def run_groups() -> list[int]:
+    """The core's supplementary groups (its primary group is in
+    :func:`run_user`): a library on a NAS or USB drive that the core reads
+    through a group membership plays in the rooms too."""
+    if not hasattr(os, "getgroups"):
+        return []
+    primary = os.getgid()
+    return sorted({int(g) for g in os.getgroups() if int(g) != primary})
+
+
+def hardening_args(user: str, groups: list[int] | tuple[int, ...] = ()) -> list[str]:
+    """The ``docker run`` arguments that confine a room's player. A pure
+    function so tests pin every one of them."""
+    extra: list[str] = []
+    for g in groups:
+        extra += ["--group-add", str(int(g))]
+    return [
+        "--user", user, *extra,
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--memory", RUN_MEMORY, "--memory-swap", RUN_MEMORY, "--pids-limit", RUN_PIDS,
+        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+    ]
+
+
+async def _own_data_volume(image: str, volume_name: str, user: str) -> None:
+    """Hand the room's data volume (database, state file, playlists,
+    stickers) to ``user`` before the player that runs as it is made: a
+    one-off container of the same image with only the right to change
+    owners, no network, gone when done. Links are changed, never followed
+    (``-h``). Raises when Docker refuses: a player that can't write its
+    database would not start."""
+    rc, _, err = await _run_docker(
+        "run", "--rm", "--pull", "never",
+        "--network", "none", "--user", "0:0",
+        "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
+        "--read-only", "--memory", "64m", "--pids-limit", "16",
+        "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=room-player-volume",
+        "-v", f"{volume_name}:/var/lib/mpd",
+        "--entrypoint", "chown",
+        image, "-R", "-h", user, "/var/lib/mpd",
+        timeout=120.0,
+    )
+    if rc != 0:
+        raise RuntimeError(f"docker run (hand {volume_name} to {user}): {err.strip()[:300]}")
+
+
 async def _create_container(
     *,
     name: str,
@@ -343,6 +422,8 @@ async def _create_container(
     for host_path, container_sub in await asyncio.to_thread(_nested_mountpoints, music_dir):
         extra_mounts += ["-v", f"{host_path.as_posix()}:/music/{container_sub}:ro"]
 
+    user = run_user()
+    await _own_data_volume(image, volume_name, user)
     rc, _, err = await _run_docker(
         "run", "-d",
         # The image is Domovoi's own local build: never fetch a same-named
@@ -350,6 +431,7 @@ async def _create_container(
         "--pull", "never",
         "--name", name,
         "--restart", "unless-stopped",
+        *hardening_args(user, run_groups()),
         # Control port: loopback only (see module docstring). Stream port:
         # every interface — the Pis fetch the audio from it over the LAN.
         "-p", f"{_CONTROL_BIND}:{control_port}:6600",
@@ -381,6 +463,7 @@ async def _ensure_container(
     check_music_mount: bool = False,
     room_id: str | None = None,
     check_conf: bool = False,
+    conf_overdue: bool = False,
 ) -> None:
     """Make sure container ``name`` exists and is running. Idempotent.
     ``room_id``: the room it plays for, so a start also takes internet
@@ -436,17 +519,20 @@ async def _ensure_container(
                 raise RuntimeError(f"docker rm -f {name}: {err.strip()[:200]}")
             state = None
     if state is not None and check_conf and room_id is not None:
-        verdict, had = await _conf_verdict(room_id, name, state, control_port)
+        verdict, had = await _conf_verdict(room_id, name, state, control_port,
+                                           overdue=conf_overdue)
         if verdict == "recreate":
             await _stop_and_remove(name)
             state = None
             _conf_pending.pop(room_id, None)
             _conf_quiet_since.pop(room_id, None)
+            _conf_pending_since.pop(room_id, None)
             log.warning(
                 "music player for room=%s made again with the new mpd.conf (%s -> %s); "
                 "queue and data volume kept", room_id, had or "unlabelled", conf_fingerprint(),
             )
         elif verdict.startswith("defer"):
+            _conf_pending_since.setdefault(room_id, time.monotonic())
             if room_id not in _conf_pending:
                 log.warning("music player for room=%s has an older mpd.conf; it is made again "
                             "once %s", room_id, verdict.partition(":")[2].strip())
@@ -522,15 +608,27 @@ _conf_quiet_since: dict[str, float] = {}
 #: makes it again.
 CONF_QUIET_SEC = 60.0
 
+#: room_id -> monotonic time the room was first left for later.
+_conf_pending_since: dict[str, float] = {}
+
+#: The longest a room that never goes quiet keeps an older mpd.conf (or
+#: older run arguments, R7-SUPPLY2-3): past it the sweeper makes it again
+#: while it plays (its music stops once and its queue and place come back).
+#: Counted from when this core first left it for later.
+CONF_DEADLINE_SEC = 6 * 3600.0
+
 #: How long `docker stop` lets MPD write its state file before Docker kills it.
 STOP_GRACE_SEC = 15
 
 
 def conf_fingerprint() -> str:
     """A short fingerprint of today's mpd.conf (line endings aside, so a
-    Windows checkout matches a Linux one)."""
+    Windows checkout matches a Linux one) and of how the player is run
+    (:data:`RUN_SHAPE`, and the account and groups it runs as: a player
+    made before the core joined a NAS's group is made again with it)."""
     data = _MPD_CONF.read_bytes().replace(b"\r\n", b"\n")
-    return hashlib.sha256(data).hexdigest()[:16]
+    shape = f"{RUN_SHAPE}|{run_user()}|{','.join(map(str, run_groups()))}"
+    return hashlib.sha256(data + b"\0run:" + shape.encode()).hexdigest()[:16]
 
 
 async def _conf_label(name: str) -> str | None:
@@ -562,7 +660,8 @@ async def _room_playing(control_port: int) -> bool | None:
     return state == "play"
 
 
-async def _conf_verdict(room_id: str, name: str, state: str, control_port: int) -> tuple[str, str | None]:
+async def _conf_verdict(room_id: str, name: str, state: str, control_port: int, *,
+                        overdue: bool = False) -> tuple[str, str | None]:
     """What to do about container ``name``'s mpd.conf, and the label it
     has: ``"keep"`` (today's, or docker can't say), ``"recreate"``,
     ``"defer: <when>"`` (playing, frozen, can't be checked: try again
@@ -586,6 +685,8 @@ async def _conf_verdict(room_id: str, name: str, state: str, control_port: int) 
         _warn_hourly(f"conf:{room_id}", "container %s for room=%s keeps its older mpd.conf: %s",
                      name, room_id, problem)
         return "refused", had
+    if overdue:
+        return "recreate", had        # past CONF_DEADLINE_SEC: made again while it plays
     if state == "running" and await _room_playing(control_port) is not False:
         return "defer: it stops playing", had
     return "recreate", had
@@ -626,18 +727,34 @@ async def retry_conf_pending() -> str | None:
             if had == fp:
                 _conf_pending.pop(room_id, None)
                 continue              # made again by someone else meanwhile
-            if await _room_playing(ctrl) is not False:
-                _conf_quiet_since.pop(room_id, None)
-                continue
-            now = asyncio.get_running_loop().time()
-            quiet = _conf_quiet_since.setdefault(room_id, now)
-            if now - quiet < CONF_QUIET_SEC:
-                continue
+            overdue = (time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
+                       >= CONF_DEADLINE_SEC)
+            if not overdue:
+                if await _room_playing(ctrl) is not False:
+                    _conf_quiet_since.pop(room_id, None)
+                    # Not silent: once an hour into the log, and so onto
+                    # Settings → System → Health's recent problems.
+                    left = CONF_DEADLINE_SEC - (time.monotonic() - _conf_pending_since[room_id])
+                    _warn_hourly(f"conf-wait:{room_id}",
+                                 "music player for room=%s isn't updated yet: it is playing. It is "
+                                 "updated once it has been stopped or paused for a minute, or in "
+                                 "about %d hour(s) at the latest (its music then stops once).",
+                                 room_id, max(1, round(left / 3600)))
+                    continue
+                now = asyncio.get_running_loop().time()
+                quiet = _conf_quiet_since.setdefault(room_id, now)
+                if now - quiet < CONF_QUIET_SEC:
+                    continue
+            else:
+                log.warning("music player for room=%s has played for %d hours on an older "
+                            "mpd.conf; it is made again now (its music stops once)",
+                            room_id, int(CONF_DEADLINE_SEC // 3600))
             with _room_hold(room_id, "being made again with the new mpd.conf"):
                 await _ensure_container(
                     name=container, image=settings.mpd_image_tag, control_port=ctrl,
                     http_port=http, music_dir=settings.music_dir,
                     volume_name=_volume_name(room_id), room_id=room_id, check_conf=True,
+                    conf_overdue=overdue,
                 )
             if room_id not in _conf_pending:
                 _conf_quiet_since.pop(room_id, None)
@@ -1042,6 +1159,7 @@ def reset_self_heal() -> None:
     _heal_tasks.clear()
     _conf_pending.clear()
     _conf_quiet_since.clear()
+    _conf_pending_since.clear()
     _warm_retry_task = None
     _WARNED_AT.clear()
 
@@ -1049,9 +1167,9 @@ def reset_self_heal() -> None:
 async def frozen_by() -> str | None:
     """Why the self-heal must not start anything right now, in words, or
     None: an open tamper incident (``"incident #12"``), or a freeze state
-    that can't be read. Fails CLOSED, unlike the HTTP freeze
-    (container_guard/freeze.py), which fails open because every frozen
-    operation needs the database anyway: a start needs only Docker."""
+    that can't be read. Fails CLOSED, as the HTTP freeze does for the open
+    channels (container_guard/freeze.py): a start needs only Docker, not
+    the database."""
     try:
         from domovoi.container_guard import store
         from domovoi.db.session import session_scope
@@ -1082,7 +1200,7 @@ async def _inspect_room(target: str) -> Any | None:
     there."""
     from domovoi.container_guard.docker_cli import parse_inspect
 
-    rc, out, _ = await _run_docker("inspect", target, timeout=10.0)
+    rc, out, _ = await _run_docker("inspect", "--type", "container", "--", target, timeout=10.0)
     if rc != 0:
         return None
     found = parse_inspect(out)
@@ -1400,6 +1518,7 @@ async def remove_room(room_id: str) -> dict[str, bool]:
         mpd_module._clients.pop(room_id, None)
         _conf_pending.pop(room_id, None)
         _conf_quiet_since.pop(room_id, None)
+        _conf_pending_since.pop(room_id, None)
     log.info(
         "mpd: retired room=%s (container=%s row=%s)",
         room_id, removed_container, removed_row,

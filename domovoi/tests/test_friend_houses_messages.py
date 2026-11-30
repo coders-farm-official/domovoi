@@ -547,6 +547,16 @@ async def test_a_quiet_room_says_the_gap_batch_after_its_quiet_hours(house, monk
 @requires_db
 async def test_one_announcement_per_gap(house, monkeypatch, short_gap) -> None:
     rooms = _Rooms(monkeypatch, ["kitchen"])
+
+    # The gap starts when the house decides to speak; the room's time is
+    # taken after the announcement's text is built, which reads the
+    # household's wake words from the DB. Under CI load that read took
+    # most of the gap (0.65 s apart for a 1.5 s gap), so it is answered
+    # at once here: the spacing measured is the gap's alone.
+    async def _phrases() -> list[str]:
+        return list(fm._STOCK_WAKE_PHRASES)
+
+    monkeypatch.setattr(fm, "wake_phrases", _phrases)
     await fm.set_alert("fthem", "sender")
     await _arrive(house, "one", "two", "three")
     await _arrive(house, "four", start=4)  # still inside the gap: the same batch
@@ -581,7 +591,9 @@ async def test_sending_queues_and_delivers_on_ack(house, monkeypatch) -> None:
         async def send(self, kind, body=b""):
             sent.append((kind, body))
 
-        async def recv(self, timeout=45):
+        async def recv(self, timeout=45, accept=None):
+            # The wait reads only the small fixed-size frames (R7-FH-2).
+            assert accept == fm.ACK_WAIT_ACCEPTS
             env = fe.parse(sent[-1][1], sender=house.us.house_key, recipient=house.them.house_key)
             return fs.Kind.MESSAGE_ACK, env.msg_id
 

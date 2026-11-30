@@ -53,12 +53,16 @@ const card = h.find((e) => w.__cls(e).includes('sat-card'));
 const cardText = w.__deep(card);
 const badge = (h.find((e) => w.__cls(e).includes('sat-board-badge')) || null);
 await h.click((e) => w.__cls(e).includes('sat-card')); await w.__settle(h);
+// The room drawer (1.5.0): the device's own controls live in its
+// Satellites tab (a room-less row opens that one device), its Settings in
+// the device view's own Settings tab.
+await h.click({ type: 'button', title: 'Satellites' }); await w.__settle(h);
 const buttons = h.findAll({ type: 'button' })
   .filter((b) => h.ancestors(b).some((a) => a.type === 'aside'))
   .map((b) => ({ text: w.__deep(b).trim(), disabled: !!b.props.disabled }))
   .filter((b) => b.text);
 const overview = h.text().join(' | ');
-await h.click({ type: 'button', title: 'Settings' }); await w.__settle(h);
+await h.click({ type: 'button', text: 'Settings' }); await w.__settle(h);
 const settings = h.text().join(' | ');
 return { cardText, badge: badge ? w.__deep(badge).trim() : null, buttons, overview, settings };
 """
@@ -159,7 +163,7 @@ def test_a_pi_row_renders_exactly_as_the_row_from_before_s0(driven, pi):
     now, before = driven[pi], driven[pi + "__before_s0"]
     assert now == before
     assert now["badge"] is None, "no board badge on a Pi, even with an adopted board"
-    assert not _button(now, "Restart room")["disabled"]
+    assert not _button(now, "Restart satellite")["disabled"]
     assert "settings stay on the device" not in now["settings"]
     assert " | battery | " not in now["settings"] and "mic blocked" not in now["settings"]
 
@@ -167,8 +171,8 @@ def test_a_pi_row_renders_exactly_as_the_row_from_before_s0(driven, pi):
 def test_a_linux_pc_shows_its_board_and_keeps_what_it_declared(driven):
     r = driven["linux_pc"]
     assert r["badge"] == "Linux PC"
-    assert not _button(r, "Restart room")["disabled"]
-    assert not _button(r, "Upgrade room")["disabled"]
+    assert not _button(r, "Restart satellite")["disabled"]
+    assert not _button(r, "Upgrade satellite")["disabled"]
     assert "battery" in r["settings"] and "81%" in r["settings"]
     assert "charging" in r["settings"]
     assert "settings stay on the device" not in r["settings"]
@@ -197,8 +201,8 @@ def test_a_spare_device_without_a_battery_shows_none(driven):
 def test_an_android_room_greys_what_it_left_out_with_a_reason(driven):
     r = driven["android_room"]
     assert r["badge"] == "Android room"
-    assert _button(r, "Restart room")["disabled"]
-    assert _button(r, "Upgrade room")["disabled"]
+    assert _button(r, "Restart satellite")["disabled"]
+    assert _button(r, "Upgrade satellite")["disabled"]
     assert not _button(r, "Reset pairing")["disabled"], "pairing is the core's, always offered"
     assert "this Android room restarts and updates itself" in r["overview"]
     assert "mic blocked" in r["settings"] and "64%" in r["settings"]

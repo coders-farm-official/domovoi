@@ -115,7 +115,7 @@ extension ShellModel {
             deviceID: deviceID,
             engine: AVQueueAudioEngine(spokenAudio: true),
             session: AVAudioSessionControl(),
-            nowPlaying: MPNowPlayingPublisher()
+            nowPlaying: MPNowPlayingPublisher.sharedFetching(through: container.client)
         )
         #else
         return nil
@@ -1084,7 +1084,41 @@ public final class PlayerModel {
     }
 
     private func activateSession() {
+        willStart?()
         session.activate(current?.isSpoken == true ? .spoken : .music)
+    }
+
+    /// Called as this player starts playing on the phone, and as it starts a
+    /// cast: listening along to a room ends then (``ListenAlongModel``'s
+    /// rule — the phone plays one thing).
+    public var willStart: (@MainActor () -> Void)?
+
+    /// Listening along starts (``ListenAlongModel``): the phone's own music
+    /// stops here. A cast is let go of — the room plays on and is sent
+    /// nothing (it may be the very room the phone is joining) — and the
+    /// player pauses, the queue kept. Android's `handOverForListening()`.
+    public func handOverForListening() {
+        if target.isCasting {
+            playHereGen += 1
+            stopPoll()
+            roomReading = nil
+            target = .thisPhone
+        }
+        if isPlaying {
+            engine.pause()
+            isPlaying = false
+            flushSpokenPosition()
+        }
+        refreshNowPlaying()
+    }
+
+    /// Take the lock screen back after something else held it (listening
+    /// along): this player's commands, and its own Now Playing again.
+    public func reclaimNowPlaying() {
+        nowPlaying.handler = { [weak self] command, position in
+            self?.remoteCommand(command, position: position)
+        }
+        refreshNowPlaying()
     }
 
     // MARK: - the lock screen
@@ -1395,7 +1429,8 @@ public final class PlayerModel {
     /// **model-held** `Task` and the caller awaits its value, which is also
     /// NIGHT-RULES §3's "a lazy row never holds a `Task`".
     public func cast(to room: String?) async -> PlayerCastOutcome {
-        await serialised { [weak self] () async -> PlayerCastOutcome in
+        if room != nil { willStart?() }
+        return await serialised { [weak self] () async -> PlayerCastOutcome in
             guard let self else { return .superseded(room: room) }
             return await self.castBody(to: room)
         }

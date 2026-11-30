@@ -72,7 +72,8 @@ fetch = async (url, opts) => {
   if (method === 'POST' && path === '/api/auth/resume') {
     const hd = o.headers || {};
     window.__fetches.push({ method, path, who: cookieLive ? 'cookie' : 'none',
-                            xrw: hd['X-Requested-With'] || null, creds: o.credentials || null });
+                            xrw: hd['X-Requested-With'] || null, creds: o.credentials || null,
+                            key: hd['X-Domovoi-Resume-Key'] || null });
     if (window.__resumeDown > 0) { window.__resumeDown -= 1; throw new TypeError('Failed to fetch'); }
     if (!hd['X-Requested-With']) return __answer(403, { detail: 'X-Requested-With header required' });
     if (!cookieLive) return __answer(401, { detail: 'no admin sign-in in this browser to resume' });
@@ -105,6 +106,7 @@ fetch = async (url, opts) => {
     window.__win.left = window.__win.min > 0 ? window.__win.min * 60 : null;
     body.reload_window_min = window.__win.min;
     body.resume_in_sec = window.__win.left;
+    body.resume_key = `resume-key-of-${body.token}`;
     return __answer(200, body);
   }
   return res;
@@ -279,6 +281,24 @@ SCENARIOS["refused_read_resumes_without_a_prompt"] = scenario(
     """,
     pre="w.__resumeDown = 2;",
 )
+# R7F-ROUTES-1: the resume sends the key this origin's storage keeps; a
+# sign-in stores its own key, and its sign-out removes it.
+SCENARIOS["resume_sends_the_stored_key"] = scenario(
+    r"""
+    const resume = w.__fetches.find((f) => f.path === '/api/auth/resume');
+    return { resume, token: A.token };
+    """,
+    pre="h.global('localStorage').setItem('domovoi-resume-key', 'the-page-key');",
+)
+SCENARIOS["sign_in_stores_its_resume_key"] = scenario(
+    r"""
+    await A.login('the-admin-password'); await step();
+    const signedIn = { ...w.__dump() };
+    await A.logout(); await step();
+    return { signedIn, signedOut: { ...w.__dump() }, token: A.token };
+    """,
+    cookie=None,
+)
 # M21: a 2xx resume that carries no token is a refusal, and is not asked again.
 SCENARIOS["resume_without_a_token_is_a_refusal"] = scenario(
     r"""
@@ -344,6 +364,19 @@ def test_a_reload_inside_the_window_renders_signed_in_with_no_prompt(driven) -> 
     assert b["who"] == ["Admin"]
     assert "keeps you signed in until" in b["until"]
     assert b["viewOnlyNote"] == ""
+
+
+def test_the_resume_sends_the_key_this_origins_storage_keeps(driven) -> None:
+    o = driven["resume_sends_the_stored_key"]
+    assert o["resume"]["key"] == "the-page-key"
+    assert o["token"] == "old-session"
+
+
+def test_a_sign_in_keeps_its_resume_key_and_a_sign_out_drops_it(driven) -> None:
+    o = driven["sign_in_stores_its_resume_key"]
+    keys = [v for k, v in o["signedIn"].items() if k == "domovoi-resume-key"]
+    assert keys and keys[0].startswith("resume-key-of-")
+    assert "domovoi-resume-key" not in o["signedOut"]
 
 
 def test_a_setting_saves_after_the_reload_with_no_password(driven) -> None:

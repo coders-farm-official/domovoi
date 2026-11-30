@@ -427,6 +427,16 @@ public final class FriendHousesAdminModel {
         }
     }
 
+    /// Admin lapsed from signed in (to kept, or out): nothing read with it
+    /// stays drawn (R7-APP3-8). The next load reads it all again.
+    public func forget() {
+        requests = nil
+        friends = []
+        blocked = []
+        conversations = []
+        problem = nil
+    }
+
     /// One admin change, through ``AdminSession/act(_:)`` (Face ID first
     /// when needed): the toast it ends in, or nil when it didn't (the
     /// problem line says why). A change that went through reads again.

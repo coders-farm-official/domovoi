@@ -311,8 +311,10 @@ class CastPlanTest {
             "couldn't cast to den: this phone needs pairing with the domovoi again",
             CastPlanner.failureNote(ApiException(401, "401", deviceTokenRequired = true), "den"),
         )
-        assertEquals("couldn't cast to den (the domovoi said 409)",
-            CastPlanner.failureNote(ApiException(409, "409 Conflict: {\"detail\":\"x\"}"), "den"))
+        // core-0090: the house's sentence as sent, else a plain line naming the room.
+        assertEquals("Nothing is playing in Den.",
+            CastPlanner.failureNote(ApiException(409, "409 Conflict: {\"detail\":\"Nothing is playing in Den.\"}"), "den"))
+        assertEquals("Couldn't play that in den.", CastPlanner.failureNote(ApiException(500, "500 Internal Server Error: boom"), "den"))
         assertEquals("couldn't cast to den: the domovoi can't be reached (offline?)",
             CastPlanner.failureNote(java.io.IOException("timeout"), "den"))
         assertEquals("couldn't cast to den", CastPlanner.failureNote(IllegalStateException("boom"), "den"))
@@ -343,13 +345,22 @@ class CastPlanTest {
     }
 
     @Test fun aServerThatNamesNoPartGetsNoGuess() {
-        // An older core ("MPD error: ..."), or the web without its core
-        // ("domovoi unreachable"): no part named, so no hint at one.
-        for (detail in listOf("MPD error: No response from server while reading MPD hello", "domovoi unreachable")) {
-            val body = "{\"detail\":\"$detail\"}"
-            val note = CastPlanner.failureNote(ApiException(502, "502 Bad Gateway: $body", body = body), "office")
-            assertEquals("couldn't cast to office: the domovoi couldn't start it (it said 502)", note)
-        }
+        // No part named, so no hint at one: the house's own sentence as it
+        // sent it (core-0090), never "(it said 502)"; with none, a plain line.
+        val sentence = "The music player in the office didn't answer. Try again in a minute."
+        val body = "{\"detail\":\"$sentence\"}"
+        assertEquals(sentence, CastPlanner.failureNote(ApiException(502, "502 Bad Gateway: $body", body = body), "office"))
+        val bare = CastPlanner.failureNote(ApiException(502, "502 Bad Gateway: ", body = ""), "office")
+        assertEquals("Couldn't play that in office.", bare)
+        assertFalse(bare, bare.contains("502"))
+    }
+
+    @Test fun aTechnicalDetailFromTheHouseIsNeverShown() {
+        val body = "{\"detail\":\"MPD error: No such song\"}"
+        assertEquals(
+            "The house couldn't play it there. Try again.",
+            CastPlanner.failureNote(ApiException(502, "502 Bad Gateway: $body", body = body), "office"),
+        )
     }
 
     @Test fun thePartIsReadFromTheWholeBodyOrTheMessage() {

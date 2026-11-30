@@ -3,23 +3,17 @@ import SwiftUI
 
 /// The overview tab — `SatOverviewTab.kt:70`.
 ///
-/// Eight sections in Android's order: when the room was last heard from and
-/// what its Wi-Fi is doing, what it is playing, the five read rows, the
-/// volume, the announce box, "Only reminders for this device", the drop-in
-/// state, and maintenance.
+/// The room-wide sections in Android's order: when the room was last heard
+/// from and what its Wi-Fi is doing, what it is playing, the read rows, the
+/// announce box, "Only reminders for this device" and the drop-in state.
+///
+/// 1.5.0 ("satellites live inside their room"): the volume, the version and
+/// maintenance (Restart satellite, Upgrade satellite) belong to a satellite,
+/// so they moved into the Satellites tab, on each satellite's own view
+/// (``RoomsSatelliteDeviceView``), as the dashboard's room drawer has them.
 ///
 /// ### What is not here, and why there is no control for it
 ///
-/// * **`restart`** and **`upgrade`** (`satellites.py:1576-1581`, `:1618-1623`
-///   — admin, and admin security) are drawn only while this phone holds
-///   admin and the screen is not a shared one (``roomAdminHeld(_:sharedScreen:)``),
-///   each after the dashboard's own confirm and through
-///   ``AdminSession/act(_:)``. Otherwise one line says where they are
-///   (``RoomAdminWords/maintenanceOrPhone``, or on a shared screen
-///   ``RoomsStrings/upgradeIsOnTheDashboard``). Android's press ledger, its
-///   six-minute upgrade clock and its outcome sentences (`SatUpgrade.kt`) are
-///   not ported: the server's own record of an upgrade running holds the
-///   buttons and says so.
 /// * **Starting a drop-in between two ROOMS**: the peer picker and `start`
 ///   (`SatOverviewTab.kt:467-560`). The core's `/v1/admin/dropin/start` is
 ///   admin *security* (`domovoi/main.py:2649-2658`), so from this phone it
@@ -48,24 +42,14 @@ struct RoomsOverviewView: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// Restart and upgrade as admin (``RoomAdminModel``), built in `.task`.
-    @State private var roomAdmin: RoomAdminModel?
-    @State private var confirming: RoomMaintenanceConfirm?
-
-    private var adminHeld: Bool {
-        roomAdminHeld(shell.admin.state, sharedScreen: shell.visibility.sharedScreen)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             lastSeenAndWifi
             nowPlaying
             readRows
-            volume
             announce
             timerScope
             dropIn
-            maintenance
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -158,14 +142,6 @@ struct RoomsOverviewView: View {
         VStack(alignment: .leading, spacing: 10) {
             RoomsReadRow(label: RoomsStrings.roomIDLabel, value: room.roomID, monospaced: true)
             RoomsReadRow(label: RoomsStrings.voiceLabel, value: roomsVoiceText(room))
-            // A room that has never reported a SHA reads as an em dash and
-            // **not** as "behind": ``roomsNeedsUpgrade(coreSha:roomVersion:)``
-            // treats a null version as unknown, and so does this row.
-            RoomsReadRow(
-                label: RoomsStrings.versionLabel,
-                value: room.version ?? RoomsStrings.dash,
-                monospaced: true
-            )
             RoomsReadRow(
                 label: RoomsStrings.mpdPortsLabel,
                 value: RoomsStrings.mpdPorts(control: room.mpdPorts?.control, http: room.mpdPorts?.http),
@@ -178,105 +154,6 @@ struct RoomsOverviewView: View {
                 monospaced: true
             )
         }
-    }
-
-    // MARK: - volume (`VolumeSection`, `SatOverviewTab.kt:236`)
-
-    /// The slider and the two ±5 nudges.
-    ///
-    /// Both write through ``RoomsModel``: the slider debounces for 300 ms and
-    /// the nudges commit at once, which is the difference between a gesture of
-    /// dozens of values and one discrete value. A POST per slider step would
-    /// both flood the room and arrive out of order, so the level that stuck
-    /// would be whichever request the server handled last.
-    ///
-    /// All three are **gated on presence**, as Android's are
-    /// (`Slider(..., enabled = online)` and `IconButton(..., enabled = online)`,
-    /// `SatOverviewTab.kt:304-320`): `POST …/volume` proxies to
-    /// `/v1/admin/satellite/set-volume` and its own docstring says it 404s
-    /// when the room isn't connected (`web/backend/api/satellites.py:1557-1573`),
-    /// so a drag on an offline room could only ever raise a failure toast.
-    /// That is the control the owner's no-misleading-controls rule forbids. The
-    /// announce field below is the other shape of the same rule: it stays
-    /// enabled because ``RoomsModel/announce(to:)`` answers offline itself,
-    /// in words, without sending.
-    private var volume: some View {
-        let state = reads.volumeLevel(room)
-        // The help line says whether this *board* reports its level, which is
-        // not ``state.known`` — that one also becomes true the moment the
-        // thumb is touched. See ``RoomsRoomModel/volumeLevel(_:)``.
-        let serverKnown = roomsVolumeLevel(room) != nil
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                RoomsSectionLabel(text: RoomsStrings.volumeLabel)
-                Text(state.known ? "\(state.level)%" : RoomsStrings.volumeUnknown)
-                    .font(.subheadline.monospacedDigit())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if typeSize.isAccessibilitySize {
-                // A slider and two 44-point buttons do not share a line at
-                // AX5 — and a slider squeezed to 40 points is one nobody can
-                // set.
-                VStack(alignment: .leading, spacing: 8) {
-                    slider(state.level)
-                    nudges
-                }
-            } else {
-                HStack(spacing: 8) {
-                    slider(state.level)
-                    nudges
-                }
-            }
-            Text(
-                RoomsStrings.volumeHelp(
-                    room: room.roomID,
-                    levelKnown: serverKnown,
-                    online: room.online
-                )
-            )
-            .font(.footnote)
-            .foregroundStyle(Color.fgMuted)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func slider(_ level: Int) -> some View {
-        Slider(
-            value: Binding(
-                get: { Double(level) },
-                set: { model.volumeDragged(room, to: Int($0.rounded())) }
-            ),
-            in: 0...100,
-            step: 1
-        )
-        .tint(Color.brand)
-        // A slider has no words of its own, and `volume` alone would not say
-        // which room's.
-        .accessibilityLabel(RoomsStrings.volumeFor(room: room.roomID))
-        .accessibilityValue("\(level)%")
-        .disabled(!room.online)
-    }
-
-    private var nudges: some View {
-        HStack(spacing: 4) {
-            nudge("speaker.minus", by: -5, label: RoomsStrings.quieter)
-            nudge("speaker.plus", by: 5, label: RoomsStrings.louder)
-        }
-    }
-
-    private func nudge(_ glyph: String, by delta: Int, label: String) -> some View {
-        Button {
-            model.volumeNudged(room, by: delta)
-        } label: {
-            Image(systemName: glyph)
-                .font(.body)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.brandInk)
-        .accessibilityLabel(label)
-        .disabled(!room.online)
     }
 
     // MARK: - announce to this room (`AnnounceSection`, `SatOverviewTab.kt:336`)
@@ -483,182 +360,6 @@ struct RoomsOverviewView: View {
             }
             // Outside the switch, and that is the whole point — see above.
             RoomsDropInRow(shell: shell, model: model, room: room)
-        }
-    }
-
-    // MARK: - maintenance, as facts (`MaintenanceSection`, `SatOverviewTab.kt:570`)
-
-    private var maintenance: some View {
-        let health = reads.health.data
-        let needsUpgrade = roomsNeedsUpgrade(coreSha: model.coreSha, roomVersion: room.version)
-        let reboot = roomsRebootLine(health)
-        let step = roomsNetStepLine(health)
-        return VStack(alignment: .leading, spacing: 8) {
-            RoomsSectionLabel(text: RoomsStrings.maintenanceLabel)
-            if needsUpgrade || reboot != nil {
-                // Wrapping rather than a row: two pills and a long room name
-                // do not fit one line at an accessibility size.
-                VStack(alignment: .leading, spacing: 4) {
-                    if needsUpgrade {
-                        HomeTonePill(label: RoomsStrings.needsUpgrade, tone: .warn)
-                    }
-                    if reboot != nil {
-                        HomeTonePill(label: RoomsStrings.rebootNeeded, tone: .warn)
-                    }
-                }
-            }
-            if room.upgrade?.running == true {
-                Text(RoomsStrings.upgradeUnderWay)
-                    .font(.footnote)
-                    .foregroundStyle(Color.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let reboot {
-                Text(reboot)
-                    .font(.footnote)
-                    .foregroundStyle(Color.warnInk)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let step {
-                VStack(alignment: .leading, spacing: 2) {
-                    RoomsSectionLabel(text: RoomsStrings.bootNetworkStep)
-                    Text(step.word)
-                        .font(.subheadline)
-                        .foregroundStyle(step.tone.inkColour)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let detail = step.detail {
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(Color.fgMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let early = step.early {
-                        Text(early)
-                            .font(.caption)
-                            .foregroundStyle(Color.fgMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let host = step.hostname {
-                        Text(RoomsStrings.hostName(host))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(Color.fgMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            if adminHeld {
-                maintenanceButtons
-            } else {
-                // A shared screen never holds admin: its words stay.
-                Text(shell.visibility.sharedScreen ? RoomsStrings.upgradeIsOnTheDashboard : RoomAdminWords.maintenanceOrPhone)
-                    .font(.footnote)
-                    .foregroundStyle(Color.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .task(id: adminHeld) {
-            if roomAdmin == nil { roomAdmin = RoomAdminModel(admin: shell.container.admin) }
-            if !adminHeld { roomAdmin?.forget() }
-        }
-        .alert(
-            confirming?.title ?? "",
-            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-            presenting: confirming
-        ) { what in
-            Button(what.button) { run(what) }
-            Button(RoomAdminWords.cancel, role: .cancel) {}
-        } message: { what in
-            Text(what.body)
-        }
-    }
-
-    /// `Restart room` and `Upgrade room`, as Android draws them
-    /// (``RoomMaintenanceButtons``), the line for a device that restarts or
-    /// updates itself, and why the last one didn't work.
-    @ViewBuilder
-    private var maintenanceButtons: some View {
-        let b = RoomMaintenanceButtons(
-            room: room, coreSha: model.coreSha,
-            restarting: roomAdmin?.restarting == true, asking: roomAdmin?.asking == true
-        )
-        let restart = Button(RoomAdminWords.restart) {
-            confirming = .restart(room: room.roomID)
-        }
-        .buttonStyle(InkOutlineButtonStyle())
-        .font(.subheadline)
-        .frame(minHeight: 44)
-        .disabled(!b.restartEnabled)
-        let upgrade = Group {
-            if b.upgradePrimary {
-                Button(b.upgradeLabel) { confirming = .upgrade(room: room.roomID, coreSha: model.coreSha) }
-                    .buttonStyle(BrandFillButtonStyle())
-            } else {
-                Button(b.upgradeLabel) { confirming = .upgrade(room: room.roomID, coreSha: model.coreSha) }
-                    .buttonStyle(InkOutlineButtonStyle())
-            }
-        }
-        .font(.subheadline)
-        .frame(minHeight: 44)
-        .disabled(!b.upgradeEnabled)
-        if typeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 8) { restart; upgrade }
-        } else {
-            HStack(spacing: 8) { restart; upgrade }
-        }
-        if let why = b.notOffered {
-            Text(why)
-                .font(.caption)
-                .foregroundStyle(Color.fgMuted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if let problem = roomAdmin?.problem, room.upgrade?.running != true {
-            Text(problem)
-                .font(.footnote)
-                .foregroundStyle(Color.errInk)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    /// One confirmed action: its toast, and for an upgrade the room list
-    /// read again so the server's record of it holds the buttons.
-    private func run(_ what: RoomMaintenanceConfirm) {
-        guard let zone = roomAdmin else { return }
-        Task { @MainActor in
-            switch what {
-            case .restart(let id):
-                model.setToast(await zone.restart(id))
-            case .upgrade(let id, _):
-                let out = await zone.upgrade(id)
-                model.setToast(out.said)
-                if out.reread { model.roster.refresh() }
-            }
-        }
-    }
-}
-
-/// Which confirm is up, with the dashboard's words.
-enum RoomMaintenanceConfirm: Equatable {
-    case restart(room: String)
-    case upgrade(room: String, coreSha: String?)
-
-    var title: String {
-        switch self {
-        case .restart: return RoomAdminWords.restart
-        case .upgrade: return RoomAdminWords.upgrade
-        }
-    }
-
-    var body: String {
-        switch self {
-        case .restart(let room): return RoomAdminWords.restartConfirm(room)
-        case .upgrade(let room, let sha): return RoomAdminWords.upgradeConfirm(room, coreSha: sha)
-        }
-    }
-
-    var button: String {
-        switch self {
-        case .restart: return RoomAdminWords.restartConfirmButton
-        case .upgrade: return RoomAdminWords.upgradeConfirmButton
         }
     }
 }

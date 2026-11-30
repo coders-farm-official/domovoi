@@ -48,7 +48,7 @@ public final class FileSaveModel {
     ///
     /// `PhoneUploadSpool` was given its own directory for exactly this reason
     /// one file over (``PhoneMediaSource``), and this is the same answer.
-    public static let spool = "domovoi-saved"
+    public nonisolated static let spool = "domovoi-saved"
 
     /// One state for every screen that saves, so the shared control
     /// (`SaveToDeviceButton`) draws one thing.

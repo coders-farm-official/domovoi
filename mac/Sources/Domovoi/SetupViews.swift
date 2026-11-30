@@ -108,7 +108,12 @@ struct CheckPage: View {
                         Text(c.detail).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                 }
-                if !r.ok {
+                // The kit is the administrator's choice (R7-HOSTKIT-2): shown
+                // with the volume it is on, never used unless ticked.
+                if let k = r.kit, k.ok {
+                    Toggle("Install from the offline kit on \(k.place) (nothing is downloaded)", isOn: $m.useKit).padding(.top, 6)
+                }
+                if !m.canContinue {
                     Text("Setup can't go on until the red items are fixed. Nothing has been changed.").font(.callout).padding(.top, 6)
                 }
             }
@@ -475,6 +480,11 @@ struct InstalledPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Domovoi is installed on this Mac. Its dashboard is at http://localhost:6369.")
+            if let p = m.report?.mediaProblem {
+                // An update's repair left the media folder as it was (R7F-HOSTS-4).
+                Label("The media folder needs attention: \(p) Then choose Repair.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             HStack {
                 Button("Open Domovoi") { m.openDashboard() }
                 Button("Show Setup Code...") { m.showSetupCode() }.disabled(m.busy)
@@ -489,7 +499,11 @@ struct InstalledPage: View {
             } else if let n = m.setupCodeNote { Text(n).font(.callout) }
             Text("Repair runs every step of Setup again with the answers you gave, and fixes what it finds.").font(.callout).foregroundStyle(.secondary)
             if let k = m.report?.kit {
-                Text(KitText.repair(k)).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                // Repair uses a kit only when ticked (R7-HOSTKIT-2).
+                if k.ok { Toggle("Repair from the offline kit on \(k.place)", isOn: $m.useKit) }
+                if !k.ok || m.useKit {
+                    Text(KitText.repair(k)).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
             }
             Divider().padding(.vertical, 6)
             Text("Uninstall").bold()

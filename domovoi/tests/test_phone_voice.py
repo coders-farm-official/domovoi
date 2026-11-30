@@ -38,7 +38,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from domovoi import admin_auth, phone_voice
+from domovoi import admin_auth, chat_access, phone_voice
 from domovoi.clients import mpd as mpd_mod
 from domovoi.clients.ollama import OllamaStubClient
 from domovoi.db.session import SessionLocal
@@ -91,7 +91,7 @@ def whisper(monkeypatch):
 def heard_as(monkeypatch):
     """Who voice identification names: set ``heard_as.person`` (and
     ``.score``) before a turn; None is nobody."""
-    state = SimpleNamespace(person=None, score=None, calls=0)
+    state = SimpleNamespace(person=None, score=None, calls=0, embedding=None)
 
     async def _identify(pcm, *, embedding=None, room_id=None, samples="satellite"):
         state.calls += 1
@@ -100,7 +100,7 @@ def heard_as(monkeypatch):
         return SimpleNamespace(
             person_id=state.person,
             presence_tier="low",
-            embedding=None,
+            embedding=state.embedding,
             best_similarity=state.score,
             denylisted=False,
             runner_up_similarity=None,
@@ -115,11 +115,15 @@ def heard_as(monkeypatch):
 
 @pytest.fixture
 def open_gate():
-    """The gate has its own tests below; the rest run past it."""
+    """The gate has its own tests below; the rest run past it, as the phone
+    ``PHONE`` presenting its device key (a keyless caller speaks in its
+    chat's own session, never a named phone's: round 7 R7-CHAT-3)."""
     core_app.dependency_overrides[admin_auth.require_device_after_setup] = lambda: None
+    core_app.dependency_overrides[chat_access.chat_viewer] = lambda: chat_access.Viewer(device_id=PHONE)
     phone_voice.reset_for_tests()
     yield
     core_app.dependency_overrides.pop(admin_auth.require_device_after_setup, None)
+    core_app.dependency_overrides.pop(chat_access.chat_viewer, None)
     phone_voice.reset_for_tests()
 
 
@@ -275,8 +279,8 @@ async def test_a_turn_is_answered_and_both_rows_land_in_the_thread(
     user, assistant = await _rows(tid)
     assert (user["role"], user["content"], user["source"]) == ("user", "What time is it?", "voice")
     # The row's device is the one the caller's device KEY names (private
-    # chats, 1.5.0), never phone_id: this caller presents none.
-    assert user["device_id"] is None
+    # chats, 1.5.0), never phone_id: here the phone's own key.
+    assert user["device_id"] == PHONE
     assert user["speaker_person_id"] == ana
     assert user["speaker_confidence"] == pytest.approx(0.9)
     assert (assistant["role"], assistant["source"]) == ("assistant", "voice")
@@ -889,6 +893,14 @@ async def test_a_core_that_is_down_is_a_plain_502(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_the_web_hop_refuses_more_than_the_longest_turn(monkeypatch) -> None:
     install_fake_db(monkeypatch, admin=False)
+    # The route checks the thread before the size: let the thread pass, so
+    # this test doesn't depend on an earlier test having made thread 1.
+    from domovoi import chat_access
+
+    async def thread_ok(*_a, **_kw):
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(chat_access, "thread_for", thread_ok)
     async with _web() as web:
         r = await web.post(
             "/api/chat/threads/1/voice",
@@ -1130,8 +1142,12 @@ async def test_forget_me_from_a_phone_still_writes_both_rows(
     """ "forget me" deletes the speaker inside the turn; the user row must
     then name nobody instead of tripping the foreign key and losing both
     rows (it used to come back as a 404 "thread not found")."""
+    from domovoi.clients.voice_embedder import EMBEDDING_DIM
+
     ana = await _person("Ana")
     heard_as.person, heard_as.score = ana, 0.9
+    # Her voice on the turn: "forget me" needs one (round 7 R7-CHAT-2).
+    heard_as.embedding = np.full(EMBEDDING_DIM, EMBEDDING_DIM ** -0.5, dtype=np.float32)
     whisper.texts = ["forget me"]
     tid = await _thread()
     async with _client() as c:
@@ -1206,6 +1222,9 @@ async def test_phone_turns_never_learn_a_voice_sample(db_session, open_gate, whi
         await s.commit()
     whisper.texts = ["what time is it"] * 5
     tid = await _thread()
+    # Keyless callers, each naming a new phone id (they all speak in the
+    # chat's own session since round 7, and still never teach a room).
+    core_app.dependency_overrides.pop(chat_access.chat_viewer, None)
     async with _client() as c:
         for i in range(5):
             r = await c.post(

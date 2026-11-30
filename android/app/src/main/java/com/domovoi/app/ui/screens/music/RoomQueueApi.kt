@@ -2,6 +2,7 @@ package com.domovoi.app.ui.screens.music
 
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.houseErrorText
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.decode
 import kotlinx.serialization.json.JsonArray
@@ -30,7 +31,7 @@ internal class RoomQueueApi(
     private val api: ApiClient,
     private val deviceId: () -> String,
 ) {
-    private fun path(room: String, tail: String = "") = "/api/music/queue/${encComponent(room)}$tail"
+    private fun path(room: String, tail: String = "") = "/api/music/queue/${pathSegment(room)}$tail"
 
     suspend fun read(room: String): RoomQueue =
         api.get(path(room, "?device_id=${encComponent(deviceId())}")).decode()
@@ -100,7 +101,7 @@ internal class RoomQueueApi(
         return removedSeqs(answer as? JsonObject)
     }
 
-    private fun sessionPath(id: String, tail: String = "") = "/api/music/up-next/sessions/${encComponent(id)}$tail"
+    private fun sessionPath(id: String, tail: String = "") = "/api/music/up-next/sessions/${pathSegment(id)}$tail"
 
     companion object {
         const val WHERE_NEXT = "next"
@@ -123,20 +124,11 @@ internal class RoomQueueApi(
 }
 
 /**
- * The server's reason in words (the web's apiErrorText): `detail` from the
- * error body when it is a sentence, `detail.error.message` for a coded one,
- * else the message.
+ * The server's reason in words (the web's apiErrorText): the house's own
+ * sentence ([houseDetail]: `detail`, or `detail.error.message` for a coded
+ * one), else a plain line — never the status or the raw body (core-0090).
  */
 internal fun apiErrorText(e: Throwable): String {
-    if (e is ApiException && e.body.isNotBlank()) {
-        val detail = runCatching { DomovoiJson.parseToJsonElement(e.body).jsonObject["detail"] }.getOrNull()
-        when {
-            detail is JsonPrimitive && detail.isString -> return detail.content
-            detail is JsonObject -> {
-                val coded = (detail["error"] as? JsonObject)?.get("message") as? JsonPrimitive
-                return if (coded != null && coded.isString) coded.content else detail.toString()
-            }
-        }
-    }
+    if (e is ApiException) return houseErrorText(e, "That didn't work. Try again.")
     return e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
 }

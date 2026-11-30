@@ -120,6 +120,9 @@ class Viewer:
     admin: bool = False
     shared_screen: bool = False
     system: bool = False
+    #: The person the device is now (``devices.owner_person_id``; None: an
+    #: ownerless device). Its private chats are the ones created under it.
+    person_id: int | None = None
 
     @property
     def keyed(self) -> bool:
@@ -142,6 +145,11 @@ class Thread:
     owner_device_id: str | None = None
     shared: bool = True
     private_columns: bool = False
+    #: The person the owning device was when the chat was created (V090;
+    #: None: an ownerless device's chat). ``person_columns`` false: a
+    #: database without V090, where the device alone decides.
+    owner_person_id: int | None = None
+    person_columns: bool = False
 
     @property
     def state(self) -> str:
@@ -195,12 +203,17 @@ ADMIN_REQUIRED = Refusal(403, "admin_required", "only an admin can list every ch
 
 def is_mine(viewer: Viewer, thread: Thread) -> bool:
     """The caller is the thread's owning device (and not, right now, a
-    shared screen)."""
+    shared screen), and still the person it was created under (owner
+    decision, 1.5.0: unclaimed, or claimed by someone else, the device
+    sees shared chats only; claimed again by the same person, they come
+    back; an ownerless device's chats are its own while it stays
+    ownerless)."""
     return (
         thread.private_columns
         and viewer.device_id is not None
         and not viewer.shared_screen
         and thread.owner_device_id == viewer.device_id
+        and (not thread.person_columns or thread.owner_person_id == viewer.person_id)
     )
 
 
@@ -279,11 +292,36 @@ async def has_device_keys(s: Any) -> bool:
     return _HAS_DEVICE_KEYS
 
 
+_HAS_THREAD_PERSON = False
+_HAS_DEVICE_OWNER = False
+
+
+async def has_thread_person(s: Any) -> bool:
+    """Whether V090's ``chat_threads.owner_person_id`` is there: a private
+    chat is then its device's only while the device is still the person it
+    was created under (owner decision, 1.5.0)."""
+    global _HAS_THREAD_PERSON
+    if not _HAS_THREAD_PERSON:
+        _HAS_THREAD_PERSON = await _column_exists(s, "chat_threads", "owner_person_id")
+    return _HAS_THREAD_PERSON
+
+
+async def _column_exists_cached_owner(s: Any) -> bool:
+    global _HAS_DEVICE_OWNER
+    if not _HAS_DEVICE_OWNER:
+        _HAS_DEVICE_OWNER = await _column_exists(s, "devices", "owner_person_id")
+    return _HAS_DEVICE_OWNER
+
+
 def reset_column_cache() -> None:
     """For tests that drop or add the columns."""
-    global _HAS_PRIVATE, _HAS_DEVICE_KEYS
+    global _HAS_PRIVATE, _HAS_DEVICE_KEYS, _HAS_THREAD_PERSON, _HAS_DEVICE_OWNER, _HAS_KEY_USED
     _HAS_PRIVATE = False
     _HAS_DEVICE_KEYS = False
+    _HAS_THREAD_PERSON = False
+    _HAS_DEVICE_OWNER = False
+    _HAS_KEY_USED = False
+    _KEY_USE_STAMPED.clear()
 
 
 # ─── Device keys ────────────────────────────────────────────────────────
@@ -347,7 +385,8 @@ def key_matches(stored_hash: str | None, presented: str | None) -> bool:
 
 async def device_for_key(s: Any, key: str | None) -> tuple[str, bool] | None:
     """``(device_id, shared_screen)`` of the device whose key ``key`` is;
-    None for no key, a wrong one, or a database without V086."""
+    None for no key, a wrong one, or a database without V086. A key that
+    matches is in use: :func:`note_key_used`."""
     if not key or not await has_device_keys(s):
         return None
     row = (
@@ -360,7 +399,55 @@ async def device_for_key(s: Any, key: str | None) -> tuple[str, bool] | None:
     ).first()
     if row is None:
         return None
+    await note_key_used(s, str(row[0]))
     return str(row[0]), bool(row[1])
+
+
+#: A device key is "in use" when a request presented it this recently
+#: (claim approval: replacing a key in use is an admin's). Stamped at most
+#: once an hour per device, so a phone used daily but registered only at
+#: its start still counts.
+KEY_USE_STAMP_SEC = 3600
+_KEY_USE_STAMPED: dict[str, float] = {}
+_HAS_KEY_USED = False
+
+
+async def has_key_used(s: Any) -> bool:
+    """Whether V090's ``devices.device_key_used_at`` is there."""
+    global _HAS_KEY_USED
+    if not _HAS_KEY_USED:
+        _HAS_KEY_USED = await _column_exists(s, "devices", "device_key_used_at")
+    return _HAS_KEY_USED
+
+
+async def note_key_used(s: Any, device_id: str, *, force: bool = False) -> None:
+    """Stamp ``devices.device_key_used_at`` for a request its key proved:
+    at most once an hour per device and process (``force``: now)."""
+    import time
+
+    now = time.monotonic()
+    if not force and now - _KEY_USE_STAMPED.get(device_id, -KEY_USE_STAMP_SEC) < KEY_USE_STAMP_SEC:
+        return
+    if not await has_key_used(s):
+        return
+    _KEY_USE_STAMPED[device_id] = now
+    if len(_KEY_USE_STAMPED) > 10_000:   # never grows without bound
+        _KEY_USE_STAMPED.clear()
+    try:
+        async with s.begin_nested():
+            await s.execute(
+                text(
+                    "UPDATE devices SET device_key_used_at = now() WHERE device_id = :d "
+                    "AND (device_key_used_at IS NULL OR device_key_used_at < now() - make_interval(secs => :w))"
+                    if not force else "UPDATE devices SET device_key_used_at = now() WHERE device_id = :d"
+                ),
+                {"d": device_id, "w": KEY_USE_STAMP_SEC},
+            )
+    except Exception as e:  # noqa: BLE001 — a read-only moment must not fail the request
+        _KEY_USE_STAMPED.pop(device_id, None)
+        import logging
+
+        logging.getLogger(__name__).debug("device %s: key use not stamped (%s)", device_id, type(e).__name__)
 
 
 async def viewer_from_request(request: Request, s: Any) -> Viewer:
@@ -375,7 +462,29 @@ async def viewer_from_request(request: Request, s: Any) -> Viewer:
     found = await request_device(s, request)
     if found is None:
         return Viewer(admin=admin)
-    return Viewer(device_id=found[0], admin=admin, shared_screen=found[1])
+    return Viewer(device_id=found[0], admin=admin, shared_screen=found[1],
+                  person_id=await device_owner(s, found[0]))
+
+
+async def device_owner(s: Any, device_id: str | None) -> int | None:
+    """The person ``device_id`` is now (``devices.owner_person_id``), or
+    None: whose private chats it sees (:func:`is_mine`)."""
+    if not device_id or not await _column_exists_cached_owner(s):
+        return None
+    v = (await s.execute(
+        text("SELECT owner_person_id FROM devices WHERE device_id = :d"), {"d": device_id},
+    )).scalar_one_or_none()
+    return int(v) if v is not None else None
+
+
+async def viewer_for_device(s: Any, device_id: str, *, admin: bool = False) -> Viewer:
+    """The viewer for a device a server path already proved (the away
+    bridge's phone): its shared-screen flag and its person, read now."""
+    flag = (await s.execute(
+        text("SELECT COALESCE(shared_screen, false) FROM devices WHERE device_id = :d"), {"d": device_id},
+    )).scalar_one_or_none()
+    return Viewer(device_id=device_id, admin=admin, shared_screen=bool(flag),
+                  person_id=await device_owner(s, device_id))
 
 
 async def chat_viewer(request: Request) -> Viewer:
@@ -435,9 +544,10 @@ async def bridge_viewer(request: Request, viewer: Viewer) -> Viewer:
                 {"d": claimed[:64]},
             )
         ).first()
+        owner = await device_owner(s, str(row[0])) if row is not None else None
     if row is None:
         raise HTTPException(status_code=401, detail="not the web's away bridge")
-    return Viewer(device_id=str(row[0]), admin=viewer.admin, shared_screen=bool(row[1]))
+    return Viewer(device_id=str(row[0]), admin=viewer.admin, shared_screen=bool(row[1]), person_id=owner)
 
 
 #: The enumeration test's marker: a route whose dependencies include a
@@ -466,19 +576,21 @@ VIEWER = _ViewerParam(chat_viewer)
 # ─── One thread ─────────────────────────────────────────────────────────
 
 
-def _thread_columns(private: bool) -> str:
+def _thread_columns(private: bool, person: bool = False) -> str:
     if private:
-        return "id, person_id, title, owner_device_id, shared"
-    return "id, person_id, title, NULL AS owner_device_id, TRUE AS shared"
+        return "id, person_id, title, owner_device_id, shared, " + (
+            "owner_person_id" if person else "NULL AS owner_person_id")
+    return "id, person_id, title, NULL AS owner_device_id, TRUE AS shared, NULL AS owner_person_id"
 
 
 async def load_thread(s: Any, thread_id: int, *, lock: str | None = None) -> Thread | None:
     """The thread row as the rule sees it (no check). ``lock``: a row
     lock clause (``"FOR NO KEY UPDATE"``)."""
     private = await has_private_columns(s)
+    person = private and await has_thread_person(s)
     row = (
         await s.execute(
-            text(f"SELECT {_thread_columns(private)} FROM chat_threads WHERE id = :id {lock or ''}"),
+            text(f"SELECT {_thread_columns(private, person)} FROM chat_threads WHERE id = :id {lock or ''}"),
             {"id": int(thread_id)},
         )
     ).first()
@@ -487,6 +599,7 @@ async def load_thread(s: Any, thread_id: int, *, lock: str | None = None) -> Thr
     return Thread(
         id=int(row[0]), person_id=row[1], title=row[2], owner_device_id=row[3],
         shared=bool(row[4]), private_columns=private,
+        owner_person_id=int(row[5]) if row[5] is not None else None, person_columns=person,
     )
 
 
@@ -549,24 +662,40 @@ async def visible_sql(s: Any, alias: str, viewer: Viewer, *, scope: str = "mine"
         return "TRUE", {}
     if viewer.device_id is None or viewer.shared_screen:
         return f"{alias}.shared", {}
+    if await has_thread_person(s):
+        # The device AND the person it was created under (V090).
+        return (
+            f"({alias}.shared OR ({alias}.owner_device_id = :ca_dev AND "
+            f"{alias}.owner_person_id IS NOT DISTINCT FROM CAST(:ca_person AS BIGINT)))",
+            {"ca_dev": viewer.device_id, "ca_person": viewer.person_id},
+        )
     return f"({alias}.shared OR {alias}.owner_device_id = :ca_dev)", {"ca_dev": viewer.device_id}
 
 
 async def thread_flags_sql(s: Any, alias: str) -> str:
     """The select-list columns :func:`thread_from_row` reads back."""
     if await has_private_columns(s):
+        person = (
+            f"{alias}.owner_person_id AS ca_owner_person, TRUE AS ca_person_cols"
+            if await has_thread_person(s) else "NULL::bigint AS ca_owner_person, FALSE AS ca_person_cols"
+        )
         return (
             f"{alias}.owner_device_id AS ca_owner, {alias}.shared AS ca_shared, TRUE AS ca_private, "
-            f"(SELECT d.name FROM devices d WHERE d.device_id = {alias}.owner_device_id) AS ca_owner_name"
+            f"(SELECT d.name FROM devices d WHERE d.device_id = {alias}.owner_device_id) AS ca_owner_name, "
+            + person
         )
-    return "NULL::text AS ca_owner, TRUE AS ca_shared, FALSE AS ca_private, NULL::text AS ca_owner_name"
+    return ("NULL::text AS ca_owner, TRUE AS ca_shared, FALSE AS ca_private, NULL::text AS ca_owner_name, "
+            "NULL::bigint AS ca_owner_person, FALSE AS ca_person_cols")
 
 
 def thread_from_row(r: Any) -> Thread:
     """A :class:`Thread` from a list row carrying :func:`thread_flags_sql`."""
+    person = r.get("ca_owner_person")
     return Thread(
         id=int(r["id"]), owner_device_id=r.get("ca_owner"), shared=bool(r.get("ca_shared", True)),
         private_columns=bool(r.get("ca_private", False)),
+        owner_person_id=int(person) if person is not None else None,
+        person_columns=bool(r.get("ca_person_cols", False)),
     )
 
 
@@ -648,6 +777,15 @@ async def create_columns(
     database without V086."""
     if not await has_private_columns(s):
         return "", "", {}
+    if await has_thread_person(s):
+        # The person the owning device is NOW (owner decision, 1.5.0): the
+        # chat is private to that device while it is still that person's
+        # (null: an ownerless device's, visible while it stays ownerless).
+        return (
+            ", owner_device_id, shared, owner_person_id",
+            ", :ca_owner, :ca_shared, (SELECT d.owner_person_id FROM devices d WHERE d.device_id = :ca_owner)",
+            {"ca_owner": owner_device_id, "ca_shared": bool(shared)},
+        )
     return (
         ", owner_device_id, shared",
         ", :ca_owner, :ca_shared",

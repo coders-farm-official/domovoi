@@ -63,6 +63,12 @@ public final class ApiRead<Value: Sendable> {
     /// `HomeScreen.kt:106`'s `answered()`.
     public var answered: Bool { !loading && (data != nil || error != nil) }
 
+    /// Whether this read has answered at all (a value or a failure) since it
+    /// was made or last ``reset()`` — unlike ``answered``, it stays true
+    /// while a later refresh is out. For a view that must not blank on every
+    /// re-read of a route that keeps failing (an older core's 404).
+    public private(set) var everAnswered = false
+
     /// There is a value, and the newest attempt to replace it failed.
     public var isStale: Bool { data != nil && error != nil }
 
@@ -134,6 +140,13 @@ public final class ApiRead<Value: Sendable> {
     private var inFlight: Task<Void, Never>?
     private var lastBase: String?
 
+    /// Bumped by ``identityChanged()``: a fetch started before it lands on a
+    /// different number and is dropped, even if its task ignored the cancel.
+    private var generation = 0
+
+    /// Asked for and not stopped: what an identity change reads again.
+    private var active = false
+
     /// The container this read is keyed against, and its ticket, so
     /// ``stop()`` can leave again. A read that could only join would keep a
     /// closure on the container for every read any screen ever built.
@@ -162,6 +175,24 @@ public final class ApiRead<Value: Sendable> {
         clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
         fetch: @Sendable @escaping () async throws -> Value
     ) {
+        // Keyed to the lesser identity too (``PersonScope/Part/reader``): what
+        // it holds was read as another asker at this house.
+        self.init(in: container, identity: .reader, eventTypes: eventTypes, clock: clock, fetch: fetch)
+    }
+
+    /// A read of `container`'s server whose answer depends on **who asks**:
+    /// a private chat list (`identity: .person`: a private chat is the
+    /// device's and its person's), say. Besides the address it is keyed to that part of
+    /// ``AppContainer/personScope``: when it moves, what the read holds is
+    /// forgotten in the same turn (``identityChanged()``), before anything can
+    /// draw it, and read again if it was in use. Nil: keyed by address only.
+    public convenience init(
+        in container: AppContainer,
+        identity: PersonScope.Part?,
+        eventTypes: Set<String> = [],
+        clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
+        fetch: @Sendable @escaping () async throws -> Value
+    ) {
         let store = container.store
         self.init(
             base: { store.serverURL },
@@ -170,7 +201,46 @@ public final class ApiRead<Value: Sendable> {
             clock: clock,
             fetch: fetch
         )
+        if let identity {
+            container.personScope.observe(self, on: identity) { read in read.identityChanged() }
+        }
     }
+
+    /// Who the requests are made as changed (``PersonScope``): nothing read
+    /// under the old identity survives. The value, its error and its age go
+    /// now, synchronously; a read in flight is cancelled and, should its
+    /// fetch answer anyway, dropped (``generation``); and a read still in use
+    /// asks again, under the new identity. A stopped read stays empty until
+    /// its screen asks.
+    ///
+    /// Stopping does not take a read off this signal (unlike the address
+    /// key): a screen covered by a pushed one is stopped, and is exactly the
+    /// screen that would show the old asker's rows when uncovered.
+    public func identityChanged() {
+        reset()
+        if active { refresh() }
+    }
+
+    /// Forget everything this read holds, now: the value, its error, its age
+    /// and the server it came from; a read in flight is cancelled and, should
+    /// it answer anyway, dropped (``generation``). Asks for nothing — the
+    /// caller decides whether to read again (R7-APP2-1).
+    public func reset() {
+        generation += 1
+        inFlight?.cancel()
+        inFlight = nil
+        data = nil
+        error = nil
+        dataAt = nil
+        dataBase = nil
+        loading = true
+        everAnswered = false
+    }
+
+    /// The address ``data`` was read from, or nil with no data. A write
+    /// driven by a row of it goes only there (`onlyTo:`), never to whatever
+    /// server is active by the time it is tapped (R7-APP2-1).
+    public private(set) var dataBase: String?
 
     /// A read over a `base` of the caller's own, for a test that drives the
     /// address by hand.
@@ -218,13 +288,21 @@ public final class ApiRead<Value: Sendable> {
         // disappearance — a tab switch may keep it.
         joinTheServerKey()
         let address = base()
+        // Another address: the old one's value is never shown under it, not
+        // while this read is out and not after it fails (``isStale`` would
+        // otherwise read the last house's rows as merely stale; R7-APP2-1).
+        if let last = lastBase, ServerCredentials.normalize(last) != ServerCredentials.normalize(address) {
+            reset()
+        }
         lastBase = address
         inFlight?.cancel()
+        active = true
         loading = data == nil
         fetches += 1
         if firstAttemptAt == nil { firstAttemptAt = clock() }
+        let asked = generation
         inFlight = Task { @MainActor [weak self] in
-            await self?.run()
+            await self?.run(asked, from: address)
         }
     }
 
@@ -256,6 +334,7 @@ public final class ApiRead<Value: Sendable> {
     /// would otherwise keep a request alive after its reader is gone, which
     /// is what `rememberApi`'s state dying with the composable does for free.
     public func stop() {
+        active = false
         inFlight?.cancel()
         inFlight = nil
         if let serverSink {
@@ -264,7 +343,7 @@ public final class ApiRead<Value: Sendable> {
         }
     }
 
-    private func run() async {
+    private func run(_ asked: Int, from address: String) async {
         // A read cancelled **before its task ever ran** asks for nothing.
         // `refresh()` then `stop()` in one turn of the main actor (a write's
         // re-read as its screen goes away) used to start the request anyway:
@@ -279,25 +358,29 @@ public final class ApiRead<Value: Sendable> {
             // Android gets this for nothing — `LaunchedEffect` re-keying
             // cancels the coroutine and `CancellationException` is rethrown
             // (`ApiHooks.kt:46`) — so the explicit check is the same rule.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, asked == generation else { return }
             data = value
+            dataBase = address
             dataAt = clock()
             error = nil
             loading = false
+            everAnswered = true
             onValue?()
             return
         } catch is CancellationError {
             return
         } catch let trouble {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, asked == generation else { return }
             error = message(of: trouble)
+            everAnswered = true
         }
         loading = false
     }
 
     /// Kotlin's `e.message ?: "request failed"`.
     private func message(of error: any Error) -> String {
-        if let domovoi = error as? DomovoiError { return domovoi.message }
+        // The house's sentence, never a status or a body (core-0090).
+        if let domovoi = error as? DomovoiError { return loadErrorText(domovoi) }
         let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
         return text.isEmpty ? "request failed" : text
     }

@@ -6,7 +6,7 @@ import Foundation
 /// Added on Android 2026-10-17 after a real incident: the owner pasted an old
 /// custom token into a reinstalled server's pairing screen, it was saved
 /// without a word, and every page then failed. The network half is
-/// ``DomovoiClient/checkDeviceToken(_:)``; this is the pure half of
+/// ``DomovoiClient/checkDeviceToken(_:onlyTo:)``; this is the pure half of
 /// `android/.../ui/screens/settings/PairingScreen.kt` — when the button is
 /// live, what the hint says, and what the person is told about each answer.
 ///

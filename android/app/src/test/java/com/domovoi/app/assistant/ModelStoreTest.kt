@@ -3,6 +3,7 @@ package com.domovoi.app.assistant
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -65,6 +66,54 @@ class ModelStoreTest {
         store.deletePartials(model)
         assertTrue(File(store.dir(model), "a.bin").isFile)
         assertFalse(File(store.dir(model), "sub/b.txt.part").exists())
+    }
+
+    // ── The SHA-256 pin, not the size alone (R7, 2026-11-29) ─────────────
+
+    private val good = ByteArray(100) { it.toByte() }
+    private val pinnedFile = ModelFile("m.bin", "https://example.org/m.bin", 100, ModelStore.sha256Of(
+        Files.createTempFile("pin", ".bin").toFile().apply { writeBytes(good); deleteOnExit() }))
+    private val pinned = CatalogModel("pinned", "Pinned", ModelKind.LLM, listOf(pinnedFile), "MIT", "https://example.org/license")
+
+    private fun putPinned(bytes: ByteArray) =
+        store.fileFor(pinned, pinnedFile).apply { parentFile!!.mkdirs(); writeBytes(bytes) }
+
+    @Test fun aSameSizeFileWithAnotherHashIsNotComplete() {
+        putPinned(ByteArray(100) { 7 })
+        store.markInstalled(pinned)
+        assertTrue("the screens' cheap look still sees it", store.isInstalled(pinned))
+        assertFalse(store.isComplete(pinned, pinnedFile))
+        assertFalse(store.verify(pinned))
+        assertFalse("deleted: it needs downloading again", store.dir(pinned).exists())
+        assertFalse(store.isInstalled(pinned))
+    }
+
+    @Test fun theRightFileIsComplete() {
+        putPinned(good)
+        assertTrue(store.isComplete(pinned, pinnedFile))
+        store.markInstalled(pinned)
+        assertTrue(store.verify(pinned))
+        store.requireVerified(pinned)
+        assertTrue(File(store.dir(pinned), "m.bin").isFile)
+    }
+
+    @Test fun beforeALoadItSaysWhyNot() {
+        val missing = assertThrows(IllegalStateException::class.java) { store.requireVerified(pinned) }
+        assertEquals(ModelStore.NOT_ON_PHONE, missing.message)
+        putPinned(ByteArray(100) { 7 })
+        store.markInstalled(pinned)
+        val swapped = assertThrows(ModelStore.FailedChecksum::class.java) { store.requireVerified(pinned) }
+        assertTrue(swapped.message!!, swapped.message!!.contains("download it again"))
+    }
+
+    @Test fun aFileChangedAfterItWasVerifiedIsHashedAgain() {
+        val f = putPinned(good)
+        store.markInstalled(pinned)
+        assertTrue(store.verify(pinned))
+        val at = f.lastModified()
+        f.writeBytes(ByteArray(100) { 7 })
+        f.setLastModified(at + 5_000)
+        assertFalse(store.verify(pinned))
     }
 
     @Test fun freeSpaceIsReadWhereTheModelsGo() {

@@ -1,0 +1,26 @@
+-- V093 — which self-named voice claims were checked (round 7 final pass,
+-- R7F-VOICECHAT-1 and R7F-VOICECHAT-4, 1.5.0).
+--
+-- In 1.5.0 a claimed sample (V029) whose claimed_by_person_id is the person
+-- themselves counts as that person's OWN voice: a room learned it from
+-- their own recognized voice. That holds only when the save checked the
+-- clip against the person's own samples first (the handler's
+-- _save_learned_room, after voice_identifier.learned_through_claim). Before
+-- this version other writers stored the same mark without any check: the
+-- yes to "By the way, was that X?" in X's voice saved a stranger's buffered
+-- voice as claimed by X.
+--
+--   self_claim_checked  true only for a self-named claim written after
+--                       that check. A self-named claim without it keeps
+--                       the meaning it had before 1.5.0: a claim, never
+--                       the person's own voice.
+--
+-- Rows from before this migration get false: on houses that ran main, a
+-- self-named claim written earlier (some by the bug, some by real room
+-- learning) is a claim again, as it was when it was written. Nothing is
+-- deleted, and the per-room claim cap still leaves every self-named row
+-- alone, so a person's genuine samples stay; rooms learn their own voice
+-- again as they hear it. No semicolon or double dash inside a statement:
+-- the test kits split this file naively.
+
+ALTER TABLE voice_profiles ADD COLUMN IF NOT EXISTS self_claim_checked BOOLEAN NOT NULL DEFAULT false;

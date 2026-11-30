@@ -16,7 +16,7 @@ import com.domovoi.app.data.Prefs
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.screens.music.NowPlayingGroup
-import com.domovoi.app.ui.screens.music.encComponent
+import com.domovoi.app.ui.screens.music.pathSegment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -213,6 +213,53 @@ class PlayerController(
         dropServerMedia()
     }
 
+    /**
+     * This phone stopped being the person's ("not me", or someone else's
+     * now: net/PersonScope.kt): what it queued from the server as them goes
+     * from the queue, the mini player and the media session, and a cast to
+     * a room ends here, as on a switch to another server. The phone's own
+     * songs stay. Main thread.
+     */
+    fun personChanged() {
+        if (queueServer == null && _target.value !is PlayTarget.Room) return
+        dropServerMedia()
+    }
+
+    /**
+     * Whose the phone is is about to change (the person confirmed "not me" or
+     * a claim, or the house moved the phone; the blocking refresh is up):
+     * playing on the phone stops, and what it played stays the person's it
+     * was. The open listen goes into the outbox and is sent, and an
+     * audiobook's place is kept and sent, before this returns (at most
+     * [timeoutMs]), so neither is credited to the next owner. A room being
+     * cast to is the house's and plays on ([personChanged] then stops
+     * watching it).
+     */
+    suspend fun settleForPersonChange(timeoutMs: Long = SETTLE_TIMEOUT_MS) {
+        class Place(val id: Long, val server: ServerScope, val pos: Double, val speed: Float)
+        var row: com.domovoi.app.listens.OutboxRow? = null
+        var place: Place? = null
+        withContext(Dispatchers.Main) {
+            row = listens?.closeOpen()
+            val item = current
+            if (item != null && item.kind == PlayKind.Audiobook && bookPositions != null) {
+                bookServer(item)?.let { place = Place(item.id, it, _positionSec.value, _speed.value) }
+            }
+            if (_target.value !is PlayTarget.Room && _isPlaying.value) exoPlayer.pause()
+        }
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.IO) {
+                val books = bookPositions
+                val p = place
+                if (books != null && p != null) {
+                    runCatching { books.record(p.id, p.server, p.pos, p.speed) }
+                    runCatching { books.push(p.id, p.server) }
+                }
+                listens?.keepAndSend(row)
+            }
+        }
+    }
+
     private fun dropServerMedia() {
         queueServer = null
         // The session lives on the server being left.
@@ -246,6 +293,19 @@ class PlayerController(
         remotePollJob = null
         _remote.value = null
         _target.value = PlayTarget.Local
+    }
+
+    /**
+     * Listening along starts (listenalong/ListenAlong.kt): the phone's own
+     * music stops here. Its player pauses (the queue stays), and a cast is
+     * let go of like [serverOutOfReach] does: the room plays on, and is sent
+     * nothing (it may be the very room the phone is joining). The media
+     * service is started, so the stream plays on in the background.
+     */
+    fun handOverForListening() {
+        serverOutOfReach()
+        if (exoPlayer.playWhenReady) exoPlayer.pause()
+        ensureService()
     }
 
     /**
@@ -1123,7 +1183,10 @@ class PlayerController(
      * room again.
      */
     private suspend fun sendCast(roomId: String, plan: CastPlan, startPaused: Boolean, gen: Int): Boolean {
-        api.post("/api/music/play-tracks", buildJsonObject {
+        // The room is this server's: the cast and its watching are pinned to
+        // it ([startRemotePoll]).
+        val server = api.baseUrl
+        api.post("/api/music/play-tracks", onlyTo = server, body = buildJsonObject {
             put("room_id", roomId)
             put("track_ids", kotlinx.serialization.json.buildJsonArray {
                 plan.trackIds.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
@@ -1155,13 +1218,13 @@ class PlayerController(
         // A reading of the room being left says nothing about this one.
         if (_remote.value?.roomId != roomId) _remote.value = null
         _target.value = PlayTarget.Room(roomId)
-        startRemotePoll(roomId)
+        startRemotePoll(roomId, server)
         return true
     }
 
     /** [roomId]'s now-playing row, read now; null when it can't be read. */
-    private suspend fun readRoom(roomId: String): RemoteNowPlaying? = runCatching {
-        api.get("/api/music/now-playing").jsonArray
+    private suspend fun readRoom(roomId: String, onlyTo: String? = null): RemoteNowPlaying? = runCatching {
+        api.get("/api/music/now-playing", onlyTo = onlyTo).jsonArray
             .map { it.jsonObject }
             .firstOrNull { it["room_id"]?.jsonPrimitive?.contentOrNull == roomId }
             ?.let { remoteFrom(roomId, it) }
@@ -1184,11 +1247,19 @@ class PlayerController(
         )
     }
 
-    private fun startRemotePoll(roomId: String) {
+    /**
+     * Watches [roomId] on [server], the server the cast went to, and only
+     * there. The poll starts on another thread a moment after the cast, and
+     * the app may have moved to another server by then (its address changes
+     * a moment before [serverChanged] cancels this): unpinned, that first
+     * read went to the NEW server, asking it about the old one's room
+     * (core-0101, PlayerServerSwitchTest's flake).
+     */
+    private fun startRemotePoll(roomId: String, server: String) {
         remotePollJob?.cancel()
         remotePollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                readRoom(roomId)?.let { reading ->
+                readRoom(roomId, onlyTo = server)?.let { reading ->
                     // A poll that lands after the cast moved on is dropped.
                     if ((_target.value as? PlayTarget.Room)?.roomId == roomId) _remote.value = reading
                 }
@@ -1225,4 +1296,8 @@ class PlayerController(
 /** `/api/music/<action>/<room>`, the room id escaped as ONE path segment: a
  *  `/`, `?`, `#` or `%` in it must not change which URL this is. */
 internal fun roomActionPath(action: String, roomId: String): String =
-    "/api/music/$action/${encComponent(roomId)}"
+    "/api/music/$action/${com.domovoi.app.ui.screens.music.pathSegment(roomId)}"
+
+/** How long [PlayerController.settleForPersonChange] may hold up a change
+ *  of owner: a server out of reach must not keep the blocking screen up. */
+const val SETTLE_TIMEOUT_MS = 4_000L

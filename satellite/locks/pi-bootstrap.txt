@@ -1,0 +1,18 @@
+# Hash-pinned venv bootstrap for a Raspberry Pi card: pip, setuptools and
+# wheel, which a card's first start installs from the card itself
+# (domovoi/satellite_media/templates/firstrun.sh.tmpl, "python venv"),
+# beside the packages of satellite/locks/pc-cp<python>-aarch64.txt.
+# domovoi/satellite_media/fetchers.py fetch_wheels downloads exactly these
+# files (pip --require-hashes), and a server taking a card's packages from
+# an offline kit keeps only files these locks name (domovoi/kit_rooms.py).
+# All three are pure-Python wheels (py3-none-any), MIT. wheel needs
+# packaging, which the pc lock carries. pip is the version
+# satellite/windows-runtime.json pins. Edit by hand: a version and every
+# hash from PyPI's page for that version.
+
+pip==26.2.1 \
+    --hash=sha256:71138adf1f4ca900cdb7d289c21b7494329f2332b6d85f0e1c42108c0384ed3e
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+wheel==0.48.0 \
+    --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab

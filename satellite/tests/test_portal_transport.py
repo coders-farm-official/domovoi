@@ -12,6 +12,7 @@ import json
 import logging
 import subprocess
 import threading
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,6 +55,18 @@ def _fake_run(calls, *, fail_on=None, active=ACTIVE_CONNECTIONS):
     return run
 
 
+class _QuickServer(pt.ThreadingHTTPServer):
+    """The portal's server without the name lookup: http.server names
+    itself with socket.getfqdn(bind address), a reverse DNS lookup that is
+    instant for 127.0.0.1 and takes seconds for 127.0.0.2 on some hosts."""
+
+    def server_bind(self) -> None:
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 @pytest.fixture
 def portal(monkeypatch, tmp_path):
     """A portal serving on loopback, with the radio faked out. state_dir is
@@ -65,11 +78,15 @@ def portal(monkeypatch, tmp_path):
         ap_psk="unit-test-key",
         device_profile="xvf3800_usb",
         profiles=["xvf3800_usb", "respeaker_2mic_hat"],
-        ip="127.0.0.1",
-        bind_host="127.0.0.1",       # the real default is 0.0.0.0
+        # 127.0.0.2, not .1: the portal answers only a client on its own /24
+        # that is not the portal's address itself (R7-SATROOT-1), and a
+        # connection to 127.0.0.2 comes from 127.0.0.1, like a phone's.
+        ip="127.0.0.2",
+        bind_host="127.0.0.2",       # the real default is 0.0.0.0
         port=0,                      # ephemeral — never needs root
         state_dir=tmp_path / "domovoi-state",
         run=_fake_run(calls),
+        server_factory=_QuickServer,
     )
     info = proto.build_device_info(
         nonce=NONCE,
@@ -557,8 +574,9 @@ def test_the_address_is_in_the_profile_before_the_one_activation(portal):
 def _transport(calls, tmp_path, **kw):
     return pt.PortalTransport(
         ap_ssid="Domovoi-Setup-A4F2", ap_psk="unit-test-key",
-        device_profile="xvf3800_usb", ip="127.0.0.1", bind_host="127.0.0.1",
+        device_profile="xvf3800_usb", ip="127.0.0.2", bind_host="127.0.0.2",
         port=0, state_dir=tmp_path / "state", run=_fake_run(calls, **kw),
+        server_factory=_QuickServer,
     )
 
 
@@ -934,3 +952,162 @@ def test_a_profile_that_will_not_delete_does_not_stop_the_reboot(monkeypatch, tm
     t = _transport([], tmp_path, fail_on="connection delete")
     t.expose(_info())
     t.dispose()      # logged, not raised; the boot-time step deletes it later
+
+
+# ─── only the setup network (security review round 7, R7-SATROOT-1) ──────
+#
+# The socket listens on every address (the AP's address may not be up yet
+# when it binds), so on a Pi 3/4/5 with a network cable the house LAN
+# reached the form with no setup key and read the approval code from the
+# answer, and code on the device reached it over loopback. A request is
+# answered only when it arrived on the setup network's own address.
+
+
+class _FakeConnection:
+    """Just enough of a socket for BaseHTTPRequestHandler: one request in,
+    every byte written kept, and a chosen LOCAL address."""
+
+    def __init__(self, local: str, request: bytes) -> None:
+        import io
+
+        self.local = local
+        self._in = io.BytesIO(request)
+        self.sent = bytearray()
+
+    def getsockname(self):
+        return (self.local, 80)
+
+    def makefile(self, mode, bufsize=-1):
+        assert "r" in mode
+        return self._in
+
+    def sendall(self, data) -> None:
+        self.sent += bytes(data)
+
+    def settimeout(self, t) -> None:
+        pass
+
+    def setsockopt(self, *a) -> None:
+        pass
+
+
+def _device_portal(tmp_path):
+    """A portal as a device builds it: the real AP address, never started."""
+    t = pt.PortalTransport(ap_ssid="Domovoi-Setup-A4F2", ap_psk="unit-test-key",
+                           device_profile="xvf3800_usb", state_dir=tmp_path / "state",
+                           run=_fake_run([]))
+    assert t.ip == pt.PORTAL_IP == "192.168.4.1"
+    t.device_info = {"mac": "b8:27:eb:aa:bb:cc"}
+    t.approval_code = "482913"
+    return t
+
+
+def _serve(transport, local, request: bytes, peer: str = "192.168.4.20") -> bytes:
+    conn = _FakeConnection(local, request)
+    pt._make_handler(transport)(conn, (peer, 50123), None)
+    return bytes(conn.sent)
+
+
+@pytest.mark.parametrize("peer", ["192.168.1.42", "10.0.0.7", "192.168.5.20", "192.168.4.1",
+                                  "127.0.0.1", "", "not-an-address"],
+                         ids=["house-lan", "other-lan", "next-subnet", "the-pi-itself",
+                              "loopback", "blank", "junk"])
+def test_the_setup_address_from_off_the_setup_network_is_refused(tmp_path, peer, caplog):
+    """Linux takes a packet for 192.168.4.1 on any interface, so a LAN host
+    that routes 192.168.4.1 through the Pi's cable address arrives with the
+    right LOCAL address. Its own address gives it away."""
+    with caplog.at_level(logging.WARNING, logger="satellite.portal_transport"):
+        assert _serve(_device_portal(tmp_path), "192.168.4.1", GET_INFO, peer=peer) == b""
+    assert "not the setup network" in caplog.text
+
+
+def test_a_phone_anywhere_on_the_setup_network_is_served(tmp_path):
+    for peer in ("192.168.4.2", "192.168.4.254"):
+        assert _serve(_device_portal(tmp_path), "192.168.4.1", GET_INFO,
+                      peer=peer).startswith(b"HTTP/1.1 200")
+
+
+GET_INFO = b"GET /device-info HTTP/1.1\r\nHost: 192.168.4.1\r\nConnection: close\r\n\r\n"
+
+
+def test_a_request_on_the_setup_network_is_served(tmp_path):
+    answer = _serve(_device_portal(tmp_path), "192.168.4.1", GET_INFO)
+    assert answer.startswith(b"HTTP/1.1 200")
+    assert b"b8:27:eb:aa:bb:cc" in answer
+
+
+@pytest.mark.parametrize("local", ["192.168.1.42", "127.0.0.1", "0.0.0.0", ""],
+                         ids=["network-cable", "loopback", "any", "blank"])
+def test_a_request_from_anywhere_else_gets_no_answer_at_all(tmp_path, local, caplog):
+    with caplog.at_level(logging.WARNING, logger="satellite.portal_transport"):
+        assert _serve(_device_portal(tmp_path), local, GET_INFO) == b""
+    assert "not the setup network" in caplog.text
+
+
+def test_the_form_and_the_approval_code_are_never_served_off_the_setup_network(tmp_path):
+    t = _device_portal(tmp_path)
+    accepted = []
+    t.accept = lambda payload: accepted.append(payload)
+    form = urllib.parse.urlencode({"ssid": "HomeNet", "psk": PSK, "room": "kitchen"}).encode()
+    post = (b"POST /provision HTTP/1.1\r\nHost: 192.168.4.1\r\nConnection: close\r\n"
+            b"Content-Type: application/x-www-form-urlencoded\r\n"
+            b"Content-Length: " + str(len(form)).encode() + b"\r\n\r\n" + form)
+    for local in ("192.168.1.42", "127.0.0.1"):
+        assert _serve(t, local, post) == b""
+        assert _serve(t, local, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n") == b""
+    assert accepted == []
+    assert t.phone_seen is False       # not even the "a phone opened it" ring
+
+
+def test_a_socket_that_cannot_say_its_address_is_refused():
+    class Broken:
+        def getsockname(self):
+            raise OSError("gone")
+
+    assert pt._arrived_on_setup_network(Broken(), pt.PORTAL_IP) is False
+    assert pt._arrived_on_setup_network(object(), pt.PORTAL_IP) is False
+
+
+# ─── the listening socket is tied to the hotspot (R7F-SAT-2) ─────────────
+
+
+class _RecordingSocket:
+    def __init__(self, fail: bool = False) -> None:
+        self.opts: list[tuple] = []
+        self.fail = fail
+
+    def setsockopt(self, *args) -> None:
+        if self.fail:
+            raise PermissionError("not permitted")
+        self.opts.append(args)
+
+
+def test_the_portal_socket_is_tied_to_the_hotspot_interface(monkeypatch, caplog):
+    import socket as _socket
+
+    monkeypatch.setattr(_socket, "SO_BINDTODEVICE", 25, raising=False)
+    server = types.SimpleNamespace(socket=_RecordingSocket())
+    pt._bind_to_interface(server, "wlan0")
+    assert server.socket.opts == [(_socket.SOL_SOCKET, 25, b"wlan0\0")]
+    # Where it can't be set, the portal still serves, and says so.
+    bad = types.SimpleNamespace(socket=_RecordingSocket(fail=True))
+    pt._bind_to_interface(bad, "wlan0")
+    assert "couldn't tie the listening socket to wlan0" in caplog.text
+
+
+def test_only_the_wildcard_bind_is_tied(monkeypatch):
+    tied: list[str] = []
+    monkeypatch.setattr(pt, "_bind_to_interface", lambda server, iface: tied.append(iface))
+    t = pt.PortalTransport(ap_ssid="Domovoi-Setup-A4F2", ap_psk="unit-test-key",
+                           device_profile="xvf3800_usb", profiles=["xvf3800_usb"],
+                           ip="127.0.0.2", bind_host="127.0.0.2", port=0,
+                           server_factory=_QuickServer)
+    t._start_server(iface="wlan0")
+    t._stop_server()
+    assert tied == []
+    t.bind_host = "0.0.0.0"
+    monkeypatch.setattr(t, "_server_factory", lambda addr, handler: types.SimpleNamespace(
+        serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
+    t._start_server(iface="wlan0")
+    t._stop_server()
+    assert tied == ["wlan0"]

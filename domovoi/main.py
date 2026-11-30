@@ -547,7 +547,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The household's published wake word (domovoi/wake_default.py): a copy
     # that doesn't match its pin is dropped before any room can be served
     # it, and a new install fetches it now (the internet gate permitting),
-    # then gives it to rooms that connected while it was missing.
+    # then gives it to rooms that connected while it was missing. The room
+    # map it gives to must exist first: on a fast boot the fetch finished
+    # before the map was made further down, and the rooms waiting for the
+    # word got it only at their next hello. Room → live StreamSession; the
+    # note above `bind_active_sessions` below says who else uses it.
+    app.state.active_sessions = {}
     app.state.wake_default_task = asyncio.create_task(
         _wake_default_boot(), name="wake-default-boot")
 
@@ -705,8 +710,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the second connect wins and the first becomes unreachable for
     # broadcasts (still functional for its own request/response).
     # Must be initialized BEFORE the timer watcher starts ticking,
-    # otherwise the first reminder dispatch race-loses on AttributeError.
-    app.state.active_sessions = {}
+    # otherwise the first reminder dispatch race-loses on AttributeError,
+    # and before the wake-default boot task: made above, where that task
+    # is created (`app.state.active_sessions = {}`), and kept from there.
     # Bind the SDK speech plane to the live session map (SDK 1.1):
     # sdk.speech.announce rides the same StreamSession.announce fan-out
     # as /v1/admin/announce and the timers. Local import — this module's
@@ -1152,6 +1158,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.llm_warmup import cancel_warm_up, schedule_warm_up
 
     schedule_warm_up("boot")
+    # The model queue (voice first) and how many answers at once, checked
+    # again every few minutes (domovoi/model_slots.py). Not under stubs:
+    # the suite's model calls go straight through, as before.
+    from domovoi import model_slots
+
+    if not settings.use_stubs:
+        model_slots.start()
     # Likewise the voice encoder and the default Piper voice, in worker
     # threads: the first turn after a restart used to load both, the
     # encoder on the event loop (domovoi/speech_warmup.py). Each room's own
@@ -1211,6 +1224,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await lifecycle.run_teardown(
             [
                 ("LLM warm-up", cancel_warm_up, 1.0),
+                ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
                 ("speech service probe", cancel_stt_probe, 1.0),
                 ("Android app refresh", _android_app.cancel_auto_refresh, 1.0),
@@ -1324,6 +1338,12 @@ from domovoi.recent_problems_routes import router as recent_problems_router  # n
 
 app.include_router(recent_problems_router)
 
+# The model queue: the web's hold on a slot, and the Models page's status
+# line (domovoi/model_slots_routes.py).
+from domovoi.model_slots_routes import router as model_slots_router  # noqa: E402
+
+app.include_router(model_slots_router)
+
 
 @app.get("/v1/voice/activity", dependencies=[Depends(require_device)])
 async def get_voice_activity() -> dict[str, Any]:
@@ -1351,6 +1371,9 @@ async def post_intent(intent: Intent):
         session_id=intent.session_id,
         online=probe.online,
         bot_name=settings.bot_name,
+        # Room and session are the body's word, not a proven room (round 7
+        # R7-VOICE-2): no answer to a room's voice or microphone question.
+        caller_named_session=True,
     )
     # A voice turn in progress for its routing (voice_activity.py): a
     # home-server document job waits between its parts while it runs.
@@ -1414,6 +1437,7 @@ async def phone_voice_turn(
     # audio is rendered for it. Default true, as before.
     speak: bool = Form(True),
     viewer: Any = chat_access.VIEWER,
+    request: Request = None,  # type: ignore[assignment]
 ) -> Any:
     """One push-to-talk turn from the app's chat mic: speech-to-text, voice
     identification, the router satellites use, text-to-speech (unless
@@ -1432,6 +1456,8 @@ async def phone_voice_turn(
             player=phone_voice.parse_player(player),
             speak=speak,
             viewer=viewer,
+            # What a keyless caller's announcements count against.
+            caller_addr=admin_auth_mod.request_source(request) if request is not None else None,
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
@@ -1455,11 +1481,9 @@ class _PhoneTextBody(BaseModel):
     # for the mic. False (the web): media for a phone's player isn't
     # played, and the reply says so.
     plays_here: bool = False
-    # True (the web's typed chat): only the router's fast tiers (a parked
-    # question, a core or plugin fast path), never a model and never the
-    # chat's own handlers; a turn none takes is not answered here
-    # (handled: false, nothing written) and the client's model answers it.
-    fast_paths_only: bool = False
+    # No "fast_paths_only" field (round 7 R7-CHAT-2/3): every typed turn is
+    # fast paths only, never the client's choice. One sent anyway (an older
+    # web) is ignored, as any unknown field is.
 
 
 @app.post(
@@ -1471,8 +1495,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
     """One TYPED turn from a chat, answered as the chat mic answers a
     spoken one (``/v1/phone/voice``) without speech-to-text or
     text-to-speech: the same router, the phone's session for this thread,
-    confirmations, guests and private chats. The web's typed send hands
-    house commands here (web/backend/api/chat.py). See
+    confirmations, guests and private chats. Fast paths only, always: no
+    model and none of the chat's own handlers ("forget me" among them).
+    The web's typed send hands house commands here (web/backend/api/chat.py). See
     ``domovoi/phone_voice.py`` ``run_phone_text_turn``."""
     from domovoi import phone_voice
 
@@ -1490,7 +1515,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             viewer=viewer,
             user_message_id=body.user_message_id,
             plays_here=body.plays_here,
-            fast_paths_only=body.fast_paths_only,
+            # The web forwards the client's address (X-Forwarded-For): a
+            # keyless caller's announcements count against it.
+            caller_addr=admin_auth_mod.request_source(request),
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
@@ -1660,11 +1687,11 @@ async def alive() -> dict[str, Any]:
     here is running, however slow or sick ``/v1/health`` says it is (a
     database that is down answers 503 there). The dashboard's "Restart the
     core" ends a core only when this has stayed silent for longer than the
-    core's own loop watchdog waits (web/backend/core_restart.py). ``pid``
-    is this process's, for that check."""
-    import os
-
-    return {"alive": True, "pid": os.getpid()}
+    core's own loop watchdog waits (web/backend/core_restart.py), which
+    takes the process id from systemd, never from here: the answer no
+    longer carries the pid (security review round 7, R7-ROUTE-16; an open
+    read has no use for it)."""
+    return {"alive": True}
 
 
 def _arrival_ports(request: Any) -> set[int] | None:
@@ -1749,7 +1776,10 @@ async def health(
         async with session_scope() as s:
             await s.execute(text("SELECT 1"))
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"db unreachable: {e}") from e
+        # An open route: the driver's text can name the database's host,
+        # port and user, so it goes to the log only (R7-ROUTE-11).
+        log.warning("health: database unreachable: %s", e)
+        raise HTTPException(status_code=503, detail="db unreachable") from e
     if not HANDLERS:
         raise HTTPException(status_code=503, detail="no handlers registered")
     doc: dict[str, Any] = {
@@ -1978,7 +2008,8 @@ async def stats_latency(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"db unreachable: {e}") from e
+        log.warning("latency summary: database unreachable: %s", e)
+        raise HTTPException(status_code=503, detail="db unreachable") from e
     doc["whisper"] = whisper_runtime()
     return doc
 
@@ -3077,7 +3108,10 @@ async def admin_offline_kit_update_status() -> dict[str, Any]:
     return await asyncio.to_thread(kit_update.status)
 
 
-@app.post("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_mutation)])
+# The update from a kit ends in the root update unit, like version/pull and
+# version/restart, so its four routes take their tier: security, 501 before
+# setup or after --reset-admin (review round 7, R7-ROUTE-6).
+@app.post("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_begin(request: Request) -> dict[str, Any]:
     """The body is the newer kit's kit.json, as on the stick. 409/422
     ``{reason, message}`` when the kit can't update this server (older or
@@ -3092,7 +3126,7 @@ async def admin_offline_kit_update_begin(request: Request) -> dict[str, Any]:
         raise _kit_refusal(e) from None
 
 
-@app.put("/v1/admin/offline-kit/update/{sid}/file", dependencies=[Depends(require_admin_mutation)])
+@app.put("/v1/admin/offline-kit/update/{sid}/file", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_file(
     sid: str, request: Request,
     path: str = Query(..., max_length=1024),
@@ -3111,7 +3145,7 @@ async def admin_offline_kit_update_file(
         raise _kit_refusal(e) from None
 
 
-@app.post("/v1/admin/offline-kit/update/{sid}/apply", dependencies=[Depends(require_admin_mutation)])
+@app.post("/v1/admin/offline-kit/update/{sid}/apply", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     """Every file is here: check the release, move the checkout to the
     kit's release and start the update unit with the kit as its source."""
@@ -3128,7 +3162,7 @@ async def admin_offline_kit_update_apply(sid: str) -> dict[str, Any]:
     return {**view, "restart": restart}
 
 
-@app.delete("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_mutation)])
+@app.delete("/v1/admin/offline-kit/update", dependencies=[Depends(require_admin_security)])
 async def admin_offline_kit_update_cancel() -> dict[str, Any]:
     """Stop the update from a kit and remove what was uploaded."""
     from domovoi import kit_update
@@ -3325,7 +3359,7 @@ def _room_media_snapshot() -> dict[str, Any]:
     return room_media.snapshot()
 
 
-@app.get("/v1/admin/snapshot")
+@app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])
 async def admin_snapshot() -> dict[str, Any]:
     """Process-state snapshot for the web UI's poll loop.
 
@@ -3333,6 +3367,15 @@ async def admin_snapshot() -> dict[str, Any]:
     `room_id`s; `wifi_status` is the latest self-report from each
     Pi's WiFiWatcher; `resumable_music` is the per-room "stream the
     Pi was playing before the last non-music turn interrupted it."
+
+    Device-read (security review round 7, R7-ROUTE-1): the answer is a
+    live occupancy feed (the Wi-Fi name, which rooms are in a call,
+    what plays where, when a screen is on, open support sessions), the
+    same class of data the dashboard's ``/api/satellites`` keeps behind
+    the household credential. Its one caller is the web process's poll
+    loop, which presents the household token
+    (``domovoi_client.service_auth_headers``). Nothing stays open: the
+    installer and the hosts read ``/v1/alive`` and ``/v1/health``.
     """
     import time
 
@@ -3341,8 +3384,8 @@ async def admin_snapshot() -> dict[str, Any]:
     # active_dropins is keyed by room_id in both directions; emit one row
     # per call (the initiator side) so the web UI can list live drop-ins
     # and offer a Hang-up button.
-    # This route is open: a phone leg is named "phone", never by the device
-    # id the app uses to recognise itself.
+    # A phone leg is named "phone", never by the device id the app uses to
+    # recognise itself (kept from when this route was open).
     def _leg(name: Any) -> Any:
         if isinstance(name, str) and name.startswith(PHONE_ROOM_PREFIX) and (
             name not in app.state.active_sessions
@@ -3371,8 +3414,8 @@ async def admin_snapshot() -> dict[str, Any]:
         "resumable_music": dict(app.state.resumable_music),
         "wifi_status": dict(app.state.wifi_status),
         # A DIGEST of the health state per room — when the latest sample
-        # and the last outage report arrived, never their content. This
-        # route is Open; the samples (SSID, gateway, uptime, whether a turn
+        # and the last outage report arrived, never their content. The
+        # samples (SSID, gateway, uptime, whether a turn
         # is open) and the outage reports are device-read and are served by
         # GET /v1/admin/satellite/{room}/health. The `satellites.health`
         # realtime channel diffs this digest, so it still fires once a
@@ -3407,6 +3450,18 @@ async def admin_snapshot() -> dict[str, Any]:
             for room, sess in app.state.active_sessions.items()
             if (declared := satellite_abilities.session_abilities(sess).declared_list()) is not None
         },
+        # The same, by SATELLITE id (1.5.0): a room may hold several, and
+        # each one's controls follow its own list, not its room speaker's.
+        # Every connected satellite is listed, null when its hello carried
+        # no `supports` (a Pi), so a reader can tell "this device declared
+        # nothing" from "not connected". The per-room map above stays for
+        # older readers. A separate key, not merged into the room map: a
+        # device from before 1.5.0 has its room's id, and in a shared room
+        # that id need not be the room's speaker.
+        "satellite_supports_by_satellite": {
+            sid: satellite_abilities.session_abilities(sess).declared_list()
+            for sid, sess in (getattr(app.state, "active_satellites", None) or {}).items()
+        },
         # Connected satellites that declared `diagnostics` (1.5.0), by
         # SATELLITE id: each device of a shared room is checked on its own
         # (the drawer's device picker). A device from before 1.5.0 has its
@@ -3435,6 +3490,13 @@ async def admin_snapshot() -> dict[str, Any]:
             room: board
             for room, sess in app.state.active_sessions.items()
             if (board := getattr(sess, "board", None))
+        },
+        # The board each connected satellite named, by SATELLITE id (null:
+        # it named none), beside the per-room map above (the room's
+        # speaker, for older readers); see satellite_supports_by_satellite.
+        "satellite_board_by_satellite": {
+            sid: getattr(sess, "board", None)
+            for sid, sess in (getattr(app.state, "active_satellites", None) or {}).items()
         },
         # Stored settings a connected satellite could not use and replaced
         # with its profile's default (from its hello); absent when none.
@@ -3538,8 +3600,14 @@ async def admin_snapshot() -> dict[str, Any]:
     # Device tier: this speaks on every satellite in the house.
     dependencies=[Depends(require_device)],
 )
-async def admin_announce(body: _AdminAnnounceBody) -> dict[str, Any]:
+async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
     """Speak `message` on one or all connected satellites.
+
+    Paced for a household caller (round 7 R7-CHAT-6): the dashboard's
+    per-room and announce-all routes come here, and share typed chat's and
+    the chat mic's limit (``phone_voice.announce_pace_allowed``: per
+    device, then house-wide). 429 with a plain sentence when over it. An
+    admin's sign-in, and server code calling this directly, are not paced.
 
     `room_id=None` broadcasts to every active session. Reuses
     `StreamSession.announce` — the same path IntercomHandler uses for
@@ -3563,6 +3631,11 @@ async def admin_announce(body: _AdminAnnounceBody) -> dict[str, Any]:
                 detail=f"room {body.room_id!r} not connected",
             )
         targets = [target]
+    if request is not None and not await admin_auth_mod.request_is_proven_admin(request):
+        from domovoi import phone_voice
+
+        if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
+            raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
     announced: list[str] = []
     for sess in targets:
@@ -3670,10 +3743,29 @@ async def admin_dropin_end(body: _AdminDropInEndBody) -> dict[str, Any]:
 def _live_device(any_id: str) -> Any | None:
     """The live session of a satellite by its id, else the speaker of the
     room by that id (1.5.0, domovoi/room_devices.py). The device routes
-    take a satellite id; every device from before 1.5.0 has its room's."""
+    take a satellite id; every device from before 1.5.0 has its room's.
+
+    An id that names a KNOWN satellite answers for that device only: when
+    it isn't connected the answer is None (the routes say "not connected"),
+    never another device of its room. Restarting or upgrading "the Kitchen
+    Pi" must not restart the Kitchen phone because the Pi is off (a device
+    from before 1.5.0 has its room's id, and it may have moved, or share the
+    room with others). Only an id that is no known satellite, a room id from
+    an older caller, still reaches the room's speaker."""
     from domovoi import room_devices
 
-    return room_devices.registry(app).session_for(any_id)
+    reg = room_devices.registry(app)
+    live = reg.satellites.get(any_id)
+    if live is not None:
+        return live
+    speaker = reg.sessions.get(any_id)
+    # The room's speaker IS this device (one from before 1.5.0 connects by
+    # its room's id): that is still the device asked for.
+    if speaker is not None and getattr(speaker, "satellite_id", any_id) == any_id:
+        return speaker
+    if reg.is_known_satellite(any_id):
+        return None
+    return speaker
 
 
 def _live_devices() -> list[Any]:
@@ -4048,6 +4140,19 @@ async def admin_version_channel(body: _ChannelBody) -> dict[str, Any]:
     pull (docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("update_pull")
     return await git_version.switch_channel(body.channel)
+
+
+@app.post(
+    "/v1/admin/version/dev-notice/dismiss",
+    # An admin's: it only stops a notice coming back, but the notice is
+    # about the house's update channel, which is an admin's to change.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_version_dev_notice_dismiss() -> dict[str, Any]:
+    """The one-time "Your house follows development updates, which aren't
+    signed" notice (git_version.dev_channel_migration) has been read: it
+    doesn't come back. Changes nothing else. Answers ``{ok: true}``."""
+    return await git_version.dev_notice_dismiss()
 
 
 @app.post(
@@ -4639,7 +4744,9 @@ async def _wake_default_boot() -> None:
             ok, msg = await wake_default.ensure_published(slug, force=True)
             log.info("wake default: %s", msg)
             if ok:
-                await wake_default.give_pending(app.state.active_sessions)
+                # Read when the word has arrived, not when the task began.
+                sessions = getattr(app.state, "active_sessions", None)
+                await wake_default.give_pending(sessions if sessions is not None else {})
     except Exception as e:  # noqa: BLE001 - never stops the core starting
         log.warning("wake default: start-up check failed: %s", e)
 
@@ -7167,8 +7274,10 @@ class _MergeRoomsBody(BaseModel):
     rooms: list[str] = Field(..., min_length=1, max_length=50)
 
 
-def _satellite_view(row: dict[str, Any]) -> dict[str, Any]:
-    from domovoi import room_devices
+def _satellite_view(row: dict[str, Any], *, server_sha: str | None = None,
+                    upgrades: dict[str, Any] | None = None,
+                    sample_at: dict[str, Any] | None = None) -> dict[str, Any]:
+    from domovoi import room_devices, room_health
 
     reg = room_devices.registry(app)
     sid = row["satellite_id"]
@@ -7176,6 +7285,27 @@ def _satellite_view(row: dict[str, Any]) -> dict[str, Any]:
     if live is None:
         speaker = reg.sessions.get(row["room_id"])
         live = speaker if getattr(speaker, "satellite_id", None) == sid else None
+    cannot_claim = _cannot_claim(live, row["room_id"])
+    synced = (getattr(app.state, "satellite_synced_sha", None) or {}).get(sid)
+    # Last heard: the newest health sample (kept ones, and this process's
+    # latest), else a hello after its pairing (room_health.last_heard).
+    mem = (getattr(app.state, "satellite_health", None) or {}).get(sid)
+    samples = [t for t in ((sample_at or {}).get(sid), _parse_iso(
+        mem.get("received_at") if isinstance(mem, dict) else None)) if t is not None]
+    last_seen = room_health.last_heard(
+        sample_at=max(samples) if samples else None,
+        hello_at=row.get("last_seen_at"), paired_at=row.get("paired_at"))
+    # Ever connected: heard from, a version reported, connected now, or (a
+    # device from before 1.5.0, whose id is its room's) its music player met it.
+    ever_seen = (last_seen is not None or synced is not None or live is not None
+                 or row.get("player_connected_at") is not None)
+    # Health, defined once (domovoi/room_health.py): every reader shows
+    # these fields and none works them out for itself.
+    health = room_health.satellite_health(room_health.signals_for(
+        app.state, satellite_id=sid, live=live, paired=bool(row.get("paired")),
+        ever_seen=ever_seen, server_sha=server_sha, cannot_claim=cannot_claim,
+        upgrades=upgrades or {},
+    ))
     return {
         "satellite_id": sid,
         "name": row.get("name"),
@@ -7191,8 +7321,38 @@ def _satellite_view(row: dict[str, Any]) -> dict[str, Any]:
         # software that can't claim (an older phone app or image): it still
         # works, its duplicate turns are dropped, and the drawer nudges
         # "Update the app on this phone." (owner answer Q6).
-        "needs_update": _cannot_claim(live, row["room_id"]),
+        "needs_update": cannot_claim,
+        # Which icon it gets (voice | phone | video; tablet reserved), the
+        # code version it last synced (null: never reported), when it was
+        # last heard from (its pairing's last accepted hello), and its health:
+        # {state: ok|warn|down|off, reasons: [{code, label, severity}],
+        # label, hears}. docs/API_REFERENCE.md, "Room and satellite health".
+        "kind": room_health.satellite_kind(
+            row.get("board"), row.get("sat_type"),
+            getattr(live, "form_factor", None) if live is not None
+            else (getattr(app.state, "satellite_form_factor", None) or {}).get(sid)),
+        # What THIS device declared in its hello's `supports` (live only):
+        # null when it is not connected or declared nothing (a Pi, which
+        # does everything). Its controls follow this list, never its room
+        # speaker's. A phone board with null offers no Restart or config.
+        "supports": (satellite_abilities.session_abilities(live).declared_list()
+                     if live is not None else None),
+        "version": synced,
+        "last_seen_at": last_seen.isoformat() if last_seen is not None else None,
+        "health": health,
     }
+
+
+def _parse_iso(value: Any) -> Any:
+    from datetime import datetime, timezone
+
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
 def _cannot_claim(live: Any, room_id: str) -> bool:
@@ -7209,22 +7369,50 @@ def _cannot_claim(live: Any, room_id: str) -> bool:
         return False
 
 
+async def _health_sample_times() -> dict[str, Any]:
+    """Each satellite's newest kept health sample time (V022), in its own
+    session so a missing table can't spoil the rooms read. {} on failure."""
+    try:
+        async with session_scope() as s:
+            rows = await s.execute(text(
+                "SELECT satellite_id, max(received_at) FROM satellite_health GROUP BY satellite_id"))
+            return {r[0]: r[1] for r in rows.all() if r[1] is not None}
+    except Exception as e:  # noqa: BLE001
+        log.debug("rooms: health sample times unavailable: %s", e)
+        return {}
+
+
 async def _rooms_payload(s: Any) -> dict[str, Any]:
-    from domovoi import room_devices
+    import time
+
+    from domovoi import room_devices, room_health
 
     reg = room_devices.registry(app)
     repo = RoomsRepository(s)
     rooms = await repo.list()
     devices = (await s.execute(text(
         "SELECT s.satellite_id, s.room_id, s.name, s.sat_type, s.board, "
-        "s.output_latency_us, s.calibrated_at, "
+        "s.output_latency_us, s.calibrated_at, p.last_seen_at, p.paired_at, "
+        "m.last_connected_at AS player_connected_at, "
         "(p.satellite_id IS NOT NULL) AS paired FROM satellites s "
-        "LEFT JOIN satellite_pairings p USING (satellite_id) ORDER BY s.satellite_id"
+        "LEFT JOIN satellite_pairings p USING (satellite_id) "
+        "LEFT JOIN mpd_rooms m ON m.room_id = s.satellite_id ORDER BY s.satellite_id"
     ))).mappings().all()
+    sample_at = await _health_sample_times()
+    # What "needs upgrade" compares against: the version the upgrade route
+    # sends (cached; the snapshot reads the same), and the upgrade records.
+    try:
+        server_sha: str | None = await git_version.cached_current_sha()
+    except Exception:  # noqa: BLE001 — no git: nobody is flagged behind
+        server_sha = None
+    upgrades = satellite_upgrades.view(getattr(app.state, "satellite_upgrades", {}) or {},
+                                       time.time())
     by_room: dict[str, list[dict[str, Any]]] = {}
     for d in devices:
         reg.note(d["satellite_id"], d["room_id"])
-        by_room.setdefault(d["room_id"], []).append(_satellite_view(dict(d)))
+        by_room.setdefault(d["room_id"], []).append(
+            _satellite_view(dict(d), server_sha=server_sha, upgrades=upgrades,
+                            sample_at=sample_at))
     out = []
     names: dict[str, list[dict[str, Any]]] = {}
     from domovoi.room_calibration import get_calibration
@@ -7242,6 +7430,9 @@ async def _rooms_payload(s: Any) -> dict[str, Any]:
             # the last run's outcome (kept until the core restarts).
             "tunable_speakers": len(cal.participants(r["room_id"])),
             "calibration": cal.last.get(r["room_id"]),
+            # The room's roll-up of its satellites' health:
+            # {state: ok|warn|deaf|empty, label, hearing, total, problems}.
+            "health": room_health.room_health([x["health"] for x in sats]),
         })
         names.setdefault(r["name"].strip().casefold(), []).append(r)
     # Rooms that share a name (label-grouped before 1.5.0): offered as a
@@ -8905,6 +9096,21 @@ async def admin_music_add_by_url(
     from domovoi import egress, net_safety
     from domovoi.db.repositories import IntentLogRepository
 
+    # Security review round 7 (R7-ROUTE-8): a caller with NO credential (a
+    # guest) is held to what "add one link" means. Asked first, before the
+    # per-source limiter is spent: a guest's request must say it came from
+    # the dashboard or the app (X-Requested-With / X-Domovoi-Device-Id),
+    # because a page on another site can make a member's browser send a
+    # "simple" cross-site POST to this port with no preflight, exactly as
+    # the guest queue routes were given after the 2026-10-11 review.
+    guest = (
+        await check_admin_request(request) != "ok"
+        and await admin_auth_mod.check_device_request(request)
+        not in ("ok", "admin", "pre-setup")
+    )
+    if guest:
+        admin_auth_mod.assert_guest_same_site(request)
+
     decision = await check_outbound_fetch(
         request, body.url,
         url_allowed_by_fulfillers=ACQUISITIONS.url_allowed_by_fulfillers,
@@ -8921,14 +9127,22 @@ async def admin_music_add_by_url(
 
     requested_by = "web"
     dedup_key = body.dedup_key
-    if not decision.admin:
+    attach_to_playlist_id = body.attach_to_playlist_id
+    room_id = body.room_id
+    log_line = f"[ui] add by url: {body.title or body.url}"
+    if not decision.admin and guest:
         # A caller with no household credential is counted on its own, so
         # it cannot fill the household's share of waiting link adds, and
         # its dedup key is the link itself (a chosen key could claim
         # another add's place in the queue).
-        if await admin_auth_mod.check_device_request(request) not in ("ok", "pre-setup"):
-            requested_by = "web:guest"
-            dedup_key = "url:" + hashlib.sha256(body.url.encode("utf-8")).hexdigest()
+        requested_by = "web:guest"
+        dedup_key = "url:" + hashlib.sha256(body.url.encode("utf-8")).hexdigest()
+        # R7-ROUTE-8: adding to a playlist is a device-tier write
+        # everywhere else, and a guest's words don't go into a room's
+        # activity: a fixed line, under no room.
+        attach_to_playlist_id = None
+        room_id = ""
+        log_line = "[ui] add by url (guest)"
 
     async with session_scope() as s:
         if not decision.admin:
@@ -8961,12 +9175,12 @@ async def admin_music_add_by_url(
             metadata={"title": body.title} if body.title else {},
             requested_by=requested_by,
             dedup_key=dedup_key,
-            attach_to_playlist_id=body.attach_to_playlist_id,
+            attach_to_playlist_id=attach_to_playlist_id,
             skip_library_dedup=True,
         )
         await IntentLogRepository(s).log(
-            room_id=body.room_id,
-            transcript=f"[ui] add by url: {body.title or body.url}",
+            room_id=room_id,
+            transcript=log_line,
             matched_handler="music", matched_path=None, online=True,
             latency_ms=None,
         )
@@ -8985,15 +9199,17 @@ async def admin_music_add_by_url(
     }
 
 
-@app.get("/v1/acquisitions")
+@app.get("/v1/acquisitions", dependencies=[Depends(require_device_read)])
 async def list_acquisitions(
     request: Request, status: str | None = None, limit: int = 50
 ) -> dict[str, Any]:
     """Generic read view of the acquisition queue (design §4.8) — the
     web "Downloads"-style page renders this; provider plugins layer
-    richer state on top from their own routers. Open; a caller who is
-    not admin reads each row through
-    :func:`domovoi.acquisitions.redact_for_household`."""
+    richer state on top from their own routers. A household read since
+    security review round 7 (what the household asked to download, and
+    when); a caller who is not admin reads each row through
+    :func:`domovoi.acquisitions.redact_for_household`. The web process's
+    availability hop presents the household token."""
     limit = max(1, min(int(limit), 200))
     where = "WHERE status = :status" if status else ""
     async with session_scope() as s:
@@ -9117,14 +9333,22 @@ async def capabilities() -> dict[str, Any]:
 
 
 @app.get("/v1/plugins")
-async def list_plugins() -> dict[str, Any]:
+async def list_plugins(request: Request) -> dict[str, Any]:
     """Plugin registry rows (open read; design §12). ``pending_restart`` is
     ``{slug, from_version, to_version, since, where}`` for an upgrade whose
     new code loads at the next restart, else null. ``worker_notes`` is what
     the plugin's running workers say about themselves (``[{worker, note}]``,
-    e.g. the radio fingerprinter's pause), empty when they say nothing."""
+    e.g. the radio fingerprinter's pause), empty when they say nothing.
+
+    Security review round 7 (R7-ROUTE-5): ``last_error`` (the core's
+    exception text) and ``worker_notes`` go to an admin, or anyone before
+    setup, only; anyone else reads :data:`PLUGIN_ERROR_OPEN` for a plugin
+    that failed, and no notes."""
     from domovoi.plugins_runtime.loader import LOADER
+    from domovoi.plugins_runtime.update_check import PLUGIN_ERROR_OPEN, plugin_details_visible
     from domovoi.plugins_runtime.workers import WORKERS
+
+    details = await plugin_details_visible(request)
 
     async with session_scope() as s:
         rows = (
@@ -9145,11 +9369,15 @@ async def list_plugins() -> dict[str, Any]:
                 "slug": r.slug, "name": r.name, "version": r.version,
                 "publisher": r.publisher, "enabled": bool(r.enabled),
                 "bundled": bool(r.bundled), "install_source": r.install_source,
-                "status": r.status, "last_error": r.last_error,
+                "status": r.status,
+                "last_error": (
+                    r.last_error if details
+                    else (PLUGIN_ERROR_OPEN if r.last_error else None)
+                ),
                 "installed_at": r.installed_at.isoformat() if r.installed_at else None,
                 "updated_at": r.updated_at.isoformat() if r.updated_at else None,
                 "pending_restart": LOADER.pending_restart.get(r.slug),
-                "worker_notes": WORKERS.notes(r.slug),
+                "worker_notes": WORKERS.notes(r.slug) if details else [],
             }
             for r in rows
         ]
@@ -9157,11 +9385,15 @@ async def list_plugins() -> dict[str, Any]:
 
 
 @app.get("/v1/plugins/{slug}/status")
-async def plugin_status(slug: str) -> dict[str, Any]:
+async def plugin_status(slug: str, request: Request) -> dict[str, Any]:
     """Per-plugin live status (design §4.14): registry row + handlers
     registered under the slug. Worker/startup-hook live state is
     scaffolded here and filled in by the worker-registry stage — the
-    shape is stable API."""
+    shape is stable API. Error text (``last_error``, each worker's
+    ``last_error`` and ``note``, each hook's ``error``) only for an admin
+    or before setup, as ``GET /v1/plugins`` (R7-ROUTE-5)."""
+    from domovoi.plugins_runtime.update_check import PLUGIN_ERROR_OPEN, plugin_details_visible
+
     async with session_scope() as s:
         row = (
             await s.execute(
@@ -9188,13 +9420,34 @@ async def plugin_status(slug: str) -> dict[str, Any]:
     from domovoi.plugins_runtime.workers import WORKERS
 
     live = WORKERS.status(slug)
+    details = await plugin_details_visible(request)
+
+    # R7-RUNTIME-5 (folded into R7-ROUTE-5): a worker's or hook's last
+    # exception text can carry a request URL with a key in it, or a SQL
+    # statement. An admin reads it cut to 500 characters; anyone else a
+    # fixed "failed", and no worker note.
+    def _hide(entry: dict[str, Any], error_key: str) -> dict[str, Any]:
+        out = dict(entry)
+        if out.get(error_key):
+            out[error_key] = str(out[error_key])[:500] if details else PLUGIN_ERROR_OPEN
+        if "note" in out and not details:
+            out["note"] = None
+        return out
+
+    live = {
+        "workers": [_hide(w, "last_error") for w in live["workers"]],
+        "startup_hooks": [_hide(h, "error") for h in live["startup_hooks"]],
+    }
     return {
         "slug": row.slug,
         "name": row.name,
         "version": row.version,
         "enabled": bool(row.enabled),
         "status": row.status,
-        "last_error": row.last_error,
+        "last_error": (
+            row.last_error if details
+            else (PLUGIN_ERROR_OPEN if row.last_error else None)
+        ),
         # An upgrade staged for restart: the row is the new version, the
         # handlers and workers below are empty until the restart loads it.
         "pending_restart": LOADER.pending_restart.get(row.slug),
@@ -9417,6 +9670,18 @@ class _AdminConfigUpdateBody(BaseModel):
     follow_internet: list[str] = Field(default_factory=list, max_length=16)
 
 
+def _env_write_refusal(e: BaseException) -> str:
+    """What a config save answers when the .env write fails (security
+    review round 7, R7-ROUTE-11, the #87 fix's siblings): the writer's own
+    refusal of a value (a ValueError it words itself, naming the setting
+    and the character) as it is; anything else, an OSError with the
+    server's absolute path in it, as a fixed sentence (the log keeps the
+    detail)."""
+    if isinstance(e, ValueError):
+        return str(e)
+    return "couldn't save the settings"
+
+
 @app.post(
     "/v1/admin/config",
     # §7.3: config writes are security-tier mutations — Bearer-only, and
@@ -9528,7 +9793,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                 write_env_values(persist)
             except Exception as e:
                 log.warning("config save: .env write failed: %s", e)
-                rejected["__persist__"] = f".env write failed: {e}"
+                rejected["__persist__"] = _env_write_refusal(e)
             else:
                 # A setting a follower's condition reads (the AcoustID key):
                 # the follower itself (song recognition) is restart-tier,
@@ -9548,7 +9813,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             except Exception as e:
                 setattr(settings, "internet_access", old_answer)
                 log.warning("config save: internet answer not saved, .env write failed: %s", e)
-                rejected["internet_access"] = f".env write failed: {e}"
+                rejected["internet_access"] = _env_write_refusal(e)
             else:
                 internet_saved = True
                 applied.append("internet_access")
@@ -9569,7 +9834,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
             except Exception as e:
                 log.warning("config save: follow-the-answer failed: %s", e)
                 for name in body.follow_internet:
-                    rejected[name] = f".env write failed: {e}"
+                    rejected[name] = _env_write_refusal(e)
             else:
                 rejected.update(refused)
                 restart_required.extend(n for n in follow_restart if n not in restart_required)
@@ -10983,7 +11248,7 @@ def main() -> None:
         uvicorn.run(
             "domovoi.main:app",
             host="0.0.0.0",
-            port=6370,
+            port=settings.core_port,
             log_level=settings.log_level.lower(),
             # Once shutdown begins, requests and sockets still open after
             # this are cancelled and the lifespan teardown runs. Without it

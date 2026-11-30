@@ -582,7 +582,7 @@ final class MusicModelTests: XCTestCase {
         await settleUntil { model.toast != nil }
 
         XCTAssertTrue(
-            model.toast?.hasPrefix("favorite failed:") == true,
+            model.toast?.contains("read-only") == true,
             "the toast says the server's own reason: \(model.toast ?? "nil")"
         )
         XCTAssertEqual(false, model.library.state.items.first { $0.id == 3 }?.favorited)
@@ -663,7 +663,7 @@ final class MusicModelTests: XCTestCase {
         await settleUntil { model.toast != nil }
 
         XCTAssertTrue(
-            model.toast?.hasPrefix("play failed:") == true,
+            model.toast == "that room is not listening",
             "got: \(model.toast ?? "nil")"
         )
     }

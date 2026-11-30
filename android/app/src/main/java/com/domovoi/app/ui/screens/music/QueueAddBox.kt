@@ -184,7 +184,7 @@ internal fun songToQueue(
     val title = t.title ?: "track"
     runAction { adder.add(target, listOf(t), next) }
         .onSuccess { toast(songQueuedToast(target, title, next)) }
-        .onFailure { toast(queueAddFailed("\"$title\"", apiErrorText(it))) }
+        .onFailure { toast(queueAddFailedText("\"$title\"", it)) }
 }
 
 /** `GET /api/music/genres`'s rows (the paged answer's items). */

@@ -157,3 +157,8 @@ class FakeAudioSource(private val chunks: List<ShortArray>) : AudioSource {
         stopped = true
     }
 }
+
+/** The SHA-256 of [size] zero bytes: the pin of a test model whose files
+ *  are written as zeros (ModelStore hashes a file before it is loaded). */
+internal fun zerosSha256(size: Int): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(ByteArray(size)).joinToString("") { "%02x".format(it) }

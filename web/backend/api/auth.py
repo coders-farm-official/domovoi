@@ -255,11 +255,31 @@ def _set_session_cookie(response: JSONResponse, cookie: str) -> None:
 class SetupRequest(BaseModel):
     setup_code: str = Field(..., min_length=1)
     password: str = Field(..., min_length=10, max_length=256)
+    # The phone or browser signing in (V090): see LoginRequest.
+    device_id: str | None = Field(None, max_length=64)
 
 
 class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
     label: str | None = Field(None, max_length=120)
+    # The phone or browser signing in (V090, owner decision 2026-11-30):
+    # the session is bound to it, and a change of whose that device is ends
+    # it server-side. The device its key proves wins (X-Domovoi-Device-Key
+    # or the browser's cookie); else this, else the id the request names
+    # itself by (the registration cookie, X-Domovoi-Device-Id). None of
+    # them: an unbound session (a script), which a password change ends.
+    device_id: str | None = Field(None, max_length=64)
+
+
+async def _signin_device(s, request: Request, body_device_id: str | None) -> str | None:  # noqa: ANN001
+    """The device a sign-in binds its session to (V090)."""
+    from domovoi import chat_access
+    from web.backend.api import devices as devices_api
+
+    found = await chat_access.request_device(s, request)
+    if found is not None:
+        return found[0]
+    return devices_api.valid_device_id(body_device_id) or devices_api.caller_device(request)
 
 
 class PasswordChangeRequest(BaseModel):
@@ -332,25 +352,36 @@ async def auth_setup(body: SetupRequest, request: Request) -> JSONResponse:
             admin_auth.LOGIN_BACKOFF.record_failure(source)
             raise HTTPException(status_code=403, detail=setup_code_refusal())
         await admin_auth.set_password(s, body.password)
-        token = await admin_auth.create_session(s, label="setup")
+        token = await admin_auth.create_session(
+            s, label="setup", device_id=await _signin_device(s, request, body.device_id),
+        )
         # The household device token was readable by anyone on the LAN
         # during the pre-setup window; a fresh one starts with the admin.
         device_token = await admin_auth.rotate_device_token(s)
         cookie = await admin_auth.issue_session_cookie(s, token)
+        resume_key = await admin_auth.issue_resume_key(s, token)
         window = reload_window_min()
         resume = await admin_auth.resume_deadline(s, cookie, window)
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
     admin_auth.delete_setup_code()
     admin_auth.write_device_token_file(device_token)
-    response = JSONResponse({"ok": True, "token": token, **_resume_fields(window, resume, idle)})
+    response = JSONResponse({
+        "ok": True, "token": token, "resume_key": resume_key,
+        **_resume_fields(window, resume, idle),
+    })
+    response.headers["Cache-Control"] = "no-store"
     _set_session_cookie(response, cookie)
     return response
 
 
 @router.post("/login")
 async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
-    source = admin_auth.enforce_login_backoff(request)
+    # A paired browser is held by its own ladder and the paired callers'
+    # own ceiling, never by the global one another LAN host can trip
+    # (R7-ROUTE-12).
+    trusted = await admin_auth.login_caller_is_paired(request)
+    source = admin_auth.enforce_login_backoff(request, trusted=trusted)
     async with session_scope() as s:
         password_hash = await admin_auth.get_password_hash(s)
         if password_hash is None:
@@ -360,14 +391,23 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
         if not admin_auth.verify_password(password_hash, body.password):
             # Reserved before the verify (enforce_login_backoff); confirm.
             admin_auth.LOGIN_BACKOFF.record_failure(source)
+            # Never the password itself (R7-ROUTE-13): who, not what.
+            log.warning("admin sign-in refused: wrong password (source %s)", source)
             raise HTTPException(status_code=401, detail="wrong password")
-        token = await admin_auth.create_session(s, label=body.label)
+        token = await admin_auth.create_session(
+            s, label=body.label, device_id=await _signin_device(s, request, body.device_id),
+        )
         cookie = await admin_auth.issue_session_cookie(s, token)
+        resume_key = await admin_auth.issue_resume_key(s, token)
         window = reload_window_min()
         resume = await admin_auth.resume_deadline(s, cookie, window)
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
-    response = JSONResponse({"ok": True, "token": token, **_resume_fields(window, resume, idle)})
+    response = JSONResponse({
+        "ok": True, "token": token, "resume_key": resume_key,
+        **_resume_fields(window, resume, idle),
+    })
+    response.headers["Cache-Control"] = "no-store"
     _set_session_cookie(response, cookie)
     return response
 
@@ -403,7 +443,12 @@ async def auth_resume(request: Request) -> JSONResponse:
       on this host, not a second dashboard through the server switcher;
     * the cookie names a live session (not idle for an hour, revoked,
       signed out, expired or past the 90-day cap) whose last admin action
-      is less than ``ADMIN_RELOAD_WINDOW_MIN`` minutes ago (0 = never).
+      is less than ``ADMIN_RELOAD_WINDOW_MIN`` minutes ago (0 = never);
+    * ``X-Domovoi-Resume-Key`` carries that session's own resume key, the
+      one its sign-in answer returned (V092, R7F-ROUTES-1). The two header
+      checks above are only headers, which a program replaying a cookie
+      another port of this host received sets at will; the key lives in
+      the dashboard origin's page storage, which no other port reads.
 
     403 for the first two, 401 for the rest. Nothing about the session
     changes, on a refusal or a success: a resume is not an admin action,
@@ -419,9 +464,12 @@ async def auth_resume(request: Request) -> JSONResponse:
     cookie = admin_auth.cookie_token(request)
     if cookie is None:
         raise HTTPException(status_code=401, detail=_RESUME_NO_COOKIE_DETAIL)
+    # The page's own resume key (V092, R7F-ROUTES-1): the cookie reaches
+    # every port of this host, the key only this origin's page storage.
+    resume_key = (request.headers.get(admin_auth.RESUME_KEY_HEADER) or "").strip() or None
     window = reload_window_min()
     async with session_scope() as s:
-        resumed = await admin_auth.resume_session(s, cookie, window)
+        resumed = await admin_auth.resume_session(s, cookie, window, resume_key)
         idle = (
             await admin_auth.session_idle_clock(s, token=resumed[0]) if resumed else None
         )
@@ -509,14 +557,17 @@ async def auth_change_password(
     current = admin_auth.bearer_token(request)
     keep = admin_auth.token_sha256(current) if current else None
     # The old-password check shares the sign-in backoff: a session holder
-    # gets no faster guessing here than at the sign-in form.
-    source = admin_auth.enforce_login_backoff(request)
+    # gets no faster guessing here than at the sign-in form. It holds a
+    # live Bearer, so it counts against the paired callers' ceiling, not
+    # the global one (R7-ROUTE-12).
+    source = admin_auth.enforce_login_backoff(request, trusted=True)
     async with session_scope() as s:
         password_hash = await admin_auth.get_password_hash(s)
         if password_hash is None or not admin_auth.verify_password(
             password_hash, body.old_password
         ):
             admin_auth.LOGIN_BACKOFF.record_failure(source)
+            log.warning("admin password change refused: wrong password (source %s)", source)
             raise HTTPException(status_code=401, detail="wrong password")
         await admin_auth.set_password(s, body.new_password)
         # Every phone's day grant ends with the old password (and the
@@ -644,7 +695,10 @@ async def auth_phone_grant_exchange(
     ``Retry-After`` while throttled). 401 when the grant is wrong, belongs
     to another device id, or has expired (the expired row is deleted)."""
     await _require_household_token(request)
-    source = admin_auth.enforce_login_backoff(request)
+    # It presented the household token just above: a paired phone, held by
+    # its own ladder and the paired callers' ceiling, never the global
+    # one (R7-ROUTE-12).
+    source = admin_auth.enforce_login_backoff(request, trusted=True)
     if not _grant_shape_ok(body.grant) or not (
         admin_auth.PHONE_GRANT_DEVICE_ID_MIN
         <= len(body.device_id)

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# install-on-phone.sh — the owner's script. Builds Domovoi with HIS signing and
-# installs it on HIS iPhone.
+# install-on-phone.sh — builds Domovoi with your own signing and installs it
+# on your own iPhone. ios/README.md, "Install it on your own iPhone", walks
+# through it from the start.
 #
 # Run it in your own Mac account, in a Terminal window, with your iPhone
 # plugged in (or paired over Wi-Fi). It is not run by any agent and it never
-# runs as the build user: signing needs your keychain, your Apple ID and your
-# team, and none of those are ever in this repository or in that account.
+# runs as a build-only account: signing needs your keychain, your Apple ID and
+# your team, and none of those are ever in this repository.
 #
-#   cd ~/domovoi && ios/scripts/install-on-phone.sh
+#   cd ~/domovoi && DOMOVOI_TEAM_ID=ABCDE12345 ios/scripts/install-on-phone.sh
 #
 # The first time, on the iPhone: Settings > Privacy & Security > Developer
 # Mode, on. The phone restarts once.
@@ -31,18 +32,25 @@ Options
   --help           this text.
 
 Environment
-  DOMOVOI_TEAM_ID   your Apple Developer team id, the ten-character one from
-                    developer.apple.com > Membership. Required: automatic
+  DOMOVOI_TEAM_ID   your Apple team id, ten characters. Required: automatic
                     signing cannot guess which team to use when an Apple ID
-                    belongs to more than one.
+                    belongs to more than one. A paid account shows it at
+                    developer.apple.com > Membership; for a free Apple ID,
+                    ios/README.md says where to find it.
+  DOMOVOI_BUNDLE_ID the app's bundle id on your phone. Default:
+                    org.codersfarm.domovoi.dev. A bundle id belongs to the
+                    first team that registers it, so if Xcode says that one
+                    is "not available", pick one of your own, such as
+                    com.yourname.domovoi, and keep using it: a different id
+                    installs as a different app.
 
 What it does NOT do
   It holds no password, no certificate, no profile and no App Store Connect
   key. It asks Xcode to sign with whatever your account already has
   (-allowProvisioningUpdates), and it builds the Debug configuration, which
-  carries the throwaway bundle ID org.codersfarm.domovoi.dev — never
-  com.domovoi.app, so your personal team can never register the real id
-  before the Coders Farm account does (plan 4.1).
+  carries a throwaway bundle ID — never com.domovoi.app, so a personal team
+  can never register the real id before the Coders Farm account does
+  (plan 4.1).
 
   Releases are a separate step and also yours: archive, export, and upload
   with Xcode's Organizer or Transporter.
@@ -65,17 +73,17 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-# ---- this is not the build user's script ------------------------------------
+# ---- not for a build-only account -------------------------------------------
 #
-# The build user has no Apple ID and no keychain to sign with, and signing over
-# SSH fails on a locked keychain anyway (errSecInternalComponent). Better a
-# plain sentence than that error.
+# The maintainers' Mac has a build-only account with no Apple ID and no
+# keychain to sign with, and signing over SSH fails on a locked keychain
+# anyway (errSecInternalComponent). Better a plain sentence than that error.
 me="$(id -un)"
 if [ "$me" = "domovoibuild" ]; then
-	die "this is the owner's script, and you are the build user (domovoibuild).
-Device builds are signed with his Apple ID in his own account. Switch to his
-account at the Mac's screen and run it there. Agents build for the Simulator:
-ios/scripts/build-sim.sh."
+	die "you are the build-only account (domovoibuild), which has no Apple ID.
+Device builds are signed with an Apple ID in a person's own Mac account.
+Switch to that account at the Mac's screen and run it there. Agents build for
+the Simulator: ios/scripts/build-sim.sh."
 fi
 if [ -n "${SSH_CONNECTION:-}" ]; then
 	die "this is running over SSH. Signing needs an unlocked keychain in a
@@ -90,11 +98,24 @@ command -v xcodegen >/dev/null 2>&1 || die "xcodegen is not installed. Run: brew
 
 team="${DOMOVOI_TEAM_ID:-}"
 if [ -z "$team" ]; then
-	die "DOMOVOI_TEAM_ID is not set. It is the ten-character team id from
-developer.apple.com > Membership. Run it like this:
+	die "DOMOVOI_TEAM_ID is not set. It is your ten-character Apple team id
+(ios/README.md, \"Install it on your own iPhone\", says where to find it).
+Run it like this:
 
   DOMOVOI_TEAM_ID=ABCDE12345 ios/scripts/install-on-phone.sh"
 fi
+bundle_id="${DOMOVOI_BUNDLE_ID:-org.codersfarm.domovoi.dev}"
+# Bundle ids compare without case on Apple's side: COM.Domovoi.App is the
+# App Store id too.
+bundle_id_lc=$(printf '%s' "$bundle_id" | tr '[:upper:]' '[:lower:]')
+case "$bundle_id_lc" in
+	com.domovoi.app|com.domovoi.app.*)
+		die "DOMOVOI_BUNDLE_ID must not be com.domovoi.app: that id is kept for the
+App Store build. Pick one of your own, such as com.yourname.domovoi." ;;
+	*[!A-Za-z0-9.-]*|.*|*.|*..*|"")
+		die "DOMOVOI_BUNDLE_ID '$bundle_id' is not a bundle id: letters, digits,
+hyphens and dots, like com.yourname.domovoi." ;;
+esac
 
 if [ "$pull" -eq 1 ]; then
 	cd "$repo_dir"
@@ -187,8 +208,8 @@ if [ -z "$device" ]; then
 fi
 
 build_dir="$ios_dir/.build-device"
-say "install-on-phone.sh: building Debug for $device"
-xcodebuild build \
+say "install-on-phone.sh: building Debug for $device as $bundle_id"
+if ! xcodebuild build \
 	-project Domovoi.xcodeproj \
 	-scheme Domovoi \
 	-configuration Debug \
@@ -196,7 +217,17 @@ xcodebuild build \
 	-derivedDataPath "$build_dir" \
 	-allowProvisioningUpdates \
 	CODE_SIGN_STYLE=Automatic \
-	DEVELOPMENT_TEAM="$team"
+	DEVELOPMENT_TEAM="$team" \
+	DOMOVOI_BUNDLE_ID="$bundle_id"; then
+	die "the build failed (the reason is above). If it says the app identifier
+is not available, another team already registered $bundle_id: run it again
+with one of your own, such as
+
+  DOMOVOI_BUNDLE_ID=com.yourname.domovoi DOMOVOI_TEAM_ID=$team ios/scripts/install-on-phone.sh
+
+If it says no account or no signing certificate was found: open Xcode >
+Settings > Accounts, add your Apple ID, then try again."
+fi
 
 app="$build_dir/Build/Products/Debug-iphoneos/Domovoi.app"
 [ -d "$app" ] || die "the build finished but $app is not there. Read the build output above."
@@ -207,4 +238,5 @@ xcrun devicectl device install app --device "$device" "$app"
 say ""
 say "install-on-phone.sh: installed. Open Domovoi on the phone."
 say "If it will not open: Settings > General > VPN & Device Management, and"
-say "trust your developer account. A free personal team's build lasts 7 days."
+say "trust your developer account. A free Apple ID's build stops opening after"
+say "7 days; run this again to renew it (a paid developer account's lasts a year)."

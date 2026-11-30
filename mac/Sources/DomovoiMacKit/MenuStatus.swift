@@ -50,6 +50,8 @@ public struct MenuFacts: Equatable {
     public var ollama: JobFact = .unknown
     /// Domovoi's own Ollama answers /api/version (nil: not asked).
     public var ollamaAnswers: Bool?
+    /// The install record's mediaProblem (R7F-HOSTS-4), or nil.
+    public var mediaProblem: String?
 
     public init() {}
 }
@@ -89,7 +91,7 @@ public struct MenuVerdict: Equatable {
 
 /// Something to point out beside the status, with what the menu offers for it.
 public struct Attention: Equatable {
-    public enum Kind: String, Equatable { case vmSwitchedOff, ollamaSwitchedOff, aiNotAnswering }
+    public enum Kind: String, Equatable { case vmSwitchedOff, ollamaSwitchedOff, aiNotAnswering, mediaFolderRefused }
     public var kind: Kind
     public var text: String
     /// Open System Settings > General > Login Items & Extensions.
@@ -189,6 +191,11 @@ public enum MenuStatus {
             out.append(Attention(kind: .aiNotAnswering, text: "Domovoi's AI engine isn't answering. Restart Domovoi starts it again.",
                                  opensLoginItems: false, notify: false))
         }
+        if let p = f.mediaProblem {
+            // An update's repair left the media folder as it was (R7F-HOSTS-4).
+            out.append(Attention(kind: .mediaFolderRefused, text: "The media folder needs attention: \(p)",
+                                 opensLoginItems: false, notify: true))
+        }
         return out
     }
 }
@@ -241,6 +248,8 @@ public final class AttentionNotifier {
         var out: [(title: String, body: String)] = []
         for a in items where a.notify && !shown.contains(a.kind) {
             switch a.kind {
+            case .mediaFolderRefused:
+                out.append(("Domovoi's media folder needs attention", String(a.text.dropFirst("The media folder needs attention: ".count))))
             case .ollamaSwitchedOff:
                 out.append(("Domovoi's AI answers are off",
                             "\(MenuStatus.ollamaListedAs) is switched off in \(MenuStatus.loginItemsPlace). Switch it on there to bring them back."))

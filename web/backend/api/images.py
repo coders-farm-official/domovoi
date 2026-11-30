@@ -6,6 +6,10 @@ Two generic endpoints over the Files media-library registry
 * ``/thumb`` — Pillow-resized WebP thumbnails in four size buckets,
   cached under ``image_thumbs_dir`` with ``.none`` sentinels (the
   cover-art pattern). Used wherever the dashboard renders an image tile.
+  Made by the one paced background worker the video posters use
+  (``media_thumbs``): a miss answers ``204`` + ``no-store`` at once, and
+  ``media_thumbs.ready`` says when the thumbnail is saved; a saved one
+  carries its cache key as its ``ETag`` (``304`` on a match).
 * ``/raw`` — the original, served inline: the Files tab's "Open" action
   for image rows opens this in a new tab.
 
@@ -25,16 +29,22 @@ ever names a ``library_id`` + relative path.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import os
+import threading
+import time
 from pathlib import Path
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 
 from domovoi import executors, image_safety
 from domovoi.admin_auth import require_device_read
 from domovoi.config import settings as core_settings
+from web.backend.api import media_thumbs
 from web.backend.api.documents import _IMAGE_EXTS
 from web.backend.api.files_security import MediaLibrary, build_libraries, safe_join
 from web.backend.api.inline_serve import disposition_for, inert_headers
@@ -63,7 +73,7 @@ _CONTENT_TYPES: dict[str, str] = {
 
 # ─── Registry / path resolution (videos.py pattern) ─────────────────────────
 async def _resolve_library(library_id: str) -> MediaLibrary:
-    reg = {lib.id: lib for lib in await build_libraries()}
+    reg = await media_thumbs.libraries(build_libraries)
     lib = reg.get(library_id)
     if lib is not None:
         return lib
@@ -108,9 +118,14 @@ async def raw(
 
 
 # ─── Thumbnails ─────────────────────────────────────────────────────────────
-def _make_thumb(src: Path, dest: Path, max_edge: int) -> bool:
-    """Pillow resize → WebP. Sync (the ``pictures`` pool). False when Pillow
-    is missing or the file can't be decoded (caller writes the sentinel).
+def _make_thumb_outcome(src: Any, dest: Path, max_edge: int) -> media_thumbs.Outcome:
+    """Pillow resize → WebP at ``dest``. Sync (the ``pictures`` pool).
+
+    ``"failed"`` when the picture definitely can't be made — not one of the
+    library picture formats, broken, too large (``PictureRefused``) or a
+    decode error — which is what writes the ``.none`` mark. ``"retry"``
+    when the file couldn't be READ (an ``OSError`` with an errno: a drive
+    busy, asleep or gone for a moment) or Pillow is missing: never marked.
     Only the library picture formats are tried (never EPS, PostScript or
     another format that runs a program), and nothing over
     ``image_safety.MAX_IMAGE_PIXELS`` is decoded (2026-10-16 delta review
@@ -119,7 +134,7 @@ def _make_thumb(src: Path, dest: Path, max_edge: int) -> bool:
         from PIL import ImageOps
     except ImportError:
         log.warning("images: Pillow not installed — thumbnails disabled")
-        return False
+        return "retry"
     try:
         with image_safety.open_image(src, image_safety.LIBRARY_FORMATS) as im:
             # Shrunk before it is turned (the box is square, so the result
@@ -129,11 +144,46 @@ def _make_thumb(src: Path, dest: Path, max_edge: int) -> bool:
             if im.mode not in ("RGB", "RGBA"):
                 im = im.convert("RGB")
             im.save(dest, "WEBP", quality=82)
-        return True
-    except Exception as e:  # noqa: BLE001 — any decode failure ⇒ sentinel
+        return "ok"
+    except image_safety.PictureRefused as e:
+        log.debug("images: thumb refused for %s: %s", src, e)
+        outcome: media_thumbs.Outcome = "failed"
+    except OSError as e:
         log.debug("images: thumb failed for %s: %s", src, e)
+        # Pillow's own decode errors are OSErrors without an errno.
+        outcome = "retry" if e.errno is not None else "failed"
+    except Exception as e:  # noqa: BLE001 — any other decode failure ⇒ sentinel
+        log.debug("images: thumb failed for %s: %s", src, e)
+        outcome = "failed"
+    try:
         dest.unlink(missing_ok=True)
-        return False
+    except (OSError, TypeError):
+        pass
+    return outcome
+
+
+def _make_thumb(src: Any, dest: Path, max_edge: int) -> bool:
+    """:func:`_make_thumb_outcome` as a yes/no (the music covers' sizes)."""
+    return _make_thumb_outcome(src, dest, max_edge) == "ok"
+
+
+def _write_thumb(src: Path, dest: Path, max_edge: int) -> media_thumbs.Outcome:
+    """The worker's job: a thumbnail written beside ``dest`` and moved into
+    place only when whole."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        outcome = _make_thumb_outcome(src, tmp, max_edge)
+        if outcome == "ok":
+            os.replace(tmp, dest)
+        return outcome
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+# An in-process caller (the core's room screens) has no socket to hear
+# "ready" on: it waits this long for the worker.
+_IN_PROCESS_WAIT_SEC = 20.0
 
 
 @router.get("/thumb")
@@ -141,31 +191,59 @@ async def thumb(
     library_id: str = Query(...),
     path: str = Query(...),
     size: str = Query("m"),
+    v: Optional[str] = Query(None, max_length=64,
+                             description="The thumbnail's cache key: makes the answer immutable"),
+    request: Request = None,  # type: ignore[assignment]
 ):
-    """Cached thumbnail in one of the size buckets. 204 when the source
-    can't be decoded (client falls back to the raw image / a glyph tile)."""
+    """Thumbnail in one of the size buckets, made by the paced background
+    worker (``media_thumbs``, the video posters' worker). Never waits for
+    Pillow: a thumbnail not made yet is queued and the answer is ``204``
+    with ``Cache-Control: no-store``; the state socket's
+    ``media_thumbs.ready`` names it once saved. ``204`` with a day's cache
+    when the picture definitely can't be decoded (the client shows a glyph
+    tile). A saved thumbnail carries its cache key as a strong ``ETag``
+    (``304`` on a match), ``immutable`` when the URL's ``v`` is that key."""
     if size not in THUMB_SIZES:
         raise HTTPException(status_code=400, detail=f"size must be one of {sorted(THUMB_SIZES)}")
+    inm = request.headers.get("if-none-match") if request is not None else None
     lib = await _resolve_library(library_id)
-    target = _resolve_image(lib, path)
-    st = target.stat()
+    # Keyed by the file's canonical library-relative path (resolved and
+    # confined by safe_join, its on-disk case where the disk ignores case),
+    # never the caller's spelling: every spelling of one picture is one
+    # thumbnail (security review round 7). The in-memory row is keyed by
+    # the tidied spelling, in a bounded LRU. A plain path keeps its old key.
+    spelled = media_thumbs.normal_spelling(path)
+    known_key = ("thumb", library_id, str(lib.root_path), spelled)
+    known = media_thumbs.KNOWN.get(known_key) if spelled is not None else None
+    if known is not None:
+        target, base, nbytes = known
+    else:
+        target = _resolve_image(lib, path)
+        st = target.stat()
+        rel = media_thumbs.canonical_rel(lib.root_path, target)
+        base = hashlib.sha1(
+            f"{library_id}|{rel}|{st.st_size}|{st.st_mtime_ns}".encode()
+        ).hexdigest()
+        nbytes = st.st_size
+        if spelled is not None:
+            media_thumbs.KNOWN.put(known_key, target, base, nbytes)
 
     cache_dir = Path(core_settings.image_thumbs_dir).expanduser() / size
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha1(
-        f"{library_id}|{path}|{st.st_size}|{st.st_mtime_ns}".encode()
-    ).hexdigest()
-    webp = cache_dir / f"{key}.webp"
-    sentinel = cache_dir / f"{key}.none"
-
-    headers = {"Cache-Control": "public, max-age=604800"}
-    if webp.is_file():
-        return FileResponse(webp, media_type="image/webp", headers=headers)
-    if sentinel.is_file():
-        return Response(status_code=204, headers=headers)
-
-    ok = await executors.run("pictures", _make_thumb, target, webp, THUMB_SIZES[size])
-    if ok:
-        return FileResponse(webp, media_type="image/webp", headers=headers)
-    sentinel.touch()
-    return Response(status_code=204, headers=headers)
+    webp = cache_dir / f"{base}.webp"
+    sentinel = cache_dir / f"{base}.none"
+    resp = media_thumbs.answer(
+        # The ETag and the queue tell the size buckets apart; the file name
+        # stays the bare key, as before.
+        key=base if size == "m" else f"{base}-{size}", kind="thumb", out=webp, sentinel=sentinel,
+        media_type="image/webp", request_v=v if isinstance(v, str) else None, if_none_match=inm,
+        make=lambda: executors.run("pictures", _write_thumb, target, webp, THUMB_SIZES[size]),
+        ident={"kind": "thumb", "library_id": library_id, "path": path, "size": size},
+        est_bytes=min(nbytes, media_thumbs.THUMB_READ_CAP),
+    )
+    if request is None and resp.status_code == 204 and not sentinel.is_file():
+        deadline = time.monotonic() + _IN_PROCESS_WAIT_SEC
+        while time.monotonic() < deadline and not (webp.is_file() or sentinel.is_file()):
+            await asyncio.sleep(0.25)
+        if webp.is_file():
+            return FileResponse(webp, media_type="image/webp", headers={"Cache-Control": "no-store"})
+    return resp

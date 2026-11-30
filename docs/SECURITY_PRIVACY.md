@@ -327,6 +327,11 @@ Sam's profile and memories were gone. Now every sample added that way
 is marked (V029: when, the room or phone where the yes was said, and who
 the voice was recognized as at the time, if anyone), and so is a sample a
 room later learns from a voice recognized only through such a claim.
+"Forget me" is never taken from typed chat (round 7, R7-CHAT-2): a typed
+turn is credited to the person its device belongs to, not to a voice, so
+the core runs every typed turn through its fast paths only and none of the
+chat's own handlers, and the voice-profile handler refuses "forget me" and
+its "yes" on any typed turn ("say it in your own voice, or ask an admin").
 "Forget me" deletes the person — their profile, every voice sample, their
 memories and favorites, and what they said (their turns, see
 [Voice history](#voice-history-whats-kept-for-how-long)) — only when the
@@ -348,6 +353,34 @@ Sam"), with what that person's recognition gives — their memories and
 favorites in answers; and the record of turns already taken (chat
 messages, `intents_log`, `conversation_log`) keeps naming whoever the voice
 was recognized as at the time: a claim's "forget me" deletes none of them.
+A claim never takes the place of the person's own samples either (round 7,
+R7-VOICE-1): "yes, that's me" adds beside them, even in a room where all
+of theirs are short; a room learns a voice recognized only through a claim
+as part of that claim, beside the person's samples, never replacing them;
+and a claimed sample never holds the person to its room, so their own
+voice keeps matching there. Only the person's own voice replaces their
+short samples in a room: what a room learns (recognized, or after "was
+that you?") is first held against the person's OWN samples alone, and a
+voice that matches them only through claims (claims are part of the
+person's mean, so repeated claims can make a voice recognized as them) is
+saved as part of its claim, beside theirs. A person keeps at most three
+claim samples in one room; the oldest goes first.
+That room-learning save is the only one whose sample, claimed by the
+person themselves, counts as their own (V093 `self_claim_checked`, round 7
+final R7F-VOICECHAT-1): a yes to "By the way, was that X?" in X's own voice
+says nothing about whose voice the introduced clip is, so it is saved as a
+claim by nobody. That question takes its answer only from the person who
+made the introduction, within a minute. Self-named claims written before
+1.5.0 (some by that path) stay claims, as they were then (R7F-VOICECHAT-4);
+nothing is deleted, the per-room cap leaves them alone, and rooms learn the
+person's own voice again as they hear it.
+
+A room's question about who is speaking or about its microphone ("forget
+me"'s yes, "Is that you?", an introduction, a drop-in invitation) is
+answered only by a turn from that room's own connection or the phone's own
+key (round 7, R7-VOICE-2). A `POST /v1/intent` turn names its room and
+session in the request body, so it never answers one: the question stays
+for the room.
 
 A credential says *who* is calling, not that the room agreed. That is what
 `DROPIN_ACCEPT_MODE` is for: `auto` (the default) opens the target's
@@ -551,14 +584,20 @@ from a caller without a household credential, rule M1, and the fire history
 beyond Home's 10 minutes (and who stopped a timer where) likewise, rule F1, in
 [Timers and reminders](#timers-and-reminders-house-wide); cancelling one is
 device tier),
-a person's followed news topics and the stories
-fetched for them, the wake-word clip list (names and quality numbers, no
-audio), the voice denylist and the media request queue. Each is pinned in
+and the wake-word clip list (names and quality numbers, no
+audio). (A person's
+followed news topics, the stories fetched for them and their briefing,
+the voice denylist and the media request queue (the acquisitions
+list, at both hops) were on this list until security review round 7:
+they are device reads now, like the person's memories and favorites,
+R7-ROUTE-4 and R7-VOICE-4; a phone's opt-out note no longer names its
+device id.) Each is pinned in
 `domovoi/tests/test_route_auth_matrix.py`, so moving one is a recorded
 decision rather than a side effect. The dashboard's Home page, now the page
 every browser lands on, renders several of them to an unpaired browser as
 it stands: the house's countdowns and where a fired one was heard (a
-reminder shows only as "reminder"), and the media request queue.
+reminder shows only as "reminder"); the media request queue it shows
+only to a paired browser or an admin since security review round 7.
 
 **What a device id means now.** Files writes still name a `device_id`, and
 the admin block list (`files_device_blocks`) still matches on it or on the
@@ -1370,6 +1409,19 @@ and whatever tier those apply. A per-room MPD container created before the
 loopback bind existed is recreated on the core's next start (its data
 volume is kept; that room's playback stops once).
 
+Each room's player runs confined like Domovoi's other containers (round 7,
+R7-SUPPLY2-3): as the core's own account rather than root (the account
+that can read the media library), with no capabilities, no new
+privileges, a read-only root with a small no-exec `/tmp`, at most 1 GB of
+memory and 128 processes. Its data volume (database, queue, playlists) is
+handed to that account by a one-off container of the same image that may
+only change owners and has no network. A room made before this is made
+again with these settings like a room on an older `mpd.conf`: at the
+core's start when it is quiet, otherwise once it has been stopped or
+paused for a minute. Its queue and place are kept. A file in the library
+that only root could read before (mode 0600 by another account) is no
+longer readable by the player.
+
 ### The short address (port 80): a redirect and nothing else
 
 So a person can type `domovoi.local` without `:6369`, the dashboard
@@ -1532,6 +1584,39 @@ object or a graft. Said plainly:
   The branch pin (`DOMOVOI_UPSTREAM_BRANCH`) is no bound here either: it is
   checked against the branches the checkout last fetched, which that user
   can rewrite.
+- **On `stable`, signed releases only** (from 1.5.0, R7-SUPPLY-3; owner
+  decision 2026-11-30). Whatever the allowed-signers file says, a box
+  following `stable` installs only a commit that a signed release names:
+  the release's manifest, signed with Domovoi's release key (the one
+  `install.sh` pins), must name that commit. The core checks it before the
+  pull moves the tree, and root's verifier checks it again, with its own
+  copy of the key, before anything of the commit runs; the manifest
+  reaches root as two refs fetched with HEAD, and only its signature is
+  trusted. So a stolen GitHub token or a compromised maintainer session
+  that moves `stable` to a commit no release signed gets nothing onto a
+  default house: "This update isn't signed, so Domovoi won't install it."
+  What this still trusts: the release key and the release run that uses it
+  ([The release pipeline](#the-release-pipeline-what-githubs-settings-bound-and-what-they-dont)),
+  and an older signed release is still a release (below). The commit a box
+  last applied may restart as it is. An install that asks for `stable`
+  when the repository has no `stable` branch is refused; it never falls
+  back to `main`.
+- **A hand-made install checks no signature.** `git clone` and then
+  `provision.sh` by hand trusts that clone, the same as running any script
+  from it. Nothing checks that the commit is a signed release. `install.sh`
+  and the Windows and Mac Setup do check it. Later updates on `stable` are
+  checked either way.
+- **The development channel is unsigned, by choice.** A box on `main`
+  (Settings → Updates, **Development channel (unsigned)**, off by default,
+  warned as "Development updates aren't signed. Use them only if you test
+  Domovoi for Coders Farm.") updates to the tip of `main` with no release
+  signature, as every box did before 1.5.0: whoever can push to `main` can
+  run code as root there at the next update. Only TLS to GitHub protects
+  it. Houses that followed `main`
+  before 1.5.0 keep doing so, and are told once. Which channel a box is on
+  is the service user's word (the checkout's upstream), as the branch pin
+  is: that user is root-equivalent through Docker already (below), so the
+  rule bounds the repository, not the box's own accounts.
 - **What signing doesn't bound yet: an older signed commit.** Moving HEAD
   back to a commit that was signed then, and has since been fixed, is not
   refused (a rollback needs older commits). Nothing bounds it today, not
@@ -1589,7 +1674,18 @@ partly in GitHub's settings, which no file here can change. As of round 6
 - **Known limit: `stable` has no rule of its own.** The one-line Linux
   install fetches `stable` and runs it as root. The release run moves it
   (fast-forward only, never forced), and nothing on GitHub refuses a force
-  push or a deletion there.
+  push or a deletion there. A deleted `stable` makes new installs stop;
+  they never fall back to `main`.
+- **Where the release key lives.** Releases are signed with a key held as
+  a secret of the repository's `release` environment in GitHub Actions.
+  The key is used only after the maintainer approves a release run. So
+  signed updates protect a house on `stable` from anything short of a
+  takeover of the maintainer's own GitHub account (which uses two-factor
+  sign-in), or code merged to `main`, which runs in the release job while
+  the key is loaded (`scripts/release/finish_release.py` runs from
+  `main`'s tip). A house on `main` is not covered by signatures; it relies on
+  TLS to GitHub only. [SECURITY.md](../SECURITY.md#where-the-release-key-lives)
+  says the same.
 
 **Options for the owner** (none changed by this repository; each is a
 GitHub setting):
@@ -1623,10 +1719,11 @@ admin tier is code execution and configuration, not day-to-day use.
 | **Plugin management** (install pipeline = code execution) | `POST /v1/plugins/install`, `/v1/plugins/install/{staged_id}/confirm`, `/v1/plugins/{slug}/enable`, `/disable`, `/uninstall`, `/upgrade`, `/v1/plugins/updates/check` | **Fails closed** — 501 until an admin password exists. Local development uses the `domovoi plugin dev` CLI, which never crosses HTTP. |
 | **Configuration** (values include plugin secrets, so *reads* are gated too) | Core: `GET/POST /v1/admin/config`. Dashboard: `GET/PATCH /api/config/editable` (which forwards your credentials to the core — both processes enforce the gate independently). | **Writes fail closed** — 501 until an admin password exists (a write can point the core at another database or change what it runs). Reads keep the pre-setup grace so a fresh install can finish setup. |
 | **Service restart** (bounces `domovoi-core` + `domovoi-web`, or starts the root `domovoi-update.service` where it is installed) | Core: `POST /v1/admin/version/restart`. Dashboard: `POST /api/config/version/restart`. | **Fails closed** — 501 until setup. |
-| **Update channel** (stable or main: which branch every later pull, and so the update unit's root run, follows; never moves the code itself) | Core: `POST /v1/admin/version/channel`. Dashboard: `POST /api/config/version/channel`. | **Fails closed** — 501 until setup. Only `stable` and `main`, and only those `DOMOVOI_UPSTREAM_BRANCH` in root's `/etc/default/domovoi-update` allows (the update unit refuses any other branch itself). The pin binds the dashboard and catches mistakes; the service user can rewrite its own `.git` refs, so only signed updates bound what root runs. |
+| **Update channel** (stable or main: which branch every later pull, and so the update unit's root run, follows; never moves the code itself) | Core: `POST /v1/admin/version/channel`. Dashboard: `POST /api/config/version/channel`. | **Fails closed** — 501 until setup. Only `stable` and `main`, and only those `DOMOVOI_UPSTREAM_BRANCH` in root's `/etc/default/domovoi-update` allows (the update unit refuses any other branch itself). The pin binds the dashboard and catches mistakes; the service user can rewrite its own `.git` refs, so only signed updates bound what root runs. In the dashboard `main` is the **Development channel (unsigned)** switch; on `stable` only signed releases install (core and root both check). |
+| **Development-channel notice** (the one-time "Your house follows development updates, which aren't signed" on a house that followed `main` before 1.5.0) | Core: `POST /v1/admin/version/dev-notice/dismiss`. Dashboard: `POST /api/config/version/dev-notice/dismiss`. | **Fails closed** — 501 until setup. Only stops the notice coming back; changes nothing else. |
 | **Satellite code push** (makes a Pi download and run fresh code) | Core: `POST /v1/admin/satellite/upgrade`. Dashboard: `POST /api/satellites/{room_id}/upgrade`. | **Fails closed** — 501 until setup. |
 | **Satellite pairing reset / preseed / delete** (lets the next device re-pair as a room; mints a room's token; frees a room name) | Core: `DELETE /v1/admin/satellites/{room_id}/pairing`, `POST .../pairing/preseed`, `DELETE /v1/admin/satellites/{room_id}`. Dashboard: `POST /api/satellites/{room_id}/pairing/reset`, `POST /api/satellites/pending/{id}/adopt`, `DELETE /api/satellites/{room_id}`. | **Fails closed** — 501 until setup. |
-| **Satellite media preparation** (builds the code and the first-boot scripts a Pi will run as root) | Dashboard: the whole `/api/satellites/media/*` router. Reads (`/status`, `/targets`, `/jobs`, `/jobs/{id}/download`, `/jobs/{id}/credentials`) take an admin **read** — the artifact is the code a satellite will run, `/jobs` lists the ids that name it, and `/targets` enumerates the drives plugged into this server. Writes (`/prepare`, `/cancel`, `/cache/refresh`) stay Bearer-only. | Pre-setup grace. The **downloadable zip carries no plaintext passwords**: `userconf.txt` holds the console password's hash, and the setup-AP key and console login are shown once in the dashboard from process memory. A card written directly to a **drive** still carries `domovoi/ap.json` and `domovoi/console.json` — stage 1 reads the first to raise its setup network, and anyone holding the card can read either anyway. |
+| **Satellite media preparation** (builds the code and the first-boot scripts a Pi will run as root) | Dashboard: the whole `/api/satellites/media/*` router. Reads (`/status`, `/targets`, `/jobs`) take an admin **read** — `/jobs` lists the ids that name a build, and `/targets` enumerates the drives plugged into this server. The two reads that hand out a secret, `/jobs/{id}/credentials` (the setup network's key and the console login) and `/jobs/{id}/download` (whose `claim.json` a program on this PC can trade for that key), are **Bearer-only** since security review round 7 (R7-ROUTE-2): the cookie reaches every port of the server's host, so it alone is `403`. Writes (`/prepare`, `/cancel`, `/cache/refresh`) stay Bearer-only. | Pre-setup grace. The **downloadable zip carries no plaintext passwords**: `userconf.txt` holds the console password's hash, and the setup-AP key and console login are shown once in the dashboard from process memory. A card written directly to a **drive** still carries `domovoi/ap.json` and `domovoi/console.json` — stage 1 reads the first to raise its setup network, and anyone holding the card can read either anyway. |
 | **Device token** (the household credential) | Core: `GET /v1/admin/device-token` (Bearer-only since 2026-10-14), `POST /v1/admin/device-token` (set a chosen one), `POST /v1/admin/device-token/rotate`. Dashboard: the same three at `/api/auth/device-token[/rotate]`. | **Fails closed** — 501 until setup (and the token is rotated when setup completes). Reading, setting and rotating are all Bearer-only: the dashboard cookie alone reads nothing here (it reaches every port of the host — see [Staying signed in across a reload](#staying-signed-in-across-a-reload)). |
 | **Satellite approval and rejection** (binds a parked device to a room for good, or drops its request) | Core: `POST /v1/admin/satellites/approvals/{room_id}/approve`, `/reject`. Dashboard: `POST /api/satellites/approvals/{room_id}/approve`, `/reject`. The list of parked requests is an admin **read** (Bearer or cookie). | **Fails closed** — 501 until setup (2026-10-08, REV-32). With strict pairing the default, a satellite that connects to an unclaimed core parks; before this, any LAN host could park a device of its own there and approve it with no credential, and that pairing outlived the setup. Finish first-run setup, then approve. |
 | **Satellite support sessions** (an admin's shell on one satellite, as its service account; see [Support sessions](#support-sessions-an-admins-shell-on-one-satellite)) | Core: `POST /v1/admin/satellites/{id}/support/open` and `/support/allow` (security tier, a password sign-in within 5 minutes, and for open the password typed again), `/support/disallow` (admin), `POST /v1/admin/support-sessions/{id}/end` (device tier), the audit list and transcripts `GET /v1/admin/support-sessions[/{id}/transcript]` (security-tier reads, Bearer only), `DELETE` (security tier). Dashboard: the same under `/api/satellites/{id}/support/*` and `/api/support-sessions/*`. | **Fails closed** — 501 until setup. A session minted from a phone grant never opens one. |
@@ -1920,11 +2017,19 @@ nothing about the session moves — only when all of these hold:
 * it carries `X-Requested-With`;
 * it is **same-origin**: `Origin` is exactly the scheme, host and port the
   request was sent to (its `Host`); a request with no `Origin` must carry
-  `Sec-Fetch-Site: same-origin`, and one with neither is refused.
+  `Sec-Fetch-Site: same-origin`, and one with neither is refused;
+* it carries the session's **resume key** (`X-Domovoi-Resume-Key`, 1.5.0,
+  V092): a second 256-bit secret the sign-in minted and returned in its
+  answer only. The dashboard keeps it in its own `localStorage`, which a
+  browser scopes to the exact origin, port included; the row keeps only
+  its sha256. A key from another session, or none, is refused. A session
+  signed in before 1.5.0 has no key and never resumes: its owner signs in
+  once more.
 
 The page puts the token back into memory and nowhere else — never
-`localStorage` or `sessionStorage` — and the cookie stays `HttpOnly;
-SameSite=Strict`. A refusal changes nothing about the session.
+`localStorage` or `sessionStorage` (the resume key is there; alone it
+unlocks nothing) — and the cookie stays `HttpOnly; SameSite=Strict`. A
+refusal changes nothing about the session.
 
 **Why this is not a CSRF hole.** A page on another site cannot use it:
 `SameSite=Strict` keeps the browser from attaching the cookie to its
@@ -1971,13 +2076,14 @@ satellite logs, the session list — while the session lives. Those reads
 move nothing: the cookie can not keep a session alive. It can **not**
 read the
 security tier: the household token and the command recordings answer
-the Bearer only, so a view-only tab says "sign in again" there. And —
-**inside the reload window only** — it can call `POST /api/auth/resume`
-itself, forging the `Origin` and `X-Requested-With` headers a browser
-would not let a page forge, and get that session's Bearer. Outside the
-window the cookie is never a Bearer. Setting the window to 0 removes
-that path entirely; not running services you don't trust on the Domovoi
-server removes the rest. An expired session's cookie, or one past the
+the Bearer only, so a view-only tab says "sign in again" there. And it
+can **not** trade the cookie for the Bearer: until 1.5.0 it could, inside
+the reload window, by calling `POST /api/auth/resume` itself with forged
+`Origin` and `X-Requested-With` headers (security review R7F-ROUTES-1).
+Now the resume also needs the resume key, which lives only in the
+dashboard origin's page storage and is never sent to another port. So
+the cookie is never a Bearer. Not running services you don't trust on
+the Domovoi server removes the rest. An expired session's cookie, or one past the
 90-day cap, renders nothing at all.
 
 **What it costs, said plainly.** Inside the window, anyone at the unlocked
@@ -2430,7 +2536,7 @@ All of it on hardware you own. Locations, verified against the code:
 | **Postgres: photos and videos** (V078 `media_items`, `media_frames`, `media_segments`, `media_summaries`, `media_faces`, `face_groups`, `face_denylist`, 1.5.0) | What Domovoi works out about the photos and videos in Pictures and Videos, once an admin turns it on: per file its path, size, a fingerprint, the date taken, a caption, tags, text found, a video's transcript with times and summary; with faces on, each face's box and 128-number embedding and the groups and names; with places on, a photo's GPS position and town. `face_denylist` holds anonymous patterns of people who asked to be forgotten and is kept when faces are turned off. See [Photos and videos](#photos-and-videos-understanding-the-library). |
 | **`domovoi/.env` in the repo checkout** | Settings changed from the dashboard's Settings page, persisted as plain text — **including secrets** (e.g. `ACOUSTID_API_KEY`, which the dashboard writes and never reads back: Settings → Advanced shows an admin only whether one is set). Protect it like `~/.domovoi/plugins/`. No value written there may hold a newline or another control character (the configuration page refuses it, and the writer refuses it for every key): the core reads a quoted newline as part of the value, but a line-based reader would see a second setting, which a value could smuggle past the core. The update unit (root) reads it through the checkout's own reader, as the core does. |
 | **Postgres: guests** (V023 `guests_seen`, `guest_bans`, `room_queue_items.guest_*`, 2026-10-10) | `guests_seen`: one row per (self-asserted browser id, source address) that a GUEST (no household credential) changed the music from — the id, the address, the user agent, the room, the last action, first and last seen. Written by the core each time it lets a guest act; at most 10 rows per address (newest kept), and a row not seen for 30 days is deleted by the core's hourly `guests_seen_pruner` worker. `guest_bans`: the admin's bans (an id and/or an address, an optional note), kept until lifted. `room_queue_items.guest_device_id` / `guest_source`: which guest queued an entry, gone with the entry's provenance row. All three are read only by an admin (`GET /api/music/guests`, `/api/music/guest-bans`, the admin's queue read); a guest never sees them. No transcript, no recording. |
-| **Postgres: satellite health** (V022 `satellite_health`, `satellite_outages`, 2026-10-09) | One row per health sample a satellite sends (about one a minute: its memory, fds, CPU, temperature and throttle flags, uptime, mic frames/s, queue depths, link rate and SSID, NetworkManager state, whether its gateway and this core answered; a spare laptop or phone may add its battery level and charging state and whether its mic is blocked), pruned to 24 h per room; and the last 20 outage reports per room (what the satellite's previous process life wrote down before it died: its last sample, the failed connects it saw, the self-check actions it took, why it exited). Numbers and short strings — never a transcript, a recording or a person. Household data on the device-read tier (`GET /v1/admin/satellite/{room}/health`): a paired device learns the room's SSID, uptime, whether a turn or call is open right now, and whether anyone has been reconnecting it, nothing more. The Open `/v1/admin/snapshot` carries only when the latest sample and report arrived, never their content. Written only from a session whose `hello` matched the room's pairing token. |
+| **Postgres: satellite health** (V022 `satellite_health`, `satellite_outages`, 2026-10-09) | One row per health sample a satellite sends (about one a minute: its memory, fds, CPU, temperature and throttle flags, uptime, mic frames/s, queue depths, link rate and SSID, NetworkManager state, whether its gateway and this core answered; a spare laptop or phone may add its battery level and charging state and whether its mic is blocked), pruned to 24 h per room; and the last 20 outage reports per room (what the satellite's previous process life wrote down before it died: its last sample, the failed connects it saw, the self-check actions it took, why it exited). Numbers and short strings — never a transcript, a recording or a person. Household data on the device-read tier (`GET /v1/admin/satellite/{room}/health`): a paired device learns the room's SSID, uptime, whether a turn or call is open right now, and whether anyone has been reconnecting it, nothing more. The `/v1/admin/snapshot` (device read since security review round 7) carries only when the latest sample and report arrived, never their content. Written only from a session whose `hello` matched the room's pairing token. |
 | **Postgres: phone room batteries** (V040 `room_battery`, `room_battery_warnings`, `satellites.battery_say` / `battery_notify` / `quiet_mode` / `quiet_start` / `quiet_end`, 2026-10-25) | Every room's quiet-hours choice (the house's, its own times, or off); each phone room's last battery report (level, charging, on its charger, when), one row per low-battery warning (the room, 20 or 10, the level, whether the room said it, when it opened and when charging closed it) and the room's two switches. Numbers only. Household data on the device-read tier (the room list, `GET /api/satellites/battery-warnings`, the `room_battery` socket channel): a paired device learns whether a phone room is on its charger. **Kept:** the last report and the switches until removed by hand; a warning 30 days after charging closed it. |
 | **`~/.domovoi/satellite-logs/` on the server** (`satellite_logs_dir`, 2026-10-09) | The log lines each satellite pushes (`log_push`): what it spooled while it was disconnected and the last 30 s of its ring every 30 s, one file per room (`<room>.log`, 1 MB plus one `.log.1` rotation; a room id that is not plain letters, digits, `.`, `_`, `-` — or a Windows device name — gets a hash of the full id in its file name, so the name never leaves the directory and two rooms never share a file), each line prefixed with the server's receive time, and written only from the room's own token-authenticated session. **The same content as the Pi's ring** — a `heard: <transcript>` line for every utterance and the text of every reply and announcement — so it is served only through the admin-read logs route, like the live ring, and nothing else reads the directory. Lines older than "Keep voice history" are removed with the rest of the voice history every day, and "Delete all voice history" removes every line written until then. Delete a room's file to forget it. |
 | **`~/.domovoi/` on each Pi** | `config.toml`, synced sound clips, synced wake models, small state sidecars (`voice`, `wake`, last-synced version, and the `pairing_token` WS-auth secret — mode 0600), a tarball backup of the previous satellite code kept for upgrade rollback, and since 2026-10-09 two small diagnostic files: `last-health.json` (the satellite's last health sample, the failed connects it saw while disconnected, the self-check actions it took and why it exited — written every 10 minutes and before anything it does to itself; carried to the core in its next `hello` and deleted once acknowledged) `log-spool.txt` (a 256 KB ring file of the log lines written while disconnected — transcripts included, as in the ring — pushed to the core on reconnect and cleared), and `self-restarts.json` (when the client last exited or rebooted itself for a self-check, and why: the restart budget, at most 3 an hour). Both stay on the SD card only while the unit is away from its core. |
@@ -2460,7 +2566,7 @@ home-server chat is kept until it is deleted (see [Data at rest](#data-at-rest))
 | **What voice history is** | Every routed turn — what was said and what Domovoi answered (`conversation_log`: the Conversations and Sessions tabs read it) and its routing record with the transcript (`intents_log`; the dashboard's `[ui]` actions are rows there too, and so is the fast lane's own hearing, inside `timings`) — plus each room's short-term conversation (`sessions.context`: the last exchanges, the last answer for "say that again", what a turn parked waiting for a "yes") and the satellites' logs kept on the server (`~/.domovoi/satellite-logs/`, a `heard:` line for every utterance and the text of every reply). A turn said into the app's chat mic is one of these too (room `phone-<device id>`). |
 | **How long** | **Keep voice history**: 30 days, **90 days (the default)**, 1 year, or forever. Once a day the core deletes everything older: both logs' rows, a session idle that long, the older exchanges of a room that is still talking, and the older lines of the satellites' logs. Saving a shorter setting does it at once (Settings → Privacy → Keep voice history asks first). Forever deletes nothing on its own. The setting is `VOICE_HISTORY_KEEP` (`30`, `90`, `365`, `forever`); a value written in `.env` by hand rounds **up** to the next choice, never down (45 keeps 90 days; 0 or more than a year keeps everything), and anything unreadable (`6 months`, `2y`, a typo) deletes nothing: it reads as forever until it is fixed, and the log says so once. **The first run after the update that brings this deletes everything older than 90 days** unless `VOICE_HISTORY_KEEP` says otherwise. A run is skipped, with a warning in the log, when the server's clock looks wrong: earlier than the newest turn, or so far ahead that every turn would go; so a house that has said nothing for longer than the setting keeps its last turns until somebody speaks again. |
 | **Deleting it all** | Settings → Household → People → Voice history → **Delete all voice history** (an admin), after a confirmation that names what goes and what stays. Everything said until that moment goes, everywhere: the rows of both logs, every room's short-term conversation and the satellites' logs. It runs on the server as a job (`voice_history_jobs`), in the same small batches as the daily run; the page shows its progress, a restart in the middle finishes it at the next start, and a failure is retried within the hour. Something said after the press stays. |
-| **Forgetting one person** | "Forget me" in the person's own voice, answered **yes** to "Say yes to delete everything you've said" (the very next turn, within a minute, in the same room or on the same phone, and not in somebody else's recognized voice; anything else deletes nothing), or People → a person → **forget person** (an admin), deletes **what they said**: every turn voice identification attributed to them as the **speaker** (the turn's `person_id`), with Domovoi's answers, and the short-term conversation of each session they spoke in (those entries name no speaker, so the whole of it goes); then the person, their voice samples, memories, favorites and preferences — one transaction. **A turn in which somebody else said their name is not theirs and stays**: it carries the other speaker's id, or none, and the text is never searched. A voice that only *claimed* their name loses only the samples it added and deletes no turns (S1 above); what that voice said while it was recognized as them stays filed under them, and goes with their own "forget me". The "forget me" and the question are theirs and go with the rest; the "yes" is written with nobody's id on it and goes when the setting's window passes. The tool router never offers the forget command on talk about forgetting something else ("forget about it", "forget that"). |
+| **Forgetting one person** | "Forget me" in the person's own voice (said to a room or the app's chat mic; never typed), answered **yes** to "Say yes to delete everything you've said" (the very next turn, within a minute, in the same room or on the same phone, and not in somebody else's recognized voice; anything else deletes nothing), or People → a person → **forget person** (an admin), deletes **what they said**: every turn voice identification attributed to them as the **speaker** (the turn's `person_id`), with Domovoi's answers, and the short-term conversation of each session they spoke in (those entries name no speaker, so the whole of it goes); then the person, their voice samples, memories, favorites and preferences — one transaction. **A turn in which somebody else said their name is not theirs and stays**: it carries the other speaker's id, or none, and the text is never searched. A voice that only *claimed* their name loses only the samples it added and deletes no turns (S1 above); what that voice said while it was recognized as them stays filed under them, and goes with their own "forget me". The "forget me" and the question are theirs and go with the rest; the "yes" is written with nobody's id on it and goes when the setting's window passes. The tool router never offers the forget command on talk about forgetting something else ("forget about it", "forget that"). |
 | **Who can read it** | Unchanged (the 2026-10-16 delta review left this tier as it is): any **paired device** — one holding the household token (a header, or `?device_token=`), or an admin's session (the Bearer, or the dashboard's cookie) — reads a room's Conversations and Sessions (`GET /api/satellites/{room}/conversations`, `/sessions`) and a person's (`GET /api/people/{id}/conversations`, `/sessions`); anything else on the LAN gets `401`. Before first-run setup everything is open to the LAN, as everywhere. `GET /api/voice-history` — the setting, how many turns are kept and since when, the last cleanup and delete, never a word — is the same tier. Changing the setting and deleting it all are an admin's (Bearer; `501` before setup); forgetting a person from the dashboard is an admin's (Bearer; the pre-setup grace kept, like every person and profile delete). |
 | **What stays** | Memories already extracted from conversations (their own table; delete one on the person's Memory tab), voice samples, voice notes, timers and their 7-day history, the music played ("Recently played", its own 90-day setting; the listening history, its own setting, below), chat threads (a chat-mic turn is also a message in its thread, kept until the thread is deleted; forgetting the speaker clears its speaker mark), the opt-in command recordings (14 days at most), the names a person taught for an artist, and people themselves. |
 | **What other features keep or lose** | **Memories**: the extractor reads only the turns since its last pass, for people heard in the last week, so the memories it made stay and nothing new is missed at 30 days or more. **"Recently played"**: its own table and setting, unaffected. **The routing eval** (`scripts/eval_routing.py`): its own fixed corpus, unaffected; looking through `intents_log` by hand for misroutes reaches back only as far as the setting. **Voice ID's room learning ("drift")**: counts confident matches in memory and keeps samples, not turns, unaffected. The latency summary reads the last week's timings, unaffected. In a room idle longer than the setting, "say that again" and "play that again" start fresh (the session went). A room's "last heard" comes from the satellites' health rows and `people.last_seen_at`, not from turns. |
@@ -2507,10 +2613,10 @@ had; a registration that names the same person, or none, touches nothing):
 |---|---|---|
 | A guest (no household credential) | anything | `401` — the route is device tier |
 | A shared screen (`devices.shared_screen`) | claim anyone, even with an admin | `409` — a shared screen is nobody's; marking a device shared drops its person |
-| The device itself, claimed by nobody | claim a person **nobody** has claimed | allowed; the answer carries its **claim key**, once |
+| The device itself, claimed by nobody | claim a person **nobody** has claimed | allowed; the answer carries its **claim key**, once. A device that holds a device key proves itself with it: named by its id alone it is "another device" (next rows), and a registration naming an owner for it without its key changes nothing (round 7 final R7F-CLAIMS-1: otherwise anyone with the household token could claim a nobody's device, so its private chats became that person's, then release it). The same holds for a keyless device that is nobody's and owns private chats (a 1.4.x device's, V086): its first device key, or an admin, comes first, and the chats become the person's when that claim lands |
 | The device itself, claimed | claim the same person again, let go, or switch to a person nobody has claimed | allowed **with its claim key** (`X-Domovoi-Claim-Key`); a new key on a claim, none after letting go. Without the key: `403` |
-| The device itself, claimed before keys (V035, or set by an admin) | say "this is me" again for the same person | allowed, and it gets a key; letting go or switching first: `403`, "say this is me again" |
-| The device itself | claim a person **another device already has** | `403` — an admin's yes (the dashboard opens the sign-in prompt and sends it again); so a person's second phone takes an admin once |
+| The device itself, claimed before keys (V035, or set by an admin) | say "this is me" again for the same person | allowed **only with the row's device key** (1.5.0, R7-CHAT-1), and it gets a key; named by its id alone: `403 claim_needs_approval` (its first device key needs a yes, below); letting go or switching first: `403`, "say this is me again" |
+| The device itself | claim a person **another device already has** | `403 claimed_elsewhere` — one of that person's devices says yes (claim approval, below), or an admin |
 | Any device | change **another** device's person (claim or release) | `403` — an admin's |
 | An admin (Bearer) | set or clear any device's person (Settings → Phones & browsers → Known devices) | allowed, except on a shared screen; the device's claim key is wiped (it says "this is me" again to act as the person) |
 | Anyone on the LAN, **before first-run setup** | set or clear any device's person | allowed — before setup everyone is the admin, as on every surface that keeps the pre-setup grace |
@@ -2545,6 +2651,92 @@ before. And a person's own music-mix sliders (`PUT
 their history: from a device claimed as that person, the request carries
 `X-Domovoi-Claim-Key`; without a matching key it is refused `403`
 `{"detail", "code": "claim_key_required"}`. An admin skips the check.
+
+**Claim approval (1.5.0).** A second phone or browser of someone who
+already has one asks that person's devices instead of an admin
+(`web/backend/api/claim_requests.py`). The asker must BE the device in the
+path, proven by its own **device key** (a keyless app from before 1.5.0,
+or a caller that doesn't present the key, gets the admin route), may not
+be a shared screen, asks at most 3 times in 10 minutes, and has one ask
+waiting per person. An **approver** is a device linked to that person and
+proven by ITS device key (never the asker, never a shared screen), or an
+admin; the first answer wins (one conditional update), a "no" blocks the
+pair for an hour, a request lives 5 minutes and an approved one is
+collected within 10. The asker's first read after the yes links it and
+mints its claim key through the claim route's own write, returned once,
+to the asker alone (anyone else reading the request gets 404). Every
+route is device tier, so a LAN stranger sees nothing; the realtime events
+carry ids only (`claim_request`, `claim_request_answered`,
+`device_owner_changed`), and names reach only proven approvers and admins
+through their reads. Every approval is recorded (who, when) and shown on
+People → the person → Devices to the person's own devices and admins,
+where an admin can remove any device; the approval card names the asking
+device and its kind, and both screens show a four-digit code to compare.
+**The weakest case, accepted:** a person linked only on a browser that
+others in the house use and that isn't marked shared: whoever is at it can
+approve. That browser already shows the person's private chats there, so
+approving a second device reaches nothing more than it could; mark it a
+shared screen, or unlink it, to close that. Replacing another device's key
+is never theirs to approve (below).
+
+**First device keys (R7-CHAT-1).** A device id is self-asserted, so the
+household token alone no longer mints a row's FIRST device key when the
+row already has a person or owns chats (migrated 1.4.x chats included, even
+when the registration is what inserts the row): someone who knew the id
+would otherwise take that device's private chats and everything that
+follows its person. Such a row gets its key only with its claim key (a
+1.4.x phone kept it), from a registration carrying a live admin Bearer (never
+the pre-setup grace), or after a yes from one
+of that person's keyed devices or an admin (the `device_key` ask: the key
+is handed to the asker at the ask, inactive, and becomes the row's on the
+yes). Until then the device works as a keyless household caller: shared
+chats only, its private chats hidden. A row whose person has no keyed
+device anywhere, or that has no person, is an admin's to confirm. A device
+that lost its key recovers the same way under the same id (a yes replaces
+exactly the key it lost); the server never takes a re-registration under a
+new id as proof the old id's chats are abandoned, and only an admin's
+"move them to it" (audited, `device_moves`, security tier) re-points them.
+A fresh id with no person and no chats still gets its key at once.
+**Every device-key yes needs the typed code** (owner decision
+2026-11-30, closing the R7-CHAT-1 residual): since an id can be named by
+anyone with the household token, whoever asks first under a 1.4.x phone's
+id holds its first-key request. The approval card therefore never shows
+the code of a `device_key` ask, a first key or a replacement: the approver
+types the four digits the asking device shows, so a yes reaches only the
+device in their hand. A missing or wrong code is refused and counted; the
+fifth closes the request. **Replacing a key is an admin's** (review of
+1.5.0's claim approval, finding 1; round 7 final R7F-CLAIMS-2, owner
+decision 2026-11-30): an ask that would REPLACE a row's key says so on the
+card ("Yes signs out the device called … that uses this key now"), only an
+admin with a live Bearer may say yes to it (one of the person's own
+devices could otherwise ask under the other device's id, read the code
+from its own ask, and approve it), and the device holding the key is told
+(an id-only event) and may say no. A key never presented since the update
+counts as in use, not idle. An answer never counts the pre-setup window as
+an admin. **What this still allows:** an approver who types the code of
+an ask that isn't theirs, which needs that device's screen in front of
+them.
+
+**A private chat is the device's AND the person's (owner decision,
+1.5.0).** A private chat belongs to the device and the person it was made
+under (`chat_threads.owner_person_id`, V090). Unclaimed ("This is not me"),
+or claimed by someone else, the device sees shared chats only; claimed
+again by the same person, they come back. A device that was nobody's
+keeps the chats it made meanwhile when it takes a person: they become that
+person's, so a first "this is me" hides nothing. Nothing is deleted, the
+device id and key never change, and admins see every chat as before. A
+phone's photo deliveries follow the same rule. The unclaim answer says
+`refresh: "full"` and every open screen of that device reloads. A change
+of whose a device is (not its first claim) also ends an admin sign-in on
+it (owner decision 2026-11-30): its phone admin grant and the sessions it
+minted are revoked, and so is the admin session the device presents when
+it makes the change itself; its tabs drop their admin token on the
+`device_owner_changed` event. Every admin session is bound to the phone or
+browser it was signed in on (V090), so the server revokes all of that
+device's sessions, a closed tab's cookie included. Sessions from before
+V090 name no device and end once at the upgrade (every admin signs in
+again); a sign-in that names no device at all (a script) is unbound, and
+only a password change ends it.
 
 **What this still allows.** Claiming a person **nobody has claimed** stays
 easy on purpose (owner decision 2026-11-12: "this is me" should just work).
@@ -2704,13 +2896,15 @@ migration V021 (`track_lyrics`, the `track_lyrics_shown` view,
 Domovoi keeps what it learns about your music (names, genres, years,
 song recognition's answers) in its database and never writes it into the
 files. Since 1.3.0 (V058) there are two exceptions, both admin-only and
-both reversible:
+both reversible, and since 1.5.0 a one-off repair (names put back into
+files the cover check lists):
 
 | | |
 |---|---|
 | **Cover art written into a file** | Only with "Cover art from the Cover Art Archive" on (its default follows the internet answer: on for **Yes** and **Sometimes**, off for **No** and while unanswered; a hand-set value wins), and only for a song whose identity is confirmed: song recognition's match that passed its name and length checks, a "Needs review" choice an admin applied, or the MusicBrainz id the file itself carries. The album's front cover from coverartarchive.org becomes the file's front cover, in MP3 (ID3v2.3/2.4 `APIC`) and FLAC (`PICTURE`) files only; under "Replace existing art" (the default) it replaces the front-cover pictures the file has, under "Only add missing art" only a file with no picture and no cover image in its folder gets one. Nothing else in the file changes: the other tags and pictures are kept byte for byte and the audio is copied unchanged (`domovoi/cover_art_writer.py`). A file is written only when every byte of its tag reads one way only: four-character frame ids (an old tagger's `TCP` padded with a NUL or `COM ` inside a v2.3 tag is not one), every frame inside the tag, nothing but zero bytes after the last one, a tag size with no high bit, and for ID3v2.4 one reading of the frame sizes (syncsafe; plain integers only when a size byte proves syncsafe wrong; a tag both readings walk differently is skipped). Anything else is skipped and the file left byte for byte as it was. Before 1.5.0 the writer kept only the frames in front of such an id and the rest of the tag was lost (R7-MEDIA2-3); [Troubleshooting](TROUBLESHOOTING.md#song-names-missing-from-files-domovoi-added-a-cover-to) has the read-only check for files written before then. Folder images (cover.jpg and the like) are never touched. M4A, Ogg, Opus, WMA and other files are not written: the cover is kept in Domovoi's cover folder and shown from there. |
 | **How a write is made safe** | A new copy is written beside the file (same folder), read back (it must parse, keep the length and hold the new cover, its audio must hash the same as the original's, and its tag must hold every frame of the original but the replaced covers, ids, flags and bytes alike), the original is checked not to have changed since it was read, and only then does the copy replace it in one rename. The file is read once more in place, and should its frames differ, the original tag is put back. Any failure leaves the file exactly as it was and records why. A write that raises an error nobody planned for is recorded as not written and tried again after 7 days, so one file never holds up the rest. A folder or file Domovoi may not write is skipped with a note. A file whose cover is already the same picture is not rewritten. |
 | **Undo** | Before the FIRST write to a file, the pictures it is about to lose (their bytes, type and description) are saved in `~/.domovoi/cover_art/originals/` on the server, never in the music folder, and that first copy is kept across later writes. Since 1.5.0 the file's whole original tag is kept beside it (`<snapshot>.tag`). Music → Tools → Cover art → **Undo** puts that whole original tag back when the file's tag is still exactly what Domovoi wrote; otherwise (someone edited the tag since, or the write was before 1.5.0) it takes Domovoi's picture out and puts the saved ones back (a file that had none just loses the added picture). Either way it goes the same safe way, and Domovoi leaves that song alone afterwards. A pre-1.5.0 snapshot holds only the pictures, so it can't bring back other frames. |
+| **Names put back (a one-off repair, 1.5.0)** | Only from the list of Music → Tools → Cover art → **Check files**, only into the MP3 files an admin ticks there, behind one confirmation that lists every name per file: the library's title, artist and album that the file's tag lacks, as new `TIT2` / `TPE1` / `TALB` frames appended after the tag's other frames. A frame already there (even empty) is never replaced, nothing else is written (no year, genre or ids), and it goes the same safe way as a cover (strict tag walk or skip, verified copy, one rename, read back in place, previous tag put back on any difference). The tag as it was is kept in `~/.domovoi/cover_art/originals/` (`<track>-<hash>.names.tag`); **Undo** per file or per run puts it back when nobody changed the tag since, else takes out only the added frames. Some of these names may never have been in the file's tag (the library also names songs from the file name and from song recognition); the confirmation says so. There is no setting that writes names into files in general (`domovoi/cover_art_names.py`). |
 | **What the archive receives** | The album's MusicBrainz release (or release group) id in the request path, and the client's User-Agent; for a song whose album isn't known yet, its recording id first goes to musicbrainz.org. Through the outbound gate (`domovoi.net_safety` on an `egress` client: every redirect hop checked, at most 2 MiB read; only a JPEG or PNG that decodes whole through `domovoi.image_safety`, 100 to 4000 pixels a side, is kept). |
 | **The duplicates trash** | Music → Tools → Duplicates → **Move N other copies to trash** moves files into `.domovoi-trash/` inside your music folder (a rename on the same drive), never deletes them; the kept copy takes over their playlist places, favourite and listening history, and their library rows go. Tools → Trash → **Restore** moves a file back (refused when something now has its name). The indexer, the playlist import and the rooms' music players never look inside the trash; empty it with a file manager. |
 | **Playlists from files** | `.m3u`/`.m3u8` files in the music folder and the songs' own `PLAYLIST` tags are read (never written) and kept as read-only Domovoi playlists; a household playlist of the same name is never touched (the imported one is called "<name> (from files)"). |
@@ -2839,14 +3033,33 @@ it as the `domovoi-device-key` cookie, **HttpOnly** (no page script reads
 it) and **SameSite=Strict** (a page on another site can't make the browser
 present it); the apps keep it in their secure storage (Android Keystore,
 iPhone Keychain) and send `X-Domovoi-Device-Key`. A row that has a key is
-never given another: a client that lost its key (cleared storage, a
-reinstall) starts over under a new device id, and its old private chats
-stay, for the admins. A row that holds a claim ("this is me", with its
-claim key) is given its first device key only on a registration that also
-presents that claim key (`X-Domovoi-Claim-Key`): someone who merely knows
-a 1.4.x phone's id can't take its migrated chats or its claim (pre-merge
-review M1). A row with no claim still gets its key on first use; that
-window closes as each device's updated app or browser registers. Unlike
+never given another from the household token: a client that lost its key
+(cleared storage, a reinstall) is answered `device_key_ok: false` with how
+to get a new one under the SAME id (one of its person's devices or an
+admin says yes), so its private chats stay its own; it never starts over
+by itself. A row that has a person or owns chats is given its first device
+key only with its claim key (`X-Domovoi-Claim-Key`), from an admin, or
+after such a yes ("First device keys (R7-CHAT-1)" above): someone who
+merely knows a 1.4.x phone's id can't take its migrated chats or its claim
+(pre-merge review M1, round 7 R7-CHAT-1). A fresh id with no person and no
+chats gets its key on first use. Only "Start fresh on this phone"
+(warned first) or forgetting the server starts a phone app over under a
+new id; a reinstall is a new start. Every registration sends the claim key
+the app holds (`X-Domovoi-Claim-Key`). "This is not me" on a phone warns
+first, then clears everything the phone held for the person behind a
+blocking screen before anything is shown again; the phone keeps its device
+id and key. The same blocking refresh runs when the change comes from
+elsewhere (an admin's change seen at registration or in the house's
+`device_owner_changed` event, a shared-screen mark) and for "Start fresh".
+Any change of whose the phone is, except a first claim on a phone that was
+nobody's, also ends admin on the phone, the kept day grant included. Every
+way a person at the phone moves it away from its person ("not me", "it's
+someone else's instead", another person or nobody in Settings, "this is
+me" on someone else's phone) is warned the same way; a first claim is not.
+Chats kept only on the phone (the on-device assistant's) belong to the
+phone: when there are any, the warning also asks whether to keep them or
+delete them for good (Cancel calls the change off). Nothing deletes them on
+its own, and a change an admin makes leaves them as they are. Unlike
 the shared-screen flag or the device id, the key **is** a boundary between
 the house's devices.
 
@@ -2855,7 +3068,8 @@ both the web and the core use it):
 
 | Viewer ↓ / chat → | Private, mine | Private, another device's | Shared | Admin-only |
 |---|---|---|---|---|
-| The device that started it | everything | 404 | everything | 404 |
+| The device that started it, while it is still the person it was made under (V090) | everything | 404 | everything | 404 |
+| The same device after "This is not me", or claimed by someone else | 404 (back when that person claims it again) | 404 | read and write (no share, no delete: 403) | 404 |
 | Another paired device, or one with no key | 404 | 404 | read and write (no share, no delete: 403) | 404 |
 | A shared screen | never owns one | 404 | read and write | 404 |
 | An admin (Bearer, or the cookie on reads) | as owner | read, share, delete; **never write** | everything | read, share, delete |
@@ -3371,7 +3585,18 @@ happen:
   permission card first, with the exact words and their destination, and
   nothing is sent until **Allow once** or **Allow in this chat**. The
   household's **Always allow internet** (`LOOKUP_ALWAYS_ALLOW`, off by
-  default; admin, security tier to change) skips the card. Internet
+  default; admin, security tier to change) skips the card. Two limits on
+  what "Allow in this chat" and "Always allow internet" cover for a
+  lookup the *model* proposes: a page it wants to read goes without a card
+  only when that exact address (not just its site) was typed in the chat
+  or allowed on a card, and in a chat holding words from outside the house
+  (a friend house's message or list, news headlines, what's playing, a
+  book's or episode's title, a document read out, the calendar, a
+  plugin's reply, or an answer written from a page or search results)
+  every lookup the model proposes shows its card. So in a chat with
+  "Allow in this chat" on, the model's own lookups after its first
+  answer from the web ask again; a "look up …" the person types still
+  goes without one. Internet
   `never` closes it all: `POST /v1/phone/lookup` answers the standard 409
   for anything but a local-only search.
 * **Where the words go:** the local SearXNG (which forwards them to
@@ -3452,6 +3677,42 @@ device proving itself with its device key (V086). A shared screen is the
 household's, never a member's, and can't set it up. The answer is the away
 onion's address and the house's away Noise key; both stay on the phone.
 
+**The setup answer is signed, and checked again at home.** That request
+and its answer cross the home network over plain HTTP, so someone else on
+the network at that moment could otherwise swap the answer (the phone
+would then talk to them from away) or the request (the house would enrol
+their keys as that phone). The answer therefore carries a signature by
+the house's server identity key, the key each app pinned at pairing and
+checks on `/api/health`: over the phone's two keys exactly as the house
+stored them, its device id, the onion, its port, the house's away key,
+the protocol and the time (context `domovoi-away-enroll-v1`, used for
+nothing else; the request may add a nonce of the phone's, which the
+signature then covers too). The app keeps nothing unless the key is its
+pinned one, the signature holds and the keys signed are the ones it made;
+an unsigned answer is refused. A swapped answer fails the signature; a
+swapped request shows keys that aren't the phone's, and the app removes
+that enrolment and tries again. **At home, the status check signs too**
+(`domovoi-away-status-v1`, what the house holds for that phone now, with
+the phone's nonce): the apps ask on every start at home and before
+opening away chat, and a phone whose house holds other keys for it turns
+that enrolment off and sets away chat up again. And **every enrolment and
+every key replacement writes a line** admins see on System → Chat from
+away ("Away chat was turned on for Pixel 8, 21:31", "…set up again"),
+with each phone's last setup time, so a surprise one is seen and removed.
+What's left, accepted for 1.5.0: someone on the home network at setup
+who also intercepts every later status check at home can keep keys of
+their own enrolled for that phone until its first clean check (or an
+admin's Remove). The household token and the device key are bearer
+secrets over plain HTTP, so the same person can already act as that phone
+while on the network; what the signature, the status re-check and the
+admin line close is the step from there to lasting access from the
+internet. To sign, the dashboard's process now reads the house
+identity's private key (`~/.domovoi/server-identity.json`) on each
+enrolment and status call, read-only and never making one; it runs as
+the same account and reads the same folder as the away keys it already
+reads, so no boundary moves. Encrypting the setup itself to a house key the phone already
+trusts is on the list after 1.5.0.
+
 **Who can find the house, and who gets in.** The away onion (`hs-away`)
 uses Tor client authorization with its own key folder: only enrolled
 phones can find it, a friend's key can never reach it, and a phone's key
@@ -3459,7 +3720,15 @@ can never reach friend messaging. As Tor's rules require, the onion isn't
 configured at all until the first phone has enrolled (an onion with no
 authorized clients would be open), and that first change restarts Tor;
 later changes are batched, and the last phone leaving takes the onion
-away with a restart (or stops Tor), never a reload. Tor's authorization only decides who can find
+away with a restart (or stops Tor), never a reload; the torrc without the
+onion is written before the last phone's key is deleted, so a failure in
+between never leaves an onion with no clients configured. A reconcile
+that changed nothing Tor reads doesn't reload it. Tor keeps running when
+the core restarts; the core records what Tor was last given (outside
+Tor's own folder), and on coming back restarts Tor if what's on disk
+differs, so a phone added or removed while the core was down takes
+effect, and a phone is never told its onion is ready before Tor has its
+key. Tor's authorization only decides who can find
 it: every connection then runs a Noise IK handshake against the house's
 away key (never the Friend Houses session key), and the listener refuses
 any phone key that isn't on the **current** list core rewrites on every
@@ -3499,9 +3768,14 @@ before anything reads it.
 **Limits.** Per phone: two connections (a third closes the oldest, even
 when every house slot is taken), four open requests on one, one reply
 being written, 10 messages a minute and 200 an hour, 60 other requests a
-minute, 30 pictures and 20 MB an hour. Across the house: 16 phone
-connections, 60 handshakes a minute and 12 MiB of pictures being received
-at once. A connection that says nothing for two minutes is closed, and so
+minute, 30 pictures and 20 MB an hour, 12 handshakes a minute. Across the
+house: 16 phone connections, 60 handshakes a minute, and past that a
+reserve of 16 a minute for phones that haven't connected in the last
+minute, so one busy phone can't lock a quiet one out. A handshake is
+counted only once the Noise check says which current phone sent it: a
+lost or removed phone, or any key not on the list, is refused without
+using up anything a current phone needs. 12 MiB of pictures may be
+received at once. A connection that says nothing for two minutes is closed, and so
 is one whose request in pieces, or whose picture, isn't finished within
 two minutes. The listener's container is capped at 192 MB of memory.
 
@@ -3634,7 +3908,11 @@ with **every piece of text as `FriendText`**, on every delivery.
 - **One friend can't break an app for the others.** Each (friend, app)
   has a breaker kept in the database: a decoder fault while that friend's
   own request was in flight, a reply that fails the core's re-check, or a
-  plugin handler that raises or runs past 10 seconds weighs 1; three in an
+  plugin handler that raises or runs past 10 seconds (also one that
+  returns but whose own steps held the core longer than that, counted
+  step by step so time something else held the core isn't charged to
+  it) weighs 1; a sequence number above 2^53 is refused unstored and
+  counted as a refusal; three in an
   hour pause that friend's mail to that app for an hour, doubling up to a
   day; 150 refusals of malformed mail in an hour pause it for an hour (the
   two houses may run different versions). A mail that faults twice is
@@ -3846,7 +4124,17 @@ message back and sends it only on "yes", within two minutes. Neither a
 friend's message nor a friend's name goes to the chat model: the session's
 history keeps a stand-in ("I read 2 friend house messages aloud"), and
 "double check that" declines a reply that was read out from a friend house
-or a shared list.
+or a shared list. The same holds in a chat on the phone or the dashboard
+(the chat mic, a typed "read my messages", away chat): the reply's row
+shows the person the words, and is marked as words from outside the house,
+so the chat model's history (and a chat's title) gets the stand-in, or
+"[a message from outside the house was read out]", never the words. News
+headlines, what's playing (a song's tags, a station's title), a book's or
+episode's title, a document read out, the calendar's events and a
+plugin's reply are kept from the chat model the same way.
+In a chat that holds such a row, a page read or a lookup the chat model
+proposes always shows its permission card first, even for a site already
+allowed.
 
 **Shared lists.** An admin can share a household list with a friend house.
 Anyone in the household (the household token or an admin) can then use
@@ -3886,17 +4174,35 @@ admin reviews them (docs/CONTAINER_GUARD.md). Migration V024
 
 | | |
 |---|---|
-| **What it detects** | An expected container missing, stopped, crash-looping or unhealthy, and Docker not answering (only where the database isn't in that Docker — below). A compose or plugin container on another registry image of its own repository than its pin: a failure, "recreate it". As tampering: any running Domovoi container — expected right now or not, a one-off `compose run` included — on an image from another repository than its pin or with no registry provenance (compose services and plugins that pin by digest; a disabled plugin's container against its declared repository), a different repository:tag (plugins that pin only a tag; another tag of the same repository from the registry is "outdated", a failure), or a different image ID than the music player image the core built. An unknown running container wearing the compose project's label or the music player prefix. Privileged mode, the host's network or process namespace, or a bind mount of the Docker socket or the host's root (`/`, or the system drive on Windows — not another drive's root) on any container that is Domovoi's, when its declaration allows none of it. The pins are read from the committed compose file (`git show HEAD:…`), so editing the file on disk doesn't move them. |
-| **What it does not detect** | **Anything a root user on the host does.** The guard asks the Docker daemon what is running; root (or anyone in the `docker` group, which is root-equivalent) controls the daemon, the images, the database the incidents live in and the core itself, and can make all of them say whatever it likes. The guard is a tripwire for an unexpected change, not a defence against the host's own administrator. Nor does it see: a different image retagged under a tag a plugin pins by tag only; what happens INSIDE a container that runs the right image (a compromised process, changed files in a volume); a change made and undone between two checks (30 s); containers of plugins that declare none (older Jellyfin, RomM and Kiwix — their Plugins card says "containers not watched"); containers that only look like Domovoi's (`domovoi-…`) but nothing claims, which it lists and never alarms on; a host that doesn't run the compose stack (`CONTAINER_GUARD_COMPOSE`). **Docker or the database being down on a compose install**: the incidents live in the compose Postgres, so nothing can be recorded — Home's "the database isn't answering" row is what shows. The first music player image it sees is trusted (no record exists before it), and so is a new one the installer or the update unit recorded building (root-owned records under `/var/lib`, each naming the exact image ID; taken on at any check, not only at start; an incident already open about it is never closed by a record, only noted), one an admin kept by clearing the tag's own incident while the tag named it, Domovoi's previous build in a room's player still on it from before the baseline moved, and a new one found at start on a host whose update unit's record is missing or unreadable (adopted "unverified", logged and shown on Settings → Health): only root can remove that record, and only someone with Docker access — root-equivalent — can replace the image. The installer's record (`/var/lib/domovoi-provision/mpd-image.json`), like the update unit's (`/var/lib/domovoi-update/mpd-image.json`), vouches for whatever its `docker build` produced, from the checkout's `Dockerfile.mpd` and Docker's build cache: the service user can edit that file before a repair, and anyone in the `docker` group can poison the build cache, and either gets the result vouched for. Both are root-equivalent through the `docker` group, so the guard does not claim to catch them. A plugin container whose resolver keeps raising is checked only for its repository and settings after 30 minutes. |
-| **What freezes** | While a tamper incident is open: plugin install, upgrade and enable; satellite code upgrades and the code and plugin payload channels; satellite media preparation; handing out the Android app (the join page's download, and the admin's fetch and upload); the update pull, switching the update channel, and a restart that would load new code. `423`, naming the incident to a caller who passed the route's own gate; the open satellite channels say only that they are paused. The freeze is in the database, so a restart doesn't lift it; turning the guard off doesn't either. |
+| **What it detects** | An expected container missing, stopped, crash-looping or unhealthy, and Docker not answering (only where the database isn't in that Docker — below). A compose or plugin container on another registry image of its own repository than its pin: a failure, "recreate it". As tampering: any running Domovoi container — expected right now or not, a one-off `compose run` included — on an image from another repository than its pin or with no registry provenance (compose services and plugins that pin by digest; a disabled plugin's container against its declared repository), a different repository:tag (plugins that pin only a tag; another tag of the same repository from the registry is "outdated", a failure), or a different image ID than the music player image the core built. An unknown running container wearing the compose project's label or the music player prefix. Privileged mode, the host's network or process namespace, or a bind mount of the Docker socket or the host's root (`/`, or the system drive on Windows — not another drive's root) on any container that is Domovoi's, when its declaration allows none of it; since 1.5.0 also, as an amber failure (no freeze) in 1.5.0, capabilities added beyond Docker's defaults, host devices, seccomp/AppArmor/system paths `unconfined`, the host's IPC, UTS or user namespace, and bind mounts of `/etc`, `/proc`, `/sys`, `/var/lib/docker` or the folders that hold the Docker socket (docs/CONTAINER_GUARD.md, T3). The pins are read from the committed compose file (`git show HEAD:…`), so editing the file on disk doesn't move them. |
+| **What it does not detect** | **Anything a root user on the host does.** The guard asks the Docker daemon what is running; root (or anyone in the `docker` group, which is root-equivalent) controls the daemon, the images, the database the incidents live in and the core itself, and can make all of them say whatever it likes. The guard is a tripwire for an unexpected change, not a defence against the host's own administrator. Nor does it see: a different image retagged under a tag a plugin pins by tag only; what happens INSIDE a container that runs the right image (a compromised process, changed files in a volume); a change made and undone between two checks (30 s); containers of plugins that declare none (older Jellyfin, RomM and Kiwix — their Plugins card says "containers not watched"); containers that only look like Domovoi's (`domovoi-…`) but nothing claims, which it lists and never alarms on; a host that doesn't run the compose stack (`CONTAINER_GUARD_COMPOSE`). **Docker or the database being down on a compose install**: the incidents live in the compose Postgres, so nothing can be recorded — Home's "the database isn't answering" row is what shows. The first music player image it sees is trusted (no record exists before it), and so is a new one the installer or the update unit recorded building (root-owned records under `/var/lib`, each naming the exact image ID; taken on at any check, not only at start; an incident already open about it is never closed by a record, only noted), one an admin kept by clearing the tag's own incident while the tag named it, Domovoi's previous build in a room's player still on it from before the baseline moved, and a new one found at start on a host whose update unit's record is missing or unreadable (adopted "unverified", logged and shown on Settings → Health): only root can remove that record, and only someone with Docker access — root-equivalent — can replace the image. The installer's record (`/var/lib/domovoi-provision/mpd-image.json`), like the update unit's (`/var/lib/domovoi-update/mpd-image.json`), vouches for whatever its `docker build` produced, from the checkout's `Dockerfile.mpd` and Docker's build cache: the service user can edit that file before a repair, and anyone in the `docker` group can poison the build cache, and either gets the result vouched for. Both are root-equivalent through the `docker` group, so the guard does not claim to catch them. Since 1.5.0 the installer and the update unit build from root's verified copy of the commit and their records say so (`"input": "verified-copy"`); every other adoption (a rollback's rebuild, an image loaded from an offline kit, an "unverified" one) is still taken on but also opens an amber incident, "image to check", until an admin acknowledges it. A plugin container whose resolver keeps raising is checked only for its repository and settings after 30 minutes. |
+| **What freezes** | While a tamper incident is open: plugin install, upgrade and enable; satellite code upgrades and the code and plugin payload channels; satellite media preparation; handing out the Android app (the join page's download, and the admin's fetch and upload); the update pull, switching the update channel, and a restart that would load new code. `423`, naming the incident to a caller who passed the route's own gate; the open satellite channels say only that they are paused. The freeze is in the database, so a restart doesn't lift it; turning the guard off doesn't either. When the database can't be read, the last answer read stays in force, and the open channels served from disk (the satellite code and payload channels, the Android app files, the stick images and kit downloads) refuse until it can be read again (since 1.5.0, security review round 7). |
 | **Who sees what** | Anyone (no credential): only "Something needs an admin's attention." and its colour, over the open `GET /api/containers/summary` — never a container, an image or what failed; a shared screen shows the same. The household tier: what failed in plain words, when, and whether it is acknowledged or cleared (the banner, Home, Settings → Health, Android notifications, the `containers` realtime event). Admins: also the expected and found image references, digests and IDs, settings and exit codes, and who acknowledged or cleared what. |
 | **Who acts** | Acknowledging a failure and clearing a tamper incident are admin mutations (Bearer), recorded with the admin's source address and an optional note. A household device can do neither, nor can the Android app (it holds no admin credential). |
 | **What it stores** | Container names, image references and IDs, exit codes and timestamps — nothing about a person. Resolved incidents are kept 90 days, then pruned; open incidents and cleared findings still accepted are kept until they end. |
 
+**The freeze is not a boundary against the service account.** Everything
+that defines what the guard expects, and the freeze itself, is written or
+read by the core, which runs as the service account: the compose pins
+(read from the checkout's `HEAD`), the music player's prefix and tag and
+the guard's on/off switches (its `.env`), and the rooms, image baselines,
+incidents and the freeze (Postgres, whose password is in that `.env`).
+So code running as that account can turn the guard off, blind it, rewrite
+a baseline, or close an open incident with one SQL statement and so lift
+the freeze; and the account is in the `docker` group, root-equivalent
+anyway. The guard and its freeze catch outside tampering and mistakes (a
+hand-built image, a container someone started with the wrong settings, a
+plugin's container swapped under it) and stop the risky operations while
+an admin looks; "an admin must clear it" holds against everyone except
+code that already runs as the service account or root. A real boundary
+there would need a root-side record and a root-side freeze check before
+root acts (as the music player image's root-owned record is), which
+Domovoi doesn't have for the freeze.
+
 ## The file-cache trim and the Windows ceiling
 
-Two features added on 2026-11-10 cross a privilege line, so here is what
-each one trusts.
+Two features added on 2026-11-10, and Ollama's answers at once (1.5.0),
+cross a privilege line, so here is what each one trusts.
 
 **The file-cache trim** ([LINUX_HOST.md](LINUX_HOST.md#the-file-cache-trim))
 is a new root unit: `domovoi-cache-trim.service`, started every 2 minutes by
@@ -3929,6 +4235,53 @@ its timer.
 - **What it tells the core** is `/var/lib/domovoi-cache-trim/status.json`
   (root's, 0644): the cache size, the limit and the last trim. Numbers only;
   the core checks each field before Health shows it.
+
+**Ollama's answers at once** (1.5.0,
+[LINUX_HOST.md](LINUX_HOST.md#how-many-answers-at-once)) is a root unit
+the core can start: `domovoi-ollama-parallel.service`, started by its path
+unit when the core rewrites one file.
+
+- **What runs as root** is
+  `/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py`, root's copy
+  in a folder only root can write, put there by `provision.sh` and the
+  update unit from the verified copy of the commit, like the trim above;
+  `python3 -I -S`, standard library only, `ProtectSystem=strict` with only
+  `/etc/systemd/system` and its own state folder writable, `ProtectHome`,
+  `NoNewPrivileges`.
+- **What it takes from the core** is one digit. The request
+  (`/var/lib/domovoi-ollama-parallel/request/parallel`, in the one folder
+  the service user may write there) is read never through a link, never
+  from a pipe, at most 16 bytes, and must be exactly `1`-`4` with an
+  optional newline; anything else changes nothing, and the state and the
+  journal say only that it was refused, never what the file held. The
+  paths are fixed in the script; nothing from the request reaches a
+  shell, a path or a command line.
+- **What it can do with it** is fixed: set or remove the one
+  `Environment=OLLAMA_NUM_PARALLEL=` line in Domovoi's own
+  `ollama.service` (a unit without `ExecStart=/usr/local/bin/ollama serve`
+  is refused and left alone), then `daemon-reload` and restart Ollama,
+  only when the text changed. The worst a core gone wrong can do is
+  restart Ollama, and the unit's start limit (6 runs in 10 minutes) caps
+  that.
+- **What it tells the core** is
+  `/var/lib/domovoi-ollama-parallel/applied.json` (root's, 0644): the
+  numbers asked for and applied, whether Ollama restarted, and a fixed
+  error sentence. A refused request leaves `applied` empty.
+- **Turning it off**: `DOMOVOI_MANAGE_OLLAMA_PARALLEL=0` makes the next
+  provision or update run `systemctl disable --now` the path unit, so
+  nothing the core writes restarts Ollama any more.
+
+**The model queue's hold** (`POST /v1/model-slots/hold`,
+`domovoi/model_slots.py`): the web process holds a slot at the house's
+Ollama by keeping one response open. Only the web may: it presents a
+secret the core mints at each boot and writes to
+`~/.domovoi/model-slots-secret.txt` (0600, the service user's), compared
+in constant time. The household device token (every paired phone,
+satellite and browser has it) and an admin Bearer are refused there, so
+no device can tie up the queue. Even so, a voice turn never waits behind
+these holds (the queue counts only the core's own requests for voice),
+voice can't be asked for over the route, and at most 16 holds may be
+open at once.
 
 **The Windows ceiling** ("Domovoi may use up to N GB / N processor cores",
 [WINDOWS_HOST.md](WINDOWS_HOST.md#how-much-of-this-pc-domovoi-may-use)) is a
@@ -4314,7 +4667,7 @@ watch the server's traffic under **No**.
 | **Satellite approval** — a portal-onboarded satellite waits for a human before it is paired | Every first connection from a device presenting a setup code | Type the satellite's six-digit code into the approval card. The dashboard never shows you the code — it is on the device, which is what ties the request on screen to the unit in the room. The server compares it and allows five attempts per room per five minutes. A device that brings a code must bring six digits (or the four that satellites set up before 2026-09-22 were given and still say), or nothing is parked (a request no code could ever approve would only take the name away from the real device). The first device to park holds that room name for three minutes, or until someone approves or rejects it; a different device asking for the same name inside that window is refused as a conflict (`approval_conflict`), and after it the newcomer's request **replaces** the parked one — its token and its own code together, so the code the operator hears from the device in the room is still the only one that approves anything. Being first with an unapprovable request therefore delays onboarding by minutes; it no longer blocks it until someone presses Reject (CORE-22). This is what replaces trust-on-first-use for that path; `SATELLITE_PAIRING_STRICT` still governs tokenless connects. A device set up with the server address left blank never sends its code at all: it checks the approval itself ([Asking every house](#asking-every-house-an-approval-the-device-can-check-140)). |
 | **Version check / pull** — `git fetch`/`pull` against the GitHub repo; for a new release, its signed `DomovoiSetup.manifest.json` and `.sig` from the GitHub release (each at most 64 KiB, github.com and its release-asset hosts only) | The check: once a day and at start when the internet answer is **Yes** and **Check for updates by itself** is ticked (the default), else only when someone presses **Check for updates**. The pull: only when an admin presses **Update Domovoi** | Untick **Check for updates by itself**, or answer Sometimes or No, and don't click. Nothing is ever installed by itself. Under `never` both buttons are greyed and the core answers with the turned-off reason without running git. The follow-up **restart** is admin-gated and can only work if you granted the sudoers line in [LINUX_HOST.md](LINUX_HOST.md). A plain restart bounces systemd units and reaches no network. With the update unit installed it also re-syncs Python dependencies from PyPI (and the PyTorch CPU index) when the pull changed them, and rebuilds the MPD image (Debian's package mirrors) when that changed; it rebuilds the wake-word trainer image when that changed (on a box that built one) and, on an NVIDIA box, installs the NVIDIA Container Toolkit while it is missing (rows below). |
 | **Media acquisition** — provider plugins fetching from external sources; add-by-URL fetches the URL you gave | When you ask for something the library doesn't have, or add by URL | Don't install provider plugins / uninstall them; add-by-URL is governed by the outbound-fetch tier above. |
-| **Radio streams** — fetched by the core, for a room's music player (MPD container) or the dashboard's browser player | While you're listening to an internet station (bundled radio plugin, or a plugin that plays a URL through `sdk.playback`). MPD also resumes whatever it had queued after its container restarts | Don't play internet radio; FM/SDR paths in the same plugin are local RF. Under `never` no internet URL is handed to MPD, a room playing one is stopped and internet entries are removed from every queue (at the switch and at every core start), and an open relay is cut off. Since 1.5.0 a room's player never fetches an internet station itself: the radio plugin hands it a one-use relay URL on the core (`/v1/player-relay/<token>`, the core's player relay any plugin can use, SDK 1.17), and the core makes the only request to the station, through the outbound-URL check with every redirect hop checked and pinned to the address its check judged, and passes the audio on. A station that answers the core's first look with audio and a later request with a redirect into the house is refused at the relay, and nothing plays (M11, review of 2026-11-22; before 1.5.0 the player made its own request and followed its own redirects). The token is random, good for one connection, opened within 30 seconds, bound to one room and one station, and served only to the address that room's player calls from; a new play in the room ends the old relay. The relay passes audio only (no playlist, which the player would open entry by entry), reads no faster than 512 KiB/s after an 8 MiB start, ends after 24 hours, and passes the station's ICY title blocks through unchanged so "now playing" still names the song. **No raw internet URL sits in a room's queue** (L20, review of 2026-11-23): every add to a player's queue, whatever asks for it, refuses an internet address that is not a relay URL the core minted (the tuner's stream and anything else on this network still go in), and `sdk.playback.play_url` puts a raw internet URL through the relay first. At core start, after every start of a room's player and when a player is seen to have restarted, each room's queue is checked: an internet entry that isn't relayed is rewritten to a fresh relay URL for that room when the core can tell what it was (its relay record, or the room's play history: a station or a plugin-played file), else removed; a relay URL with no record (it can never play) is removed, and one made for another room is made again for this one. The log names a hash of an address, never the address. A group hand-off makes each relay entry again for the receiving room (tokens are bound to one room and never copied) and refuses a raw internet URL. A relay URL stays in a queue longer than a token lives, so each minted token leaves a record core-side (room, station or file address, kind; in memory and in an owner-only file under `~/.domovoi/player_relay/`, keyed by a hash of the token): when the token's grant is gone (its one connection spent, a file's hours up, a core restart), the request is admitted again only from that room's player's address while that player has this very entry as its current song, playing or paused. So a station resumed after a restart, or after a long pause, plays through the relay again, and a stop still ends the stream at once. The open reads (the status snapshot, the dashboard's now-playing, the room queue a guest can read) show a relay entry with the token replaced by a hash of it (L23), and the play history records the station's own address, not the token. FM is not relayed: the player reads the tuner's own listener on this machine. On a development box running the core natively on Windows or macOS (Docker Desktop) the player's connection arrives from loopback, so there the token alone binds it. A plugin playing a finite file through the same relay (`kind="file"`) gets a token good for byte-range requests (a seek, a resume) for 6 hours from minting rather than one connection, the first within 30 seconds; every request re-checks the room's token, the caller's address and the internet answer, a newer request ends the token's earlier stream, and no ICY is asked for. A request from another address, or one carrying a forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`; a local process could otherwise claim the player's address through the server's loopback-trusting rewrite), is answered 404 and changes nothing (L23, L24 of the review of 2026-11-23: the token is readable on the open now-playing reads, so a stranger presenting it no longer ends the room's stream; the access log blanks it). The relay asks for identity and refuses any `Content-Encoding`, reading the station's raw bytes in chunks of at most 16 KiB, so a few kilobytes of nested gzip can't become hundreds of megabytes in the core (H2). The station has 15 seconds to answer with its headers and first bytes (else 504), a running stream ends after 30 seconds without bytes, and a stop or internet set to No ends a stalled read within 2 seconds (M4). A relay is minted only for a room that has a music player, after the outbound check (L25). |
+| **Radio streams** — fetched by the core, for a room's music player (MPD container) or the dashboard's browser player | While you're listening to an internet station (bundled radio plugin, or a plugin that plays a URL through `sdk.playback`). MPD also resumes whatever it had queued after its container restarts | Don't play internet radio; FM/SDR paths in the same plugin are local RF. Under `never` no internet URL is handed to MPD, a room playing one is stopped and internet entries are removed from every queue (at the switch and at every core start), and an open relay is cut off. Since 1.5.0 a room's player never fetches an internet station itself: the radio plugin hands it a one-use relay URL on the core (`/v1/player-relay/<token>`, the core's player relay any plugin can use, SDK 1.17), and the core makes the only request to the station, through the outbound-URL check with every redirect hop checked and pinned to the address its check judged, and passes the audio on. A station that answers the core's first look with audio and a later request with a redirect into the house is refused at the relay, and nothing plays (M11, review of 2026-11-22; before 1.5.0 the player made its own request and followed its own redirects). The token is random, good for one connection, opened within 30 seconds, bound to one room and one station, and served only to the address that room's player calls from; a new play in the room ends the old relay. The relay passes audio only (no playlist, which the player would open entry by entry), judged by the bytes and not the type the server claims (R7-MEDIA-1, round 7): the start must be an audio container or stream it recognises (MPEG audio or ADTS frames, ID3 and what follows the tags, Ogg, FLAC, WAV, MP4/M4A, Matroska, AIFF, ASF and a few more; for a plugin's file also video containers), and the player's probe window must carry no manifest, playlist, XML or HTML marker (HLS, DASH, IMF, SDP, ffconcat, PLS, XSPF, ASX, SMIL), since the player's decoder would open the URLs written in one from the player's container; a seek into a file whose start the relay hasn't seen looks at the start first. A downloaded podcast episode is held to the same check before it is kept under its audio name, and a plugin's local file before it is served. The room players' own inputs for other protocols (ffmpeg's, mms, smb, nfs) and their playlist readers for remote lists (m3u, pls, xspf, asx, rss) are off in `mpd.conf`. The relay reads no faster than 512 KiB/s after an 8 MiB start, ends after 24 hours, and passes the station's ICY title blocks through unchanged so "now playing" still names the song. **No raw internet URL sits in a room's queue** (L20, review of 2026-11-23): every add to a player's queue, whatever asks for it, refuses an internet address that is not a relay URL the core minted (the tuner's stream and anything else on this network still go in), and `sdk.playback.play_url` puts a raw internet URL through the relay first. At core start, after every start of a room's player and when a player is seen to have restarted, each room's queue is checked: an internet entry that isn't relayed is rewritten to a fresh relay URL for that room when the core can tell what it was (its relay record, or the room's play history: a station or a plugin-played file), else removed; a relay URL with no record (it can never play) is removed, and one made for another room is made again for this one. The log names a hash of an address, never the address. A group hand-off makes each relay entry again for the receiving room (tokens are bound to one room and never copied) and refuses a raw internet URL. A relay URL stays in a queue longer than a token lives, so each minted token leaves a record core-side (room, station or file address, kind; in memory and in an owner-only file under `~/.domovoi/player_relay/`, keyed by a hash of the token): when the token's grant is gone (its one connection spent, a file's hours up, a core restart), the request is admitted again only from that room's player's address while that player has this very entry as its current song, playing or paused. So a station resumed after a restart, or after a long pause, plays through the relay again, and a stop still ends the stream at once. The open reads (the status snapshot, the dashboard's now-playing, the room queue a guest can read) show a relay entry with the token replaced by a hash of it (L23), and the play history records the station's own address, not the token. FM is not relayed: the player reads the tuner's own listener on this machine. On a development box running the core natively on Windows or macOS (Docker Desktop) the player's connection arrives from loopback, so there the token alone binds it. A plugin playing a finite file through the same relay (`kind="file"`) gets a token good for byte-range requests (a seek, a resume) for 6 hours from minting rather than one connection, the first within 30 seconds; every request re-checks the room's token, the caller's address and the internet answer, a newer request ends the token's earlier stream, and no ICY is asked for. A request from another address, or one carrying a forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`; a local process could otherwise claim the player's address through the server's loopback-trusting rewrite), is answered 404 and changes nothing (L23, L24 of the review of 2026-11-23: the token is readable on the open now-playing reads, so a stranger presenting it no longer ends the room's stream; the access log blanks it). The relay asks for identity and refuses any `Content-Encoding`, reading the station's raw bytes in chunks of at most 16 KiB, so a few kilobytes of nested gzip can't become hundreds of megabytes in the core (H2). The station has 15 seconds to answer with its headers and first bytes (else 504), a running stream ends after 30 seconds without bytes, and a stop or internet set to No ends a stalled read within 2 seconds (M4). A relay is minted only for a room that has a music player, after the outbound check (L25). |
 | **Radio detectors and lookups** — ICY "now playing" polls of favorited internet stations, short clips of them to Shazam, station-directory searches (radio-browser.info), an FM favorite's call sign to find its simulcast, the FCC import | While favorited internet stations exist (detectors), and when you search, favorite FM or import | `RADIO_SAMPLER_ENABLED=false` / `RADIO_ICY_POLLER_ENABLED=false` in `~/.domovoi/plugins/radio.env`. Offline the sampler samples only house-network streams, against your own library. |
 | **Video-satellite kiosk browser** — Chromium's own background traffic | Never: the kiosk is launched with `--disable-background-networking`, `--disable-component-update`, `--no-pings` and `--disable-domain-reliability` | Nothing to do. The page itself talks only to the Domovoi server. |
 | **Wake-word base models** — one-time openWakeWord model download (GitHub release assets) | Refreshing the satellite media cache on the server; on the Pi only for a card prepared with offline off | One-time. Every file is checked against pinned SHA-256 digests on the server and again on the Pi; a mismatch is deleted, never loaded. Under `never` the server refuses the refresh. |
@@ -4921,8 +5274,8 @@ when its install command is run again, as on Windows.
 * **Its own room's key only.** A laptop holds its pairing token
   (`~/.domovoi/pairing_token`, 0600) and the pinned fingerprint — never the
   household device token, so it can reach no file, chat, people or music
-  route of the dashboard. **Retire room** (or **Reset pairing**) in the
-  dashboard revokes it. A phone in room mode holds the same: its room's key
+  route of the dashboard. **Retire satellite** (or **Reset pairing**) in the
+  dashboard (the room's **Satellites** tab, the satellite) revokes it. A phone in room mode holds the same: its room's key
   and the pin.
 * **No root helpers, ever.** The installer never installs
   `domovoi-apply-payload`, `domovoi-sync-time`, `domovoi-reboot`, a sudoers
@@ -6240,8 +6593,8 @@ access log. A recognized voice's "photos of Sarah" does show on the
 room's screen for those 90 seconds, to whoever is in the room: the person
 who asked is in that room. The video satellite's kiosk reads the same
 results from the device-read `GET /v1/admin/room-media/{room_id}`
-through the dashboard; the open `GET /v1/admin/snapshot` carries only
-`{room: results id}` (security review 2026-11-23, H1).
+through the dashboard; the `GET /v1/admin/snapshot` (device read since
+security review round 7) carries only `{room: results id}` (security review 2026-11-23, H1).
 
 **One microphone owner:** room mode, the phone drop-in call, the chat mic
 and phone chats (Domovoi on this phone) ask `audio/MicArbiter` first; while room mode

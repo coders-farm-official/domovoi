@@ -207,6 +207,10 @@ internal data class MessageList(
     /** The thread itself with its access fields (1.5.0); null from an
      *  older server. */
     val thread: ThreadRow? = null,
+    /** AI is off on the house (core-0103): [ai_off_notice] is shown at the
+     *  top of the chat. Null from an older server. */
+    val ai_off: Boolean? = null,
+    val ai_off_notice: String? = null,
 )
 
 /** Documents per message the backend accepts (documents plan D1). */
@@ -431,8 +435,13 @@ private suspend fun sendStreaming(
             // Unshared (or deleted) while it was open: the caller says so and
             // closes the chat (ChatPrivacy.kt).
             if (isThreadGone(resp.code, text)) throw ChatGoneException()
-            // Plain words for the household's AI features being off (a 409
-            // ai-off), not "409 Conflict" or an empty reply.
+            // AI off (a 409 ai-off, core-0103): the house's own sentence is
+            // the reply; nothing was stored.
+            if (isAiOffRefusal(resp.code, resp.header(com.domovoi.app.net.REFUSAL_HEADER), text)) {
+                val said = aiOffRefusalText(text)
+                withContext(Dispatchers.Main) { onError(said, AI_OFF_CODE, null) }
+                return@use
+            }
             val line = sendFailureLine(resp.code, resp.message, resp.header(com.domovoi.app.net.REFUSAL_HEADER), text)
             withContext(Dispatchers.Main) { onError(line, null, null) }
             return@use
@@ -528,6 +537,9 @@ internal fun ConversationPane(
      *  or unshare anywhere); null: not listed (yet). */
     rowOf: (Long?) -> ThreadRow? = { null },
     onCreated: (ThreadRow) -> Unit = {},
+    /** A chat this screen made is gone on the house (an AI-off refusal of
+     *  its first message, core-0103): the list reads again. */
+    onDropped: () -> Unit = {},
 ) {
     val app = LocalApp.current
     val toast = LocalToast.current
@@ -566,8 +578,9 @@ internal fun ConversationPane(
         }
     // A create the server refused with a code (ChatPrivacy.kt): a shared
     // screen it now is (the chip and switch follow), or a key it doesn't
-    // know (register again, which starts over if the key is lost). True
-    // when [e] was one of those.
+    // know (register again: a key lost keeps the id and key and says the
+    // phone needs an admin, net/DeviceRegistry.kt; it never starts over by
+    // itself). True when [e] was one of those.
     fun createRefused(e: Throwable): Boolean {
         when (chatRefusal(e)) {
             ChatRefusal.SharedScreen -> {
@@ -595,6 +608,12 @@ internal fun ConversationPane(
     var videoDraft by remember { mutableStateOf<VideoDraft?>(null) }
     var videoUpload by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val caps = com.domovoi.app.net.LocalCapabilities.current
+    // AI off on the house (core-0100/0103): the notice at the top, the
+    // message box for house commands, no attach. The thread's own answer
+    // (ai_off), else the manifest's switch.
+    var aiOffRead by remember { mutableStateOf<Boolean?>(null) }
+    var aiOffNotice by remember { mutableStateOf<String?>(null) }
+    val aiOff = aiOffRead ?: !caps.aiEnabled
     var attachMenu by remember { mutableStateOf(false) }
     var openSource by remember { mutableStateOf<SourceView?>(null) }
     var sending by remember { mutableStateOf(false) }
@@ -665,6 +684,8 @@ internal fun ConversationPane(
         }.onSuccess { list ->
             // The thread's access as the server says it now (1.5.0).
             list.thread?.let { t -> if (current?.id == t.id) current = current?.withAccessOf(t) }
+            list.ai_off?.let { aiOffRead = it }
+            aiOffNotice = list.ai_off_notice
             val rows = list.messages
             jobs.clear()
             jobs.addAll(list.jobs)
@@ -968,16 +989,19 @@ internal fun ConversationPane(
 
     /** [revise]: (draft, text) from a draft card's Revise box; else the
      *  message box's words and attachments. */
-    fun send(revise: Pair<Long, String>? = null): Boolean {
-        val content = revise?.second?.trim() ?: draft.trim()
+    fun send(revise: Pair<Long, String>? = null, answer: String? = null): Boolean {
+        // [answer]: a Yes / No button's word, sent alone; the box keeps
+        // whatever is in it.
+        val alone = revise != null || answer != null
+        val content = revise?.second?.trim() ?: answer ?: draft.trim()
         // A video still going up can't be sent yet; a staged one can be
         // sent alone (its question can come later, or with it).
-        if (videoDraft?.uploading == true && revise == null) return false
-        val video = if (revise != null) null else videoDraft?.staged
-        if ((content.isBlank() && (revise != null || (docAttachments.isEmpty() && video == null))) || sending || docUploading != null) return false
-        val images = if (revise != null) emptyList() else attachments.toList()
-        val docs = if (revise != null) emptyList() else docAttachments.toList()
-        if (revise == null) {
+        if (videoDraft?.uploading == true && !alone) return false
+        val video = if (alone) null else videoDraft?.staged
+        if ((content.isBlank() && (alone || (docAttachments.isEmpty() && video == null))) || sending || docUploading != null) return false
+        val images = if (alone) emptyList() else attachments.toList()
+        val docs = if (alone) emptyList() else docAttachments.toList()
+        if (!alone) {
             draft = ""
             attachments.clear()
             docAttachments.clear()
@@ -997,6 +1021,7 @@ internal fun ConversationPane(
         val live = LiveMessage("assistant", "", pending = true)
         live.sentAtMs = System.currentTimeMillis()
         transcript.add(live)
+        val newChat = current == null
         scope.launch {
             runCatching {
                 val target = ensureThread()
@@ -1005,8 +1030,20 @@ internal fun ConversationPane(
                     onDelta = { live.appendStreamed(it) },
                     onReplace = { live.replaceStreamed(it) },
                     onError = { detail, code, model ->
-                        live.error = detail
-                        live.errorCode = code
+                        if (code == AI_OFF_CODE) {
+                            // The refusal is the reply (core-0103); a new
+                            // chat made for it is gone on the house, so the
+                            // next message makes another (no ghost thread).
+                            aiOffRead = true
+                            live.content = detail
+                            if (newChat) {
+                                current = null
+                                onDropped()
+                            }
+                        } else {
+                            live.error = detail
+                            live.errorCode = code
+                        }
                         if (model != null) live.model = model
                     },
                     onDone = { row -> live.finishWith(row) },
@@ -1026,7 +1063,7 @@ internal fun ConversationPane(
                     current == null && createRefused(e) -> {
                         transcript.remove(live)
                         transcript.remove(asked)
-                        if (revise == null) {
+                        if (!alone) {
                             draft = content
                             attachments.addAll(images)
                             docAttachments.addAll(docs)
@@ -1253,11 +1290,12 @@ internal fun ConversationPane(
                 }
             }
             // A new chat: what it will be, and the switch before it exists.
-            open == null -> newChatLine(hasKey, sharedScreen, shareNew)?.let { line ->
-                ChatPrivacyBar(line, shareNew || sharedScreen, hasKey && !sharedScreen) { shareNew = it }
-            }
+            open == null -> ChatPrivacyBar(
+                newChatLine(hasKey, sharedScreen, shareNew), shareNew || sharedScreen || !hasKey, hasKey && !sharedScreen,
+            ) { shareNew = it }
         }
         if (privateNote) ChatNote(CHAT_TRULY_PRIVATE_NOTE) { privateNote = false }
+        if (aiOff) AiOffNotice(aiOffNotice ?: AI_OFF_NOTICE)
         open?.takeIf { writable }?.let { t ->
             ServerInternetChip(t, onToggle = { allowed ->
                 scope.launch {
@@ -1343,6 +1381,10 @@ internal fun ConversationPane(
                             }
                         },
                     )
+                    // A yes/no question (core-0104): Yes / No while it is the newest.
+                    if (writable && showsYesNo(m.role, m.stats, m.pending, newest = i == transcript.lastIndex)) {
+                        YesNoButtons(enabled = !sending) { answer -> send(answer = answer) }
+                    }
                 }
                 // A job a restart interrupted: carried on only when asked.
                 if (!sending && writable) {
@@ -1451,8 +1493,9 @@ internal fun ConversationPane(
         ) {
             val action = attachAction(models.data, attachments.size)
             // The paperclip: a picture (the vision model reads it) or a
-            // document (read on the home server, documents plan D1).
-            Box {
+            // document (read on the home server, documents plan D1). Not
+            // with AI off: they need the model (core-0100).
+            if (!aiOff) Box {
                 IconButton(onClick = { attachMenu = true }) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = "attach", tint = Domovoi.colors.fgMuted)
                 }

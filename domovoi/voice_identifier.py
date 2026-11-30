@@ -429,13 +429,17 @@ def _person_scores(
 def held_to_room(samples: list[tuple], room_id: str | None) -> set[int]:
     """The people held to ``room_id``'s own samples: those with a GOOD
     sample from it (:func:`is_good_sample`). ``samples`` are
-    ``(person_id, embedding_bytes, room_id[, sample_seconds])``; one
-    without its length counts as short."""
+    ``(person_id, embedding_bytes, room_id[, sample_seconds[, by_claim]])``;
+    one without its length counts as short. A sample that stands on
+    somebody's name claim (``by_claim``, V029) never holds anyone (round 7
+    R7-VOICE-1): a claimant's long sample would otherwise make the person
+    scored there against the claimant's voice alone."""
     if room_id is None:
         return set()
     return {
         s[0] for s in samples
         if s[2] == room_id and len(s) > 3 and is_good_sample(s[3])
+        and not (len(s) > 4 and s[4])
     }
 
 
@@ -460,7 +464,8 @@ def room_person_scores(
     in_room = held_to_room(samples, room_id)
     chosen = [
         (s[0], s[1]) for s in samples
-        if s[0] not in in_room or s[2] == room_id
+        # Held to the room: its samples of them, less any claim's (R7-VOICE-1).
+        if s[0] not in in_room or (s[2] == room_id and not (len(s) > 4 and s[4]))
     ]
     return _person_scores(embedding, chosen)
 
@@ -523,7 +528,9 @@ def claims_by_this_voice(embedding: np.ndarray, samples: list[Any]) -> list[int]
             continue
         if _cosine(embedding, _deserialize_embedding(s.embedding)) >= threshold:
             roots.add(root)
-    claimed_ids = {s.id for s in samples if s.claimed}
+    # A claim by someone else; a room learned from the person's own voice
+    # carries a claim mark naming them, and is theirs (VoiceSample.own).
+    claimed_ids = {s.id for s in samples if s.claim_root == s.id}
     return sorted(r for r in roots if r in claimed_ids)
 
 
@@ -753,11 +760,16 @@ async def scores_in_room(
     the same room rule, the same bars), on the caller's session. Nothing
     is learned or touched."""
     repo = VoiceProfilesRepository(session)
-    rows = [
-        (p, b, r, secs)
-        for _id, p, b, r, secs in await repo.all_for_model(repo.EMBEDDING_MODEL_TAG)
-    ]
+    rows = _matching_rows(await repo.all_for_model(repo.EMBEDDING_MODEL_TAG, with_claims=True))
     return _score_turn(VoicePrint(current=embedding), rows, room_id=room_id)
+
+
+def _matching_rows(profiles: list[tuple]) -> list[tuple]:
+    """``(person_id, embedding_bytes, room_id, sample_seconds, by_claim)``
+    from ``all_for_model(..., with_claims=True)`` rows (a row without the
+    claim value counts as the person's own)."""
+    return [(row[1], row[2], row[3], row[4], bool(row[5]) if len(row) > 5 else False)
+            for row in profiles]
 
 
 def _forget_run(key: tuple[int, str]) -> None:
@@ -810,19 +822,21 @@ async def _learn_room(
                 # Learned since this turn's samples were read: never touched.
                 _forget_run(key)
                 return
-            if here:
+            # A voice recognized only through somebody's name claim (V029)
+            # is not this person's own: the room learns it as part of that
+            # claim, so "forget me" from that voice takes it away too.
+            # Asked FIRST (round 7 R7-VOICE-1): such a voice never replaces
+            # the person's short samples here; its clip goes beside them.
+            claim_of = learned_through_claim(
+                voice.current,
+                await repo.person_samples(person_id, repo.EMBEDDING_MODEL_TAG),
+            )
+            if here and claim_of is None:
                 await _relearn_short_room(
                     s, person_id, room_id, here, _CONFIDENT_VOICES.get(key) or [voice],
                 )
                 _forget_run(key)
                 return
-            # A voice recognized only through somebody's name claim (V029)
-            # is not this person's own: the room learns it as part of that
-            # claim, so "forget me" from that voice takes it away too.
-            claim_of = learned_through_claim(
-                voice.current,
-                await repo.person_samples(person_id, repo.EMBEDDING_MODEL_TAG),
-            )
             await repo.add(
                 person_id=person_id,
                 embedding=_serialize_embedding(voice.current),
@@ -861,7 +875,9 @@ async def _relearn_short_room(
     collection's save (handlers/voice_profile.py,
     ``VoiceProfileHandler._save_learned_room``), which replaces exactly
     ``here`` when the clips together hold more speech than the best of
-    them, and otherwise keeps them. Like every sample that replaces
+    them, and otherwise keeps them. Never for a voice recognized only
+    through a name claim (:func:`learned_through_claim`; the caller
+    checks, round 7 R7-VOICE-1). Like every sample that replaces
     another there, it is marked as claimed for the room; the voice was
     this person's, recognized (``claimed_by``)."""
     import base64
@@ -1013,10 +1029,8 @@ async def identify(
                         await repo.phone_matching_rows(repo.EMBEDDING_MODEL_TAG))
                 ]
             else:
-                rows = [
-                    (p, b, r, secs)
-                    for _id, p, b, r, secs in await repo.all_for_model(repo.EMBEDDING_MODEL_TAG)
-                ]
+                rows = _matching_rows(
+                    await repo.all_for_model(repo.EMBEDDING_MODEL_TAG, with_claims=True))
             last_seen = await PeopleRepository(s).latest_seen()
 
         scored = _score_turn(voice, rows, room_id=None if phone else room_id)

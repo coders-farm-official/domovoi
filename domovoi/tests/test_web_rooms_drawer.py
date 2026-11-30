@@ -104,6 +104,8 @@ def _scenario(script: str, *, admin: bool = True, approvals=None) -> dict:
 
 _OPEN_KITCHEN = """
 await h.click((e) => e.type === 'button' && w.__cls(e).includes('room-row') && w.__deep(e).includes('Kitchen')); await w.__settle(h);
+// The room drawer opens on the room; its satellites are its Satellites tab.
+await h.click({ type: 'button', title: 'Satellites' }); await w.__settle(h);
 const labelsNow = () => h.findAll({ type: 'button' }).map((b) => w.__deep(b).trim());
 const moveBtn = () => h.findAll({ type: 'button' }).filter((b) => w.__deep(b).includes('Move to another room'));
 const writes = () => h.calls.filter((c) => c.method !== 'GET');

@@ -162,9 +162,9 @@ final class ListsModelsTests: XCTestCase {
 
     func testOtherFailuresUseTheAppsUsualLine() {
         XCTAssertEqual("add failed (offline?)", listsFailure("add", .unreachable("reset")).message)
-        XCTAssertEqual("add failed: 500: oops", listsFailure("add", http(500, "oops")).message)
+        XCTAssertEqual("add failed. Try again.", listsFailure("add", http(500, "oops")).message)
         // A 409 with no words of its own still says something.
-        XCTAssertEqual("add failed: 409: {}", listsFailure("add", http(409, "{}")).message)
+        XCTAssertEqual("add failed. Try again.", listsFailure("add", http(409, "{}")).message)
         XCTAssertTrue(listsRefused(http(401, "{}")))
         XCTAssertTrue(listsRefused(http(403, "{}")))
         XCTAssertFalse(listsRefused(http(404, "{}")))

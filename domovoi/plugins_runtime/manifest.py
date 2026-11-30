@@ -334,6 +334,94 @@ class IsolatedDecl:
         return self.module.split(".")[0]
 
 
+#: The most characters an ``[uninstall]`` keep/purge line may hold: one
+#: plain sentence or two in the uninstall confirm.
+UNINSTALL_LINE_MAX = 240
+_UNINSTALL_KEYS = frozenset({"hook", "keep", "purge"})
+# Something that reads as markup (a tag, a comment, a doctype): the line is
+# plain text, rendered as text, so a "<b>" would show up literally.
+_MARKUP_RE = re.compile(r"<[A-Za-z/!?]")
+
+
+@dataclass(frozen=True)
+class UninstallDecl:
+    """The ``[uninstall]`` table (SDK 1.22): whether the plugin cleans up
+    on uninstall (``hook``: its ``register()`` calls ``ctx.on_uninstall``),
+    and the line the uninstall confirm shows for each choice (``keep``,
+    ``purge``): what happens to the plugin's server and data. A line is
+    allowed only with ``hook = true``: without the hook nothing of the
+    plugin runs on uninstall, so a line about its server would describe
+    something that never happens."""
+
+    hook: bool = False
+    keep: str | None = None
+    purge: str | None = None
+
+
+def uninstall_line_problem(text: Any) -> str | None:
+    """Why ``text`` can't be an ``[uninstall]`` keep/purge line, or None."""
+    if not isinstance(text, str):
+        return "must be a string"
+    if not text.strip():
+        return "is empty"
+    if len(text) > UNINSTALL_LINE_MAX:
+        return f"exceeds {UNINSTALL_LINE_MAX} chars"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return "must be one line of plain text (no control characters or line breaks)"
+    if _MARKUP_RE.search(text):
+        return "must be plain text, not HTML (it is shown as text)"
+    return None
+
+
+def _parse_uninstall(raw: Any) -> UninstallDecl | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ManifestError("[uninstall] must be a table")
+    unknown = sorted(set(raw) - _UNINSTALL_KEYS)
+    if unknown:
+        raise ManifestError(
+            f"[uninstall] has unknown key(s) {', '.join(unknown)} "
+            f"(allowed: hook, keep, purge)"
+        )
+    hook = _opt_bool(raw, "hook", "uninstall")
+    lines: dict[str, str | None] = {}
+    for key in ("keep", "purge"):
+        if key not in raw:
+            lines[key] = None
+            continue
+        problem = uninstall_line_problem(raw[key])
+        if problem:
+            raise ManifestError(f"uninstall.{key} {problem}")
+        lines[key] = raw[key].strip()
+    if not hook and (lines["keep"] or lines["purge"]):
+        raise ManifestError(
+            "uninstall.keep / uninstall.purge describe cleanup the plugin runs "
+            "when it is uninstalled, but uninstall.hook is not true: set "
+            "uninstall.hook = true and call ctx.on_uninstall in register(), "
+            "or remove the lines (the confirm must say what really happens)"
+        )
+    return UninstallDecl(hook=hook, keep=lines["keep"], purge=lines["purge"])
+
+
+def uninstall_notes(raw_manifest: Any) -> dict[str, Any] | None:
+    """The ``[uninstall]`` table of a stored manifest (a registry row's
+    JSONB) for the Plugins page: ``{hook, keep, purge}`` or None. Never
+    raises: the row was validated when it was written, and anything that
+    no longer reads as valid is left out rather than shown."""
+    table = (raw_manifest or {}).get("uninstall") if isinstance(raw_manifest, dict) else None
+    if not isinstance(table, dict):
+        return None
+    hook = table.get("hook") is True
+    out: dict[str, Any] = {"hook": hook, "keep": None, "purge": None}
+    if hook:
+        for key in ("keep", "purge"):
+            text = table.get(key)
+            if text is not None and uninstall_line_problem(text) is None:
+                out[key] = text.strip()
+    return out
+
+
 @dataclass(frozen=True)
 class PluginManifest:
     # [plugin]
@@ -387,6 +475,8 @@ class PluginManifest:
     containers: tuple[ContainerDecl, ...] = ()
     # [isolated] (core 1.5.0): the decode-only container mode
     isolated: IsolatedDecl | None = None
+    # [uninstall] (SDK 1.22): the uninstall hook and the confirm's lines.
+    uninstall: UninstallDecl | None = None
     # [android]
     android_capabilities: tuple[str, ...] = ()
     # [assets]
@@ -857,6 +947,8 @@ def parse_manifest(toml_text: str) -> PluginManifest:
                 "with friend houses"
             )
 
+    uninstall = _parse_uninstall(data.get("uninstall"))
+
     android = data.get("android", {})
     if not isinstance(android, dict):
         raise ManifestError("[android] must be a table")
@@ -904,6 +996,7 @@ def parse_manifest(toml_text: str) -> PluginManifest:
         satellite=satellite,
         containers=containers,
         isolated=isolated,
+        uninstall=uninstall,
         android_capabilities=android_caps,
         migrations_dir=migrations_dir,
         sounds_dir=sounds_dir,

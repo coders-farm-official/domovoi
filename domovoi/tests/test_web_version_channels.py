@@ -4,12 +4,16 @@ V1-RELEASE-PLAN 1.3; docs/LINUX_HOST.md, "Release channels").
 
 * the card names the code by its release label ("1.0.0", "1.0.0 + 14
   (abc1234)"), the SHA beside it only when the label doesn't hold it;
-* "updates" says which channel the server follows; an admin can switch
-  it (a confirm, then the switch, then a check), a household member only
-  reads it, and a channel root's update unit doesn't allow is not offered;
-* on stable a check offers the next release by name, or says this server
-  runs newer code than the latest release; on main it counts commits and
-  names the latest release.
+* "updates" says which channel the server follows; an admin flips the
+  "Development channel (unsigned)" switch (a confirm with its warning,
+  then the switch, then a check), a household member only reads it, and a
+  channel root's update unit doesn't allow is not offered;
+* on stable a check offers the next signed release by name, refuses an
+  unsigned one in plain words, or says this server runs newer code (or
+  code off the release line) and stays, with "Turn on development
+  updates"; on main it counts commits and names the latest release;
+* a house that followed main sees a one-time notice until "Got it"
+  (R7-SUPPLY-3).
 
 Driven through domovoi/tests/jsx_interact_harness.js. No DB; needs node.
 """
@@ -48,13 +52,14 @@ _SCRIPT = r"""
 const w = h.global('window'); h.render(); await w.__settle(h);
 const view = () => {
   const one = (cls) => { const e = h.find((x) => w.__cls(x).includes(cls)); return e ? w.__deep(e).trim() : null; };
-  const sel = h.find({ type: 'select' });
+  const dev = h.find((x) => x.type === 'input' && x.props['aria-label'] === 'Development channel (unsigned)');
   return {
     label: one('version-label'), channel: one('version-channel'), result: one('version-check-result'),
     latest: one('version-latest-release'), ahead: one('version-ahead-of-release'),
-    select: sel ? { value: sel.props.value, disabled: !!sel.props.disabled,
-                    options: h.findAll((x) => x.type === 'option' && h.inside(x, { type: 'select' }))
-                      .map((o) => w.__deep(o) + (o.props.disabled ? ' [disabled]' : '')) } : null,
+    offRelease: one('version-off-release'), unsigned: one('version-unsigned-update'),
+    devNotice: one('version-dev-notice'), devWarning: one('version-dev-warning'),
+    devBranch: one('version-dev-branch'),
+    dev: dev ? { checked: !!dev.props.checked, disabled: !!dev.props.disabled } : null,
     buttons: h.findAll({ type: 'button' }).map((b) => w.__deep(b).trim()).filter(Boolean),
     text: h.text().join(' | '),
   };
@@ -66,7 +71,11 @@ return { before, after: view(), confirms: w.__confirms,
          calls: h.calls.map((c) => `${c.method} ${c.path}${c.body && Object.keys(c.body).length ? ' ' + JSON.stringify(c.body) : ''}`) };
 """
 CHECK = "await h.click({ type: 'button', text: 'Check for updates' });"
-SWITCH_TO_MAIN = "await h.change({ type: 'select' }, 'main');"
+DEV_INPUT = "(x) => x.type === 'input' && x.props['aria-label'] === 'Development channel (unsigned)'"
+SWITCH_TO_MAIN = f"await h.change({DEV_INPUT}, true);"
+SWITCH_TO_STABLE = f"await h.change({DEV_INPUT}, false);"
+TURN_DEV_ON = "await h.click({ type: 'button', text: 'Turn on development updates' });"
+GOT_IT = "await h.click({ type: 'button', text: 'Got it' });"
 NOTHING = ""
 
 
@@ -87,13 +96,15 @@ def _check(**over) -> dict:
 
 
 def _scenario(version: dict, check: dict | None = None, act: str = NOTHING, setup: str = _SETUP,
-              switch: dict | None = None) -> dict:
+              switch: dict | None = None, dismiss: dict | None = None) -> dict:
     api = {"GET /api/config": {"web_version": "1.0.0"}, "GET /api/config/version": version,
            "GET /api/config/core/restart": {"answering": True}}
     if check is not None:
         api["POST /api/config/version/check"] = check
     if switch is not None:
         api["POST /api/config/version/channel"] = switch
+    if dismiss is not None:
+        api["POST /api/config/version/dev-notice/dismiss"] = dismiss
     return {"files": FILES, "component": "VersionSection", "setup": setup, "api": api,
             "script": _SCRIPT.replace("__ACT__", act)}
 
@@ -127,6 +138,24 @@ SCENARIOS = {
                                           setup=_HOUSEHOLD),
     "pin_unknown": _scenario(_version(channel="main", channel_pin_problem="unreadable"), _check(channel="main")),
     "dev_branch": _scenario(_version(channel="wf/x", version="1.0.0 + 2 (4d6b414)")),
+    # Stable = signed releases only (R7-SUPPLY-3).
+    "stable_unsigned": _scenario(_version(), _check(behind=1, upstream_version="1.0.0 + 1 (0a1b2c3)",
+                                                    signed_update={"required": True, "ok": False,
+                                                                   "message": "x"}), CHECK),
+    "stable_signed": _scenario(_version(), _check(behind=1, upstream_version="1.0.1",
+                                                  signed_update={"required": True, "ok": True,
+                                                                 "message": None}), CHECK),
+    "stable_off_release": _scenario(_version(version="1.0.0 + 2 (abc1234)"),
+                                    _check(behind=1, ahead=2, upstream_version="1.0.1"), CHECK),
+    "stable_ahead_dev_on": _scenario(_version(version="1.0.0 + 23 (abc1234)", sha="abc1234",
+                                              checkout_sha="abc1234"),
+                                     _check(ahead=23), CHECK + " " + TURN_DEV_ON,
+                                     switch={"ok": True, "changed": True, "channel": "main", "error": None}),
+    "switch_to_stable": _scenario(_version(channel="main"), _check(), SWITCH_TO_STABLE,
+                                  switch={"ok": True, "changed": True, "channel": "stable", "error": None}),
+    "dev_notice": _scenario(_version(channel="main", dev_channel_notice=True), None, GOT_IT,
+                            dismiss={"ok": True}),
+    "dev_notice_household": _scenario(_version(channel="main", dev_channel_notice=True), setup=_HOUSEHOLD),
     "older_core": _scenario({"sha": "4d6b414", "running_sha": "4d6b414", "checkout_sha": "4d6b414",
                              "restart_required": False, "restart_capable": True, "restart_mode": "restart",
                              "restart_in_progress": False},
@@ -154,8 +183,10 @@ def test_the_card_names_the_release_and_the_channel(driven) -> None:
     b = driven["stable_latest"]["before"]
     assert b["label"] == "1.0.0"
     assert "4d6b414" in b["text"]                    # the SHA beside a bare release label
-    assert b["select"]["value"] == "stable"
-    assert b["select"]["options"] == ["stable: releases only", "main: every change, as it lands"]
+    # One switch, off by default on stable, with its warning beside it.
+    assert b["dev"] == {"checked": False, "disabled": False}
+    assert b["devWarning"] == ("Off: this server installs signed releases only. Development updates "
+                               "aren’t signed. Use them only if you test Domovoi for Coders Farm.")
 
 
 def test_on_stable_the_check_says_it_is_the_latest_release(driven) -> None:
@@ -169,17 +200,45 @@ def test_on_stable_a_newer_release_is_offered_by_name(driven) -> None:
     a = driven["stable_release_available"]["after"]
     assert a["result"] == "Domovoi 1.0.1 is available"
     assert "Update Domovoi" in a["buttons"]
+    a = driven["stable_signed"]["after"]
+    assert "Update Domovoi" in a["buttons"] and a["unsigned"] is None
 
 
-def test_on_stable_past_the_latest_release_updates_wait_for_the_next(driven) -> None:
+def test_on_stable_an_unsigned_update_is_not_offered(driven) -> None:
+    """R7-SUPPLY-3: the check found code no signed release names."""
+    a = driven["stable_unsigned"]["after"]
+    assert "Update Domovoi" not in a["buttons"]
+    assert "Check for updates" in a["buttons"]
+    assert a["unsigned"].startswith("This update isn’t signed, so Domovoi won’t install it.")
+    assert a["result"] is None                       # no "… is available" beside it
+
+
+def test_on_stable_past_the_latest_release_it_stays_with_a_clear_path(driven) -> None:
     o = driven["stable_ahead"]
     assert o["before"]["label"] == "1.0.0 + 23 (abc1234)"
     assert "abc1234 |" not in o["before"]["text"] + " |"   # the label holds the SHA: not repeated
     a = o["after"]
     assert a["result"] == "newer than the latest release"
-    assert a["ahead"] == ("This server runs newer code than the latest release (1.0.0 + 23 (abc1234)); "
-                          "updates resume with the next release that includes it.")
+    assert a["ahead"] == ("This server runs newer code than the latest signed release (1.0.0 + 23 (abc1234)), "
+                          "so it stays as it is: wait for the next signed release that includes it, or turn "
+                          "on development updates. Turn on development updates")
     assert "Update Domovoi" not in a["buttons"]
+    assert "Turn on development updates" in a["buttons"]
+
+
+def test_the_clear_path_turns_development_updates_on_after_the_warning(driven) -> None:
+    o = driven["stable_ahead_dev_on"]
+    assert len(o["confirms"]) == 1 and o["confirms"][0].startswith("Turn on development updates?")
+    assert "Development updates aren’t signed. Use them only if you test Domovoi for Coders Farm." in o["confirms"][0]
+    assert 'POST /api/config/version/channel {"channel":"main"}' in o["calls"]
+
+
+def test_on_stable_off_the_release_line_it_stays_and_is_never_moved_back(driven) -> None:
+    a = driven["stable_off_release"]["after"]
+    assert "Update Domovoi" not in a["buttons"]
+    assert a["offRelease"].startswith("This server runs code that isn’t part of the newest signed release (1.0.1), "
+                                      "so it stays as it is: Domovoi never moves it back without your say.")
+    assert "Turn on development updates" in a["buttons"]
 
 
 def test_on_main_the_check_counts_commits_and_names_the_latest_release(driven) -> None:
@@ -187,15 +246,25 @@ def test_on_main_the_check_counts_commits_and_names_the_latest_release(driven) -
     assert a["result"] == "3 commits behind"
     assert a["latest"] == "latest release: 1.0.0"
     assert "Update Domovoi" in a["buttons"]
+    b = driven["main_behind"]["before"]
+    assert b["dev"]["checked"] is True
+    assert b["devWarning"].startswith("On: this server gets every change on main. Development updates aren’t signed.")
 
 
-def test_switching_asks_switches_and_checks(driven) -> None:
+def test_turning_development_updates_on_warns_switches_and_checks(driven) -> None:
     o = driven["switch_to_main"]
-    assert len(o["confirms"]) == 1 and o["confirms"][0].startswith("Follow the main channel")
+    assert len(o["confirms"]) == 1 and o["confirms"][0].startswith("Turn on development updates?")
+    assert "Development updates aren’t signed. Use them only if you test Domovoi for Coders Farm." in o["confirms"][0]
     assert "Nothing changes now." in o["confirms"][0]
     assert o["calls"] == ['POST /api/config/version/channel {"channel":"main"}',
                           "POST /api/config/version/check"]
-    assert "now following main" in o["after"]["text"] or o["after"]["result"] == "up to date"
+    assert "development updates on" in o["after"]["text"] or o["after"]["result"] == "up to date"
+
+
+def test_turning_development_updates_off_follows_signed_releases(driven) -> None:
+    o = driven["switch_to_stable"]
+    assert len(o["confirms"]) == 1 and o["confirms"][0].startswith("Turn development updates off: signed releases only?")
+    assert o["calls"][0] == 'POST /api/config/version/channel {"channel":"stable"}'
 
 
 def test_a_refused_switch_says_why_and_checks_nothing(driven) -> None:
@@ -211,18 +280,19 @@ def test_a_declined_confirm_sends_nothing(driven) -> None:
 
 def test_a_household_member_reads_the_channel_and_cannot_switch(driven) -> None:
     b = driven["household"]["before"]
-    assert b["select"] is None
-    assert b["channel"] == "stable: releases only"
+    assert b["dev"] is None
+    assert b["channel"] == "stable: signed releases only"
 
 
 def test_a_channel_root_does_not_allow_is_not_offered(driven) -> None:
     """No dead controls: pinned to main alone, there is nowhere to switch."""
     b = driven["pinned_to_main"]["before"]
-    assert b["select"] is None
-    assert b["channel"].startswith("main: every change, as it lands")
+    assert b["dev"] is None
+    assert b["channel"].startswith("main: development channel (unsigned)")
+    assert "Development updates aren’t signed." in b["channel"]
     assert b["channel"].endswith("set on the server")
     both = driven["pinned_to_both"]["before"]
-    assert both["select"]["options"] == ["stable: releases only", "main: every change, as it lands"]
+    assert both["dev"] == {"checked": True, "disabled": False}
 
 
 def test_a_moved_tag_is_a_warning_beside_a_working_update(driven) -> None:
@@ -241,25 +311,35 @@ def test_an_install_from_before_the_first_release_is_told_when_it_is_out(driven)
         e = driven[name]["before"]["text"]
         return "set up to follow stable" in e, e
     shown, text = note("stable_waiting")
-    assert shown and "Domovoi 1.0.0 is out: switch to stable above" in text
+    assert shown and "Domovoi 1.0.0 is out: turn development updates off above" in text
     assert driven["stable_waiting"]["calls"] == []
     assert note("stable_not_yet")[0] is False
     shown, text = note("stable_waiting_household")
-    assert shown and "an admin can switch it to stable here" in text
+    assert shown and "an admin can switch it to signed releases here" in text
 
 
 def test_a_settings_file_the_server_cannot_read_offers_no_switch(driven) -> None:
     """REV-20: the server can't tell what root pins, so no channel is offered."""
     b = driven["pin_unknown"]["before"]
-    assert b["select"] is None
+    assert b["dev"] is None
     assert "can’t switch: the server can’t read its update settings" in b["channel"]
 
 
 def test_a_box_on_another_branch_can_move_to_a_channel(driven) -> None:
-    s = driven["dev_branch"]["before"]["select"]
-    assert s["value"] == "wf/x"
-    assert s["options"] == ["wf/x (not a channel) [disabled]", "stable: releases only",
-                            "main: every change, as it lands"]
+    b = driven["dev_branch"]["before"]
+    assert b["dev"] == {"checked": False, "disabled": False}
+    assert b["devBranch"].startswith("This server follows wf/x, which is not a channel.")
+    assert "Follow signed releases" in b["buttons"]
+
+
+def test_a_main_house_sees_the_one_time_notice_until_got_it(driven) -> None:
+    o = driven["dev_notice"]
+    assert o["before"]["devNotice"] == ("Your house follows development updates, which aren’t signed. You can "
+                                        "switch to signed releases in Settings → Updates. Got it")
+    assert "POST /api/config/version/dev-notice/dismiss" in o["calls"]
+    h = driven["dev_notice_household"]["before"]
+    assert h["devNotice"].startswith("Your house follows development updates")
+    assert "Got it" not in h["buttons"]               # an admin's to dismiss
 
 
 def test_a_core_from_before_the_channels_reads_as_before(driven) -> None:

@@ -1,0 +1,22 @@
+-- V092 — the admin session's resume key (1.5.0, security review R7F-ROUTES-1).
+--
+-- POST /api/auth/resume used to hand a session's Bearer to any request that
+-- carried its browser cookie, inside the reload window. A browser sends that
+-- cookie to every port of its host, and the endpoint's same-origin check
+-- reads only request headers, so a service on another port that received
+-- the cookie could replay it from outside a browser and get full admin.
+--
+-- resume_key_hash: the sha256 of a second secret minted at sign-in and
+-- returned in the sign-in answer only. The dashboard keeps it in its own
+-- page storage, which a browser scopes to the exact origin (port included),
+-- so another port never sees it. A resume now needs the cookie AND this key
+-- (domovoi/admin_auth.py resume_session).
+--
+-- NULL for every session that existed before this migration, on purpose: a
+-- session with no key never resumes. Its owner signs in once more.
+--
+-- IF NOT EXISTS, so a lane patched by hand takes it again cleanly. No
+-- semicolon or double dash inside a statement: the test kits split this
+-- file naively.
+
+ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS resume_key_hash TEXT;

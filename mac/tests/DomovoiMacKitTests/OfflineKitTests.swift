@@ -66,12 +66,21 @@ final class OfflineKitTests: XCTestCase {
         // A kit.json that is a folder (or a link) is no kit.
         try FileManager.default.createDirectory(at: volumes.appendingPathComponent("Other/kit.json"), withIntermediateDirectories: true)
         XCTAssertEqual(OfflineKit.find(volumes: volumes).count, 1)
-        // Two kits: the one of this package's release wins.
+        XCTAssertEqual(OfflineKit.locate(given: nil, volumes: volumes, commit: kit.commit)?.lastPathComponent, "Grandma's stick")
+        XCTAssertNil(OfflineKit.several(volumes: volumes))
+        // Two kits: none is chosen, whatever their kit.json says (R7-HOSTKIT-2).
         let other = KitFixture.standard(macFiles: macFiles, models: models)
         other.commit = String(repeating: "e", count: 40)
         try other.write(to: volumes.appendingPathComponent("AAA"))
-        XCTAssertEqual(OfflineKit.locate(given: nil, volumes: volumes, commit: kit.commit)?.lastPathComponent, "Grandma's stick")
-        XCTAssertEqual(OfflineKit.locate(given: nil, volumes: volumes, commit: nil)?.lastPathComponent, "AAA")
+        XCTAssertNil(OfflineKit.locate(given: nil, volumes: volumes, commit: kit.commit))
+        XCTAssertNil(OfflineKit.locate(given: nil, volumes: volumes, commit: nil))
+        XCTAssertTrue(OfflineKit.several(volumes: volumes)?.contains("AAA, Grandma's stick") == true)
+        XCTAssertThrowsError(try KitSetup.resolve(.auto, want: try want(), volumes: volumes, log: { _ in })) {
+            XCTAssertTrue("\($0)".contains("More than one offline kit"), "\($0)")
+        }
+        var w = try want()
+        w.repair = true
+        XCTAssertNil(try KitSetup.resolve(.auto, want: w, volumes: volumes, log: { _ in }))
         // --kit DIR: that folder, as given.
         XCTAssertEqual(OfflineKit.locate(given: "/somewhere/kit/", volumes: volumes, commit: nil)?.path, "/somewhere/kit")
     }
@@ -410,5 +419,83 @@ final class OfflineKitTests: XCTestCase {
         XCTAssertTrue(c.sheetText.contains("Domovoi can use it instead"))
         XCTAssertTrue(c.sheetText(offlineKit: true).contains("An install from an offline kit runs Domovoi's own Ollama"))
         XCTAssertFalse(c.sheetText(offlineKit: true).contains("can use it instead"))
+    }
+
+    // ─── R7-HOSTKIT-2/3: what the stick may be, and reading it ─────────
+
+    func testOnlyAPluggedInDeviceCountsAsAKit() throws {
+        XCTAssertNotNil(KitDevice.problem(protocolName: "Virtual Interface", model: "Disk Image", local: true), "an attached disk image")
+        XCTAssertNotNil(KitDevice.problem(protocolName: "Disk Image", model: nil, local: true))
+        XCTAssertNotNil(KitDevice.problem(protocolName: "USB", model: nil, local: false), "a network share")
+        XCTAssertNotNil(KitDevice.problem(protocolName: nil, model: nil, local: true), "can't be told")
+        XCTAssertNil(KitDevice.problem(protocolName: "USB", model: "SanDisk", local: true))
+        XCTAssertNil(KitDevice.problem(protocolName: "Secure Digital", model: nil, local: true))
+        XCTAssertNotNil(KitDevice.problem(URL(fileURLWithPath: "/no/such/volume")))
+        // A plain folder is not a volume's mount point.
+        XCTAssertEqual(KitDevice.problem(try realTempDir()), "a folder, not a volume mounted there")
+    }
+
+    func testAPieceThatIsALinkAFIFOOrTheWrongSizeIsRefusedWithoutBlocking() throws {
+        try kit.write(to: root)
+        let k = try XCTUnwrap(OfflineKit.check(root: root, want: try want(), volumes: volumes).1)
+        let rel = "mac/ubuntu-26.04-server-cloudimg-arm64.img"
+        let piece = root.appendingPathComponent(rel)
+        let dest = base.appendingPathComponent("img")
+        let fm = FileManager.default
+        // A link to a file with the same bytes elsewhere: still refused.
+        let elsewhere = base.appendingPathComponent("same-bytes")
+        try macFiles["ubuntu-26.04-server-cloudimg-arm64.img"]!.write(to: elsewhere)
+        try fm.removeItem(at: piece)
+        try fm.createSymbolicLink(atPath: piece.path, withDestinationPath: elsewhere.path)
+        XCTAssertThrowsError(try k.copy(rel, to: dest, sha256: nil)) { XCTAssertTrue("\($0)".contains("damaged file"), "\($0)") }
+        // A FIFO: refused at once (it would block a plain open).
+        try fm.removeItem(at: piece)
+        XCTAssertEqual(mkfifo(piece.path, 0o644), 0)
+        XCTAssertThrowsError(try k.copy(rel, to: dest, sha256: nil))
+        // A folder on the way swapped for a link.
+        try fm.removeItem(at: piece)
+        try fm.moveItem(at: root.appendingPathComponent("mac"), to: base.appendingPathComponent("mac-real"))
+        try macFiles["ubuntu-26.04-server-cloudimg-arm64.img"]!.write(to: base.appendingPathComponent("mac-real/ubuntu-26.04-server-cloudimg-arm64.img"))
+        try fm.createSymbolicLink(atPath: root.appendingPathComponent("mac").path, withDestinationPath: base.appendingPathComponent("mac-real").path)
+        XCTAssertThrowsError(try k.copy(rel, to: dest, sha256: nil))
+        // Longer than kit.json says: refused before anything is read.
+        try fm.removeItem(at: root.appendingPathComponent("mac"))
+        try fm.moveItem(at: base.appendingPathComponent("mac-real"), to: root.appendingPathComponent("mac"))
+        try (macFiles["ubuntu-26.04-server-cloudimg-arm64.img"]! + Data(repeating: 0, count: 1 << 20)).write(to: piece)
+        XCTAssertThrowsError(try k.copy(rel, to: dest, sha256: nil)) { XCTAssertTrue("\($0)".contains("size"), "\($0)") }
+        XCTAssertFalse(fm.fileExists(atPath: dest.path))
+        XCTAssertFalse(try fm.contentsOfDirectory(atPath: base.path).contains { $0.hasSuffix(".kit-part") }, "no temporary file left")
+        // The real bytes again: copied, 0644 once checked.
+        try macFiles["ubuntu-26.04-server-cloudimg-arm64.img"]!.write(to: piece)
+        try k.copy(rel, to: dest, sha256: nil)
+        XCTAssertEqual((try fm.attributesOfItem(atPath: dest.path)[.posixPermissions] as? NSNumber)?.intValue, 0o644)
+    }
+
+    func testTheCopysTemporaryFileIsNewAndPrivate() throws {
+        try kit.write(to: root)
+        let k = try XCTUnwrap(OfflineKit.check(root: root, want: try want(), volumes: volumes).1)
+        let rel = "mac/ubuntu-26.04-server-cloudimg-arm64.img"
+        let dest = base.appendingPathComponent("img")
+        // A link where the temporary file goes is removed, never written through.
+        let victim = base.appendingPathComponent("victim")
+        try Data("keep".utf8).write(to: victim)
+        try FileManager.default.createSymbolicLink(atPath: base.appendingPathComponent(".img.kit-part").path, withDestinationPath: victim.path)
+        // A damaged copy stops before the rename.
+        try Data("ubuntu imagX".utf8).write(to: root.appendingPathComponent(rel))
+        XCTAssertThrowsError(try k.copy(rel, to: dest, sha256: nil))
+        XCTAssertEqual(try String(contentsOf: victim, encoding: .utf8), "keep")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base.appendingPathComponent(".img.kit-part").path))
+    }
+
+    func testSmallKitFilesAreBoundedByTheirRealSize() throws {
+        try kit.write(to: root)
+        XCTAssertNotNil(KitRead.small(root: root, KitNames.kitJSON, max: 1 << 20))
+        XCTAssertNil(KitRead.small(root: root, KitNames.kitJSON, max: 10), "larger than the bound")
+        try FileManager.default.removeItem(at: root.appendingPathComponent(KitNames.sums))
+        XCTAssertEqual(mkfifo(root.appendingPathComponent(KitNames.sums).path, 0o644), 0)
+        XCTAssertNil(KitRead.small(root: root, KitNames.sums, max: 1 << 20), "a FIFO: never blocks")
+        let (r, src) = OfflineKit.check(root: root, want: try want(), volumes: volumes)
+        XCTAssertNil(src)
+        XCTAssertTrue(r.problems.joined().contains("checksums can't be used"), "\(r.problems)")
     }
 }

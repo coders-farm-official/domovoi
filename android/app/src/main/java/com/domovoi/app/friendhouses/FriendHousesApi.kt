@@ -428,7 +428,8 @@ fun fhProblem(action: String, e: Throwable): String {
     if (e is ApiException) {
         if (e.status == 403) return FH_ADMIN_ONLY
         if (e.status == 400 || e.status == 404) detailOf(e.body)?.let { return it }
-        return "$action failed (${e.status})"
+        // core-0090: never the status.
+        return "$action failed. Try again."
     }
     return failureText(action, e)
 }

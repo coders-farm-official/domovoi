@@ -49,7 +49,8 @@ class ModelDownloader(private val http: OkHttpClient) {
         store: ModelStore,
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
     ) = withContext(Dispatchers.IO) {
-        if (store.isInstalled(model)) return@withContext
+        // Hashed, not just sized: a same-length file swapped in is fetched again.
+        if (store.verify(model)) return@withContext
         val total = model.totalBytes
         val missing = model.files.filterNot { store.isComplete(model, it) }
         val needed = total - bytesDone(model, store) + SPACE_MARGIN
@@ -64,6 +65,7 @@ class ModelDownloader(private val http: OkHttpClient) {
             while (true) {
                 try {
                     fetch(file, target) { have -> onProgress(before + have, total) }
+                    store.noteVerified(model, file)
                     break
                 } catch (e: HashMismatch) {
                     if (++attempts > 1) throw e

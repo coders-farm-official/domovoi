@@ -170,6 +170,9 @@ struct DomovoiApp: App {
         // Clips a killed or crashed app left in the chat-video spool go, off
         // the main thread (security audit round 6, IOS-5).
         DispatchQueue.global(qos: .utility).async { ChatVideoSpool.sweep() }
+        // So do the files a share or a save left in tmp: they were someone's,
+        // and the phone may have changed hands since (core-0190 #4).
+        DispatchQueue.global(qos: .utility).async { SharedTempFiles.clear() }
         // The household graph — **one vault, handed to both**; the device id
         // and the two things only UIKit can answer, read once on the main
         // actor (``DeviceSelf``); the socket subscribed **before** it is

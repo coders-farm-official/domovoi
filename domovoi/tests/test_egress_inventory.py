@@ -105,6 +105,7 @@ NEVER_CONTACTED = frozenset({
     "www.openslr.org",
     "www.nayuki.io",
     "brycebeattie.com",
+    "docs.python.org",         # str.splitlines' separators, in a comment (config_env_writer.py)
     "codersfarm.org",          # an unused report destination, in a comment (ReplyReport.kt)
     "www.kexp.org",            # a sample station in a docstring (radio_browser.py)
     "kexp-mp3-128.streamguys1.com",  # the same sample

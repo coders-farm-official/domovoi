@@ -350,3 +350,50 @@ def test_a_config_without_the_key_at_all_still_works():
     """An older config.toml has no server_fingerprint line; reading it must
     not be an AttributeError on a device that is otherwise fine."""
     assert client._pinned_fingerprint(types.SimpleNamespace()) == (None, "none")
+
+
+# ─── Round 7 R7-SAT-4: no unsigned upgrade ────────────────────────────────
+
+
+def _upgrade_sat(monkeypatch, cfg):
+    """A Satellite shell for ``_apply_upgrade``: what it touched is recorded."""
+    from satellite import code_sync
+
+    touched: list[str] = []
+    monkeypatch.setattr(code_sync, "backup_tree", lambda *a: touched.append("backup"))
+    def _sync(*a, **k):
+        touched.append("sync")
+        raise RuntimeError("stop here: the sync was reached")
+
+    monkeypatch.setattr(code_sync, "sync_code", _sync)
+    monkeypatch.setattr(code_sync, "restore_tree", lambda *a: touched.append("restore"))
+    sat = client.Satellite.__new__(client.Satellite)
+    sat.cfg = cfg
+    return sat, touched
+
+
+def test_an_upgrade_frame_is_refused_on_a_device_with_no_pin(monkeypatch, caplog):
+    """Nothing pinned (identity stripped from every health answer since the
+    first contact): the code and payload lists would come unsigned from
+    whoever answers. Nothing is backed up, fetched or restarted."""
+    sat, touched = _upgrade_sat(monkeypatch, _cfg("ws://192.168.1.20:6370"))
+    with caplog.at_level("ERROR"):
+        sat._apply_upgrade({"expected_sha": "9c1d2aa"})
+    assert touched == []
+    assert "holds no server fingerprint" in caplog.text
+
+
+def test_once_pinned_first_contact_the_upgrade_runs_signed(monkeypatch):
+    """A hand-built device pins the first identity it meets (TOFU); from then
+    on the upgrade goes ahead, held to that pin, and a later answer with the
+    identity stripped is refused rather than unpinning it."""
+    seed, public, fingerprint = _server()
+    cfg = _cfg("ws://192.168.1.20:6370")
+    assert client._verify_server_identity(cfg, opener=_health_opener(seed, public)) is True
+    assert server_identity.pinned_fingerprint() == (fingerprint, "recorded")
+    assert client._verify_server_identity(
+        cfg, opener=_health_opener(seed, public, identity=False)
+    ) is False
+    sat, touched = _upgrade_sat(monkeypatch, cfg)
+    sat._apply_upgrade({"expected_sha": "9c1d2aa"})
+    assert touched == ["backup", "sync", "restore"]

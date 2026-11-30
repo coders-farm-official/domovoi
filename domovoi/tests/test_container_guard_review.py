@@ -83,6 +83,7 @@ def _clean_holds():
     def _reset():
         holds.clear()
         _exp._BUSY_SINCE.clear()
+        _exp._NOT_BUSY_SINCE.clear()
         _exp._FAILING_SINCE.clear()
 
     _reset()
@@ -125,7 +126,10 @@ async def test_h1_an_in_flight_update_s_rebuild_is_adopted_and_nothing_freezes(g
             clock.t += 30
             await guard.check(force=True)
         async with session_scope() as s:
-            assert await store.open_incidents(s) == []
+            rows = await store.open_incidents(s)
+        # Since round 7 (G2) the adoption is flagged amber for an admin (the
+        # run record says nothing about the build input), never a freeze.
+        assert [(r["class"], r["kind"]) for r in rows] == [("failure", cg_engine.ADOPTED_KIND)]
         freeze.forget()
         assert not await freeze.is_frozen()
     finally:
@@ -402,7 +406,8 @@ async def test_l3_the_cli_marks_a_failed_lookup_unknown(monkeypatch):
     async def fake_call(args):
         calls.append(args)
         if args[0] == "ps":
-            return 0, "c1\tdomovoi-postgres\tdomovoi\tpostgres\trunning\n", ""
+            return 0, ('{"id":"%s","names":"domovoi-postgres","project":"domovoi",'
+                       '"service":"postgres","state":"running"}\n' % ("c1" * 32)), ""
         if args[0] == "inspect":
             return 0, ('[{"Id":"c1","Name":"/domovoi-postgres","Image":"%s",'
                        '"State":{"Status":"running","Running":true},"Config":{"Image":"postgres:16"}}]' % OLD), ""

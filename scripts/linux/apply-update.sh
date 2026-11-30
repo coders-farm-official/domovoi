@@ -121,7 +121,9 @@
 #  11b. Ubuntu packages a newer Domovoi needs that this box lacks
 #      (reconcile_added_packages: xorriso, for old computers' room sticks;
 #      tesseract-ocr and tesseract-ocr-eng, for reading scans; dosfstools
-#      and mtools, for the offline kit's image, 1.5.0)
+#      and mtools, for the offline kit's image, 1.5.0; openssh-client, whose
+#      ssh-keygen root's update verifier checks every stable release with,
+#      1.5.0)
 #      are installed from Ubuntu's archive, --no-install-recommends, not
 #      held. Not under never; never fatal (a warn step); a step only when
 #      something was missing. A healthy plain restart ends with it too.
@@ -221,6 +223,18 @@
 # /etc/domovoi/cache-trim.conf says otherwise). DOMOVOI_MANAGE_CACHE_TRIM=0
 # leaves all of it alone. Never fatal.
 #
+# Then Ollama's answers-at-once helper (reconcile_ollama_parallel;
+# docs/LINUX_HOST.md, "How many answers at once"), only on a box whose
+# ollama.service is Domovoi's own: the checkout's
+# scripts/linux/ollama-parallel.py becomes
+# /usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py (root's, in a
+# folder only root can write), units/domovoi-ollama-parallel.{service,path}
+# go into /etc/systemd/system, /var/lib/domovoi-ollama-parallel is root's
+# and its request/ folder the service user's; then daemon-reload and
+# enable --now of the path unit. The core then sets OLLAMA_NUM_PARALLEL
+# through it; provision.sh installs the same files.
+# DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves all of it alone. Never fatal.
+#
 # Then Friend Houses' firewall (reconcile_fh_firewall; docs/LINUX_HOST.md,
 # "Friend Houses' firewall"): the checkout's scripts/linux/fh-firewall.sh
 # becomes /usr/local/lib/domovoi-fh-firewall/fh-firewall.sh (root's, in a
@@ -273,8 +287,10 @@
 # drop-in and install-update-unit.sh below are the commit's own files, and
 # the signature and branch checks run in the mirror. Started any other way
 # as root (a unit from before the verifier, or by hand), this script hands
-# over to the verifier first (relaunch_verified), and that run moves the
-# unit to the verifier (reconcile_update_unit). A HEAD that moved after the
+# over to the verifier first (relaunch_verified), and that run, once it is
+# healthy, moves the unit to the verifier (reconcile_update_unit: only
+# after applied_sha is written, so an aborted or rolled-back run keeps the
+# verifier the running code goes with). A HEAD that moved after the
 # verifier's copy was made refuses the run.
 #
 # Settings come from the environment; domovoi-update.service loads
@@ -315,6 +331,14 @@ TEST_ROOT=""
 if [ "${DOMOVOI_PROVISION_TEST_HARNESS:-}" = 1 ] && [[ ${DOMOVOI_PROVISION_ROOT:-} == /?* ]]; then
   TEST_ROOT=${DOMOVOI_PROVISION_ROOT%/}
 fi
+# Domovoi's release key (windows/installer/release-signing.pub; install.sh
+# carries the same line): what root holds an offline kit's signed release
+# manifest to before it uses anything from the kit (offline_verify_release).
+# The test harness alone may name its own. Harness variables, all three
+# needed: DOMOVOI_PROVISION_TEST_HARNESS=1 and DOMOVOI_PROVISION_ROOT (which
+# set TEST_ROOT above), then DOMOVOI_TEST_RELEASE_KEY.
+RELEASE_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILvBNVEbpKFujjOMo0O6hZ68A2HQDzuCPFbKabVts6fS'
+if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_RELEASE_KEY:-}" ]; then RELEASE_KEY=$DOMOVOI_TEST_RELEASE_KEY; fi
 # The root-owned verifier domovoi-update.service runs (install-update-unit.sh
 # puts it there; reconcile_update_unit keeps it the verified copy's).
 VERIFIER_INSTALLED=$TEST_ROOT/usr/local/lib/domovoi-update/verify-update.sh
@@ -411,6 +435,17 @@ CACHE_TRIM_LIB=$CACHE_TRIM_LIB_DIR/cache-trim.py
 CACHE_TRIM_UNIT_DIR=$TEST_ROOT/etc/systemd/system
 CACHE_TRIM_UNITS=(domovoi-cache-trim.service domovoi-cache-trim.timer)
 CACHE_TRIM_TIMER=domovoi-cache-trim.timer
+# Ollama's answers-at-once helper (reconcile_ollama_parallel): the
+# root-owned copy of the script, its two units and its state folder, under
+# the harness's root in the tests.
+MANAGE_OLLAMA_PARALLEL=${DOMOVOI_MANAGE_OLLAMA_PARALLEL:-1}
+OLLAMA_PARALLEL_SRC=$SCRIPT_DIR/ollama-parallel.py
+OLLAMA_PARALLEL_LIB_DIR=$TEST_ROOT/usr/local/lib/domovoi-ollama-parallel
+OLLAMA_PARALLEL_LIB=$OLLAMA_PARALLEL_LIB_DIR/ollama-parallel.py
+OLLAMA_PARALLEL_UNIT_DIR=$TEST_ROOT/etc/systemd/system
+OLLAMA_PARALLEL_UNITS=(domovoi-ollama-parallel.service domovoi-ollama-parallel.path)
+OLLAMA_PARALLEL_PATH_UNIT=domovoi-ollama-parallel.path
+OLLAMA_PARALLEL_STATE_DIR=$TEST_ROOT/var/lib/domovoi-ollama-parallel
 # Friend Houses' firewall (reconcile_fh_firewall): the root-owned copy of
 # the script and its unit, under the harness's root in the tests.
 MANAGE_FH_FIREWALL=${DOMOVOI_MANAGE_FH_FIREWALL:-1}
@@ -461,7 +496,10 @@ GPU_DOCKER_RESTARTED=0
 # DOMOVOI_MANAGE_PACKAGES=0 (or false/no/off) leaves them to the
 # administrator.
 MANAGE_PACKAGES=${DOMOVOI_MANAGE_PACKAGES:-1}
-ADDED_PACKAGES=(xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools)
+# openssh-client (ssh-keygen): from 1.5.0 update-verifier.sh refuses every
+# stable update without it, and only provision.sh installed it (round 7
+# final R7F-UPDATES-1).
+ADDED_PACKAGES=(xorriso tesseract-ocr tesseract-ocr-eng dosfstools mtools openssh-client)
 
 # What each added package is for, said when it can't be installed.
 added_package_needs() {
@@ -471,6 +509,7 @@ added_package_needs() {
       xorriso) out+=("USB sticks for old computers need xorriso") ;;
       tesseract-ocr*) [ "$tess" -eq 1 ] || out+=("reading scans and text in photos needs tesseract-ocr"); tess=1 ;;
       dosfstools|mtools) [ "$kit" -eq 1 ] || out+=("offline kits need dosfstools and mtools"); kit=1 ;;
+      openssh-client) out+=("checking a signed release before an update needs ssh-keygen (openssh-client)") ;;
     esac
   done
   local IFS=';'
@@ -2354,7 +2393,7 @@ restore_pins() {
 # remove the room containers; the core's startup warm (warm_known_rooms)
 # recreates each from its mpd_rooms row with the same named data volume.
 rebuild_mpd() {
-  local names n built iiddir
+  local names n built iiddir ctx input
   if [ -n "$OFFLINE_MPD_TAR" ] && [ "$MPD_IMAGE_CHANGED" = 1 ]; then
     # From an offline kit: its image, loaded (or, in a rollback, the one it
     # replaced), never a build (that downloads).
@@ -2376,14 +2415,27 @@ rebuild_mpd() {
     # before; the image ID comes from --iidfile, in a directory the service
     # user makes for itself, read here by root (read_iid) and checked
     # against root's own look at the tag (record_mpd_image).
+    # From root's verified copy of the commit when this run has one (the
+    # unit's run: Dockerfile.mpd is in the copy, and it COPYs nothing), so
+    # the service user's edits to the working tree never reach an image
+    # root vouches for (security review round 7, MAINREV-1 / G2); the
+    # record then says so. A rollback builds the previous commit, which the
+    # copy isn't: from the checkout, as before, and the record says nothing
+    # about its input (the container guard flags that adoption for review).
+    ctx=$REPO_DIR/domovoi
+    input=""
+    if [ "$IN_ROLLBACK" = 0 ] && [ -n "$VERIFIED_DIR" ] && [ -f "$VERIFIED_DIR/domovoi/Dockerfile.mpd" ]; then
+      ctx=$VERIFIED_DIR/domovoi
+      input=verified-copy
+    fi
     iiddir=$(as_user mktemp -d) || return 1
-    if ! as_user docker build --iidfile "$iiddir/iid" -t "$MPD_TAG" -f "$REPO_DIR/domovoi/Dockerfile.mpd" "$REPO_DIR/domovoi"; then
+    if ! as_user docker build --iidfile "$iiddir/iid" -t "$MPD_TAG" -f "$ctx/Dockerfile.mpd" "$ctx"; then
       as_user rm -rf -- "$iiddir" || true
       return 1
     fi
     built=$(read_iid "$iiddir/iid")
     as_user rm -rf -- "$iiddir" || true
-    record_mpd_image "$built"
+    record_mpd_image "$built" "$input"
   fi
   names=$(docker ps -a --format '{{.Names}}') || return 1
   for n in $names; do
@@ -2425,8 +2477,11 @@ root_image_ids() {
   printf '%s\n%s\n' "$id" "$conf"
 }
 
-# record_mpd_image BUILT: MPD_RECORD for the image rebuild_mpd just built
-# (BUILT: the ID its --iidfile held), by rename (root's, 0644).
+# record_mpd_image BUILT [INPUT]: MPD_RECORD for the image rebuild_mpd just
+# built (BUILT: the ID its --iidfile held), by rename (root's, 0644). INPUT
+# "verified-copy": built from root's verified copy, which the record says
+# (the container guard then takes it on quietly; any other adoption it
+# flags for an admin).
 # Written here, while core and web are stopped and before the rooms' players
 # are removed, so no player can be created from the new image before the
 # record that vouches for it exists. Recorded only when root's own look at
@@ -2443,7 +2498,7 @@ root_image_ids() {
 # which image it built. run_started_at ties the record to this run's
 # last-result.json.
 record_mpd_image() {
-  local built ids id conf
+  local built ids id conf input=${2-}
   built=$(printf '%s' "${1-}" | tr -d '[:space:]')
   ids=$(root_image_ids "$MPD_TAG")
   id=$(printf '%s\n' "$ids" | sed -n 1p)
@@ -2462,6 +2517,7 @@ record_mpd_image() {
     printf '  "by": "update",\n'
     printf '  "image_id": "%s",\n' "$id"
     printf '  "tag": %s,\n' "$(json_str "$MPD_TAG")"
+    if [ "$input" = verified-copy ]; then printf '  "input": "verified-copy",\n'; fi
     printf '  "built_at": "%s",\n' "$(now_iso)"
     printf '  "run_started_at": %s,\n' "$(json_str "$STARTED_AT")"
     printf '  "to_sha": %s\n' "$(json_str_or_null "$HEAD_SHA")"
@@ -2674,8 +2730,13 @@ reconcile_added_packages() {
     # From an offline kit: its mirror of Ubuntu's signed archive and no
     # other source, whatever the internet answer.
     local -a kitopts=()
-    mapfile -t kitopts < <(offline_apt_args)
+    local kitargs
     t0=$(now_ms)
+    if ! kitargs=$(offline_apt_args); then
+      add_step added-packages warn "$t0" "not installed: ${missing[*]} ($kitargs, so none of its Ubuntu packages were used). $(added_package_needs "${missing[@]}")"
+      return 0
+    fi
+    mapfile -t kitopts <<<"$kitargs"
     log "step added-packages: ${missing[*]} (from the offline kit)"
     set +e
     out=$({ DEBIAN_FRONTEND=noninteractive "${apt[@]}" "${kitopts[@]}" update \
@@ -3316,6 +3377,110 @@ reconcile_cache_trim() {
   return 0
 }
 
+# See the header. Only on a box whose Ollama is Domovoi's own unit (an
+# outside Ollama, --ollama-url, has none here). A step only when it
+# installed something (ok) or could not (warn).
+reconcile_ollama_parallel() {
+  local t0 u rc changed=() why="" owner
+  case "$(printf '%s' "$MANAGE_OLLAMA_PARALLEL" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off)
+      log "Ollama's answers-at-once helper left alone (DOMOVOI_MANAGE_OLLAMA_PARALLEL=$MANAGE_OLLAMA_PARALLEL)"
+      # The opt-out also stops restarts: a path unit put in place before
+      # it would otherwise keep watching (review M5). Its files stay.
+      if [ -f "$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && command -v systemctl >/dev/null 2>&1 \
+        && { [ "$(id -u)" = 0 ] || [ -n "$TEST_ROOT" ]; } \
+        && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+             || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+        t0=$(now_ms)
+        if systemctl disable --now "$OLLAMA_PARALLEL_PATH_UNIT"; then
+          add_step ollama-parallel ok "$t0" "$OLLAMA_PARALLEL_PATH_UNIT turned off (DOMOVOI_MANAGE_OLLAMA_PARALLEL): the core no longer restarts Ollama"
+        else
+          add_step ollama-parallel warn "$t0" "$OLLAMA_PARALLEL_PATH_UNIT could not be turned off"
+        fi
+      fi
+      return 0 ;;
+  esac
+  if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then log "not root: Ollama's answers-at-once helper left as it is"; return 0; fi
+  if ! grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$OLLAMA_PARALLEL_UNIT_DIR/ollama.service" 2>/dev/null; then
+    log "no Domovoi ollama.service here: Ollama's answers-at-once helper not needed"
+    return 0
+  fi
+  if [ ! -f "$OLLAMA_PARALLEL_SRC" ]; then log "no $OLLAMA_PARALLEL_SRC: Ollama's answers-at-once helper left as it is"; return 0; fi
+  for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do
+    if [ ! -f "$SCRIPT_DIR/units/$u" ]; then log "no $SCRIPT_DIR/units/$u: Ollama's answers-at-once helper left as it is"; return 0; fi
+  done
+  if [ -z "$SERVICE_USER" ]; then log "the service user is unknown: Ollama's answers-at-once helper left as it is"; return 0; fi
+  t0=$(now_ms)
+  if [ ! -d "$OLLAMA_PARALLEL_LIB_DIR" ]; then mkdir -p "$OLLAMA_PARALLEL_LIB_DIR" && chmod 0755 "$OLLAMA_PARALLEL_LIB_DIR" || true; fi
+  if ! root_dir "$OLLAMA_PARALLEL_LIB_DIR"; then
+    why="$OLLAMA_PARALLEL_LIB_DIR is not a folder only root can write, so the helper was not put there"
+  else
+    rc=0; install_if_changed "$OLLAMA_PARALLEL_SRC" "$OLLAMA_PARALLEL_LIB" 0644 || rc=$?
+    case $rc in
+      0) changed+=("$OLLAMA_PARALLEL_LIB") ;;
+      2) why="$OLLAMA_PARALLEL_LIB could not be written" ;;
+    esac
+  fi
+  if [ -z "$why" ]; then
+    mkdir -p "$OLLAMA_PARALLEL_UNIT_DIR" || true
+    for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do
+      rc=0; install_if_changed "$SCRIPT_DIR/units/$u" "$OLLAMA_PARALLEL_UNIT_DIR/$u" 0644 || rc=$?
+      case $rc in
+        0) changed+=("$u") ;;
+        2) why="$OLLAMA_PARALLEL_UNIT_DIR/$u could not be written"; break ;;
+      esac
+    done
+  fi
+  # The state folder root's (0755); the request folder in it the service
+  # user's, never a link.
+  if [ -z "$why" ]; then
+    if [ ! -d "$OLLAMA_PARALLEL_STATE_DIR" ]; then mkdir -p "$OLLAMA_PARALLEL_STATE_DIR" && chmod 0755 "$OLLAMA_PARALLEL_STATE_DIR" || true; fi
+    if ! root_dir "$OLLAMA_PARALLEL_STATE_DIR"; then
+      why="$OLLAMA_PARALLEL_STATE_DIR is not a folder only root can write"
+    else
+      if [ -L "$OLLAMA_PARALLEL_STATE_DIR/request" ]; then rm -f "$OLLAMA_PARALLEL_STATE_DIR/request"; fi
+      owner=$(stat -c %U "$OLLAMA_PARALLEL_STATE_DIR/request" 2>/dev/null || true)
+      # (The harness can't chown: there the folder being there is enough.)
+      if [ -n "$TEST_ROOT" ] && [ -d "$OLLAMA_PARALLEL_STATE_DIR/request" ]; then owner=$SERVICE_USER; fi
+      if [ "$owner" != "$SERVICE_USER" ]; then
+        if mkdir -p "$OLLAMA_PARALLEL_STATE_DIR/request" && chmod 0755 "$OLLAMA_PARALLEL_STATE_DIR/request" \
+          && { [ -n "$TEST_ROOT" ] || chown "$SERVICE_USER:" "$OLLAMA_PARALLEL_STATE_DIR/request"; }; then
+          changed+=("$OLLAMA_PARALLEL_STATE_DIR/request")
+        else
+          why="$OLLAMA_PARALLEL_STATE_DIR/request could not be given to $SERVICE_USER"
+        fi
+      fi
+    fi
+  fi
+  # Enabled AND watching: a path unit whose service hit its start limit
+  # fails and stops watching (review M4), so a failed one is reset and
+  # started again here, not only a disabled one enabled.
+  local enabled=1
+  if command -v systemctl >/dev/null 2>&1 \
+    && { ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+         || ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+    enabled=0
+  fi
+  if [ -z "$why" ] && [ "${#changed[@]}" -eq 0 ] && [ "$enabled" = 1 ]; then return 0; fi
+  if [ -z "$why" ] && [ "$enabled" = 0 ] && [ "${#changed[@]}" -eq 0 ]; then changed+=("$OLLAMA_PARALLEL_PATH_UNIT enabled"); fi
+  if [ -z "$why" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl reset-failed "${OLLAMA_PARALLEL_UNITS[@]}" >/dev/null 2>&1 || true
+    if ! { systemctl daemon-reload && systemctl enable --now "$OLLAMA_PARALLEL_PATH_UNIT"; }; then
+      why="the files are in place but $OLLAMA_PARALLEL_PATH_UNIT could not be enabled"
+    elif ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; then
+      why="$OLLAMA_PARALLEL_PATH_UNIT is enabled but not watching"
+    fi
+  fi
+  if [ -n "$why" ]; then
+    add_step ollama-parallel warn "$t0" "$why; Ollama keeps the number of answers at once it has"
+    log "step ollama-parallel: $why; not fatal, the run goes on"
+  else
+    add_step ollama-parallel ok "$t0" "the answers-at-once helper is installed (${changed[*]}): the core sets how many requests Ollama answers at once"
+    log "step ollama-parallel: installed ${changed[*]}"
+  fi
+  return 0
+}
+
 migrations_grew() {
   [[ $MIGRATIONS_BEFORE =~ ^[0-9]+$ ]] && [[ $MIGRATIONS_AFTER =~ ^[0-9]+$ ]] \
     && [ "$MIGRATIONS_AFTER" -gt "$MIGRATIONS_BEFORE" ]
@@ -3504,9 +3669,12 @@ offline_stage() {
     if as_src test -d "$OFFLINE_SOURCE/$d"; then sub+=("$d"); fi
   done
   # For the rooms' files (offline_rooms): kit.json (the kit's release and
-  # tick boxes), the release's checksums the Windows room Setup is held to,
-  # and the wake-word models a room's card serves.
-  for d in kit.json release/SHA256SUMS wake/embedding_model.onnx wake/melspectrogram.onnx \
+  # tick boxes), the release's signed manifests the Windows room Setup is
+  # held to (domovoi/kit_rooms.py: the release key, never a checksum file
+  # from the same stick), and the wake-word models a room's card serves.
+  for d in kit.json release/DomovoiSetup.manifest.json release/DomovoiSetup.manifest.json.sig \
+           release/DomovoiSetup-mac.manifest.json release/DomovoiSetup-mac.manifest.json.sig \
+           wake/embedding_model.onnx wake/melspectrogram.onnx \
            wake/silero_vad.onnx wake/hey_jarvis_v0.1.onnx; do
     if as_src test -f "$OFFLINE_SOURCE/$d"; then sub+=("$d"); fi
   done
@@ -3542,7 +3710,8 @@ offline_rooms() {
     echo "$STEP_DETAIL"
     return 0
   fi
-  if ! out=$(cd "$REPO_DIR" && as_user "$VENV_DIR/bin/python" -m domovoi.kit_rooms install "$OFFLINE_STAGE" 2>&1); then
+  if ! out=$(cd "$REPO_DIR" && as_user "$VENV_DIR/bin/python" -m domovoi.kit_rooms install "$OFFLINE_STAGE" \
+               --commit "$HEAD_SHA" --code-dir "$REPO_DIR" 2>&1); then
     printf '%s\n' "$out"
     echo "the rooms' files from the offline kit couldn't be put on this server; adding a room needs internet until they are"
     return 1
@@ -3562,18 +3731,155 @@ compose_pins() {
     | sed 's/^\([^@]*\):[^:@/]*@/\1@/' || true
 }
 
-# offline_load_images: docker load of every image archive the kit sent but
-# the music player's (offline_mpd_image loads it, with the services
-# stopped); then, when the compose file's pins moved, every image it pins
-# must be here by its digest.
+# compose_pin_archives: "ARCHIVE REPO:TAG REPO@sha256:HEX", one a line, for
+# every image the compose file at HEAD pins by digest (compose_pins' set):
+# the archive name the kit stores it under (kit_archive_name), the name it
+# loads as, and the digest it must be.
+compose_pin_archives() {
+  local img name
+  while IFS= read -r img; do
+    [ -n "$img" ] || continue
+    name=${img%@*}
+    printf '%s %s %s\n' "$(kit_archive_name "$name")" "$name" \
+      "$(printf '%s' "$img" | sed 's/^\([^@]*\):[^:@/]*@/\1@/')"
+  done < <(git_as show "$HEAD_SHA:$COMPOSE_PATH" 2>/dev/null \
+             | sed -n 's/^[[:space:]]*image:[[:space:]]*["]\{0,1\}\([^"[:space:]]*@sha256:[0-9a-f]\{64\}\).*/\1/p' \
+             | grep -v searxng || true)
+}
+
+# The names a `docker load` archive ($1) would give its images, read from
+# its manifest.json (RepoTags) and index.json (the image-name annotations)
+# before anything is loaded: each must be $2 (REPO:TAG, Docker Hub's
+# docker.io/library/ spelling or the bare tag allowed). Status 0 when they
+# all are; 1, the others printed, when one isn't; 2 when it can't be read.
+ARCHIVE_NAMES_PY='
+import json, posixpath, sys, tarfile
+def norm(n):
+    for p in ("docker.io/library/", "docker.io/", "library/"):
+        if n.startswith(p):
+            return n[len(p):]
+    return n
+want = norm(sys.argv[2])
+tag = want.rsplit(":", 1)[1] if ":" in want.rsplit("/", 1)[-1] else "latest"
+names = set()
+try:
+    with tarfile.open(sys.argv[1]) as t:
+        for m in t:
+            raw = m.name
+            base = posixpath.normpath(raw)
+            # Every entry, whatever its spelling: no absolute path, no "..",
+            # and no old-format "repositories" file (it names images too).
+            if raw.startswith("/") or base == ".." or base.startswith("../") or "/../" in "/" + raw + "/":
+                print("(an entry outside the archive: %s)" % raw[:80])
+                sys.exit(1)
+            if posixpath.basename(base) == "repositories":
+                print("(an old-format repositories file)")
+                sys.exit(1)
+            if base not in ("manifest.json", "index.json"):
+                continue
+            if not m.isfile() or m.size > 4 * 1024 * 1024:
+                sys.exit(2)
+            d = json.load(t.extractfile(m))
+            if base == "manifest.json":
+                for e in d:
+                    names.update(e.get("RepoTags") or [])
+            else:
+                for e in d.get("manifests") or []:
+                    a = e.get("annotations") or {}
+                    for k in ("io.containerd.image.name", "org.opencontainers.image.ref.name"):
+                        if a.get(k):
+                            names.add(a[k])
+except (OSError, ValueError, AttributeError, TypeError, tarfile.TarError):
+    sys.exit(2)
+bad = sorted(n for n in names if not isinstance(n, str) or (norm(n) != want and n != tag))
+for n in bad:
+    print(n)
+if not names:
+    print("(no name at all)")
+sys.exit(1 if bad or not names else 0)
+'
+archive_names_only() {
+  local out rc=0
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "the offline kit's ${1##*/} can't be read before loading it (no python3): refused, nothing loaded"
+    return 1
+  fi
+  out=$(timeout -k 5 600 python3 -I -c "$ARCHIVE_NAMES_PY" "$1" "$2" 2>/dev/null) || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) echo "the offline kit's ${1##*/} is not just $2 (it names: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)): refused, nothing loaded" ;;
+    *) echo "the offline kit's ${1##*/} is not an image archive this update can read: refused, nothing loaded" ;;
+  esac
+  return 1
+}
+
+# image_tags: every REPO:TAG Docker holds and its image ID, one "TAG ID" a
+# line. Status 1 when Docker can't list them: an empty list is never taken
+# for "no images" (the undo below would then remove every tag).
+image_tags() {
+  local out
+  out=$(docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null) || return 1
+  printf '%s\n' "$out" | grep -v '^<none>' | sort || true
+}
+
+# undo_extra_tags BEFORE WANT: after a docker load, any tag the load added
+# or moved other than WANT (REPO:TAG) is put back (removed when new, back
+# on its earlier image when moved), each named: the second guard behind
+# archive_names_only, whatever the archive's layout hid (review round 7, M1).
+# Status 1 when the images can't be listed after the load (nothing is
+# undone then, and the caller stops).
+undo_extra_tags() {
+  local before=$1 want=${2#docker.io/library/} after tag id old err
+  after=$(image_tags) || { echo "Docker can't list its images after the load, so its tags weren't checked"; return 1; }
+  while read -r tag id; do
+    [ -n "$tag" ] && [ "${tag#docker.io/library/}" != "$want" ] || continue
+    old=$(printf '%s\n' "$before" | awk -v t="$tag" '$1 == t { print $2; exit }')
+    [ "$old" != "$id" ] || continue
+    if [ -n "$old" ]; then
+      if err=$(docker tag "$old" "$tag" 2>&1); then
+        echo "the offline kit's archive moved $tag: put back on ${old:0:19}"
+      else
+        echo "the offline kit's archive moved $tag, and putting it back on ${old:0:19} failed: ${err:0:200}"
+      fi
+    else
+      if err=$(docker rmi "$tag" 2>&1); then
+        echo "the offline kit's archive added $tag: removed"
+      else
+        echo "the offline kit's archive added $tag, and removing it failed: ${err:0:200}"
+      fi
+    fi
+  done <<<"$after"
+}
+
+# offline_load_images: docker load of the image archives the kit sent that
+# the compose file at HEAD pins (the install's rule, provision.sh
+# kit_images; review round 7, R7-SUPPLY-2), each read first so it loads
+# under its own name only, then held to its pinned digest. Anything else
+# under images/ stays unloaded, named in the journal. The music player's
+# archive is offline_mpd_image's (loaded with the services stopped). Then,
+# when the compose file's pins moved, every image it pins must be here.
 offline_load_images() {
-  local f ref
+  local f base line name ref pins before
   local -a missing=()
+  pins=$(compose_pin_archives)
   for f in "$OFFLINE_STAGE"/images/*.tar; do
     [ -f "$f" ] || continue
     [ "$f" != "$OFFLINE_MPD_TAR" ] || continue
-    echo "docker load ${f##*/}"
-    docker load -q -i "$f" || { echo "docker load of ${f##*/} failed"; return 1; }
+    base=${f##*/}
+    line=$(printf '%s\n' "$pins" | awk -v b="$base" '$1 == b { print; exit }')
+    if [ -z "$line" ]; then
+      echo "skipped $base: not an image this release pins (a kit's images load only when the compose file pins them)"
+      continue
+    fi
+    name=$(printf '%s' "$line" | cut -d' ' -f2)
+    ref=$(printf '%s' "$line" | cut -d' ' -f3)
+    archive_names_only "$f" "$name" || return 1
+    echo "docker load $base"
+    before=$(image_tags) || { echo "Docker can't list its images, so $base wasn't loaded"; return 1; }
+    docker load -q -i "$f" || { echo "docker load of $base failed"; return 1; }
+    undo_extra_tags "$before" "$name" || return 1
+    docker image inspect "$ref" >/dev/null 2>&1 \
+      || { echo "the offline kit's $base is not the image this release pins ($ref)"; return 1; }
   done
   if [ "$IMAGES_CHANGED" = 1 ]; then
     while IFS= read -r ref; do
@@ -3587,9 +3893,41 @@ offline_load_images() {
   fi
 }
 
+# offline_verify_release: root's own check, before it uses anything from the
+# kit's folder (review round 7, R7-OPS-6): the release's signed manifest in
+# root's copy (the Windows one or the Mac one) must verify with Domovoi's
+# release key under its own namespace, be that manifest's kind, and name
+# HEAD. The core checked it too, but as the service account, and the folder
+# and its request file are that account's word; root takes nobody's.
+offline_verify_release() {
+  local d=$OFFLINE_STAGE/release spec m ns kind got
+  if ! command -v ssh-keygen >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    echo "the offline kit's release signature can't be checked here (ssh-keygen or python3 is missing): nothing from the kit was used"
+    return 1
+  fi
+  for spec in "DomovoiSetup.manifest.json domovoi-windows-setup-manifest domovoi-windows-setup" \
+              "DomovoiSetup-mac.manifest.json domovoi-mac-setup-manifest domovoi-mac-setup"; do
+    read -r m ns kind <<<"$spec"
+    [ -f "$d/$m" ] && [ -f "$d/$m.sig" ] || continue
+    printf 'domovoi-release namespaces="%s" %s\n' "$ns" "$RELEASE_KEY" >"$OFFLINE_STAGE/allowed_signers"
+    ssh-keygen -Y verify -f "$OFFLINE_STAGE/allowed_signers" -I domovoi-release -n "$ns" -s "$d/$m.sig" \
+      <"$d/$m" >/dev/null 2>&1 || continue
+    got=$(timeout -k 5 60 python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("%s %s" % (d.get("kind"), d.get("commit")))' "$d/$m" 2>/dev/null) || continue
+    if [ "$got" = "$kind $HEAD_SHA" ]; then
+      echo "the offline kit is Domovoi's signed release of ${HEAD_SHA:0:12} (release/$m, checked by root with the release key)"
+      return 0
+    fi
+  done
+  echo "the offline kit's folder holds no release manifest signed with Domovoi's release key for ${HEAD_SHA:0:12}, so nothing from it was used"
+  return 1
+}
+
 # offline_prepare: the offline-kit step, before anything is touched.
 offline_prepare() {
   offline_stage || return 1
+  offline_verify_release || return 1
   offline_load_images || return 1
   STEP_DETAIL="from an offline kit:${OFFLINE_WHEELS:+ Python packages,}${OFFLINE_MPD_TAR:+ the music player image,}${OFFLINE_APT:+ the Ubuntu packages,} container images"
 }
@@ -3623,7 +3961,7 @@ drop_venv_snapshot() {
 # loaded and recorded for the container guard. In the rollback, the kept
 # one goes back under MPD_TAG.
 offline_mpd_image() {
-  local id
+  local id before
   MPD_KEEP_TAG=${MPD_TAG%%:*}:before-offline-kit
   rm -f "$MPD_RECORD"
   MPD_RECORD_STATE=""
@@ -3636,18 +3974,39 @@ offline_mpd_image() {
       echo "the music player image was not replaced: $MPD_TAG stays"
     fi
   else
+    # Its archive may name nothing but MPD_TAG (review round 7, R7-SUPPLY-2):
+    # read before loading, so it can't put an image under another of the
+    # house's names.
+    archive_names_only "$OFFLINE_MPD_TAR" "$MPD_TAG" || return 1
     if docker image inspect "$MPD_TAG" >/dev/null 2>&1; then docker tag "$MPD_TAG" "$MPD_KEEP_TAG" || return 1; fi
+    before=$(image_tags) || { echo "Docker can't list its images, so the kit's music player image wasn't loaded"; return 1; }
     docker load -q -i "$OFFLINE_MPD_TAR" || { echo "docker load of the kit's music player image failed"; return 1; }
+    undo_extra_tags "$before" "$MPD_TAG" || return 1
     echo "the music player image from the offline kit (built by the house that made the kit)"
   fi
   id=$(docker image inspect -f '{{.Id}}' "$MPD_TAG" 2>/dev/null | tr -d '[:space:]') || id=""
   record_mpd_image "$id"
 }
 
+# kit_apt_name NAME DIR: NAME (DIR's) is a plain apt suite or component
+# name, written into the source stanza as is: the same rule as install.sh's
+# and provision.sh's kit_apt_name (M12 of the 2026-11-23 review; round 7,
+# R7-OPS-2). A folder name with a newline, a space or a colon could add a
+# line of its own ("Trusted: yes"), so anything else, or a link, is refused
+# (status 1, the reason printed).
+kit_apt_name() {
+  [[ $1 =~ ^[a-z0-9][a-z0-9.+-]{0,63}$ ]] && [ ! -L "${2%/}" ] && return 0
+  echo "the offline kit's package folder ${2@Q} is not one a kit holds (a link, or an odd name): the kit was changed"
+  return 1
+}
+
 # apt's options for the kit's mirror of Ubuntu's archive, and nothing else:
-# its suites, checked against the Ubuntu keyring this system has.
+# its suites, checked against the Ubuntu keyring this system has, every
+# suite and component name held to kit_apt_name first (status 1, nothing
+# printed but why, when one isn't). The stanza never says "Trusted"; apt is
+# told never to take an unsigned or downgraded-to-insecure index.
 offline_apt_args() {
-  local conf=$OFFLINE_STAGE/apt-conf arch d suite comps c key
+  local conf=$OFFLINE_STAGE/apt-conf arch d suite comps c key stanza=""
   arch=$(offline_deb_arch)
   key=$(sed -n 's/^Signed-By:[[:space:]]*//p' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null | head -n 1)
   [ -n "$key" ] || key=/usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -3657,14 +4016,22 @@ offline_apt_args() {
   for d in "$OFFLINE_APT/dists"/*/; do
     [ -f "$d/InRelease" ] || continue
     suite=$(basename "$d")
+    kit_apt_name "$suite" "$d" || return 1
     comps=""
-    for c in "$d"*/; do [ -d "$c/binary-$arch" ] && comps+=" $(basename "$c")"; done
+    for c in "$d"*/; do
+      [ -d "$c/binary-$arch" ] || continue
+      kit_apt_name "$(basename "$c")" "$c" || return 1
+      comps+=" $(basename "$c")"
+    done
     [ -n "$comps" ] || continue
-    printf 'Types: deb\nURIs: file:%s\nSuites: %s\nComponents:%s\nArchitectures: %s\nSigned-By: %s\nCheck-Valid-Until: no\nCheck-Date: no\n\n' \
-      "$OFFLINE_APT" "$suite" "$comps" "$arch" "$key" >>"$conf/sources.list.d/offline-kit.sources"
+    stanza+=$(printf 'Types: deb\nURIs: file:%s\nSuites: %s\nComponents:%s\nArchitectures: %s\nSigned-By: %s\nCheck-Valid-Until: no\nCheck-Date: no\n\n' \
+      "$OFFLINE_APT" "$suite" "$comps" "$arch" "$key")$'\n\n'
   done
+  printf '%s' "$stanza" >"$conf/sources.list.d/offline-kit.sources"
   printf '%s\n' -o "Dir::Etc::SourceList=$conf/sources.list" -o "Dir::Etc::SourceParts=$conf/sources.list.d" \
-    -o "Dir::State::Lists=$conf/lists" -o Acquire::Languages=none -o APT::Sandbox::User=root
+    -o "Dir::State::Lists=$conf/lists" -o Acquire::Languages=none -o APT::Sandbox::User=root \
+    -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false \
+    -o APT::Get::AllowUnauthenticated=false
 }
 
 plain_restart() {
@@ -3704,6 +4071,7 @@ plain_restart() {
   if [ -z "$failed" ]; then
     write_atomic "$APPLIED_FILE" "$HEAD_SHA"$'\n'
     APPLIED_OK=1
+    reconcile_update_unit
     run_soft_step searxng reconcile_searxng
     reconcile_os_jobs
     reconcile_added_packages
@@ -3868,6 +4236,7 @@ full_update() {
     rm -f "$BAD_FILE"
     BAD_SHA=""
     APPLIED_OK=1
+    reconcile_update_unit
     drop_venv_snapshot
     run_soft_step searxng reconcile_searxng
     reconcile_os_jobs
@@ -4046,11 +4415,16 @@ main() {
   # signature ("Signed updates" above).
   if ! check_upstream; then exit 1; fi
   if ! check_signature; then exit 1; fi
-  reconcile_update_unit
+  # reconcile_update_unit (the verifier and the unit) runs only after a
+  # healthy run, in each path once applied_sha is written: a run that
+  # aborts or rolls back keeps the verifier the running code goes with
+  # (a newer verifier beside an older core that never leaves the signed
+  # release's refs would refuse every later stable update).
   reconcile_core_restart
   reconcile_short_address
   reconcile_journal
   reconcile_cache_trim
+  reconcile_ollama_parallel
   reconcile_fh_firewall
   reconcile_docker_media_order
   reconcile_ollama_access

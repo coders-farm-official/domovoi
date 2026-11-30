@@ -38,8 +38,13 @@
 # provision.sh's start step runs it as root, before starting domovoi-db, when
 # domovoi-db is not running. DOMOVOI_PG_CONTAINER / DOMOVOI_PG_VOLUME name
 # the container and volume (default domovoi-postgres / domovoi-pgdata);
-# DOMOVOI_PG_IMAGE the image that reads the volume when there is no
-# container to take it from.
+# DOMOVOI_PG_IMAGE the image that reads the volume: the Postgres pin of
+# root's verified copy of the compose file, name:tag@sha256:..., and only
+# that. Never the existing container's image, nor anything else the service
+# user can choose: what the probe prints decides whether root removes the
+# volume (security review round 7, MAINREV P1). The probe runs with no
+# network, no capabilities, no new privileges, a read-only root, the volume
+# read-only, as Postgres's own user (999), and never pulls.
 set -uo pipefail
 
 CONTAINER=${DOMOVOI_PG_CONTAINER:-domovoi-postgres}
@@ -60,8 +65,6 @@ docker volume inspect "$VOLUME" >/dev/null 2>&1 || not_half_made "no volume $VOL
 
 state=$(docker inspect --format '{{.State.Status}}' "$CONTAINER" 2>/dev/null) || state=""
 if [ -n "$state" ]; then
-  IMAGE=$(docker inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || true)
-  IMAGE=${IMAGE:-${DOMOVOI_PG_IMAGE:-}}
   # Paused: someone stopped it on purpose, mid-whatever. Not ours to judge.
   if [ "$state" = paused ]; then not_half_made "$CONTAINER is paused: left alone"; fi
   if [ "$state" = running ] || [ "$state" = restarting ]; then
@@ -75,11 +78,14 @@ if [ -n "$state" ]; then
     fi
   fi
 fi
-[ -n "$IMAGE" ] || cant_tell "no container $CONTAINER to read the volume with, and no DOMOVOI_PG_IMAGE"
+[[ $IMAGE =~ ^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] \
+  || cant_tell "no digest-pinned Postgres image (DOMOVOI_PG_IMAGE) to read the volume with"
 
-# The volume's files, read by a throwaway container of the same image (no
-# network, the volume read-only): "none" without PG_VERSION, else base/.
-listing=$(docker run --rm --network none --entrypoint sh -v "$VOLUME:/pgdata:ro" "$IMAGE" \
+# The volume's files, read by a throwaway container of the pinned image,
+# locked down (see the header): "none" without PG_VERSION, else base/.
+listing=$(docker run --rm --pull never --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user 999:999 \
+  --entrypoint sh -v "$VOLUME:/pgdata:ro" "$IMAGE" \
   -c 'if [ ! -s /pgdata/PG_VERSION ]; then echo none; else ls -1 /pgdata/base; echo "tablespaces $(ls -A /pgdata/pg_tblspc 2>/dev/null | wc -l)"; fi' 2>&1) \
   || cant_tell "reading $VOLUME failed: $(printf '%s' "$listing" | tail -n 1)"
 if [ "$listing" = none ]; then not_half_made "$VOLUME has no PG_VERSION: the image initialises it"; fi

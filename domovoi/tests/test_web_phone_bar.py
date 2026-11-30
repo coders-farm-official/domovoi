@@ -528,7 +528,10 @@ def test_a_settings_page_already_on_screen_switches_to_the_tab(driven) -> None:
 def test_homes_satellite_links_all_use_the_alias() -> None:
     # Since 2026-10-21 the room cards and "add a satellite" open
     # Settings → Rooms by its own address; the problem rows open Health.
+    # Since 1.5.0 a room card opens its room drawer there (roomDrawerHref,
+    # #settings/rooms/room/<room>), Settings → Rooms itself without one.
     home = _src("home.jsx")
     hrefs = re.findall(r"href(?:=|: )['\"]#([\w/-]+)['\"]", home)
-    assert hrefs.count("settings/rooms") >= 2 and "satellites" not in hrefs
+    assert hrefs.count("settings/rooms") >= 1 and "satellites" not in hrefs
+    assert "roomDrawerHref(room.room_id)" in home
     assert "on the satellites page" not in home

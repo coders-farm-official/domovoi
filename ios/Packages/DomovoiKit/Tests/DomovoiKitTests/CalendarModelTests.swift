@@ -469,7 +469,8 @@ final class CalendarModelTests: XCTestCase {
 
         XCTAssertTrue(model.save(draft))
         await settleUntil({ model.toast != nil }, "the refusal")
-        XCTAssertTrue(model.toast?.hasPrefix("save failed: ") == true, model.toast ?? "nil")
+        XCTAssertTrue(model.toast?.isEmpty == false, model.toast ?? "nil")
+        XCTAssertFalse(model.toast?.contains("4") == true && model.toast?.contains(": ") == true, model.toast ?? "nil")
         XCTAssertNotNil(model.draft, "a refused save does not close the editor over the words")
         XCTAssertNil(model.selectedID)
     }
@@ -626,7 +627,8 @@ final class CalendarModelTests: XCTestCase {
         model.askToDelete(row)
         model.confirmDelete(row)
         await settleUntil({ model.toast != nil }, "the refusal")
-        XCTAssertTrue(model.toast?.hasPrefix("delete failed: ") == true, model.toast ?? "nil")
+        XCTAssertNotNil(model.toast)
+        XCTAssertFalse(model.toast?.contains("404") == true, model.toast ?? "nil")
         XCTAssertEqual(3, model.selectedID, "a row the house still has stays selected")
     }
 

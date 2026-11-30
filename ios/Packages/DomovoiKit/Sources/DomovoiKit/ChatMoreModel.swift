@@ -174,6 +174,10 @@ public final class ChatMoreModel {
         self.pictures = pictures ?? ChatMorePictureStore(in: container)
         self.now = now
         self.reopen = reopen
+        // The thread's extras and the picture bytes fetched for it are the
+        // conversation's: another asker drops them at once
+        // (``PersonScope``), pictures included.
+        container.personScope.observe(self, on: .person) { model in model.serverChanged() }
     }
 
     // MARK: - opening and closing a thread
@@ -232,12 +236,19 @@ public final class ChatMoreModel {
         stream = nil
     }
 
-    /// The app moved house.
+    /// The app moved house, or who asks did (``PersonScope``): nothing of
+    /// the last conversation stays, the answers given on its cards, the
+    /// heads-up picks, a card's streamed reply and a spoken reply included.
     public func serverChanged() {
         epoch += 1
         thread = nil
         detail = ChatMoreDetail()
         internet = nil
+        answeredCards = [:]
+        headsUpPicks = [:]
+        cardReply = ""
+        cardError = nil
+        replyAudio = nil
         answering = false
         cancelFollows()
         stream?.cancel()

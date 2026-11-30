@@ -101,9 +101,10 @@ def test_only_the_dashboard_s_settings_are_settable_on_any_board(key):
 
 
 def test_a_laptop_takes_none_of_the_sections_it_never_declared():
-    for key in ("wifi.enabled", "leds.enabled", "mic_gain.enabled", "display.idle_mode"):
-        assert remote_config.screen({key: True}, pc=True)[0] == {}
-        assert remote_config.screen({key: True}, pc=False)[0] == {key: True}
+    for key, value in (("wifi.enabled", True), ("leds.enabled", True), ("mic_gain.enabled", True),
+                       ("display.idle_mode", "blank")):
+        assert remote_config.screen({key: value}, pc=True)[0] == {}
+        assert remote_config.screen({key: value}, pc=False)[0] == {key: value}
 
 
 def test_the_settable_keys_are_the_dashboard_s_and_the_report_s():
@@ -331,3 +332,106 @@ def test_a_music_buffer_outside_its_range_fails_loud(value):
 def test_the_dashboard_may_set_the_music_buffer_on_any_board():
     for pc in (True, False):
         assert remote_config.screen({"music.buffer_sec": 5.0}, pc=pc) == ({"music.buffer_sec": 5.0}, [])
+
+
+# ─── round 7: the value its key holds (R7-SATROOT-2) ─────────────────────
+#
+# One unsigned frame with log.level = "x" was written (the loader never
+# looked at the level) and logging.basicConfig raised at every start after:
+# the room crash-looped for good. A string for a switch passed too.
+
+
+def test_every_settable_key_has_a_value_rule():
+    assert set(remote_config.VALUE_RULES) == remote_config.SETTABLE
+
+
+@pytest.mark.parametrize("key, bad", [
+    ("log.level", "x"), ("log.level", "debug"), ("log.level", "NOTSET"), ("log.level", 10),
+    ("log.level", True),
+    ("leds.enabled", "x"), ("barge_in.enabled", 1), ("mic.enabled", "false"),
+    ("wake.threshold", "0.5"), ("wake.threshold", 1.5), ("wake.threshold", True),
+    ("wake.patience_frames", 2.5), ("wake.patience_frames", 0), ("wake.patience_frames", 6),
+    ("listen.vad_aggressiveness", 7), ("barge_in.vad_aggressiveness_during_tts", -1),
+    ("leds.num_leds", 0), ("leds.brightness", 256), ("noise_gate.dbfs", 0.0),
+    ("wake.ack_mode", 3), ("display.idle_mode", True), ("audio.input_device", True),
+])
+@pytest.mark.parametrize("pc", [True, False], ids=["laptop", "pi"])
+def test_a_value_its_key_does_not_hold_is_refused_at_the_frame(key, bad, pc):
+    if pc and key.startswith(remote_config.PC_EXCLUDED_SECTIONS):
+        pytest.skip("a laptop takes nothing in this section anyway")
+    assert remote_config.screen({key: bad}, pc=pc) == ({}, [repr(key)])
+
+
+@pytest.mark.parametrize("key, good", [
+    ("log.level", "DEBUG"), ("log.level", "INFO"), ("log.level", "WARNING"), ("log.level", "ERROR"),
+    ("leds.enabled", False), ("wake.threshold", 0.7), ("wake.threshold", 1), ("wake.patience_frames", 3),
+    ("listen.vad_aggressiveness", 0), ("noise_gate.dbfs", -50), ("leds.brightness", 255),
+    ("audio.input_device", "reSpeaker XVF3800"), ("audio.output_mixer_card", 1),
+    ("wake.ack_mode", "chime"),
+])
+def test_a_value_its_key_holds_still_passes(key, good):
+    assert remote_config.screen({key: good}, pc=False) == ({key: good}, [])
+
+
+def test_a_bad_log_level_from_a_frame_is_never_written(monkeypatch):
+    sat = pi_sat()
+    before = installed_config(profile="xvf3800_usb")
+    sat._restart_service = lambda: pytest.fail("nothing applied, nothing to restart")
+    sat._apply_config_changes({"log.level": "x"})
+    sat._handle_text_frame({"type": "set_config", "changes": {"log.level": "x"}})
+    time.sleep(0.05)
+    assert client.CONFIG_PATH.read_text(encoding="utf-8") == before
+
+
+def test_the_last_writer_refuses_a_level_a_pi_would_ignore():
+    """Behind the frame: _merge_into_config refuses a change that a Pi
+    would have to ignore at load, and an unknown level is one now."""
+    installed_config(profile="xvf3800_usb")
+    before = client.CONFIG_PATH.read_text(encoding="utf-8")
+    current = client.Config.load(client.CONFIG_PATH)
+    assert client._merge_into_config(client.CONFIG_PATH, {"log.level": "x"}, current, "test") is None
+    assert client.CONFIG_PATH.read_text(encoding="utf-8") == before
+    assert client._merge_into_config(client.CONFIG_PATH, {"log.level": "DEBUG"}, current, "test")
+    assert client.Config.load(client.CONFIG_PATH).log_level == "DEBUG"
+
+
+# ─── round 7: nothing that breaks a line (R7-SATROOT-3) ──────────────────
+#
+# str.splitlines also breaks on U+0085, U+2028 and U+2029. A value holding
+# one was written as one TOML line and read back by the writer as several,
+# so a second frame for the same key left the rest as keys of their own:
+# `xvf_host_path`, which no frame may set.
+
+INJECT = "x xvf_host_path = '/some/program' # "
+
+
+@pytest.mark.parametrize("ch", ["\u0085", " ", " ", "\x0b", "\x0c", "\r", "\n", "\x00",
+                                "\x9b"])
+def test_the_screen_refuses_every_line_breaking_character(ch):
+    for pc in (True, False):
+        assert remote_config.screen({"audio.input_device": f"mic{ch}x"}, pc=pc)[0] == {}
+    with pytest.raises(ValueError):
+        config_writer.apply_changes("[audio]\n", {"audio.input_device": f"mic{ch}x"})
+
+
+def test_two_frames_cannot_plant_a_key_outside_the_allowlist(monkeypatch):
+    sat = pi_sat()
+    installed_config(profile="xvf3800_usb")
+    sat._restart_service = lambda: True
+    for _ in range(2):
+        sat._apply_config_changes({"audio.input_device": INJECT})
+        sat._apply_config_changes({"leds.enabled": INJECT})
+    text = client.CONFIG_PATH.read_text(encoding="utf-8")
+    assert "xvf_host_path" not in text and " " not in text
+
+
+def test_a_file_already_holding_a_separator_is_edited_line_by_line():
+    """A value planted before this fix: the writer splits on "\\n" only,
+    so the second edit rewrites the whole line and leaves no stray key."""
+    planted = f'[leds]\nenabled = "{INJECT}"\nbrightness = 10\n'
+    out = config_writer.apply_changes(planted, {"leds.enabled": True})
+    assert "xvf_host_path" not in out
+    assert out == "[leds]\nenabled = true\nbrightness = 10\n"
+    import tomllib
+
+    assert set(tomllib.loads(out)["leds"]) == {"enabled", "brightness"}
