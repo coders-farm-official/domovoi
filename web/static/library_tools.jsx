@@ -339,11 +339,14 @@ const LtCoverCheck = () => {
         <Button icon="search" disabled={running} onClick={start}>
           {running ? `Checking… ${job.done} of ${job.total || '?'}` : 'Check files'}
         </Button>
-        <span style={{ color: 'var(--fg-muted)', flex: '1 1 240px' }}>
-          Before 1.5.0, writing a cover could drop tag frames from some MP3 files. This lists the
-          files Domovoi wrote into whose tag lacks a title, artist, album, year or genre the library
-          still has. Lost lyrics, ReplayGain or chapters from before 1.5.0 can't be detected: only a
-          backup shows those. It only reads; nothing is changed.
+        <span style={{ color: 'var(--fg-muted)', flex: '1 1 240px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <span>Lists MP3 files whose tags were damaged by older cover-art writes. Changes nothing.</span>
+          <InfoTip label="About this check">
+            Before 1.5.0, writing a cover could drop tag frames from some MP3 files. This lists the
+            files Domovoi wrote into whose tag lacks a title, artist, album, year or genre the library
+            still has. Lost lyrics, ReplayGain or chapters from before 1.5.0 can't be detected: only a
+            backup shows those. It only reads; nothing is changed.
+          </InfoTip>
         </span>
       </div>
       {(error || (job && job.state === 'failed')) && <div style={{ marginTop: 8, color: 'var(--err-ink)' }}>

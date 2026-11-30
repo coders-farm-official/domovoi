@@ -676,6 +676,64 @@ const IconButton = ({ name, ...rest }) => (
   </button>
 );
 
+/* ---- Info tip ----------------------------------------------- */
+/* A small (i) button that shows a longer explanation. It opens on hover,
+ * on keyboard focus and on click or tap (touch screens have no hover).
+ * A click pins it open; Esc or a tap outside closes it. The text sits
+ * in a plain panel next to the button and is announced as the button's
+ * description while it shows. */
+let _infoTipSeq = 0;
+const InfoTip = ({ label, children, width = 320 }) => {
+  const [hover, setHover] = React.useState(false);
+  const [pinned, setPinned] = React.useState(false);
+  const [focused, setFocused] = React.useState(false);
+  const wrapRef = React.useRef(null);
+  const btnRef = React.useRef(null);
+  const idRef = React.useRef(null);
+  if (idRef.current == null) { _infoTipSeq += 1; idRef.current = `info-tip-${_infoTipSeq}`; }
+  const open = hover || pinned || focused;
+  const close = () => { setHover(false); setPinned(false); setFocused(false); };
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) close(); };
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setHover(false); setPinned(false); setFocused(false);
+    };
+    document.addEventListener('pointerdown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <span ref={wrapRef} style={{ position: 'relative', display: 'inline-flex', verticalAlign: 'middle' }}
+          onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHover(true); }}
+          onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHover(false); }}>
+      <button ref={btnRef} type="button" className="btn btn-ghost btn-icon" aria-label={label}
+              aria-expanded={open} aria-describedby={open ? idRef.current : undefined}
+              onClick={() => { if (pinned) close(); else setPinned(true); }}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}>
+        <Icon name="info" size={14}/>
+      </button>
+      {open && (
+        <span id={idRef.current} role="tooltip"
+              style={{ position: 'absolute', top: '100%', left: 0, zIndex: 50, marginTop: 4,
+                       width, maxWidth: 'calc(100vw - 32px)', padding: '8px 10px',
+                       background: 'var(--surface)', color: 'var(--fg)',
+                       border: '1px solid var(--border)', borderRadius: 8,
+                       boxShadow: 'var(--shadow-md)', fontSize: 12, lineHeight: 1.45,
+                       whiteSpace: 'normal', textAlign: 'left' }}>
+          {children}
+        </span>
+      )}
+    </span>
+  );
+};
+
 /* ---- Cover art ---------------------------------------------- */
 /* GET /api/music/library/{id}/cover (web/backend/api/music.py
  * track_cover) answers with the picture built into the file, else the
@@ -5487,7 +5545,7 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
 /* expose to other Babel scripts */
 Object.assign(window, {
   Icon, DomovoiGlyph, SleepingDomovoi, HeadphonesDomovoi, StatusDot, Pill, PreviewTag, PREVIEW_MEANS, RoomChip, Avatar,
-  Card, Empty, Button, IconButton, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,
+  Card, Empty, Button, IconButton, InfoTip, Sidebar, Topbar, PageHeader, Stat, useToast, Tabs,
   CORE_NAV_ITEMS, NAV_GROUPS, resolveNavTree, NavGroupsStore,
   NavLayoutStore, useNavLayout, navLayoutFull, navGroupId, navLayoutEdit, buildNavItems, navItemsFor, FacesPageStore, facesPageOn, useFacesPage, CapabilitiesStore, useAiFeatures, aiFeaturesOn, AI_ONLY_ROUTES, PluginNavIcon, useDarkTheme, usePluginBadges,
   PluginPageFrame, pluginAccentStyle, ToastNotice,
