@@ -6,11 +6,15 @@ slots for as long as this response stays open. The first line is
 ``granted`` once the slot is theirs; then a blank line every
 :data:`KEEPALIVE_SEC`. Closing the response gives the slot back, and so
 does the caller going away (looked at every :data:`DISCONNECT_POLL_SEC`)
-or :data:`model_slots.MAX_HOLD_SEC` passing. Device tier, like
-``/v1/voice/activity`` which the web already asks: it gives nothing away,
-and ``voice`` can't be asked for over it (a voice turn's calls are the
-core's own), so a caller can at most queue at typed priority behind
-every voice turn.
+or :data:`model_slots.MAX_HOLD_SEC` passing. Only the web process may
+ask (:func:`require_slot_secret`): it presents the secret the core writes
+for it under ``~/.domovoi`` (0600), compared in constant time. The
+household's device token (every paired phone, satellite and browser has
+it) and an admin sign-in are refused here, so no device can hold slots.
+``voice`` can't be asked for (a voice turn's calls are the core's own),
+voice never waits behind a hold anyway (the queue counts only the core's
+own holders for it), and at most :data:`model_slots.MAX_REMOTE_OPEN`
+holds and waits may be open at once (429 past that).
 
 ``GET /v1/admin/model-slots``: the status line for Settings → Models
 ("Running 2 requests at once", "1 at a time: not enough memory"), what
@@ -21,6 +25,7 @@ hardware read beside it on that page.
 from __future__ import annotations
 
 import asyncio
+import secrets
 import time
 from typing import Any, AsyncIterator
 
@@ -28,9 +33,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from domovoi import model_slots
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi.admin_auth import require_device_read
 
 router = APIRouter()
+
+
+async def require_slot_secret(request: Request) -> None:
+    """The web process only: ``X-Model-Slots`` must be this boot's
+    :func:`model_slots.slot_secret`. Nothing else is accepted (no device
+    token, no admin Bearer, no pre-setup grace). 401 otherwise."""
+    presented = (request.headers.get(model_slots.SECRET_HEADER.lower()) or "").strip()
+    if presented and secrets.compare_digest(presented, model_slots.slot_secret()):
+        return
+    raise HTTPException(status_code=401, detail=f"{model_slots.SECRET_HEADER} required")
 
 KEEPALIVE_SEC = 10.0
 DISCONNECT_POLL_SEC = 1.0
@@ -70,7 +85,7 @@ async def hold_lines(request: Request, priority: str, label: str) -> AsyncIterat
             sched.release(key)
 
 
-@router.post("/v1/model-slots/hold", dependencies=[Depends(require_device)])
+@router.post("/v1/model-slots/hold", dependencies=[Depends(require_slot_secret)])
 async def hold_slot(
     request: Request,
     priority: str = Query(model_slots.TYPED, max_length=16),
@@ -85,6 +100,8 @@ async def hold_slot(
             yield b"granted\n"
 
         return StreamingResponse(at_once(), media_type="text/plain", headers={"Cache-Control": "no-store"})
+    if model_slots.SCHEDULER.remote_open() >= model_slots.MAX_REMOTE_OPEN:
+        raise HTTPException(status_code=429, detail="too many model holds open")
     clean = "".join(ch for ch in label if ch.isprintable())
     return StreamingResponse(hold_lines(request, p, clean), media_type="text/plain",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

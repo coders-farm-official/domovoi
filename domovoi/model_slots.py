@@ -23,15 +23,21 @@ of :mod:`domovoi.voice_first` still stop a background call before its first
 byte, as before). With one slot, a typed or background request also waits
 while a voice turn is under way (from the wake word to the end of the
 reply, at most :data:`VOICE_GATE_MAX_SEC`), so the turn's second call (the
-answer after the router) doesn't queue behind it. With two or more, one
-slot is always kept for voice: other requests hold at most ``slots - 1``.
+answer after the router) doesn't queue behind it; a request the turn's own
+code makes (a phone's typed turn) is never held by that gate and goes
+ahead of other typed ones. With two or more, one slot is always kept for
+voice: background holds at most ``slots - 1``; typed may take any free
+slot. Voice counts only the core's own holders: no hold another process
+opens (the web's) ever keeps a voice turn waiting in this queue.
 
 **Where it lives.** The core owns the one queue (:data:`SCHEDULER`). The
 dashboard is another process: its chat replies, titles and document jobs
 ask the core for a slot over ``POST /v1/model-slots/hold``
 (:mod:`domovoi.model_slots_routes`), an HTTP response that stays open for
 as long as the slot is held; closing it (the reply ended, the process
-died) gives the slot back. The web installs that as the *remote gate*
+died) gives the slot back. Only the web may: the route takes a secret the
+core writes for it under ``~/.domovoi`` (0600), never the household's
+device token, and caps how many holds may be open. The web installs that as the *remote gate*
 (:func:`set_remote_gate`, web/backend/model_slot_client.py); a core that
 can't be asked lets the request through (local-first: chat never stops for
 an outage). Inside the core, :class:`SlotTransport` gates
@@ -53,19 +59,24 @@ where Ollama runs:
 * the box's total memory: under 22 GiB stays at 1 (the floor tier: no
   change for a small house but voice going first), 2 from there, 3 from
   44 GiB, as the installer decides;
-* processor cores (the ones this process may run on, which inside WSL are
-  the VM's): one slot per 4 cores while the models run on the processor;
+* processor cores (physical cores this process may run on, which inside
+  WSL are the VM's): one slot per 4 physical cores while the models run on
+  the processor, so an 8-core, 16-thread mini PC gets 2;
 * GPU memory (``nvidia-smi``) instead of RAM when ``/api/ps`` says the
-  voice models sit on the graphics card.
+  voice models sit on the graphics card. A check that finds the voice
+  models unloaded can't tell where they live and never lowers the number.
 
 A new number waits for :data:`CONFIRM_CHECKS` checks in a row that agree
-(no flip-flop) and is then applied where Domovoi runs Ollama: the core
+(no flip-flop), and Ollama is restarted at most once every
+:data:`MIN_APPLY_INTERVAL_SEC` (memory running low, or the setting changed
+by hand, at once). It is applied where Domovoi runs Ollama: the core
 writes one digit to the root helper's request file
 (scripts/linux/ollama-parallel.py, docs/LINUX_HOST.md "How many answers at
 once"), which rewrites ``OLLAMA_NUM_PARALLEL`` in Ollama's unit and
-restarts Ollama. The core asks only while nothing holds a slot (the queue
-is paused meanwhile, at most :data:`APPLY_PAUSE_MAX_SEC`), then loads the
-voice models again. Going down, the core's own limit drops at once; Ollama
+restarts Ollama. The core asks only while nothing holds a slot and only
+when systemd says the helper's path unit is watching; typed and background
+requests are paused meanwhile (:data:`APPLY_PAUSE_SEC` at most), voice
+never is. Then it loads the voice models again. Going down, the core's own limit drops at once; Ollama
 is restarted to give the memory back at the next quiet moment. The core's
 limit is never above the number Ollama actually runs with.
 
@@ -282,7 +293,8 @@ class Scheduler:
         self._pump()
 
     def pause(self, reason: str, max_sec: float = APPLY_PAUSE_MAX_SEC) -> None:
-        """No new slot is granted for at most ``max_sec`` (an Ollama restart)."""
+        """No new typed or background slot is granted for at most
+        ``max_sec`` (an Ollama restart). Voice is never held by a pause."""
         self._paused_until = time.monotonic() + max_sec
         self.pause_reason = reason
 
@@ -291,17 +303,39 @@ class Scheduler:
         self.pause_reason = None
         self._pump()
 
+    def remote_open(self) -> int:
+        """Holds and waits another process has open (the web's)."""
+        now = time.monotonic()
+        return (sum(1 for h in self._live(now) if h.remote)
+                + sum(1 for w in self._waiters if w.remote and not w.fut.done()))
+
     # ── granting ────────────────────────────────────────────────────────
-    def _grantable(self, w: _Waiter, live: list[_Holder], now: float) -> bool:
-        if len(live) >= self.capacity:
-            return False
+    @staticmethod
+    def _order(w: _Waiter) -> tuple[float, int]:
+        """Voice; then a request a turn's own code makes (a phone's typed
+        turn: its answer after its routing call); then typed; then
+        background. In order of asking within each."""
+        rank = float(_RANK[w.priority])
+        if w.in_turn and w.priority != VOICE:
+            rank = 0.5
+        return (rank, w.seq)
+
+    def _grantable(self, w: _Waiter, live: list[_Holder], now: float, paused: bool) -> bool:
         if w.priority == VOICE:
-            return True
+            # Voice never waits behind another process's hold (the web's,
+            # however many it opens): only the core's own requests count.
+            return sum(1 for h in live if not h.remote) < self.capacity
+        if paused or len(live) >= self.capacity:
+            return False
         if self.capacity >= 2:
-            # One slot is always there for voice.
-            return sum(1 for h in live if h.priority != VOICE) < self.capacity - 1
+            # One slot is always there for voice: background holds at most
+            # slots - 1 between typed and itself; typed takes any free one.
+            if w.priority == BACKGROUND:
+                return sum(1 for h in live if h.priority != VOICE) < self.capacity - 1
+            return True
         # One slot: not while a voice turn is under way (its next call is
-        # coming), for at most VOICE_GATE_MAX_SEC.
+        # coming), for at most VOICE_GATE_MAX_SEC; the turn's own code is
+        # never held up behind itself.
         if not w.in_turn and voice_activity.busy():
             return now - w.t0 >= VOICE_GATE_MAX_SEC.get(w.priority, 60.0)
         return True
@@ -309,13 +343,16 @@ class Scheduler:
     def _pump(self) -> None:
         now = time.monotonic()
         self._waiters = [w for w in self._waiters if not w.fut.done()]
-        if not self._waiters or self.paused(now):
+        if not self._waiters:
             return
+        paused = self.paused(now)
         live = self._live(now)
-        for w in sorted(self._waiters, key=lambda x: (_RANK[x.priority], x.seq)):
+        for w in sorted(self._waiters, key=self._order):
             # In order: one that can't go holds up everyone after it, so a
             # background request never passes a typed or voice one waiting.
-            if not self._grantable(w, live, now):
+            if not self._grantable(w, live, now, paused):
+                if w.priority == VOICE:
+                    continue  # the core's slots are full; nothing below goes either
                 break
             key = next(self._ids)
             h = _Holder(w.priority, w.label, now, w.remote)
@@ -369,6 +406,55 @@ class Scheduler:
 
 #: The core's one queue.
 SCHEDULER = Scheduler()
+
+#: The web's way in: ``POST /v1/model-slots/hold`` takes this header with
+#: the secret the core writes to ``~/.domovoi/`` :data:`SECRET_FILE_NAME`
+#: (0600; the service user's, which both processes run as) and nothing
+#: else: not the household's device token, which every paired phone,
+#: satellite and browser holds, nor an admin sign-in.
+SECRET_HEADER = "X-Model-Slots"
+SECRET_FILE_NAME = "model-slots-secret.txt"
+#: Holds and waits another process may have open at once; the hold route
+#: refuses more (429, and the web goes ahead without a slot).
+MAX_REMOTE_OPEN = 16
+_secret: str | None = None
+
+
+def secret_path() -> Path:
+    from domovoi import admin_auth
+
+    return admin_auth.CONFIG_DIR / SECRET_FILE_NAME
+
+
+def slot_secret() -> str:
+    """This boot's secret for the web's holds (minted on first use)."""
+    global _secret
+    if _secret is None:
+        import secrets
+
+        _secret = secrets.token_hex(32)
+    return _secret
+
+
+def publish_secret() -> Path | None:
+    """Write :func:`slot_secret` where the web reads it (core boot). Never
+    fatal: without it the web's requests go ahead without a slot."""
+    from domovoi import admin_auth
+
+    try:
+        return admin_auth.write_private_file(secret_path(), slot_secret() + "\n")
+    except OSError as e:
+        log.warning("model slots: the web's secret couldn't be written (%s)", type(e).__name__)
+        return None
+
+
+def read_secret_file() -> str | None:
+    """The web's read of the core's secret (None: not there yet)."""
+    try:
+        return secret_path().read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
 
 #: Off until the core starts it (:func:`start`) or the web installs its
 #: gate: a test, a script or an eval run asks Ollama as before.
@@ -496,10 +582,12 @@ AUTO_MAX = 3
 #: Free memory kept back after the extra windows: to keep a number, and
 #: (more, so a number doesn't flip back and forth) to go up to it.
 KEEP_RESERVE_MIB = 2048
-RAISE_RESERVE_MIB = 3072
+RAISE_RESERVE_MIB = 4096
 #: Under this much free memory, 1 at a time whatever else is true.
 LOW_MEMORY_MIB = 1024
-#: Processor cores per slot while the models run on the processor.
+#: PHYSICAL processor cores per slot while the models run on the processor
+#: (threads share a core's arithmetic units, which is what generation uses):
+#: an 8-core, 16-thread mini PC gets 2.
 CORES_PER_SLOT = 4
 #: A model counts as on the graphics card when this much of it is there.
 GPU_RESIDENT_SHARE = 0.9
@@ -519,6 +607,15 @@ HELPER_WAIT_SEC = 30.0
 OLLAMA_BACK_SEC = 90.0
 #: After a failed apply, the same number isn't asked for again for this long.
 APPLY_BACKOFF_SEC = 3600.0
+#: At most one restart of the AI models this often, so a busy house's
+#: swings don't restart Ollama again and again. Memory running low, or the
+#: setting changed by hand, goes at once.
+MIN_APPLY_INTERVAL_SEC = 3600.0
+#: The pause around an apply covers every wait in it, plus a margin.
+APPLY_PAUSE_SEC = HELPER_WAIT_SEC + OLLAMA_BACK_SEC + 15.0
+#: The helper's path unit, asked of systemd (no root needed) before a write:
+#: one that hit its start limit, or was turned off, no longer watches.
+HELPER_PATH_UNIT_NAME = "domovoi-ollama-parallel.path"
 
 #: The root helper's files (scripts/linux/ollama-parallel.py). Module
 #: attributes so the tests can point them at a temporary folder.
@@ -619,6 +716,12 @@ def decide(m: Measurement, *, cap: int = AUTO_MAX) -> Decision:
         reason = "memory"
     if n == 1 and reason == "ok":
         reason = "memory"
+    if not sizes and n < server:
+        # The voice models aren't loaded, so where their windows live (the
+        # card or the processor) can't be told: never lower on such a check
+        # (a GPU box would step down from the installer's 4 every time its
+        # models had been unloaded). Low memory above still drops at once.
+        n, reason = min(server, 4), "ok"
     if n > 1:
         reason, line = "ok", f"Running {n} requests at once"
     elif reason == "few_cores":
@@ -655,10 +758,25 @@ def _read_meminfo(path: str) -> tuple[int | None, int | None]:
 
 
 def _cpu_cores() -> int | None:
+    """PHYSICAL cores this process may run on (inside WSL, the VM's): the
+    physical count psutil reads, never more than the processors this
+    process may use; without psutil, half of those (two threads a core)."""
     try:
-        return len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
+        logical = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
     except (AttributeError, OSError):
-        return os.cpu_count()
+        logical = os.cpu_count() or 0
+    physical: int | None = None
+    try:
+        import psutil
+
+        physical = psutil.cpu_count(logical=False)
+    except Exception:  # noqa: BLE001 — no psutil: estimate
+        physical = None
+    if not logical:
+        return physical
+    if not physical:
+        return max(1, logical // 2)
+    return max(1, min(physical, logical))
 
 
 def unit_slots(path: str | None = None) -> int | None:
@@ -690,6 +808,25 @@ def helper_installed() -> bool:
         return False
     req_dir = os.path.dirname(REQUEST_FILE)
     return os.path.exists(HELPER_PATH_UNIT) and os.path.isdir(req_dir) and os.access(req_dir, os.W_OK)
+
+
+def path_unit_active() -> bool:
+    """Whether systemd says the helper's path unit is watching
+    (``systemctl is-active``, which needs no root). One that hit its start
+    limit, or that an opt-out turned off, isn't: a request written then
+    would never be read."""
+    import shutil
+    import subprocess
+
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return False
+    try:
+        r = subprocess.run([systemctl, "is-active", "--quiet", HELPER_PATH_UNIT_NAME],
+                           capture_output=True, timeout=5.0, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
 
 
 def helper_state() -> dict[str, Any] | None:
@@ -775,6 +912,9 @@ class Headroom:
         self.checked_at: str | None = None
         self.applied_at: str | None = None
         self._failed: dict[int, float] = {}
+        #: When the last restart was asked for (monotonic), for
+        #: MIN_APPLY_INTERVAL_SEC.
+        self._last_apply: float | None = None
         self._signature: tuple[Any, ...] | None = None
         self._apply_task: asyncio.Task | None = None
         self._task: asyncio.Task | None = None
@@ -795,7 +935,7 @@ class Headroom:
         self._signature = sig
         m = m if m is not None else await measure()
         self.measured = m
-        self.managed = helper_installed()
+        self.managed = helper_installed() and await asyncio.to_thread(path_unit_active)
         known = m.server_slots if ollama_is_local() else None
         self.server_slots = known
         md = mode()
@@ -831,9 +971,16 @@ class Headroom:
                 self.target = d.slots
                 self.pending, self._pending_count = None, 0
         self._sync_capacity()
+        now = time.monotonic()
+        # Memory running low, or a number set by hand, restarts at once;
+        # anything else at most once every MIN_APPLY_INTERVAL_SEC.
+        urgent = (d.reason == "override" or (d.reason == "low_memory" and known is not None
+                                             and self.target < known))
+        spaced = self._last_apply is None or now - self._last_apply >= MIN_APPLY_INTERVAL_SEC
         if (self.managed and known is not None and self.target != known
                 and (self._apply_task is None or self._apply_task.done())
-                and time.monotonic() >= self._failed.get(self.target, 0.0)):
+                and now >= self._failed.get(self.target, 0.0)
+                and (urgent or spaced)):
             self._apply_task = asyncio.get_running_loop().create_task(
                 self.apply(self.target), name="model-slots-apply")
         return d
@@ -847,12 +994,14 @@ class Headroom:
 
     # ── applying ───────────────────────────────────────────────────────
     async def _wait_idle(self, max_sec: float) -> bool:
-        """Pause the queue at a moment nothing holds a slot, no voice turn
-        is under way and no other request is open; True once paused."""
+        """Pause the queue (typed and background; voice is never paused) at
+        a moment nothing holds a slot, no voice turn is under way and no
+        other request is open; True once paused. The pause lasts for every
+        wait of the apply (:data:`APPLY_PAUSE_SEC`)."""
         deadline = time.monotonic() + max_sec
         while time.monotonic() < deadline:
             if not voice_activity.busy() and not llm_activity.busy():
-                self.scheduler.pause("restarting the AI models")
+                self.scheduler.pause("restarting the AI models", max_sec=APPLY_PAUSE_SEC)
                 if self.scheduler.holding() == 0:
                     return True
                 self.scheduler.resume()
@@ -875,8 +1024,16 @@ class Headroom:
         try:
             if self.target != n:  # the number moved on while it waited
                 return False
+            if not await asyncio.to_thread(path_unit_active):
+                # Nothing would read the request: say so, don't wait for it.
+                self.managed = False
+                self.error = "the helper that restarts the AI models isn't running"
+                self._failed[n] = time.monotonic() + APPLY_BACKOFF_SEC
+                log.warning("model slots: %s (%s)", self.error, HELPER_PATH_UNIT_NAME)
+                return False
             before = helper_state() or {}
             log.info("model slots: restarting the AI models for %s", _plural(n))
+            self._last_apply = time.monotonic()
             await asyncio.to_thread(self._write_request, n)
             deadline = time.monotonic() + HELPER_WAIT_SEC
             state: dict[str, Any] | None = None
@@ -998,8 +1155,10 @@ HEADROOM = Headroom()
 
 
 def start() -> None:
-    """The core's boot: the queue on, the first check and the loop."""
+    """The core's boot: the queue on, the web's secret written, the first
+    check and the loop."""
     enable(True)
+    publish_secret()
     loop = asyncio.get_running_loop()
     if HEADROOM._task is None or HEADROOM._task.done():
         HEADROOM._task = loop.create_task(HEADROOM.run(), name="model-slots")
@@ -1027,7 +1186,8 @@ async def held(make: Callable[[], Awaitable[Any]], priority: str | None = None, 
 
 
 def _reset_for_tests() -> None:
-    global SCHEDULER, HEADROOM, _enabled, _remote_gate, _default_priority
+    global SCHEDULER, HEADROOM, _enabled, _remote_gate, _default_priority, _secret
+    _secret = None
     SCHEDULER = Scheduler()
     HEADROOM = Headroom(SCHEDULER)
     _enabled = False

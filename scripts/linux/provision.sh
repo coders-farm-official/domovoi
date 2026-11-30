@@ -4651,16 +4651,39 @@ ollama_parallel_inputs() {
 }
 ollama_parallel_in_place() {
   local u
-  manage_ollama_parallel || return 0
+  if ! manage_ollama_parallel; then
+    # Opted out: in place once no path unit of ours is still watching.
+    if [ -f "$UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && systemd_running \
+      && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+           || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+      return 1
+    fi
+    return 0
+  fi
   cmp -s "$(src_file scripts/linux/ollama-parallel.py)" "$OLLAMA_PARALLEL_LIB" || return 1
   for u in "${OLLAMA_PARALLEL_UNITS[@]}"; do cmp -s "$(src_file "scripts/linux/units/$u")" "$UNIT_DIR/$u" || return 1; done
   [ -d "$OLLAMA_PARALLEL_DIR/request" ] && [ ! -L "$OLLAMA_PARALLEL_DIR/request" ] || return 1
   as_svc test -O "$OLLAMA_PARALLEL_DIR/request" 2>/dev/null || return 1
-  if systemd_running; then systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1; fi
+  # Enabled AND watching (a path unit whose service hit its start limit fails).
+  if systemd_running; then
+    systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1
+    systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null || return 1
+  fi
 }
 install_ollama_parallel() {
   local u src lib_dir changed=0
-  if ! manage_ollama_parallel; then log "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"; return 0; fi
+  if ! manage_ollama_parallel; then
+    log "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"
+    # The opt-out stops restarts too: a path unit already in place would
+    # keep watching otherwise. Its files stay.
+    if [ -f "$UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && systemd_running \
+      && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+           || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+      systemctl disable --now "$OLLAMA_PARALLEL_PATH_UNIT" \
+        || warn "$OLLAMA_PARALLEL_PATH_UNIT could not be turned off; the core may still restart Ollama"
+    fi
+    return 0
+  fi
   src=$(src_file scripts/linux/ollama-parallel.py)
   [ -f "$src" ] || die "the checkout has no scripts/linux/ollama-parallel.py"
   lib_dir=$(dirname "$OLLAMA_PARALLEL_LIB")
@@ -4682,8 +4705,12 @@ install_ollama_parallel() {
   if [ "$changed" = 1 ]; then
     log "installed the answers-at-once helper (/usr/local/lib/domovoi-ollama-parallel/ollama-parallel.py, $OLLAMA_PARALLEL_PATH_UNIT)"
   fi
-  # Enabled whenever it isn't, not only when a file changed.
-  if systemd_running && { [ "$changed" = 1 ] || ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+  # Enabled and watching whenever it isn't, not only when a file changed
+  # (a path unit whose service hit its start limit fails: its failed marks
+  # are cleared first).
+  if systemd_running && { [ "$changed" = 1 ] || ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+                          || ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+    systemctl reset-failed "${OLLAMA_PARALLEL_UNITS[@]}" >/dev/null 2>&1 || true
     { systemctl daemon-reload && systemctl enable --now "$OLLAMA_PARALLEL_PATH_UNIT"; } \
       || warn "$OLLAMA_PARALLEL_PATH_UNIT could not be enabled; Ollama keeps the number this step wrote until it is"
   fi

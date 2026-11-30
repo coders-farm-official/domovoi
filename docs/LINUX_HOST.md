@@ -1447,16 +1447,25 @@ and a small root helper puts it there:
   unit), `restarted`, `at` and `error`. The core reads it to know the
   number took; `provision.sh` reads it, and once it names a number keeps
   the unit's number instead of working one out by tier.
-- At most 6 runs in 10 minutes (the unit's start limit).
+- At most 6 runs in 10 minutes (the unit's start limit). Past it the path
+  unit fails and stops watching; the core asks systemd (`systemctl
+  is-active domovoi-ollama-parallel.path`, no root needed) before every
+  request and writes none while it isn't, and the next update or
+  provision run clears the failed marks (`systemctl reset-failed`) and
+  starts it again. The core asks at most once an hour anyway (at once
+  only when memory runs low or the setting is changed by hand).
+- A refused or missing request leaves `applied` empty (`null`), so it
+  never reads as the core's number.
 
 `provision.sh` (the ollama step) and every update run install the script
-and both units, make the two folders and enable the path unit, only where
-Ollama is Domovoi's own unit (never with `--ollama-url`).
+and both units, make the two folders and enable and start the path unit,
+only where Ollama is Domovoi's own unit (never with `--ollama-url`).
 `DOMOVOI_MANAGE_OLLAMA_PARALLEL=0` in `/etc/default/domovoi-update` leaves
-the helper as it is: a box that never had it doesn't get it, and Ollama
-keeps the installer's number (to stop a helper already in place, also
-`sudo systemctl disable --now domovoi-ollama-parallel.path`). What a run
-did: `journalctl -u domovoi-ollama-parallel` and the state file.
+the helper's files as they are and turns the path unit off (`systemctl
+disable --now domovoi-ollama-parallel.path`) where one is in place, so
+the core no longer restarts Ollama; a box that never had it doesn't get
+it, and Ollama keeps the number in its unit. What a run did: `journalctl
+-u domovoi-ollama-parallel` and the state file.
 
 ### The file-cache trim
 

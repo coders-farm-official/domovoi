@@ -40,7 +40,9 @@ What one run does:
 5. Writes what it found and did to
    /var/lib/domovoi-ollama-parallel/applied.json (root's, 0644, by
    rename): ``requested``, ``applied`` (the number now in the unit, also
-   when nothing needed changing), ``restarted``, ``at`` and ``error``. The
+   when nothing needed changing; null for a refused or missing request,
+   which must never read as the core's choice), ``restarted``, ``at`` and
+   ``error``. The
    core reads it to know the number took; provision.sh reads it to leave
    the number to the core from then on.
 
@@ -219,9 +221,10 @@ def apply(*, request_path: str = REQUEST_FILE, state_path: str = STATE_FILE, uni
     t = time.time() if now is None else now
     doc: dict[str, object] = {"requested": None, "applied": None, "restarted": False, "at": iso(t), "error": None}
 
+    # ``applied`` is written only for a request taken (below): provision.sh
+    # reads a number there as "the core owns this", which a refused or
+    # missing request must never claim.
     unit = read_unit(unit_path)
-    if unit is not None and is_domovois_unit(unit):
-        doc["applied"] = unit_parallel(unit)
 
     n, why = read_request(request_path)
     if n is None:

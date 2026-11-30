@@ -3345,7 +3345,22 @@ reconcile_cache_trim() {
 reconcile_ollama_parallel() {
   local t0 u rc changed=() why="" owner
   case "$(printf '%s' "$MANAGE_OLLAMA_PARALLEL" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|off) log "Ollama's answers-at-once helper left alone (DOMOVOI_MANAGE_OLLAMA_PARALLEL=$MANAGE_OLLAMA_PARALLEL)"; return 0 ;;
+    0|false|no|off)
+      log "Ollama's answers-at-once helper left alone (DOMOVOI_MANAGE_OLLAMA_PARALLEL=$MANAGE_OLLAMA_PARALLEL)"
+      # The opt-out also stops restarts: a path unit put in place before
+      # it would otherwise keep watching (review M5). Its files stay.
+      if [ -f "$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_PARALLEL_PATH_UNIT" ] && command -v systemctl >/dev/null 2>&1 \
+        && { [ "$(id -u)" = 0 ] || [ -n "$TEST_ROOT" ]; } \
+        && { systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+             || systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
+        t0=$(now_ms)
+        if systemctl disable --now "$OLLAMA_PARALLEL_PATH_UNIT"; then
+          add_step ollama-parallel ok "$t0" "$OLLAMA_PARALLEL_PATH_UNIT turned off (DOMOVOI_MANAGE_OLLAMA_PARALLEL): the core no longer restarts Ollama"
+        else
+          add_step ollama-parallel warn "$t0" "$OLLAMA_PARALLEL_PATH_UNIT could not be turned off"
+        fi
+      fi
+      return 0 ;;
   esac
   if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then log "not root: Ollama's answers-at-once helper left as it is"; return 0; fi
   if ! grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$OLLAMA_PARALLEL_UNIT_DIR/ollama.service" 2>/dev/null; then
@@ -3399,15 +3414,23 @@ reconcile_ollama_parallel() {
       fi
     fi
   fi
+  # Enabled AND watching: a path unit whose service hit its start limit
+  # fails and stops watching (review M4), so a failed one is reset and
+  # started again here, not only a disabled one enabled.
   local enabled=1
-  if command -v systemctl >/dev/null 2>&1 && ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; then
+  if command -v systemctl >/dev/null 2>&1 \
+    && { ! systemctl is-enabled --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null \
+         || ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; }; then
     enabled=0
   fi
   if [ -z "$why" ] && [ "${#changed[@]}" -eq 0 ] && [ "$enabled" = 1 ]; then return 0; fi
   if [ -z "$why" ] && [ "$enabled" = 0 ] && [ "${#changed[@]}" -eq 0 ]; then changed+=("$OLLAMA_PARALLEL_PATH_UNIT enabled"); fi
   if [ -z "$why" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl reset-failed "${OLLAMA_PARALLEL_UNITS[@]}" >/dev/null 2>&1 || true
     if ! { systemctl daemon-reload && systemctl enable --now "$OLLAMA_PARALLEL_PATH_UNIT"; }; then
       why="the files are in place but $OLLAMA_PARALLEL_PATH_UNIT could not be enabled"
+    elif ! systemctl is-active --quiet "$OLLAMA_PARALLEL_PATH_UNIT" 2>/dev/null; then
+      why="$OLLAMA_PARALLEL_PATH_UNIT is enabled but not watching"
     fi
   fi
   if [ -n "$why" ]; then

@@ -3960,7 +3960,22 @@ unit when the core rewrites one file.
 - **What it tells the core** is
   `/var/lib/domovoi-ollama-parallel/applied.json` (root's, 0644): the
   numbers asked for and applied, whether Ollama restarted, and a fixed
-  error sentence.
+  error sentence. A refused request leaves `applied` empty.
+- **Turning it off**: `DOMOVOI_MANAGE_OLLAMA_PARALLEL=0` makes the next
+  provision or update run `systemctl disable --now` the path unit, so
+  nothing the core writes restarts Ollama any more.
+
+**The model queue's hold** (`POST /v1/model-slots/hold`,
+`domovoi/model_slots.py`): the web process holds a slot at the house's
+Ollama by keeping one response open. Only the web may: it presents a
+secret the core mints at each boot and writes to
+`~/.domovoi/model-slots-secret.txt` (0600, the service user's), compared
+in constant time. The household device token (every paired phone,
+satellite and browser has it) and an admin Bearer are refused there, so
+no device can tie up the queue. Even so, a voice turn never waits behind
+these holds (the queue counts only the core's own requests for voice),
+voice can't be asked for over the route, and at most 16 holds may be
+open at once.
 
 **The Windows ceiling** ("Domovoi may use up to N GB / N processor cores",
 [WINDOWS_HOST.md](WINDOWS_HOST.md#how-much-of-this-pc-domovoi-may-use)) is a

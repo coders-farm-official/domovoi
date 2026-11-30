@@ -26,7 +26,10 @@ router level, directly or through another dependency):
   token OR an admin Bearer;
 * :func:`domovoi.admin_auth.require_chat_callback` — the per-boot secret
   the chat agent's generated proxy tools carry (the one machine-to-machine
-  caller that can hold neither tier's credential).
+  caller that can hold neither tier's credential);
+* :func:`domovoi.model_slots_routes.require_slot_secret` — the per-boot
+  secret the core writes for the web process alone (the model queue's
+  hold; the device token is deliberately refused there).
 
 The guest gates (``domovoi.guest_queue.require_device_or_active_room_guest``
 on the core, ``web.backend.api.music_queue.require_device_or_guest`` on the
@@ -70,6 +73,7 @@ from fastapi import FastAPI
 from domovoi import admin_auth
 from domovoi.auth import require_admin
 from domovoi.main import app as core_app
+from domovoi.model_slots_routes import require_slot_secret
 from domovoi.tests.route_walk import iter_route_contexts
 from web.backend.main import app as web_app
 from web.backend.schemas import ConversationTurn, Favorite, Memory, VoiceNote
@@ -81,6 +85,7 @@ AUTH_GATES: tuple[Any, ...] = (
     admin_auth.require_admin_security,
     admin_auth.require_device,
     admin_auth.require_chat_callback,
+    require_slot_secret,
     require_admin,
 )
 

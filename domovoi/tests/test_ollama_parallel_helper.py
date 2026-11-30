@@ -132,7 +132,10 @@ def test_a_bad_request_changes_nothing_and_is_never_quoted(box, data: bytes, cap
     _write(req, data)
     doc, fake = _apply(box)
     assert fake.calls == [] and unit.read_bytes() == before
-    assert doc["requested"] is None and doc["error"] and doc["applied"] == 1
+    # No number claimed for a refused request: provision.sh would read one
+    # as "the core owns this" (review L3).
+    assert doc["requested"] is None and doc["error"] and doc["applied"] is None
+    assert '"applied": null' in state.read_text(encoding="utf-8")
     if len(data.strip()) >= 4:
         assert data.decode("latin-1") not in state.read_text(encoding="utf-8")
         assert data.decode("latin-1") not in capsys.readouterr().out
@@ -141,6 +144,7 @@ def test_a_bad_request_changes_nothing_and_is_never_quoted(box, data: bytes, cap
 def test_a_missing_request_changes_nothing(box) -> None:
     doc, fake = _apply(box)
     assert fake.calls == [] and doc["error"] == "no request" and doc["requested"] is None
+    assert doc["applied"] is None
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or sys.platform == "win32", reason="needs POSIX links")

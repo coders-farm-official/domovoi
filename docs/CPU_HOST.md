@@ -760,12 +760,16 @@ story being written. Three things keep voice first:
   long documents, the memory pass, the news briefing, a plugin's request
   through `sdk.http`). No new background request starts while a voice or
   typed one waits. The dashboard is a separate process: it asks the core
-  for its slot over a held-open request, and goes ahead without one if
-  the core can't be asked. A request already running is never stopped
-  by the queue. With one slot, typed and background requests also wait
-  while a spoken turn is under way (at most 30 and 60 s), so the turn's
-  answer doesn't queue behind them after its routing call; with two or
-  more, one slot is always kept free for voice.
+  for its slot over a held-open request with a secret only it can read
+  (the household's device token isn't accepted there), and goes ahead
+  without one if the core can't be asked. A voice turn never waits
+  behind the dashboard's holds in the queue. A request already running is
+  never stopped by the queue. With one slot, typed and background
+  requests also wait while a spoken turn is under way (at most 30 and
+  60 s), so the turn's answer doesn't queue behind them after its routing
+  call; a phone's typed turn is never held up by its own turn. With two
+  or more, background work leaves one slot free for voice; typed chat may
+  use any free one.
 - **The core makes room.** A background model call is also stopped
   before its first word when a voice turn starts, and sent again after the
   turn; a chat reply already on screen is never stopped.
@@ -784,20 +788,26 @@ Settings → System → Health → **This PC** sets):
 - free memory (`MemAvailable`) against what more slots would take: one
   more context window for each voice model per extra slot (the figures
   below), plus the weights of a voice model that isn't loaded yet. It
-  keeps 2 GB free after that (3 GB to go up a number, so it doesn't flip
+  keeps 2 GB free after that (4 GB to go up a number, so it doesn't flip
   back and forth), and under 1 GB free it drops to 1;
-- processor cores: one slot per 4 cores while the models run on the
-  processor;
+- processor cores: one slot per 4 physical cores while the models run on
+  the processor (threads don't count: an 8-core, 16-thread mini PC gets
+  2; inside WSL, never more than the VM's processors);
 - on a GPU box whose voice models sit on the card (`/api/ps`), the card's
   free memory instead (`nvidia-smi`); 4 there is kept where the installer
-  gave it.
+  gave it. A check that finds the voice models unloaded can't tell card
+  from processor and never lowers the number.
 
 A new number must come out the same on two checks in a row. Going down,
 the core's own limit drops at once; either way the core then asks a small
 root helper to write the number into Ollama's unit and restart Ollama
 ([LINUX_HOST.md, "How many answers at once"](LINUX_HOST.md#how-many-answers-at-once)),
-only while nothing holds a slot, and loads the voice models again after.
-The core never lets more through than the number Ollama runs with.
+only while nothing holds a slot and only when systemd says the helper is
+watching, and loads the voice models again after. Ollama is restarted at
+most once an hour; memory running low, or the setting changed by hand,
+restarts it at once. Typed and background requests wait out the restart;
+voice never does. The core never lets more through than the number Ollama
+runs with.
 
 **Settings → Models → Answers at once** shows the line ("Running 2
 requests at once", "1 at a time: not enough memory", "1 at a time: not

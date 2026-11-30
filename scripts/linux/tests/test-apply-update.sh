@@ -122,7 +122,11 @@ if [ "${1-}" = is-enabled ]; then
   if [ -f "$SHIM_STATE/disabled-${!#}" ]; then exit 1; fi
   exit 0
 fi
-if [ "${1-}" = enable ]; then rm -f "$SHIM_STATE/disabled-${!#}"; fi
+if [ "${1-}" = enable ]; then
+  rm -f "$SHIM_STATE/disabled-${!#}"
+  # enable --now also starts it (a failed path unit watches again).
+  if [ "${2-}" = --now ]; then rm -f "$SHIM_STATE/stopped-${!#}"; fi
+fi
 # stop-hangs lists units whose stop never finishes by itself: only a
 # SIGKILL (`systemctl kill`) ends it, and not even that for a unit also in
 # kill-fails.
@@ -2006,6 +2010,36 @@ case_ollama_parallel_refuses_a_folder_others_can_write() {
   check "a warn step" step_is ollama-parallel warn
   check "nothing put there" test ! -e "$dir/ollama-parallel.py"
   check "the path unit not enabled" not_called "enable --now domovoi-ollama-parallel.path"
+  end_case
+}
+
+case_ollama_parallel_failed_path_unit_is_reset() {
+  new_case ollama_parallel_failed_path_unit_is_reset
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  # Its service hit the start limit: the path unit failed, stopped watching.
+  : >"$STATE/stopped-domovoi-ollama-parallel.path"
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the failed marks cleared" called "systemctl reset-failed domovoi-ollama-parallel.service domovoi-ollama-parallel.path"
+  check "before it is started again" before "systemctl reset-failed domovoi-ollama-parallel.service domovoi-ollama-parallel.path" "systemctl enable --now domovoi-ollama-parallel.path"
+  check "an ok step" step_is ollama-parallel ok
+  end_case
+}
+
+case_ollama_parallel_opt_out_turns_the_path_unit_off() {
+  new_case ollama_parallel_opt_out_turns_the_path_unit_off
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  ollama_parallel_unit
+  MANAGE_OLLAMA_PARALLEL=1 run_update
+  : >"$STATE/calls.log"
+  MANAGE_OLLAMA_PARALLEL=0 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the path unit disabled and stopped" called "systemctl disable --now domovoi-ollama-parallel.path"
+  check "nothing enabled" not_called "enable --now domovoi-ollama-parallel.path"
+  check "an ok step" step_is ollama-parallel ok
   end_case
 }
 
@@ -5895,6 +5929,8 @@ CASES=(
   case_ollama_parallel_not_without_domovois_ollama
   case_ollama_parallel_refuses_a_folder_others_can_write
   case_ollama_parallel_opt_out
+  case_ollama_parallel_failed_path_unit_is_reset
+  case_ollama_parallel_opt_out_turns_the_path_unit_off
   case_noop_without_any_history
   case_noop_restart_migrates_a_database_behind_the_checkout
   case_noop_restart_brings_postgres_back

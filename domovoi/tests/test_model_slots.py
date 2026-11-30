@@ -66,24 +66,54 @@ async def test_voice_is_served_before_queued_typed_and_background():
 
 
 async def test_background_does_not_start_while_others_wait():
-    s = Scheduler(2)
-    # Two slots: one is kept for voice, so the typed request below waits
-    # while the first typed one runs; the background one waits behind it
-    # even when it asked first... and a free slot appears for nobody but voice.
+    s = Scheduler(1)
     t1 = await s.acquire(TYPED)
     bg = asyncio.create_task(s.acquire(BACKGROUND))
     await _settle(1)
     typed = asyncio.create_task(s.acquire(TYPED))
     await _settle(2)
-    assert not bg.done() and not typed.done()
-    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)  # voice gets its slot at once
-    s.release(v)
     s.release(t1)
-    await asyncio.wait_for(typed, 1.0)
+    await asyncio.wait_for(typed, 1.0)  # asked second, served first
     await _settle(2)
-    assert not bg.done()  # typed holds the non-voice slot; background still waits
+    assert not bg.done()
     s.release(typed.result())
     await asyncio.wait_for(bg, 1.0)
+
+
+async def test_two_slots_typed_takes_any_free_one_background_keeps_one_for_voice():
+    """Review M6: with 2 slots, typed no longer waits behind background."""
+    s = Scheduler(2)
+    b1 = await s.acquire(BACKGROUND)
+    bg2 = asyncio.create_task(s.acquire(BACKGROUND))
+    await _settle(2)
+    assert not bg2.done()  # background holds at most slots - 1
+    typed = await asyncio.wait_for(s.acquire(TYPED), 1.0)  # the free slot is typed's to take
+    s.release(typed)
+    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)  # and voice's
+    s.release(v)
+    s.release(b1)
+    s.release(await asyncio.wait_for(bg2, 1.0))
+
+
+async def test_voice_never_waits_behind_the_webs_holds():
+    """Review H1(b): remote holds don't count against voice."""
+    s = Scheduler(1)
+    web = [await s.acquire(TYPED, "web", remote=True)]
+    web.append(asyncio.create_task(s.acquire(TYPED, "web 2", remote=True)))
+    await _settle(1)
+    assert s.remote_open() == 2
+    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)
+    # The core's own voice request does count: a second voice turn waits.
+    v2 = asyncio.create_task(s.acquire(VOICE))
+    await _settle(2)
+    assert not v2.done()
+    s.release(v)
+    s.release(await asyncio.wait_for(v2, 1.0))
+    web[1].cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await web[1]
+    s.release(web[0])
+    assert s.remote_open() == 0
 
 
 async def test_one_slot_holds_typed_and_background_while_a_voice_turn_runs():
@@ -124,6 +154,23 @@ async def test_a_typed_turn_inside_voice_activity_is_typed_and_not_held_by_itsel
     assert model_slots.background_unless_tagged() == BACKGROUND
 
 
+async def test_a_typed_turns_own_call_goes_ahead_of_a_gated_web_chat():
+    """Review M1: a phone's typed turn (inside voice_activity.turn) isn't
+    held up behind another typed request the voice gate holds back."""
+    s = Scheduler(1)
+    with model_slots.as_priority(TYPED):
+        async with voice_activity.turn("phone"):
+            router = await s.acquire(TYPED, "router")
+            web = asyncio.create_task(s.acquire(TYPED, "web", remote=True))  # asked first
+            await _settle(1)
+            s.release(router)
+            await _settle(2)
+            assert not web.done()  # gated: the turn's answer is coming
+            answer = await asyncio.wait_for(s.acquire(TYPED, "answer"), 1.0)
+            s.release(answer)
+    s.release(await asyncio.wait_for(web, 1.0))
+
+
 async def test_a_cancelled_waiter_leaves_the_queue():
     s = Scheduler(1)
     key = await s.acquire(BACKGROUND)
@@ -137,12 +184,14 @@ async def test_a_cancelled_waiter_leaves_the_queue():
     assert s.snapshot()["waiting"] == {VOICE: 0, TYPED: 0, BACKGROUND: 0}
 
 
-async def test_a_pause_holds_grants_and_a_stale_holder_stops_counting(monkeypatch):
+async def test_a_pause_holds_typed_never_voice_and_a_stale_holder_stops_counting(monkeypatch):
     s = Scheduler(1)
     s.pause("restart", max_sec=10)
-    t = asyncio.create_task(s.acquire(VOICE))
+    t = asyncio.create_task(s.acquire(TYPED))
     await _settle(2)
     assert not t.done()
+    v = await asyncio.wait_for(s.acquire(VOICE), 1.0)  # voice is never paused (M4)
+    s.release(v)
     s.resume()
     key = await asyncio.wait_for(t, 1.0)
     monkeypatch.setattr(model_slots, "MAX_HOLD_SEC", 0.0)
@@ -236,6 +285,35 @@ def test_keeping_a_number_needs_less_than_raising_to_it():
     # Memory low right now: 1, whatever else.
     d = decide(_m(mem_available_mib=900, server_slots=2))
     assert (d.slots, d.reason) == (1, "low_memory")
+    # Going up needs the wider margin (M2): one window plus 4 GB free.
+    assert decide(_m(mem_available_mib=1152 + 4000, server_slots=1)).slots == 1
+    assert decide(_m(mem_available_mib=1152 + 4200, server_slots=1)).slots == 2
+
+
+def test_a_check_with_the_models_unloaded_never_lowers():
+    """Review M3: a GPU box whose models were unloaded at check time can't
+    tell card from processor; it keeps its number (low memory still drops)."""
+    assert decide(_m(loaded={}, server_slots=4, cpu_cores=4)).slots == 4
+    assert decide(_m(loaded={}, server_slots=2, cpu_cores=4)).slots == 2
+    assert decide(_m(loaded={}, server_slots=4, mem_available_mib=900)).slots == 1
+    # Loaded on the processor with few cores: that does lower.
+    assert decide(_m(server_slots=2, cpu_cores=4)).slots == 1
+
+
+def test_cores_are_physical(monkeypatch):
+    """Review L4: one slot per 4 PHYSICAL cores: 8 cores, 16 threads → 2."""
+    import psutil
+
+    monkeypatch.setattr(model_slots.os, "sched_getaffinity", lambda _pid: set(range(16)), raising=False)
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: 16 if logical else 8)
+    assert model_slots._cpu_cores() == 8
+    assert decide(_m(cpu_cores=model_slots._cpu_cores(), mem_total_mib=64 * GIB, mem_available_mib=40 * GIB)).slots == 2
+    # A VM given 6 of them: never more than it may run on.
+    monkeypatch.setattr(model_slots.os, "sched_getaffinity", lambda _pid: set(range(6)), raising=False)
+    assert model_slots._cpu_cores() == 6
+    # No physical count: half the threads.
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: None if not logical else 6)
+    assert model_slots._cpu_cores() == 3
 
 
 @pytest.fixture
@@ -253,6 +331,7 @@ def helper(tmp_path, monkeypatch):
     monkeypatch.setattr(model_slots, "STATE_FILE", str(tmp_path / "applied.json"))
     monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:11434")
     monkeypatch.setattr(settings, "ollama_parallel", "auto")
+    monkeypatch.setattr(model_slots, "path_unit_active", lambda: True)
     return tmp_path
 
 
@@ -282,6 +361,60 @@ async def test_recheck_confirms_then_falls_back(helper, monkeypatch):
     await h.check(_m(server_slots=2, mem_available_mib=800))
     await _settle(1)
     assert model_slots.SCHEDULER.capacity == 1 and applied == [2, 1]
+
+
+async def test_restarts_are_spaced_except_for_low_memory(helper, monkeypatch):
+    """Review M2: at most one restart an hour; low memory goes at once."""
+    applied: list[int] = []
+
+    async def fake_apply(self, n):
+        applied.append(n)
+        self._last_apply = model_slots.time.monotonic()
+        return True
+
+    monkeypatch.setattr(model_slots.Headroom, "apply", fake_apply)
+    h = model_slots.HEADROOM
+    await h.check(_m(server_slots=1))
+    await h.check(_m(server_slots=1))
+    await _settle(1)
+    assert applied == [2]
+    # The restart didn't take (Ollama still runs 1): no second one within the hour.
+    for _ in range(3):
+        await h.check(_m(server_slots=1))
+    await _settle(1)
+    assert applied == [2]
+    # Ollama runs 2 now; memory runs low: dropped and applied at once.
+    await h.check(_m(server_slots=2, mem_available_mib=800))
+    await h.check(_m(server_slots=2, mem_available_mib=800))
+    await _settle(1)
+    assert applied == [2, 1]
+    # An hour on, a raise may go again.
+    h._last_apply -= model_slots.MIN_APPLY_INTERVAL_SEC
+    await h.check(_m(server_slots=1))
+    await h.check(_m(server_slots=1))
+    await _settle(1)
+    assert applied == [2, 1, 2]
+
+
+async def test_no_apply_while_the_path_unit_isnt_watching(helper, monkeypatch):
+    """Review M4: a path unit that failed (start limit) or was turned off
+    isn't written to, and the queue is never paused waiting for it."""
+    monkeypatch.setattr(model_slots, "path_unit_active", lambda: False)
+    h = model_slots.HEADROOM
+    for _ in range(3):
+        await h.check(_m(server_slots=1))
+    await _settle(1)
+    assert h.managed is False and h._apply_task is None
+    assert not Path(model_slots.REQUEST_FILE).exists()
+    h.target = 2
+    assert await h.apply(2) is False
+    assert "isn't running" in h.error and not model_slots.SCHEDULER.paused()
+    assert not Path(model_slots.REQUEST_FILE).exists()
+
+
+async def test_the_pause_covers_every_wait_of_an_apply():
+    """Review L1."""
+    assert model_slots.APPLY_PAUSE_SEC > model_slots.HELPER_WAIT_SEC + model_slots.OLLAMA_BACK_SEC
 
 
 async def test_the_override_setting(helper, monkeypatch):
@@ -470,6 +603,76 @@ async def test_the_hold_route_refuses_voice_and_answers_at_once_when_off():
     assert st["line"] and st["mode"] == "auto"
 
 
+async def test_the_hold_route_caps_open_holds():
+    from fastapi import HTTPException
+
+    from domovoi import model_slots_routes
+
+    model_slots.enable(True)
+    sched = model_slots.SCHEDULER
+    # One holds, the rest wait: holds and waits both count.
+    tasks = [asyncio.create_task(sched.acquire(TYPED, "web", remote=True))
+             for _ in range(model_slots.MAX_REMOTE_OPEN)]
+    await _settle(2)
+    assert sched.remote_open() == model_slots.MAX_REMOTE_OPEN
+    with pytest.raises(HTTPException) as e:
+        await model_slots_routes.hold_slot(_FakeRequest(), priority="typed", label="one more")
+    assert e.value.status_code == 429
+    for t in tasks:
+        if t.done():
+            sched.release(t.result())
+        else:
+            t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert sched.remote_open() == 0
+
+
+def _core_client():
+    from fastapi.testclient import TestClient
+
+    from domovoi.main import app
+
+    return TestClient(app)
+
+
+def test_only_the_webs_secret_opens_a_hold():
+    """Review H1(a): the household device token and an admin Bearer are
+    refused at /v1/model-slots/hold; only the core's secret for the web
+    gets in (the queue is off here, so it answers granted at once)."""
+    from domovoi import admin_auth
+
+    c = _core_client()
+    params = {"priority": "typed", "label": "chat"}
+    assert c.post("/v1/model-slots/hold", params=params).status_code == 401
+    r = c.post("/v1/model-slots/hold", params=params,
+               headers={admin_auth.DEVICE_TOKEN_HEADER: "a-household-token"})
+    assert r.status_code == 401
+    r = c.post("/v1/model-slots/hold", params=params, headers={"Authorization": "Bearer an-admin-token"})
+    assert r.status_code == 401
+    r = c.post("/v1/model-slots/hold", params=params, headers={model_slots.SECRET_HEADER: "wrong"})
+    assert r.status_code == 401
+    r = c.post("/v1/model-slots/hold", params=params,
+               headers={model_slots.SECRET_HEADER: model_slots.slot_secret()})
+    assert r.status_code == 200 and r.text == "granted\n"
+
+
+def test_the_secret_file_is_private_and_read_by_the_web(tmp_path, monkeypatch):
+    import os
+    import stat
+    import sys
+
+    from domovoi import admin_auth
+    from web.backend import model_slot_client
+
+    monkeypatch.setattr(admin_auth, "CONFIG_DIR", tmp_path)
+    assert model_slot_client._secret_headers() == {}  # not written yet: no header
+    path = model_slots.publish_secret()
+    assert path == tmp_path / model_slots.SECRET_FILE_NAME
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert model_slot_client._secret_headers() == {model_slots.SECRET_HEADER: model_slots.slot_secret()}
+
+
 def test_the_routes_are_on_the_core_app():
     from domovoi.main import app
     from domovoi.webkit import iter_plugin_routes
@@ -482,11 +685,6 @@ async def test_the_web_gate_goes_ahead_when_the_core_cant_be_asked(monkeypatch):
     from web.backend import model_slot_client
 
     monkeypatch.setattr(model_slot_client, "domovoi_url", lambda: "http://127.0.0.1:9")
-
-    async def no_auth():
-        return {}
-
-    monkeypatch.setattr(model_slot_client, "service_auth_headers", no_auth)
     monkeypatch.setattr(model_slot_client, "CONNECT_SEC", 0.5)
     model_slot_client.install()
     try:
@@ -498,20 +696,16 @@ async def test_the_web_gate_goes_ahead_when_the_core_cant_be_asked(monkeypatch):
     assert not model_slots.enabled()
 
 
-async def test_the_web_gate_holds_the_cores_slot(monkeypatch):
-    """The web's hold against the core's own route, over an in-memory
-    transport that streams (a granted line, then held until closed)."""
+async def test_the_web_gate_holds_the_cores_slot_with_the_secret(monkeypatch):
+    """The web's hold, over an in-memory transport that streams (a granted
+    line, then held until closed); it presents the core's secret."""
     from web.backend import model_slot_client
 
     released = asyncio.Event()
-    granted_for: list[str] = []
+    seen: list[tuple[str, str | None]] = []
 
     class Stream(httpx.AsyncByteStream):
-        def __init__(self, prio: str) -> None:
-            self.prio = prio
-
         async def __aiter__(self):
-            granted_for.append(self.prio)
             yield b"granted\n"
             await asyncio.sleep(3600)
 
@@ -521,7 +715,8 @@ async def test_the_web_gate_holds_the_cores_slot(monkeypatch):
     class Transport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             assert request.url.path == "/v1/model-slots/hold"
-            return httpx.Response(200, stream=Stream(request.url.params["priority"]))
+            seen.append((request.url.params["priority"], request.headers.get(model_slots.SECRET_HEADER)))
+            return httpx.Response(200, stream=Stream())
 
     real = httpx.AsyncClient
 
@@ -531,11 +726,7 @@ async def test_the_web_gate_holds_the_cores_slot(monkeypatch):
 
     monkeypatch.setattr(model_slot_client.httpx, "AsyncClient", client)
     monkeypatch.setattr(model_slot_client, "domovoi_url", lambda: "http://core.test")
-
-    async def no_auth():
-        return {}
-
-    monkeypatch.setattr(model_slot_client, "service_auth_headers", no_auth)
+    monkeypatch.setattr(model_slots, "read_secret_file", lambda: "s3cret")
     async with model_slot_client.hold(BACKGROUND, "title"):
-        assert granted_for == [BACKGROUND] and not released.is_set()
+        assert seen == [(BACKGROUND, "s3cret")] and not released.is_set()
     assert released.is_set()
