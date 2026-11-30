@@ -18,6 +18,7 @@ Different bytes → uncorrelated random vectors. Tests reflect this.
 from __future__ import annotations
 
 import base64
+import time
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -471,6 +472,8 @@ async def test_third_party_confirm_yes_enrolls_and_clears_expectation(
             "name": "Alex",
             "cluster_centroid_b64": centroid_b64,
             "cluster_idx": 0,
+            "introducer_person_id": introducer_id,
+            "expires_at": time.time() + 60,
         },
         affirmative=True,
         ctx=ctx,
@@ -535,6 +538,8 @@ async def test_third_party_confirm_no_drops_cluster_keeps_expectation(
             "name": "Alex",
             "cluster_centroid_b64": e1,
             "cluster_idx": 0,
+            "introducer_person_id": introducer_id,
+            "expires_at": time.time() + 60,
         },
         affirmative=False,
         ctx=ctx,

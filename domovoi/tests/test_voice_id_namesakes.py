@@ -66,6 +66,7 @@ pytestmark = requires_db
 PRIYA_OFFICE = np.full(16_000, 1111, dtype=np.int16).tobytes()
 PRIYA_HERE = np.full(16_000, 2222, dtype=np.int16).tobytes()
 STRANGER = np.full(16_000, 3333, dtype=np.int16).tobytes()
+JORDAN = np.full(16_000, 4444, dtype=np.int16).tobytes()
 
 ROOM_QUESTION = "I already know someone called Priya. Is that you? Say yes or no."
 #: What a satellite's introduction asks once the voice is saved, while it
@@ -485,9 +486,14 @@ async def test_two_enrolments_of_one_new_name_at_once_make_one_person(db_session
     assert sorted(r for _, r in await _samples(people[0][0])) == ["kitchen", "office"]
 
 
-async def _park_was_that(sid: UUID, name: str, voice: bytes) -> None:
+async def _park_was_that(
+    sid: UUID, name: str, voice: bytes, introducer: int, *, expires_in: float = 60.0,
+) -> None:
     """A satellite's "By the way, was that <name>?" (third-party intro), as
-    maybe_inject_third_party_ask parks it."""
+    maybe_inject_third_party_ask parks it: only ``introducer`` may answer
+    it, for ``expires_in`` seconds."""
+    import time
+
     from domovoi.confirmations import request_confirmation
 
     vec = np.frombuffer(await _vec(voice), dtype=np.float32)
@@ -497,6 +503,7 @@ async def _park_was_that(sid: UUID, name: str, voice: bytes) -> None:
             data={
                 "name": name, "cluster_centroid_b64": _b64_embedding(vec), "cluster_idx": 0,
                 "origin": "satellite", "origin_room": ROOM,
+                "introducer_person_id": introducer, "expires_at": time.time() + expires_in,
             },
         )
         await s.commit()
@@ -504,25 +511,87 @@ async def _park_was_that(sid: UUID, name: str, voice: bytes) -> None:
 
 async def test_was_that_x_at_a_satellite_adds_to_the_existing_x(room) -> None:
     alex = await _person("Alex", (PRIYA_OFFICE, "office"))
-    await room.say("What time is it?", STRANGER)
-    await _park_was_that(room.sess.session_id, "Alex", PRIYA_HERE)
-    yes = await room.say("Yes.", STRANGER, trigger="followup")
+    jordan = await _person("Jordan", (JORDAN, ROOM))
+    await room.say("What time is it?", JORDAN)
+    await _park_was_that(room.sess.session_id, "Alex", PRIYA_HERE, jordan)
+    yes = await room.say("Yes.", JORDAN, trigger="followup")
     assert _reply(yes) == "Done — I'll know your voice in this room now, Alex."
-    assert await _people() == [(alex, "Alex")]
+    assert await _people() == [(alex, "Alex"), (jordan, "Jordan")]
     assert await _samples(alex) == [("satellite", "office"), ("satellite", ROOM)]
+
+
+async def _claim_marks(pid: int) -> list[tuple[bool, int | None]]:
+    """(claimed, claimed_by_person_id) of each of ``pid``'s samples."""
+    async with SessionLocal() as s:
+        rows = (await s.execute(
+            text(
+                "SELECT claimed_at IS NOT NULL, claimed_by_person_id FROM voice_profiles"
+                " WHERE person_id = :p ORDER BY id"
+            ),
+            {"p": pid},
+        )).all()
+    return [(bool(r[0]), r[1]) for r in rows]
+
+
+async def test_was_that_x_answered_by_x_is_never_xs_own_voice(room) -> None:
+    """Round 7 final R7F-VOICECHAT-1: Alex introduces "Alex" and answers
+    yes in his own recognised voice. The buffered stranger's voice is saved
+    as a claim with no claimant: never claimed by Alex, which would count
+    as Alex's own voice (and so pass "forget me" as Alex)."""
+    alex = await _person("Alex", (PRIYA_OFFICE, ROOM))
+    await room.say("What time is it?", PRIYA_OFFICE)
+    await _park_was_that(room.sess.session_id, "Alex", STRANGER, alex)
+    yes = await room.say("Yes.", PRIYA_OFFICE, trigger="followup")
+    assert _reply(yes) == "Done — I'll know your voice in this room now, Alex."
+    assert await _claim_marks(alex) == [(False, None), (True, None)]
+    async with SessionLocal() as s:
+        samples = await VoiceProfilesRepository(s).person_samples(
+            alex, VoiceProfilesRepository.EMBEDDING_MODEL_TAG,
+        )
+    assert [x.own for x in samples] == [True, False]
+
+
+async def test_was_that_x_takes_only_the_introducers_yes(room) -> None:
+    """R7-VOICE-5: Alex answering a question Jordan's introduction raised
+    saves nothing, even about Alex."""
+    from domovoi.handlers.voice_profile import _NOT_INTRODUCER_TEXT
+
+    alex = await _person("Alex", (PRIYA_OFFICE, ROOM))
+    jordan = await _person("Jordan", (JORDAN, ROOM))
+    await room.say("What time is it?", JORDAN)
+    await _park_was_that(room.sess.session_id, "Alex", STRANGER, jordan)
+    yes = await room.say("Yes.", PRIYA_OFFICE, trigger="followup")
+    assert _reply(yes) == _NOT_INTRODUCER_TEXT
+    assert await _samples(alex) == [("satellite", ROOM)]
+
+
+async def test_was_that_x_expires(room) -> None:
+    """R7-VOICE-5: the introducer's yes after the question's time saves
+    nothing."""
+    from domovoi.handlers.voice_profile import _INTRO_EXPIRED_TEXT
+
+    alex = await _person("Alex", (PRIYA_OFFICE, "office"))
+    jordan = await _person("Jordan", (JORDAN, ROOM))
+    await room.say("What time is it?", JORDAN)
+    await _park_was_that(room.sess.session_id, "Alex", PRIYA_HERE, jordan, expires_in=-1)
+    yes = await room.say("Yes.", JORDAN, trigger="followup")
+    assert _reply(yes) == _INTRO_EXPIRED_TEXT
+    assert await _samples(alex) == [("satellite", "office")]
 
 
 async def test_was_that_x_at_a_satellite_never_guesses_between_two(room) -> None:
     await _person("Alex", (PRIYA_OFFICE, "office"))
     await _person("Alex", (STRANGER, "office"))
-    await room.say("What time is it?", STRANGER)
-    await _park_was_that(room.sess.session_id, "Alex", PRIYA_HERE)
-    yes = await room.say("Yes.", STRANGER, trigger="followup")
+    jordan = await _person("Jordan", (JORDAN, ROOM))
+    await room.say("What time is it?", JORDAN)
+    await _park_was_that(room.sess.session_id, "Alex", PRIYA_HERE, jordan)
+    yes = await room.say("Yes.", JORDAN, trigger="followup")
     assert _reply(yes) == _more_than_one("Alex")
-    assert len(await _people()) == 2
+    assert len(await _people()) == 3
     async with SessionLocal() as s:
         assert (await s.execute(
-            text("SELECT count(*) FROM voice_profiles WHERE room_id = :r"), {"r": ROOM},
+            text("SELECT count(*) FROM voice_profiles WHERE room_id = :r AND person_id <> :j"),
+            {"r": ROOM, "j": jordan},
         )).scalar_one() == 0
 
 

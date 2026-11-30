@@ -2604,7 +2604,7 @@ had; a registration that names the same person, or none, touches nothing):
 |---|---|---|
 | A guest (no household credential) | anything | `401` — the route is device tier |
 | A shared screen (`devices.shared_screen`) | claim anyone, even with an admin | `409` — a shared screen is nobody's; marking a device shared drops its person |
-| The device itself, claimed by nobody | claim a person **nobody** has claimed | allowed; the answer carries its **claim key**, once |
+| The device itself, claimed by nobody | claim a person **nobody** has claimed | allowed; the answer carries its **claim key**, once. A device that holds a device key proves itself with it: named by its id alone it is "another device" (next rows), and a registration naming an owner for it without its key changes nothing (round 7 final R7F-CLAIMS-1: otherwise anyone with the household token could claim a nobody's device, so its private chats became that person's, then release it) |
 | The device itself, claimed | claim the same person again, let go, or switch to a person nobody has claimed | allowed **with its claim key** (`X-Domovoi-Claim-Key`); a new key on a claim, none after letting go. Without the key: `403` |
 | The device itself, claimed before keys (V035, or set by an admin) | say "this is me" again for the same person | allowed **only with the row's device key** (1.5.0, R7-CHAT-1), and it gets a key; named by its id alone: `403 claim_needs_approval` (its first device key needs a yes, below); letting go or switching first: `403`, "say this is me again" |
 | The device itself | claim a person **another device already has** | `403 claimed_elsewhere` — one of that person's devices says yes (claim approval, below), or an admin |
@@ -2667,7 +2667,8 @@ device and its kind, and both screens show a four-digit code to compare.
 others in the house use and that isn't marked shared: whoever is at it can
 approve. That browser already shows the person's private chats there, so
 approving a second device reaches nothing more than it could; mark it a
-shared screen, or unlink it, to close that.
+shared screen, or unlink it, to close that. Replacing another device's key
+is never theirs to approve (below).
 
 **First device keys (R7-CHAT-1).** A device id is self-asserted, so the
 household token alone no longer mints a row's FIRST device key when the
@@ -2687,17 +2688,25 @@ exactly the key it lost); the server never takes a re-registration under a
 new id as proof the old id's chats are abandoned, and only an admin's
 "move them to it" (audited, `device_moves`, security tier) re-points them.
 A fresh id with no person and no chats still gets its key at once.
-**Replacing a live key** (review of 1.5.0's claim approval, finding 1):
-since an id can be named by anyone with the household token, an ask that
-would REPLACE a row's key says so on the card ("Yes signs out the device
-called … that uses this key now"), its code is never shown to the approver
-but must be typed from the asking device, a key a registration presented
-in the last 24 hours can be replaced only by an admin with a live Bearer,
-and the device holding it is told (an id-only event) and may say no. An
-answer never counts the pre-setup window as an admin. **What this still
-allows:** an approver who says yes to an ask that isn't theirs (the code is
-there for that); and for a row with no key yet, the first "Is it yours?"
-yes goes to whoever asked first under that id.
+**Every device-key yes needs the typed code** (owner decision
+2026-11-30, closing the R7-CHAT-1 residual): since an id can be named by
+anyone with the household token, whoever asks first under a 1.4.x phone's
+id holds its first-key request. The approval card therefore never shows
+the code of a `device_key` ask, a first key or a replacement: the approver
+types the four digits the asking device shows, so a yes reaches only the
+device in their hand. A missing or wrong code is refused and counted; the
+fifth closes the request. **Replacing a key is an admin's** (review of
+1.5.0's claim approval, finding 1; round 7 final R7F-CLAIMS-2, owner
+decision 2026-11-30): an ask that would REPLACE a row's key says so on the
+card ("Yes signs out the device called … that uses this key now"), only an
+admin with a live Bearer may say yes to it (one of the person's own
+devices could otherwise ask under the other device's id, read the code
+from its own ask, and approve it), and the device holding the key is told
+(an id-only event) and may say no. A key never presented since the update
+counts as in use, not idle. An answer never counts the pre-setup window as
+an admin. **What this still allows:** an approver who types the code of
+an ask that isn't theirs, which needs that device's screen in front of
+them.
 
 **A private chat is the device's AND the person's (owner decision,
 1.5.0).** A private chat belongs to the device and the person it was made

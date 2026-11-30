@@ -103,9 +103,10 @@ a way that would otherwise get reported as a bug.
   - A device id alone no longer gets a device key for a phone or browser
     that already has a person or chats (review round 7, R7-CHAT-1): it
     asks the person's devices or an admin to confirm it, and keeps working
-    with shared chats meanwhile. A browser that lost its key does the same
-    under its own id, instead of starting over and leaving its chats
-    behind. Admins can move chats left under an old id to the device's new
+    with shared chats meanwhile. Whoever says yes types the 4-digit code
+    the asking device shows. A browser that lost its key asks under its
+    own id, instead of starting over and leaving its chats behind; only an
+    admin can say yes to replacing a key. Admins can move chats left under an old id to the device's new
     one (Settings → Phones & browsers → Earlier chats under an old id).
   - People → a person lists their phones and browsers and how each was
     added ("linked by approval from Pixel 7 on 30 Nov 2026").

@@ -838,6 +838,10 @@ async def register_device(
             "owner_person_id" in payload.model_fields_set
             and await _has_claim_keys(s)
             and _owner_of(result) != payload.owner_person_id
+            # A keyed row is changed only by a registration presenting its
+            # device key (round 7 final R7F-CLAIMS-1): ``False`` is a keyed
+            # row named by its id alone. ``None``: the row has no key.
+            and device_key_ok is not False
         ):
             # "This phone belongs to" from the app's registration, when it
             # CHANGES whose the phone is: the same rules as PUT
@@ -1039,9 +1043,14 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         me = await caller_device_row(s, request)
         decision = await claim_decision(
             s, ident, payload.person_id,
-            # A keyed device named by its id alone is still the caller here
-            # (as before 1.5.0); the claim rules then ask for its key.
-            admin=await caller_is_admin(request), caller=me.device_id if me is not None else None,
+            # A keyed device named by its id alone is NOT the caller (round 7
+            # final R7F-CLAIMS-1): a nobody's row asks no key, so its id alone
+            # would let any household device claim it (adopting its ownerless
+            # private chats) and release it again. It gets "only that phone
+            # or browser itself, or an admin". A keyless row (a 1.4.x app)
+            # named by its id still is, as before 1.5.0.
+            admin=await caller_is_admin(request),
+            caller=me.device_id if me is not None and me.proof != "unproven" else None,
             key=presented_claim_key(request),
             key_proven=me is not None and me.device_id == ident and me.proof == "device_key",
         )

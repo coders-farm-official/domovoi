@@ -182,6 +182,14 @@ VOICE_ADD_TTL_SEC = 60.0
 #: longer than a yes.
 SELF_INTRO_TTL_SEC = 120.0
 
+#: How long "By the way, was that X?" (the third-party introduction) stays
+#: answerable, in seconds: as long as the other yes/no follow-ups (round 7
+#: final, R7-VOICE-5). Only the introducer's yes counts, too.
+THIRD_PARTY_ASK_TTL_SEC = VOICE_ADD_TTL_SEC
+
+#: Said when someone other than the introducer answers "was that X?".
+_NOT_INTRODUCER_TEXT = "I'll take that answer from whoever introduced them."
+
 #: The stages of the self-introduction question (``stage`` in its payload):
 #: "Nice to meet you, X. … Did I get that right?" and, after a "no" or a
 #: correction that couldn't be read, "What's your name?".
@@ -500,6 +508,25 @@ def _replaces_own_samples(data: dict, person_id: int) -> bool:
     you?" check it passed (:data:`_CHECK_SCORE_KEY`). A name claim never
     deletes anything of the person's."""
     return _claimed_by(data) == int(person_id) or data.get(_CHECK_SCORE_KEY) is not None
+
+
+def _third_party_ask_expired(data: dict) -> bool:
+    """Whether "By the way, was that X?" is too old to answer: past its
+    ``expires_at``. A question parked before the expiry (none) is expired."""
+    try:
+        return time.time() > float(data["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def _not_self(claimed_by: int | None, person_id: int) -> int | None:
+    """``claimed_by`` for a claim sample of ``person_id``, with a self-named
+    claim dropped to ``None`` (round 7 final R7F-VOICECHAT-1): a row whose
+    ``claimed_by`` is the person counts as their OWN voice, and only
+    ``_save_learned_room`` checks the clip's voice before writing that."""
+    if claimed_by is not None and int(claimed_by) == int(person_id):
+        return None
+    return claimed_by
 
 
 def _intro_expired(data: dict) -> bool:
@@ -950,6 +977,8 @@ async def maybe_inject_third_party_ask(
                 "cluster_centroid_b64": _b64_embedding(centroid),
                 "cluster_idx": best_idx,
                 "created_at": datetime.now(tz=timezone.utc).isoformat(),
+                "expires_at": time.time() + THIRD_PARTY_ASK_TTL_SEC,
+                "introducer_person_id": ctx.person_id,
                 **_origin(ctx),
             },
         )
@@ -1518,6 +1547,15 @@ class VoiceProfileHandler(Handler):
 
         if not _answered_where_asked(data, ctx):
             return Response(text=_ELSEWHERE_TEXT, session_id=ctx.session_id, matched_handler=self.name)
+        # Only the introducer answers, and only in time (round 7 R7-VOICE-5):
+        # anyone else's yes, or a yes long after, would save a stranger's
+        # buffered voice under a name nobody vouched for just now. A question
+        # parked before this rule names no introducer and is refused.
+        introducer = data.get("introducer_person_id")
+        if ctx.person_id is None or introducer is None or int(introducer) != int(ctx.person_id):
+            return self._say(_NOT_INTRODUCER_TEXT, ctx)
+        if _third_party_ask_expired(data):
+            return self._say(_INTRO_EXPIRED_TEXT, ctx)
         if not affirmative:
             # Drop just the rejected cluster from the expectation, keep
             # everything else (name, introducer, TTL) intact.
@@ -2263,7 +2301,15 @@ class VoiceProfileHandler(Handler):
         ``room_id``: the opt-out list first, then the person re-read (they
         may have been forgotten since the question). Marked as claimed
         (V029): the speaker said the name, nothing showed it is their
-        voice; ``claimed_by`` is who that voice was recognized as."""
+        voice; ``claimed_by`` is who that voice was recognized as.
+
+        Never a self-named claim (round 7 final R7F-VOICECHAT-1): a
+        ``claimed_by`` equal to ``person_id`` would make the clip count as
+        the person's OWN voice, and a yes here (the third-party "was that
+        X?" answered by X) is no proof of whose voice the clip is. Only
+        :meth:`_save_learned_room`, after ``learned_through_claim``, writes
+        that mark."""
+        claimed_by = _not_self(claimed_by, person_id)
         if await self._is_denylisted(embedding, session):
             return Response(
                 text="I wasn't able to save that voice profile.",
@@ -3338,7 +3384,9 @@ class VoiceProfileHandler(Handler):
         """One clip into ``person_id``'s PHONE samples: the opt-out list
         first, the person re-read (they may have been forgotten since the
         question), then at most ``voice_profile_phone_sample_cap``. Marked
-        as claimed (V029), like :meth:`_add_room_sample`."""
+        as claimed (V029), like :meth:`_add_room_sample`, and never a
+        self-named claim (R7F-VOICECHAT-1)."""
+        claimed_by = _not_self(claimed_by, person_id)
         if await self._is_denylisted(embedding, session):
             return Response(
                 text="I wasn't able to save that voice profile.",
