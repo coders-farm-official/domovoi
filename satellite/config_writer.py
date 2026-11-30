@@ -31,14 +31,32 @@ def _key_line_re(key: str) -> re.Pattern[str]:
     return re.compile(r"^(\s*)#?\s*" + re.escape(key) + r"\s*=")
 
 
+#: Characters some reader takes as the end of a line: every C0 control
+#: (LF, CR, VT, FF and NUL among them), DEL, the C1 controls (U+0085 NEL
+#: among them) and the Unicode line and paragraph separators. Python's
+#: ``str.splitlines`` breaks on U+0085, U+2028 and U+2029 as well as on
+#: ``\n``, so a value holding one was written as one line and read back as
+#: several, and a second edit of the same key left the rest standing as
+#: keys of their own (security review round 7, R7-SATROOT-3).
+_LINE_BREAKING = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+
+
+def line_breaking_character(text: str) -> str | None:
+    """The first character in ``text`` that may not be in a config value
+    (:data:`_LINE_BREAKING`), as ``U+XXXX``, or None."""
+    m = _LINE_BREAKING.search(text)
+    return None if m is None else f"U+{ord(m.group()):04X}"
+
+
 def _format_value(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return repr(value)
     s = str(value)
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
-        raise ValueError("a config value may not carry control characters")
+    bad = line_breaking_character(s)
+    if bad is not None:
+        raise ValueError(f"a config value may not carry control or line-breaking characters ({bad})")
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -56,8 +74,13 @@ def apply_changes(toml_text: str, changes: dict[str, object]) -> str:
 
     # Split into a leading preamble block (name=None) + one block per
     # [section], each block carrying its own lines (header included).
+    # On "\n" only, never str.splitlines: that also breaks on U+0085,
+    # U+2028 and U+2029, which TOML keeps inside a string, so one line of
+    # the file would become several here (R7-SATROOT-3). A "\r" before the
+    # "\n" stays on its line (the section and key patterns allow it).
+    body = toml_text[:-1] if toml_text.endswith("\n") else toml_text
     blocks: list[dict] = [{"name": None, "lines": []}]
-    for line in toml_text.splitlines():
+    for line in (body.split("\n") if body else []):
         m = _SECTION_RE.match(line)
         if m:
             blocks.append({"name": m.group(1).strip(), "lines": [line]})

@@ -284,12 +284,20 @@ def test_the_pairing_token_is_handed_to_the_user_that_reads_it():
     from satellite import provisioning_mode as pm
 
     src = inspect.getsource(pm.apply_provision)
-    write = src.index("PAIRING_TOKEN_PATH.write_text")
-    given = src.index("give_to_satellite_user(PAIRING_TOKEN_PATH)")
-    mode = src.index("PAIRING_TOKEN_PATH.chmod")
-    # Ownership BEFORE the mode: 0600 has to mean "only the satellite user",
-    # not "only root", which is nobody who needs it.
-    assert write < given < mode
+    # Through the one writer that gives the file to the account that owns
+    # the home folder, on the open file, before it gets its name (round 7,
+    # R7-SAT-3): 0600 means "only the satellite user", not "only root",
+    # which is nobody who needs it, and there is no moment at 0644.
+    assert '_write_account_file(PAIRING_TOKEN_PATH, payload["pairing_token"], mode=0o600)' in src
+    assert "PAIRING_TOKEN_PATH.write_text" not in src
+    writer = inspect.getsource(pm._write_account_file)
+    assert "write_account_file(" in writer
+    from satellite import net_settings
+
+    owner = inspect.getsource(net_settings.write_account_file)
+    assert "Path.home().stat()" in owner and "owner=owner" in owner
+    safe = inspect.getsource(net_settings.safe_write)
+    assert safe.index("os.fchmod(fd, mode)") < safe.index("os.fchown(fd") < safe.index("os.rename(")
 
 
 def test_the_config_and_its_directory_are_handed_over_too():
@@ -301,7 +309,7 @@ def test_the_config_and_its_directory_are_handed_over_too():
 
     src = inspect.getsource(pm.apply_provision)
     assert "give_to_satellite_user(CONFIG_DIR)" in src
-    assert "give_to_satellite_user(CONFIG_PATH)" in src
+    assert "_write_account_file(CONFIG_PATH, merged)" in src
 
 
 def test_handing_a_file_over_never_strands_a_provision(monkeypatch, tmp_path, caplog):
@@ -345,6 +353,7 @@ def test_the_approval_code_is_readable_by_the_client():
 
     src = inspect.getsource(pt.PortalTransport._persist_approval_code)
     assert "give_to_satellite_user" in src
+    assert "write_account_file(" in src and "mode=0o600" in src
 
 
 # ─── USB adoption hands the port to the mic array correctly ───────────────

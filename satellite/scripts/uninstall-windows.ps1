@@ -179,7 +179,7 @@ if ($Purge) {
     # The satellite's own files (satellite\pc_install.py SATELLITE_FILES,
     # held equal by a test) and nothing else; its sound and wake-word
     # folders only when no Domovoi server keeps files here.
-    $files = @('config.toml', 'config.toml.bak', 'approved', 'approval_code', 'pairing_token',
+    $files = @('config.toml', 'config.toml.bak', 'config.toml.good', 'approved', 'approval_code', 'pairing_token',
                'pending-server.json', 'server-fingerprint.json', 'server.url', 'server-names.json',
                'synced_sha', 'synced_manifest.json', 'upgrade_pending.json', 'satellite_backup.tar',
                'log-spool.txt', 'last-health.json', 'self-restarts.json', 'muted', 'voice', 'wake',

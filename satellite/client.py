@@ -207,6 +207,23 @@ _WAKE_RESET_NOISE_SAMPLES = 16_000 * 4
 # the in-memory ring the dashboard reads, so a line looks identical whether
 # you read it over SSH or in the browser.
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+# The [log] level names a stored config may hold: the dashboard's four
+# (remote_config.LOG_LEVELS) and the other names logging itself takes.
+LOG_LEVEL_NAMES = frozenset({"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL", "FATAL"})
+
+
+def _start_logging(level: str) -> None:
+    """``logging.basicConfig`` at ``level``, or at INFO when logging refuses
+    the level: a client that stops here at every start never reaches the
+    server again (security review round 7, R7-SATROOT-2)."""
+    try:
+        logging.basicConfig(level=level, format=LOG_FORMAT)
+    except (ValueError, TypeError):
+        # basicConfig adds its handler before it sets the level, so the
+        # handler is in place; only the level is left to set.
+        logging.basicConfig(format=LOG_FORMAT)
+        logging.getLogger().setLevel(logging.INFO)
+        log.warning("logging refused the level %r; logging at INFO", str(level)[:40])
 
 # This process's own recent log output, kept in RAM so the core can pull it
 # over the existing WS instead of someone SSH-ing to a Pi in another room.
@@ -1244,6 +1261,19 @@ class Config:
                 f"unknown [pc] server_search {server_search!r}. Valid values: "
                 f"{', '.join(pc_engine.SERVER_SEARCH)}."
             )
+        # A level logging does not know made logging.basicConfig raise at
+        # every start, before anything else ran: one unsigned set_config
+        # frame took the room away for good (security review round 7,
+        # R7-SATROOT-2). Every board starts on INFO instead and says so; a
+        # Pi also lists it as ignored, so a dashboard change that would
+        # store such a level is refused (_merge_into_config).
+        log_level = str(logc.get("level", "INFO")).upper()
+        if log_level not in LOG_LEVEL_NAMES:
+            log.warning("config: unknown [log] level %r (valid: %s); using INFO instead",
+                        log_level[:40], ", ".join(remote_config.LOG_LEVELS))
+            if not on_pc:
+                ignored.append("log level setting ignored: not a known level")
+            log_level = "INFO"
         return cls(
             room_id=str(sat.get("room_id", "kitchen")),
             domovoi_url=str(sat.get("domovoi_url", "ws://domovoi.local:6370")),
@@ -1383,7 +1413,7 @@ class Config:
             wifi_degraded_after_disconnect_sec=float(
                 wifi.get("degraded_after_disconnect_sec", 30.0)
             ),
-            log_level=str(logc.get("level", "INFO")).upper(),
+            log_level=log_level,
             # The core may stop this satellite listening as soon as it has
             # heard a whole command ("pause the music"), instead of waiting
             # out silence_timeout. Whatever is said after that is lost —
@@ -2221,6 +2251,40 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._mic_thread = thread
             self._voice_input_started = True
             return True
+
+    def _start_voice_input_at_boot(self) -> None:
+        """:meth:`_start_voice_input` at boot, for a device approved before.
+        A microphone that won't open here stops the client before it
+        connects, so a set_config that named a device this Pi doesn't have
+        (or turned the microphone on in a room without one) was for good:
+        no frame could reach it to undo that (security review round 7). A
+        Pi tries again with the last good copy's ``audio.input_device`` and
+        ``mic.enabled``, then with their defaults, says so, and raises the
+        first failure only when none opens."""
+        try:
+            self._start_voice_input(fatal=True)
+            return
+        except Exception as first:
+            if pc_engine.is_pc(self.cfg):
+                raise
+            path = _LAST_GOOD_ARMED.get("path", CONFIG_PATH)
+            for what, repl, alt in _mic_fallbacks(path):
+                log.error("the microphone would not open with config.toml's settings (%s); "
+                          "trying %s (%s)", first, what, _describe_repair(repl))
+                self.cfg.input_device = alt.input_device
+                self.cfg.mic_enabled = alt.mic_enabled
+                if not self.cfg.mic_enabled:
+                    log.error("running with the microphone off, as %s has it", what)
+                    _add_to_last_good(repl)
+                    return
+                try:
+                    self._start_voice_input(fatal=True)
+                except Exception as e:  # noqa: BLE001 - the next one, or the first error
+                    log.error("the microphone would not open with %s either: %s", what, e)
+                    continue
+                _add_to_last_good(repl)
+                return
+            raise first
 
     def _close_voice_gate(self) -> None:
         """Take the microphone away now, and keep it away until the core
@@ -9794,7 +9858,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # the deferred handoff exists to prevent.
         armed_here = not self._ring_handoff_pending
         self._ring_handoff_pending = True
-        if self._start_voice_input(fatal=False):
+        started = self._start_voice_input(fatal=False)
+        # The server accepted this device and the microphone is open (or
+        # off by config): this run proved its config, which becomes the
+        # last good copy now, not at load (security review round 7).
+        if self.fatal_error is None:
+            _commit_last_good()
+        if started:
             log.info(
                 "session accepted — microphone open, wake word arming "
                 "(the ring stays on the setup colour until it is)"
@@ -10134,7 +10204,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 "capture not started; TTS, announce, and music remain active"
             )
         elif _was_ever_approved():
-            self._start_voice_input(fatal=True)
+            self._start_voice_input_at_boot()
         else:
             log.info(
                 "microphone held shut until this satellite is approved on "
@@ -11272,6 +11342,304 @@ def _names_a_pc_profile(config_path: Path) -> bool:
                    for name in engine_platform.PC_PROFILES)
 
 
+# ─── a Pi's config that doesn't load (security review round 7) ───────────
+#
+# A Pi has no keyboard and no SSH, so a config.toml it can't load, or one
+# holding a value it can't use, must not stop it at every start: one
+# unsigned set_config frame with an unknown log level did exactly that
+# (R7-SATROOT-2), and a file written before the frame checks existed is
+# still on disk. The client keeps a copy of the last config a run proved
+# (config.toml.good, beside it; written at the first `ready` with the
+# microphone open, see _commit_last_good). When a dashboard setting is broken
+# (refused or ignored by the loader), ONLY that setting is replaced, by the
+# copy's value or else its default; every other setting stays as
+# config.toml has it, so a later dashboard change is never undone, and the
+# repaired config becomes the new copy. The copy is used whole only when
+# that doesn't load. config.toml itself is left as it is: the log says
+# what was replaced, and a dashboard save of the broken setting writes a
+# good value over it.
+
+def _last_good_path(config_path: Path) -> Path:
+    return Path(config_path).with_name(Path(config_path).name + ".good")
+
+
+def _read_toml(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _settings_present(doc: dict[str, Any]) -> list[str]:
+    return sorted(k for k in remote_config.SETTABLE
+                  if isinstance(doc.get(k.partition(".")[0]), dict)
+                  and k.partition(".")[2] in doc[k.partition(".")[0]])
+
+
+_MISSING = object()
+
+
+def _value_of(doc: dict[str, Any] | None, dotted: str) -> Any:
+    section, _, key = dotted.partition(".")
+    sec = doc.get(section) if isinstance(doc, dict) else None
+    return sec.get(key, _MISSING) if isinstance(sec, dict) else _MISSING
+
+
+def _setting_ok(doc: dict[str, Any], dotted: str) -> bool:
+    """Whether the setting ``dotted`` of ``doc`` loads on its own, on this
+    board's profile, and is used as it is: one the loader refuses (an
+    unknown ack mode) or ignores (a mixer card it can't use, an unknown
+    log level) is a broken setting."""
+    section, _, key = dotted.partition(".")
+    device = doc.get("device") if isinstance(doc.get("device"), dict) else {}
+    alone: dict[str, Any] = {"device": dict(device)}
+    alone.setdefault(section, {})[key] = _value_of(doc, dotted)
+    try:
+        return not Config.from_toml(alone).settings_ignored
+    except Exception:  # noqa: BLE001 - any refusal makes it a broken setting
+        return False
+
+
+def _broken_settings(doc: dict[str, Any]) -> list[str]:
+    """The dashboard settings in ``doc`` that are broken on their own."""
+    return [k for k in _settings_present(doc) if not _setting_ok(doc, k)]
+
+
+def _replacements(good: dict[str, Any] | None, keys: list[str]) -> dict[str, Any]:
+    """For each broken setting, the last good copy's value when it has a
+    usable one, else ``_MISSING`` (the default)."""
+    out: dict[str, Any] = {}
+    for key in keys:
+        value = _value_of(good, key)
+        usable = (value is not _MISSING and isinstance(value, (bool, int, float, str))
+                  and _setting_ok(good, key))
+        out[key] = value if usable else _MISSING
+    return out
+
+
+def _with_replacements(doc: dict[str, Any], repl: dict[str, Any]) -> dict[str, Any]:
+    """``doc`` with each setting in ``repl`` set to its value, or removed
+    (its default) for ``_MISSING``. Every other setting is kept as it is."""
+    out = {name: dict(sec) if isinstance(sec, dict) else sec for name, sec in doc.items()}
+    for dotted, value in repl.items():
+        section, _, key = dotted.partition(".")
+        sec = out.get(section)
+        if not isinstance(sec, dict):
+            continue
+        if value is _MISSING:
+            sec.pop(key, None)
+        else:
+            sec[key] = value
+    return out
+
+
+_SECTION_LINE = re.compile(r"^\s*\[([^\]]+)\]\s*\Z")
+
+
+def _text_with_replacements(text: str, repl: dict[str, Any]) -> str:
+    """``text`` (a config.toml) with the same replacements as
+    :func:`_with_replacements`, comments and every other line kept: a value
+    is rewritten in place (config_writer), a default is the key's line
+    left out."""
+    from satellite import config_writer
+
+    values = {k: v for k, v in repl.items() if v is not _MISSING}
+    if values:
+        text = config_writer.apply_changes(text, values)
+    drop = {tuple(k.partition(".")[::2]) for k, v in repl.items() if v is _MISSING}
+    if not drop:
+        return text
+    kept: list[str] = []
+    section = None
+    for line in text.split("\n"):
+        m = _SECTION_LINE.match(line)
+        if m:
+            section = m.group(1).strip()
+        elif section is not None and any(
+                s == section and re.match(rf"\s*{re.escape(k)}\s*=", line) for s, k in drop):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _repaired(doc: dict[str, Any], good: dict[str, Any] | None,
+              broken: list[str]) -> "tuple[Config, dict[str, Any]] | None":
+    """``doc`` with only its broken settings replaced (from the last good
+    copy, else their defaults), loaded; every other setting stays as
+    config.toml has it. ``(config, replacements)``, or None when it doesn't
+    load."""
+    repl = _replacements(good, broken)
+    try:
+        cfg = Config.from_toml(_with_replacements(doc, repl))
+    except Exception:  # noqa: BLE001 - not repairable this way
+        return None
+    return cfg, repl
+
+
+def _describe_repair(repl: dict[str, Any]) -> str:
+    return ", ".join(f"{k} ({'the default' if v is _MISSING else 'the last good value'})"
+                     for k, v in sorted(repl.items()))
+
+
+#: What a whole last good copy never brings back: which server this room
+#: talks to and which room it is. config.toml's own values stand.
+_IDENTITY_KEYS = ("satellite.domovoi_url", "satellite.server_fingerprint",
+                  "satellite.room_id", "satellite.room_name")
+
+
+def _survive_bad_config(config_path: Path,
+                        error: Exception) -> "tuple[Config, dict[str, Any] | None]":
+    """The config a Pi runs on when ``config_path`` doesn't load: first
+    only its broken settings replaced (from the last good copy, else their
+    defaults), every other setting as the file has it; failing that, the
+    last good copy whole, but with config.toml's server and room. Returns
+    ``(config, replacements)``; the replacements are None for the whole
+    copy (the file stays broken, so it never becomes the copy). Raises
+    ``error`` when nothing loads."""
+    doc = _read_toml(config_path)
+    good = _read_toml(_last_good_path(config_path))
+    if doc is not None:
+        broken = _broken_settings(doc)
+        fixed = _repaired(doc, good, broken) if broken else None
+        if fixed is not None:
+            log.error("config: %s doesn't load (%s); running on it with %s, and leaving the "
+                      "file as it is", config_path, error, _describe_repair(fixed[1]))
+            return fixed
+    if good is not None:
+        candidates = []
+        if doc is not None:
+            keep = {k: _value_of(doc, k) for k in _IDENTITY_KEYS}
+            candidates.append(_with_replacements(good, keep))
+        candidates.append(good)
+        for candidate in candidates:
+            try:
+                cfg = Config.from_toml(candidate)
+            except Exception:  # noqa: BLE001 - try the next; nothing left raises below
+                continue
+            log.error("config: %s doesn't load (%s); running on the last good config, and "
+                      "leaving the file as it is", config_path, error)
+            return cfg, None
+    raise error
+
+
+def _prefer_last_good(config_path: Path,
+                      cfg: "Config") -> "tuple[Config, dict[str, Any]]":
+    """A Pi config that loaded. A setting ignored (a value it can't use):
+    only the broken settings are replaced, from the last good copy, else
+    their defaults; every other setting, a dashboard change since the copy
+    included, stays as config.toml has it. Returns ``(config,
+    replacements)``."""
+    if not cfg.settings_ignored:
+        return cfg, {}
+    doc = _read_toml(config_path)
+    if doc is None:
+        return cfg, {}
+    broken = _broken_settings(doc)
+    if not broken:
+        return cfg, {}
+    fixed = _repaired(doc, _read_toml(_last_good_path(config_path)), broken)
+    if fixed is None:
+        return cfg, {}
+    log.error("config: %s holds settings this room can't use (%s); running with %s",
+              config_path, "; ".join(cfg.settings_ignored), _describe_repair(fixed[1]))
+    return fixed
+
+
+# ─── when a config becomes the last good copy ─────────────────────────────
+#
+# Not at load: a config can load cleanly and still keep the room off the
+# network, a microphone that doesn't exist above all (the stream fails to
+# open at every boot, before the client connects, so no frame can undo it;
+# security review round 7). The copy is written once this process has had
+# its first `ready` from the server with the microphone open: a run that
+# proved itself. What it holds is config.toml as the client ran it, with
+# the replacements made at load and at the microphone's fallback.
+
+_LAST_GOOD_ARMED: dict[str, Any] = {}
+
+
+def _arm_last_good(config_path: Path, repl: dict[str, Any] | None) -> None:
+    """What :func:`_commit_last_good` writes once the run proves itself:
+    ``config_path`` with ``repl`` applied. None: nothing (the file is
+    broken and the run is on the whole last good copy)."""
+    _LAST_GOOD_ARMED.clear()
+    if repl is not None:
+        _LAST_GOOD_ARMED.update(path=Path(config_path), repl=dict(repl))
+
+
+def _add_to_last_good(repl: dict[str, Any]) -> None:
+    """Replacements made after load (the microphone's fallback)."""
+    if _LAST_GOOD_ARMED:
+        _LAST_GOOD_ARMED["repl"].update(repl)
+
+
+def _commit_last_good() -> bool:
+    """Write the armed copy, once, when it loads with nothing ignored. True
+    when it was written (or already the same)."""
+    if not _LAST_GOOD_ARMED:
+        return False
+    path, repl = _LAST_GOOD_ARMED["path"], _LAST_GOOD_ARMED["repl"]
+    _LAST_GOOD_ARMED.clear()
+    try:
+        text = _text_with_replacements(path.read_text(encoding="utf-8"), repl)
+        if Config.from_toml(tomllib.loads(text)).settings_ignored:
+            return False
+    except Exception as e:  # noqa: BLE001 - the copy is best-effort
+        log.debug("not keeping the config as the last good one: %s", e)
+        return False
+    return _save_last_good(path, text.encode("utf-8"))
+
+
+def _mic_fallbacks(config_path: Path) -> "list[tuple[str, dict[str, Any], Config]]":
+    """What to open the microphone with when config.toml's settings for it
+    fail at boot: the last good copy's ``audio.input_device`` and
+    ``mic.enabled``, then their defaults. ``(what, replacements, config)``
+    for each that loads and differs from the file."""
+    doc = _read_toml(config_path)
+    if doc is None:
+        return []
+    good = _read_toml(_last_good_path(config_path))
+    keys = ["audio.input_device", "mic.enabled"]
+    out: list[tuple[str, dict[str, Any], Config]] = []
+    tries = []
+    if good is not None:
+        tries.append(("the last good config's microphone", _replacements(good, keys)))
+    tries.append(("the default microphone", {k: _MISSING for k in keys}))
+    for what, repl in tries:
+        if all(_value_of(doc, k) == v for k, v in repl.items()):
+            continue        # what already failed
+        try:
+            cfg = Config.from_toml(_with_replacements(doc, repl))
+        except Exception:  # noqa: BLE001 - not this one
+            continue
+        out.append((what, repl, cfg))
+    return out
+
+
+def _save_last_good(config_path: Path, data: bytes | None = None) -> bool:
+    """Keep ``data`` (default: the file at ``config_path``) as the last good
+    copy beside it, when they differ. Best-effort: the room runs either
+    way. True when the copy holds it."""
+    path = Path(config_path)
+    good = _last_good_path(path)
+    try:
+        if data is None:
+            data = path.read_bytes()
+        try:
+            if good.read_bytes() == data:
+                return True
+        except OSError:
+            pass
+        tmp = good.with_name(good.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, good)
+    except OSError as e:
+        log.debug("could not keep the last good config: %s", e)
+        return False
+    return True
+
+
 def _adopt_located(cfg: "Config", config_path: Path, found: Any, is_auto: bool) -> None:
     """Use what :func:`_locate_server` found, and persist it: config.toml for
     a device that already has a real address there (it was approved, or
@@ -11692,21 +12060,32 @@ def main(argv: list[str] | None = None) -> int:
         # A spare computer whose settings don't load stays stopped (exit 78:
         # its unit does not restart it every few seconds, a Windows one's
         # supervisor leaves it stopped and keeps this line for the tray's
-        # notification) and says why to its tray and CLI. A Pi raises as it
-        # always did; a Pi has no load-time refusal of its own settings left
-        # that it can't fall back from.
+        # notification) and says why to its tray and CLI. A Pi has no
+        # keyboard and no SSH: it runs on its last good config, or on the
+        # defaults of the settings that broke it (_survive_bad_config), and
+        # raises only when neither loads.
         if not _names_a_pc_profile(args.config):
-            raise
-        reason = f"its settings in {args.config} don't load: {e}"
-        print(f"domovoi-satellite: not starting: {reason}", file=sys.stderr)
-        not_started.note(reason)
-        return engine_platform.EXIT_UNPINNED
+            cfg, repl = _survive_bad_config(args.config, e)
+            _arm_last_good(args.config, repl)
+        else:
+            reason = f"its settings in {args.config} don't load: {e}"
+            print(f"domovoi-satellite: not starting: {reason}", file=sys.stderr)
+            not_started.note(reason)
+            return engine_platform.EXIT_UNPINNED
+    else:
+        if cfg.device.name not in engine_platform.PC_PROFILES:
+            # Becomes the last good copy only once this run proves itself
+            # (the first `ready` with the microphone open).
+            cfg, repl = _prefer_last_good(args.config, cfg)
+            _arm_last_good(args.config, repl)
+        else:
+            _arm_last_good(args.config, None)
     if args.input_device is not None:
         cfg.input_device = args.input_device
     if args.output_device is not None:
         cfg.output_device = args.output_device
 
-    logging.basicConfig(level=cfg.log_level, format=LOG_FORMAT)
+    _start_logging(cfg.log_level)
     # An enrolled spare computer never trusts the first server that
     # answers: no pinned identity, no satellite. Its unit does not restart
     # it for this exit code (RestartPreventExitStatus).

@@ -966,7 +966,8 @@ def test_apply_provision_resets_the_approval_record():
 
     body = inspect.getsource(provisioning_mode.apply_provision)
     assert "_write_not_approved()" in body
-    assert body.index("PAIRING_TOKEN_PATH.write_text") < body.index(
+    # The token is written never through a link since round 7 (R7-SAT-3).
+    assert body.index("_write_account_file(PAIRING_TOKEN_PATH") < body.index(
         "_write_not_approved()"
     ), "beside the new token, just after it is written"
 

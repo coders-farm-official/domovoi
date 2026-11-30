@@ -118,6 +118,37 @@ def test_the_schema_is_exactly_what_the_pi_reports() -> None:
         assert client.Config.from_toml({"wake": {"ack_mode": mode}}).wake_ack_mode == mode
 
 
+def test_the_satellite_checks_each_value_by_the_schema_s_own_rule() -> None:
+    """satellite/remote_config.py VALUE_RULES, the frame's check of each
+    value (security review round 7, R7-SATROOT-2), says what this schema
+    says: the type, the range, and log.level's four levels. A schema change
+    that widens a range or adds a level must reach the satellite too, or
+    the satellite refuses what the dashboard sends."""
+    from satellite import remote_config
+
+    kinds = {"bool": "bool", "int": "int", "float": "number", "str": "text", "choice": "text"}
+    device_keys = {"audio.input_device", "audio.output_device", "audio.output_mixer_card",
+                   "music.alsa_device"}
+    assert set(remote_config.VALUE_RULES) == set(FIELD_BY_NAME)
+    for name, spec in FIELD_BY_NAME.items():
+        rule = remote_config.VALUE_RULES[name]
+        if name == "log.level":
+            assert rule == ("choice", tuple(spec.choices)), name
+            continue
+        want = "device" if name in device_keys else kinds[spec.type]
+        assert rule[0] == want, name
+        if want in ("int", "number"):
+            assert (rule[1], rule[2]) == (spec.min, spec.max), name
+        # Every value the dashboard can send passes the satellite's check.
+        if spec.type == "choice":
+            for choice in spec.choices:
+                assert remote_config.value_ok(name, choice), (name, choice)
+        elif want in ("int", "number"):
+            for value in (spec.min, spec.max):
+                v = int(value) if spec.type == "int" else float(value)
+                assert remote_config.value_ok(name, coerce_and_validate(spec, v)), (name, v)
+
+
 @pytest.mark.asyncio
 async def test_the_config_read_carries_the_choice_labels(monkeypatch) -> None:
     from domovoi import main

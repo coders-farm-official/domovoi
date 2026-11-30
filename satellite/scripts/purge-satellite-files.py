@@ -30,7 +30,7 @@ from pathlib import Path
 CORE_MARKERS = ("server-identity.json", "device-token.txt", "setup-code.txt")
 #: Every file a satellite keeps in ~/.domovoi.
 SATELLITE_FILES = (
-    "config.toml", "approved", "approval_code", "pairing_token", "pending-server.json",
+    "config.toml", "config.toml.bak", "config.toml.good", "approved", "approval_code", "pairing_token", "pending-server.json",
     "server-fingerprint.json", "server.url", "synced_sha", "synced_manifest.json",
     "upgrade_pending.json", "satellite_backup.tar", "log-spool.txt", "last-health.json",
     "self-restarts.json", "muted", "voice", "wake", "wake_threshold", "manifest-serials.json",
