@@ -138,6 +138,17 @@ final class InstallerTests: XCTestCase {
                 return CommandResult(status: 0)
             default: return CommandResult(status: 1)
             }
+        // The role account's own file copies (sudo -u ROLE env PATH=... cp|mv|rm -f -- ...).
+        case "cp":
+            let n = a.count
+            try? FileManager.default.removeItem(atPath: a[n - 1])
+            return (try? FileManager.default.copyItem(atPath: a[n - 2], toPath: a[n - 1])) != nil ? CommandResult(status: 0) : CommandResult(status: 1)
+        case "mv":
+            let n = a.count
+            return rename(a[n - 2], a[n - 1]) == 0 ? CommandResult(status: 0) : CommandResult(status: 1)
+        case "rm":
+            for p in a where p.hasPrefix("/") { try? FileManager.default.removeItem(atPath: p) }
+            return CommandResult(status: 0)
         case "curl":
             let out = a[a.firstIndex(of: "-o")! + 1], url = a.last!
             let key = url.contains("ggml-") ? "stt" : url.contains("lima") ? "lima" : url.contains("ollama") ? "ollama" : "ubuntu"
@@ -627,13 +638,17 @@ final class InstallerTests: XCTestCase {
         // jobs' home are given to it.
         XCTAssertFalse(runner.calls.contains { ($0.executable as NSString).lastPathComponent == "limactl" }, "never as root")
         XCTAssertTrue(runner.calls.contains { $0.executable == Lima.sudo && $0.arguments.contains("create") })
+        // (R7-SUPPLY2-2: by RoleTree's walk, never root's chown -R.)
         for tree in [l.limaHome, l.ollamaModels, l.jobHome] {
-            XCTAssertTrue(runner.calls.contains { $0.executable == "/usr/sbin/chown" && $0.arguments == ["-R", "_domovoi:_domovoi", tree.path] }, tree.path)
+            XCTAssertEqual(fileOps.trees[tree.path], "_domovoi", tree.path)
         }
-        // The media folders carry the role account's inherited entry.
-        for m in [l.defaultMediaRoot, l.defaultMediaRoot.appendingPathComponent("Music")] {
-            XCTAssertTrue(runner.calls.contains { $0.executable == MediaACL.chmod && $0.arguments == ["+a", MediaACL.entry(for: "_domovoi"), m.path] }, m.path)
+        XCTAssertFalse(runner.calls.contains { $0.executable == "/usr/sbin/chown" }, "no chown -R as root")
+        // The media folders carry the role account's inherited entry, set
+        // on the open folders (R7-SUPPLY2-1), never by a chmod on a path.
+        for m in [l.defaultMediaRoot, l.defaultMediaRoot.appendingPathComponent("Music"), l.defaultMediaRoot.appendingPathComponent("Videos")] {
+            XCTAssertEqual(fileOps.acls[m.path], "_domovoi", m.path)
         }
+        XCTAssertFalse(runner.calls.contains { $0.executable == MediaACL.chmod && $0.arguments.first == "+a" })
         // Not recorded: the folders the package made.
         XCTAssertFalse(rec.has(.dir, path: l.appSupport.path))
         XCTAssertFalse(rec.has(.dir, path: l.bin.path))
@@ -951,7 +966,7 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(launchd.bootstrapped.prefix(2), [Labels.ollama, Labels.stt], "Ollama, then speech, before the VM")
         let model = l.sttModels.appendingPathComponent("ggml-small.en.bin")
         XCTAssertEqual(try Data(contentsOf: model), blobs["stt"])
-        XCTAssertFalse(contents(l.cache).contains("ggml-small.en.bin"), "the model lives in its own folder, not the cache")
+        XCTAssertFalse(contents(l.cache).contains("ggml-small.en.bin"), "the model lives in its own folder, not the cache (the checked download there is gone once copied)")
         let plist = try String(contentsOf: l.plist(Labels.stt), encoding: .utf8)
         for want in [l.sttProgram.path, model.path, "<string>127.0.0.1</string>", "<string>6395</string>", "stt.log"] {
             XCTAssertTrue(plist.contains(want), want)

@@ -8,6 +8,37 @@ public protocol FileOps: AnyObject {
     /// An empty log file if there is none, owned by `owner` when given, 0644.
     func makeLogFile(_ url: URL, owner: String?) throws
     func chown(_ url: URL, owner: String) throws
+    /// Gives an open folder to `owner` (and `group`), by its descriptor
+    /// (MediaGuard: what was checked is what is changed).
+    func chown(fd: Int32, path: String, owner: String, group: String?) throws
+    /// The media access entry for `account` on an open folder (MediaACL.set).
+    func setMediaACL(fd: Int32, path: String, account: String) throws
+    /// Gives a role account's folder and what is in it to `owner`, never
+    /// following a link or handing over a hard-linked file (RoleTree).
+    func giveTree(_ url: URL, owner: String, mode: Int) throws -> RoleTree.Report
+}
+
+extension FileOps {
+    public func chown(fd: Int32, path: String, owner: String, group: String?) throws {
+        guard let pw = getpwnam(owner) else { throw HelperError("no account \(owner)") }
+        let uid = pw.pointee.pw_uid
+        var gid = gid_t(UInt32.max)
+        if let group {
+            guard let gr = getgrnam(group) else { throw HelperError("no group \(group)") }
+            gid = gr.pointee.gr_gid
+        }
+        guard fchown(fd, uid, gid) == 0 else { throw HelperError("can't give \(path) to \(owner): \(String(cString: strerror(errno)))") }
+    }
+
+    public func setMediaACL(fd: Int32, path: String, account: String) throws {
+        guard let pw = getpwnam(account) else { throw HelperError("no account \(account)") }
+        do { try MediaACL.set(fd: fd, uid: pw.pointee.pw_uid) } catch { throw HelperError("the media access entry on \(path): \(error)") }
+    }
+
+    public func giveTree(_ url: URL, owner: String, mode: Int) throws -> RoleTree.Report {
+        guard let pw = getpwnam(owner) else { throw HelperError("no account \(owner)") }
+        return try RoleTree.give(url.path, uid: pw.pointee.pw_uid, gid: pw.pointee.pw_gid, mode: mode_t(mode))
+    }
 }
 
 public final class LocalFileOps: FileOps {

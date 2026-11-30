@@ -133,6 +133,28 @@ final class TestFileOps: FileOps {
         if let o = owner { owners[url.path] = o }
     }
     func chown(_ url: URL, owner: String) throws { owners[url.path] = owner }
+    /// By descriptor: written down under the folder's path (and its group).
+    var groups: [String: String] = [:]
+    func chown(fd: Int32, path: String, owner: String, group: String?) throws {
+        owners[path] = owner
+        if let group { groups[path] = group }
+    }
+    /// The media access entries set (path -> account), on open folders.
+    var acls: [String: String] = [:]
+    func setMediaACL(fd: Int32, path: String, account: String) throws {
+        // The folder really is open (and is a folder) when this is called.
+        var st = stat()
+        precondition(fstat(fd, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR, "setMediaACL on a descriptor that isn't an open folder")
+        acls[path] = account
+    }
+    /// The trees given to an account (path -> account): the walk itself is
+    /// RoleTree's, tested on its own.
+    var trees: [String: String] = [:]
+    func giveTree(_ url: URL, owner: String, mode: Int) throws -> RoleTree.Report {
+        trees[url.path] = owner
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        return RoleTree.Report()
+    }
 }
 
 /// tempDir() with every link resolved, /private included (realpath), for
