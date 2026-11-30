@@ -303,13 +303,112 @@ const LT_COVER_STATE = {
   written: 'written into the file', cached: 'shown from Domovoi’s copy', skipped: 'not written',
 };
 
+/* Read-only: files Domovoi wrote a cover into that lost tag frames it can
+ * detect (the writer's fault before 1.5.0). The check runs on the server
+ * as one job (a second press shows the running one), reads the files and
+ * changes nothing, so it has no confirmation. */
+const LT_FIELD = { title: 'title', artist: 'artist', album: 'album', year: 'year', genre: 'genre' };
+const LT_CHECK = '/api/music/library-tools/cover-art/check';
+
+const LtCoverCheck = () => {
+  const [job, setJob] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const running = job && job.state === 'running';
+  React.useEffect(() => {
+    let live = true;
+    apiGet(LT_CHECK).then(j => { if (live) setJob(j); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  React.useEffect(() => {
+    if (!running) return undefined;
+    const t = setTimeout(async () => {
+      try { setJob(await apiGet(LT_CHECK)); setError(null); }
+      catch (e) { setError(e); }
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [job, running]);
+  const start = async () => {
+    setError(null);
+    try { setJob(await apiPost(LT_CHECK)); }
+    catch (e) { setError(e); }
+  };
+  const d = job && job.state === 'done' ? job.result : null;
+  return (
+    <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border-soft)', fontSize: 12 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Button icon="search" disabled={running} onClick={start}>
+          {running ? `Checking… ${job.done} of ${job.total || '?'}` : 'Check files'}
+        </Button>
+        <span style={{ color: 'var(--fg-muted)', flex: '1 1 240px' }}>
+          Before 1.5.0, writing a cover could drop tag frames from some MP3 files. This lists the
+          files Domovoi wrote into whose tag lacks a title, artist, album, year or genre the library
+          still has. Lost lyrics, ReplayGain or chapters from before 1.5.0 can't be detected: only a
+          backup shows those. It only reads; nothing is changed.
+        </span>
+      </div>
+      {(error || (job && job.state === 'failed')) && <div style={{ marginTop: 8, color: 'var(--err-ink)' }}>
+        The check didn't finish: {error ? String(error.message || error) : job.error}</div>}
+      {d && (
+        <div style={{ marginTop: 10 }}>
+          <div className="mono">
+            {d.checked} checked · {d.suspects} with a loss
+            {d.missing_files ? ` · ${d.missing_files} not found` : ''}
+            {d.unreadable ? ` · ${d.unreadable} with a tag that doesn't read` : ''}
+          </div>
+          {d.suspects === 0
+            ? <div style={{ marginTop: 6, color: 'var(--fg-muted)' }}>No file Domovoi wrote shows a loss it can detect.</div>
+            : (
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ color: 'var(--fg-muted)' }}>
+                  The names below are what the library still has. For files written before 1.5.0
+                  Domovoi kept only the pictures it replaced, not the rest of the tag, so it can't put
+                  these back into the files itself. Restore the files from a backup, or type the names
+                  back in with a tag editor. A file whose tag never held a name (it came from the file
+                  name or song recognition) shows here too.
+                </div>
+                <div>
+                  <strong>By folder</strong>
+                  {d.folders.map(f => (
+                    <div key={f.folder} className="mono" style={{ overflowWrap: 'anywhere' }}>
+                      {f.count} · {f.folder}
+                    </div>
+                  ))}
+                </div>
+                {d.items.map(it => (
+                  <div key={it.track_id} style={{ borderTop: '1px solid var(--border-soft)', paddingTop: 6 }}>
+                    <div className="mono" style={{ overflowWrap: 'anywhere' }}>{it.path}</div>
+                    <div style={{ color: 'var(--fg-muted)', overflowWrap: 'anywhere' }}>
+                      {it.missing.length > 0 && <span>
+                        Missing {it.missing.map(n => LT_FIELD[n] || n).join(', ')}. The library has{' '}
+                        {it.missing.map(n => `${LT_FIELD[n] || n} “${it.library[n]}”`).join(', ')}.{' '}
+                      </span>}
+                      {it.lost_frames.length > 0 && <span>
+                        No longer in the file, from its kept original tag: {it.lost_frames.join(', ')}.{' '}
+                      </span>}
+                      {it.original_tag ? 'Domovoi kept the whole original tag.'
+                        : it.picture_snapshot ? 'Domovoi kept the original pictures only.'
+                        : 'Domovoi kept no copy of this file’s pictures.'}
+                      {it.problem ? ` (${it.problem})` : ''}
+                    </div>
+                  </div>
+                ))}
+                {d.truncated && <div style={{ color: 'var(--fg-muted)' }}>
+                  The first {d.items.length} of {d.suspects}; the folder counts cover them all.</div>}
+              </div>
+            )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const LtCover = ({ fire, confirm }) => {
   const q = useLtLoad('/api/music/library-tools/cover-art');
   const d = q.data;
   const undo = (it) => confirm.ask({
     title: 'Undo this cover?', confirmLabel: 'Undo', icon: 'rotate-ccw',
     body: <div>{it.state === 'written'
-      ? (it.had_art ? 'The file gets its own pictures back, as they were before Domovoi changed it.'
+      ? (it.had_art ? 'The file gets its own pictures back, as they were before Domovoi changed it (its whole original tag, if nothing changed it since).'
                     : 'The picture Domovoi added is taken out of the file again.')
       : 'Domovoi stops showing its copy of the cover.'} Domovoi won't add a cover to this song again.</div>,
     run: async () => {
@@ -331,6 +430,7 @@ const LtCover = ({ fire, confirm }) => {
           · {c.no_art || 0} no art available · {c.skipped || 0} not written · {c.undone || 0} undone
         </div>
       </div>
+      <LtCoverCheck/>
       {(d.items || []).map(it => (
         <div key={it.track_id} style={{ display: 'grid', gridTemplateColumns: '40px 1fr auto', gap: 10,
                                         alignItems: 'center', padding: '8px 16px', borderTop: '1px solid var(--border-soft)' }}>

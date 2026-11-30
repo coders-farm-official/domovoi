@@ -29,7 +29,11 @@ wrote).
 * ``GET  /api/music/library-tools/cover-art``,
   ``POST .../cover-art/{track_id}/undo`` — the Cover Art Archive's
   pictures Domovoi wrote into files (or keeps for formats it doesn't
-  write), and Undo, which puts the file's own pictures back.
+  write), and Undo, which puts the file's own pictures back (its whole
+  original tag, for a write since 1.5.0 whose tag nobody changed since).
+* ``POST /api/music/library-tools/cover-art/check``, ``GET .../cover-art/check``
+  — the read-only check of the files Domovoi wrote a cover into, as one
+  background job (``domovoi/cover_art_check.py``); it changes nothing.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import cover_art_writer, library_cover_version, library_trash
+from domovoi import cover_art_check, cover_art_writer, library_cover_version, library_trash
 from domovoi import library_duplicates as dups
 from domovoi import library_file_ids as _library_file_ids  # noqa: F401 — the indexer's lazy import (restore)
 from domovoi import library_playlists_import as _playlists_import  # noqa: F401 — preloaded for the guard
@@ -469,6 +473,78 @@ async def _undo_one(track_id: int) -> dict[str, Any]:
         await library_cover_version.bump(s, [track_id], {track_id: sig})
         await s.commit()
     return {"undone": True, "track_id": track_id}
+
+
+class _CheckJob:
+    """The one cover-art check job of this process (``POST`` starts it, a
+    second ``POST`` while it runs answers with the running one, ``GET``
+    says how far it is and, when done, what it found)."""
+
+    def __init__(self) -> None:
+        self.state = "idle"            # idle | running | done | failed
+        self.done = 0
+        self.total = 0
+        self.started_at: float | None = None
+        self.finished_at: float | None = None
+        self.result: dict[str, Any] | None = None
+        self.error: str | None = None
+        self.task: Any = None
+
+    def view(self) -> dict[str, Any]:
+        return {"state": self.state, "done": self.done, "total": self.total,
+                "started_at": self.started_at, "finished_at": self.finished_at,
+                "result": self.result, "error": self.error}
+
+
+_check_job = _CheckJob()
+
+
+async def _run_check(job: _CheckJob) -> None:
+    import time
+
+    def progress(done: int, total: int) -> None:
+        job.done, job.total = done, total
+
+    try:
+        async with session_scope() as s:
+            rows = await cover_art_check.load_rows(s)
+        job.total = len(rows)
+        root = _music_root()
+        job.result = await anyio.to_thread.run_sync(
+            lambda: cover_art_check.check(rows, music_root=root, progress=progress))
+        job.state = "done"
+    except Exception as e:  # noqa: BLE001 — reported on the job, never raised into the loop
+        log.warning("cover-art check failed: %s", type(e).__name__)
+        job.error = "the check couldn't finish; see the web log"
+        job.state = "failed"
+    finally:
+        job.finished_at = time.time()
+
+
+@router.post("/cover-art/check", dependencies=ADMIN)
+async def start_cover_art_check() -> dict[str, Any]:
+    """Start the read-only check of the files Domovoi wrote a cover into
+    (``domovoi/cover_art_check.py``: a title, artist, album, year or genre
+    the library still has that the tag lacks; any frame of a kept original
+    tag the file no longer has). One at a time: while one runs, this
+    answers with it. It reads the files' tags; it changes nothing."""
+    import asyncio
+    import time
+
+    job = _check_job
+    if job.state != "running":
+        job.state, job.done, job.total = "running", 0, 0
+        job.started_at, job.finished_at = time.time(), None
+        job.result, job.error = None, None
+        job.task = asyncio.create_task(_run_check(job), name="cover-art-check")
+    return job.view()
+
+
+@router.get("/cover-art/check", dependencies=READ)
+async def cover_art_check_status() -> dict[str, Any]:
+    """The cover-art check job: ``{state, done, total, started_at,
+    finished_at, result, error}`` (``result`` once ``done``)."""
+    return _check_job.view()
 
 
 @router.post("/cover-art/{track_id}/undo", dependencies=ADMIN)
