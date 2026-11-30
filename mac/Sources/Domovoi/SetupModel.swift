@@ -24,6 +24,13 @@ final class SetupModel: ObservableObject {
     @Published var internet: String?
     @Published var mediaRoot = "/Users/Shared/Domovoi"
     @Published var ollama = "own"
+    /// The administrator's choice to install or repair from the offline kit
+    /// the check found (R7-HOSTKIT-2): never by default. From a kit Domovoi
+    /// runs its own Ollama (the models come off the stick into it), so the
+    /// household's is never used then.
+    @Published var useKit = false {
+        didSet { if useKit, report?.kit?.ok == true { ollama = "own" } }
+    }
     /// "Keep this Mac awake while it's plugged in" (consent page; on by
     /// default, as the Windows tray's Keep this PC awake).
     @Published var keepAwake = true
@@ -91,11 +98,9 @@ final class SetupModel: ObservableObject {
                     return
                 }
                 self.report = rep
+                self.useKit = false
                 if rep.installState == "installed" { self.page = .installed; self.startMenuBarIcon(); return }
                 self.page = .check
-                // From a kit Domovoi runs its own Ollama (the models come off
-                // the stick into it), so the household's is never used then.
-                if rep.kit?.ok == true { self.ollama = "own" }
                 self.conflictQueue = rep.conflicts.filter { !(self.ollama == "existing" && $0.ollamaVersion != nil) }
                 self.nextConflict()
             }
@@ -123,13 +128,18 @@ final class SetupModel: ObservableObject {
         nextConflict()
     }
 
-    var canContinue: Bool { report?.ok == true }
+    /// A kit that can't be used (its row is red) holds up only an install
+    /// from it: without the kit ticked, the install goes on with internet.
+    var canContinue: Bool {
+        guard let r = report else { return false }
+        if r.ok { return true }
+        return !useKit && !r.checks.contains { $0.status == "fail" && $0.id != "kit" }
+    }
 
-    /// The offline kit this install or repair uses (the check found it and
-    /// it can be used), or nil: an install with internet. A kit that can't
-    /// be used stops a first install at the check page (its row is red); a
-    /// repair goes on without it, and the installed page says why.
-    var kit: KitReport? { report?.kit?.ok == true ? report?.kit : nil }
+    /// The offline kit this install or repair uses: the one the check found,
+    /// usable, and ticked by the administrator; nil otherwise (an install or
+    /// repair with internet; the helper gets --no-kit).
+    var kit: KitReport? { useKit && report?.kit?.ok == true ? report?.kit : nil }
 
     /// The consent page's power-failure option: behind its feature gate, and
     /// never on a laptop (Preflight: a built-in battery counts as one).

@@ -291,18 +291,19 @@ public final class Installer {
     /// folder, so only root can replace it.
     ///
     /// A tree (the role account's folders) is walked only when its
-    /// ownership needs repairing (R7-SUPPLY2-2): root made it just now, it
-    /// belongs to another UID (a reinstall onto kept data under a new UID),
-    /// or root put files in it this run (`rootWrote`). Otherwise what is in
-    /// it is the role account's business, and root never walks it. The walk
-    /// itself (RoleTree) never follows a link and never hands over a
-    /// hard-linked file.
-    func giveToRole(_ url: URL, mode: Int, tree: Bool = false, rootWrote: Bool = false) throws {
+    /// ownership needs repairing (R7-SUPPLY2-2): root made it just now, or
+    /// it belongs to another UID (a reinstall onto kept data under a new
+    /// UID). Otherwise what is in it is the role account's business, and
+    /// root never walks it (root writes nothing in it: the speech model and
+    /// the kit's models are copied in by the role account). The walk itself
+    /// (RoleTree) never follows a link and never hands over a hard-linked
+    /// file.
+    func giveToRole(_ url: URL, mode: Int, tree: Bool = false) throws {
         guard let role = options.role else { return }
         if tree {
             var st = stat()
             let owned = lstat(url.path, &st) == 0 && store.record.roleUID.map { st.st_uid == uid_t($0) } == true
-            if !owned || rootWrote {
+            if !owned {
                 let r = try fileOps.giveTree(url, owner: role, mode: mode)
                 if !r.hardLinked.isEmpty {
                     progress.log("note: \(r.hardLinked.count) hard-linked file(s) in \(url.path) were not given to \(role) (a file with more than one link may be another's): \(r.hardLinked.prefix(5).joined(separator: ", "))")
@@ -499,8 +500,7 @@ public final class Installer {
             } else {
                 try seedModelsIfEmpty()
             }
-            // Root copied the kit's models in this run: those files are handed over (RoleTree).
-            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true, rootWrote: options.kit != nil)
+            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
             excludeFromBackup(layout.ollamaModels)
             let logFile = layout.logs.appendingPathComponent("ollama.log")
             if !store.record.has(.file, path: logFile.path) && !FileManager.default.fileExists(atPath: logFile.path) {
@@ -610,7 +610,7 @@ public final class Installer {
     func placeSttModel(_ pin: Pin) throws -> URL {
         let fm = FileManager.default
         let dest = layout.sttModels.appendingPathComponent(pin.fileName)
-        if Self.regularFileSHA256(dest.path) != pin.sha256 {
+        if Digest.sha256(regularFileAt: dest.path) != pin.sha256 {
             let cached = try cacheFile(pin, downloader(layout.cache))
             // Read by the role account's cp.
             try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: cached.path)
@@ -623,7 +623,7 @@ public final class Installer {
                 try fm.copyItem(atPath: cached.path, toPath: part)
                 guard rename(part, dest.path) == 0 else { throw HelperError("can't move the speech model into place: \(String(cString: strerror(errno)))") }
             }
-            guard Self.regularFileSHA256(dest.path) == pin.sha256 else { throw HelperError("the speech model in \(layout.sttModels.path) is not the pinned file after the copy") }
+            guard Digest.sha256(regularFileAt: dest.path) == pin.sha256 else { throw HelperError("the speech model in \(layout.sttModels.path) is not the pinned file after the copy") }
             try? fm.removeItem(at: cached)
         }
         // Older model files (a pin bump) go once the new one is in place:
@@ -642,22 +642,6 @@ public final class Installer {
         return dest
     }
 
-    /// SHA-256 of the plain file at `path`, opened without following a
-    /// link and without blocking (a FIFO), or nil.
-    static func regularFileSHA256(_ path: String) -> String? {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        var st = stat()
-        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { close(fd); return nil }
-        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var hasher = SHA256()
-        do {
-            // nil or empty: the end of the file.
-            while let chunk = try h.read(upToCount: 4 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
-        } catch { return nil }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
     /// The offline kit's AI models (the tier's, as provision-manifest.conf
     /// pins them) into Domovoi's own Ollama folder on the Mac, each checked
     /// (KitModels). provision.sh then finds them in this Ollama at their
@@ -668,7 +652,29 @@ public final class Installer {
             return
         }
         progress.event(step: "ollama", state: "progress", message: "Copying the AI models from the offline kit")
-        let done = try KitModels.install(kit.models, from: kit, into: layout.ollamaModels, log: progress.log)
+        guard let role = options.role else {
+            // The user mode: the signed-in user's own folder.
+            let done = try KitModels.install(kit.models, from: kit, into: layout.ollamaModels, log: progress.log)
+            progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
+            return
+        }
+        // Root never writes in the role account's folder (R7-HOSTKIT-5):
+        // the models are copied off the stick and checked into a staging
+        // folder in the root-owned cache (0755, so the role account can read
+        // it), then the role account copies them in (an APFS clone: cp -c,
+        // same volume), blobs before manifests, and the staging goes.
+        let staging = layout.cache.appendingPathComponent("kit-models", isDirectory: true)
+        try SafeRemove.remove(staging.path)
+        guard mkdir(staging.path, 0o755) == 0, chmod(staging.path, 0o755) == 0 else {
+            throw HelperError("can't make \(staging.path): \(String(cString: strerror(errno)))")
+        }
+        defer { try? SafeRemove.remove(staging.path) }
+        let done = try KitModels.install(kit.models, from: kit, into: staging, existing: layout.ollamaModels, log: progress.log)
+        for sub in ["blobs", "manifests"] where FileManager.default.fileExists(atPath: staging.appendingPathComponent(sub).path) {
+            try runner.check(asRole(role, "/bin/cp", ["-c", "-R", "--", staging.appendingPathComponent(sub).path + "/",
+                                                      layout.ollamaModels.appendingPathComponent(sub).path], timeout: 3600),
+                             "copying the AI models' \(sub) in as \(role)")
+        }
         progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
     }
 

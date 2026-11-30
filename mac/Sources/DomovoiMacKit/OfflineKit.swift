@@ -1,5 +1,6 @@
 import CryptoKit
 import Darwin
+import DiskArbitration
 import Foundation
 
 // Installing from an offline kit on a Mac (release 1.5.0, phase P4;
@@ -55,6 +56,8 @@ public enum KitNames {
     public static let volumes = URL(fileURLWithPath: "/Volumes", isDirectory: true)
     public static let remake = " Make the stick again."
     static let maxKitJSON = 64 << 20
+    /// SHA256SUMS: a line per stored file.
+    static let maxSums = 16 << 20
 
     /// What an operating system leaves on a stick by itself, as the Python
     /// checker's OS_LITTER_DIRS and is_os_litter (format.py) name them.
@@ -331,22 +334,34 @@ public final class KitSource {
     func stream(_ path: String, sha256 want: String?, into sink: (Data) throws -> Void) throws {
         guard let e = index.files[path] else { throw HelperError("the offline kit has no \(path)." + KitNames.remake) }
         let pieces = e.parts.isEmpty ? [KitIndex.Part(path: e.path, size: e.size, sha256: e.sha256)] : e.parts
+        // The parts' sizes must add up to the file's before anything is read,
+        // so nothing past the file's size (data()'s bound) is ever read.
+        guard e.size >= 0, pieces.allSatisfy({ $0.size >= 0 }), pieces.reduce(Int64(0), { $0 + $1.size }) == e.size else {
+            throw HelperError("This stick has a damaged file: \(path) (its parts don't add up to its size)." + KitNames.remake)
+        }
         var whole = SHA256()
         var total: Int64 = 0
         for p in pieces {
             guard let listed = sums[p.path] else { throw HelperError("This stick has a damaged file: \(p.path) (\(KitNames.sums) doesn't list it)." + KitNames.remake) }
-            guard let h = FileHandle(forReadingAtPath: local(p.path).path) else {
-                throw HelperError("This stick has a damaged file: \(p.path) (missing, or it can't be read). Is the stick still plugged in?")
+            // A plain file, opened without following a link and without
+            // blocking (a FIFO), of exactly the listed size, read no further
+            // (R7-HOSTKIT-3): another account may have made this volume.
+            let fd: Int32
+            do { fd = try KitRead.open(root: root, p.path, size: p.size) } catch {
+                throw HelperError("This stick has a damaged file: \(p.path) (\(error)). Is the stick still plugged in?")
             }
-            defer { try? h.close() }
+            defer { close(fd) }
             var piece = SHA256()
             var n: Int64 = 0
-            while true {
-                let chunk = try h.read(upToCount: 4 << 20) ?? Data()
-                if chunk.isEmpty { break }
+            var buf = [UInt8](repeating: 0, count: 4 << 20)
+            while n < p.size {
+                let count = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, Int(min(Int64($0.count), p.size - n))) }
+                if count < 0 { throw HelperError("This stick has a damaged file: \(p.path) (\(String(cString: strerror(errno)))). Is the stick still plugged in?") }
+                if count == 0 { break }
+                let chunk = Data(buf[0..<count])
                 piece.update(data: chunk)
                 whole.update(data: chunk)
-                n += Int64(chunk.count)
+                n += Int64(count)
                 try sink(chunk)
             }
             let got = piece.finalize().map { String(format: "%02x", $0) }.joined()
@@ -365,25 +380,40 @@ public final class KitSource {
     }
 
     /// The file into `dest` (made afresh; a temporary name until it is whole and checked).
+    /// The temporary file is new (O_CREAT|O_EXCL|O_NOFOLLOW: never an
+    /// existing name or a link), 0600 until the whole file passed its
+    /// checks, then 0644 and renamed over `dest` (R7-HOSTKIT-3). `dest`'s
+    /// folder must be one only root can change (the cache, a staging folder).
     public func copy(_ path: String, to dest: URL, sha256 want: String?) throws {
-        let fm = FileManager.default
-        let tmp = dest.deletingLastPathComponent().appendingPathComponent(".\(dest.lastPathComponent).kit-part")
-        try? fm.removeItem(at: tmp)
-        guard fm.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o644]),
-              let out = FileHandle(forWritingAtPath: tmp.path) else { throw HelperError("can't write \(tmp.path)") }
+        let dir = dest.deletingLastPathComponent().path
+        let name = dest.lastPathComponent, tmp = ".\(name).kit-part"
+        let dfd = Darwin.open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard dfd >= 0 else { throw HelperError("can't open \(dir): \(String(cString: strerror(errno)))") }
+        defer { close(dfd) }
+        unlinkat(dfd, tmp, 0)   // a stale one (unlinkat never follows a link)
+        let out = openat(dfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard out >= 0 else { throw HelperError("can't write \(dir)/\(tmp): \(String(cString: strerror(errno)))") }
         do {
-            try stream(path, sha256: want) { try out.write(contentsOf: $0) }
-            try out.close()
+            try stream(path, sha256: want) { chunk in
+                try chunk.withUnsafeBytes { b in
+                    var off = 0
+                    while off < b.count {
+                        let w = write(out, b.baseAddress! + off, b.count - off)
+                        guard w > 0 else { throw HelperError("can't write \(dir)/\(tmp): \(String(cString: strerror(errno)))") }
+                        off += w
+                    }
+                }
+            }
+            guard fchmod(out, 0o644) == 0, close(out) == 0 else { throw HelperError("can't finish \(dir)/\(tmp)") }
         } catch {
-            try? out.close()
-            try? fm.removeItem(at: tmp)
+            close(out)
+            unlinkat(dfd, tmp, 0)
             throw error
         }
-        try? fm.removeItem(at: dest)
-        guard rename(tmp.path, dest.path) == 0 else {
+        guard renameat(dfd, tmp, dfd, name) == 0 else {
             let e = String(cString: strerror(errno))
-            try? fm.removeItem(at: tmp)
-            throw HelperError("can't move \(tmp.lastPathComponent) to \(dest.path): \(e)")
+            unlinkat(dfd, tmp, 0)
+            throw HelperError("can't move \(tmp) to \(dest.path): \(e)")
         }
     }
 
@@ -396,34 +426,90 @@ public final class KitSource {
     }
 }
 
+/// Reading a kit as root without trusting the volume it is on
+/// (R7-HOSTKIT-3): any account can attach a disk image, and a stick's owner
+/// can change it while it is read. A path below the kit's folder is opened
+/// one name at a time, O_NOFOLLOW (folders O_DIRECTORY, the file
+/// O_NONBLOCK so a FIFO never blocks), and must be a plain file; reads stop
+/// at the size it should have.
+public enum KitRead {
+    /// The open file `rel` below `root`, a plain file of `size` bytes (any
+    /// size when nil).
+    public static func open(root: URL, _ rel: String, size: Int64? = nil) throws -> Int32 {
+        guard KitIndex.safePath(rel) else { throw HelperError("not a kit path") }
+        var cur = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard cur >= 0 else { throw HelperError("the kit's folder can't be opened") }
+        let parts = rel.split(separator: "/").map(String.init)
+        for (i, c) in parts.enumerated() {
+            let last = i == parts.count - 1
+            let next = openat(cur, c, last ? O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC : O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let e = errno
+            close(cur)
+            guard next >= 0 else { throw HelperError(e == ENOENT ? "missing" : "a link or not a plain file on the way") }
+            cur = next
+        }
+        var st = stat()
+        guard fstat(cur, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { close(cur); throw HelperError("not a plain file") }
+        if let s = size, Int64(st.st_size) != s { close(cur); throw HelperError("its size isn't the one the kit lists") }
+        return cur
+    }
+
+    /// A small kit file (at most `max` bytes), or nil.
+    public static func small(root: URL, _ rel: String, max: Int) -> Data? {
+        guard let fd = try? open(root: root, rel) else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_size <= max else { return nil }
+        var out = Data()
+        var buf = [UInt8](repeating: 0, count: 1 << 20)
+        while out.count <= max {
+            let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n < 0 { return nil }
+            if n == 0 { break }
+            out.append(contentsOf: buf[0..<n])
+        }
+        return out.count <= max ? out : nil
+    }
+}
+
 public enum OfflineKit {
     /// The kits plugged into this Mac: every /Volumes/<name> with a kit.json
     /// (a plain file) at its top, sorted by name. The label is DOMOVOIKIT,
     /// but a household may rename it.
+    ///
+    /// Only a device plugged into this Mac counts (R7-HOSTKIT-2): in the real
+    /// /Volumes, a disk image (which any account can attach) or a network
+    /// share is passed over (KitDevice). A test's own folder of "volumes"
+    /// has no devices to ask about.
     public static func find(volumes: URL = KitNames.volumes) -> [URL] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: volumes.path) else { return [] }
+        let real = volumes.standardizedFileURL.path == KitNames.volumes.path
         return names.sorted().compactMap { n in
             let root = volumes.appendingPathComponent(n, isDirectory: true)
             var st = stat()
             guard lstat(root.appendingPathComponent(KitNames.kitJSON).path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return nil }
+            if real, KitDevice.problem(root) != nil { return nil }
             return root
         }
     }
 
-    /// The kit to use: `given` (the helper's --kit), else the one plugged
-    /// in; with more than one, the one of this package's commit (else the
-    /// first by name).
+    /// The kit to use: `given` (the helper's --kit, which the administrator
+    /// chose), else the one plugged in. With more than one plugged in, none:
+    /// Setup never picks between kits by what they say about themselves
+    /// (R7-HOSTKIT-2); `several` lists them.
     public static func locate(given: String?, volumes: URL = KitNames.volumes, commit: String?) -> URL? {
         if let g = given { return URL(fileURLWithPath: g, isDirectory: true).standardizedFileURL }
         let all = find(volumes: volumes)
-        if all.count > 1, let c = commit {
-            for u in all {
-                if let d = try? Data(contentsOf: u.appendingPathComponent(KitNames.kitJSON)), d.count <= KitNames.maxKitJSON,
-                   let k = try? KitIndex.parse(d), k.commit == c { return u }
-            }
-        }
-        return all.first
+        return all.count == 1 ? all[0] : nil
+    }
+
+    /// Why no kit was chosen although kits are plugged in (more than one),
+    /// in words, or nil.
+    public static func several(volumes: URL = KitNames.volumes) -> String? {
+        let all = find(volumes: volumes)
+        guard all.count > 1 else { return nil }
+        return "More than one offline kit is plugged in (\(all.map(\.lastPathComponent).joined(separator: ", "))), and Setup doesn't choose between them: take out all but the one to use, then check again."
     }
 
     static func hex(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
@@ -444,9 +530,10 @@ public enum OfflineKit {
         // 1. The trust chain's files, against the stick's checksums.
         let sums: [String: String]
         do {
-            guard let t = try? String(contentsOf: root.appendingPathComponent(KitNames.sums), encoding: .utf8) else {
-                throw HelperError("there is no \(KitNames.sums)")
+            guard let d = KitRead.small(root: root, KitNames.sums, max: KitNames.maxSums) else {
+                throw HelperError("there is no \(KitNames.sums), or it isn't a plain file of a sensible size")
             }
+            let t = String(decoding: d, as: UTF8.self)
             sums = try KitSums.parse(t)
         } catch {
             return no("This stick's checksums can't be used: \(error)." + KitNames.remake)
@@ -454,7 +541,7 @@ public enum OfflineKit {
         var first: [String: Data] = [:]
         for p in [KitNames.kitJSON, KitNames.manifestPath, KitNames.manifestSigPath] {
             guard let listed = sums[p] else { return no("This stick has a damaged file: \(p) (\(KitNames.sums) doesn't list it)." + KitNames.remake) }
-            guard let d = try? Data(contentsOf: root.appendingPathComponent(p)), d.count <= KitNames.maxKitJSON else {
+            guard let d = KitRead.small(root: root, p, max: KitNames.maxKitJSON) else {
                 return no("This stick has a damaged file: \(p) (missing)." + KitNames.remake)
             }
             guard hex(d) == listed else { return no("This stick has a damaged file: \(p)." + KitNames.remake) }
@@ -683,7 +770,10 @@ public enum OfflineKit {
 /// with the right hash is kept. provision.sh then holds each model to its
 /// pin again, through Ollama's own list.
 public enum KitModels {
-    public static func install(_ models: [ModelPin], from kit: KitSource, into dir: URL, log: (String) -> Void) throws -> [String] {
+    /// `existing`: where blobs already there are looked for (the Mac's
+    /// Ollama folder, when `dir` is a staging folder the role account then
+    /// copies in); read without following a link (Digest.sha256(regularFileAt:)).
+    public static func install(_ models: [ModelPin], from kit: KitSource, into dir: URL, existing: URL? = nil, log: (String) -> Void) throws -> [String] {
         let fm = FileManager.default
         var done: [String] = []
         for mdl in models {
@@ -699,20 +789,18 @@ public enum KitModels {
             }
             guard !digests.isEmpty else { throw HelperError("the offline kit's manifest of \(mdl.tag) names no blobs") }
             let blobs = dir.appendingPathComponent("blobs", isDirectory: true)
-            try fm.createDirectory(at: blobs, withIntermediateDirectories: true)
+            try fm.createDirectory(at: blobs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
             var copied = 0
             for d in digests {
                 let dest = blobs.appendingPathComponent("sha256-\(d)")
-                if fm.fileExists(atPath: dest.path), (try? Digest.sha256(of: dest)) == d { continue }
+                let have = (existing ?? dir).appendingPathComponent("blobs/sha256-\(d)")
+                if Digest.sha256(regularFileAt: have.path) == d || Digest.sha256(regularFileAt: dest.path) == d { continue }
                 try kit.copy("ollama/models/blobs/sha256-\(d)", to: dest, sha256: d)
                 copied += 1
             }
             let mdest = dir.appendingPathComponent(mdl.manifestRelative)
-            try fm.createDirectory(at: mdest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let tmp = mdest.deletingLastPathComponent().appendingPathComponent(".\(mdest.lastPathComponent).kit-part")
-            try man.write(to: tmp)
-            try? fm.removeItem(at: mdest)
-            try fm.moveItem(at: tmp, to: mdest)
+            try fm.createDirectory(at: mdest.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            try LocalFileOps().writeAtomically(man, to: mdest, mode: 0o644)
             log("\(mdl.tag) copied from the offline kit (manifest \(mdl.digest.prefix(12)), \(digests.count) blobs, \(copied) new, each checked)")
             done.append(mdl.tag)
         }
@@ -749,6 +837,10 @@ public enum KitSetup {
         case .off: return nil
         case .path(let p): root = URL(fileURLWithPath: p, isDirectory: true)
         case .auto:
+            if let why = OfflineKit.several(volumes: volumes) {
+                if want.repair { log("note: " + why); return nil }
+                throw HelperError(why)
+            }
             guard let r = OfflineKit.locate(given: nil, volumes: volumes, commit: want.commit) else { return nil }
             root = r
         }
@@ -786,5 +878,40 @@ public enum KitText {
     public static func repair(_ k: KitReport) -> String {
         k.ok ? "Repair uses the offline kit on \(k.place) (Domovoi \(k.version ?? "?")): nothing is downloaded. Keep it plugged in until it finishes."
             : "The offline kit on \(k.place) isn't used: " + k.problems.joined(separator: " ")
+    }
+}
+
+/// Whether a volume is a device plugged into this Mac (R7-HOSTKIT-2): an
+/// offline kit is a stick or a drive the household plugs in, never a disk
+/// image (any account on this Mac can attach one, and it shows up in
+/// /Volumes like a stick) or a network share.
+public enum KitDevice {
+    /// Why `protocolName` and `model` (DiskArbitration's device protocol and
+    /// model) and `local` (the volume's MNT_LOCAL) rule a volume out, or
+    /// nil. An attached disk image reads protocol "Virtual Interface", model
+    /// "Disk Image" (macOS 26, checked 2026-11-29); a stick "USB", a card
+    /// reader "Secure Digital".
+    public static func problem(protocolName: String?, model: String?, local: Bool) -> String? {
+        if !local { return "a network share, not a device plugged into this Mac" }
+        guard let p = protocolName?.lowercased() else { return "a volume whose device can't be told" }
+        if p.contains("virtual") || p.contains("disk image") || model?.lowercased().contains("disk image") == true {
+            return "a disk image, not a device plugged into this Mac"
+        }
+        return nil
+    }
+
+    /// The same for the volume mounted at `root`.
+    public static func problem(_ root: URL) -> String? {
+        var fs = statfs()
+        guard statfs(root.path, &fs) == 0 else { return "a volume that can't be looked at" }
+        let local = fs.f_flags & UInt32(MNT_LOCAL) != 0
+        guard local else { return problem(protocolName: nil, model: nil, local: false) }
+        guard let session = DASessionCreate(kCFAllocatorDefault),
+              let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, root as CFURL),
+              let desc = DADiskCopyDescription(disk) as? [String: Any] else {
+            return problem(protocolName: nil, model: nil, local: true)
+        }
+        return problem(protocolName: desc[kDADiskDescriptionDeviceProtocolKey as String] as? String,
+                       model: desc[kDADiskDescriptionDeviceModelKey as String] as? String, local: true)
     }
 }

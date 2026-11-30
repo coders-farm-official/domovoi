@@ -140,9 +140,25 @@ final class InstallerTests: XCTestCase {
             }
         // The role account's own file copies (sudo -u ROLE env PATH=... cp|mv|rm -f -- ...).
         case "cp":
-            let n = a.count
-            try? FileManager.default.removeItem(atPath: a[n - 1])
-            return (try? FileManager.default.copyItem(atPath: a[n - 2], toPath: a[n - 1])) != nil ? CommandResult(status: 0) : CommandResult(status: 1)
+            let n = a.count, src = a[n - 2], dst = a[n - 1], fm = FileManager.default
+            if a.contains("-R") {
+                // BSD cp -R SRC/ DST: SRC's contents merged into DST.
+                XCTAssertTrue(src.hasSuffix("/"), "the contents, not the folder")
+                let s = URL(fileURLWithPath: src), d = URL(fileURLWithPath: dst)
+                let e = fm.enumerator(atPath: s.path)
+                try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+                while let rel = e?.nextObject() as? String {
+                    var isDir: ObjCBool = false
+                    fm.fileExists(atPath: s.appendingPathComponent(rel).path, isDirectory: &isDir)
+                    let to = d.appendingPathComponent(rel)
+                    if isDir.boolValue { try? fm.createDirectory(at: to, withIntermediateDirectories: true); continue }
+                    try? fm.removeItem(at: to)
+                    guard (try? fm.copyItem(at: s.appendingPathComponent(rel), to: to)) != nil else { return CommandResult(status: 1) }
+                }
+                return CommandResult(status: 0)
+            }
+            try? fm.removeItem(atPath: dst)
+            return (try? fm.copyItem(atPath: src, toPath: dst)) != nil ? CommandResult(status: 0) : CommandResult(status: 1)
         case "mv":
             let n = a.count
             return rename(a[n - 2], a[n - 1]) == 0 ? CommandResult(status: 0) : CommandResult(status: 1)
@@ -691,7 +707,8 @@ final class InstallerTests: XCTestCase {
         XCTAssertLessThan(bootout, release)
         XCTAssertNil(accounts["_domovoi"], "the account is gone")
         XCTAssertTrue(runner.calls.contains { $0.executable == "/usr/sbin/pkgutil" && $0.arguments == ["--forget", "com.domovoi.mac"] })
-        XCTAssertTrue(runner.calls.contains { $0.executable == MediaACL.chmod && $0.arguments == ["-a", MediaACL.entry(for: "_domovoi"), l.defaultMediaRoot.path] })
+        XCTAssertEqual(fileOps.aclsRemoved[l.defaultMediaRoot.path], "_domovoi", "on the opened folder (R7-HOSTKIT-6)")
+        XCTAssertFalse(runner.calls.contains { $0.executable == MediaACL.chmod })
         XCTAssertEqual(everything(), macOS, "only what macOS had: the package's files and folders are gone too")
         // The VM was deleted as the role account, before the account went.
         let order = runner.calls.map { c -> String in

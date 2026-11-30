@@ -78,10 +78,13 @@ public final class HelperUpdate {
     public var trust: (URL) -> Bool = PinnedRelease.rootOnly
     /// An account's home folder.
     public var home: (uid_t) -> String? = { uid in getpwuid(uid).map { String(cString: $0.pointee.pw_dir) } }
-    /// The owner of a path (tests: anyone).
-    public var ownerOf: (String) -> uid_t? = { p in
+    /// Whether a copied file's owner is the account that downloaded it
+    /// (tests: their own account stands for it).
+    public var ownsCopy: (_ fileOwner: uid_t, _ account: uid_t) -> Bool = { $0 == $1 }
+    /// The owner of an open folder (tests: anyone).
+    public var ownerOf: (Int32) -> uid_t? = { fd in
         var st = stat()
-        return lstat(p, &st) == 0 ? st.st_uid : nil
+        return fstat(fd, &st) == 0 ? st.st_uid : nil
     }
     /// The update unit's patience (the Windows helper's: 45 minutes).
     public var waitMinutes: Double = 45
@@ -143,14 +146,22 @@ public final class HelperUpdate {
         guard let from = req.from, let tag = req.tag, let uid = req.forUID else {
             return MacRunResult(ok: false, outcome: MacOutcome.failed, error: "no download to install", linux: linux)
         }
-        // 1. The copy, out of the account's reach, checked again.
-        if let why = checkFrom(from, run: req.run, uid: uid) {
-            return MacRunResult(ok: false, outcome: MacOutcome.failed, error: why, linux: linux)
+        // 1. The copy, out of the account's reach, checked again. The run
+        // folder is opened once, link-free, and every file is read through
+        // that descriptor: what was checked is what is copied.
+        let fromFD: Int32
+        switch openFrom(from, run: req.run, uid: uid) {
+        case .failure(let why): return MacRunResult(ok: false, outcome: MacOutcome.failed, error: "\(why)", linux: linux)
+        case .success(let fd): fromFD = fd
         }
+        defer { close(fromFD) }
+        // Every copy root's alone (0600) until the release check passes
+        // (R7-HOSTKIT-4); a refusal removes all four.
+        func removeCopies() { for n in MacReleaseNames.all { unlink(dir.appendingPathComponent(n).path) } }
         for name in MacReleaseNames.all {
             let max = name == MacReleaseNames.package ? MacStep.maxPackageBytes : 64 * 1024
-            if let why = copyIn(from.appendingPathComponent(name), to: dir.appendingPathComponent(name), max: max,
-                                mode: name == MacReleaseNames.package ? 0o600 : 0o644) {
+            if let why = copyIn(fromFD, name, to: dir.appendingPathComponent(name), max: max, mode: 0o600, owner: uid) {
+                removeCopies()
                 return MacRunResult(ok: false, outcome: MacOutcome.noSignedSetup, error: "the download has no usable \(name) (\(why))", linux: linux)
             }
         }
@@ -162,10 +173,12 @@ public final class HelperUpdate {
                                   packageSig: try? Data(contentsOf: dir.appendingPathComponent(MacReleaseNames.packageSig)), package: pkg)
         let v = MacSetupCheck.run(want, files)
         if let bad = v.problem {
-            try? FileManager.default.removeItem(at: pkg)
+            removeCopies()
             log("refused the copy: \(bad)")
             return MacRunResult(ok: false, outcome: v.code ?? MacOutcome.badSignature, error: "Domovoi didn't install the package: \(bad)", linux: linux)
         }
+        // Checked: the small files may be read by anyone now; the package stays root's.
+        for n in MacReleaseNames.all where n != MacReleaseNames.package { chmod(dir.appendingPathComponent(n).path, 0o644) }
         let version = v.manifest?.version
         log("the copy checks out: DomovoiSetup-mac.pkg \(version ?? "?") for \(tag), signed by the pinned key; installed \(build?.version ?? "?")")
         // 2. The package, as a command-line install (one at a time with any
@@ -240,24 +253,41 @@ public final class HelperUpdate {
     }
 
     /// The app's folder must be that account's own run folder, a real
-    /// folder it owns.
-    func checkFrom(_ from: URL, run: String, uid: uid_t) -> String? {
-        guard let h = home(uid) else { return "no account \(uid) on this Mac" }
-        let want = MacUpdateRun.userRoot(home: URL(fileURLWithPath: h, isDirectory: true)).appendingPathComponent(run).standardizedFileURL.path
-        guard from.standardizedFileURL.path == want else { return "the download isn't in that account's own Domovoi updates folder" }
-        var st = stat()
-        guard lstat(want, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return "the download folder isn't a folder" }
-        guard ownerOf(want) == uid else { return "the download folder isn't that account's own" }
-        return nil
+    /// folder it owns. Opened from the account's home (the directory
+    /// service's path) one name at a time with O_NOFOLLOW|O_DIRECTORY, and
+    /// its owner checked on the descriptor (R7-HOSTKIT-4 follow-up): the
+    /// account can't swap a folder on the way for a link between the check
+    /// and the copy.
+    func openFrom(_ from: URL, run: String, uid: uid_t) -> Result<Int32, HelperError> {
+        guard let h = home(uid) else { return .failure(HelperError("no account \(uid) on this Mac")) }
+        let homeURL = URL(fileURLWithPath: h, isDirectory: true)
+        let want = MacUpdateRun.userRoot(home: homeURL).appendingPathComponent(run).standardizedFileURL.path
+        guard from.standardizedFileURL.path == want else { return .failure(HelperError("the download isn't in that account's own Domovoi updates folder")) }
+        let rel = String(want.dropFirst(homeURL.standardizedFileURL.path.count)).split(separator: "/").map(String.init)
+        var cur = open(homeURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard cur >= 0 else { return .failure(HelperError("that account's home folder can't be opened")) }
+        for c in rel {
+            let next = openat(cur, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            close(cur)
+            guard next >= 0 else { return .failure(HelperError("the download folder isn't a folder (\(c) is a link or not a folder)")) }
+            cur = next
+        }
+        guard ownerOf(cur) == uid else { close(cur); return .failure(HelperError("the download folder isn't that account's own")) }
+        return .success(cur)
     }
 
-    /// One file in, never through a link, at most `max` bytes, as a new file.
-    func copyIn(_ src: URL, to dest: URL, max: Int64, mode: mode_t) -> String? {
-        let fd = open(src.path, O_RDONLY | O_NOFOLLOW)
+    /// One file in, never through a link, at most `max` bytes, as a new file:
+    /// a plain file of `owner`'s with one link only (R7-HOSTKIT-4: a hard
+    /// link the account made to someone else's file is not its download),
+    /// read below the run folder's open descriptor.
+    func copyIn(_ dirFD: Int32, _ name: String, to dest: URL, max: Int64, mode: mode_t, owner: uid_t) -> String? {
+        let fd = openat(dirFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return String(cString: strerror(errno)) }
         defer { close(fd) }
         var st = stat()
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return "not a file" }
+        guard ownsCopy(st.st_uid, owner) else { return "not that account's own file" }
+        guard st.st_nlink == 1 else { return "a file with more than one link" }
         guard Int64(st.st_size) <= max else { return "larger than expected" }
         let out = open(dest.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
         guard out >= 0 else { return String(cString: strerror(errno)) }

@@ -213,19 +213,22 @@ public enum SetupCommands {
         if let s = o.stopAfter, !Installer.steps.contains(s) { throw HelperError("--stop-after: no step \(s)") }
         o.isRepair = repair
         if repair, let rec = try RecordStore.load(layout.installRecord) { o.tier = rec.answers.tier }
-        o.kitRequest = try kitRequest(&a)
+        o.kitRequest = try kitRequest(&a, repair: repair)
         return o
     }
 
-    /// --kit DIR, --no-kit, or neither (the helper looks in /Volumes).
-    public static func kitRequest(_ a: inout Args) throws -> KitSetup.Request {
+    /// --kit DIR, --no-kit, or neither: a first install looks in /Volumes
+    /// (one plugged-in device, KitSetup.resolve), a repair uses no kit
+    /// unless given one (R7-HOSTKIT-2: the kit is the administrator's
+    /// choice; Setup's pages always pass one of the two flags).
+    public static func kitRequest(_ a: inout Args, repair: Bool = false) throws -> KitSetup.Request {
         let given = a.value("kit"), off = a.flag("no-kit")
         if given != nil && off { throw HelperError("--kit or --no-kit, not both") }
         if let g = given {
             guard g.hasPrefix("/") else { throw HelperError("--kit takes the kit's folder as an absolute path (the stick, e.g. /Volumes/DOMOVOIKIT)") }
             return .path(g)
         }
-        return off ? .off : .auto
+        return off || repair ? .off : .auto
     }
 
     /// The system install's offline kit, checked as root before anything

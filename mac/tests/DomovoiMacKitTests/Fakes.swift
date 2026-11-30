@@ -147,6 +147,13 @@ final class TestFileOps: FileOps {
         precondition(fstat(fd, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR, "setMediaACL on a descriptor that isn't an open folder")
         acls[path] = account
     }
+    /// The media access entries taken off (path -> account), on open folders.
+    var aclsRemoved: [String: String] = [:]
+    func removeMediaACL(fd: Int32, path: String, account: String) throws {
+        var st = stat()
+        precondition(fstat(fd, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR, "removeMediaACL on a descriptor that isn't an open folder")
+        aclsRemoved[path] = account
+    }
     /// The trees given to an account (path -> account): the walk itself is
     /// RoleTree's, tested on its own.
     var trees: [String: String] = [:]

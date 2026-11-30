@@ -149,6 +149,24 @@ public enum MediaGuard {
         return Opened(root: rootFolder, kinds: kindFolders)
     }
 
+    /// A folder recorded earlier (the uninstall's media folders), opened
+    /// from the layout's root with no link anywhere on the way, and no other
+    /// rule; nil when it is gone or something on the way is a link or not a
+    /// folder (R7-HOSTKIT-6).
+    public static func openPlain(_ path: String, layout: Layout) -> Int32? {
+        guard let rel = relative(path, layout: layout) else { return nil }
+        var cur = Darwin.open(layout.root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard cur >= 0 else { return nil }
+        for c in rel {
+            guard c != ".", c != ".." else { close(cur); return nil }
+            let next = openat(cur, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            close(cur)
+            guard next >= 0 else { return nil }
+            cur = next
+        }
+        return cur
+    }
+
     /// `name` below `dir`, a plain folder (never a link), made when missing
     /// and `make` allows it.
     static func step(_ dir: Int32, _ name: String, _ path: String, isMedia: Bool,
@@ -185,7 +203,13 @@ extension MediaACL {
     /// open folder `fd`, after taking off any explicit allow entry of that
     /// account, so a repair never adds it twice. By descriptor: the folder
     /// that was checked is the one changed (R7-SUPPLY2-1).
-    public static func set(fd: Int32, uid: uid_t) throws {
+    public static func set(fd: Int32, uid: uid_t) throws { try change(fd: fd, uid: uid, add: true) }
+
+    /// Takes `uid`'s explicit allow entries off the open folder `fd` (what
+    /// `chmod -a "\(entry(for:))"` did, on the folder that was opened).
+    public static func remove(fd: Int32, uid: uid_t) throws { try change(fd: fd, uid: uid, add: false) }
+
+    static func change(fd: Int32, uid: uid_t, add: Bool) throws {
         var uu: uuid_t = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         guard mbr_uid_to_uuid(uid, &uu) == 0 else { throw HelperError("no directory UUID for UID \(uid)") }
         var acl: acl_t? = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) ?? acl_init(1)
@@ -209,6 +233,13 @@ extension MediaACL {
             if same { drop.append(e) }
         }
         for e in drop where acl_delete_entry(acl, e) == 0 { explicit -= 1 }
+        if !add {
+            guard !drop.isEmpty else { return }
+            guard acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0 else {
+                throw HelperError("can't set the access list: \(String(cString: strerror(errno)))")
+            }
+            return
+        }
         var new: acl_entry_t?
         guard acl_create_entry_np(&acl, &new, explicit) == 0, let n = new else {
             throw HelperError("can't add to the access list: \(String(cString: strerror(errno)))")
