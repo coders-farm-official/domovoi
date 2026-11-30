@@ -589,6 +589,29 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual(1, house.count("POST /api/devices/register"), "refresh: full ran a second refresh")
     }
 
+    /// devcore check 2026-11-30: the card is on screen before the owner
+    /// moves (its `.task` already ran), so after "This is not me" it came
+    /// back with no names to pick. The names are read again when the owner
+    /// moves.
+    func testNotMeReadsThePeopleAgainForTheCardThatComesBack() async {
+        let house = House()
+        house.on("PUT /api/devices/ios-1/person", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":null,"refresh":"full"}"#))
+        house.on("POST /api/devices/register", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":null,"shared_screen":false,"device_key_ok":true}"#))
+        house.on("GET /api/people", .json(#"[{"id":3,"name":"Alex"},{"id":7,"name":"Sam"}]"#))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop() }
+        await shell.claims.loadPeople()
+        XCTAssertEqual(["Alex", "Sam"], shell.claims.people?.map(\.name))
+        let out = await claimHere(shell, personID: nil)
+        XCTAssertTrue(out.ok)
+        XCTAssertTrue(shell.claims.whoIsUsingVisible)
+        for _ in 0..<200 where shell.claims.people == nil || house.count("GET /api/people") < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(2, house.count("GET /api/people"), "the names were not read again")
+        XCTAssertEqual(["Alex", "Sam"], shell.claims.people?.map(\.name), "the card came back with nobody to pick")
+    }
+
     /// A claim answer that says `refresh: full` on a phone this app thought
     /// was nobody's runs that one refresh, and no second.
     func testARefreshFullAnswerRunsOneRefresh() async {
