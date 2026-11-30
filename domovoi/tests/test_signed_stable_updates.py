@@ -367,6 +367,40 @@ def test_switching_to_signed_releases_compares_the_applied_commit(world, monkeyp
     assert _run(git_version.switch_channel("stable"))["ok"] is True
 
 
+def test_a_handoff_that_fails_after_the_move_is_said_in_the_answer(world, monkeypatch):
+    """The tree moved but the refs couldn't be moved: the pull still says
+    pulled (it did), and the answer carries a plain notice, not only a log
+    line."""
+    sha_b = _commit(world.work, "b")
+    _release(world.work, "1.0.1")
+    world.publish("v1.0.1", sha_b)
+    monkeypatch.setattr(git_version, "publish_release_manifest", lambda shas: "git update-ref failed: disk full")
+    res = _run(git_version.pull())
+    assert res["pulled"] is True and world.head() == sha_b
+    assert res["notice"] == git_version.HANDOFF_FAILED_NOTICE
+    assert "press Pull again before restarting" in res["notice"]
+
+
+def test_the_two_release_refs_move_together_or_not_at_all(world):
+    """publish_release_manifest moves both refs in one transaction: with the
+    signature's ref locked, the manifest's doesn't move either."""
+    assert git_version.record_release_manifest(b"old manifest", b"old sig") is None
+    shas, problem = git_version.stage_release_manifest(b"new manifest", b"new sig")
+    assert problem is None and len(shas) == 2
+    lock = world.server / ".git" / (git_version.RELEASE_SIG_REF + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_bytes(b"")
+    try:
+        assert git_version.publish_release_manifest(shas) is not None
+        assert world.blob(git_version.RELEASE_MANIFEST_REF) == b"old manifest"
+        assert world.blob(git_version.RELEASE_SIG_REF) == b"old sig"
+    finally:
+        lock.unlink()
+    assert git_version.publish_release_manifest(shas) is None
+    assert world.blob(git_version.RELEASE_MANIFEST_REF) == b"new manifest"
+    assert world.blob(git_version.RELEASE_SIG_REF) == b"new sig"
+
+
 def test_the_migration_is_not_marked_done_when_git_could_not_say(world):
     _git(world.server, "config", "--unset", "domovoi.signedUpdatesMigrated")
     assert git_version.dev_channel_migration({"channel": None, "failed": True}) is False

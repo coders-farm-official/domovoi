@@ -526,6 +526,28 @@ def test_a_failed_kit_move_keeps_the_release_slot(checkout, monkeypatch):
         _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
 
 
+def test_a_kit_handoff_that_fails_after_the_move_is_said(checkout, monkeypatch):
+    """The kit's release is checked out but the refs couldn't be moved: no
+    refusal (the tree moved), and the answer carries a plain notice."""
+    import shutil as _shutil
+
+    from domovoi import git_version
+
+    m = kit_update.files_dir() / fmt.RELEASE_MANIFESTS["pc-x86_64"]["manifest"]
+    m.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
+    m.write_bytes(raw)
+    m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
+    monkeypatch.setattr(git_version, "publish_release_manifest", lambda shas: "git update-ref failed: disk full")
+    try:
+        moved = kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        assert _git(checkout["co"], "rev-parse", "HEAD") == checkout["b"]
+        assert moved["notice"] == kit_update.KIT_HANDOFF_FAILED_NOTICE
+        assert "signature couldn't be recorded" in moved["notice"]
+    finally:
+        _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
+
+
 def test_move_checkout_refusals(checkout):
     co = checkout["co"]
     with pytest.raises(kit_update.Refusal) as e:

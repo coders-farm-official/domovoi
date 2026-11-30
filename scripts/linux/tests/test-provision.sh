@@ -5294,6 +5294,11 @@ case_the_installer_without_stable_stops() {
   check "tag: exit 1" eq "$RC" 1
   check "tag: says why" said "has no stable branch, so there is no signed release to install"
   check "tag: no checkout" test ! -e "$CHECKOUT"
+  # A SHA with no --track-branch: the default is stable, so it stops too.
+  PROV_DEFAULT_REF=0 run_prov "${wsl_args[@]}" --ref "$FIXTURE_A"
+  check "sha, default track: exit 1" eq "$RC" 1
+  check "sha, default track: says why" said "has no stable branch, so there is no signed release to install"
+  check "sha, default track: no checkout" test ! -e "$CHECKOUT"
   # Following main is fine when asked for by name.
   run_prov "${wsl_args[@]}" --ref "$FIXTURE_A" --track-branch main
   check "main by name: exit 0" eq "$RC" 0

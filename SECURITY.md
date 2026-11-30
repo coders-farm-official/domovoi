@@ -174,8 +174,10 @@ like every other file.
   `release` environment in GitHub Actions. The key is used only after the
   maintainer approves a release run.
 - So signed updates protect a house on the `stable` channel from anything
-  short of a takeover of the maintainer's own GitHub account, which uses
-  two-factor sign-in.
+  short of a takeover of the maintainer's own GitHub account (which uses
+  two-factor sign-in), or code merged to `main`, which runs in the release
+  job while the key is loaded (`scripts/release/finish_release.py` runs
+  from `main`'s tip).
 - A house on the `main` channel is not covered by signatures. It relies on
   TLS to GitHub only: whoever can change `main` can run code on that house
   at its next update.

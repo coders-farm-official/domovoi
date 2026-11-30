@@ -622,6 +622,15 @@ def _git(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
                        timeout=timeout, env=env)
 
 
+#: The session's error when the kit's release is checked out but its signed
+#: manifest couldn't be handed to root: the restart will be refused. A pull
+#: while online leaves it again (git_version._signed_release_gate).
+KIT_HANDOFF_FAILED_NOTICE = (
+    "Updated, but the release's signature couldn't be recorded, so the restart will be refused. "
+    "Check the server's disk, then press Pull in About & updates while the server is online"
+)
+
+
 def _stage_release_for_root(commit: str) -> list[str]:
     """The kit's signed release manifest naming ``commit`` (already checked
     by prepare_apply, _release_problem) and its signature, written as blobs
@@ -693,6 +702,7 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
             raise Refusal("checkout", f"This server has seen another origin/{channel} that {tag} is not "
                                       "on, so it can't update from this kit.")
         staged = _stage_release_for_root(commit)
+        notice = None
         baseline = git_version._rollback_baseline()
         proc, _notice = git_version._fast_forward(commit)
         if proc.returncode != 0:
@@ -703,14 +713,16 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
             if problem:
                 # Rare (a git error in this checkout's own .git). The tree
                 # has moved, so this is no refusal; root refuses the restart
-                # without the manifest, which is the safe side.
+                # without the manifest, which is the safe side. Said on the
+                # card (the session's error), not only logged.
                 log.error("kit update: %s is checked out, but its signed release couldn't be handed "
                           "to the update service (%s); the restart will be refused", commit[:12], problem)
+                notice = KIT_HANDOFF_FAILED_NOTICE
         git_version.invalidate_sha_cache()
         git_version.invalidate_signature_cache()
         if baseline:
             git_version._write_prev_sha(baseline)
-        return {"prev_sha": baseline, "signature": signature}
+        return {"prev_sha": baseline, "signature": signature, "notice": notice}
     except git_version._CheckoutBusy:
         raise Refusal("busy", "A restart or update is under way. Try again once it has finished.") from None
     finally:
@@ -759,7 +771,7 @@ def prepare_apply(sid: str) -> dict[str, Any]:
         tmp.write_bytes(f"commit={state['commit']}\n".encode("ascii"))
         os.chmod(tmp, 0o644)
         os.replace(tmp, req)
-        state.update(state="applying", error=None, applied_at=int(time.time()),
+        state.update(state="applying", error=moved.get("notice"), applied_at=int(time.time()),
                      prev_sha=moved.get("prev_sha"))
         _save(state)
         return _public(state)

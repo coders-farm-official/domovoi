@@ -778,6 +778,13 @@ def record_release_manifest(manifest: bytes, sig: bytes) -> str | None:
     return publish_release_manifest(shas)
 
 
+#: The pull's ``notice`` when the tree moved but the release's manifest
+#: couldn't be handed to root (:func:`publish_release_manifest` failed).
+HANDOFF_FAILED_NOTICE = (
+    "Updated, but the release's signature couldn't be recorded; press Pull again before restarting"
+)
+
+
 def stage_release_manifest(manifest: bytes, sig: bytes) -> tuple[list[str], str | None]:
     """Blocking. The first half of :func:`record_release_manifest`: write
     the manifest and its signature as blobs, and move no ref. Returns
@@ -808,13 +815,28 @@ def stage_release_manifest(manifest: bytes, sig: bytes) -> tuple[list[str], str 
 def publish_release_manifest(shas: list[str]) -> str | None:
     """Blocking. The second half of :func:`record_release_manifest`: point
     :data:`RELEASE_MANIFEST_REF` and :data:`RELEASE_SIG_REF` at the blobs
-    :func:`stage_release_manifest` wrote. None when done, else why not."""
-    if len(shas) != 2:
+    :func:`stage_release_manifest` wrote, in one transaction (``git
+    update-ref --stdin``, start/commit): both move or neither does, so the
+    manifest and its signature never disagree. None when done, else why
+    not."""
+    if len(shas) != 2 or not all(_FULL_SHA_RE.match(s or "") for s in shas):
         return "no staged release manifest"
-    for ref, sha in zip((RELEASE_MANIFEST_REF, RELEASE_SIG_REF), shas):
-        proc = _run("update-ref", "--no-deref", ref, sha)
-        if proc.returncode != 0:
-            return _git_failure(proc, "git update-ref failed")
+    script = "start\n" + "".join(
+        f"update {ref} {sha}\n" for ref, sha in zip((RELEASE_MANIFEST_REF, RELEASE_SIG_REF), shas)
+    ) + "commit\n"
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "advice.graftFileDeprecated=false", "update-ref", "--no-deref", "--stdin"],
+            # Bytes in: text mode on Windows would write CRLF, which git
+            # reads as part of the command ("unknown command: start").
+            cwd=settings.repo_dir, input=script.encode("ascii"), capture_output=True,
+            timeout=_GIT_TIMEOUT_SEC, env=git_run.no_prompt_env(_GIT_ENV), check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"git update-ref failed: {e}"
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        return f"git update-ref failed: {err[-300:]}" if err else "git update-ref failed"
     return None
 
 
@@ -1919,9 +1941,11 @@ async def pull() -> dict:
             # Rare (a git error in this checkout's own .git). The tree has
             # moved; the next pull, a no-op, leaves the manifest again
             # (_signed_release_gate, head == target), and until then root
-            # refuses the restart, which is the safe side.
+            # refuses the restart, which is the safe side. Said in the
+            # answer, not only logged.
             log.error("pull: %s was pulled, but its signed release couldn't be handed to the update "
                       "service (%s); press Pull again before restarting", target[:12], problem)
+            notice = f"{notice}. {HANDOFF_FAILED_NOTICE}" if notice else HANDOFF_FAILED_NOTICE
     invalidate_sha_cache()
     invalidate_signature_cache()
     if baseline is not None:

@@ -1628,8 +1628,10 @@ partly in GitHub's settings, which no file here can change. As of round 6
   a secret of the repository's `release` environment in GitHub Actions.
   The key is used only after the maintainer approves a release run. So
   signed updates protect a house on `stable` from anything short of a
-  takeover of the maintainer's own GitHub account, which uses two-factor
-  sign-in. A house on `main` is not covered by signatures; it relies on
+  takeover of the maintainer's own GitHub account (which uses two-factor
+  sign-in), or code merged to `main`, which runs in the release job while
+  the key is loaded (`scripts/release/finish_release.py` runs from
+  `main`'s tip). A house on `main` is not covered by signatures; it relies on
   TLS to GitHub only. [SECURITY.md](../SECURITY.md#where-the-release-key-lives)
   says the same.
 
