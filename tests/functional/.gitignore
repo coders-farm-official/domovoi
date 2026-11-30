@@ -1,0 +1,8 @@
+# Everything a run writes stays out of git: run folders, logs, tokens,
+# evidence, the voice cache.
+runs/
+runs-mobile/
+voice-runs/
+rs-runs/
+android-runs/
+cache/
