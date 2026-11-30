@@ -424,6 +424,19 @@ async def library_matching() -> dict[str, Any]:
     }
 
 
+# Declared before /library/{track_id}, which would otherwise catch it:
+# GET /library/tag-changes answered 422 ("tag-changes" is not an int, MUS-21).
+# Every GET /library/<word> route belongs above that one.
+@router.get("/library/tag-changes", dependencies=SECURITY_READ)
+async def tag_changes(request: Request, limit: int = Query(50, ge=1, le=500)):
+    """The most recent batches of song-recognition name changes, for the
+    undo. Security read at both hops."""
+    status, payload = await get_admin(
+        f"/v1/admin/library/tag-changes?limit={int(limit)}", headers=auth_forward_headers(request)
+    )
+    return bridge_response(status, payload)
+
+
 @router.get("/library/{track_id}", response_model=Track)
 async def get_track(track_id: int) -> Track:
     async with session_scope() as s:
@@ -1516,16 +1529,6 @@ async def tag_changes_undo(request: Request, body: TagChangesUndoBody):
     status, payload = await post_admin(
         "/v1/admin/library/tag-changes/undo", body.model_dump(mode="json"),
         timeout=REMATCH_TIMEOUT_SEC, headers=auth_forward_headers(request),
-    )
-    return bridge_response(status, payload)
-
-
-@router.get("/library/tag-changes", dependencies=SECURITY_READ)
-async def tag_changes(request: Request, limit: int = Query(50, ge=1, le=500)):
-    """The most recent batches of song-recognition name changes, for the
-    undo. Security read at both hops."""
-    status, payload = await get_admin(
-        f"/v1/admin/library/tag-changes?limit={int(limit)}", headers=auth_forward_headers(request)
     )
     return bridge_response(status, payload)
 
