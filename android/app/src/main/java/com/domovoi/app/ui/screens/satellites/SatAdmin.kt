@@ -37,7 +37,14 @@ fun roomAdminHeld(state: AdminSession.State, shared: Boolean): Boolean =
     !shared && state !is AdminSession.State.SignedOut
 
 /** What the device declared (S0): a Pi sends no list, so everything. */
-fun satCan(s: Satellite, ability: String): Boolean = s.supports?.contains(ability) ?: true
+fun satCan(s: Satellite, ability: String): Boolean = s.supports?.contains(ability) ?: (s.board !in PHONE_ROOM_BOARDS)
+
+/** The boards of a phone or tablet as a room: it restarts and updates
+ *  itself and keeps its settings on the phone, so one that says nothing of
+ *  what it supports (`supports` null, a second satellite with no row of
+ *  its own) is NOT offered Restart, Upgrade or remote settings: the server
+ *  refuses them (core-0190). */
+val PHONE_ROOM_BOARDS: Set<String> = setOf("android_room", "ios_room")
 
 object RoomAdminWords {
     /** The maintenance line, signed out (not on a shared screen). */
@@ -81,9 +88,11 @@ object RoomAdminWords {
             "Some updates finish at the next boot: if the Health section of its Settings tab then says " +
             "\"reboot needed\", unplug it for a few seconds and plug it back in."
 
-    /** The dashboard's confirm, word for word (satellites.jsx RoomSettingsBody). */
-    fun saveConfirm(room: String): String =
-        "Save and restart the $room room? It'll drop offline for a few seconds while it applies the change."
+    /** Before a satellite's settings are saved (1.5.0: the settings are one
+     *  satellite's, not the room's, so it is named as itself: [who] is its
+     *  name, never "the <id> room"). */
+    fun saveConfirm(who: String): String =
+        "Save and restart $who? It'll drop offline for a few seconds while it applies the change."
 
     fun offline(room: String) = "$room is offline"
     fun upgradingAlready(room: String) = "$room is upgrading — it restarts itself when the new code is in"

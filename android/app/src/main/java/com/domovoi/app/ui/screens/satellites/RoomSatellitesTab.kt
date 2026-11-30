@@ -54,7 +54,9 @@ import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.relTime
 import com.domovoi.app.ui.components.toneColor
 import com.domovoi.app.ui.theme.Domovoi
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /*
@@ -94,7 +96,7 @@ fun RoomSatellitesTab(
     Column(Modifier.fillMaxWidth()) {
         RoomUpgradeAllCard(room, onRefresh)
         if (list.isEmpty()) {
-            EmptyState("no satellites here yet", "move one in from another room, or approve a new one into this room")
+            EmptyState("no satellites here yet", "approve a new one into this room")
         }
         list.forEach { sat ->
             SatListRow(sat, room) { onOpenSat(sat.satellite_id) }
@@ -271,8 +273,8 @@ fun SatDeviceView(sat: RoomSat, room: RoomInfo?, sats: List<Satellite>, onBack: 
                 SatDeviceMaintenance(s, name, sat.health, onRefresh)
             }
             DeviceTab.Settings -> when {
-                satCan(s, "config") -> SatDeviceSettings(sat.satellite_id)
-                s.board == "android_room" -> Text(
+                satCan(s, "config") -> SatDeviceSettings(sat.satellite_id, name)
+                s.board in PHONE_ROOM_BOARDS -> Text(
                     "The phone’s other settings stay on the phone itself.",
                     style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -320,8 +322,11 @@ private fun RoomUpgradeAllCard(room: RoomInfo, onRefresh: () -> Unit) {
         app.adminLocker.promptHost = context
         onDispose { if (app.adminLocker.promptHost === context) app.adminLocker.promptHost = null }
     }
+    val server by app.prefs.serverUrl.collectAsState()
+    // The run is this house's room's: another house's "kitchen" is not this one.
+    val runKey = RoomUpgradeKey.of(server, room.room_id)
     val runs by RoomUpgradeRuns.runs.collectAsState()
-    val run = runs[room.room_id]
+    val run = runs[runKey]
     val targets = roomUpgradeTargets(room)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var confirm by remember(room.room_id) { mutableStateOf(false) }
@@ -346,7 +351,7 @@ private fun RoomUpgradeAllCard(room: RoomInfo, onRefresh: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             if (targets.isNotEmpty()) {
-                Button(enabled = !busy, onClick = { confirm = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Button(enabled = !busy && !RoomUpgradeRuns.running(runKey), onClick = { confirm = true }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (busy) RoomAdminWords.UPGRADING else "Upgrade all")
                 }
             }
@@ -373,23 +378,41 @@ private fun RoomUpgradeAllCard(room: RoomInfo, onRefresh: () -> Unit) {
             confirmLabel = "upgrade",
             onConfirm = {
                 confirm = false
+                // Pinned to the house it was started at: every request and
+                // every poll goes there only (onlyTo), and a switch stops it.
+                val pinned = server
+                val here = { com.domovoi.app.net.sameServer(app.prefs.serverUrl.value, pinned) }
                 val sequencer = RoomUpgradeSequencer(
                     upgrade = { id ->
-                        app.admin.act { h, srv -> requestSatUpgrade(app.api, id, System.currentTimeMillis(), h, srv) }
+                        app.admin.act { h, srv ->
+                            if (!com.domovoi.app.net.sameServer(srv, pinned)) throw com.domovoi.app.net.ServerChangedException()
+                            requestSatUpgrade(app.api, id, System.currentTimeMillis(), h, pinned)
+                        }
                     },
-                    readRooms = { app.api.get("/api/rooms").decode<RoomsDoc>() },
+                    readRooms = { app.api.get("/api/rooms", onlyTo = pinned).decode<RoomsDoc>() },
                     now = System::currentTimeMillis,
                     sleep = { delay(it) },
+                    stillHere = here,
                 )
-                val roomId = room.room_id
-                app.scope.launch {
-                    val results = sequencer.run(
-                        list.map { it.satellite_id to satelliteName(it, room.title) },
-                        onStep = { RoomUpgradeRuns.set(roomId, it) },
-                        onPress = { id, p -> SatUpgradePresses.put(id, p) },
-                    )
-                    toast(roomUpgradeSummary(results, list.size))
-                    onRefresh()
+                // A second tap while one runs starts nothing (the guard).
+                RoomUpgradeRuns.start(runKey, app.scope) {
+                    coroutineScope {
+                        // Stop at once on a switch, even mid-wait.
+                        val watch = launch {
+                            app.prefs.serverUrl.first { !com.domovoi.app.net.sameServer(it, pinned) }
+                            RoomUpgradeRuns.stopAllBut(app.prefs.serverUrl.value)
+                        }
+                        val results = sequencer.run(
+                            list.map { it.satellite_id to satelliteName(it, room.title) },
+                            onStep = { RoomUpgradeRuns.set(runKey, it) },
+                            onPress = { id, p -> SatUpgradePresses.put(id, p) },
+                        )
+                        watch.cancel()
+                        if (here()) {
+                            toast(roomUpgradeSummary(results, list.size))
+                            onRefresh()
+                        }
+                    }
                 }
             },
             onDismiss = { confirm = false },

@@ -39,9 +39,13 @@ class RoomUpgradeAllTest {
         private var reads = 0
         val upgrade: suspend (String) -> SatUpgradePress = { id ->
             log += "upgrade $id @${clock / 1000}"
-            refuse[id]?.let { throw it }
             // Never two at once: the last one is back before this starts.
             check(current == null || log.last { it.startsWith("back") }.endsWith(current!!)) { "overlap" }
+            refuse[id]?.let {
+                // A 409: its own upgrade runs, and is what the next reads watch.
+                if (it is ApiException && it.status == 409) { current = id; reads = 0 }
+                throw it
+            }
             current = id
             reads = 0
             SatUpgradePress(atMs = clock, expected = "new", serverStartedMs = clock)
@@ -128,11 +132,17 @@ class RoomUpgradeAllTest {
 
     @Test fun aSatelliteAlreadyUpgradingIsLockedAndTheRestGoAhead() {
         val fake = Fake(
-            mapOf("kitchen_2" to listOf(sat("kitchen_2", true, "new"))),
+            mapOf(
+                // Its own upgrade is under way: the next waits until it is back.
+                "kitchen" to listOf(sat("kitchen", false, "old", "upgrading"), sat("kitchen", true, "new")),
+                "kitchen_2" to listOf(sat("kitchen_2", true, "new")),
+            ),
             refuse = mapOf("kitchen" to ApiException(409, "an upgrade is already running")),
         )
         val (out, _) = run(fake)
         assertEquals(listOf("Satellite for the Kitchen" to "already", "Kitchen phone" to "done"), out)
+        // core-0190: a 409 is waited on, so the room still has one restarting at a time.
+        assertEquals(listOf("upgrade kitchen @0", "back kitchen", "upgrade kitchen_2 @3", "back kitchen_2"), fake.log)
         assertEquals("Satellite for the Kitchen was already upgrading", roomUpgradeLine("Satellite for the Kitchen", "already"))
     }
 
@@ -142,6 +152,77 @@ class RoomUpgradeAllTest {
         assertEquals(listOf("Satellite for the Kitchen" to "refused"), out)
         assertEquals(listOf("upgrade kitchen @0"), fake.log)
         assertEquals(null, steps.last().index)
+    }
+
+    @Test fun noAnswerIsNotARefusal() {
+        val fake = Fake(
+            mapOf("kitchen_2" to listOf(sat("kitchen_2", true, "new"))),
+            refuse = mapOf("kitchen" to java.io.IOException("offline")),
+        )
+        val (out, _) = run(fake)
+        assertEquals(listOf("Satellite for the Kitchen" to "unreachable", "Kitchen phone" to "done"), out)
+        assertEquals(
+            "Satellite for the Kitchen couldn’t be asked (no answer from the Domovoi server)",
+            roomUpgradeLine("Satellite for the Kitchen", "unreachable"),
+        )
+        assertEquals("refused" to false, roomUpgradeFailure(ApiException(500, "boom")))
+        assertEquals("refused" to true, roomUpgradeFailure(ApiException(403, "admin only")))
+    }
+
+    @Test fun aHouseSwitchStopsTheRunBeforeItsNextStep() {
+        val fake = Fake(
+            mapOf(
+                "kitchen" to listOf(sat("kitchen", false, "old", "upgrading"), sat("kitchen", true, "new")),
+                "kitchen_2" to listOf(sat("kitchen_2", true, "new")),
+            ),
+        )
+        var here = true
+        val seq = RoomUpgradeSequencer(
+            fake.upgrade, { fake.readRooms().also { here = false } }, { fake.clock }, fake.sleep, stillHere = { here },
+        )
+        val targets = roomUpgradeTargets(kitchen).map { it.satellite_id to satelliteName(it, kitchen.title) }
+        val stopped = runCatching { runBlocking { seq.run(targets) } }.exceptionOrNull()
+        assertTrue(stopped is kotlinx.coroutines.CancellationException)
+        // Nothing went to the new house: the second upgrade was never asked.
+        assertEquals(listOf("upgrade kitchen @0"), fake.log.filter { it.startsWith("upgrade") })
+        // A request the client refused to send (the app moved) stops it too.
+        val moved = RoomUpgradeSequencer(
+            { throw com.domovoi.app.net.ServerChangedException() }, { null }, { 0L }, {},
+        )
+        assertTrue(runCatching { runBlocking { moved.run(targets) } }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
+    @Test fun runsAreKeyedByHouseAndRoomAndStartOnce() {
+        val home = "http://192.168.1.20:6369"
+        val cabin = "http://192.168.1.30:6369"
+        val a = RoomUpgradeKey.of("$home/", "kitchen")
+        val b = RoomUpgradeKey.of(cabin, "kitchen")
+        assertEquals(RoomUpgradeKey.of(home, "kitchen"), a)
+        assertTrue(a != b)
+        runBlocking {
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var started = 0
+            RoomUpgradeRuns.set(a, RoomUpgradeRun(index = 0, total = 1, name = "x"))
+            RoomUpgradeRuns.set(b, RoomUpgradeRun(index = 0, total = 1, name = "y"))
+            assertTrue(RoomUpgradeRuns.start(a, scope) { started++; gate.await() })
+            assertTrue("the double tap starts nothing", !RoomUpgradeRuns.start(a, scope) { started++ })
+            assertTrue(RoomUpgradeRuns.running(a))
+            assertTrue("the other house's kitchen is its own run", RoomUpgradeRuns.start(b, scope) { gate.await() })
+            kotlinx.coroutines.delay(50)
+            // The app moves to the cabin: the home run stops and its line goes.
+            RoomUpgradeRuns.stopAllBut(cabin)
+            kotlinx.coroutines.delay(50)
+            assertTrue(!RoomUpgradeRuns.running(a))
+            assertTrue(RoomUpgradeRuns.running(b))
+            assertTrue(a !in RoomUpgradeRuns.runs.value)
+            assertTrue(b in RoomUpgradeRuns.runs.value)
+            gate.complete(Unit)
+            kotlinx.coroutines.delay(50)
+            assertTrue(!RoomUpgradeRuns.running(b))
+            assertEquals(1, started)
+            RoomUpgradeRuns.clear(b)
+        }
     }
 
     @Test fun theConfirmSaysTheRoomMayStopListening() {

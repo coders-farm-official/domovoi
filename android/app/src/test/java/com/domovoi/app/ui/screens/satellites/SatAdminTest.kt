@@ -57,9 +57,10 @@ class SatAdminTest {
         assertTrue(RoomAdminWords.upgradeConfirm("Kitchen Pi", "abc1234").startsWith("Upgrade Kitchen Pi to abc1234?\n\n"))
         assertTrue(RoomAdminWords.upgradeConfirm("kitchen", null).startsWith("Upgrade kitchen to the latest domovoi code?"))
         assertTrue(RoomAdminWords.upgradeConfirm("kitchen", null).contains("If the new code won't start, it rolls back automatically."))
+        // A satellite's settings, named as the satellite (core-0190), never "the <id> room".
         assertEquals(
-            "Save and restart the kitchen room? It'll drop offline for a few seconds while it applies the change.",
-            RoomAdminWords.saveConfirm("kitchen"),
+            "Save and restart Kitchen phone? It'll drop offline for a few seconds while it applies the change.",
+            RoomAdminWords.saveConfirm("Kitchen phone"),
         )
     }
 

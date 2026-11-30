@@ -89,6 +89,7 @@ val ROOM_HEALTH_EVENTS: Set<String> = setOf(
     "satellites.dropins.changed",
     "satellites.display.changed",
     "satellites.pending.changed",
+    "satellites.health.changed",
     "room_battery.changed",
 )
 
@@ -196,7 +197,8 @@ fun satIconRow(room: RoomInfo?, max: Int = SAT_ICONS_PHONE_MAX): SatIconRow {
 fun satMoreLabel(more: Int): String = "+$more"
 
 /** The "+N" button's accessibility name (web .sat-hmore aria-label). */
-fun satMoreName(more: Int, roomName: String): String = "$more more satellites in the $roomName"
+fun satMoreName(more: Int, roomName: String): String =
+    "$more more ${if (more == 1) "satellite" else "satellites"} in the $roomName"
 
 /** A room label's tooltip (web .room-health-label title). */
 fun roomHealthName(room: RoomInfo): String = "${room.title}: ${room.health?.label.orEmpty()}"
@@ -306,6 +308,20 @@ fun resolveRoomLink(link: RoomLink, rooms: List<RoomInfo>, rowIds: Collection<St
     if (roomId != null && rooms.any { it.room_id == roomId }) return RoomTarget(roomId = roomId, satellitesTab = link.satellitesTab)
     if (roomId != null && roomId in rowIds) return RoomTarget(rowId = roomId)
     return null
+}
+
+/**
+ * [target] once the rooms are known ([rooms] non-null): one that named
+ * only a row (a card tapped before GET /api/rooms answered) becomes that
+ * row's room, on the satellite when the row is another room's satellite
+ * ([roomTargetForRow]); anything else, or rooms still unknown, as it is.
+ */
+fun settleRoomTarget(target: RoomTarget, rooms: List<RoomInfo>?): RoomTarget {
+    if (rooms == null || target.roomId != null) return target
+    val row = target.rowId ?: return target
+    val settled = roomTargetForRow(row, rooms)
+    if (settled.roomId == null) return target
+    return settled.copy(satId = target.satId ?: settled.satId, satellitesTab = target.satellitesTab || settled.satellitesTab)
 }
 
 /** What a card of the Rooms screen opens (web roomDrawerForRow): its room;

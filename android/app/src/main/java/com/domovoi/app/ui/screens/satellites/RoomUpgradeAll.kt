@@ -1,10 +1,15 @@
 package com.domovoi.app.ui.screens.satellites
 
+import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.net.AdminSession
 import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.ServerChangedException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /*
  * "Upgrade all" for a room (contract §8, web satellites.jsx RoomUpgradeAll):
@@ -47,6 +52,7 @@ val ROOM_UPGRADE_SAID: Map<String, String> = mapOf(
     "timeout" to "no word within 6 minutes",
     "already" to "was already upgrading",
     "refused" to "refused",
+    "unreachable" to "couldn’t be asked (no answer from the Domovoi server)",
 )
 
 fun roomUpgradeLine(name: String, outcome: String): String = "$name ${ROOM_UPGRADE_SAID[outcome] ?: outcome}"
@@ -86,21 +92,73 @@ data class RoomUpgradeRun(
     val busy: Boolean get() = index != null
 }
 
-/** This app's runs, room → run, for the life of the process: closing the
- *  room doesn't stop one, and opening it again shows where it is. */
+/** Which run: a room AT a house. Two houses may each have a "kitchen"; a
+ *  run belongs to the house it was started at (core-0190). */
+data class RoomUpgradeKey(val server: String, val room: String) {
+    companion object {
+        fun of(server: String, room: String) = RoomUpgradeKey(ServerCredentials.normalize(server), room)
+    }
+}
+
+/** This app's runs, (house, room) → run, for the life of the process:
+ *  closing the room doesn't stop one, and opening it again shows where it
+ *  is. A run stops when the app moves to another house ([start]'s
+ *  [stillHere]), and its line goes with it. */
 object RoomUpgradeRuns {
-    private val _runs = MutableStateFlow<Map<String, RoomUpgradeRun>>(emptyMap())
-    val runs: StateFlow<Map<String, RoomUpgradeRun>> = _runs
-    fun set(room: String, run: RoomUpgradeRun) { _runs.value = _runs.value + (room to run) }
-    fun clear(room: String) { _runs.value = _runs.value - room }
+    private val _runs = MutableStateFlow<Map<RoomUpgradeKey, RoomUpgradeRun>>(emptyMap())
+    val runs: StateFlow<Map<RoomUpgradeKey, RoomUpgradeRun>> = _runs
+    private val jobs = mutableMapOf<RoomUpgradeKey, Job>()
+
+    fun set(key: RoomUpgradeKey, run: RoomUpgradeRun) { _runs.value = _runs.value + (key to run) }
+    fun clear(key: RoomUpgradeKey) { _runs.value = _runs.value - key }
+
+    /** Whether a run for [key] is under way (a second start is refused). */
+    @Synchronized
+    fun running(key: RoomUpgradeKey): Boolean = jobs[key]?.isActive == true
+
+    /**
+     * Starts [block] for [key] in [scope], unless one is already running
+     * there (a double tap): false then, and nothing starts. A run that
+     * ends by cancellation (a house switch, [stopAllBut]) takes its line
+     * with it.
+     */
+    @Synchronized
+    fun start(key: RoomUpgradeKey, scope: CoroutineScope, block: suspend () -> Unit): Boolean {
+        if (running(key)) return false
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                clear(key)
+                throw e
+            } finally {
+                synchronized(this@RoomUpgradeRuns) { if (jobs[key] === coroutineContext[Job]) jobs.remove(key) }
+            }
+        }
+        jobs[key] = job
+        job.start()
+        return true
+    }
+
+    /** The app moved to [server]: every run at another house stops, and
+     *  its line goes. */
+    @Synchronized
+    fun stopAllBut(server: String) {
+        val here = ServerCredentials.normalize(server)
+        jobs.filterKeys { it.server != here }.forEach { (k, j) -> j.cancel(); jobs.remove(k) }
+        _runs.value = _runs.value.filterKeys { it.server == here }
+    }
 }
 
 /** A failed request's outcome, and whether to stop asking for the rest (a
- *  sign-in that didn't happen). 409: one is already under way. */
+ *  sign-in that didn't happen). 409: one is already under way. A request
+ *  that got no answer at all is said as that, not as a refusal. */
 fun roomUpgradeFailure(e: Throwable): Pair<String, Boolean> = when {
     e is ApiException && e.status == 409 -> "already" to false
     e is ApiException && (e.status == 401 || e.status == 403) -> "refused" to true
     e is AdminSession.AdminUnavailable || e is AdminSession.NotSignedIn -> "refused" to true
+    e is ApiException -> "refused" to false
+    e is java.io.IOException -> "unreachable" to false
     else -> "refused" to false
 }
 
@@ -117,10 +175,18 @@ class RoomUpgradeSequencer(
     private val sleep: suspend (Long) -> Unit,
     private val pollMs: Long = ROOM_UPGRADE_POLL_MS,
     private val waitMs: Long = SAT_UPGRADE_WAIT_MS,
+    /** False once the app is at another house than the run's: the run
+     *  stops before its next request or read (core-0190). */
+    private val stillHere: () -> Boolean = { true },
 ) {
+    private fun checkHere() {
+        if (!stillHere()) throw CancellationException("the house changed: Upgrade all stopped")
+    }
+
     private suspend fun waitBack(satId: String, expected: String?): String {
         val start = now()
         while (true) {
+            checkHere()
             val doc = try { readRooms() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             val v = roomUpgradeWatch(doc, satId, expected)
             if (v != "running") return v
@@ -139,6 +205,7 @@ class RoomUpgradeSequencer(
         val results = mutableListOf<Pair<String, String>>()
         for ((i, t) in targets.withIndex()) {
             val (id, name) = t
+            checkHere()
             onStep(RoomUpgradeRun(atMs = now(), index = i, total = targets.size, name = name, results = results.toList()))
             val outcome = try {
                 val press = upgrade(id)
@@ -146,12 +213,18 @@ class RoomUpgradeSequencer(
                 waitBack(id, press.expected)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ServerChangedException) {
+                // Not sent: the app is at another house now. Stop.
+                throw CancellationException("the house changed: Upgrade all stopped")
             } catch (e: Exception) {
                 val (o, stop) = roomUpgradeFailure(e)
                 if (stop) {
                     results += name to o
                     break
                 }
+                // One already upgrading (409): still one at a time, so the
+                // next waits until that one is back too.
+                if (o == "already") waitBack(id, null)
                 o
             }
             results += name to outcome

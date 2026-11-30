@@ -84,9 +84,10 @@ fun SatSettingsTab(room: String) {
 }
 
 /** One satellite's own settings ([room] is its satellite id: the device
- *  routes take it, contract §8), in the room's Satellites tab. */
+ *  routes take it, contract §8; [who] its name, for the confirm), in the
+ *  room's Satellites tab. */
 @Composable
-fun SatDeviceSettings(room: String) {
+fun SatDeviceSettings(room: String, who: String = room) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val context = LocalContext.current
@@ -210,7 +211,7 @@ fun SatDeviceSettings(room: String) {
             if (confirmSave) {
                 ConfirmDialog(
                     title = RoomAdminWords.SAVE,
-                    body = RoomAdminWords.saveConfirm(room),
+                    body = RoomAdminWords.saveConfirm(who),
                     confirmLabel = "save",
                     onConfirm = {
                         val changes = configChanges(fields, edits)

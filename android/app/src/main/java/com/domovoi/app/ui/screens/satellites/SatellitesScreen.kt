@@ -87,8 +87,10 @@ import com.domovoi.app.net.failureText
 @Composable
 fun SatellitesScreen(embedded: Boolean = false) {
     // The room screen open, if any (RoomTarget: a room, a room on one of
-    // its satellites, or a satellite in no room yet).
-    var drawer by remember { mutableStateOf<RoomTarget?>(null) }
+    // its satellites, or a satellite in no room yet). It belongs to the
+    // house it was opened at: a switch closes it (core-0190).
+    val server by LocalApp.current.prefs.serverUrl.collectAsState()
+    var drawer by remember(server) { mutableStateOf<RoomTarget?>(null) }
 
     val satsState = rememberApi(
         eventTypes = setOf(
@@ -157,9 +159,12 @@ fun SatellitesScreen(embedded: Boolean = false) {
     val openSat: (RoomInfo, String) -> Unit = { r, id -> drawer = RoomTarget(roomId = r.room_id, satId = id) }
     val openMore: (RoomInfo) -> Unit = { r -> drawer = RoomTarget(roomId = r.room_id, satellitesTab = true) }
 
-    val drawerRoom = drawer?.roomId?.let { id -> rooms.firstOrNull { it.room_id == id } }
-    val drawerRow = drawer?.let { d -> sats.firstOrNull { it.room_id == (d.roomId ?: d.rowId) } }
-    val open = drawer?.takeIf { drawerRoom != null || drawerRow != null }
+    // A card tapped before the rooms answered named only its row: once they
+    // do, it opens that row's room (on the satellite), not the row alone.
+    val target = drawer?.let { settleRoomTarget(it, roomList) }
+    val drawerRoom = target?.roomId?.let { id -> rooms.firstOrNull { it.room_id == id } }
+    val drawerRow = target?.let { d -> sats.firstOrNull { it.room_id == (d.roomId ?: d.rowId) } }
+    val open = target?.takeIf { drawerRoom != null || drawerRow != null }
 
     val compact = currentWindowAdaptiveInfo()
         .windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT

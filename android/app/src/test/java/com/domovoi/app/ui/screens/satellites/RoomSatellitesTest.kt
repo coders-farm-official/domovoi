@@ -146,6 +146,7 @@ class RoomSatellitesTest {
         assertEquals(2, six.more)
         assertEquals("+2", satMoreLabel(six.more))
         assertEquals("2 more satellites in the Hall", satMoreName(six.more, "Hall"))
+        assertEquals("1 more satellite in the Hall", satMoreName(1, "Hall"))
         // A screen (video) has no icon and does not count toward +N.
         val withVideo = satIconRow(room(4, listOf(RoomSat(satellite_id = "tv", kind = "video"))))
         assertEquals(0, withVideo.more)
@@ -178,6 +179,41 @@ class RoomSatellitesTest {
             RoomTarget(roomId = "den", satellitesTab = true),
             resolveRoomLink(RoomLink(roomId = "den", satellitesTab = true), doc.rooms, rowIds),
         )
+    }
+
+    @Test fun aCardTappedBeforeTheRoomsAnsweredOpensItsRoomOnceTheyDo() {
+        // core-0190: tapped with the rooms unknown, the target names only the row.
+        val tapped = RoomTarget(rowId = "kitchen_2")
+        assertEquals("rooms still unknown: as it is", tapped, settleRoomTarget(tapped, null))
+        assertEquals(RoomTarget(roomId = "kitchen", satId = "kitchen_2"), settleRoomTarget(tapped, doc.rooms))
+        assertEquals(RoomTarget(roomId = "kitchen"), settleRoomTarget(RoomTarget(rowId = "kitchen"), doc.rooms))
+        // A row in no room stays a row; a room target is never moved.
+        assertEquals(RoomTarget(rowId = "garage_pi"), settleRoomTarget(RoomTarget(rowId = "garage_pi"), doc.rooms))
+        val room = RoomTarget(roomId = "den", satellitesTab = true)
+        assertEquals(room, settleRoomTarget(room, doc.rooms))
+    }
+
+    @Test fun aPhoneRoomThatSaysNothingIsNotOfferedRestartOrSettings() {
+        // core-0190: a second-satellite phone with null `supports` is not a Pi.
+        for (board in listOf("android_room", "ios_room")) {
+            val phone = Satellite(room_id = "kitchen_2", board = board)
+            assertFalse(board, satCan(phone, "restart"))
+            assertFalse(board, satCan(phone, "code_sync"))
+            assertFalse(board, satCan(phone, "config"))
+            assertTrue("a phone that lists it", satCan(phone.copy(supports = listOf("restart")), "restart"))
+        }
+        // A Pi (no list) is offered them, as before; a PC only what it lists.
+        assertTrue(satCan(Satellite(room_id = "kitchen"), "restart"))
+        assertFalse(satCan(Satellite(room_id = "pc", board = "linux_pc", supports = listOf("config")), "restart"))
+        // The second satellite's own row is built from its RoomSat when it has none.
+        val second = satDeviceRow(doc.rooms.first().satellites[1], emptyList())
+        assertEquals("android_room", second.board)
+        assertFalse(satCan(second, "restart"))
+    }
+
+    @Test fun theRoomsArePushedOnHealthChanges() {
+        assertTrue("satellites.health.changed" in ROOM_HEALTH_EVENTS)
+        assertTrue("satellites.health.changed" in com.domovoi.app.ui.screens.home.HOME_ROOMS_DOC_EVENTS)
     }
 
     @Test fun anythingElseOpensNothing() {

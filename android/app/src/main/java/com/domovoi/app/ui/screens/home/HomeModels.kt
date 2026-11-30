@@ -55,7 +55,7 @@ internal val HOME_ROOM_EVENTS = setOf(
 internal const val HOME_WIFI_EVENT = "satellites.wifi.changed"
 
 /** Pushes that re-read GET /api/rooms on Home besides every rows read. */
-internal val HOME_ROOMS_DOC_EVENTS = setOf("room_battery.changed")
+internal val HOME_ROOMS_DOC_EVENTS = setOf("room_battery.changed", "satellites.health.changed")
 
 // ─── Wire models ──────────────────────────────────────────────────────────
 
