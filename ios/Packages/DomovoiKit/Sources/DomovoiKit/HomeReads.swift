@@ -94,6 +94,15 @@ public let homeRoomEvents: Set<String> = [
     "music.now_playing.changed",
 ]
 
+/// The pushes that change only the rooms doc (`GET /api/rooms`: each
+/// satellite's health, connected, version, upgrade; a room's battery), so
+/// Home re-reads THAT and not `/api/satellites` (no MPD connection per room):
+/// debounced, and only on screen (`HOME_ROOMS_DOC_EVENTS`, `HomeModels.kt`).
+public let homeRoomsDocEvents: Set<String> = [
+    "satellites.health.changed",
+    "room_battery.changed",
+]
+
 /// The one push whose **payload** Home consumes rather than treating as a
 /// nudge (`HomeModels.kt:47`).
 ///

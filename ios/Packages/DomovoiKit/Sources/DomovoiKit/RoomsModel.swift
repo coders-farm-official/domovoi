@@ -77,6 +77,9 @@ public final class RoomsModel {
         "satellites.display.changed",
         "satellites.pending.changed",
         "room_battery.changed",
+        // A satellite's connected / version / upgrade moved (an upgrade
+        // finished): the room cards turn green without a reload.
+        "satellites.health.changed",
     ]
 
     /// The ticker's period (`SatellitesScreen.kt:101`).
