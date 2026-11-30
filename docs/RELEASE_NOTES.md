@@ -4,6 +4,7 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+<<<<<<< HEAD
 ## 1.5.0 (unreleased) — Away chat's setup is signed, and every setup is shown to admins
 
 - **What changed.** `POST /api/away/enroll` answers with `signed`: the
@@ -37,6 +38,40 @@ a way that would otherwise get reported as a bug.
   answers enroll `503 identity_unavailable` and enrols nothing. The first
   core start after this update restarts a running Tor container once (no
   record of what it was given exists yet).
+=======
+## 1.5.0 (unreleased) — Windows: Setup's folder changes go through one handle; the media folder can't be renamed by other accounts
+
+- **What changed.** Domovoi Setup's elevated helper (install, repair,
+  the Windows part of an update, and uninstall) no longer checks a folder
+  for links and then opens it again by name to change its access rules:
+  every folder it changes or makes is opened once, checked on that handle
+  (a real folder at the path asked for, no link on the way) and changed
+  through it, and folders are made relative to their parent's handle
+  (security review round 7, R7-HOSTKIT-1: another signed-in account could
+  swap `C:\Users\Public\Domovoi` for a junction mid-step and get the
+  household's Modify rule written onto `C:\Program Files\Domovoi` or
+  `C:\ProgramData\Domovoi`). Under ProgramData the check starts at
+  ProgramData's own real location, so an administrator's junction there
+  still works. A kept disk is taken back only from an administrators-only
+  folder, and moved relative to the held folders. The log copy (**Save
+  logs for support...**) makes only the last folder of its destination,
+  relative to a checked parent, and never in ProgramData or a folder named
+  like the kept data (R7-SUPPLY2-5). As an extra layer, a media folder
+  Setup made now has its own rules: every account may still add, change
+  and delete what is in it, but only administrators may rename or delete
+  the folder itself. Another account can still swap an empty folder for a
+  junction in place; the handle checks make Setup stop on it, not follow
+  it.
+- **What to know.** An installed PC gets this with the Windows part of
+  the next update (**Update Domovoi**, which runs the new Setup as a
+  silent repair) or by running the new `DomovoiSetup.exe`. That first
+  repair's media step changes a media folder an older Setup made: it drops
+  the rules the folder inherited from `C:\Users\Public` and gives it its
+  own; what is inside works as before. Until then the installed helper is
+  the old one. After an uninstall, a media folder that still has files in
+  it keeps those rules (only an administrator can rename or delete the
+  folder itself). Nothing else to do.
+>>>>>>> origin/wf/sec7-windows
 
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 

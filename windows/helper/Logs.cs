@@ -28,7 +28,9 @@
 // * "Domovoi logs" is opened with FILE_FLAG_OPEN_REPARSE_POINT and without
 //   delete sharing, checked ON THAT HANDLE (a directory, not a reparse
 //   point, the path asked for) and held open: while it is, nobody can
-//   rename, delete or replace it;
+//   rename, delete or replace it. When it is missing, only it is made,
+//   relative to its parent's handle checked the same way (round 7,
+//   R7-SUPPLY2-5); a missing parent is refused;
 // * the new folder and every file are created RELATIVE TO THE HELD HANDLE
 //   (NtCreateFile with RootDirectory), FILE_CREATE (never an existing
 //   name, never through a link), and the folder is held the same way;
@@ -307,8 +309,7 @@ namespace Domovoi.Windows.Helper
             string why = MediaPaths.Problem(root);
             if (why != null) throw new ArgumentException("--dest: " + why);
 
-            Directory.CreateDirectory(root);
-            using (SafeFileHandle rootH = OpenDir(root))
+            using (SafeFileHandle rootH = OpenOrMakeDest(root))
             {
                 string stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
                 string name = null;
@@ -382,6 +383,60 @@ namespace Domovoi.Windows.Helper
                     if (note != null) WriteNote(o, rootH, root, note, name);
                 }
             }
+        }
+
+        // --dest, opened (OpenDir) or, when missing, made: only its last
+        // folder, relative to its parent's checked and held handle, never
+        // by path (security review round 7, R7-SUPPLY2-5: a whole-path
+        // create followed a junction on the way as the administrator). Its
+        // parent must exist.
+        static SafeFileHandle OpenOrMakeDest(string root)
+        {
+            string full = Path.GetFullPath(root).TrimEnd('\\');
+            string why = DestProblem(full);
+            if (why != null) throw new ArgumentException("--dest: " + why);
+            string parent = Path.GetDirectoryName(full);
+            if (parent == null || !Directory.Exists(parent))
+                throw new ArgumentException("--dest: " + (parent ?? full) + " doesn't exist; the copy makes only the last folder of --dest");
+            if (Directory.Exists(full)) return OpenDir(full);
+            using (SafeFileHandle parentH = OpenDir(parent))
+            {
+                SafeFileHandle h = CreateIn(parentH, Path.GetFileName(full), true);
+                if (h == null) return OpenDir(full);
+                try
+                {
+                    var i = Info(h);
+                    if ((i.FileAttributes & ATTR_REPARSE_POINT) != 0 || (i.FileAttributes & ATTR_DIRECTORY) == 0)
+                        throw new InvalidOperationException(full + " is not the folder the copy made");
+                    return h;
+                }
+                catch { h.Dispose(); throw; }
+            }
+        }
+
+        // Why the copy may not go to full, or null. Never into ProgramData
+        // (by its name or its final path: nothing the household opens is
+        // there, and an administrator-made folder there could pass for one
+        // of Setup's), and never into a folder named like the uninstaller's
+        // kept data (round 7: Setup takes a disk from such a folder).
+        public static string DestProblem(string full)
+        {
+            string kept = Path.GetFileName(Paths.KeptPrefix);
+            for (string d = full; d != null && d.Length > 3; d = Path.GetDirectoryName(d))
+                if (Path.GetFileName(d).StartsWith(kept, StringComparison.OrdinalIgnoreCase))
+                    return full + " is named like Domovoi's kept data (" + kept + "...)";
+            var bases = new List<string> { HeldFolder.Full(HeldFolder.ProgramDataBase) };
+            try
+            {
+                using (SafeFileHandle h = CreateFileW(bases[0], FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_READ | SHARE_WRITE | SHARE_DELETE, IntPtr.Zero,
+                    OPEN_EXISTING, FLAG_BACKUP_SEMANTICS, IntPtr.Zero))
+                    if (!h.IsInvalid) bases.Add(FinalPath(h).TrimEnd('\\'));
+            }
+            catch (Win32Exception) { }
+            foreach (string b in bases)
+                if (SamePath(full, b) || full.StartsWith(b + "\\", StringComparison.OrdinalIgnoreCase))
+                    return full + " is inside " + b + ", which the household can't open";
+            return null;
         }
 
         // The tray's note (common\LogsFolder.cs): the new folder's name, in
