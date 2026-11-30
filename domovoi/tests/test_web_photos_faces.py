@@ -7,8 +7,9 @@ data layer scripted). What is pinned:
 * a caption, tag or text found in a picture stays text: an injected
   ``<img onerror>`` caption is never an element, and nothing is rendered
   as HTML; a caption always reads "Might show: …";
-* the honest empty states: understanding off, nothing looked at yet (both
-  link to Settings → Chat & AI → Photos and videos), a guest;
+* the honest states: understanding off with nothing catalogued (links to
+  Settings → Chat & AI → Photos and videos), nothing looked at yet (the
+  grid still lists everything, with a progress line), a guest;
 * a video hit opens the player at the moment the search matched;
 * Faces is on no launcher while faces are off, for a guest, or on a shared
   screen, and the page asks the server for nothing there;
@@ -159,7 +160,9 @@ def driven(tmp_path_factory) -> dict:
         "photos_off_admin_words": _sc("PhotosPage", {"GET /api/media-understanding": {"settings": {"enabled": False}, "progress": {}}},
                                       _snap(), admin=False),
         "photos_nothing_yet": _sc("PhotosPage", {"GET /api/media-understanding": {
-            "settings": {"enabled": True}, "progress": {"photos": {"done": 0, "total": 10}, "videos": {"done": 0, "total": 2}}}},
+            "settings": {"enabled": True}, "progress": {"photos": {"done": 0, "total": 10, "left": 10},
+                                                        "videos": {"done": 0, "total": 2, "left": 2}}},
+            "GET /api/media/search": {**HITS, "items": [{**h, "analysed": False} for h in HITS["items"]]}},
             _snap()),
         "photos_no_hits": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON,
                                              "GET /api/media/search": {"items": [], "has_more": False}},
@@ -248,11 +251,15 @@ def test_understanding_off_says_so_and_links_to_settings(driven) -> None:
     assert "An admin turns it on" in driven["photos_off_admin_words"]["blob"]
 
 
-def test_nothing_looked_at_yet_says_so(driven) -> None:
+def test_nothing_looked_at_yet_still_lists_them(driven) -> None:
+    """Owner report 2026-11-29: an empty page beside eight pictures in
+    Files read as broken. Everything catalogued is listed at once; the
+    line on top says how far understanding got (test_web_media_first_use.py)."""
     o = driven["photos_nothing_yet"]
-    assert "nothing looked at yet" in o["blob"] and "12 photos and videos are waiting" in o["blob"]
+    assert "nothing looked at yet" not in o["blob"]
+    assert "None of 12 looked at so far." in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"]
-    assert not [h for h in o["hooks"] if h.startswith("/api/media/search")]
+    assert "/api/media/search?q=" in o["hooks"]
     assert "nothing found" in driven["photos_no_hits"]["blob"]
 
 

@@ -36,6 +36,33 @@ SOURCE_MAX = 1024 * 1024
 #: Pictures a house keeps per table (far more than a drawing game's round needs).
 PER_TABLE = 40
 WALK_DEPTH = 12
+#: Picture references one move or view may hold, counting repeats
+#: (R7-FHMAIL-1: each one is filled in with a whole picture). A drawing
+#: game's round shows a handful; more is refused before anything is filled.
+MAX_REFS = 8
+#: The largest PNG core hands over for a friend's picture
+#: (domovoi.plugins_runtime.isolated.IMAGE_OUT_MAX), and its data URL.
+CORE_PNG_MAX = 2560 * 1024
+DATA_URL_MAX = len("data:image/png;base64,") + (CORE_PNG_MAX + 2) // 3 * 4
+#: Bytes of pictures one move or view may be filled in with in all, each
+#: occurrence counted: four pictures at core's largest (a drawing is
+#: usually far smaller, so MAX_REFS of them fit).
+MAX_FILLED_BYTES = 4 * DATA_URL_MAX
+
+
+def filled_bytes(value: Any, size_of: Callable[[str], int]) -> int:
+    """What filling every reference in ``value`` would add, counting each
+    occurrence; ``size_of(ref)`` is that picture's data URL length (0 for
+    one not here). Only called on a value already within MAX_REFS."""
+    total = 0
+
+    def see(s: str) -> str:
+        nonlocal total
+        if REF_RE.match(s):
+            total += size_of(s[len(PREFIX):])
+        return s
+    swap(value, see)
+    return total
 
 
 def ref_of(data_url: str) -> str:
@@ -81,6 +108,29 @@ def swap(value: Any, fn: Callable[[str], Any], depth: int = 0) -> Any:
     if isinstance(value, list):
         return [swap(v, fn, depth + 1) for v in value]
     return value
+
+
+class _TooMany(Exception):
+    pass
+
+
+def too_many_refs(value: Any, limit: int = MAX_REFS) -> bool:
+    """Does ``value`` hold more than ``limit`` picture references (every
+    occurrence counts)? Stops counting at the first one over."""
+    seen = 0
+
+    def see(s: str) -> str:
+        nonlocal seen
+        if REF_RE.match(s):
+            seen += 1
+            if seen > limit:
+                raise _TooMany
+        return s
+    try:
+        swap(value, see)
+    except _TooMany:
+        return True
+    return False
 
 
 def refs_in(value: Any) -> set[str]:

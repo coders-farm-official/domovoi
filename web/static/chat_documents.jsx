@@ -68,7 +68,7 @@ const ChatDocs = (() => {
       <div className="chat-doc-chip-row">
         <Icon name={doc.kind === 'xlsx' || doc.kind === 'csv' ? 'file-spreadsheet' : 'file-text'} size={14}/>
         <span className="chat-doc-name" title={doc.name}>{doc.name}</span>
-        {onRemove && <IconButton name="x" title={`remove ${doc.name}`} onClick={onRemove}/>}
+        {onRemove && <IconButton name="x" aria-label={`remove ${doc.name}`} title={`remove ${doc.name}`} onClick={onRemove}/>}
       </div>
       {doc.summary && <div className="chat-doc-summary mono">{doc.summary.split(' · ').slice(1).join(' · ')}</div>}
       <Notes notes={doc.notes}/>
@@ -102,7 +102,7 @@ const ChatDocs = (() => {
             <strong>{source.label}</strong>
             <span className="chat-passage-of mono">{source.name}</span>
             <span style={{ flex: 1 }}/>
-            <IconButton name="x" title="close" onClick={onClose}/>
+            <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
           </div>
           <div className="chat-passage-text"><Marked text={source.text} match={source.match}/></div>
           <div className="chat-details-foot">

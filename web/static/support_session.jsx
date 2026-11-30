@@ -307,7 +307,7 @@
             <strong style={{ fontSize: 14 }}>Support session · {satellite.room_id}</strong>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
               {step === 'open' && <Button icon="square" onClick={endNow}>End</Button>}
-              {step !== 'open' && step !== 'opening' && <IconButton name="x" onClick={onClose}/>}
+              {step !== 'open' && step !== 'opening' && <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>}
             </div>
           </div>
           {step === 'password' || step === 'opening' ? (

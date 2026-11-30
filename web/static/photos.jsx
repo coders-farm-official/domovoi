@@ -2,7 +2,10 @@
  * MEDIA-UNDERSTANDING §6, §8, §9 and the owner answers of 2026-11-22).
  *
  * #photos (Media ▸ Photos): every photo and video Domovoi has catalogued,
- * newest first, and a search box for words and times ("dog at the beach",
+ * newest first, listed at once whether or not it has been looked at yet
+ * (a tile not looked at says so, and a line on top says how far it got:
+ * understanding only adds captions, places, people and search by what is
+ * in them as it finishes), and a search box for words and times ("dog at the beach",
  * "christmas 2023", "snow last winter"). The grid loads as it scrolls
  * (data.js usePagedList over the search's next_cursor). A photo opens its
  * details; a video opens the player at the moment the search matched
@@ -77,8 +80,19 @@ const photosFromHit = (h) => ({
   key: `i${h.id}`, id: h.id, library_id: h.library_id, path: h.path, name: h.name || String(h.path || '').split('/').pop(),
   kind: h.kind, taken_at: h.taken_at, date_from: h.date_from, might_show: h.might_show || null,
   tags: Array.isArray(h.tags) ? h.tags : [], text: h.text || null, analysed: h.analysed !== false,
+  state: typeof h.state === 'string' ? h.state : null,
   at_s: typeof h.at_s === 'number' ? h.at_s : null,
 });
+
+// The small line on a tile Domovoi hasn't looked at (yet): the picture
+// and its date are there at once; what it shows fills in later.
+const photosTileState = (item) => {
+  if (item.analysed) return null;
+  if (item.state === 'failed') return 'couldn’t be read';
+  if (item.state === 'skipped') return 'skipped';
+  if (item.state === 'running') return 'being looked at now';
+  return 'not looked at yet';
+};
 const photosFromPersonItem = (it) => ({
   key: `i${it.item_id}`, id: it.item_id, library_id: it.library_id, path: it.rel_path,
   name: String(it.rel_path || '').split('/').pop(), kind: it.kind, taken_at: it.taken_at, date_from: null,
@@ -92,6 +106,7 @@ const photosFromPersonItem = (it) => ({
  * opens its details by a tap on the tile itself. */
 const PhotosTile = ({ item, onOpen, onInfo }) => {
   const video = item.kind === 'video';
+  const state = photosTileState(item);
   return (
     <div className="photos-tile-wrap">
       <button type="button" className="photos-tile" onClick={() => onOpen(item)}
@@ -111,6 +126,7 @@ const PhotosTile = ({ item, onOpen, onInfo }) => {
             ? <span className="photos-tile-cap">Might show: {item.might_show}</span>
             : <span className="photos-tile-cap photos-muted">{item.name}</span>}
           <span className="photos-muted">{photosDay(item.taken_at)}</span>
+          {state && <span className="photos-muted photos-tile-state">{state}</span>}
         </span>
       </button>
       {video && onInfo && item.id != null && (
@@ -191,8 +207,15 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const path = item.id != null ? `/api/media/items/${item.id}/details` : null;
+  // By its catalogue id (Photos), or by its library and path (Videos,
+  // whose list names files: `byPath`).
+  let path = null;
+  if (item.id != null) path = `/api/media/items/${item.id}/details`;
+  else if (item.byPath && item.library_id && item.path) {
+    path = `/api/media/items/details?library_id=${encodeURIComponent(item.library_id)}&path=${encodeURIComponent(item.path)}`;
+  }
   const { data: d, error } = useApiObject(path, { quiet: true });
+  const notCatalogued = !!(error && !d && error.status === 404 && item.byPath);
   const [extra, setExtra] = React.useState({ frames: [], transcript: [], framesPage: null, transcriptPage: null });
   const [busy, setBusy] = React.useState(false);
   const video = item.kind === 'video';
@@ -203,7 +226,7 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
     setBusy(true);
     try {
       const q = which === 'frames' ? `frames_from=${page.next}` : `segments_from=${page.next}`;
-      const r = await apiGet(`${path}?${q}`);
+      const r = await apiGet(`${path}${path.includes('?') ? '&' : '?'}${q}`);
       setExtra((x) => (which === 'frames'
         ? { ...x, frames: x.frames.concat(r.frames || []), framesPage: r.frames_page }
         : { ...x, transcript: x.transcript.concat(r.transcript || []), transcriptPage: r.transcript_page }));
@@ -226,7 +249,21 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
   );
   let body;
   if (!path) body = known;
-  else if (error && !d) body = <>{known}<div className="photos-muted">Couldn’t load the rest of the details.</div></>;
+  else if (notCatalogued) {
+    body = (
+      <>
+        {known}
+        <div className="photos-details-note">
+          <strong>Not looked at yet</strong>
+          <div className="photos-muted">
+            Domovoi hasn’t looked at this video yet. With Understand photos and videos on, it finds new videos
+            within the hour and looks at them at night and when the house is quiet.
+          </div>
+          <PhotosSettingsLink/>
+        </div>
+      </>
+    );
+  } else if (error && !d) body = <>{known}<div className="photos-muted">Couldn’t load the rest of the details.</div></>;
   else if (!d) body = <>{known}<div className="photos-muted">loading…</div></>;
   else {
     const u = d.understanding || {};
@@ -412,30 +449,58 @@ const PhotosSettingsLink = () => (
   <a className="home-link" href={PHOTOS_SETTINGS_HREF}>Settings → Chat &amp; AI → Photos and videos</a>
 );
 
-/* Why there is nothing to show yet, said plainly: understanding is off,
- * or on with nothing looked at so far. Null when there is something. */
+// Totals across photos and videos from GET /api/media-understanding.
+const photosTotals = (mu) => {
+  const p = (mu && mu.progress) || {};
+  const sum = (k) => ((p.photos && p.photos[k]) || 0) + ((p.videos && p.videos[k]) || 0);
+  return { done: sum('done'), left: sum('left'), total: sum('total'), failed: sum('failed') };
+};
+
+/* Why the grid is empty, said plainly, when the catalogue has nothing to
+ * list: understanding is off (the catalogue only walks the folders while
+ * it is on), or on and the first look at the folders hasn't finished.
+ * Either way, Files has the pictures meanwhile. */
 const PhotosNotReady = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
-  const p = (mu && mu.progress) || {};
-  const done = ((p.photos && p.photos.done) || 0) + ((p.videos && p.videos.done) || 0);
-  const total = ((p.photos && p.photos.total) || 0) + ((p.videos && p.videos.total) || 0);
+  const files = <a className="home-link" href="#files">Files</a>;
   if (!s.enabled) {
     return (
       <Empty title="understanding photos and videos is off"
-             sub={`Domovoi finds photos and videos by what is in them once it has looked at them, on this server. ${admin ? 'Turn it on' : 'An admin turns it on'} in Settings.`}
-             action={<PhotosSettingsLink/>}/>
+             sub={`Domovoi lists your photos and videos here, and finds them by what is in them, once it is on. ${admin ? 'Turn it on' : 'An admin turns it on'} in Settings. Your pictures are in Files meanwhile.`}
+             action={<><PhotosSettingsLink/> · {files}</>}/>
     );
   }
-  if (done === 0) {
+  return (
+    <Empty title="no photos or videos found yet"
+           sub="Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings looks now), and lists them here as it finds them. Files shows the folders as they are."
+           action={<><PhotosSettingsLink/> · {files}</>}/>
+  );
+};
+
+/* The line above the grid while some aren't looked at yet: the photos
+ * and videos are all listed; understanding only adds to them. */
+const PhotosProgressLine = ({ mu }) => {
+  const s = (mu && mu.settings) || {};
+  const t = photosTotals(mu);
+  if (!s.enabled) {
     return (
-      <Empty title="nothing looked at yet"
-             sub={total > 0
-               ? `${photosCount(total)} photos and videos are waiting. Domovoi looks at them at night and when the house is quiet; the first pass can take several nights.`
-               : 'No photos or videos found yet. Put them in the Pictures or Videos library and Domovoi looks at them at night.'}
-             action={<PhotosSettingsLink/>}/>
+      <div className="photos-progress" role="status">
+        <span>Understanding is off: these are listed by date, and found by their file names.</span>
+        {' '}<PhotosSettingsLink/>
+      </div>
     );
   }
-  return null;
+  if (t.left === 0) return null;
+  return (
+    <div className="photos-progress" role="status">
+      <span>
+        {t.done === 0 ? 'None' : photosCount(t.done)} of {photosCount(t.total)} looked at so far.
+        {' '}Search by what is in them, descriptions, places and people fill in as Domovoi looks at the rest,
+        at night and when the house is quiet.
+      </span>
+      {' '}<PhotosSettingsLink/>
+    </div>
+  );
 };
 
 /* The people row above the grid while faces are on: each named person,
@@ -468,9 +533,11 @@ const PhotosPage = () => {
   const [asked, setAsked] = React.useState('');
   const [kind, setKind] = React.useState('');
 
-  const p = (mu && mu.progress) || {};
-  const done = ((p.photos && p.photos.done) || 0) + ((p.videos && p.videos.done) || 0);
-  const ready = !!(mu && mu.settings && mu.settings.enabled && done > 0);
+  // Every catalogued photo and video is listed at once, looked at or not
+  // (the search with no words is the catalogue, newest first); what
+  // understanding works out only adds to the tiles as it lands.
+  const totals = photosTotals(mu);
+  const ready = !!(mu && totals.total > 0);
   const path = ready
     ? `/api/media/search?q=${encodeURIComponent(asked)}${kind ? `&kind=${kind}` : ''}`
     : null;
@@ -488,6 +555,7 @@ const PhotosPage = () => {
   else {
     body = (
       <>
+        <PhotosProgressLine mu={mu}/>
         <form className="photos-search" role="search" onSubmit={submit}>
           <input type="search" className="cal-inp" aria-label="Search photos and videos" maxLength={300}
                  placeholder="dog at the beach, christmas 2023, snow last winter" value={q}
@@ -506,7 +574,8 @@ const PhotosPage = () => {
         {!list.loading && !list.error && list.items.length === 0 && (
           asked
             ? <Empty title="nothing found" sub="Try other words, or a time like “last summer” or “2023”."/>
-            : <Empty title="no photos or videos yet" sub="Put them in the Pictures or Videos library." />
+            : <Empty title={kind === 'video' ? 'no videos yet' : (kind === 'image' ? 'no photos yet' : 'no photos or videos yet')}
+                     sub="Put them in the Pictures or Videos library." />
         )}
         <PhotosGrid list={list}/>
         {list.items.some((it) => it.might_show) && (

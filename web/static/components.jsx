@@ -3455,7 +3455,7 @@ const ServerSwitcher = ({ onClose }) => {
         </div>
         {!active && <Button onClick={() => pick(url, name)}>use</Button>}
         {removable && !active && (
-          <IconButton name="x" title="forget" onClick={() => {
+          <IconButton name="x" aria-label="forget" title="forget" onClick={() => {
             ServerStore.remove(url); setSaved(ServerStore.list());
           }}/>
         )}
@@ -3474,7 +3474,7 @@ const ServerSwitcher = ({ onClose }) => {
         <div style={{ display: 'flex', alignItems: 'center', marginBottom: 10 }}>
           <div className="eyebrow">domovois</div>
           <div style={{ flex: 1 }}/>
-          <IconButton name="x" title="close" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
 
         <Row url="" name={null}/>
@@ -3813,7 +3813,7 @@ const LoginModal = ({ onClose }) => {
       <div className="cal-modal" onClick={(e) => e.stopPropagation()}>
         <div className="cal-modal-head">
           <div className="ttl">{needsSetup ? 'first-run admin setup' : (signingOut ? 'sign out' : 'admin login')}</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div className="cal-modal-body">
           {signedOutWhy && (
@@ -3948,7 +3948,7 @@ const PairModal = ({ onClose }) => {
       <div className="cal-modal" onClick={(e) => e.stopPropagation()}>
         <div className="cal-modal-head">
           <div className="ttl">pair this browser</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div className="cal-modal-body">
           <div className="hint">
@@ -4065,7 +4065,7 @@ const InternetFirstRunStep = ({ onClose }) => {
       <div className="cal-modal internet-first-run" onClick={(e) => e.stopPropagation()}>
         <div className="cal-modal-head">
           <div className="ttl">will this Domovoi have internet?</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div className="cal-modal-body">
           <div className="hint">

@@ -4662,7 +4662,7 @@ const RoomHearLinks = ({ room, rooms, admin, fire, refresh }) => {
         : linked.map(other => (
           <div key={other} className="room-hear-link" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32 }}>
             <span style={{ flex: 1 }}>{nameOf(other)}</span>
-            {admin && <IconButton name="x" title={`Remove the ${nameOf(other)}`} onClick={() => remove(other)}/>}
+            {admin && <IconButton name="x" aria-label={`Remove the ${nameOf(other)}`} title={`Remove the ${nameOf(other)}`} onClick={() => remove(other)}/>}
           </div>
         ))}
       {admin && adding && (
@@ -4810,7 +4810,7 @@ const RoomDrawer = ({ room, row = null, rooms = [], sats = [], admin, focus = nu
               {row && <SatRoomBattery s={row} online={row.status === 'online'}/>}
               {room && admin && <IconButton name="pencil" title="Rename room"
                                             onClick={() => { setName(room.name); setRenaming(true); }}/>}
-              <div style={{ marginLeft: 'auto' }}><IconButton name="x" onClick={onClose}/></div>
+              <div style={{ marginLeft: 'auto' }}><IconButton name="x" aria-label="close" title="close" onClick={onClose}/></div>
             </>
           )}
         </div>

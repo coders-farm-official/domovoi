@@ -14,7 +14,8 @@ and Cards come with Domovoi and are on by default.
 Open **Play** and fill in your name, then pick a picture and a colour and
 press **save**. A profile lives only on the device you made it on; it is
 not an account and has no password. To use the same profile on another
-device, press **download** here and **upload** the file there. **new
+device, press **download** here and **upload** the file there. The file
+lets whoever has it play as you, so keep it to yourself. **new
 profile** makes another one, and the buttons under "on this device"
 switch between the profiles saved on this device.
 
@@ -46,7 +47,8 @@ your games leaves the house.
 - **play by mail** starts a table that keeps going over days, for friends
   who can't all play at once. Each player has two days per move. Your
   tables are listed under "your tables", with the ones waiting on you at
-  the top.
+  the top. One player can have up to eight by-mail tables going at once,
+  and a by-mail table nobody starts within a day is closed.
 
 A friend house sees the players' display names, each player's own view of
 the game and the moves. A game where players draw also sends their
@@ -60,3 +62,5 @@ pictures.
   players.
 - No "play by mail" button: Play Online isn't set up with any friend
   house, or that game can't be played by mail.
+- "already have 8 by-mail tables going": finish or leave one under "your
+  tables" first.

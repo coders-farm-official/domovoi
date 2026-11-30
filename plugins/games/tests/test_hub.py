@@ -75,7 +75,7 @@ def hub():
 
 def hello(hub, n):
     c = hub.connect()
-    hub.receive(c, {"t": "hello", "profile": profile(n)})
+    hub.receive(c, {"t": "hello", "profile": profile(n), "key": f"key-of-player-{n:04d}"})
     return c
 
 
@@ -215,7 +215,7 @@ def test_a_profile_carries_its_picture_and_junk_is_dropped() -> None:
 
 
 def test_profile_fields_refuse_a_trailing_newline():
-    """The validators end in \Z, not $ ($ also matches before a final
+    r"""The validators end in \Z, not $ ($ also matches before a final
     newline): an id, colour or picture name with one on the end is refused."""
     import pytest as _pytest
 

@@ -5,7 +5,9 @@
  * window.DomovoiPlugins.games.
  *
  * PROFILES ARE DEVICE-ONLY. They live in this browser's localStorage and
- * travel to the server only inside the live connection's `hello`; the
+ * travel to the server only inside the live connection's `hello`, with the
+ * profile's KEY: a secret made with it that proves this device is that
+ * player (the profile id is told to every tablemate; the key never is). The
  * server forgets them when the player leaves. One profile is loaded at a
  * time; the most recently used one loads on the next visit. Download /
  * Upload move a profile between devices as a small JSON file.
@@ -80,20 +82,40 @@ const ICON_IDS = Object.keys(ICONS);
 const loadStore = () => {
   try {
     const s = JSON.parse(window.localStorage.getItem(GAMES_STORE) || 'null');
-    if (s && typeof s === 'object' && s.profiles) return s;
+    if (s && typeof s === 'object' && s.profiles) {
+      const profiles = {}; let added = false;
+      Object.keys(s.profiles).forEach((id) => {
+        profiles[id] = withKey(s.profiles[id]);
+        added = added || profiles[id] !== s.profiles[id];
+      });
+      const out = { ...s, profiles };
+      if (added) saveStore(out);          // the same key every time from now on
+      return out;
+    }
   } catch (_) { /* private window, blocked storage: start empty */ }
   return { current: null, profiles: {} };
 };
 const saveStore = (s) => {
   try { window.localStorage.setItem(GAMES_STORE, JSON.stringify(s)); } catch (_) { /* not kept */ }
 };
-const newId = () => {
-  const a = new Uint8Array(12);
-  (window.crypto || {}).getRandomValues ? window.crypto.getRandomValues(a) : a.forEach((_, i) => { a[i] = Math.random() * 256; });
-  return 'p-' + Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+// The player id and its secret key come from the browser's secure random
+// source only: a key made any other way could be guessed, so without one
+// no profile is made (every supported browser has it).
+const randomHex = (n) => {
+  if (!(window.crypto && window.crypto.getRandomValues)) {
+    throw new Error("This browser can't make a safe player key.");
+  }
+  const a = new Uint8Array(n);
+  window.crypto.getRandomValues(a);
+  return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
 };
+const newId = () => 'p-' + randomHex(12);
+const newKey = () => 'k-' + randomHex(24);
+const KEY_OK = /^[A-Za-z0-9_-]{16,128}$/;
+/* Every profile carries a key; one made before keys existed gets one now. */
+const withKey = (p) => (p && !KEY_OK.test(p.key || '') ? { ...p, key: newKey() } : p);
 const newProfile = (name) => ({
-  id: newId(), name: name || 'Player', color: PALETTE[Math.floor(Math.random() * PALETTE.length)],
+  id: newId(), key: newKey(), name: name || 'Player', color: PALETTE[Math.floor(Math.random() * PALETTE.length)],
   icon: ICON_IDS[Math.floor(Math.random() * ICON_IDS.length)], character: null, version: 1,
 });
 const validProfile = (p) => p && typeof p === 'object' && /^[A-Za-z0-9_-]{8,64}$/.test(p.id || '')
@@ -107,7 +129,18 @@ function useProfiles() {
     current,
     all: Object.values(store.profiles),
     use: (id) => update((s) => ({ ...s, current: id })),
-    save: (p) => update((s) => { s.profiles[p.id] = p; s.current = p.id; return s; }),
+    save: (p) => update((s) => { s.profiles[p.id] = withKey(p); s.current = p.id; return s; }),
+    // The server says another device holds this profile's id: keep the
+    // profile, give it a fresh id and key.
+    reissue: (id) => update((s) => {
+      const old = s.profiles[id];
+      if (!old) return s;
+      const p = { ...old, id: newId(), key: newKey() };
+      delete s.profiles[id];
+      s.profiles[p.id] = p;
+      if (s.current === id) s.current = p.id;
+      return s;
+    }),
     remove: (id) => update((s) => { delete s.profiles[id]; if (s.current === id) s.current = null; return s; }),
   };
 }
@@ -146,7 +179,7 @@ const liveUrl = (token) => {
   return `${secure ? 'wss' : 'ws'}://${h}:${CORE_PORT}/v1/plugins/games/live${q}`;
 };
 
-function useHub(profile) {
+function useHub(profile, onTaken) {
   const [state, setState] = React.useState({ status: 'idle', games: [], rooms: [], room: null, view: null, error: null });
   const wsRef = React.useRef(null);
   const token = deviceToken();
@@ -161,10 +194,12 @@ function useHub(profile) {
       wsRef.current = ws;
       ws.onopen = () => {
         retry = 0; opened = true;
-        ws.send(JSON.stringify({ t: 'hello', profile }));
+        const { key, ...pub } = profile;
+        ws.send(JSON.stringify({ t: 'hello', profile: pub, key }));
       };
       ws.onmessage = (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.t === 'error' && m.code === 'profile_taken' && onTaken) { onTaken(profile.id); return; }
         setState((s) => {
           switch (m.t) {
             case 'welcome': return { ...s, status: 'online', you: m.you, games: m.games, rooms: m.rooms, error: null,
@@ -198,7 +233,7 @@ function useHub(profile) {
     };
     open();
     return () => { closed = true; clearTimeout(timer); if (wsRef.current) wsRef.current.close(); };
-  }, [profile && profile.id, profile && profile.name, profile && profile.color, token]);
+  }, [profile && profile.id, profile && profile.key, profile && profile.name, profile && profile.color, token]);
 
   const send = React.useCallback((msg) => {
     const ws = wsRef.current;
@@ -638,7 +673,11 @@ function RoomView({ hub }) {
 function GamesPage() {
   const profiles = useProfiles();
   const [editing, setEditing] = React.useState(!profiles.current);
-  const hub = useHub(editing ? null : profiles.current);
+  // The hub says another device holds this profile (its id is bound to
+  // that device's key): stop connecting and ask, never start over silently.
+  const [taken, setTaken] = React.useState(null);
+  const heldHere = !!(taken && profiles.current && taken === profiles.current.id);
+  const hub = useHub(editing || heldHere ? null : profiles.current, setTaken);
 
   React.useEffect(() => {
     if (!hub.error && !hub.notice) return undefined;
@@ -659,7 +698,18 @@ function GamesPage() {
         <div role="alert" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8,
              background: 'var(--err-soft)', color: 'var(--err-ink)', fontSize: 13 }}>{hub.error}</div>
       )}
-      {editing || !cur ? (
+      {heldHere && !editing ? (
+        <div role="alert" style={{ padding: '14px 16px', borderRadius: 10, background: 'var(--bg-elev)',
+             border: '1px solid var(--border)', fontSize: 14, display: 'grid', gap: 10 }}>
+          <div style={{ fontWeight: 600 }}>{cur.name} is playing on another device</div>
+          <div>To play as the same player here, open Play on that device, choose profile, download it, then upload
+            it here. Or start fresh on this device: you keep the name and look, but not your seats at tables.</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button onClick={() => setTaken(null)}>try again</Button>
+            <Button onClick={() => { profiles.reissue(taken); setTaken(null); }}>start fresh here</Button>
+          </div>
+        </div>
+      ) : editing || !cur ? (
         <ProfileEditor profiles={profiles} onDone={() => setEditing(false)} />
       ) : hub.status === 'refused' ? (
         <Empty title="can't reach the games server"

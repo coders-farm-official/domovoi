@@ -131,7 +131,7 @@ a way that would otherwise get reported as a bug.
 ## 1.5.0 (unreleased) — Play: games and cards for the household, built in
 
 - **What changed.** Domovoi now ships two Coders Farm plugins (MIT) the
-  way it ships Radio: **Games** 0.1.7, the dashboard's **Play** page
+  way it ships Radio: **Games** 0.1.9, the dashboard's **Play** page
   (device-only player profiles, a lobby, rooms with a join code), and
   **Cards** 0.2.3 (Countdown, Go Fish and Spades, played on that page).
   A new server registers both on first boot, switched on. Either can be
@@ -144,7 +144,7 @@ a way that would otherwise get reported as a bug.
   tables, profiles, saved by-mail games and on/off state carry over; only
   migrations newer than the installed ones run. The Plugins page then
   shows the bundled version with the **bundled** badge, and the log says
-  "plugin games: using the bundled 0.1.7 (was installed from a zip,
+  "plugin games: using the bundled 0.1.9 (was installed from a zip,
   0.1.5)". The old zip's files move to
   `~/.domovoi/plugins/.previous/<slug>-<version>` and can be deleted. A
   zip that is newer than the bundled copy stays as it is, and one you
@@ -154,6 +154,20 @@ a way that would otherwise get reported as a bug.
   allows Games for them, on the Friend Houses page. Bundled plugins
   update with Domovoi, so the Plugins page no longer offers a zip or
   GitHub upgrade for these two. Nothing to do; no core migration.
+
+## 1.5.0 (unreleased) — Photos and videos on first use
+
+- **What changed.** Media ▸ Photos lists every photo and video the house
+  has found straight away, newest first, before any has been looked at;
+  a tile not looked at yet says so, and a line on top says how many are
+  done. Settings → Chat & AI → Photos and videos says how many are waiting
+  and when they are done ("Up to date" only when nothing is left), says
+  "Starting soon" after **Run now** until the work begins, and lists the
+  folders it looks in. Media ▸ Videos has an **Info** button on each tile
+  and in the player.
+- **What to know.** Nothing to do; no migration. `/api/media/search`
+  items carry `state`, and `GET /api/media/items/details?library_id=&path=`
+  answers a file's details by its path.
 
 ## 1.5.0 (unreleased) — Satellites live inside their room
 

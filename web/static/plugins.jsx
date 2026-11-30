@@ -153,7 +153,7 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
            style={{ width: 560, maxWidth: '94vw', maxHeight: '86vh', overflow: 'auto' }}>
         <div className="cal-modal-head">
           <div className="ttl">{verb} “{p.name || 'plugin'}” {p.version || ''}</div>
-          <IconButton name="x" onClick={onCancel}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onCancel}/>
         </div>
         <div className="cal-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
 
@@ -418,7 +418,7 @@ const UninstallModal = ({ plugin, onClose, onDone, fire }) => {
       <div className="cal-modal" onClick={(e) => e.stopPropagation()} style={{ width: 460, maxWidth: '94vw' }}>
         <div className="cal-modal-head">
           <div className="ttl">uninstall “{plugin.name}”</div>
-          <IconButton name="x" onClick={onClose}/>
+          <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div className="cal-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ fontSize: 13 }}>
