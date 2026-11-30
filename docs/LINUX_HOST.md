@@ -2204,6 +2204,22 @@ verifier keeps it from root through the update, not from them. (The
 service user is also in the `docker` group, which is root-equivalent on
 its own; see [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#signed-updates-what-they-bound).)
 
+**On `stable`, signed releases only.** While the checkout follows
+`origin/stable`, `prepare` also requires that the commit is one a signed
+Domovoi release names ([Release channels](#release-channels)): it fetches
+`refs/domovoi/release/*` from the checkout into the mirror (by upload-pack
+as the service user, bounded like the HEAD fetch), checks the manifest's
+signature with `ssh-keygen -Y verify` against the release key written into
+the verifier itself, and that the manifest names this very commit. Without
+that the run is refused at a `release` step, before any copy is made:
+"This update isn't signed, so Domovoi won't install it." The commit in
+`applied_sha` (the one already running) is let through, so a restart of a
+box on `stable` at unreleased code still works. On `main` (the development
+channel) nothing more is checked. The channel is the checkout's upstream as
+the service user reads it, the same word the branch pin's check takes; what
+this bounds is the repository on GitHub moving `stable` to a commit no
+release signed.
+
 **Existing installs** need nothing done by hand: the first **Restart to
 apply changes** after pulling this runs the old unit's `apply-update.sh`
 from the checkout one last time, and that script hands over to the
@@ -2232,6 +2248,18 @@ its checkout step it makes the verified copy (the same code, carried in
 manifest, the Ollama pin, the units, the drop-ins and its helpers only from
 there; the files it only hashes or reads a line of (the locks, the compose
 file) it reads as the service user.
+
+**Root's git never runs in the checkout** (security review round 7,
+R7-OPS-1). The checkout's `.git/config` and objects are the service
+user's, and a config there (an fsmonitor, a hooks folder, a promisor
+remote's upload-pack, a filter) could make a root git run a command. So
+`provision.sh` checks HEAD's signature only in root's mirror (the verified
+copy's `vx_verify`), and `install-update-unit.sh` runs its signature and
+branch pre-flight checks in the verifier's mirror (`/var/lib/domovoi-update/mirror.git`)
+with no config from the system or a home folder, hooks and fsmonitor off;
+when the mirror doesn't hold HEAD yet, those pre-flight checks run as the
+service user instead (they only say whether the unit would refuse; the
+verifier checks again, as root, in its mirror, before every run).
 
 **By hand, run root's scripts from a verified copy, never from the
 checkout.** The installed verifier makes one (`export`); before the first
@@ -2358,8 +2386,41 @@ and two branches a box can follow for updates:
 
 | Channel | What it holds | Who follows it |
 |---|---|---|
-| `stable` | The latest release's commit, nothing else. It only ever fast-forwards, once a release is complete (`git push origin "v1.0.1^{commit}:refs/heads/stable"`), and never gets a release candidate. | New installs: `provision.sh`'s default, and a release build of the Windows installer. |
-| `main` | Every change, as it lands. Release candidates are tags on it. | Boxes installed before the channels, until someone switches them; whoever wants changes before they are released. |
+| `stable` | The latest release's commit, nothing else. It only ever fast-forwards, once a release is complete (`git push origin "v1.0.1^{commit}:refs/heads/stable"`), and never gets a release candidate. **Signed releases only**: an update installs a commit only when a signed release names it (below). | New installs: `provision.sh`'s default, and a release build of the Windows installer. |
+| `main` | Every change, as it lands, **unsigned**. Release candidates are tags on it. In Settings this is the **Development channel (unsigned)** switch, off by default. | Whoever tests Domovoi for Coders Farm. Boxes installed before the channels follow it until someone switches them. |
+
+**Stable = signed releases only** (from 1.5.0, owner decision 2026-11-30).
+On `stable`, **Check for updates** and **Update Domovoi** take only a commit
+that a signed release names: the release's `DomovoiSetup.manifest.json`,
+signed with Domovoi's release key (the key `install.sh`, the update
+notice, the offline kit and the Windows and Mac updaters pin), must name
+the very commit `stable` points at. The core checks it before the tree
+moves (`git_version.pull`), and root checks it again before anything of the
+commit runs ([The update verifier](#the-update-verifier)): the pull leaves
+the manifest and its signature in the checkout as two refs
+(`refs/domovoi/release/manifest`, `refs/domovoi/release/manifest-sig`), the
+verifier fetches them into its own mirror with HEAD and checks the
+signature itself, with the key in its own root-owned copy. No signed
+manifest, a bad signature, or a manifest that names another commit: the
+update is refused, nothing changes, and the card says **This update isn't
+signed, so Domovoi won't install it.** (The kit update leaves the kit's
+signed manifest the same way.) A box on `stable` at code no signed release
+holds yet (switched from `main`, or past the latest release) stays as it
+is: it restarts as before (root lets the commit it last applied run again),
+and the card offers to wait for the next signed release or to turn on
+development updates. It is never moved back without an explicit choice.
+
+**The development channel** (`main`): turned on in Settings → Updates with
+**Development channel (unsigned)**, beside the warning "Development updates
+aren't signed. Use them only if you test Domovoi for Coders Farm." On it,
+the tip of `main` updates as it always has, with no release signature (the
+SSH commit signatures of [Signed updates](#signed-updates) still apply
+where they are set up). A house that already followed `main` when 1.5.0
+arrived keeps following it, so the switch reads as on, and the Version card
+shows once: "Your house follows development updates, which aren't signed.
+You can switch to signed releases in Settings → Updates." (until an admin
+presses **Got it**; `git config domovoi.devChannelNotice`). Nothing about
+such a house's updates changes.
 
 The channel is the branch the checkout tracks, so the check, **Update
 Domovoi**, the rolled-back `bad_sha` and the update unit's pin all follow
@@ -2367,7 +2428,8 @@ it. Settings → System → About & updates shows:
 
 - the release label of the code that runs: `1.0.0` on a release, `1.0.0 +
   14 (abc1234)` past one (`git describe --tags --match "v[0-9]*"`);
-- **updates**: the channel, and for an admin a choice between the two;
+- **updates**: the channel, and for an admin the **Development channel
+  (unsigned)** switch with its warning;
 - **Check for updates by itself** (ticked by default, an admin's): with the
   internet answer **Yes**, the server checks once a day and at start, and a
   newer **signed** release shows on Home and here with its three
@@ -2375,10 +2437,15 @@ it. Settings → System → About & updates shows:
   make a notice; the card says how many changes the box is past the latest
   release instead;
 - after **Check for updates**, on `stable`: "Domovoi 1.0.1 is available",
-  "the latest release", or, on a box that runs code newer than the latest
-  release (switched from `main`), that updates resume with the next
-  release that includes it; on `main`: how many commits behind, and how
-  far past the latest release it is.
+  "the latest release", "This update isn't signed, so Domovoi won't
+  install it." (nothing to press), or, on a box that runs code newer than
+  the latest release (switched from `main`), that it stays as it is until
+  the next signed release that includes it, with **Turn on development
+  updates**; on `main`: how many commits behind, and how far past the
+  latest release it is. Highlights come from the signed release's own
+  commit; only on the development channel, when that file has none, from
+  `main`'s copy, and then they are labelled as from the development
+  channel, unsigned.
 
 **Switching** (an admin, security tier: `POST /api/config/version/channel`)
 makes the local branch of that name at the commit the box already runs and

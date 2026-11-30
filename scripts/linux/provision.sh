@@ -3091,20 +3091,6 @@ plan_checkout() {
   else echo "git clone $REPO_URL at $REF into $(clone_tmp), as $SVC_USER; renamed to $CHECKOUT once checked out"; fi
 }
 
-# verify_head DIR: HEAD against the allowed-signers file, as root, with
-# every program git could be told to run pinned on the command line (the
-# checkout's .git/config is the service user's): what apply-update.sh does.
-verify_head() {
-  local dir=$1
-  local -a cfg=(-c "safe.directory=$dir" -c "gpg.ssh.allowedSignersFile=$SIGNERS_FILE"
-                -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg
-                -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
-  if ! git "${cfg[@]}" -C "$dir" verify-commit HEAD; then
-    die "signed updates are enforced by /etc/domovoi/allowed_signers, but HEAD $HEAD_SHA does not verify against it"
-  fi
-  log "HEAD $HEAD_SHA is signed by $(git "${cfg[@]}" -C "$dir" log -1 --format=%GS HEAD)"
-}
-
 # ref_kind REF: how --ref is read, by its shape, so a branch can never
 # stand in for a tag or a commit of the same name (delta security review
 # 2026-10-16, S3: a branch named v1.0.0, or like the pinned SHA, used to be
@@ -3275,7 +3261,11 @@ do_checkout() {
   HEAD_SHA=$(gd "$dir" rev-parse HEAD)
   log "HEAD $HEAD_SHA ($(gd "$dir" log -1 --format='%cd %s' --date=short HEAD)) on $(gd "$dir" rev-parse --abbrev-ref HEAD), tracking $(gd "$dir" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo nothing)"
   if [ -e "$SIGNERS_FILE" ]; then
-    verify_head "$dir"
+    # Root's git never runs in the service user's checkout, whose config
+    # that user controls (security review round 7, R7-OPS-1): HEAD is
+    # verified in root's own mirror right after this step
+    # (make_verified_copy, vx_verify), and nothing of it is used before.
+    log "HEAD $HEAD_SHA is verified against $SIGNERS_FILE in root's mirror next (the verified copy)"
   else
     warn "signed updates are not enforced (no /etc/domovoi/allowed_signers): docs/LINUX_HOST.md, Signed updates"
   fi

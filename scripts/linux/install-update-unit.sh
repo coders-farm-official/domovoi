@@ -830,21 +830,57 @@ norm_url() {
   printf '%s' "$u"
 }
 
-# HEAD against the allowed-signers file $1, as root with the same pins
-# apply-update.sh uses (the checkout's .git/config belongs to the service
-# user, so what git may run is fixed here, not there). Prints the signer
-# and returns 0, or prints why not and returns 1.
+# Where root's git looks (security review round 7, R7-OPS-1): never in the
+# service user's checkout, whose .git/config (core.fsmonitor, hooks, a
+# promisor remote's upload-pack, filters, aliases) and object store that
+# user controls, and which could make a root git run a command. Root's git
+# runs only in the update verifier's own mirror ($UPDATE_DIR/mirror.git,
+# root's alone; its last prepare or export fetched HEAD and origin's
+# branches into it), with no config from the environment, the system or a
+# home folder, no hooks, no fsmonitor, no replacement objects. When the
+# mirror isn't there, isn't root's alone, or doesn't hold this HEAD yet
+# (no update has run since), these pre-flight checks run as the service
+# user instead: they only say whether the unit would refuse, and the
+# verifier checks again, as root, in its mirror, before every run.
+MIRROR=""
+find_mirror() {
+  local m=$UPDATE_DIR/mirror.git
+  MIRROR=""
+  [ -n "$UPDATE_DIR" ] && [ -d "$m" ] && [ ! -L "$m" ] && [ -f "$m/HEAD" ] || return 0
+  root_only "$m" || return 0
+  MIRROR=$m
+  if ! mirror_git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then MIRROR=""; fi
+}
+mirror_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS \
+    -u GIT_EXEC_PATH -u GIT_TEMPLATE_DIR -u GIT_REPLACE_REF_BASE \
+    -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_ASKPASS -u GIT_PROXY_COMMAND -u GIT_EXTERNAL_DIFF \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \
+    GIT_TERMINAL_PROMPT=0 HOME=/nonexistent \
+    git -C "$MIRROR" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c advice.graftFileDeprecated=false "$@"
+}
+# check_git ARGS...: git for the pre-flight checks: root's, in the mirror,
+# when find_mirror found one holding HEAD; else the service user's, in the
+# checkout.
+check_git() {
+  if [ -n "$MIRROR" ]; then mirror_git "$@"; else as_user git -C "$REPO" "$@"; fi
+}
+
+# HEAD against the allowed-signers file $1, with every program git could be
+# told to run pinned on the command line (check_git says where and as whom).
+# Prints the signer and returns 0, or prints why not and returns 1.
 verify_head_as_root() {
-  local -a cfg=(-c "safe.directory=$REPO" -c "gpg.ssh.allowedSignersFile=$1"
+  local -a cfg=(-c "gpg.ssh.allowedSignersFile=$1"
                 -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg
                 -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
   local out signer mark
-  if out=$(git "${cfg[@]}" -C "$REPO" verify-commit HEAD 2>&1); then
-    signer=$(git "${cfg[@]}" -C "$REPO" log -1 --format=%GS HEAD 2>/dev/null) || signer=""
+  if out=$(check_git "${cfg[@]}" verify-commit "$HEAD_SHA" 2>&1); then
+    signer=$(check_git "${cfg[@]}" log -1 --format=%GS "$HEAD_SHA" 2>/dev/null) || signer=""
     printf '%s' "${signer:-an allowed key}"
     return 0
   fi
-  mark=$(git "${cfg[@]}" -C "$REPO" log -1 --format=%G? HEAD 2>/dev/null) || mark=""
+  mark=$(check_git "${cfg[@]}" log -1 --format=%G? "$HEAD_SHA" 2>/dev/null) || mark=""
   if [ "$mark" = N ]; then
     printf 'it is not signed'
   else
@@ -860,6 +896,7 @@ verify_head_as_root() {
 # now, and one that has not set signing up hears that once.
 check_signing() {
   local f url origin want up signer
+  find_mirror
   f=$(defaults_get DOMOVOI_ALLOWED_SIGNERS)
   f=$ROOT${f:-/etc/domovoi/allowed_signers}
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then
@@ -906,10 +943,11 @@ check_signing() {
         "or the pin, then run this again."
     fi
     tracked=$match
-    # HEAD itself on a pinned branch, by root's git, as every run checks.
+    # HEAD itself on a pinned branch, as every run checks: in root's mirror
+    # (check_git), never by root's git in the checkout (R7-OPS-1).
     match=""
     for b in ${branches[@]+"${branches[@]}"}; do
-      if git -c "safe.directory=$REPO" -C "$REPO" merge-base --is-ancestor HEAD "refs/remotes/origin/$b" 2>/dev/null; then match=$b; fi
+      if check_git merge-base --is-ancestor "$HEAD_SHA" "refs/remotes/origin/$b" 2>/dev/null; then match=$b; fi
     done
     if [ -z "$match" ]; then
       stop "HEAD ${HEAD_SHA:0:12} is on none of the pinned branches ($(printf 'origin/%s, ' ${branches[@]+"${branches[@]}"} | sed 's/, $//')) as this box last fetched them" \

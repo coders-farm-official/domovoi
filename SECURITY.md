@@ -134,7 +134,12 @@ fallback scripts, have the first two only.
   file's line.
 - **Signatures.** `DomovoiSetup.exe` is signed with Domovoi's release key
   (`DomovoiSetup.exe.sig`; a Windows install checks it before it updates),
-  and the APKs with the app's signing key, whose certificate SHA-256 the
+  and so is `DomovoiSetup.manifest.json`, which names the release's tag and
+  commit: from 1.5.0 a Linux server (and the Windows and Mac installs'
+  Linux side) on the `stable` channel installs a commit only when that
+  signed manifest names it, checked by the core and again by root's update
+  verifier ([docs/LINUX_HOST.md, Release channels](docs/LINUX_HOST.md#release-channels)).
+  The development channel (`main`) is unsigned, by choice. The APKs with the app's signing key, whose certificate SHA-256 the
   release notes give (`apksigner verify --print-certs <file>`).
 - **Build provenance.** The release workflow
   (`.github/workflows/release.yml`) records a GitHub artifact attestation

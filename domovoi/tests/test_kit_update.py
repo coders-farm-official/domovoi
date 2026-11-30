@@ -471,6 +471,30 @@ def test_move_checkout_fast_forwards_to_the_kits_release(checkout):
                           capture_output=True).returncode != 0, "the private ref goes"
 
 
+def test_move_checkout_hands_the_signed_manifest_to_root(checkout):
+    """Stable = signed releases only (R7-SUPPLY-3): root's verifier refuses
+    a stable HEAD no signed manifest names, so the kit's (already checked)
+    manifest and signature are left as the refs an online pull leaves."""
+    import shutil as _shutil
+
+    from domovoi import git_version
+
+    m = kit_update.files_dir() / fmt.RELEASE_MANIFESTS["pc-x86_64"]["manifest"]
+    m.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"kind": "domovoi-windows-setup", "commit": checkout["b"], "tag": "v1.0.1"}).encode()
+    m.write_bytes(raw)
+    m.with_name(m.name + ".sig").write_bytes(b"-----BEGIN SSH SIGNATURE-----\n")
+    try:
+        kit_update.move_checkout(checkout["b"], "v1.0.1", checkout["bundle"])
+        co = checkout["co"]
+        got = subprocess.run(["git", "cat-file", "blob", git_version.RELEASE_MANIFEST_REF], cwd=co,
+                             capture_output=True).stdout
+        assert got == raw
+        assert _git(co, "cat-file", "-t", git_version.RELEASE_SIG_REF) == "blob"
+    finally:
+        _shutil.rmtree(kit_update.files_dir(), ignore_errors=True)
+
+
 def test_move_checkout_refusals(checkout):
     co = checkout["co"]
     with pytest.raises(kit_update.Refusal) as e:

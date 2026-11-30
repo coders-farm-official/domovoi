@@ -33,7 +33,9 @@ nearest one (``1.0.0`` on a release, ``1.0.0 + 14 (abc1234)`` past it). The
 checkout follows one of two branches: ``stable``, which only ever moves to a
 release's commit, or ``main``, which carries every change.
 :func:`switch_channel` changes which one the check and the pull follow,
-and never moves HEAD.
+and never moves HEAD. On stable, :func:`pull` installs signed releases
+only (owner decision 2026-11-30, R7-SUPPLY-3; "Stable = signed releases
+only" below); main is the development channel, unsigned.
 
 Signed updates (docs/LINUX_HOST.md, "Signed updates"): :func:`pull`
 verifies the fetched tip's SSH signature against the root-owned
@@ -257,10 +259,12 @@ async def version_state() -> dict:
         checkout_label = await asyncio.to_thread(_pyproject_version) or "unknown"
         track = {"branch": None, "remote": None, "merge": None, "channel": None, "intended": None}
         newest = None
+        dev_notice = False
     else:
         checkout_label = await asyncio.to_thread(_checkout_label, checkout)
         track = await asyncio.to_thread(tracking)
         newest = await asyncio.to_thread(latest_release)
+        dev_notice = await asyncio.to_thread(dev_channel_migration, track)
     return {
         # `sha` stays for backwards compatibility with existing callers —
         # and now means the RUNNING code, which is what they meant to ask.
@@ -291,6 +295,13 @@ async def version_state() -> dict:
         # "unreadable" when the update unit's settings file is there but this
         # process can't read it (then the pin above can't be known), else None.
         "channel_pin_problem": update_defaults_problem(),
+        # Stable = signed releases only (R7-SUPPLY-3): whether an update on
+        # this channel must be a signed release (stable), and the one-time
+        # notice for a house that followed main, the development channel,
+        # before that rule (dev_channel_migration), until an admin
+        # dismisses it.
+        "signed_updates_required": signed_only(track["channel"]),
+        "dev_channel_notice": dev_notice,
         "restart_required": bool(
             known and running.removesuffix("-dirty") != checkout.removesuffix("-dirty")
         ),
@@ -567,6 +578,7 @@ def _switch_channel(channel: str, pin: list[str] | None = None) -> dict:
     track = tracking()
     if track["branch"] == channel and track["channel"] == channel:
         _run("config", "domovoi.intendedChannel", channel)
+        _chosen()
         return _channel_answer(True, None, channel)
     # A pull only ever fast-forwards: the channel has to hold this code, or
     # be behind it on the same line (then updates wait for its next release).
@@ -614,8 +626,17 @@ def _switch_channel(channel: str, pin: list[str] | None = None) -> dict:
     # What the household chose now, so the card's "switch to stable" note
     # (an install from before the first release) doesn't come back.
     _run("config", "domovoi.intendedChannel", channel)
+    _chosen()
     log.info("update channel: now following origin/%s at %s (HEAD %s unchanged)", channel, target[:12], head[:12])
     return _channel_answer(True, None, channel, changed=True)
+
+
+def _chosen() -> None:
+    """Blocking. The household chose its channel itself: no migration is
+    left to do, and its notice (dev_channel_migration) has been answered."""
+    with contextlib.suppress(Exception):
+        _run("config", _MIGRATED_KEY, "true")
+        _run("config", "--unset-all", _NOTICE_KEY)
 
 
 async def switch_channel(channel: str) -> dict:
@@ -665,6 +686,109 @@ async def switch_channel(channel: str) -> dict:
         )
     except Exception as e:  # noqa: BLE001 — never raise into the endpoint
         return _channel_answer(False, str(e)[:_ERROR_MAX_CHARS])
+
+
+# ─── Stable = signed releases only (R7-SUPPLY-3) ─────────────────────────
+#
+# Owner decision 2026-11-30. On the stable channel an update installs only
+# a commit a signed release names: the release's DomovoiSetup.manifest.json,
+# signed with Domovoi's release key (offline_kit.sshsig.RELEASE_KEY, the
+# key install.sh, the update notice, the kit update and the Windows and Mac
+# updaters pin), must name the very commit the pull would move to
+# (update_notice.signed_release_for, which uses update_notice.manifest_problem).
+# No signed manifest, no update, with UNSIGNED_UPDATE_MESSAGE.
+#
+# The pull hands the manifest and its signature to root as two blob refs in
+# the checkout (RELEASE_MANIFEST_REF, RELEASE_SIG_REF): the update unit's
+# verifier fetches them into its own mirror with HEAD, by git upload-pack
+# as the service user, checks the signature itself with the same key and
+# refuses a HEAD they don't name (scripts/linux/update-verifier.sh,
+# release_gate). The signature is the anchor: nothing about where the bytes
+# came from is trusted.
+#
+# The development channel is main: "Development channel (unsigned)" in
+# Settings → Updates, off by default. On it the tip of main is pulled, as
+# before, unsigned. A house that followed main before this change gets the
+# switch on, with a one-time notice (:func:`dev_channel_migration`).
+
+UNSIGNED_UPDATE_MESSAGE = "This update isn't signed, so Domovoi won't install it."
+DEV_CHANNEL_NOTICE = (
+    "Your house follows development updates, which aren't signed. You can switch to "
+    "signed releases in Settings → Updates."
+)
+DEV_CHANNEL_WARNING = (
+    "Development updates aren't signed. Use them only if you test Domovoi for Coders Farm."
+)
+SIGNED_CHANNEL = "stable"
+DEV_CHANNEL = "main"
+RELEASE_MANIFEST_REF = "refs/domovoi/release/manifest"
+RELEASE_SIG_REF = "refs/domovoi/release/manifest-sig"
+#: git config keys of the one-time migration (the checkout's own config).
+_MIGRATED_KEY = "domovoi.signedUpdatesMigrated"
+_NOTICE_KEY = "domovoi.devChannelNotice"
+
+
+def signed_only(channel: str | None) -> bool:
+    """Whether updates on ``channel`` must be signed releases: stable."""
+    return channel == SIGNED_CHANNEL
+
+
+def record_release_manifest(manifest: bytes, sig: bytes) -> str | None:
+    """Blocking. Leave a signed release manifest and its signature for the
+    update unit's verifier, as blobs under :data:`RELEASE_MANIFEST_REF` and
+    :data:`RELEASE_SIG_REF`. None when done, else why not."""
+    import tempfile
+
+    shas: list[str] = []
+    for data in (manifest, sig):
+        fd, path = tempfile.mkstemp(prefix="domovoi-release-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            proc = _run("hash-object", "-w", "--no-filters", "--", path)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        sha = proc.stdout.strip() if proc.returncode == 0 else ""
+        if not _FULL_SHA_RE.match(sha):
+            return _git_failure(proc, "git hash-object failed")
+        shas.append(sha)
+    for ref, sha in zip((RELEASE_MANIFEST_REF, RELEASE_SIG_REF), shas):
+        proc = _run("update-ref", "--no-deref", ref, sha)
+        if proc.returncode != 0:
+            return _git_failure(proc, "git update-ref failed")
+    return None
+
+
+def dev_channel_migration(track: dict | None = None) -> bool:
+    """Blocking. The one-time move to "stable = signed releases only": a
+    checkout already following main keeps following it (the development
+    channel switch reads as on) and gets :data:`DEV_CHANNEL_NOTICE` once,
+    until an admin dismisses it. Runs once per checkout (git config
+    ``domovoi.signedUpdatesMigrated``); never moves the checkout. Returns
+    whether the notice is due. Never raises."""
+    try:
+        if _config(_MIGRATED_KEY) != "true":
+            track = track or tracking()
+            if track["channel"] == DEV_CHANNEL:
+                _run("config", _NOTICE_KEY, "due")
+                log.warning("update channel: this house follows main, the development channel, "
+                            "whose updates aren't signed; Settings → Updates says so once")
+            _run("config", _MIGRATED_KEY, "true")
+        return _config(_NOTICE_KEY) == "due"
+    except Exception:  # noqa: BLE001 — no git: no notice
+        return False
+
+
+def dismiss_dev_channel_notice() -> None:
+    """Blocking. The admin has read the notice: it doesn't come back."""
+    with contextlib.suppress(Exception):
+        _run("config", "--unset-all", _NOTICE_KEY)
+
+
+async def dev_notice_dismiss() -> dict:
+    await asyncio.to_thread(dismiss_dev_channel_notice)
+    return {"ok": True}
 
 
 # ─── Signed updates ──────────────────────────────────────────────────────
@@ -1496,6 +1620,52 @@ def _fast_forward(target: str) -> tuple[subprocess.CompletedProcess, str | None]
         return proc, notice
 
 
+#: Why a house on stable at code no signed release holds stays where it is.
+OFF_RELEASE_MESSAGE = (
+    "This server runs code that isn't part of the newest signed release, so it stays as it is: "
+    "Domovoi never moves it back without your say. Wait for the next signed release that "
+    "includes this code, or turn on development updates in Settings → Updates."
+)
+
+
+async def _signed_release_gate(target: str, signature: dict | None) -> dict | None:
+    """Stable = signed releases only (R7-SUPPLY-3), before the tree moves:
+    on the stable channel ``target`` must be the commit a signed release
+    names; its manifest and signature are then left for root
+    (:func:`record_release_manifest`). None to go on, else the refusal.
+    Nothing to install (``target`` is HEAD or behind it): None, and the
+    fast-forward is a no-op. Off HEAD's line: refused with
+    :data:`OFF_RELEASE_MESSAGE`, never a move backwards. Other channels
+    (main, the development channel): None, unsigned as before."""
+    track = await asyncio.to_thread(tracking)
+    if not signed_only(track["channel"]):
+        return None
+    head = await asyncio.to_thread(_full_sha, "HEAD")
+    if head is None or head == target or await asyncio.to_thread(_ancestor, target, head):
+        return None
+    if not await asyncio.to_thread(_ancestor, head, target):
+        out = _not_pulled(OFF_RELEASE_MESSAGE, signature)
+        out["stays"] = True
+        return out
+    from domovoi import update_notice
+
+    found = await update_notice.signed_release_for(target)
+    if not found["ok"]:
+        why = found.get("problem") or "not signed"
+        log.error("pull refused on the stable channel: %s is not a signed release (%s)", target[:12], why)
+        out = _not_pulled(f"{UNSIGNED_UPDATE_MESSAGE} ({why})", signature)
+        out["unsigned"] = True
+        return out
+    problem = await asyncio.to_thread(record_release_manifest, found["manifest"], found["sig"])
+    if problem:
+        return _not_pulled(
+            f"the signed release {found['tag']} couldn't be handed to the update service ({problem}); "
+            "nothing was changed", signature,
+        )
+    log.info("pull: %s is the signed release %s", target[:12], found["tag"])
+    return None
+
+
 async def pull() -> dict:
     """A fast-forward pull, in three steps: ``git fetch``, verify the
     fetched tip's signature, ``git merge --ff-only <that tip>``. A
@@ -1522,6 +1692,13 @@ async def pull() -> dict:
     ``signature`` says why). Without the file the pull goes ahead and a
     warning is logged. The tip is verified by its SHA and that same SHA is
     what is merged, so nothing fetched in between can slip through.
+
+    Stable = signed releases only (:func:`_signed_release_gate`): on the
+    stable channel the tip must be the commit a signed release's manifest
+    names, or the pull is refused (``unsigned: True``, the error starting
+    with :data:`UNSIGNED_UPDATE_MESSAGE`), and root checks the same again.
+    A house on stable at code off the release line stays where it is
+    (``stays: True``). The development channel (main) pulls unsigned.
 
     A successful pull also records ``prev_sha``, the full SHA an update
     should roll back to, for the Linux update unit (see
@@ -1589,6 +1766,9 @@ async def pull() -> dict:
             "next update. docs/LINUX_HOST.md, Signed updates, says how to turn them on.",
             target[:12], signature["detail"], signature["allowed_signers"],
         )
+    refused = await _signed_release_gate(target, signature)
+    if refused is not None:
+        return refused
     try:
         proc, notice = await asyncio.to_thread(_fast_forward, target)
     except FileNotFoundError:

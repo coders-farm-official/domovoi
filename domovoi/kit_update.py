@@ -622,6 +622,33 @@ def _git(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
                        timeout=timeout, env=env)
 
 
+def _hand_release_to_root(commit: str) -> None:
+    """The kit's signed release manifest naming ``commit`` (already checked
+    by prepare_apply, _release_problem) and its signature, left for the
+    update unit's verifier as an online pull leaves them (stable = signed
+    releases only, R7-SUPPLY-3: root refuses a stable HEAD no signed
+    manifest names; git_version.record_release_manifest). With none here,
+    nothing is left and root refuses that update on stable, which is the
+    safe side. Raises :class:`Refusal` when one is here but can't be left."""
+    from domovoi import git_version
+
+    for spec in fmt.RELEASE_MANIFESTS.values():
+        m = files_dir() / spec["manifest"]
+        try:
+            manifest = m.read_bytes()
+            sig = m.with_name(m.name + ".sig").read_bytes()
+            named = json.loads(manifest.decode("utf-8")).get("commit")
+        except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+            continue
+        if named != commit:
+            continue
+        problem = git_version.record_release_manifest(manifest, sig)
+        if problem:
+            raise Refusal("checkout", f"The kit's signed release couldn't be handed to the update service: {problem}")
+        return
+    log.warning("kit update: no signed release manifest for %s to hand to the update service", commit[:12])
+
+
 def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
     """Fetch the kit's release out of ``bundle`` into the checkout and
     fast-forward to it, by the rules a pull follows (git_version.pull):
@@ -661,6 +688,7 @@ def move_checkout(commit: str, tag: str, bundle: Path) -> dict[str, Any]:
         elif old != commit and not git_version._ancestor(commit, old):
             raise Refusal("checkout", f"This server has seen another origin/{channel} that {tag} is not "
                                       "on, so it can't update from this kit.")
+        _hand_release_to_root(commit)
         baseline = git_version._rollback_baseline()
         proc, _notice = git_version._fast_forward(commit)
         if proc.returncode != 0:

@@ -197,6 +197,44 @@ async def verify_release(tag: str, commit: str) -> bool | None:
     return True
 
 
+async def signed_release_for(commit: str) -> dict[str, Any]:
+    """The signed release that names ``commit``, for the update itself
+    (stable = signed releases only, R7-SUPPLY-3): every digits-only ``v``
+    tag on ``commit``, newest first, until one's signed manifest checks out
+    (:func:`manifest_problem`, the same check as the notice's). Answers
+    ``{"ok": True, "tag", "manifest", "sig"}`` (the bytes, which the pull
+    hands to root, ``git_version.record_release_manifest``), or ``{"ok":
+    False, "unknown": bool, "problem": str}``: ``unknown`` when a manifest
+    couldn't be downloaded at all (offline), rather than shown to be
+    unsigned. Tests replace :func:`_download`."""
+    try:
+        proc = await asyncio.to_thread(_git, "tag", "--points-at", commit)
+        tags = [t for t in proc.stdout.split() if version_of(t)] if proc.returncode == 0 else []
+    except Exception:  # noqa: BLE001 — no git: nothing names it
+        tags = []
+    if not tags:
+        return {"ok": False, "unknown": False,
+                "problem": f"no Domovoi release names commit {commit[:12]}"}
+    unreachable = None
+    problem = None
+    for tag in sorted(tags, key=lambda t: version_of(t) or (0, 0, 0), reverse=True):
+        base = f"{RELEASE_DOWNLOAD}{tag}/{MANIFEST_NAME}"
+        try:
+            manifest = await _download(base)
+            sig = await _download(base + ".sig")
+        except _Unreachable as e:
+            unreachable = f"{tag}'s signed manifest couldn't be downloaded ({e})"
+            continue
+        problem = manifest_problem(manifest, sig, tag, commit)
+        if problem is None:
+            return {"ok": True, "tag": tag, "manifest": manifest, "sig": sig}
+        log.warning("update: %s is not a signed release: %s", tag, problem)
+        problem = f"{tag}: {problem}"
+    if problem is None and unreachable:
+        return {"ok": False, "unknown": True, "problem": unreachable}
+    return {"ok": False, "unknown": False, "problem": problem or unreachable or "not signed"}
+
+
 # ─── git (blocking) ──────────────────────────────────────────────────────
 
 
@@ -484,14 +522,24 @@ def why_off(git_ok: bool) -> str | None:
     return None
 
 
-def _highlights(state: dict[str, Any], tag: str, commit: str, channel: str | None) -> list[str]:
-    """Blocking. R's highlights: the tag's file (cached per tag), then, on
-    a house following main only, main's copy of it."""
+def _highlights(state: dict[str, Any], tag: str, commit: str,
+                channel: str | None) -> tuple[list[str], str | None]:
+    """Blocking. ``(items, source)``: R's highlights from the signed
+    release's own commit (cached per tag), source ``"release"``. The
+    highlights follow the update's rule (R7-SUPPLY2-6): on stable only
+    those; on the development channel (a house following main) only, when
+    the release's file has none, main's copy of it, source
+    ``"development"``: the unsigned tip as last fetched, which the card
+    labels as such. No items: source None."""
     rel = (state.get("releases") or {}).get(tag)
     items = list(rel["highlights"]) if rel and rel.get("commit") == commit else read_highlights(commit, tag)
-    if not items and channel == "main":
+    if items:
+        return items, "release"
+    if channel == "main":
         items = _main_highlights(tag)
-    return items
+        if items:
+            return items, "development"
+    return [], None
 
 
 def _updating() -> bool:
@@ -506,12 +554,17 @@ def _updating() -> bool:
         return False
 
 
-def _payload(notice: dict[str, Any] | None, highlights: list[str], updating: bool) -> dict[str, Any]:
+def _payload(notice: dict[str, Any] | None, highlights: list[str], updating: bool,
+             source: str | None = None) -> dict[str, Any]:
     """The notice object; ``updating`` is the real update state, with or
     without a notice (design note §8)."""
     if not notice:
         return {"available": False, "updating": updating}
     return {"available": True, "version": notice["version"], "highlights": list(highlights),
+            # "release" (the signed commit's) or "development" (main's tip,
+            # unsigned: a house on the development channel only), None
+            # without highlights (R7-SUPPLY2-6).
+            "highlights_source": source if highlights else None,
             "found_by": notice["found_by"], "found_at": notice["found_at"], "updating": updating}
 
 
@@ -560,8 +613,8 @@ async def notice() -> dict[str, Any]:
     if not n:
         return _payload(None, [], updating)
     channel = await asyncio.to_thread(lambda: git_version.tracking()["channel"])
-    hl = await asyncio.to_thread(_highlights, state, n["tag"], n["commit"], channel)
-    return _payload(n, hl, updating)
+    hl, source = await asyncio.to_thread(_highlights, state, n["tag"], n["commit"], channel)
+    return _payload(n, hl, updating, source)
 
 
 async def updates_state() -> dict[str, Any]:
@@ -586,18 +639,21 @@ async def updates_state() -> dict[str, Any]:
         tag, commit = found
         rel = (state.get("releases") or {}).get(tag)
         signed = bool(rel and rel.get("commit") == commit and rel.get("signed"))
-        hl = await asyncio.to_thread(_highlights, state, tag, commit, channel) if signed else []
+        hl, source = (await asyncio.to_thread(_highlights, state, tag, commit, channel)
+                      if signed else ([], None))
         out["latest_release"] = {"version": tag[1:], "tag": tag, "commit": commit, "signed": signed,
-                                 "highlights": hl}
+                                 "highlights": hl, "highlights_source": source}
         if signed:
             out["relation"], out["changes_since"] = await asyncio.to_thread(relation, tag, commit, head, bad)
             if out["relation"] != "ahead":
                 out["changes_since"] = None
     if n:
-        nh = out["latest_release"]["highlights"] if (out["latest_release"] and
-                                                     out["latest_release"]["tag"] == n["tag"]) else \
-            await asyncio.to_thread(_highlights, state, n["tag"], n["commit"], channel)
-        out["notice"] = _payload(n, nh, out["notice"]["updating"])
+        latest = out["latest_release"]
+        if latest and latest["tag"] == n["tag"]:
+            nh, nsource = latest["highlights"], latest["highlights_source"]
+        else:
+            nh, nsource = await asyncio.to_thread(_highlights, state, n["tag"], n["commit"], channel)
+        out["notice"] = _payload(n, nh, out["notice"]["updating"], nsource)
     return out
 
 
@@ -677,7 +733,10 @@ async def run_check(found_by: str) -> dict[str, Any]:
     async with _lock():
         if found_by == "manual" and _RUNS != seen and _LAST is not None:
             await _promote_manual()
-            return {**_LAST, "updates": await updates_state()}
+            last = {k: v for k, v in _LAST.items() if k != "_evaluated"}
+            upd = await updates_state()
+            return {**last, "updates": upd,
+                    "signed_update": signed_update(last, upd, bool(_LAST.get("_evaluated")))}
         checked = await git_version.commits_behind()
         forget_caches()   # the fetch may bring R, tags and a new main
         ok = False
@@ -698,8 +757,30 @@ async def run_check(found_by: str) -> dict[str, Any]:
                                   "ok_at": at if ok else prev.get("ok_at")}
             await save_state(state)
         _RUNS += 1
-        _LAST = checked
-        return {**checked, "updates": await updates_state()}
+        _LAST = {**checked, "_evaluated": ok}
+        upd = await updates_state()
+        return {**checked, "updates": upd, "signed_update": signed_update(checked, upd, ok)}
+
+
+def signed_update(checked: dict[str, Any], upd: dict[str, Any], evaluated: bool) -> dict[str, Any]:
+    """Whether the update a check found may be installed under "stable =
+    signed releases only" (R7-SUPPLY-3), for the card to say so before
+    anyone presses Update: ``{required, ok, message}``. ``required`` on
+    the stable channel only; ``ok`` True when the release the pull would
+    move to is the signed latest release, False when it is shown not to
+    be (no release names it, or its manifest doesn't check out), None when
+    there is nothing to install or it couldn't be told (the pull checks
+    again either way, and so does root)."""
+    if checked.get("channel") != "stable":
+        return {"required": False, "ok": None, "message": None}
+    if not checked.get("upstream") or not checked.get("behind"):
+        return {"required": True, "ok": None, "message": None}
+    latest = (upd or {}).get("latest_release")
+    if latest and latest.get("commit") == checked.get("upstream_sha") and latest.get("signed"):
+        return {"required": True, "ok": True, "message": None}
+    if not evaluated:
+        return {"required": True, "ok": None, "message": None}
+    return {"required": True, "ok": False, "message": git_version.UNSIGNED_UPDATE_MESSAGE}
 
 
 def last_auto_times() -> tuple[float | None, float | None, bool | None]:

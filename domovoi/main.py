@@ -4051,6 +4051,19 @@ async def admin_version_channel(body: _ChannelBody) -> dict[str, Any]:
 
 
 @app.post(
+    "/v1/admin/version/dev-notice/dismiss",
+    # An admin's: it only stops a notice coming back, but the notice is
+    # about the house's update channel, which is an admin's to change.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_version_dev_notice_dismiss() -> dict[str, Any]:
+    """The one-time "Your house follows development updates, which aren't
+    signed" notice (git_version.dev_channel_migration) has been read: it
+    doesn't come back. Changes nothing else. Answers ``{ok: true}``."""
+    return await git_version.dev_notice_dismiss()
+
+
+@app.post(
     "/v1/admin/version/restart",
     # Security tier: this bounces the host's services. Same gate as the
     # satellite code push, for the same reason — it changes what runs.

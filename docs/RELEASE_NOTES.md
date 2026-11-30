@@ -4,6 +4,45 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Stable installs signed releases only; main is the development channel
+
+- **What changed.** On the `stable` channel, **Check for updates** and
+  **Update Domovoi** take only a commit a signed Domovoi release names:
+  the release's `DomovoiSetup.manifest.json`, signed with Domovoi's release
+  key, must name the very commit `stable` points at. The core checks it
+  before the pull moves anything, and root's update verifier checks it
+  again before anything of the commit runs (security review round 7,
+  R7-SUPPLY-3). Otherwise nothing changes and the card says "This update
+  isn't signed, so Domovoi won't install it." A server on `stable` at code
+  no signed release holds yet stays as it is and is offered "wait for the
+  next signed release" or **Turn on development updates**; it is never
+  moved back. The channel choice in Settings → Updates is now one switch,
+  **Development channel (unsigned)**, off by default, with the warning
+  "Development updates aren't signed. Use them only if you test Domovoi for
+  Coders Farm." On, the server follows `main` and updates unsigned, as
+  before. A release's highlights come from its signed commit; only on the
+  development channel, when that file has none, from `main`, labelled as
+  unsigned (R7-SUPPLY2-6).
+- **What to know.** A house already following `main` keeps following it
+  (the switch reads as on) and sees once: "Your house follows development
+  updates, which aren't signed. You can switch to signed releases in
+  Settings → Updates." Its updates don't change. The first update of a
+  `stable` house to 1.5.0 is checked by the verifier it already has; every
+  update after that by the new one. The check answers a new
+  `signed_update` field (`{required, ok, message}`), the version read
+  `signed_updates_required` and `dev_channel_notice`, and a refused pull
+  `unsigned: true` (or `stays: true` for code off the release line). New:
+  `POST /api/config/version/dev-notice/dismiss`. A release that moves
+  `stable` must carry its signed manifest: every tag pins the release key,
+  so `finish_release.py` already refuses to publish one unsigned (and warns
+  for a tag that pins none). The kit update leaves the kit's signed
+  manifest for the verifier the same way. Root's git no longer runs in the
+  service account's checkout at all (R7-OPS-1): `provision.sh` verifies
+  HEAD only in root's mirror, and `install-update-unit.sh` runs its
+  signature and branch checks in the verifier's mirror, isolated from any
+  config, or as the service account when that mirror doesn't hold HEAD
+  yet.
+
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 
 - **What changed.** A spoken question no longer hears "Just a moment, I'm
