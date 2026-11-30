@@ -48,6 +48,7 @@ import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.components.launchAction
 import com.domovoi.app.ui.components.relTime
 import com.domovoi.app.ui.theme.Domovoi
+import com.domovoi.app.net.housePlayErrorText
 
 /** Where the library's upkeep is, on a shared screen: rescanning, the tag
  *  fixer and deleting a track are admin on the server (reindex, enrich,
@@ -116,7 +117,7 @@ internal fun TrackDrawer(
         scope.launchAction(
             action = { app.api.post("/api/music/play-track", body, onlyTo = server) },
             onSuccess = { refreshNP() },
-            onFailure = { toast("play failed: ${it.message}") },
+            onFailure = { toast(housePlayErrorText(it, room)) },
         )
     }
 

@@ -26,7 +26,7 @@ public extension MusicModel {
         guard castRooms.contains(room) else { return false }
         post(
             MusicQueuePath.transport(action, room: room),
-            failure: { MusicStrings.actionFailed(action.label, $0) }
+            failure: { trouble in houseFailure(trouble) { MusicStrings.actionFailed(action.label, $0) } }
         )
         return true
     }
@@ -58,7 +58,7 @@ public extension MusicModel {
         post(
             "/api/music/play",
             body: Self.json(["room_id": room, "query": MusicStrings.somethingRandom]),
-            failure: MusicStrings.playFailed
+            failure: { MusicStrings.playFailed($0, room: room) }
         )
         return true
     }
@@ -93,7 +93,7 @@ public extension MusicModel {
                 }
                 self.nowPlaying.refresh()
             } catch let trouble {
-                self?.setToast(MusicStrings.favoriteFailed(trouble.message))
+                self?.setToast(houseFailure(trouble, MusicStrings.favoriteFailed))
             }
         }
         return true
@@ -115,7 +115,7 @@ public extension MusicModel {
         post(
             "/api/music/library/reindex",
             success: { MusicStrings.rescanStarted },
-            failure: MusicStrings.rescanFailed
+            failure: { houseFailure($0, MusicStrings.rescanFailed) }
         )
     }
 
@@ -136,7 +136,7 @@ public extension MusicModel {
                 )
                 self?.setToast(answer.text)
             } catch let trouble {
-                self?.setToast(MusicStrings.enrichFailed(trouble.message))
+                self?.setToast(houseFailure(trouble, MusicStrings.enrichFailed))
             }
         }
     }
@@ -155,7 +155,7 @@ public extension MusicModel {
         _ path: String,
         body: Data? = nil,
         success: @escaping () -> String? = { nil },
-        failure: @escaping (String) -> String
+        failure: @escaping (DomovoiError) -> String
     ) {
         let client = container.client
         Task { @MainActor [weak self] in
@@ -165,7 +165,7 @@ public extension MusicModel {
                 if let said = success() { self.setToast(said) }
                 self.nowPlaying.refresh()
             } catch let trouble {
-                self?.setToast(failure(trouble.message))
+                self?.setToast(failure(trouble))
             }
         }
     }
@@ -262,7 +262,7 @@ public extension MusicModel {
                 self.nowPlaying.refresh()
             } catch let trouble {
                 guard let self, self.container.store.serverURL == server else { return }
-                self.setToast(MusicStrings.playFailed(trouble.message))
+                self.setToast(MusicStrings.playFailed(trouble, room: room))
             }
         }
         return true

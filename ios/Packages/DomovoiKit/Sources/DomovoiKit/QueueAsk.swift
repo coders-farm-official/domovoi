@@ -210,6 +210,15 @@ public enum QueueStrings {
     public static func nothingToAdd(_ label: String) -> String { "Nothing to add from \(label)." }
     public static func addFailed(_ label: String, _ why: String) -> String { "Couldn't add \(label): \(why)" }
 
+    /// A failed add, as said: the house's sentence **alone**, with no
+    /// "Couldn't add …:" in front of it, through ``roomPlayErrorText(_:)`` so
+    /// a log line ("MPD error: …") is never shown; ``addFailed(_:_:)`` with
+    /// "try again" (or the transport's reason) when the house sent none.
+    public static func addFailure(_ label: String, _ error: DomovoiError) -> String {
+        if let said = error.houseSentence { return roomPlayErrorText(said) }
+        return addFailed(label, queueErrorText(error))
+    }
+
     /// "Playing next: X" / "Added: X", with "(n songs)" for more than one;
     /// "… in <room>: X" for a room's queue.
     public static func added(_ label: String, count: Int, next: Bool, room: String? = nil) -> String {

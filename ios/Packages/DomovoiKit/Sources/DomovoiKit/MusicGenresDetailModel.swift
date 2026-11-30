@@ -209,7 +209,7 @@ public final class MusicGenresDetailModel {
             do throws(DomovoiError) {
                 try await client.send(method: "POST", path: MusicPlaylistPath.playTracks, body: body)
             } catch let trouble {
-                say(MusicGenresStrings.playInRoomFailed(trouble.message, shuffle: shuffle))
+                say(roomPlayFailure(trouble) { MusicGenresStrings.playInRoomFailed($0, shuffle: shuffle) })
             }
         }
         return true
@@ -238,7 +238,7 @@ public final class MusicGenresDetailModel {
             return MusicGenresStrings.addedToRoomQueue(send.count, genre: name, room: room)
         } catch let trouble {
             guard container.store.serverURL == server else { return nil }
-            return MusicGenresStrings.addFailed(trouble.message)
+            return roomPlayFailure(trouble, MusicGenresStrings.addFailed)
         }
     }
 

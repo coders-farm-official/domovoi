@@ -101,7 +101,7 @@ class DocWordDownloadTest {
         )
         // No detail: the app's usual download-failed text.
         assertEquals(
-            "download failed: 502 Bad Gateway:", // failureText trims the message
+            "download failed. Try again.", // never the status (core-0090)
             ServerFileTransfer.downloadFailureText(ApiException(502, "502 Bad Gateway: ", body = "")),
         )
         assertEquals("download failed (offline?)", ServerFileTransfer.downloadFailureText(java.io.IOException("reset")))

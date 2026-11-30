@@ -265,7 +265,7 @@ private fun VolumeSection(s: Satellite) {
                     buildJsonObject { put("level", level) },
                 )
             }.onSuccess { toast("${s.room_id} volume set to $level%") }
-                .onFailure { toast("volume failed: ${it.message}") }
+                .onFailure { toast(failureText("volume", it)) }
             dirty = false
         }
     }
@@ -369,7 +369,7 @@ private fun AnnounceSection(s: Satellite) {
                     toast("${s.room_id} accepted the request but didn't play — connection may be dead")
                 }
                 msg = ""
-            }.onFailure { toast("announce failed: ${it.message}") }
+            }.onFailure { toast(failureText("announce", it)) }
         }
     }
 
@@ -478,7 +478,7 @@ private fun DropInSection(s: Satellite) {
         scope.launch {
             runCatching { app.api.post(satPath(s.room_id, "/dropin/end")) }
                 .onSuccess { toast("hung up ${s.room_id}") }
-                .onFailure { toast("hang up failed: ${it.message}") }
+                .onFailure { toast(failureText("hang up", it)) }
         }
     }
 

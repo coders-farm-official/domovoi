@@ -19,7 +19,6 @@ import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.HouseholdLock
 import com.domovoi.app.net.encodePathSegment
-import com.domovoi.app.net.suggestedDeviceName
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.File
@@ -176,7 +175,7 @@ object CalendarShare {
             instances = reader::instances,
             put = calls::put,
             delete = calls::delete,
-            phoneName = { suggestedDeviceName() },
+            phoneName = { app.phoneName() },
             keys = app.prefs,
         )
     }

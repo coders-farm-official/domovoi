@@ -68,6 +68,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import com.domovoi.app.net.failureText
 
 /**
  * Satellites — per-room Pi grid + drill-in detail + broadcast composer.
@@ -343,7 +344,7 @@ private fun BroadcastComposer(onlineCount: Int) {
                         toast("broadcasted to ${delivered.size} room" + if (delivered.size == 1) "" else "s")
                 }
                 msg = ""
-            }.onFailure { toast("broadcast failed: ${it.message}") }
+            }.onFailure { toast(failureText("broadcast", it)) }
             sending = false
         }
     }

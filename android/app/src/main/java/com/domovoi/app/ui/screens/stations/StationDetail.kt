@@ -55,6 +55,7 @@ import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import com.domovoi.app.net.failureText
 
 /** Detail pane for a selected favorite — web StationDetail analog.
  *  [onPlayInRoom] is "play in a room" (StationRoomPlay.kt), null where it
@@ -249,7 +250,7 @@ private fun StreamUrlEditor(s: Station, refresh: () -> Unit) {
                 toast(if (v.isNotEmpty()) "stream URL saved" else "stream URL cleared")
                 editing = false
                 refresh()
-            }.onFailure { toast("save failed: ${it.message}") }
+            }.onFailure { toast(failureText("save", it)) }
         }
     }
 
@@ -266,7 +267,7 @@ private fun StreamUrlEditor(s: Station, refresh: () -> Unit) {
                 } else {
                     toast(res.message ?: "no simulcast found")
                 }
-            }.onFailure { toast("resolve failed: ${it.message}") }
+            }.onFailure { toast(failureText("resolve", it)) }
             resolving = false
         }
     }

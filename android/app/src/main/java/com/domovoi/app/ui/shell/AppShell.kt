@@ -280,7 +280,17 @@ fun AppShell() {
     // Out of reach: a cast to one of its rooms is let go on this phone
     // (PlayerController.serverOutOfReach), so the mini player stops saying
     // "casting" with controls that could reach nothing.
-    LaunchedEffect(unreachable) { if (unreachable) app.player.serverOutOfReach() }
+    LaunchedEffect(unreachable) {
+        if (unreachable) {
+            app.player.serverOutOfReach()
+            // Listening along is home-network only: its stream is a LAN address.
+            app.listenAlong.drop()
+        }
+    }
+    // Listening along's sentences (the house's own): a stop, an ending, a
+    // refused control from the notification.
+    LaunchedEffect(app.listenAlong) { app.listenAlong.notices.collect { toast(it) } }
+    LaunchedEffect(app.listenAlong) { app.listenNotices.collect { toast(it) } }
     // A song that won't play says so (most often one from home, away).
     val homeOutOfReach by rememberUpdatedState(unreachable || looking)
     LaunchedEffect(app.player) {

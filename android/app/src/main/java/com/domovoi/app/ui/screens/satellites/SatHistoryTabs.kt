@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Duration
+import com.domovoi.app.net.failureText
 
 /* ---- Sessions -------------------------------------------------------------- */
 
@@ -371,7 +372,7 @@ fun SatRecentlyPlayedTab(room: String) {
                 }
                 queued = queued + r.id
                 state.refresh()
-            }.onFailure { toast("add failed: ${it.message}") }
+            }.onFailure { toast(failureText("add", it)) }
         }
     }
 
@@ -525,7 +526,7 @@ fun SatTimersTab(room: String) {
                     toast("cancelled ${if (t.is_reminder) "reminder" else "timer"} #${t.id}")
                     state.refresh()
                 }
-                .onFailure { toast("cancel failed: ${it.message}") }
+                .onFailure { toast(failureText("cancel", it)) }
         }
     }
 

@@ -168,7 +168,7 @@ final class QueueAdderTests: XCTestCase {
 
         let said = await adder.song(.room("den"), track: song, next: false)
 
-        XCTAssertEqual(#"Couldn't add "Hey Jude": this room is not taking requests"#, said)
+        XCTAssertEqual("this room is not taking requests", said, "the house's sentence alone, no \"Couldn't add …:\"")
     }
 
     /// A genre row adds a shuffled 25 of its songs, and the room's count is

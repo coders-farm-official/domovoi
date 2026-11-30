@@ -168,6 +168,26 @@ SCENARIOS = {
         "return { acts: acts(), status: note() };",
         p={"target": {"kind": "room", "roomId": "kitchen"}},
         api={"POST /api/music/queue/kitchen/add": {"__error": {"status": 409, "message": "busy"}}}),
+    "casting_room_says_why": _scenario(
+        "h.render(); await typeAndFlush('blue'); await h.key(cls('mp-q-search'), 'Enter');"
+        "return { status: note() };",
+        p={"target": {"kind": "room", "roomId": "kitchen"}},
+        api={"POST /api/music/queue/kitchen/add": {"__error": {
+            "status": 409, "message": "409 Conflict: {...}",
+            "detail": {"detail": "The kitchen's queue is full."}}}}),
+    "casting_room_technical": _scenario(
+        "h.render(); await typeAndFlush('blue'); await h.key(cls('mp-q-search'), 'Enter');"
+        "return { status: note() };",
+        p={"target": {"kind": "room", "roomId": "kitchen"}},
+        api={"POST /api/music/queue/kitchen/add": {"__error": {
+            "status": 500, "message": "500 Internal Server Error: {...}",
+            "detail": {"detail": "MPD error: [50@0] {add} No such song"}}}}),
+    "genre_read_fails": _scenario(
+        "h.render(); await typeAndFlush('blue');"
+        "await h.click(byLabel(/^add Rock songs to the queue/));"
+        "return { status: note() };",
+        api={"GET /api/music/library?genre=rock&limit=200": {"__error": {
+            "status": 500, "message": "500 Internal Server Error: boom"}}}),
     "search_fails": _scenario(
         "h.render(); await typeAndFlush('blue'); return { opts: opts().length, status: note() };",
         api={"GET /api/music/library?q=blue&limit=8": {"__error": {"status": 500, "message": "boom"}}}),
@@ -334,7 +354,17 @@ def test_casting_adds_to_the_queue_shown_and_to_the_room(driven) -> None:
     assert c["playNext"] == 3           # play next is offered in a room too (where: next, P4)
     assert "Added in kitchen: Blue Monday" in c["status"]
     r = driven["casting_room_refuses"]
-    assert "kitchen didn't take it" in r["status"]
+    assert r["status"] == 'Added "Blue Monday" here, but kitchen didn\'t take it. Try again.'
+    # The house's plain sentence is said; a technical one never is.
+    assert driven["casting_room_says_why"]["status"] == (
+        'Added "Blue Monday" here, but kitchen didn\'t take it: The kitchen\'s queue is full.')
+    assert driven["casting_room_technical"]["status"] == (
+        'Added "Blue Monday" here, but kitchen didn\'t take it: '
+        "The house couldn't play it there. Try again.")
+
+
+def test_a_failed_add_never_shows_a_status_or_body(driven) -> None:
+    assert driven["genre_read_fails"]["status"] == "Couldn't add Rock songs. Try again."
 
 
 def test_failures_are_said_but_a_refused_sign_in_adds_no_error(driven) -> None:

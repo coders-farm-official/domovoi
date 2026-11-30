@@ -59,6 +59,12 @@ import java.util.concurrent.TimeUnit
 class AppContainer(context: Context) {
     val prefs = Prefs(context)
 
+    private val settingsContext: Context = context.applicationContext
+
+    /** This phone's name as sent to the house: the one its owner set on the
+     *  phone, never its model (net/DeviceRegistry.kt [com.domovoi.app.net.listenerName]). */
+    fun phoneName(): String = com.domovoi.app.net.phoneName(settingsContext)
+
     /** The networks the phone is on, as one fingerprint every identity
      *  verdict is keyed to (net/NetworkWatch.kt). Registered with
      *  ConnectivityManager by DomovoiApplication. A change also cancels
@@ -202,6 +208,34 @@ class AppContainer(context: Context) {
      *  composable (e.g. the video position save on player dispose). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    /** Listening along (1.5.0, listenalong/ListenAlong.kt): this phone
+     *  playing a room's music itself. Its stream has an ExoPlayer of its
+     *  own; the phone's player and queue stay as they are underneath. */
+    val listenEngine = com.domovoi.app.listenalong.ExoListenEngine(context, api.http)
+    val listenAlong = com.domovoi.app.listenalong.ListenAlong(
+        api = com.domovoi.app.listenalong.HttpListenAlongApi(api),
+        deviceId = { prefs.deviceId },
+        scope = scope,
+        engine = listenEngine,
+        host = object : com.domovoi.app.listenalong.ListenAlong.Host {
+            override fun handOver() = player.handOverForListening()
+        },
+    )
+
+    /** The media session's player while listening along (PlaybackService). */
+    val listenAlongPlayer: com.domovoi.app.listenalong.ListenAlongPlayer by lazy {
+        com.domovoi.app.listenalong.ListenAlongPlayer(
+            listenEngine.player, listenAlong,
+            send = { action -> scope.launch { listenAlong.control(action)?.let { listenNotices.tryEmit(it) } } },
+            onLeave = { listenAlong.leave() },
+        ).also { p ->
+            scope.launch { listenAlong.state.collect { p.refresh() } }
+        }
+    }
+
+    /** A control sent from the notification that the house refused. */
+    val listenNotices = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+
     /** The saved books as every screen shows them, re-read whenever
      *  [books] changes (audiobooks/SavedShelf.kt). */
     val savedShelf = SavedShelf(books, scope)
@@ -236,6 +270,17 @@ class AppContainer(context: Context) {
             combine(prefs.serverUrl, prefs.identityPins) { url, pins ->
                 ServerScope.of(url, IdentityGate.pinKey(url)?.let { pins[it] })
             }.distinctUntilChanged().collect { player.serverChanged(it) }
+        }
+        // Listening along: the phone never plays its own music (or casts)
+        // while listening, so its own starting leaves; and the stream
+        // belongs to the house it came from, so another server ends it here.
+        scope.launch { player.isPlaying.collect { if (it) listenAlong.ownPlaybackStarted() } }
+        scope.launch { player.target.collect { if (it is com.domovoi.app.player.PlayTarget.Room) listenAlong.ownPlaybackStarted() } }
+        scope.launch {
+            prefs.serverUrl.collect { url ->
+                val pinned = (listenAlong.api as? com.domovoi.app.listenalong.HttpListenAlongApi)?.pinned
+                if (pinned != null && pinned != url) listenAlong.drop()
+            }
         }
         // Calendar sharing's jobs follow the active, paired server
         // (calendarshare/CalendarShareWork.kt): matched to it at start, and

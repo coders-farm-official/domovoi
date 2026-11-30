@@ -10,6 +10,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import com.domovoi.app.net.playFailedText
+import com.domovoi.app.net.houseErrorText
 
 /**
  * Playing a station, without favoriting it (web stations.jsx `playStation`).
@@ -87,7 +89,7 @@ internal fun rememberStationPlayer(onPlayed: () -> Unit = {}): (Station) -> Unit
                     toast("playing ${row.name}")
                     onPlayed()
                 },
-                onFailure = { toast("play failed: ${it.message}") },
+                onFailure = { toast(houseErrorText(it, playFailedText())) },
             )
         }
     }

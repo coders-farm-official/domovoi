@@ -123,7 +123,7 @@ public extension MusicModel {
                         : MusicStrings.removedFromLibrary(label)
                 )
             } catch let trouble {
-                self?.setToast(MusicStrings.deleteFailed(trouble.message))
+                self?.setToast(houseFailure(trouble, MusicStrings.deleteFailed))
             }
         }
     }

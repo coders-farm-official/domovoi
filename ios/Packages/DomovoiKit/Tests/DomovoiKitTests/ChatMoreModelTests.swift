@@ -358,7 +358,7 @@ final class ChatMoreModelTests: XCTestCase {
         XCTAssertTrue(model.setInternetAllowed(false))
         await settleUntil({ model.toast != nil }, "the refusal")
         XCTAssertTrue(model.internetAllowed, "a refused write leaves the flag as it was")
-        XCTAssertTrue(model.toast?.contains(ChatMoreStrings.verbChangeIt) ?? false, model.toast ?? "nothing")
+        XCTAssertEqual("nope", model.toast, "the house's sentence alone (core-0090)")
     }
 
     // MARK: - the lookup card

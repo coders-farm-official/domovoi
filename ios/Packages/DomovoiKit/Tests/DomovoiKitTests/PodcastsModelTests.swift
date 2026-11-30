@@ -731,8 +731,7 @@ final class PodcastsModelTests: XCTestCase {
         // the server's own JSON after the status — the shape every other
         // failure assertion in this suite checks by prefix.
         let said = model.toast ?? ""
-        XCTAssertTrue(said.hasPrefix("Poll failed: 502"), "got \(said)")
-        XCTAssertTrue(said.contains("poll failed: feed timed out"), "got \(said)")
+        XCTAssertEqual("poll failed: feed timed out", said, "the house's sentence alone (core-0090)")
         await nothingHappens()
         XCTAssertEqual(
             before, queries(to: "/api/podcasts/subscriptions").count,
@@ -786,7 +785,7 @@ final class PodcastsModelTests: XCTestCase {
 
         XCTAssertTrue(model.subscribeSheetOpen, "the person has to be able to correct the URL")
         let why = model.subscribeError ?? ""
-        XCTAssertTrue(why.hasPrefix("Subscribe failed: 400"), "got \(why)")
+        XCTAssertFalse(why.contains("400"), "never the status (core-0090): \(why)")
         XCTAssertTrue(
             why.contains("refusing this feed URL"), "got \(why)"
         )
@@ -925,7 +924,7 @@ final class PodcastsModelTests: XCTestCase {
         await settleUntil { !model.discovering }
 
         let refusal = model.discoveryError ?? ""
-        XCTAssertTrue(refusal.hasPrefix("Discovery failed: 409"), "got \(refusal)")
+        XCTAssertFalse(refusal.contains("409"), "never the status (core-0090): \(refusal)")
         XCTAssertTrue(
             refusal.contains("internet access is turned off"), "got \(refusal)"
         )
@@ -1014,7 +1013,7 @@ final class PodcastsModelTests: XCTestCase {
         await settleUntil { model.unsubscribeError != nil }
 
         XCTAssertTrue(
-            model.unsubscribeError?.hasPrefix("failed: 404") == true,
+            model.unsubscribeError == "subscription 1 not found",
             "Android's own wording for this one write; got \(model.unsubscribeError ?? "nothing")"
         )
         XCTAssertTrue(model.unsubscribeError?.contains("subscription 1 not found") == true)

@@ -5475,6 +5475,40 @@ const QueueSectionHead = ({ children, className = '' }) => (
   <div className={`q-sec${className ? ` ${className}` : ''}`}>{children}</div>
 );
 
+/* ── A failed add to a queue, in words a person can read (1.5.0) ────────
+ * The house's own sentence (`{detail: "…"}`, `{detail: {code, message}}`,
+ * `{detail: {error: {message}}}`) is said alone, with no "Couldn't add X:"
+ * in front of it. One that reads like a program's error rather than a
+ * sentence (an "error:" anywhere, MPD, errno, a traceback, an exception
+ * name such as KeyError) is "The house couldn't play it there. Try again."
+ * instead: the same rule and sentence as both phone apps (Android
+ * plainHouseDetail, iPhone roomPlayErrorText). No sentence from the house
+ * at all (the request never got there, or a bare status): "Couldn't add X.
+ * Try again.", never a status or a body. */
+const HOUSE_PLAY_FALLBACK = "The house couldn't play it there. Try again.";
+const houseLooksTechnical = (text) => /error\s*:/i.test(text)
+  || /\bmpd\b|\berrno\b|traceback/i.test(text)
+  // Case-sensitive: "KeyError", not the plain word "error".
+  || /\b[A-Za-z_][A-Za-z0-9_.$]*(?:Error|Exception)\b/.test(text);
+const houseSentence = (e) => {
+  const nested = e && e.detail && e.detail.detail;
+  const said = (typeof nested === 'string' && nested)
+    || (nested && typeof nested === 'object' && typeof nested.message === 'string' && nested.message)
+    || (nested && typeof nested === 'object' && nested.error && typeof nested.error.message === 'string'
+        && nested.error.message)
+    || '';
+  return said.trim() || null;
+};
+const plainHouseDetail = (text) => {
+  const said = String(text || '').trim();
+  return !said || houseLooksTechnical(said) ? HOUSE_PLAY_FALLBACK : said;
+};
+const queueAddErrorText = (e, name, where = null) => {
+  const said = houseSentence(e);
+  if (said) return plainHouseDetail(said);
+  return `Couldn't add ${name}${where ? ` to ${where}` : ''}. Try again.`;
+};
+
 /* ── "play next" / "add to queue" on a song row (P5) ────────────────────
  * One menu for every library song row: Library and search, an artist's,
  * album's or genre's songs, a playlist's songs, a room's Recently played.
@@ -5541,7 +5575,7 @@ const SongRowMenu = ({ track, tracks = null, room = null, fire = null, label = n
       if (typeof playerAddTracks === 'function') say(await playerAddTracks(p, list, next, name));
     } catch (e) {
       if (typeof isAuthFailure === 'function' && isAuthFailure(e)) return;
-      say(`Couldn't add ${name}${where ? ` to ${where}` : ''}: ${apiErrorText(e)}`);
+      say(queueAddErrorText(e, name, where));
     }
   };
   const items = [

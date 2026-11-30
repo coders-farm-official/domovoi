@@ -191,7 +191,7 @@ final class ChatErrorsTests: XCTestCase {
             sendRefusedFallback(409),
             sendFailureLine(status: 409, refusal: nil, body: #"{"detail":"   "}"#)
         )
-        XCTAssertTrue(sendRefusedFallback(503).contains("503"), "and it still says which")
+        XCTAssertFalse(sendRefusedFallback(503).contains("503"), "never the status (core-0090)")
     }
 
     /// A transport failure is not a refusal: it goes through

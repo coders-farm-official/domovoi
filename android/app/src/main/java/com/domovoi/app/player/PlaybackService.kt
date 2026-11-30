@@ -20,6 +20,7 @@ import com.domovoi.app.DomovoiApplication
 import com.domovoi.app.MainActivity
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.launch
 
 /**
  * Foreground media service: exposes the shared player through a
@@ -60,6 +61,41 @@ class PlaybackService : MediaSessionService() {
         addSession(session!!)
         player.addListener(buttonsFollowTheItem)
         showButtons()
+        followListenAlong()
+    }
+
+    // ---- listening along ------------------------------------------------------
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
+    /**
+     * While the phone listens along (listenalong/ListenAlong.kt) the session
+     * holds the listen-along player instead: the notification and the lock
+     * screen show the room's music with the bar's controls, and the stream
+     * plays on in the background. The phone's own player comes back when
+     * listening ends.
+     */
+    private fun followListenAlong() {
+        val container = (application as DomovoiApplication).container
+        val listen = container.listenAlong
+        serviceScope.launch {
+            listen.state.collect { st ->
+                val s = session ?: return@collect
+                val want: Player = if (st is com.domovoi.app.listenalong.ListenState.On) container.listenAlongPlayer else container.player.sessionPlayer
+                if (s.player !== want) {
+                    s.player.removeListener(buttonsFollowTheItem)
+                    s.player = want
+                    if (want === container.player.sessionPlayer) {
+                        want.addListener(buttonsFollowTheItem)
+                        shownButtons = null
+                        showButtons()
+                    } else {
+                        shownButtons = emptyList()
+                        s.setMediaButtonPreferences(emptyList())
+                    }
+                }
+                (want as? com.domovoi.app.listenalong.ListenAlongPlayer)?.refresh()
+            }
+        }
     }
 
     // ---- the kind's own buttons ---------------------------------------------
@@ -129,12 +165,14 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away stops playback and dismisses the media
         // notification. clearQueue() also flushes the podcast/audiobook
-        // resume position before tearing down.
+        // resume position before tearing down. Listening along leaves.
+        (application as DomovoiApplication).container.listenAlong.leave()
         (application as DomovoiApplication).container.player.clearQueue()
         stopSelf()
     }
 
     override fun onDestroy() {
+        serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         session?.player?.removeListener(buttonsFollowTheItem)
         session?.release()
         session = null

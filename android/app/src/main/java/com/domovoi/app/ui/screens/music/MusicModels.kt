@@ -33,6 +33,11 @@ data class NowPlayingRoom(
     /** The shared queue the room hears (V060); null outside a group. The
      *  stop button names it ([groupStopLabel]). */
     val group: NowPlayingGroup? = null,
+    /** The room's live stream (its player's, or its shared queue's host's):
+     *  what a phone listening along plays (1.5.0). */
+    @SerialName("stream_url") val streamUrl: String? = null,
+    /** The phones listening along to it, named to the household only. */
+    val listeners: List<com.domovoi.app.listenalong.ListenerRow> = emptyList(),
 )
 
 @Serializable

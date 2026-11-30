@@ -670,8 +670,9 @@ final class RoomsModelTests: XCTestCase {
         model.announce(to: model.rooms[0])
         await settleUntil({ model.toast != nil }, "the failure")
         let said = model.takeToast() ?? ""
-        XCTAssertTrue(said.hasPrefix("announce failed: "), said)
+        // The house's sentence alone (core-0090).
         XCTAssertTrue(said.contains("that room is not connected"), said)
+        XCTAssertFalse(said.contains("503"), said)
         XCTAssertNil(model.reads(for: "kitchen").busy, "and the control is offered again")
         XCTAssertEqual("hello", model.reads(for: "kitchen").announceDraft, "the words are not thrown away")
     }
@@ -775,7 +776,9 @@ final class RoomsModelTests: XCTestCase {
         await loaded(model)
         model.volumeNudged(model.rooms[0], by: -5)
         await settleUntil({ model.toast != nil }, "the failure")
-        XCTAssertTrue((model.takeToast() ?? "").hasPrefix("volume failed: "))
+        let said = model.takeToast() ?? ""
+        XCTAssertFalse(said.isEmpty)
+        XCTAssertFalse(said.contains("500"), "never the status (core-0090): \(said)")
         XCTAssertFalse(
             model.reads(for: "kitchen").volumeDirty,
             "a drag that failed must not leave the slider on a level the room never took"
@@ -803,9 +806,9 @@ final class RoomsModelTests: XCTestCase {
         model.setTimerScope(kitchen, on: false)
         XCTAssertFalse(reads.timerScopeOn(kitchen))
         await settleUntil({ model.toast != nil }, "the refused PUT")
-        XCTAssertTrue(
-            (model.takeToast() ?? "").hasPrefix("change timer announcements failed: "),
-            "and it says what the house said"
+        XCTAssertFalse(
+            (model.takeToast() ?? "").contains("403"),
+            "and it says what the house said, never the status"
         )
         XCTAssertTrue(reads.timerScopeOn(kitchen), "rolled back to the position it was in")
     }

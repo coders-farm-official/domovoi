@@ -1036,7 +1036,7 @@ final class AudiobooksModelTests: XCTestCase {
         model.reindex()
         await settleUntil({ model.toast != nil }, "the toast")
 
-        XCTAssertEqual(true, model.toast?.contains("Reindex"))
+        XCTAssertEqual("reindex failed: no folder", model.toast, "the house's sentence alone (core-0090)")
         XCTAssertFalse(model.reindexing)
     }
 

@@ -306,7 +306,7 @@ final class PhoneUploadRulesTests: XCTestCase {
         let body = "{\"detail\":[{\"loc\":[\"body\",\"device_id\"],\"msg\":\"too short\"}]}"
         XCTAssertNil(phoneServerDetail(body))
         let error = DomovoiError.httpError(ApiFailure(status: 422, message: "422: \(body)", body: body))
-        XCTAssertEqual(phoneUploadFailureText("a.mp3", error), "upload failed: 422: \(body)")
+        XCTAssertEqual(phoneUploadFailureText("a.mp3", error), "upload failed. Try again.", "a 422's list is never shown (core-0090)")
     }
 
     func testAnErrorWithADetailIsAFailureAndNotARefusal() {

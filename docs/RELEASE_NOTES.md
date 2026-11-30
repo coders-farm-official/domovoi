@@ -4,6 +4,21 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — Listen along: the phone's own name and the house's own stream
+
+- **What changed.** A phone listening along is named for its person when
+  it is linked to one ("This is me"): "Sam's phone", or "Sam's browser"
+  for a browser; else the device's own name, else "A phone". The
+  listen-along `stream_url` is always on the address the phone dialed,
+  whatever `MPD_HTTP_BASE` says: the apps now play only a stream on the
+  host of the house they paired with and refuse any other. A failed add to
+  a queue on the dashboard says the house's sentence alone, with no
+  "Couldn't add X:" in front; a technical-looking one (an "error:", MPD,
+  an exception name) reads "The house couldn't play it there. Try again.",
+  as in both phone apps, and none at all "Couldn't add X. Try again.".
+- **What to know.** `MPD_HTTP_BASE` (a host name too) still decides what a
+  room's satellite is given; it no longer changes what a phone is given.
+
 ## 1.5.0 (unreleased) — Away chat's setup is signed, and every setup is shown to admins
 
 - **What changed.** `POST /api/away/enroll` answers with `signed`: the

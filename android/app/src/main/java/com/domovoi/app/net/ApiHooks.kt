@@ -21,8 +21,13 @@ import kotlinx.coroutines.CancellationException
 class ApiState<T>(
     val data: T?,
     val loading: Boolean,
+    /** What went wrong, in words for the screen: the house's own sentence
+     *  for a refused call (core-0090, [houseErrorText]), never its status or
+     *  body. */
     val error: String?,
     val refresh: () -> Unit,
+    /** The HTTP status of the failed read, for code that decides by it. */
+    val status: Int? = null,
 )
 
 @Composable
@@ -35,6 +40,7 @@ fun <T> rememberApi(
     var data by remember { mutableStateOf<T?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<Int?>(null) }
     var tick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(app.prefs.serverUrl.value, tick, *keys) {
@@ -42,10 +48,12 @@ fun <T> rememberApi(
         try {
             data = fetch(app)
             error = null
+            status = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "request failed"
+            error = loadErrorText(e)
+            status = (e as? ApiException)?.status
         }
         loading = false
     }
@@ -58,7 +66,7 @@ fun <T> rememberApi(
         }
     }
 
-    return ApiState(data, loading, error) { tick++ }
+    return ApiState(data, loading, error, { tick++ }, status)
 }
 
 /** Subscribe to WS events without refetching — the useStateEvents analog. */
@@ -71,3 +79,8 @@ fun OnStateEvents(eventTypes: Set<String>, onEvent: (WsEvent) -> Unit) {
         }
     }
 }
+
+/** A failed read in words: the house's sentence for a refusal, else a plain
+ *  line; a transport failure keeps its own message. */
+internal fun loadErrorText(e: Throwable): String =
+    if (e is ApiException) houseErrorText(e, "Couldn't load this. Try again.") else e.message ?: "request failed"

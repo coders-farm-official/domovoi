@@ -2,6 +2,7 @@ package com.domovoi.app.ui.screens.music
 
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.houseErrorText
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.decode
 import kotlinx.serialization.json.JsonArray
@@ -123,20 +124,11 @@ internal class RoomQueueApi(
 }
 
 /**
- * The server's reason in words (the web's apiErrorText): `detail` from the
- * error body when it is a sentence, `detail.error.message` for a coded one,
- * else the message.
+ * The server's reason in words (the web's apiErrorText): the house's own
+ * sentence ([houseDetail]: `detail`, or `detail.error.message` for a coded
+ * one), else a plain line — never the status or the raw body (core-0090).
  */
 internal fun apiErrorText(e: Throwable): String {
-    if (e is ApiException && e.body.isNotBlank()) {
-        val detail = runCatching { DomovoiJson.parseToJsonElement(e.body).jsonObject["detail"] }.getOrNull()
-        when {
-            detail is JsonPrimitive && detail.isString -> return detail.content
-            detail is JsonObject -> {
-                val coded = (detail["error"] as? JsonObject)?.get("message") as? JsonPrimitive
-                return if (coded != null && coded.isString) coded.content else detail.toString()
-            }
-        }
-    }
+    if (e is ApiException) return houseErrorText(e, "That didn't work. Try again.")
     return e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
 }

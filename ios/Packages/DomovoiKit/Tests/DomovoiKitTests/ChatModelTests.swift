@@ -1323,8 +1323,8 @@ final class ChatModelTests: XCTestCase {
         model.open(thread: 7, title: "lentil soup")
         await settleUntil({ model.toast != nil }, "the failed read")
         XCTAssertTrue(
-            model.toast?.hasPrefix("open chat failed") == true,
-            "the verb is the read's: \(model.toast ?? "nil")"
+            model.toast == "the thread is being rebuilt",
+            "the house's sentence alone (core-0090): \(model.toast ?? "nil")"
         )
         XCTAssertFalse(
             model.toast?.hasPrefix("send failed") == true,

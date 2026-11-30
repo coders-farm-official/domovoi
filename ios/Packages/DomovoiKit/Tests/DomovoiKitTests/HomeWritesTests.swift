@@ -123,13 +123,13 @@ final class HomeWritesTests: XCTestCase {
         )
         let refused = DomovoiError.httpError(ApiFailure(status: 500, message: "500: boom"))
         XCTAssertEqual(
-            "stopped 2 of 3 rooms · stop failed: 500: boom",
+            "stopped 2 of 3 rooms · stop failed. Try again.",
             stopAllToast(total: 3, outcome: StopOutcome(stopped: ["a", "b"], failed: [("c", refused)]))
         )
         // Everything failed: the server's own words, because "stopped 0 of 3"
         // is a sentence about success.
         XCTAssertEqual(
-            "stop failed: 500: boom",
+            "stop failed. Try again.",
             stopAllToast(total: 1, outcome: StopOutcome(failed: [("c", refused)]))
         )
     }
@@ -157,7 +157,7 @@ final class HomeWritesTests: XCTestCase {
         StubURLProtocol.dispatch { _ in .json(#"{"detail":"boom"}"#, status: 500) }
         let outcome = await HomeApi.cancelTimer(client(), timer: HomeTimer(id: 42), shared: false)
         guard case .failed(let toast) = outcome else { return XCTFail("a 500 is a failure, not a 'gone'") }
-        XCTAssertTrue(toast.hasPrefix("cancel failed: "), toast)
+        XCTAssertEqual("boom", toast, "the house's sentence alone (core-0090)")
     }
 
     /// A shared screen's cancel toast names no reminder's words.

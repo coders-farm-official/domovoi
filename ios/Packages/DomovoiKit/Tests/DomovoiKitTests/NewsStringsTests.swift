@@ -219,7 +219,7 @@ final class NewsStringsTests: XCTestCase {
     /// `failureText` is shared, so this is the whole toast and not a verb.
     func testAFailedWriteReadsTheSameSentenceAsAndroids() {
         XCTAssertEqual(
-            "add feed failed: 409: the internet is off",
+            "add feed failed. Try again.",
             failureText(
                 NewsStrings.verbAddFeed,
                 .refused(ApiFailure(status: 409, message: "409: the internet is off"))

@@ -250,7 +250,7 @@ public final class MusicAddToPlaylistModel {
                     self.settled()
                     return
                 }
-                self.say(MusicMoreStrings.addToPlaylistFailed(trouble.message), failed: true)
+                self.say(houseFailure(trouble, MusicMoreStrings.addToPlaylistFailed), failed: true)
                 // The memberships this phone showed were wrong about something;
                 // re-read rather than leaving a tick on a row the server
                 // refused.
@@ -303,7 +303,7 @@ public final class MusicAddToPlaylistModel {
                 self.say(MusicMoreStrings.createdAndAdded(wanted, title: label))
                 self.settled()
             } catch let trouble {
-                self?.say(MusicMoreStrings.createFailed(trouble.message), failed: true)
+                self?.say(houseFailure(trouble, MusicMoreStrings.createFailed), failed: true)
             }
         }
         return true

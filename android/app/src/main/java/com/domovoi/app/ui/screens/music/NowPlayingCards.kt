@@ -69,6 +69,8 @@ internal fun NowPlayingStrip(
     onFavorite: (String) -> Unit,
     /** The room's queue button ([RoomQueueSheet]); null: none. */
     onOpenQueue: ((String) -> Unit)? = null,
+    /** Listen along's row under a playing room ([ListenAlongRow]); null: none. */
+    listenAlong: (@Composable (NowPlayingRoom) -> Unit)? = null,
 ) {
     if (nowPlaying.isEmpty()) {
         DomovoiCard(Modifier.fillMaxWidth()) {
@@ -90,7 +92,7 @@ internal fun NowPlayingStrip(
                     NPCard(
                         np, tick, Modifier.weight(1f),
                         onPlayRandom = onPlayRandom, transport = transport, onFavorite = onFavorite,
-                        onOpenQueue = onOpenQueue,
+                        onOpenQueue = onOpenQueue, listenAlong = listenAlong,
                     )
                 }
                 repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
@@ -108,6 +110,7 @@ private fun NPCard(
     transport: RoomTransport,
     onFavorite: (String) -> Unit,
     onOpenQueue: ((String) -> Unit)?,
+    listenAlong: (@Composable (NowPlayingRoom) -> Unit)?,
 ) {
     val context = LocalContext.current
     val playing = np.state == "play" && np.song != null
@@ -204,6 +207,8 @@ private fun NPCard(
                     tint = if (np.favorited) Domovoi.colors.brand else Domovoi.colors.fgMuted,
                 ) { onFavorite(np.roomId) }
             }
+            // Listen along (1.5.0): who listens along, and this phone's Join.
+            listenAlong?.invoke(np)
         } else {
             Text(
                 "nothing playing in ${np.roomId}",

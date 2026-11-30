@@ -94,7 +94,7 @@ class HomeApiTest {
         server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
         val failed = HomeApi.cancelTimer(api, pasta, false)
         assertTrue(failed is CancelOutcome.Failed)
-        assertTrue(failed.toast, failed.toast.startsWith("cancel failed: 500"))
+        assertTrue(failed.toast, failed.toast.startsWith("cancel failed") && "500" !in failed.toast)
 
         // A reminder's words stay off the toast on a shared screen, and off
         // it anywhere: a reminder is "reminder".
@@ -126,7 +126,8 @@ class HomeApiTest {
         val paths = (1..3).map { server.takeRequest().path }.toSet()
         assertEquals(setOf("/api/music/stop/kitchen", "/api/music/stop/garage", "/api/music/stop/office"), paths)
         assertEquals(
-            """stopped 2 of 3 rooms · stop failed: 502 Bad Gateway: {"detail":"mpd unreachable"}""",
+            // core-0090: the house's sentence alone.
+            "stopped 2 of 3 rooms · mpd unreachable",
             stopAllToast(3, out),
         )
         assertEquals("stopped 2 rooms", stopAllToast(2, StopOutcome(listOf("a", "b"), emptyList())))

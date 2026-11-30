@@ -61,6 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Duration
+import com.domovoi.app.net.failureText
 
 // ---------------------------------------------------------------------------
 // Memory tab — memories (pending / active / rejected), favorites, prefs.
@@ -97,7 +98,7 @@ internal fun MemoryTab(person: Person, detail: PersonDetailData) {
                 newBody = ""
                 toast("saved memory")
                 detail.refresh()
-            }.onFailure { toast("save failed: ${it.message}") }
+            }.onFailure { toast(failureText("save", it)) }
         }
     }
 
@@ -111,7 +112,7 @@ internal fun MemoryTab(person: Person, detail: PersonDetailData) {
             }.onSuccess {
                 toast(if (status == "active") "approved" else "rejected")
                 detail.refresh()
-            }.onFailure { toast("patch failed: ${it.message}") }
+            }.onFailure { toast(failureText("patch", it)) }
         }
     }
 
@@ -119,7 +120,7 @@ internal fun MemoryTab(person: Person, detail: PersonDetailData) {
         scope.launch {
             runCatching { app.api.delete("/api/people/${person.id}/memories/${m.id}") }
                 .onSuccess { toast("deleted"); detail.refresh() }
-                .onFailure { toast("delete failed: ${it.message}") }
+                .onFailure { toast(failureText("delete", it)) }
         }
     }
 
@@ -138,7 +139,7 @@ internal fun MemoryTab(person: Person, detail: PersonDetailData) {
                 newFavValue = ""
                 toast("saved favorite")
                 detail.refresh()
-            }.onFailure { toast("save failed: ${it.message}") }
+            }.onFailure { toast(failureText("save", it)) }
         }
     }
 
@@ -146,7 +147,7 @@ internal fun MemoryTab(person: Person, detail: PersonDetailData) {
         scope.launch {
             runCatching { app.api.delete("/api/people/${person.id}/favorites/${f.id}") }
                 .onSuccess { toast("deleted"); detail.refresh() }
-                .onFailure { toast("delete failed: ${it.message}") }
+                .onFailure { toast(failureText("delete", it)) }
         }
     }
 

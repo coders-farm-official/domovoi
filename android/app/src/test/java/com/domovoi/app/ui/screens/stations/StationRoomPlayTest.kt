@@ -144,7 +144,9 @@ class StationRoomPlayTest {
 
     @Test fun otherFailuresUseTheUsualText() {
         assertEquals("play failed (offline?)", roomPlayFailureText(IOException("reset")))
-        assertTrue(roomPlayFailureText(err(500, "oops")).startsWith("play failed: "))
+        // core-0091: no detail, a plain line naming the room; never "500 …".
+        assertEquals("Couldn't play that in garage.", roomPlayFailureText(err(500, "oops"), "garage"))
+        assertEquals("Couldn't play that here. Try again.", roomPlayFailureText(err(500, "oops")))
     }
 
     // -- The 404 backstop ------------------------------------------------

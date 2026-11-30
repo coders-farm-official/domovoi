@@ -56,7 +56,7 @@ JOIN_FIELDS = {"room_id", "host_room", "stream_url", "state", "group", "listener
 
 def _stream(room: str) -> str:
     """The stream a phone that dialed DIALED is handed for ``room``'s player."""
-    return lan_address.stream_url_for_peer(mpd_module.own_stream_url_for(room), DIALED)
+    return lan_address.stream_url_for_phone(mpd_module.own_stream_url_for(room), DIALED)
 
 
 @pytest.fixture
@@ -127,8 +127,42 @@ async def test_the_stream_is_on_the_address_the_phone_dialed(core, house) -> Non
     await _playing(house, "garage")
     r = await core.post(JOIN, json={"room_id": "garage", "device_id": PHONE},
                         headers={"X-Forwarded-Host": "192.168.1.30:6369"})
-    assert r.json()["stream_url"] == lan_address.stream_url_for_peer(
-        mpd_module.own_stream_url_for("garage"), "192.168.1.30")
+    assert r.json()["stream_url"] == "http://192.168.1.30:8051"
+
+
+@pytest.mark.parametrize("base", ["http://192.168.1.99", "http://music.example.net",
+                                  "http://music.example.net:9000", "auto"])
+async def test_mpd_http_base_never_changes_what_a_phone_is_given(core, house, monkeypatch,
+                                                                base) -> None:
+    """The apps play only a stream on the paired house's host (R7-APP-2), so
+    the join and every heartbeat build it on the address the phone dialed,
+    whatever MPD_HTTP_BASE says: another address, a host name (which a
+    satellite's stream keeps, stream_url_for_peer) or auto."""
+    monkeypatch.setattr(lan_address.settings, "mpd_http_base", base)
+    await _playing(house, "garage")
+    assert (await _join(core, "garage"))["stream_url"] == "http://192.168.1.20:8051"
+    assert (await _beat(core))["stream_url"] == "http://192.168.1.20:8051"
+    r = await core.post(BEAT, json={"device_id": PHONE},
+                        headers={"X-Forwarded-Host": "192.168.1.30:6369"})
+    assert r.json()["stream_url"] == "http://192.168.1.30:8051"
+
+
+def test_stream_url_for_phone() -> None:
+    phone = lan_address.stream_url_for_phone
+    assert phone("http://music.example.net:8051", "192.168.1.20") == "http://192.168.1.20:8051"
+    assert phone("http://192.168.1.99:8052", "domovoi.local") == "http://domovoi.local:8052"
+    assert phone("http://192.168.1.99:8052", "[fe80::1]") == "http://[fe80::1]:8052"
+    assert phone("https://192.168.1.99:8052", "192.168.1.20") == "http://192.168.1.20:8052"
+    # A base written with its own port: the room's port is the last one.
+    assert phone("http://music.example.net:9000:8051", "192.168.1.20") == "http://192.168.1.20:8051"
+    assert phone("http://[fe80::5]", "192.168.1.20") is None
+    assert phone("http://192.168.1.99:99999", "192.168.1.20") is None
+    # No stream, no dialed address, or no port (not a room stream): none.
+    assert phone(None, "192.168.1.20") is None
+    assert phone("http://192.168.1.99:8051", None) is None
+    assert phone("http://192.168.1.99:8051", " ") is None
+    assert phone("http://192.168.1.99", "192.168.1.20") is None
+    assert phone("http://192.168.1.99:notaport", "192.168.1.20") is None
 
 
 async def test_join_refusals_carry_a_code_and_a_sentence(core, house) -> None:
@@ -487,10 +521,7 @@ async def test_an_ipv6_dialed_address_is_read_whole(core, house, forwarded) -> N
     await _playing(house, "garage")
     r = await core.post(JOIN, json={"room_id": "garage", "device_id": PHONE},
                         headers={"X-Forwarded-Host": forwarded})
-    expected = lan_address.stream_url_for_peer(mpd_module.own_stream_url_for("garage"), "fe80::1")
-    assert r.json()["stream_url"] == expected
-    if lan_address.is_auto(lan_address.settings.mpd_http_base):
-        assert expected == "http://[fe80::1]:8051"
+    assert r.json()["stream_url"] == "http://[fe80::1]:8051"
 
 
 async def test_the_web_sends_an_ipv6_dialed_address_bracketed(monkeypatch) -> None:
@@ -601,6 +632,56 @@ async def test_listeners_survive_a_restart_and_the_web_reads_them(core, house, d
     music_listeners.reset()
     await music_listeners.load()
     assert music_listeners._listeners == {}
+
+
+def test_a_listener_is_named_for_its_person_else_its_device() -> None:
+    name = music_listeners.listener_name
+    assert name("Pixel", "Sam", "android") == "Sam's phone"
+    assert name("Kitchen tablet", "  Sam  Lee ", "ios") == "Sam Lee's phone"
+    assert name(None, "Sam", None) == "Sam's phone"
+    assert name("Firefox on Linux", "Sam", "browser") == "Sam's browser"
+    assert name("Firefox on Linux", "Sam", " Browser ") == "Sam's browser"
+    # No person: the device's own name, else the default.
+    assert name("Den  phone", None, "android") == "Den phone"
+    assert name("Den phone", "  ", "android") == "Den phone"
+    assert name("", None, "android") == "A phone"
+    assert name(None) == "A phone"
+
+
+@requires_db
+async def test_a_phone_linked_to_a_person_listens_as_their_phone(core, house, db_session) -> None:
+    """devices.owner_person_id ("This is me") names the listener for its
+    person, on the join's answer, after a restart and on the web's cards."""
+    from sqlalchemy import text as sql
+
+    from domovoi.db.session import session_scope
+    from web.backend.api import music_groups as web_groups
+
+    music_groups.PERSIST = True
+    music_listeners.PERSIST = True
+    async with session_scope() as s:
+        sam = (await s.execute(sql("INSERT INTO people (name) VALUES ('Sam') RETURNING id"))).scalar()
+        await s.execute(sql("INSERT INTO devices (device_id, name, platform, owner_person_id) "
+                            "VALUES (:d, 'SM-X123', 'android', :p), "
+                            "('browser-sam', 'Firefox', 'browser', :p), "
+                            "(:d2, 'Den phone', 'android', NULL)"),
+                        {"d": PHONE, "d2": PHONE_2, "p": sam})
+    await _playing(house, "garage")
+    await _join(core, "garage")
+    await _join(core, "garage", PHONE_2)
+    body = await _join(core, "garage", "browser-sam")
+    expected = [
+        {"device_id": PHONE, "name": "Sam's phone"},
+        {"device_id": PHONE_2, "name": "Den phone"},
+        {"device_id": "browser-sam", "name": "Sam's browser"},
+    ]
+    assert body["listeners"] == expected
+    web_groups.forget()
+    assert (await web_groups.live_listeners()) == {"garage": expected}
+    music_listeners.reset()
+    await music_listeners.load()
+    assert [music_listeners.get(d).name for d in (PHONE, PHONE_2, "browser-sam")] == [
+        "Sam's phone", "Den phone", "Sam's browser"]
 
 
 # ─── the group listing and the now-playing cards ─────────────────────────

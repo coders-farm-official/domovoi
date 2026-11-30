@@ -268,7 +268,7 @@ final class RoomAdminTests: XCTestCase {
         fh.answer("POST", "/api/satellites/kitchen/upgrade", #"{"detail":"an upgrade is already running"}"#, status: 409)
         let out = await zone.upgrade("kitchen")
         XCTAssertTrue(out.reread)
-        XCTAssertTrue(out.said.hasPrefix("upgrade failed"), out.said)
+        XCTAssertEqual("an upgrade is already running", out.said, "the house's sentence alone (core-0090)")
         XCTAssertEqual(out.said, zone.problem)
     }
 

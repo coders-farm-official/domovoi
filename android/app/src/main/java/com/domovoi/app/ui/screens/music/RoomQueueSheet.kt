@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
+import com.domovoi.app.net.decode
 import com.domovoi.app.ui.theme.Domovoi
 
 /*
@@ -44,6 +45,8 @@ internal fun RoomQueueSheet(room: String, onDismiss: () -> Unit) {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // Listen along (1.5.0): the room's own drawer offers Join too.
+            item(key = "room-sheet-listen") { RoomSheetListen(room) }
             queueTab(listOf(room), rq, picker = false)
         }
     }
@@ -66,3 +69,13 @@ internal fun RoomQueueButton(room: String, onOpen: () -> Unit) {
 
 /** TalkBack's name for a room's queue button. */
 internal fun roomQueueLabel(room: String) = "$room's queue"
+
+/** The sheet's Join row: [room]'s now-playing, read here, with who listens
+ *  along and this phone's Join (or Leave); nothing when Join can't show. */
+@Composable
+private fun RoomSheetListen(room: String) {
+    val np = com.domovoi.app.net.rememberApi(room, eventTypes = setOf("music.now_playing.changed")) {
+        it.api.get("/api/music/now-playing").decode<List<NowPlayingRoom>>()
+    }.data?.firstOrNull { it.roomId == room } ?: return
+    if (np.state == "play" || np.state == "pause") ListenAlongRow(np)
+}

@@ -295,7 +295,7 @@ public final class ImagesModel {
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
                 self.busy = false
-                self.toast = ImagesStrings.generateFailed(trouble.message)
+                self.toast = houseFailure(trouble, ImagesStrings.generateFailed)
             }
         }
         return true
@@ -341,7 +341,7 @@ public final class ImagesModel {
                 self.jobs.refresh()
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = ImagesStrings.cancelFailed(trouble.message)
+                self.toast = houseFailure(trouble, ImagesStrings.cancelFailed)
             }
         }
         return true
@@ -364,7 +364,7 @@ public final class ImagesModel {
                 self.history.refresh()
             } catch let trouble {
                 guard let self, self.stillHome(epoch) else { return }
-                self.toast = ImagesStrings.deleteFailed(trouble.message)
+                self.toast = houseFailure(trouble, ImagesStrings.deleteFailed)
             }
         }
     }

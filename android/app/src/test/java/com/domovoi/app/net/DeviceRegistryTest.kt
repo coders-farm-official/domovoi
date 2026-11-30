@@ -92,6 +92,29 @@ class DeviceRegistryTest {
 
     // ── The register body ────────────────────────────────────────────────
 
+    /** 1.5.0: the listener line on room cards shows the name the owner set
+     *  on the phone (Settings.Global.DEVICE_NAME), trimmed; with none, a
+     *  plain fallback, never a model string. */
+    @Test fun theListenerNameIsTheUserSetNameElseThePlainFallback() {
+        assertEquals("Sam's phone", listenerName("Sam's phone", PHONE_NAME_FALLBACK))
+        assertEquals("Sam's phone", listenerName("  Sam's phone \n", PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", listenerName(null, PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", listenerName("", PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", listenerName("   ", PHONE_NAME_FALLBACK))
+        assertEquals("Android phone", PHONE_NAME_FALLBACK)
+    }
+
+    /** No model string is ever sent as the phone's name: DeviceRegistry
+     *  reads Build.MODEL only for the user agent. */
+    @Test fun theRegisteredNameNeverComesFromTheModel() {
+        val src = listOf(java.io.File("src/main/java/com/domovoi/app/net/DeviceRegistry.kt"), java.io.File("app/src/main/java/com/domovoi/app/net/DeviceRegistry.kt")).first { it.isFile }.readText()
+        val register = src.substringAfter("suspend fun registerDevice(").substringBefore("\n}")
+        assertTrue(register, "app.phoneName()" in register)
+        assertFalse(src, "suggestedDeviceName" in src)
+        val nameCode = src.substringAfter("const val PHONE_NAME_FALLBACK").substringBefore("/** Upsert this device")
+        assertFalse(nameCode, "Build." in nameCode)
+    }
+
     @Test fun theRegisterBodyHasNoOwner() = runBlocking {
         val b = registerPayload("android-1a2b", "Pixel 8", "Android 15; Pixel 8")
         assertFalse("left out, so the server keeps the person it has", "owner_person_id" in b)

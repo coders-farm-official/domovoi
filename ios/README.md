@@ -14,6 +14,100 @@ fixtures: `docs/uml/satellite-fixtures.json`,
 `docs/uml/spare-device-enrol-fixture.json`, `domovoi/phonemizer/golden.json`
 and the core-signed identity answers.
 
+## Install it on your own iPhone
+
+The app isn't on the App Store yet, but you can build it from this
+repository and put it on your own iPhone today. The app talks to a Domovoi
+server on your home network, so set that up first (the main
+[README](../README.md)).
+
+### What you need
+
+- **A Mac with Xcode**: a current Xcode from the Mac App Store (the project
+  needs Swift 6 and the iOS 18 SDK), opened once so it finishes installing.
+  Also [Homebrew](https://brew.sh) and XcodeGen: `brew install xcodegen`.
+- **An iPhone on iOS 18 or later** (iPhone XS / XR and newer). An iPad works
+  too, though its layouts have only been tried in the Simulator.
+- **A USB cable**, or the phone already paired with the Mac over Wi-Fi.
+- **An Apple ID.** A free one works, but the app stops opening after
+  **7 days**, and you run the script again to renew it. A free Apple ID can
+  also have only 3 such apps on a phone at a time. A paid Apple Developer
+  account ($99 a year) makes a build that lasts a year.
+
+### Once, on the Mac: your team ID
+
+1. Open Xcode > Settings > Accounts, press **+** and add your Apple ID.
+2. Select it, choose **Manage Certificates…**, press **+** and pick
+   **Apple Development**. This makes the certificate that signs your builds.
+3. Find your **team ID**, ten letters and digits:
+   - With a paid account, it's at developer.apple.com > Account > Membership.
+   - With a free Apple ID, open the **Keychain Access** app, go to My
+     Certificates, double-click **Apple Development: *your name***, and
+     read **Organizational Unit**. If there is more than one, use the newest.
+
+### Once, on the iPhone: Developer Mode
+
+Plug the phone into the Mac, unlock it and tap **Trust** when it asks about
+this computer. Then, on the phone, open Settings > Privacy & Security >
+**Developer Mode**, turn it on and let the phone restart. If Developer Mode
+isn't listed, it appears after Xcode has seen the phone once: leave it
+plugged in with Xcode open for a minute, or run the script below once.
+
+### Build and install
+
+```bash
+git clone https://github.com/coders-farm-official/domovoi.git
+cd domovoi
+DOMOVOI_TEAM_ID=ABCDE12345 DOMOVOI_BUNDLE_ID=com.yourname.domovoi ios/scripts/install-on-phone.sh
+```
+
+Put your own team ID in place of `ABCDE12345`, and your own name in the
+bundle ID. **Each bundle ID belongs to the first team that registers it**,
+so it has to be one nobody else has used. Keep it the same every time: a
+different one installs as a second, separate app. The script refuses
+`com.domovoi.app`, which belongs to the App Store build.
+
+The script pulls the latest code on the branch you have checked out
+(`--no-pull` builds what you have; `--branch` picks another), builds the
+app, and installs it on the phone. `ios/scripts/install-on-phone.sh --help`
+lists the options. The first build takes several minutes.
+
+### The first time it opens
+
+iOS won't open an app from a new developer until you trust it. On the phone,
+open Settings > General > **VPN & Device Management**, tap your Apple ID
+under Developer App, and tap **Trust**. Then open Domovoi on your home
+Wi-Fi and allow it to find devices on your local network when iOS asks: that
+is how it finds the server (you can also type the server's address, such as
+`http://192.168.1.20:6369`). To pair the phone, it asks for the household
+token, which an admin copies from the dashboard under Settings → Phones &
+browsers → Household token.
+
+To update the app, or to renew a free Apple ID's 7 days, run the same
+command again. Your pairing and settings are kept, as long as the bundle ID
+stays the same.
+
+### What works, and what isn't finished
+
+The iPhone app follows the Android app, screen for screen. On your home
+network it has the house's Home screen, music and the other players, chat
+with the house, files, lists, calendars, rooms, and room mode (the phone as
+a room with its own wake word, with the screen kept on). What isn't there
+yet:
+
+- **No App Store or TestFlight build.** Building it yourself is the only
+  way, and with a free Apple ID that means renewing it every 7 days.
+- **Chat from away** (reaching the house over the internet) is still being
+  built. Today, the app works on your home network only.
+- **No chat on the phone itself.** Chat is always answered by your server.
+- **Notifications only while the app is open.** There is no push and no
+  background check.
+- **Room mode needs the app on screen**, because iOS doesn't let an app
+  keep the microphone in the background.
+- **iPad layouts** have been tried in the Simulator only, and the app has
+  been tested on few real iPhones so far. Please report what you find in
+  the repository's issues.
+
 ## What is here
 
 | | |
@@ -34,8 +128,9 @@ and the core-signed identity answers.
   tested in the Simulator only. Features that need iOS 26 hide themselves
   below it.
 - **`com.domovoi.app`**, the same as Android, but only in the Release
-  configuration. Debug builds carry `org.codersfarm.domovoi.dev`, so a
-  personal-team build can never register the real ID.
+  configuration. Debug builds carry `org.codersfarm.domovoi.dev`, or the
+  `DOMOVOI_BUNDLE_ID` you give `install-on-phone.sh`, so a personal-team
+  build can never register the real ID.
 - **Version: three integers**, because Apple takes nothing else; TestFlight
   builds are the release candidates. Build numbers are the **YYMMDDNN**
   sequence shared with Android, and only ever go up.

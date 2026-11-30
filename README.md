@@ -15,7 +15,7 @@
   <a href="https://github.com/coders-farm-official/domovoi/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/coders-farm-official/domovoi?display_name=tag&sort=semver&label=latest%20release&color=2EA043&style=flat-square&labelColor=1F1A14"></a>
   <a href="docs/LINUX_HOST.md#release-channels"><img alt="server, Windows and rooms: the version on stable" src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcoders-farm-official%2Fdomovoi%2Fstable%2Fpyproject.toml&query=%24.project.version&prefix=v&label=server%20%C2%B7%20Windows%20%C2%B7%20rooms&color=2EA043&style=flat-square&labelColor=1F1A14"></a>
   <a href="https://play.google.com/store/apps/details?id=com.domovoi.app"><img alt="Android app: the version on stable" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcoders-farm-official%2Fdomovoi%2Fstable%2Fandroid%2Frelease.json&query=%24.release.version_name&prefix=v&label=Android%20app&color=2EA043&style=flat-square&labelColor=1F1A14"></a>
-  <img alt="iPhone app: coming soon" src="https://img.shields.io/badge/iPhone%20app-coming%20soon-8B8178?style=flat-square&labelColor=1F1A14">
+  <a href="ios/README.md#install-it-on-your-own-iphone"><img alt="iPhone app: build it yourself" src="https://img.shields.io/badge/iPhone%20app-build%20it%20yourself-F2A618?style=flat-square&labelColor=1F1A14"></a>
   <br>
   <a href="docs/CONTRIBUTING.md#running-the-tests"><img alt="tests: 30,500+ (server and rooms, Android app, Windows)" src="https://img.shields.io/badge/tests-30%2C500%2B-2EA043?style=flat-square&labelColor=1F1A14"></a>
   <a href="https://github.com/coders-farm-official/domovoi/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI on main" src="https://img.shields.io/github/actions/workflow/status/coders-farm-official/domovoi/ci.yml?branch=main&label=CI&style=flat-square&labelColor=1F1A14"></a>
@@ -252,8 +252,10 @@ with no internet from an offline kit: see the 1.5.0 entries in the
 [release notes](docs/RELEASE_NOTES.md).
 
 What's planned is in the [roadmap](docs/ROADMAP.md), grouped Now / Next /
-Later: an iPhone app, the Android app on F-Droid, the Windows installer
-code-signed, and a few wishes beyond those.
+Later: the iPhone app on the App Store (you can
+[build and install it yourself](ios/README.md#install-it-on-your-own-iphone)
+now), the Android app on F-Droid, the Windows installer code-signed, and a
+few wishes beyond those.
 
 **How it's built.** Domovoi is written with AI coding agents and held to the
 same bar Coders Farm teaches: automated tests, review, and a written

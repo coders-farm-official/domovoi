@@ -51,6 +51,11 @@ public final class MPNowPlayingPublisher: PlayerNowPlayingPublisher {
 
     public init() {}
 
+    /// The one the app uses: `MPRemoteCommandCenter` and the Now Playing slot
+    /// are the process's, so the phone's player and listening along share
+    /// this publisher and take turns holding ``handler``.
+    public static let shared = MPNowPlayingPublisher()
+
     public func publish(_ info: PlayerNowPlayingInfo?) {
         wireIfNeeded()
         let centre = MPNowPlayingInfoCenter.default()

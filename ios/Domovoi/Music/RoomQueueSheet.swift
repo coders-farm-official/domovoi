@@ -25,12 +25,24 @@ struct RoomQueueSheet: View {
     let room: String
     let tools: QueueTools
 
+    /// Listening along (1.5.0): Join at the top of the room's sheet, when the
+    /// room's now-playing allows it. Nil where the opener has no now-playing
+    /// card for the room (Home's rows) or the phone can't listen along.
+    var listen: ListenAlongJoin?
+    var card: NowPlayingRoom?
+
     @State private var queue: MusicQueueModel?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             ScrollView {
+                if let card {
+                    ListenAlongRow(room: card, listen: listen)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if let queue {
                     MusicQueueView(rooms: [room], queue: queue, picker: false, inline: true)
                         .padding(16)

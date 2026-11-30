@@ -339,7 +339,7 @@ final class ChatMoreDraftModelTests: XCTestCase {
         house.exportStatus.set(404)
         let gone = await model.export(version: 9, format: "pdf")
         XCTAssertNil(gone)
-        XCTAssertTrue(model.toast?.contains(ChatMoreStrings.verbShare) ?? false, model.toast ?? "nothing")
+        XCTAssertEqual("that version is gone", model.toast, "the house's sentence alone (core-0090)")
     }
 
     // MARK: - the wrong-draft guard

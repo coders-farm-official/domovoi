@@ -78,18 +78,116 @@ class ApiException(
 fun apiErrorMessage(status: Int, reason: String, body: String): String =
     if (isAdminRefusal(status, body)) ADMIN_ONLY else "$status $reason: ${body.take(200)}"
 
+/** What a web framework says by itself for a status (FastAPI's default
+ *  `detail` for a bare HTTPException): not a word from the house. */
+private val GENERIC_DETAILS = setOf(
+    "Bad Request", "Unauthorized", "Forbidden", "Not Found", "Method Not Allowed", "Conflict",
+    "Unprocessable Entity", "Too Many Requests", "Internal Server Error", "Bad Gateway",
+    "Service Unavailable", "Gateway Timeout",
+)
+
+/**
+ * The house's own sentence for a failed call (core-0090/0091): the JSON
+ * `detail` of the error body, exactly as sent — a string, or the `message`
+ * of an error object (`{code, message}`, listen along; `{error: {message}}`,
+ * the room queue's coded errors). Null when there is
+ * none: not an [ApiException], no JSON body, a list (a validation error), or
+ * only the framework's own reason ("Not Found"). Never the status, the
+ * reason phrase or the raw body.
+ */
+fun houseDetail(e: Throwable): String? {
+    val api = e as? ApiException ?: return null
+    val text = api.body.ifBlank { api.message?.substringAfter(": ", "").orEmpty() }
+    val detail = runCatching { (DomovoiJson.parseToJsonElement(text) as? JsonObject)?.get("detail") }.getOrNull()
+    val sentence = when (detail) {
+        is JsonPrimitive -> detail.takeIf { it.isString }?.content
+        is JsonObject -> ((detail["message"] ?: (detail["error"] as? JsonObject)?.get("message")) as? JsonPrimitive)
+            ?.takeIf { it.isString }?.content
+        else -> null
+    }?.trim()
+    return sentence?.takeIf { it.isNotEmpty() && it !in GENERIC_DETAILS }
+}
+
+/** The `code` of an error object `detail` (`{code, message}`): what the app
+ *  decides by, never the message text. Null for any other error. */
+fun houseErrorCode(e: Throwable): String? {
+    val api = e as? ApiException ?: return null
+    return runCatching {
+        ((DomovoiJson.parseToJsonElement(api.body) as? JsonObject)?.get("detail") as? JsonObject)
+            ?.get("code")?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.content
+    }.getOrNull()
+}
+
+/**
+ * What to show for a failed call to the house (core-0090): the house's own
+ * sentence ([houseDetail]) as is, else [fallback], a plain line naming the
+ * action ("Couldn't play that in the garage."). An admin-only refusal says
+ * only that.
+ */
+fun houseErrorText(e: Throwable, fallback: String): String = when {
+    e is ApiException && isAdminRefusal(e.status, e.body) -> ADMIN_ONLY
+    else -> houseDetail(e) ?: fallback
+}
+
+/** What a failed "Play on…"/cast/play-in-room says when the house's detail
+ *  is not one of its own plain sentences (the iPhone app says the same). */
+const val HOUSE_PLAY_FALLBACK = "The house couldn't play it there. Try again."
+
+// The same rules as the iPhone app's.
+/** An "error:"-style prefix anywhere, any case ("MPD error: …", "error: timeout"). */
+private val ERROR_PREFIX = Regex("""(?i)error\s*:""")
+/** The words "mpd" and "errno", and "traceback" anywhere, any case. */
+private val TECHNICAL_WORDS = Regex("""(?i)\bmpd\b|\berrno\b|traceback""")
+/** An exception-like name: an identifier ending in Error/Exception,
+ *  case-sensitive so a plain "error" in a sentence doesn't trip it
+ *  ("ConnectionRefusedError", "KeyError", "java.io.IOException"). */
+private val EXCEPTION_NAME = Regex("""\b[A-Za-z_][A-Za-z0-9_.$]*(Error|Exception)\b""")
+
+/** True when [text] reads like a program's error rather than a sentence
+ *  for a person: an "error:" prefix, MPD, errno, a traceback, an exception name. */
+fun isTechnicalDetail(text: String): Boolean =
+    ERROR_PREFIX.containsMatchIn(text) || TECHNICAL_WORDS.containsMatchIn(text) ||
+        EXCEPTION_NAME.containsMatchIn(text)
+
+/**
+ * The house's [detail] for a failed play/cast/queue change, shown only when
+ * it is one of its own plain sentences (trimmed); anything technical-looking
+ * ([isTechnicalDetail]), blank or missing is [HOUSE_PLAY_FALLBACK].
+ */
+fun plainHouseDetail(detail: String?): String {
+    val text = detail?.trim().orEmpty()
+    return if (text.isEmpty() || isTechnicalDetail(text)) HOUSE_PLAY_FALLBACK else text
+}
+
+/**
+ * What a failed play in a room says: an admin-only refusal says only that;
+ * the house's sentence through [plainHouseDetail]; no sentence at all, the
+ * plain line naming the room ([playFailedText]).
+ */
+fun housePlayErrorText(e: Throwable, room: String? = null): String = when {
+    e is ApiException && isAdminRefusal(e.status, e.body) -> ADMIN_ONLY
+    else -> houseDetail(e)?.let(::plainHouseDetail) ?: playFailedText(room)
+}
+
+/** core-0091's plain line for a play the house refused without a word of
+ *  its own: with the room when it is known. */
+fun playFailedText(room: String? = null): String =
+    room?.trim()?.takeIf { it.isNotEmpty() }?.let { "Couldn't play that in $it." } ?: "Couldn't play that here. Try again."
+
 /**
  * Toast text for a failed mutation (CONVENTIONS rule 4). A non-2xx response is
- * the backend's fault, not the network's, so it reports the server's own
- * "{status} {reason}: {body}" message; only a real transport failure is blamed
- * on the connection.
+ * the backend's fault, not the network's, so it shows the house's own
+ * sentence ([houseDetail]) and nothing else — never "{status} {reason}:
+ * {body}" (core-0090: a toast read 'play failed: 404 Not Found: {"detail":…'),
+ * with "<action> failed. Try again." when the house gave none. Only a real
+ * transport failure is blamed on the connection.
  */
 fun failureText(action: String, e: Throwable): String {
     val detail = e.message?.trim()?.takeIf { it.isNotEmpty() }
     return when {
         // Only an admin may do this, and a phone is never one: say that alone.
         e is ApiException && isAdminRefusal(e.status, e.body) -> ADMIN_ONLY
-        e is ApiException -> "$action failed: ${detail ?: "HTTP ${e.status}"}"
+        e is ApiException -> houseDetail(e) ?: "$action failed. Try again."
         // A cleartext refusal (CleartextPolicy or the platform) is not an
         // outage: say why, so the address can be corrected.
         e is UnknownServiceException -> "$action failed: ${detail ?: "not permitted"}"
@@ -340,8 +438,11 @@ class ApiClient(
         onlyTo: String? = null,
     ): String =
         withContext(Dispatchers.IO) {
-            if (baseUrl.isBlank()) throw IOException("no server configured")
-            if (onlyTo != null && onlyTo.trim().trimEnd('/') != baseUrl.trim().trimEnd('/')) {
+            // The base is read ONCE: the check below and the URL built from
+            // it name the same server even if the app moves meanwhile.
+            val base = baseUrl
+            if (base.isBlank()) throw IOException("no server configured")
+            if (onlyTo != null && onlyTo.trim().trimEnd('/') != base.trim().trimEnd('/')) {
                 throw ServerChangedException()
             }
             // A credential a caller set goes only to the server's own paths:
@@ -351,7 +452,7 @@ class ApiClient(
                 throw IOException("an admin call goes only to this server's own paths")
             }
             val req = Request.Builder()
-                .url(absolute(path))
+                .url(if (path.startsWith("http://") || path.startsWith("https://")) path else base + path)
                 // Makes every call a preflighted one: a multipart or body-less
                 // POST would otherwise be a CORS simple request the server
                 // can't refuse before the side effect lands (WEB-6). The
@@ -380,6 +481,11 @@ class ApiClient(
         (body ?: JsonObject(emptyMap())).toString().toRequestBody("application/json".toMediaType())
 
     suspend fun get(path: String): JsonElement = parse(raw("GET", path))
+
+    /** A GET sent only to [onlyTo] ([raw]): what a cast or listening along
+     *  reads belongs to the server it began on. (An overload, not a default:
+     *  the plain read stays the one `get` the read-only screens' checks see.) */
+    suspend fun get(path: String, onlyTo: String?): JsonElement = parse(raw("GET", path, onlyTo = onlyTo))
 
     /**
      * A GET whose answer says nothing about pairing: a background read that
