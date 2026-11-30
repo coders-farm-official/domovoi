@@ -179,9 +179,37 @@ const liveUrl = (token) => {
   return `${secure ? 'wss' : 'ws'}://${h}:${CORE_PORT}/v1/plugins/games/live${q}`;
 };
 
+/* The hub sends each big picture once per connection and then
+ * {"$pic": id} in its place (hub.Hub._out): keep what arrived, fill the
+ * references back in before a game sees its view. */
+const PICS_KEEP = 128;
+function fillPictures(cache, pics, view) {
+  if (pics && typeof pics === 'object') {
+    Object.keys(pics).forEach((id) => {
+      if (typeof pics[id] === 'string') { cache.delete(id); cache.set(id, pics[id]); }
+    });
+    while (cache.size > PICS_KEEP) cache.delete(cache.keys().next().value);
+  }
+  const fill = (v, depth) => {
+    if (depth > 12 || v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map((x) => fill(x, depth + 1));
+    const keys = Object.keys(v);
+    if (keys.length === 1 && keys[0] === '$pic' && typeof v.$pic === 'string') {
+      const url = cache.get(v.$pic);
+      if (url !== undefined) { cache.delete(v.$pic); cache.set(v.$pic, url); }
+      return url || '';
+    }
+    const out = {};
+    keys.forEach((k) => { out[k] = fill(v[k], depth + 1); });
+    return out;
+  };
+  return fill(view, 0);
+}
+
 function useHub(profile, onTaken) {
   const [state, setState] = React.useState({ status: 'idle', games: [], rooms: [], room: null, view: null, error: null });
   const wsRef = React.useRef(null);
+  const picsRef = React.useRef(new Map());     // pictures this page was sent, by id
   const token = deviceToken();
 
   React.useEffect(() => {
@@ -199,6 +227,7 @@ function useHub(profile, onTaken) {
       };
       ws.onmessage = (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch (_) { return; }
+        if (m.t === 'view') m = { ...m, view: fillPictures(picsRef.current, m.pics, m.view) };
         if (m.t === 'error' && m.code === 'profile_taken' && onTaken) { onTaken(profile.id); return; }
         setState((s) => {
           switch (m.t) {
