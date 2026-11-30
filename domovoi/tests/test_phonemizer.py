@@ -479,3 +479,26 @@ def test_every_fixed_reply_with_a_no_says_no():
     for text in found:
         said = prenormalize(text).lower()
         assert said.count("number") == text.lower().count("number"), (text, said)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Here's the announcement: dinner is ready. Should I send it?",
+    "Should I go ahead?",
+    "Your message to the Lake House says: hello. Should I send it?",
+    "How long should the timer be?",
+    "Which one did you mean, the kitchen or the den?",
+])
+def test_every_answer_cue_is_said_without_number(prompt):
+    """The owner heard "…Should I send it? Say yes or no." end in
+    "number": every cue (domovoi/asking.py), after any prompt, keeps its
+    words, and "no" stays "no"."""
+    from domovoi import asking
+    from domovoi.phonemizer.normalize import normalize, prenormalize
+
+    cues = [asking.YES_NO, asking.HOW_LONG, asking.A_TIME, *(asking.pick_cue(n) for n in (1, 2, 3, 4))]
+    for cue in cues:
+        text = asking.ask(None, prompt, cue)
+        said = " ".join(prenormalize(text).split())
+        assert "number" not in said.lower(), (text, said)
+        words = [t[1] for s in normalize(text) for t in s if t[0] == "w"]
+        assert words[-len(cue.split()):] == [w.strip(".,").lower() for w in cue.split()], (text, words)

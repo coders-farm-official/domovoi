@@ -62,6 +62,7 @@ from domovoi import asking
 from domovoi import lists as L
 from domovoi.confirmations import request_confirmation
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
+from domovoi.handlers.shared import dictation
 from domovoi.house_facts import GENERIC_OBJECT
 from domovoi.models import Context, Intent, Response
 
@@ -160,6 +161,9 @@ _WHICH_REPLY_RE = re.compile(
     rf"^(?:(?:add (?:them|it|those|that) )?(?:to|on|onto) )?(?:{_ART} )?(?P<list>.+?)(?: list)?{_END}"
 )
 _NEVER_MIND_RE = re.compile(r"^(?:no|nope|never ?mind|cancel|forget it|none|neither|nothing)\b")
+#: "add milk to my shopping list, never mind": taken back as it was said
+#: (domovoi/handlers/shared/dictation.py), nothing added.
+NOT_ADDED_TEXT = "Okay, I won't add it."
 
 _WHAT_IS = r"(?:what(?:'s| is| are)|whats)"
 _READ_RES = tuple(re.compile(p) for p in (
@@ -451,15 +455,21 @@ class ListsHandler(Handler):
     async def _add_from_match(self, m, ctx, session) -> Response | None:
         if self._declined_name(m):
             return None
+        if dictation.cancels(m.string):
+            return self._reply(ctx, NOT_ADDED_TEXT)
         return await self._add(m.group("item"), m.group("list"), ctx, session)
 
     async def _add_known_from_match(self, m, ctx, session) -> Response | None:
         # "put it on the shopping": no item said, so not this turn's.
         if m.group("item").strip() in _PRONOUNS:
             return None
+        if dictation.cancels(m.string):
+            return self._reply(ctx, NOT_ADDED_TEXT)
         return await self._add(m.group("item"), m.group("list"), ctx, session)
 
     async def _add_bare_from_match(self, m, ctx, session) -> Response | None:
+        if dictation.cancels(m.string):
+            return self._reply(ctx, NOT_ADDED_TEXT)
         return await self._add(m.group("item").strip(), None, ctx, session)
 
     async def _cross_from_match(self, m, ctx, session) -> Response | None:

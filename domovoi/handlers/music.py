@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import random
@@ -9,7 +8,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import off_answers
+from domovoi import interim, off_answers
 from domovoi.capabilities import (
     CAPABILITIES,
     STREAMING_SEARCH_PROVIDER,
@@ -69,37 +68,18 @@ def _stream_listener(ctx: Context):
     return up_next_rooms.listening_as(getattr(ctx, "person_id", None))
 
 
-#: How long a play request's online search may take before the room hears
-#: :data:`STILL_LOOKING_TEXT`, and the line itself. It never names where
-#: the search goes.
-STILL_LOOKING_AFTER_SEC = 3.0
+#: What the room hears when a play request's online search is slow. It
+#: never names where the search goes.
 STILL_LOOKING_TEXT = "Still looking…"
 
 
 async def _still_looking_after(ctx: Context, handler: str, work: Any) -> Any:
     """Await ``work`` (a provider's search-and-play), saying
-    :data:`STILL_LOOKING_TEXT` in the room through the turn's interim line
-    (``ctx.speak_interim``: a voice turn only, once per turn, shared with
-    the cold-start notice) when it isn't done after
-    :data:`STILL_LOOKING_AFTER_SEC`. The work carries on meanwhile and its
-    result or error comes back as is."""
-    task = asyncio.ensure_future(work)
-    try:
-        speak = getattr(ctx, "speak_interim", None)
-        if callable(speak):
-            done, _ = await asyncio.wait({task}, timeout=STILL_LOOKING_AFTER_SEC)
-            if not done:
-                try:
-                    spoke = await speak(STILL_LOOKING_TEXT, handler=handler)
-                except Exception as e:  # noqa: BLE001 - the play goes on
-                    log.warning("still-looking line failed: %s", e)
-                    spoke = False
-                if spoke is True and isinstance(getattr(ctx, "interim_said", None), list):
-                    ctx.interim_said.append(STILL_LOOKING_TEXT)
-        return await task
-    finally:
-        if not task.done():
-            task.cancel()
+    :data:`STILL_LOOKING_TEXT` in the room as the turn's interim line when
+    it isn't done in time (domovoi/interim.py: a voice turn only, never in
+    the turn's first interim.INTERIM_AFTER_SEC, once per turn). The work
+    carries on meanwhile and its result or error comes back as is."""
+    return await interim.while_waiting(ctx, work, STILL_LOOKING_TEXT, handler=handler)
 
 
 class _PlayerUnreachable(Exception):

@@ -481,7 +481,7 @@ When a chat gets no reply, the exception itself, with Ollama's address, is in th
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| "Domovoi couldn't reach its language model." | Ollama is stopped, restarting, or `OLLAMA_URL` points elsewhere | Check `ollama ps` / `systemctl status ollama` on the server, and `OLLAMA_URL` (default `http://localhost:11434`) |
+| "Domovoi couldn't reach its AI." | Ollama is stopped, restarting, or `OLLAMA_URL` points elsewhere | Check `ollama ps` / `systemctl status ollama` on the server, and `OLLAMA_URL` (default `http://localhost:11434`) |
 
 ### I deployed, and the dashboard still shows the old thing
 
@@ -520,7 +520,8 @@ The mechanism, and what it does and does not promise:
 | Satellites answer "I can't understand speech right now" | Whisper failed to load at startup, and so did the CPU fallback | The Models page banner shows the error (`GET /v1/admin/hardware` → `stt`; after setup it needs a household credential: the `X-Device-Token`, an admin Bearer or the dashboard cookie, so from a shell pass `-H "X-Device-Token: <the household token>"`). Fix the Speech-to-text settings or install the real clients (`pip install -e ".[real-clients]"`), restart the core |
 | Responses stall for up to two minutes then fail gracefully | Ollama wedged or still loading a model | The per-request timeout (`OLLAMA_TIMEOUT_SEC`, 120 s) bounds the turn. Check `ollama ps`, GPU memory pressure from Whisper + both Ollama models, and consider a smaller tool model |
 | The first question after a quiet spell takes most of a minute, the next ones are quick | Ollama unloaded the models (its own default is 5 min) and reloaded them cold | Domovoi sends `OLLAMA_KEEP_ALIVE` (default `24h`, Settings → System → Advanced → Models → *Keep models loaded for*) on every call; check it isn't blank or `0`, and that `ollama ps` shows the models between turns. See [CPU_HOST.md](CPU_HOST.md#memory-budget) |
-| The satellite says "Just a moment, I'm waking up my language model." | The question needed a model Ollama didn't have loaded; it is loading it now | Normal once after Ollama restarts. If it happens often, something is pushing the voice models out of memory — a third model (vision, Letta) or a big context window; see [CPU_HOST.md](CPU_HOST.md#memory-budget). The core log line `cold start in room=…` names the model |
+| The satellite says "One moment." before an answer | The answer took more than about 3 seconds to start: a long question, a busy CPU | Nothing to fix now and then. If it happens on most questions, the Q&A model is too big for the box; see [CPU_HOST.md](CPU_HOST.md). Settings → System → Advanced → Models → *Say "one moment" when an answer is slow* turns the line off |
+| The satellite says "Just a moment, I'm getting ready." | The question needed a model Ollama didn't have loaded, and the answer took more than about 3 seconds to start | Normal once after Ollama restarts. If it happens often, something is pushing the voice models out of memory — a third model (vision, Letta) or a big context window; see [CPU_HOST.md](CPU_HOST.md#memory-budget). The core log line `cold start in room=…` names the model |
 | Driver just updated, everything broke | Driver/toolkit mismatch | Reboot first (Windows driver updates half-apply until then); then verify `nvidia-smi` works before blaming Domovoi |
 
 ### Docker issues

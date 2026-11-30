@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domovoi import asking, off_answers
 from domovoi.confirmations import request_confirmation
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
+from domovoi.handlers.shared import dictation
 from domovoi.models import Context, Intent, Response
 
 log = logging.getLogger(__name__)
@@ -88,7 +89,11 @@ _TO_A_FRIEND_RE = re.compile(
     rf"|(?:message|text) {_FRIEND}"
     r")(?:,?\s+(?P<body>(?:saying|that|to say)\b.*))?\Z"
 )
-_LEAD_IN_RE = re.compile(r"^[\s,:;-]*(?:(?:saying|that|to say|and say)\b[\s,:;]*)?")
+_LEAD_IN_RE = re.compile(r"^[\s,:;-]*(?:(?:(?:saying|to say|and say)(?:,?\s+that)?|that)\b[\s,:;]*)?")
+# What may stand between the name and the message: a comma, a colon, or the
+# full stop a speech engine puts after the name ("Send a message to Bassett
+# House. Update your …").
+_SEPARATOR_RE = re.compile(r"^[\s,:;.!?…\-–—]*")
 # How long the friend names the patterns below know are trusted before a
 # turn asks for them again (in the background; the turn uses what it has).
 NAMES_TTL_SEC = 60.0
@@ -134,15 +139,32 @@ def split_friend(rest: str, friends: list[Any]) -> tuple[Any, str] | None:
             form = form.replace("'", "")
             if _starts_with(said, form):
                 if best is None or len(form) > best[0]:
-                    best = (len(form), f, rest.strip()[len(form):] if said != form else "")
+                    best = (len(form), f, _after_name(rest, form) if said != form else "")
     if best is None:
         return None
     return best[1], _body(best[2])
 
 
+def _after_name(rest: str, form: str) -> str:
+    """What follows ``form`` (said without apostrophes, spaces single) at the
+    start of ``rest`` as it was said: "the smiths' house hello" goes on
+    after "house", not one letter short of it."""
+    text_ = rest.strip()
+    pattern = "['’]?".join(r"\s+" if c == " " else re.escape(c) for c in form)
+    m = re.match(pattern, text_, re.I)
+    return text_[m.end():] if m else text_[len(form):]
+
+
 def _body(text_: str) -> str:
-    """The message: a leading "saying", "that", colon or comma off."""
-    return _LEAD_IN_RE.sub("", (text_ or "").strip()).strip()
+    """The message: a leading "saying", "that", colon, comma or full stop
+    off. After a full stop ("Bassett House. That was fun.") the words are a
+    sentence of their own: its "that" is the message's."""
+    text_ = (text_ or "").strip()
+    sep = _SEPARATOR_RE.match(text_).group(0)
+    text_ = text_[len(sep):]
+    if not any(c in sep for c in ".!?…"):
+        text_ = _LEAD_IN_RE.sub("", text_)
+    return text_.strip()
 
 
 async def refresh_names(friends: list[Any] | None = None) -> None:
@@ -270,6 +292,8 @@ def no_friends_yet(*, admin: bool = False) -> str:
 
 #: The longest read-back ("Your message to … says: …. Should I send it?").
 PROMPT_MAX = 200
+#: A message taken back as it was said ("… Never mind."): nothing is sent.
+CANCELLED_TEXT = dictation.CANCELLED_SEND
 
 
 def read_back(name: str, body: str) -> str:
@@ -350,7 +374,10 @@ class FriendHousesHandler(Handler):
         found = split_friend(m.group("rest"), await _friends(session))
         if found is None:
             return None  # not a friend house: route on
-        return await self._ask_to_send(found[0], found[1], ctx, session)
+        # "ask the Smiths if they're coming": a question for them, read as
+        # "asking if they're coming" is (dictation.reported_speech).
+        asked = m.group(0).startswith("ask ")
+        return await self._ask_to_send(found[0], found[1], ctx, session, asked=asked)
 
     async def _send_to_a_friend(
         self, m: re.Match[str], ctx: Context, session: AsyncSession,
@@ -388,9 +415,24 @@ class FriendHousesHandler(Handler):
         return await self._ask_to_send(found[0], _body(m.group("body")), ctx, session)
 
     async def _ask_to_send(self, friend: Any, body: str, ctx: Context,
-                           session: AsyncSession) -> Response:
+                           session: AsyncSession, *, asked: bool = False) -> Response:
+        """Read the message back and park it for a yes. The words are the
+        person's own (owner, 2026-11-29): a "never mind" in them takes the
+        message back and nothing is sent; otherwise they keep the casing and
+        closing "?" they were said or typed with, and reported speech
+        ("asking them if they've updated yet") is the message it reports
+        ("Have you updated yet?"), which the read-back says, so a wrong
+        rewrite gets a no (domovoi/handlers/shared/dictation.py). ``asked``:
+        the verb was "ask" ("ask the Smiths if …")."""
         from domovoi.friend_houses import messages
 
+        if dictation.cancels(body):
+            return self._reply(ctx, CANCELLED_TEXT,
+                               history_text="The message was taken back, so I didn't send it.")
+        body = dictation.as_said(body, getattr(ctx, "said", None))
+        if asked and re.match(r"(?:if|whether|to)\b", body, re.I):
+            body = f"asking {body}"
+        body = dictation.reported_speech(body, addressed=True)
         # The friend house's name is its own words: filtered to be said,
         # and a stand-in in the chat model's history.
         name = messages.safe_name(friend.local_name, await messages.wake_phrases())

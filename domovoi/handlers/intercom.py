@@ -42,7 +42,7 @@ from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 # At load, not inside the pattern: the web process plans typed turns with
 # these fast paths (router.plan_route), and its import guard refuses a
 # domovoi.* module imported later (web/backend/plugin_host.py).
-from domovoi.handlers.shared import house_names
+from domovoi.handlers.shared import dictation, house_names
 from domovoi.house_facts import GENERIC_OBJECT
 from domovoi.models import Context, Intent, Response, is_phone_room
 
@@ -621,32 +621,35 @@ def _recase(message: str, said: str | None) -> str:
     return said[at:at + len(message)] if at >= 0 else message
 
 
-def _clean_message(message: str, said: str | None = None) -> str:
+def _clean_message(message: str, said: str | None = None, *, addressed: bool = False) -> str:
     """The words to announce: no "that" before a clause, no routing words or
-    "please" at the end, in the casing they were said."""
+    "please" at the end, in the casing they were said. Reported speech is
+    the message it reports ("announce asking everyone if they've seen my
+    keys": "Have you seen my keys?"); ``addressed`` (the words are for the
+    listeners: "tell everyone …", "let them know …", "tell Sam …"), words
+    that start with "they" or "their" are about them ("tell everyone that
+    they should come down": "You should come down"). See
+    domovoi/handlers/shared/dictation.py."""
     msg = message.strip()
     m = _THAT_CLAUSE_RE.match(msg)
     if m:
         msg = m.group("clause").strip()
     msg = _LEADING_ROUTE_RE.sub("", msg)
     msg = _TRAILING_ROUTE_RE.sub("", msg).strip()
-    return _I_AM_RE.sub(r"\1'm", _recase(msg, said))
+    msg = _I_AM_RE.sub(r"\1'm", _recase(msg, said))
+    return dictation.reported_speech(msg, addressed=addressed)
 
 
-#: The listeners' own words for "them" in an instruction to them.
-_SECOND_PERSON = {
-    "their": "your", "theirs": "yours", "them": "you", "they": "you",
-    "themselves": "yourselves", "they're": "you're", "they've": "you've",
-    "they'll": "you'll", "they'd": "you'd",
-}
-_THIRD_TO_SECOND_RE = re.compile(
-    r"\b(?:themselves|theirs|their|them|they're|they've|they'll|they'd|they)\b", re.I,
-)
+def _taken_back(message: str | None) -> bool:
+    """Whether the words to announce take themselves back ("announce that
+    dinner is ready, never mind"): nothing is announced (dictation.cancels)."""
+    return dictation.cancels(message)
 
 
-def _to_second(word: str) -> str:
-    out = _SECOND_PERSON[word.lower()]
-    return out[:1].upper() + out[1:] if word[:1].isupper() else out
+#: The listeners' own words for "them" in an instruction to them (shared
+#: with Friend Houses' messages: domovoi/handlers/shared/dictation.py).
+_SECOND_PERSON = dictation.SECOND_PERSON
+_THIRD_TO_SECOND_RE = dictation.THIRD_TO_SECOND_RE
 
 
 def _instruction(message: str, said: str | None = None, speaker: str | None = None) -> str | None:
@@ -666,7 +669,7 @@ def _instruction(message: str, said: str | None = None, speaker: str | None = No
         return None
     # Said about the listeners, heard by them: "tell everyone to wash their
     # hands" is announced "wash your hands".
-    msg = _THIRD_TO_SECOND_RE.sub(lambda m: _to_second(m.group(0)), msg)
+    msg = dictation.to_second_person(msg)
     tail = ", please" if please else ""
     if speaker:
         first = msg.split(" ", 1)[0]
@@ -707,7 +710,14 @@ def _addressed(person: str, message: str | None, is_to: bool) -> str | None:
     "to come down", as "Alex, come down"); None when there is none yet."""
     if message is None:
         return None
-    return f"{person}, {message[:1].lower() + message[1:] if is_to else message}"
+    if is_to or _YOU_FIRST_RE.match(message):
+        # "to come down", or "You left your keys" (dictation's "they" →
+        # "you"): "Alex, you left your keys".
+        message = message[:1].lower() + message[1:]
+    return f"{person}, {message}"
+
+
+_YOU_FIRST_RE = re.compile(r"^You(?:r|rs|'re|'ve|'ll|'d)?\b")
 
 
 def _tail_message(tail: str | None) -> str | None:
@@ -738,6 +748,12 @@ def _pointer(message: str) -> re.Match[str] | None:
     return _POINTER_RE.match(message.strip().lower())
 
 
+#: The announce paths whose words are for the listeners ("tell everyone …",
+#: "let them know …"), not about something ("announce …"): their "they"
+#: is "you" (_clean_message's ``addressed``).
+_ADDRESSED = (_TELL_RE, _LET_KNOW_RE, _LET_THEM_KNOW_RE, _TELL_THEM_RE)
+
+
 def _announce_request(raw: str) -> tuple[str | None, str] | None:
     """``(room phrase, message)`` of an announce request said as ``raw``,
     or None (not one, or only a pointer)."""
@@ -756,8 +772,10 @@ def _announce_request(raw: str) -> tuple[str | None, str] | None:
         message = _match_message(m)
         if message is None or _pointer(message) is not None:
             return None
+        if _taken_back(message):
+            return None
         room = (m.groupdict().get("room") or "").strip() or None
-        cleaned = _clean_message(message, raw)
+        cleaned = _clean_message(message, raw, addressed=rx in _ADDRESSED)
         return (room, cleaned) if cleaned else None
     return None
 
@@ -932,6 +950,8 @@ class IntercomHandler(Handler):
         # broadcast. Anything else is treated as a literal room_id.
         if room and room.lower() in {"all", "house", "everyone", "everywhere"}:
             room = None
+        if _taken_back(message):
+            return self._nothing_announced(ctx)
         if _pointer(message) is not None:
             return await self._announce(room, message, ctx, session)
         if room and _resolve_target_rooms(room) is None:
@@ -944,6 +964,11 @@ class IntercomHandler(Handler):
             if handed is not None:
                 return handed
         return await self._announce(room, message, ctx, session)
+
+    def _nothing_announced(self, ctx: Context) -> Response:
+        """The words took themselves back ("…, never mind"): nothing is
+        announced, and nothing is asked."""
+        return Response(text=NOTHING_ANNOUNCED_TEXT, session_id=ctx.session_id, matched_handler=self.name)
 
     # ─── Fast-path adapter ────────────────────────────────────────────
     async def _from_room_lead(
@@ -969,6 +994,8 @@ class IntercomHandler(Handler):
     ) -> Response:
         room_phrase = room or (m.groupdict().get("room") or "").strip() or None
         message = m.group("message").strip()
+        if _taken_back(message):
+            return self._nothing_announced(ctx)
         if room is not None:
             return await self._to_room(room, _clean_message(message, getattr(ctx, "said", None)), ctx, session)
         return await self._announce(room_phrase, message, ctx, session)
@@ -985,6 +1012,11 @@ class IntercomHandler(Handler):
         everyone that") repeats, as for "announce that"."""
         room_phrase = (m.groupdict().get("room") or "").strip() or None
         message = _match_message(m)
+        if _taken_back(message):
+            return self._nothing_announced(ctx)
+        # Words for the listeners ("tell everyone that they should come
+        # down"), unless only an announcement was asked for.
+        addressed = m.re is not _MAKE_ANNOUNCEMENT_RE
         if room is None and message is not None:
             # "tell everyone in the kitchen dinner's ready": that room.
             split = _room_said(message)
@@ -995,16 +1027,17 @@ class IntercomHandler(Handler):
                 return await self._ask_what(room, ctx, session)
             if _pointer(message) is not None:
                 return await self._announce(room, message, ctx, session)
-            return await self._to_room(room, _clean_message(message, getattr(ctx, "said", None)), ctx, session)
+            return await self._to_room(
+                room, _clean_message(message, getattr(ctx, "said", None), addressed=addressed), ctx, session)
         if message is None:
             return await self._ask_what(room_phrase, ctx, session)
         if _pointer(message) is not None:
             return await self._announce(room_phrase, message, ctx, session)
         if ctx.trigger == "typed" and session is not None and ctx.session_id is not None:
-            cleaned = _clean_message(message, getattr(ctx, "said", None))
+            cleaned = _clean_message(message, getattr(ctx, "said", None), addressed=addressed)
             if cleaned:
                 return await self._read_back(room_phrase, cleaned, ctx, session)
-        return await self._announce(room_phrase, message, ctx, session)
+        return await self._announce(room_phrase, message, ctx, session, addressed=addressed)
 
     async def _from_instruction(
         self, m: re.Match[str], ctx: Context, session: AsyncSession | None, *, room: str | None = None,
@@ -1014,6 +1047,8 @@ class IntercomHandler(Handler):
         first ("Here's the announcement: Come down. Should I send it to every
         room?"). ``room``: the room named first ("in the den, tell them to
         …")."""
+        if _taken_back(m.group("message")):
+            return self._nothing_announced(ctx)
         line = _instruction(m.group("message"), getattr(ctx, "said", None), await _speaker_name(ctx, session))
         if line is None:
             return await self._ask_what(room, ctx, session)
@@ -1042,6 +1077,10 @@ class IntercomHandler(Handler):
         else:
             target = (groups.get("target") or "").strip()
             raw_message = groups.get("message") or ""
+        if dictation.cancels(raw_message):
+            # "tell Bassett House update your stuff, never mind": taken back.
+            return Response(text=dictation.CANCELLED_SEND, session_id=ctx.session_id,
+                            matched_handler=self.name)
         if room is None:
             split = _room_said(raw_message)
             if split is not None:
@@ -1054,7 +1093,9 @@ class IntercomHandler(Handler):
             message = None
         said = getattr(ctx, "said", None)
         name = _recase(target, said)
-        cleaned = _clean_message(message, said) if message else None
+        # A message for someone: "tell Sam that they left their keys" is
+        # "Sam, you left your keys".
+        cleaned = _clean_message(message, said, addressed=True) if message else None
         if room is not None:
             return await self._for_someone_in(room, target, name, cleaned, is_to, ctx, session)
 
@@ -1290,10 +1331,12 @@ class IntercomHandler(Handler):
 
     async def _announce(
         self, room_phrase: str | None, message: str, ctx: Context, session: AsyncSession | None,
+        *, addressed: bool = False,
     ) -> Response:
         """Announce ``message`` (cleaned: see "What to announce"), or, when
         it only points at something said before ("announce that", "announce
-        it to the rooms"), that again: never the pointer's words."""
+        it to the rooms"), that again: never the pointer's words.
+        ``addressed``: see :func:`_clean_message`."""
         pointer = _pointer(message)
         if pointer is not None:
             last = await _what_to_repeat(ctx, session)
@@ -1302,7 +1345,7 @@ class IntercomHandler(Handler):
             message = last["text"]
             room_phrase = (pointer.group("room") or "").strip() or room_phrase or last.get("room")
         else:
-            message = _clean_message(message, getattr(ctx, "said", None))
+            message = _clean_message(message, getattr(ctx, "said", None), addressed=addressed)
         response = self._build_response(room_phrase, message, ctx)
         await _remember_announcement(response, room_phrase, ctx, session)
         return response
@@ -1410,7 +1453,8 @@ class IntercomHandler(Handler):
         if kind != WHAT_KIND or float(data.get("expires_at") or 0) < time.time():
             return None
         said = (transcript or "").strip()
-        if not said or _NEVER_MIND_RE.match(said) or asking.COMPLETE_NO_RE.match(said):
+        if not said or _NEVER_MIND_RE.match(said) or asking.COMPLETE_NO_RE.match(said) \
+                or dictation.cancels(said):
             return Response(text=NOTHING_ANNOUNCED_TEXT, session_id=ctx.session_id, matched_handler=self.name)
         if _pointer(said) is not None:
             return None

@@ -217,7 +217,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
       // whisper_remote_shares_gpu).
       const last = eng.last_engine === 'local'
         ? (eng.last_reason === 'gpu_shared_llm_busy'
-          ? ' · the last request was heard on the processor while the language model was busy'
+          ? ' · the last request was heard on the processor while the AI was busy'
           : ' · the last request was heard on the processor')
         : '';
       add(stt === 'unavailable'
@@ -242,7 +242,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
     if (health && !waits && reply) {
       add({ key: 'answers', part: 'server', label: 'answers', scope: 'open', order: 4.5,
             tone: 'warn', at: reply.at,
-            text: 'a spoken request got no answer in time · the language model may be slow or still loading' });
+            text: 'a spoken request got no answer in time · the AI may be slow or still starting up' });
     }
   }
   {

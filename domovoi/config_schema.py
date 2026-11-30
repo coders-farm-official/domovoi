@@ -428,10 +428,11 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "bool", tier="hot",
     ),
     FieldSpec(
-        "ollama_cold_start_notice", "Say when the model is waking up", "Models",
-        "When a spoken question needs a model that isn't loaded yet, say "
-        "\"Just a moment, I'm waking up my language model\" right away "
-        "instead of staying silent while it loads.",
+        "ollama_cold_start_notice", "Say \"one moment\" when an answer is slow", "Models",
+        "When a spoken question has waited about 3 seconds with no answer "
+        "yet, say a short line instead of staying silent: \"Just a moment, "
+        "I'm getting ready\" while a model loads, \"One moment\" otherwise. "
+        "Once per question.",
         "bool", tier="hot",
     ),
 

@@ -1257,7 +1257,7 @@
        "text": "\"I'm set up for home commands\" or \"I can't look that up with AI turned off\": AI chat and questions are off for your home. Commands still work. See [When AI is off](node:ai-off)."
       },
       {
-       "text": "\"My question-answering model isn't installed yet\": AI is on but its model hasn't been downloaded. An admin can download it in [Settings → Chat & AI → Models](route:settings/models)."
+       "text": "\"The AI for answering questions isn't installed yet\": AI is on but its model hasn't been downloaded. An admin can download it in [Settings → Chat & AI → Models](route:settings/models)."
       },
       {
        "text": "\"My search helper isn't running\": ask whoever set up Domovoi."
@@ -6148,7 +6148,7 @@
        "text": "**Every satellite is offline**: see [Restarting](node:restart)."
       },
       {
-       "text": "**\"Just a moment, I'm waking up my language model\"**: normal once after a restart."
+       "text": "**\"One moment\" or \"Just a moment, I'm getting ready\"**: the answer is taking a few seconds to start. Normal now and then, and once after a restart."
       },
       {
        "text": "**\"I'm set up for home commands\"**: AI chat and questions are off. See [When AI is off](node:ai-off)."

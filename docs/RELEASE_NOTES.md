@@ -4,6 +4,27 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
+
+- **What changed.** A spoken question no longer hears "Just a moment, I'm
+  waking up my language model." The room now says a line only when about
+  3 seconds have passed with no word of the answer yet, once per question:
+  "Just a moment, I'm getting ready." when the model wasn't loaded
+  (Ollama's `/api/ps`), "One moment." when it was, or when that couldn't
+  be told. A model that wasn't listed but answers quickly hears nothing
+  first. The setting keeps its name (`OLLAMA_COLD_START_NOTICE`, Settings →
+  *Say "one moment" when an answer is slow*) and turns both lines off.
+  The other spoken and chat lines say "the AI" instead of "my language
+  model": "The AI isn't answering right now — timers, music and the clock
+  still work.", "The AI for answering questions isn't installed yet …",
+  and the chat's "Domovoi couldn't reach its AI.", "The AI took too long
+  to answer." and "The AI couldn't answer this message.".
+- **What to know.** Fast-path commands (timers, music, announcements) and
+  typed or away chat never get the line. The `response_start` frame of
+  the core's line carries `matched_handler: "interim"` (was
+  `cold_start`). `sdk.speech.interim` follows the same rules (see the SDK
+  1.20 entry below).
+
 ## 1.5.0 (unreleased) — "Announce something", a room named, no raw 500 in chat
 
 - **What changed.**
@@ -288,14 +309,15 @@ a way that would otherwise get reported as a bug.
 
 - **What changed.** Plugin SDK **1.20.0** adds `sdk.speech.interim(ctx,
   text)`: a plugin's handler can say one short line in the room ("Still
-  looking…") while it keeps working, the way the core says it is waking
-  its language model. Once per turn, voice turns only. "Play <song>" that
-  the library doesn't have and a streaming provider is searching for says
-  "Still looking…" when the search takes more than 3 seconds; the song
-  still plays.
+  looking…") while it keeps working, the way the core says "One moment."
+  while a model is slow. Once per turn, voice turns only, and never in
+  the turn's first 3 seconds (`sdk.speech.INTERIM_AFTER_SEC`): an earlier
+  call returns `False`. "Play <song>" that the library doesn't have and a
+  streaming provider is searching for says "Still looking…" when the
+  search takes more than 3 seconds; the song still plays.
 - **What to know.** Typed chat shows nothing for these lines. The
   `response_start` frame of such a line carries the handler that said it
-  as `matched_handler` (the core's notice stays `cold_start`).
+  as `matched_handler` (the core's own line says `interim`).
 
 ## 1.5.0 (unreleased) — Listen along on a phone
 

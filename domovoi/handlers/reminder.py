@@ -78,7 +78,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domovoi import asking, household_time
 from domovoi.db.repositories import TimerRepository, notify_timers_changed, utcnow
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
-from domovoi.handlers.shared import ask_detail
+from domovoi.handlers.shared import ask_detail, dictation
 from domovoi.handlers.shared.clock_time import (
     ALARM_WHEN_PATTERN,
     TIME_PATTERN,
@@ -103,6 +103,9 @@ from domovoi.handlers.timer import _format_duration, duration_adjective
 from domovoi.models import Context, Intent, Response
 
 log = logging.getLogger(__name__)
+
+#: A reminder taken back as it was said ("…, never mind").
+NOT_SET_TEXT = "Okay, I won't set it."
 
 
 def _words(*groups: str) -> str:
@@ -822,6 +825,8 @@ class ReminderHandler(Handler):
     async def _create_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response:
+        if dictation.cancels(m.string):
+            return self._not_set(ctx)
         message, connector = _task_of(m)
         duration_sec = parse_duration_seconds(m.group("duration"))
         if not duration_sec:
@@ -861,8 +866,15 @@ class ReminderHandler(Handler):
     async def _create_at_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response | None:
+        if dictation.cancels(m.string):
+            return self._not_set(ctx)
         task, connector = _task_of(m)
         return await self._create_at(m.group("when"), task, ctx, session, connector=connector)
+
+    def _not_set(self, ctx: Context) -> Response:
+        """"remind me in ten minutes to call Sam, never mind": taken back as
+        it was said (domovoi/handlers/shared/dictation.py), nothing set."""
+        return Response(text=NOT_SET_TEXT, session_id=ctx.session_id, matched_handler=self.name)
 
     async def _wake_at_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
