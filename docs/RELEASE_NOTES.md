@@ -4,7 +4,6 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-<<<<<<< HEAD
 ## 1.5.0 (unreleased) — Away chat's setup is signed, and every setup is shown to admins
 
 - **What changed.** `POST /api/away/enroll` answers with `signed`: the
@@ -38,7 +37,7 @@ a way that would otherwise get reported as a bug.
   answers enroll `503 identity_unavailable` and enrols nothing. The first
   core start after this update restarts a running Tor container once (no
   record of what it was given exists yet).
-=======
+
 ## 1.5.0 (unreleased) — Windows: Setup's folder changes go through one handle; the media folder can't be renamed by other accounts
 
 - **What changed.** Domovoi Setup's elevated helper (install, repair,
@@ -71,7 +70,6 @@ a way that would otherwise get reported as a bug.
   the old one. After an uninstall, a media folder that still has files in
   it keeps those rules (only an administrator can rename or delete the
   folder itself). Nothing else to do.
->>>>>>> origin/wf/sec7-windows
 
 ## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
 
