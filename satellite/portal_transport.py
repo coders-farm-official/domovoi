@@ -29,6 +29,7 @@ import logging
 import queue
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -238,6 +239,25 @@ _IFACE_POLL_SEC = 1.0
 _NMCLI_TIMEOUT_SEC = 30.0
 
 
+def _bind_to_interface(server: Any, iface: str) -> None:
+    """Take connections only from the hotspot's interface
+    (``SO_BINDTODEVICE``; security review R7F-SAT-2). The peer rule in the
+    handler holds only while replies to 192.168.4.0/24 leave by the
+    hotspot; on a house LAN that is itself 192.168.4.0/24, a connection
+    over the cable could pass it. Linux only, and best effort: where it
+    can't be set (no permission, an older kernel), the address and peer
+    checks still stand, and it is logged."""
+    opt = getattr(socket, "SO_BINDTODEVICE", None)
+    sock = getattr(server, "socket", None)
+    if opt is None or sock is None:
+        return
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, opt, iface.encode("ascii") + b"\0")
+    except (OSError, UnicodeEncodeError) as e:
+        log.warning("setup portal: couldn't tie the listening socket to %s (%s); "
+                    "the address checks still apply", iface, e)
+
+
 def _no_iface() -> str:
     return (f"no Wi-Fi interface after {_IFACE_WAIT_SEC:.0f}s — is the "
             "radio rfkill-blocked for want of a wireless country?")
@@ -411,7 +431,7 @@ class PortalTransport:
         #
         # Possible only because the socket binds 0.0.0.0: it needs no address
         # from an interface that doesn't exist yet.
-        self._start_server()
+        self._start_server(iface=iface)
         try:
             self._start_ap(iface=iface)
         except Exception:
@@ -789,9 +809,11 @@ class PortalTransport:
 
     # ── HTTP server ──────────────────────────────────────────────────────
 
-    def _start_server(self) -> None:
+    def _start_server(self, iface: str | None = None) -> None:
         handler = _make_handler(self)
         self._server = self._server_factory((self.bind_host, self.port), handler)
+        if iface and self.bind_host == "0.0.0.0":
+            _bind_to_interface(self._server, iface)
         self._thread = threading.Thread(
             target=self._server.serve_forever, name="domovoi-portal", daemon=True
         )

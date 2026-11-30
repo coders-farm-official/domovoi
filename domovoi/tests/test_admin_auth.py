@@ -452,6 +452,42 @@ def test_the_tripped_ceiling_holds_the_failing_sources_not_everyone(monkeypatch)
     assert len(b._reserve_used) == 1
 
 
+def test_the_login_ledger_forgets_old_sources_and_never_scans_them(monkeypatch) -> None:
+    """R7F-ROUTES-2: every source that ever failed used to stay in the
+    ledger, and each refused login while the ceiling was tripped scanned all
+    of them. Now "failed in the window" is one lookup per network, and a
+    source quiet for LOGIN_FORGET_AFTER_SEC is dropped at the next sweep."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(admin_auth.time, "monotonic", lambda: clock["now"])
+    b = admin_auth.LoginBackoff()
+    for i in range(200):
+        b.record_failure(f"198.51.100.{i % 250}-{i}")
+    b.record_failure("2001:db8:1:2::10")
+    assert b._failed_in_window("2001:db8:1:2::99", clock["now"])      # same /64
+    assert not b._failed_in_window("2001:db8:9:9::1", clock["now"])
+    # The lookup reads the network map, not the per-source ledger.
+    monkeypatch.setattr(b, "_failures", _NoIteration(b._failures))
+    assert b._failed_in_window("2001:db8:1:2::99", clock["now"])
+    monkeypatch.undo()
+    monkeypatch.setattr(admin_auth.time, "monotonic", lambda: clock["now"])
+    # Past the window: not failed in it any more.
+    clock["now"] += admin_auth.GLOBAL_LOGIN_WINDOW_SEC + 1
+    assert not b._failed_in_window("2001:db8:1:2::99", clock["now"])
+    # An hour on, the next failure's sweep forgets every quiet source.
+    clock["now"] += admin_auth.LOGIN_FORGET_AFTER_SEC
+    b.record_failure("203.0.113.7")
+    assert set(b._failures) == {"203.0.113.7"}
+    assert set(b._net_last) == {"203.0.113.7"}
+    # A success clears its network's mark.
+    b.record_success("203.0.113.7")
+    assert not b._failed_in_window("203.0.113.7", clock["now"])
+
+
+class _NoIteration(dict):
+    def items(self):  # noqa: D401 — a scan here is the bug
+        raise AssertionError("the whole ledger was scanned")
+
+
 def test_the_reserve_is_counted_per_ipv6_64_not_per_address(monkeypatch) -> None:
     """R7-ROUTE-12, review: one IPv6 host holds a whole /64 and can pick a
     new address for every try. The reserve is one slot per /64 (per address

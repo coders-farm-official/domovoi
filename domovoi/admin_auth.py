@@ -186,6 +186,12 @@ CHAT_CALLBACK_HEADER = "X-Chat-Callback"
 # 429s until the window drains. Sized well above any believable fat-finger
 # rate so honest users never hit it.
 GLOBAL_LOGIN_WINDOW_SEC = 300.0
+# A source with no failure for this long is forgotten (its streak and its
+# wait start over), so the ledger doesn't grow with every address that
+# ever failed (security review R7F-ROUTES-2). Far past any wait it could
+# still owe (BACKOFF_CAP_SEC). Swept at most once a LOGIN_SWEEP_SEC.
+LOGIN_FORGET_AFTER_SEC = 3600.0
+LOGIN_SWEEP_SEC = 60.0
 GLOBAL_LOGIN_MAX_FAILURES = 50
 # Security review round 7 (R7-ROUTE-12): once the ceiling trips it holds
 # back only the networks that failed inside the window (an IPv6 /64, an
@@ -2684,6 +2690,10 @@ class LoginBackoff:
         # network -> when it drew on the reserve (R7-ROUTE-12), one slot per
         # IPv6 /64 or IPv4 address, pruned to the window like the failures.
         self._reserve_used: dict[str, float] = {}
+        # network -> its last failure, so "failed in the window" is one
+        # lookup, not a scan of every source that ever failed (R7F-ROUTES-2).
+        self._net_last: dict[str, float] = {}
+        self._swept_at = 0.0
 
     @staticmethod
     def _network(source: str) -> str:
@@ -2709,6 +2719,15 @@ class LoginBackoff:
             self._paired = [t for t in self._paired if t >= cutoff]
         for net in [n for n, t in self._reserve_used.items() if t < cutoff]:
             del self._reserve_used[net]
+        if now - self._swept_at >= LOGIN_SWEEP_SEC:
+            self._swept_at = now
+            for net in [n for n, t in self._net_last.items() if t < cutoff]:
+                del self._net_last[net]
+            forget = now - LOGIN_FORGET_AFTER_SEC
+            for src in [s for s, (_n, last) in self._failures.items()
+                        if last < forget and s not in self._reserved]:
+                del self._failures[src]
+                self._prior_last.pop(src, None)
 
     def _tripped(self, now: float) -> bool:
         if not self.global_ceiling:
@@ -2719,12 +2738,19 @@ class LoginBackoff:
     def _failed_in_window(self, source: str, now: float) -> bool:
         """Whether this source's network (``_network``) has a failure in the
         window: a new address inside the same /64 is not a fresh source."""
-        cutoff = now - GLOBAL_LOGIN_WINDOW_SEC
+        last = self._net_last.get(self._network(source))
+        return last is not None and last >= now - GLOBAL_LOGIN_WINDOW_SEC
+
+    def _renet(self, source: str) -> None:
+        """Recompute the last failure of ``source``'s network after one of
+        its sources was cleared (a success, a released attempt). A scan,
+        but only on those paths, which a guesser can't drive."""
         net = self._network(source)
-        return any(
-            last >= cutoff and self._network(src) == net
-            for src, (_n, last) in self._failures.items()
-        )
+        lasts = [last for src, (_n, last) in self._failures.items() if self._network(src) == net]
+        if lasts:
+            self._net_last[net] = max(lasts)
+        else:
+            self._net_last.pop(net, None)
 
     def _global_retry_after(self, source: str, now: float, trusted: bool) -> float:
         if not self.global_ceiling:
@@ -2771,6 +2797,7 @@ class LoginBackoff:
         now = time.monotonic()
         failures, _ = self._failures.get(source, (0, 0.0))
         self._failures[source] = (failures + 1, now)
+        self._net_last[self._network(source)] = now
         (self._paired if trusted else self._global).append(now)
         self._prune_global(now)
         return now
@@ -2824,6 +2851,7 @@ class LoginBackoff:
                 self._failures[source] = (
                     failures - 1, last if prior_last is None else prior_last
                 )
+        self._renet(source)
 
     def record_success(self, source: str) -> None:
         # Clears the source's OWN streak. A reservation this attempt made
@@ -2836,8 +2864,11 @@ class LoginBackoff:
         reserved = self._reserved.pop(source, None)
         if reserved is not None:
             self._uncount(reserved)
+        self._renet(source)
 
     def reset(self) -> None:
+        self._net_last.clear()
+        self._swept_at = 0.0
         self._failures.clear()
         self._global.clear()
         self._paired.clear()

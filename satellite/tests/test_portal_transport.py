@@ -12,6 +12,7 @@ import json
 import logging
 import subprocess
 import threading
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1065,3 +1066,48 @@ def test_a_socket_that_cannot_say_its_address_is_refused():
 
     assert pt._arrived_on_setup_network(Broken(), pt.PORTAL_IP) is False
     assert pt._arrived_on_setup_network(object(), pt.PORTAL_IP) is False
+
+
+# ─── the listening socket is tied to the hotspot (R7F-SAT-2) ─────────────
+
+
+class _RecordingSocket:
+    def __init__(self, fail: bool = False) -> None:
+        self.opts: list[tuple] = []
+        self.fail = fail
+
+    def setsockopt(self, *args) -> None:
+        if self.fail:
+            raise PermissionError("not permitted")
+        self.opts.append(args)
+
+
+def test_the_portal_socket_is_tied_to_the_hotspot_interface(monkeypatch, caplog):
+    import socket as _socket
+
+    monkeypatch.setattr(_socket, "SO_BINDTODEVICE", 25, raising=False)
+    server = types.SimpleNamespace(socket=_RecordingSocket())
+    pt._bind_to_interface(server, "wlan0")
+    assert server.socket.opts == [(_socket.SOL_SOCKET, 25, b"wlan0\0")]
+    # Where it can't be set, the portal still serves, and says so.
+    bad = types.SimpleNamespace(socket=_RecordingSocket(fail=True))
+    pt._bind_to_interface(bad, "wlan0")
+    assert "couldn't tie the listening socket to wlan0" in caplog.text
+
+
+def test_only_the_wildcard_bind_is_tied(monkeypatch):
+    tied: list[str] = []
+    monkeypatch.setattr(pt, "_bind_to_interface", lambda server, iface: tied.append(iface))
+    t = pt.PortalTransport(ap_ssid="Domovoi-Setup-A4F2", ap_psk="unit-test-key",
+                           device_profile="xvf3800_usb", profiles=["xvf3800_usb"],
+                           ip="127.0.0.2", bind_host="127.0.0.2", port=0,
+                           server_factory=_QuickServer)
+    t._start_server(iface="wlan0")
+    t._stop_server()
+    assert tied == []
+    t.bind_host = "0.0.0.0"
+    monkeypatch.setattr(t, "_server_factory", lambda addr, handler: types.SimpleNamespace(
+        serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
+    t._start_server(iface="wlan0")
+    t._stop_server()
+    assert tied == ["wlan0"]
