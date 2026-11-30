@@ -536,6 +536,49 @@ def test_a_server_not_on_a_release_is_refused_and_one_behind_is_warned(monkeypat
     assert plan.release_state(".").refusal["reason"] == "not_release"
 
 
+def test_off_a_release_the_plan_is_shown_but_making_is_refused(monkeypatch, kit_home):
+    """SET-15: a server on main still shows what a kit holds and its size
+    (the plan of the release it comes from); the make route refuses."""
+    from domovoi import git_run, git_version
+    from domovoi.kit_builder import service
+
+    def r(cmd, **kw):
+        if "--exact-match" in cmd:          # HEAD is past its release
+            return subprocess.CompletedProcess(cmd, 128, "", "no tag")
+        out = "v1.5.0" if "describe" in cmd else COMMIT
+        return subprocess.CompletedProcess(cmd, 0, out + "\n", "")
+
+    monkeypatch.setattr(git_version, "tracking", lambda: {"channel": "main"})
+    monkeypatch.setattr(git_run, "run", r)
+    st = plan.release_state(".")
+    assert st.release is None and st.refusal["reason"] == "not_release"
+    assert (st.preview.version, st.preview.tag, st.preview.commit) == ("1.5.0", "v1.5.0", COMMIT)
+
+    seen = []
+
+    def fake_catalogue(rel, repo_dir, **kw):
+        seen.append(rel.version)
+        return _cat(_part("rel"))
+
+    monkeypatch.setattr(plan, "catalogue", fake_catalogue)
+    monkeypatch.setattr(plan, "free_bytes", lambda p: 10 ** 13)
+    view = service.status(None)
+    assert seen == ["1.5.0"] and view["plan_release"] == "1.5.0"
+    assert view["plan"]["total_bytes"] > 0 and view["plan"]["targets"]
+    assert view["refusal"]["reason"] == "not_release"
+    started, why = service.start({"targets": ["pc-x86_64"]})
+    assert started is False and why["refusal"]["reason"] == "not_release"
+    assert not jobs._job.get("running")
+
+    # No release behind HEAD at all: the refusal alone, as before.
+    def none(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 128, "", "no tag")
+
+    monkeypatch.setattr(git_run, "run", none)
+    view = service.status(None)
+    assert view["plan"] is None and view["refusal"]["reason"] == "not_release"
+
+
 # ─── the build job ───────────────────────────────────────────────────────
 
 _MADE: list[Path] = []
@@ -926,6 +969,8 @@ PLAN = {
     "stick_sizes": [8, 16, 32],
 }
 IDLE = {"running": False, "ok": None}
+NOT_RELEASE = ("Offline kits are made from a release. This server follows main. Switch to stable in "
+               "About & updates.")
 SEL = {"targets": ["pc-x86_64"], "includes": ["ai", "vision", "rooms"], "household": [], "stick_gb": 8}
 BUILD = {"id": "A" * 32, "domovoi_version": "1.5.0", "size": 14_100_000_000, "expires": 4_000_000_000,
          "image_url": "http://192.168.1.20:6370/v1/offline-kit/x/i.img", "os_list_url": "http://192.168.1.20:6370/x/os-list.json",
@@ -934,6 +979,11 @@ FN = ["onToggle", "onStick", "onMake", "onStop", "onDelete"]
 SCENARIOS = {
     "plan": {"file": "web/static/offline_kit.jsx", "component": "OfflineKitView", "fnProps": FN,
              "props": {"st": {"plan": PLAN, "refusal": None, "warning": None, "job": IDLE, "builds": []}, "sel": SEL}},
+    # SET-15: off a release the plan still shows; only "make" is gone.
+    "off_release": {"file": "web/static/offline_kit.jsx", "component": "OfflineKitView", "fnProps": FN,
+                    "props": {"st": {"plan": PLAN, "plan_release": "1.5.0", "warning": None, "job": IDLE,
+                                     "builds": [], "refusal": {"reason": "not_release", "message": NOT_RELEASE}},
+                              "sel": SEL}},
     "behind": {"file": "web/static/offline_kit.jsx", "component": "OfflineKitView", "fnProps": FN,
                "props": {"st": {"plan": PLAN, "refusal": None, "job": IDLE, "builds": [],
                                 "warning": {"reason": "behind", "message": "Domovoi 1.6.0 is out. Update this server first to put 1.6.0 on the stick."}},
@@ -973,6 +1023,15 @@ def test_the_card_shows_the_boxes_the_size_the_fit_and_the_notice(rendered):
     assert "2.4 GB will be downloaded first (the Windows parts)" in t
     assert "not checked against a release" in t and "gemma3:12b" in t
     assert "Don’t sell this stick" in t and "make the kit" in t
+
+
+def test_off_a_release_the_plan_shows_and_only_make_is_hidden(rendered):
+    els = rendered["off_release"]
+    t = _text(els)
+    assert "What a kit of Domovoi 1.5.0 holds" in t
+    assert "A Windows or Linux PC" in t and "14.1 GB" in t and "Pictures in chat" in t
+    assert NOT_RELEASE in t
+    assert "make the kit" not in t and "make it anyway" not in t
 
 
 def test_a_server_behind_the_latest_release_is_warned_but_may_go_on(rendered):

@@ -70,6 +70,10 @@ class ReleaseState:
     refusal: dict[str, str] | None
     latest: str | None = None
     behind: bool = False
+    #: Off a release: the release this checkout comes from (the nearest
+    #: release tag behind HEAD), so the card can still SHOW what a kit holds
+    #: and its size; making one stays refused (SET-15).
+    preview: Release | None = None
 
 
 def _vtuple(v: str) -> tuple[int, ...]:
@@ -77,8 +81,27 @@ def _vtuple(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
 
 
+def _nearest_release(repo_dir: str) -> Release | None:
+    """The newest release tag at or behind HEAD, as a Release (for showing a
+    plan only), or None when there is none to read."""
+    from domovoi import git_run
+
+    try:
+        r = git_run.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"],
+                        cwd=repo_dir, timeout=15)
+        tag = r.stdout.strip() if r.returncode == 0 else ""
+        if not tag or not fmt.VERSION_RE.match(tag[1:]):
+            return None
+        c = git_run.run(["git", "rev-list", "-n", "1", tag], cwd=repo_dir, timeout=15)
+        commit = c.stdout.strip() if c.returncode == 0 else ""
+    except Exception:  # noqa: BLE001 — no plan to show, the refusal still says why
+        return None
+    return Release(version=tag[1:], tag=tag, commit=commit) if commit else None
+
+
 def release_state(repo_dir: str) -> ReleaseState:
-    """The release this server runs, or why a kit can't be made from it."""
+    """The release this server runs, or why a kit can't be made from it
+    (with, off a release, the nearest release to show a plan from)."""
     from domovoi import git_run, git_version
 
     not_release = {"reason": "not_release", "message": (
@@ -96,10 +119,10 @@ def release_state(repo_dir: str) -> ReleaseState:
         if channel == "stable":
             not_release["message"] = ("Offline kits are made from a release, and this server runs "
                                       "code past its release. Update it to the latest release first.")
-        return ReleaseState(None, not_release)
+        return ReleaseState(None, not_release, preview=_nearest_release(repo_dir))
     version = tag[1:]
     if not fmt.VERSION_RE.match(version):
-        return ReleaseState(None, not_release)
+        return ReleaseState(None, not_release, preview=_nearest_release(repo_dir))
     rel = Release(version=version, tag=tag, commit=c.stdout.strip())
     try:
         latest = git_version.latest_release()
