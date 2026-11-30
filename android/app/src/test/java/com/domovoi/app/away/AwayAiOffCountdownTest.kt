@@ -113,17 +113,16 @@ class AwayAiOffCountdownTest {
         assertEquals("never below 0", 0L, st("""{"house":"on","enrolled":true,"state":"publishing","seconds_left":-3}""").secondsLeft)
         assertEquals(0L, AwayEnroll.secondsLeftOf(obj("""{"seconds_left":0}""")))
 
-        val onion = "a".repeat(56) + ".onion"
-        val key = AwayKeys.b64url(Curve25519.publicOf(Curve25519.newPrivate()))
-        fun enrol(extra: String) = runBlocking {
+        val house = SignedHouse()
+        fun enrol(extra: Map<String, kotlinx.serialization.json.JsonElement>) = runBlocking {
             AwayEnroll.enroll(
-                AwayEnrollTest.Http { _, _, _ -> 200 to """{"onion":"$onion","port":80,"house_noise_pub":"$key","proto":1,"state":"publishing"$extra}""" },
-                AwayEnrollTest.Book(), "http://192.168.1.20:6369",
+                AwayEnrollTest.Http { _, _, b -> 200 to house.enrollAnswer(b!!, SignedHouse.DEVICE, state = "publishing", extra = extra) },
+                AwayEnrollTest.Book(), "http://192.168.1.20:6369", AwayTrust(SignedHouse.DEVICE, house.publicKey),
             ) as EnrollResult.Ok
         }
-        assertEquals(42L, enrol(""","seconds_left":42""").secondsLeft)
-        assertNull(enrol(""","seconds_left":null""").secondsLeft)
-        assertNull(enrol("").secondsLeft)
+        assertEquals(42L, enrol(mapOf("seconds_left" to kotlinx.serialization.json.JsonPrimitive(42))).secondsLeft)
+        assertNull(enrol(mapOf("seconds_left" to kotlinx.serialization.json.JsonNull)).secondsLeft)
+        assertNull(enrol(emptyMap()).secondsLeft)
     }
 
     @Test fun theGettingReadyLineCountsDown() {

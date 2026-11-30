@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -15,13 +16,24 @@ import org.junit.Test
 
 class AwayEnrollTest {
     private val onion = "a".repeat(56) + ".onion"
-    private val houseKey = AwayKeys.b64url(Curve25519.publicOf(Curve25519.newPrivate()))
+    private val house = SignedHouse().also { it.onion = onion }
+    private val houseKey = house.houseNoisePub
+    private val trust = AwayTrust(SignedHouse.DEVICE, house.publicKey)
 
     class Book : AwayKeyBook {
         val map = mutableMapOf<String, AwayEnrolment>()
         var writable = true
+        override var awayWipes = 0L
+
+        /** What Prefs does on unpairing or starting over: wipe, and count it. */
+        fun wipe(server: String) {
+            awayWipes++
+            map.remove(server)
+        }
+
         override fun awayEnrolmentFor(server: String) = map[server]
         override fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean {
+            if (e == null) awayWipes++
             if (!writable) return false
             if (e == null) map.remove(server) else map[server] = e
             return true
@@ -41,7 +53,7 @@ class AwayEnrollTest {
         override suspend fun delete(path: String) = go("DELETE", path, null)
     }
 
-    private fun ok() = 200 to """{"onion":"$onion","port":80,"house_noise_pub":"$houseKey","proto":1,"state":"starting","later":1}"""
+    private fun ok(body: JsonObject?) = 200 to house.enrollAnswer(body!!, SignedHouse.DEVICE, extra = mapOf("later" to JsonPrimitive(1)))
 
     @Test fun base32IsRfc4648UpperCaseWithoutPadding() {
         assertEquals("MZXW6YTBOI", AwayKeys.base32("foobar".toByteArray()))
@@ -76,13 +88,13 @@ class AwayEnrollTest {
     }
 
     @Test fun enrollingSendsThePublicHalvesAndKeepsThePrivateOnes() = runBlocking {
-        val http = Http { _, _, _ -> ok() }
+        val http = Http { _, _, b -> ok(b) }
         val book = Book()
         val keys = AwayKeyPairs.generate()
-        val r = AwayEnroll.enroll(http, book, "http://192.168.1.20:6369", keys) as EnrollResult.Ok
+        val r = AwayEnroll.enroll(http, book, "http://192.168.1.20:6369", trust, keys) as EnrollResult.Ok
         val (call, body) = http.calls.single()
         assertEquals("POST /api/away/enroll", call)
-        assertEquals(setOf("tor_auth_pub", "noise_pub"), body!!.keys)
+        assertEquals(setOf("tor_auth_pub", "noise_pub", "challenge"), body!!.keys)
         assertEquals(keys.torAuthPub, body["tor_auth_pub"]!!.jsonPrimitive.content)
         assertEquals(keys.noisePub, body["noise_pub"]!!.jsonPrimitive.content)
         val kept = book.map["http://192.168.1.20:6369"]!!
@@ -111,16 +123,16 @@ class AwayEnrollTest {
         for ((sc, line) in cases) {
             val (status, code) = sc
             val book = Book()
-            val r = AwayEnroll.enroll(Http { _, _, _ -> status to """{"detail":"x","code":"$code"}""" }, book, "s")
+            val r = AwayEnroll.enroll(Http { _, _, _ -> status to """{"detail":"x","code":"$code"}""" }, book, "s", trust)
             r as EnrollResult.Refused
             assertEquals(code, r.code)
             assertEquals(status, r.status)
             assertEquals(line, r.line)
             assertTrue(book.map.isEmpty())
         }
-        val notSetUp = AwayEnroll.enroll(Http { _, _, _ -> 501 to """{"detail":"set up first"}""" }, Book(), "s") as EnrollResult.Refused
+        val notSetUp = AwayEnroll.enroll(Http { _, _, _ -> 501 to """{"detail":"set up first"}""" }, Book(), "s", trust) as EnrollResult.Refused
         assertTrue(notSetUp.line.contains("isn't set up"))
-        val tier = AwayEnroll.enroll(Http { _, _, _ -> 401 to """{"detail":"X-Device-Token or admin session required"}""" }, Book(), "s") as EnrollResult.Refused
+        val tier = AwayEnroll.enroll(Http { _, _, _ -> 401 to """{"detail":"X-Device-Token or admin session required"}""" }, Book(), "s", trust) as EnrollResult.Refused
         assertTrue(tier.line.contains("Pair it again"))
         // The lines a person sees are distinct and plain.
         assertTrue(AwayEnroll.refusalLine(409, "guest").contains("household members"))
@@ -128,29 +140,31 @@ class AwayEnrollTest {
     }
 
     @Test fun anAnswerThatDoesntFitKeepsNothing() = runBlocking {
-        for (bad in listOf(
-            """{"onion":"short.onion","port":80,"house_noise_pub":"$houseKey","proto":1}""",
-            """{"onion":"$onion","port":0,"house_noise_pub":"$houseKey","proto":1}""",
-            """{"onion":"$onion","port":80,"house_noise_pub":"nope","proto":1}""",
-            """{"onion":"$onion","port":80,"house_noise_pub":"$houseKey","proto":2}""",
+        // Signed, and the top level agrees with the doc: still not a shape the phone keeps.
+        for ((what, tweak) in listOf<Pair<String, (SignedHouse) -> Unit>>(
+            "short onion" to { it.onion = "short.onion" },
+            "port 0" to { it.port = 0 },
+            "a house key that isn't one" to { it.houseNoisePub = "nope" },
+            "another proto" to { it.proto = 2 },
         )) {
+            val h = SignedHouse().also { it.onion = onion; tweak(it) }
             val book = Book()
-            val r = AwayEnroll.enroll(Http { _, _, _ -> 200 to bad }, book, "s")
-            assertTrue(bad, r is EnrollResult.Refused)
+            val r = AwayEnroll.enroll(Http { _, _, b -> 200 to h.enrollAnswer(b!!, SignedHouse.DEVICE) }, book, "s", AwayTrust(SignedHouse.DEVICE, h.publicKey))
+            assertTrue(what, r is EnrollResult.Refused)
             assertTrue(book.map.isEmpty())
         }
         val unwritable = Book().apply { writable = false }
-        assertTrue(AwayEnroll.enroll(Http { _, _, _ -> ok() }, unwritable, "s") is EnrollResult.Refused)
+        assertTrue(AwayEnroll.enroll(Http { _, _, b -> ok(b) }, unwritable, "s", trust) is EnrollResult.Refused)
     }
 
     @Test fun turningItOffTellsTheHouseAndWipesWhateverItAnswers() = runBlocking {
         val book = Book()
-        AwayEnroll.enroll(Http { _, _, _ -> ok() }, book, "s")
+        AwayEnroll.enroll(Http { _, _, b -> ok(b) }, book, "s", trust)
         val http = Http { _, _, _ -> 200 to """{"ok":true}""" }
         assertTrue(AwayEnroll.unenroll(http, book, "s"))
         assertEquals("DELETE /api/away/enroll", http.calls.single().first)
         assertTrue(book.map.isEmpty())
-        AwayEnroll.enroll(Http { _, _, _ -> ok() }, book, "s")
+        AwayEnroll.enroll(Http { _, _, b -> ok(b) }, book, "s", trust)
         assertFalse(AwayEnroll.unenroll(Http { _, _, _ -> 503 to "{}" }, book, "s"))
         assertTrue("wiped anyway", book.map.isEmpty())
     }

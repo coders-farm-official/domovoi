@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import com.domovoi.app.net.ServerIdentity
 import java.util.Base64
 
 /*
@@ -34,6 +35,61 @@ interface AwayKeyBook {
 
     /** Keep [e] for [server] (null: wipe it). True once it is on disk. */
     fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean
+
+    /** Bumped by every wipe of away keys, for any server and for any
+     *  reason (turned off, unpaired, a new token, starting over, a replaced
+     *  pin, a forgotten server), even when nothing was kept yet. */
+    val awayWipes: Long get() = 0
+
+    /**
+     * Keep [e] for [server] only if no wipe happened since [wipesSeen] (read
+     * before the enrolment's request went out): an enrolment in flight when
+     * the token went, or the phone started over, is never kept afterwards.
+     * Atomic with the wipes in the real book. False: nothing was kept.
+     */
+    fun keepAwayEnrolmentUnlessWiped(server: String, e: AwayEnrolment, wipesSeen: Long): Boolean =
+        awayWipes == wipesSeen && rememberAwayEnrolment(server, e)
+}
+
+/**
+ * What the house's signed answers are checked against (R7-TOR-1): this
+ * phone's device id at that server, and the server identity this phone
+ * pinned for it (standard base64 Ed25519 public key; null when none is
+ * pinned, and then no answer can be verified and none is kept).
+ */
+data class AwayTrust(val deviceId: String, val pinnedKey: String?)
+
+/** Whether what the house holds for this phone could be checked, and how
+ *  it came out (`GET /api/away/status` with its `signed` block). */
+enum class AwayKeyCheck {
+    /** Signed by the pinned identity, over our challenge: the phone's own keys. */
+    OURS,
+
+    /** Signed by the pinned identity, over our challenge, and NOT what this
+     *  phone holds: keys somebody else enrolled for it (or out of date). */
+    NOT_OURS,
+
+    /** Couldn't be checked (unsigned, a signature or challenge that doesn't
+     *  hold up, no pin, nothing kept here, no answer). Never a pass, never a
+     *  reason to enrol again: ask again later. */
+    NOT_CHECKED,
+}
+
+/** A status read and its key check ([code]: why, when not [AwayKeyCheck.OURS]). */
+data class AwayStatusCheck(val status: AwayHouseStatus?, val keys: AwayKeyCheck, val code: String?)
+
+/** What the at-home check did. */
+sealed interface HomeCheck {
+    /** Nothing to do: the house holds this phone's own keys, or it isn't
+     *  enrolled there (the existing re-check path handles that). */
+    data class Fine(val status: AwayHouseStatus) : HomeCheck
+
+    /** Couldn't be checked now: ask again later. [code] for the log. */
+    data class NotChecked(val code: String) : HomeCheck
+
+    /** The house held keys that aren't this phone's: they were removed and
+     *  away chat was set up again ([result]). */
+    data class SetUpAgain(val result: EnrollResult) : HomeCheck
 }
 
 /** `GET /api/away/status`. */
@@ -64,8 +120,11 @@ sealed interface EnrollResult {
     data class Ok(val enrolment: AwayEnrolment, val secondsLeft: Long? = null) : EnrollResult
 
     /** The house said no: its [code] (`away_off`, `internet_off`, `guest`,
-     *  `lan_only`, `bad_key`, `device_key_required`, …) and the plain [line]. */
-    data class Refused(val status: Int, val code: String?, val line: String) : EnrollResult
+     *  `lan_only`, `bad_key`, `device_key_required`, …) and the plain [line].
+     *  Or the answer failed its signed checks ([AwayText.NOT_SAFE]): [retry]
+     *  when the house had enrolled keys that weren't ours (they were removed:
+     *  offer Try again). */
+    data class Refused(val status: Int, val code: String?, val line: String, val retry: Boolean = false) : EnrollResult
 }
 
 object AwayEnroll {
@@ -79,6 +138,7 @@ object AwayEnroll {
         code == "guest" -> "Chat from away is for household members' phones, not shared screens or guests."
         code == "lan_only" -> "Set chat from away up on your home network."
         code == "device_key_required" -> "This phone needs to register with your house again first. Open the app at home and try again."
+        code == "identity_unavailable" -> AwayText.HOUSE_BUSY
         status == 501 -> "Your house isn't set up yet. An admin sets it up on the dashboard first."
         status == 404 || status == 405 -> "Your house doesn't have chat from away yet: it comes with Domovoi 1.5.0."
         status == 401 || status == 403 -> "Your house didn't accept this phone. Pair it again in Settings."
@@ -89,32 +149,80 @@ object AwayEnroll {
         (AwayWire.json.parseToJsonElement(body) as? JsonObject)?.get("code")?.let { it as? JsonPrimitive }?.contentOrNull
     }.getOrNull()
 
-    /** The house's answer as what the phone keeps, or null when it doesn't
-     *  fit (then nothing is kept and the person is told something went wrong). */
-    fun enrolmentOf(answer: JsonObject, keys: AwayKeyPairs): AwayEnrolment? {
-        fun s(k: String) = (answer[k] as? JsonPrimitive)?.contentOrNull
-        val onion = s("onion")?.lowercase() ?: return null
-        val port = (answer["port"] as? JsonPrimitive)?.intOrNull ?: return null
-        val house = s("house_noise_pub") ?: return null
-        val proto = (answer["proto"] as? JsonPrimitive)?.intOrNull ?: return null
-        if (!AwayKeys.isOnion(onion) || port !in 1..65535 || AwayKeys.unb64url(house, 32) == null) return null
+    /** A failed check of the house's enrolment answer: [code] for the log
+     *  (never a key or the onion); [notOurKeys] when the house signed keys
+     *  this phone didn't make. */
+    data class Unsafe(val code: String, val notOurKeys: Boolean = false)
+
+    /**
+     * Check the house's enrolment [answer] (R7-TOR-1) and turn it into what
+     * the phone keeps, or say why not. Before anything is kept: a `signed`
+     * block; its signature by the PINNED identity ([trust]) over
+     * `domovoi-away-enroll-v1\n` + the canonical doc; the doc echoes the
+     * [challenge] sent, this phone's two public keys ([keys], canonical
+     * encodings) and its device id; its onion, port, house key and proto
+     * equal the top-level fields (the doc's values are the ones used). An
+     * `issued_at` far from [nowS] is only logged.
+     */
+    fun checkEnrolment(
+        answer: JsonObject,
+        keys: AwayKeyPairs,
+        trust: AwayTrust,
+        challenge: String,
+        nowS: Long,
+        log: (String) -> Unit = ::logAway,
+    ): Pair<AwayEnrolment?, Unsafe?> {
+        fun unsafe(code: String, notOurs: Boolean = false) = null to Unsafe(code, notOurs)
+        val doc = when (val v = AwaySigned.verify(answer["signed"], AwaySigned.ENROLL_CONTEXT, AwaySigned.ENROLL_KIND, trust.pinnedKey, challenge)) {
+            is AwaySigned.Verdict.Invalid -> return unsafe(v.code)
+            is AwaySigned.Verdict.Valid -> v.doc
+        }
+        if (doc.noisePub != keys.noisePub || doc.torAuthPub != keys.torAuthPub) return unsafe("keys_not_ours", notOurs = true)
+        if (doc.deviceId != trust.deviceId) return unsafe("device_id")
+        fun s(k: String) = (answer[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun i(k: String) = (answer[k] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+        if (s("onion") != doc.onion || i("port") != doc.port || s("house_noise_pub") != doc.houseNoisePub || i("proto") != doc.proto) {
+            return unsafe("top_level_mismatch")
+        }
+        if (!AwaySigned.freshEnough(doc.issuedAt, nowS)) {
+            log("away chat: the enrolment's issued_at is ${doc.issuedAt - nowS} s from this phone's clock (a warning only)")
+        }
+        val onion = doc.onion
+        if (!AwayKeys.isOnion(onion) || doc.port !in 1..65535 || AwayKeys.unb64url(doc.houseNoisePub, 32) == null) {
+            return unsafe("doc_shape")
+        }
+        if (doc.proto != AwayWire.PROTO) return unsafe("proto")
         val enc = Base64.getEncoder()
         return AwayEnrolment(
             torPrivate = enc.encodeToString(keys.torPrivate),
             noisePrivate = enc.encodeToString(keys.noisePrivate),
-            onion = onion, port = port, houseNoisePub = house, proto = proto, state = s("state"),
-        )
+            onion = onion, port = doc.port, houseNoisePub = doc.houseNoisePub, proto = doc.proto, state = s("state"),
+        ) to null
     }
 
     /**
-     * Make two fresh key pairs, send their public halves, and keep the
-     * private halves with the house's answer for [server]. Enrolling again
-     * replaces both keys (§1). Nothing is kept unless the house said yes.
+     * Make two fresh key pairs, send their public halves with a fresh
+     * challenge, and keep the private halves with the house's answer for
+     * [server], once the answer passed [checkEnrolment] against [trust].
+     * Enrolling again replaces both keys (§1). Nothing is kept unless the
+     * house said yes in a signed answer that holds up, and nothing at all
+     * if away keys were wiped meanwhile (unpaired, started over).
      */
-    suspend fun enroll(http: AwayHttp, book: AwayKeyBook, server: String, keys: AwayKeyPairs = AwayKeyPairs.generate()): EnrollResult {
+    suspend fun enroll(
+        http: AwayHttp,
+        book: AwayKeyBook,
+        server: String,
+        trust: AwayTrust,
+        keys: AwayKeyPairs = AwayKeyPairs.generate(),
+        challenge: String = ServerIdentity.newChallenge(),
+        clock: () -> Long = System::currentTimeMillis,
+        log: (String) -> Unit = ::logAway,
+    ): EnrollResult {
+        val wipesSeen = book.awayWipes
         val body = buildJsonObject {
             put("tor_auth_pub", keys.torAuthPub)
             put("noise_pub", keys.noisePub)
+            put("challenge", challenge)
         }
         val answer = try {
             http.post(ENROLL, body) as? JsonObject
@@ -122,9 +230,24 @@ object AwayEnroll {
             val code = codeOf(e.body)
             return EnrollResult.Refused(e.status, code, refusalLine(e.status, code))
         } ?: return EnrollResult.Refused(200, null, AwayText.WRONG)
-        val e = enrolmentOf(answer, keys) ?: return EnrollResult.Refused(200, null, AwayText.WRONG)
-        if (e.proto != AwayWire.PROTO) return EnrollResult.Refused(200, "proto", AwayText.WRONG)
-        if (!book.rememberAwayEnrolment(server, e)) return EnrollResult.Refused(200, "storage", AwayText.WRONG)
+        val (e, unsafe) = checkEnrolment(answer, keys, trust, challenge, clock() / 1000, log)
+        if (e == null) {
+            val why = unsafe ?: Unsafe("unknown")
+            log("away chat: the house's enrolment answer was refused (${why.code}); nothing kept")
+            if (why.notOurKeys) {
+                // The house now holds keys this phone didn't make: have it drop them.
+                val told = runCatching { http.delete(ENROLL) }.isSuccess
+                log("away chat: asked the house to drop the keys it enrolled for this phone (${if (told) "done" else "no answer"})")
+            }
+            return EnrollResult.Refused(200, why.code, AwayText.NOT_SAFE, retry = why.notOurKeys)
+        }
+        if (!book.keepAwayEnrolmentUnlessWiped(server, e, wipesSeen)) {
+            if (book.awayWipes != wipesSeen) {
+                log("away chat: away keys were wiped while the enrolment was in flight; nothing kept")
+                return EnrollResult.Refused(200, "wiped", AwayText.SET_UP_AGAIN)
+            }
+            return EnrollResult.Refused(200, "storage", AwayText.WRONG)
+        }
         return EnrollResult.Ok(e, secondsLeftOf(answer))
     }
 
@@ -154,14 +277,96 @@ object AwayEnroll {
     fun secondsLeftOf(answer: JsonObject): Long? =
         (answer["seconds_left"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.coerceAtLeast(0)
 
-    /** `GET /api/away/status`, or null when it couldn't be read. */
-    suspend fun status(http: AwayHttp): AwayHouseStatus? = runCatching {
-        val o = http.get(STATUS) as JsonObject
-        AwayHouseStatus(
-            house = (o["house"] as? JsonPrimitive)?.contentOrNull ?: "on",
-            enrolled = (o["enrolled"] as? JsonPrimitive)?.booleanOrNull == true,
-            state = (o["state"] as? JsonPrimitive)?.contentOrNull,
-            secondsLeft = secondsLeftOf(o),
-        )
+    private fun statusOf(o: JsonObject) = AwayHouseStatus(
+        house = (o["house"] as? JsonPrimitive)?.contentOrNull ?: "on",
+        enrolled = (o["enrolled"] as? JsonPrimitive)?.booleanOrNull == true,
+        state = (o["state"] as? JsonPrimitive)?.contentOrNull,
+        secondsLeft = secondsLeftOf(o),
+    )
+
+    /** `GET /api/away/status?challenge=…` (a fresh challenge every time). */
+    private suspend fun readStatus(http: AwayHttp, challenge: String): JsonObject? = runCatching {
+        http.get("$STATUS?challenge=$challenge") as JsonObject
     }.getOrNull()
+
+    /** `GET /api/away/status`, or null when it couldn't be read. Its
+     *  signature isn't checked here: for what the house holds, [checkStatus]. */
+    suspend fun status(http: AwayHttp): AwayHouseStatus? =
+        readStatus(http, ServerIdentity.newChallenge())?.let { runCatching { statusOf(it) }.getOrNull() }
+
+    /**
+     * `GET /api/away/status` with a fresh challenge, and whether the house
+     * holds this phone's own keys ([kept], for [trust]): the signed doc
+     * (`domovoi-away-status-v1`, kind `away_status`) verified with the
+     * pinned identity, echoing the challenge, then compared with what the
+     * phone keeps. Enrolled but unsigned, or any check that doesn't hold
+     * up: [AwayKeyCheck.NOT_CHECKED], never a pass.
+     */
+    suspend fun checkStatus(
+        http: AwayHttp,
+        kept: AwayEnrolment?,
+        trust: AwayTrust,
+        challenge: String = ServerIdentity.newChallenge(),
+    ): AwayStatusCheck {
+        val o = readStatus(http, challenge) ?: return AwayStatusCheck(null, AwayKeyCheck.NOT_CHECKED, "no_answer")
+        val st = runCatching { statusOf(o) }.getOrNull() ?: return AwayStatusCheck(null, AwayKeyCheck.NOT_CHECKED, "no_answer")
+        if (!st.enrolled) return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, "not_enrolled")
+        if (kept == null) return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, "nothing_kept")
+        val doc = when (val v = AwaySigned.verify(o["signed"], AwaySigned.STATUS_CONTEXT, AwaySigned.STATUS_KIND, trust.pinnedKey, challenge)) {
+            is AwaySigned.Verdict.Invalid -> return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, v.code)
+            is AwaySigned.Verdict.Valid -> v.doc
+        }
+        val ours = runCatching {
+            AwayKeys.base32(Curve25519.publicOf(kept.torPrivateBytes())) to AwayKeys.b64url(Curve25519.publicOf(kept.noisePrivateBytes()))
+        }.getOrNull() ?: return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, "kept_unreadable")
+        val (torPub, noisePub) = ours
+        val code = when {
+            doc.torAuthPub != torPub || doc.noisePub != noisePub -> "keys_not_ours"
+            doc.deviceId != trust.deviceId -> "device_id"
+            doc.onion != kept.onion || doc.port != kept.port || doc.houseNoisePub != kept.houseNoisePub || doc.proto != kept.proto ->
+                "house_details_changed"
+            else -> return AwayStatusCheck(st, AwayKeyCheck.OURS, null)
+        }
+        return AwayStatusCheck(st, AwayKeyCheck.NOT_OURS, code)
+    }
+
+    /**
+     * The at-home check (§4; on every start at home, and before away chat
+     * is used): when the house signed, over our challenge, keys that aren't
+     * this phone's, have it drop them and enrol again. Unsigned or
+     * unverifiable: [HomeCheck.NotChecked], ask again later; never enrol
+     * again on that alone.
+     */
+    suspend fun checkAtHome(
+        http: AwayHttp,
+        book: AwayKeyBook,
+        server: String,
+        trust: AwayTrust,
+        log: (String) -> Unit = ::logAway,
+        enrolAgain: suspend () -> EnrollResult = { enroll(http, book, server, trust, log = log) },
+    ): HomeCheck {
+        val c = checkStatus(http, book.awayEnrolmentFor(server), trust)
+        return when (c.keys) {
+            AwayKeyCheck.OURS -> HomeCheck.Fine(c.status!!)
+            AwayKeyCheck.NOT_CHECKED -> {
+                val st = c.status
+                if (st != null && (c.code == "not_enrolled" || c.code == "nothing_kept")) {
+                    HomeCheck.Fine(st)
+                } else {
+                    log("away chat: the house's keys for this phone couldn't be checked (${c.code}); will ask again")
+                    HomeCheck.NotChecked(c.code ?: "unknown")
+                }
+            }
+            AwayKeyCheck.NOT_OURS -> {
+                log("away chat: the house holds keys for this phone that aren't its own (${c.code}); setting it up again")
+                unenroll(http, book, server)
+                HomeCheck.SetUpAgain(enrolAgain())
+            }
+        }
+    }
+
+    /** Where away chat's setup logs go (logcat, as AwayClient's). */
+    fun logAway(line: String) {
+        runCatching { android.util.Log.i("AwayChat", line) }
+    }
 }

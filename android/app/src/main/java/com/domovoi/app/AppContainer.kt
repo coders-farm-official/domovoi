@@ -301,6 +301,11 @@ class AppContainer(context: Context) {
     fun awayHttp(): com.domovoi.app.away.AwayHttp =
         com.domovoi.app.away.ApiAwayHttp(api, prefs.serverUrl.value, prefs.deviceId)
 
+    /** What [server]'s signed away answers are checked against (R7-TOR-1):
+     *  this phone's device id there and the server identity it pinned. */
+    fun awayTrust(server: String = prefs.serverUrl.value): com.domovoi.app.away.AwayTrust =
+        com.domovoi.app.away.AwayTrust(prefs.deviceIdFor(server), prefs.pinForServer(server)?.public_key)
+
     /** A server just paired on this phone, or someone just claimed it as
      *  theirs ("this is me", core-0092): the shell offers away chat once for
      *  it (ui/screens/settings/AwayChatCard.kt). Carries the server's address. */
