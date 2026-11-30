@@ -255,11 +255,31 @@ def _set_session_cookie(response: JSONResponse, cookie: str) -> None:
 class SetupRequest(BaseModel):
     setup_code: str = Field(..., min_length=1)
     password: str = Field(..., min_length=10, max_length=256)
+    # The phone or browser signing in (V090): see LoginRequest.
+    device_id: str | None = Field(None, max_length=64)
 
 
 class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
     label: str | None = Field(None, max_length=120)
+    # The phone or browser signing in (V090, owner decision 2026-11-30):
+    # the session is bound to it, and a change of whose that device is ends
+    # it server-side. The device its key proves wins (X-Domovoi-Device-Key
+    # or the browser's cookie); else this, else the id the request names
+    # itself by (the registration cookie, X-Domovoi-Device-Id). None of
+    # them: an unbound session (a script), which a password change ends.
+    device_id: str | None = Field(None, max_length=64)
+
+
+async def _signin_device(s, request: Request, body_device_id: str | None) -> str | None:  # noqa: ANN001
+    """The device a sign-in binds its session to (V090)."""
+    from domovoi import chat_access
+    from web.backend.api import devices as devices_api
+
+    found = await chat_access.request_device(s, request)
+    if found is not None:
+        return found[0]
+    return devices_api.valid_device_id(body_device_id) or devices_api.caller_device(request)
 
 
 class PasswordChangeRequest(BaseModel):
@@ -332,7 +352,9 @@ async def auth_setup(body: SetupRequest, request: Request) -> JSONResponse:
             admin_auth.LOGIN_BACKOFF.record_failure(source)
             raise HTTPException(status_code=403, detail=setup_code_refusal())
         await admin_auth.set_password(s, body.password)
-        token = await admin_auth.create_session(s, label="setup")
+        token = await admin_auth.create_session(
+            s, label="setup", device_id=await _signin_device(s, request, body.device_id),
+        )
         # The household device token was readable by anyone on the LAN
         # during the pre-setup window; a fresh one starts with the admin.
         device_token = await admin_auth.rotate_device_token(s)
@@ -361,7 +383,9 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
             # Reserved before the verify (enforce_login_backoff); confirm.
             admin_auth.LOGIN_BACKOFF.record_failure(source)
             raise HTTPException(status_code=401, detail="wrong password")
-        token = await admin_auth.create_session(s, label=body.label)
+        token = await admin_auth.create_session(
+            s, label=body.label, device_id=await _signin_device(s, request, body.device_id),
+        )
         cookie = await admin_auth.issue_session_cookie(s, token)
         window = reload_window_min()
         resume = await admin_auth.resume_deadline(s, cookie, window)

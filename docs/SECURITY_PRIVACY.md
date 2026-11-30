@@ -2616,9 +2616,12 @@ of whose a device is (not its first claim) also ends an admin sign-in on
 it (owner decision 2026-11-30): its phone admin grant and the sessions it
 minted are revoked, and so is the admin session the device presents when
 it makes the change itself; its tabs drop their admin token on the
-`device_owner_changed` event. Browser admin sessions aren't bound to a
-device id, so a browser re-linked by an admin elsewhere signs out from its
-own tabs, not from the server.
+`device_owner_changed` event. Every admin session is bound to the phone or
+browser it was signed in on (V090), so the server revokes all of that
+device's sessions, a closed tab's cookie included. Sessions from before
+V090 name no device and end once at the upgrade (every admin signs in
+again); a sign-in that names no device at all (a script) is unbound, and
+only a password change ends it.
 
 **What this still allows.** Claiming a person **nobody has claimed** stays
 easy on purpose (owner decision 2026-11-12: "this is me" should just work).

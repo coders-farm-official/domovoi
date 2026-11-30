@@ -283,6 +283,14 @@ const Auth = (() => {
   // "Failed to fetch", "NetworkError when attempting to fetch resource" —
   // which read as "your password failed". It is re-thrown as `unreachable`
   // so the login modal can say what actually happened.
+  //
+  // A sign-in names this browser (V090, owner decision 2026-11-30): the
+  // session is bound to it, and a change of whose this browser is ends it
+  // on the server. The id data.js's DeviceIdentity keeps; null before it
+  // made one (the server then reads the registration cookie, if any).
+  const signInDeviceId = () => {
+    try { return localStorage.getItem('domovoi-client-id') || null; } catch { return null; }
+  };
   const post = async (path, body) => {
     if (!trusted()) {
       const err = new Error('this server has not been trusted yet — pick it in the server switcher first');
@@ -934,7 +942,7 @@ const Auth = (() => {
 
     async setup(setupCode, password) {
       const data = await post('/api/auth/setup', {
-        setup_code: setupCode, password,
+        setup_code: setupCode, password, device_id: signInDeviceId(),
       });
       // Setup ROTATES the household token: whatever this browser held
       // from the pre-setup window is stale now. signedIn fetches the
@@ -945,7 +953,7 @@ const Auth = (() => {
 
     async login(password, label) {
       const data = await post('/api/auth/login', {
-        password, label: label || 'dashboard',
+        password, label: label || 'dashboard', device_id: signInDeviceId(),
       });
       // An admin login pairs the browser without a prompt (autoPair).
       await signedIn(sessionToken(data), data);

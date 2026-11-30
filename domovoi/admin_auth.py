@@ -711,9 +711,14 @@ async def create_session(
     *,
     phone_grant_id: int | None = None,
     hard_expires_at: datetime | None = None,
+    device_id: str | None = None,
 ) -> str:
     """Mint a 256-bit bearer token; store only its sha256. Returns the
     raw token — the ONLY time it exists outside the caller's memory.
+
+    ``device_id``: the phone or browser it was signed in on (V090). A change
+    of whose that device is revokes every session bound to it
+    (:func:`revoke_device_sessions`).
 
     Called once the password (login) or the setup code plus a new
     password (first-run setup) has been proved, so the row is stamped
@@ -729,14 +734,15 @@ async def create_session(
     await prune_dead_sessions(session)
     token = secrets.token_hex(32)  # 256 bits
     signed_in = "NULL" if phone_grant_id is not None else "now()"
+    bound = await sessions_have_device(session)
     await session.execute(
         text(
             "INSERT INTO admin_sessions "
             "(token_hash, label, expires_at, signed_in_at, last_used_at, "
-            "phone_grant_id, hard_expires_at) "
+            "phone_grant_id, hard_expires_at" + (", device_id" if bound else "") + ") "
             "VALUES (:h, :label, LEAST(now() + make_interval(mins => :idle_min), "
             "CAST(:hard AS timestamptz)), "
-            f"{signed_in}, now(), :grant, :hard)"
+            f"{signed_in}, now(), :grant, :hard" + (", :dev" if bound else "") + ")"
         ),
         {
             "h": _sha256(token),
@@ -744,9 +750,37 @@ async def create_session(
             "idle_min": int(SESSION_IDLE_TIMEOUT_MIN),
             "grant": phone_grant_id,
             "hard": hard_expires_at,
+            "dev": device_id,
         },
     )
     return token
+
+
+_SESSIONS_HAVE_DEVICE = False
+
+
+async def sessions_have_device(session: AsyncSession) -> bool:
+    """Whether V090's ``admin_sessions.device_id`` is there (cached once
+    it is)."""
+    global _SESSIONS_HAVE_DEVICE
+    if not _SESSIONS_HAVE_DEVICE:
+        row = (await session.execute(text(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'admin_sessions' AND column_name = 'device_id'"
+        ))).first()
+        _SESSIONS_HAVE_DEVICE = row is not None
+    return _SESSIONS_HAVE_DEVICE
+
+
+async def revoke_device_sessions(session: AsyncSession, device_id: str) -> int:
+    """End every admin session signed in on ``device_id`` (V090): a change
+    of whose that device is ends admin on it (owner decision 2026-11-30)."""
+    if not device_id or not await sessions_have_device(session):
+        return 0
+    rows = (await session.execute(
+        text("DELETE FROM admin_sessions WHERE device_id = :d RETURNING 1"), {"d": device_id},
+    )).all()
+    return len(rows)
 
 
 async def validate_token(
@@ -1695,7 +1729,7 @@ async def exchange_phone_grant(
         hard = min(hard, datetime.now(timezone.utc) + timedelta(seconds=max_session_sec))
     token = await create_session(
         session, label=f"phone: {row.label}", phone_grant_id=row.id,
-        hard_expires_at=hard,
+        hard_expires_at=hard, device_id=device_id,
     )
     return token, row.expires_at
 

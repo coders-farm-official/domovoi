@@ -988,3 +988,109 @@ async def test_the_pre_setup_window_is_no_admin_here(_db, clean) -> None:
         assert r.status_code == 403 and r.json()["code"] == "claim_not_approver"
         r = await anon.post("/api/admin/devices/move", json={"from_device_id": "pre-a", "to_device_id": "pre-b"})
         assert r.status_code == 501
+
+
+# ─── Admin sessions bound to their device (owner decision 2026-11-30) ─────
+
+
+async def _sign_in(c, device_id: str | None) -> str:
+    from domovoi import admin_auth
+    from domovoi.tests.auth_testkit import STRONG_PW
+
+    admin_auth.LOGIN_BACKOFF.reset()
+    body: dict[str, Any] = {"password": STRONG_PW, "label": f"test {device_id}"}
+    if device_id:
+        body["device_id"] = device_id
+    r = await c.post("/api/auth/login", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()["token"]
+
+
+async def _admin_ok(token: str | None = None, cookie: str | None = None) -> bool:
+    from domovoi import admin_auth
+
+    headers = {**RW, **(bearer(token) if token else {})}
+    cookies = {admin_auth.COOKIE_NAME: cookie} if cookie else None
+    async with web_client(headers=headers, cookies=cookies) as c:
+        return (await c.get("/api/admin/claim-requests")).status_code == 200
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_an_owner_change_ends_every_admin_session_on_that_device(_db, clean) -> None:
+    from domovoi import admin_auth
+
+    ids = await _people("Sam", "Alex")
+    sam, alex = ids["Sam"], ids["Alex"]
+    admin, token = await _house()
+    async with _dev(token, "browser-x") as x, _dev(token, "browser-y") as y:
+        await _reg(x, "browser-x", platform="browser")
+        await _reg(y, "browser-y", platform="browser")
+        x_token = await _sign_in(x, "browser-x")
+        x_cookie = x.cookies.get(admin_auth.COOKIE_NAME)
+        y_token = await _sign_in(y, "browser-y")
+        bound = (await _sql("SELECT device_id FROM admin_sessions WHERE token_hash = :h",
+                            h=admin_auth.token_sha256(x_token))).scalar()
+        assert bound == "browser-x"
+        # Its first claim (nobody's before): nothing ends.
+        assert (await x.put("/api/devices/browser-x/person", json={"person_id": sam})).status_code == 200
+        assert await _admin_ok(x_token) and await _admin_ok(cookie=x_cookie)
+        # An admin elsewhere re-links it: every session signed in on it ends,
+        # a closed tab's cookie included; other browsers' don't.
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            assert (await adm.put("/api/devices/browser-x/person", json={"person_id": alex})).status_code == 200
+        assert not await _admin_ok(x_token)
+        assert not await _admin_ok(cookie=x_cookie)
+        assert await _admin_ok(y_token) and await _admin_ok(admin)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_password_change_signs_out_every_other_session(_db, clean) -> None:
+    from domovoi import admin_auth
+    from domovoi.tests.auth_testkit import STRONG_PW
+
+    admin, token = await _house()
+    async with _dev(token, "browser-x") as x:
+        await _reg(x, "browser-x", platform="browser")
+        x_token = await _sign_in(x, "browser-x")
+    phone = await _grant("phone-g")
+    async with web_client(headers=RW) as c:
+        script = await _sign_in(c, None)                       # an unbound one (a script)
+    assert all([await _admin_ok(x_token), await _admin_ok(phone), await _admin_ok(script)])
+    admin_auth.LOGIN_BACKOFF.reset()
+    async with web_client(headers={**RW, **bearer(admin)}) as adm:
+        r = await adm.post("/api/auth/password",
+                           json={"old_password": STRONG_PW, "new_password": "a-brand-new-password"})
+    assert r.status_code == 200, r.text
+    assert not await _admin_ok(x_token)
+    assert not await _admin_ok(phone)
+    assert not await _admin_ok(script)
+    assert (await _sql("SELECT COUNT(*) FROM admin_phone_grants")).scalar() == 0
+    # The session that just proved the old password and set the new one
+    # stays (it is the one making the change).
+    assert await _admin_ok(admin)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_an_unbound_session_from_before_ends_at_the_upgrade(_db, clean) -> None:
+    from domovoi import admin_auth
+    from domovoi.db.session import SessionLocal
+
+    await _house()
+    sql = MIGRATION.read_text(encoding="utf-8")
+    assert "DELETE FROM admin_sessions WHERE device_id IS NULL;" in sql
+    async with SessionLocal() as s:
+        old = await admin_auth.create_session(s, label="from 1.4")   # no device, like before V090
+        await s.commit()
+    assert await _admin_ok(old)
+    # The upgrade's own statements for sessions (V090), run again.
+    code = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    statements = [st.strip() for st in code.split(";")
+                  if "admin_sessions" in st and "CREATE INDEX" not in st and st.strip()]
+    assert len(statements) == 3, statements
+    async with engine.begin() as conn:
+        for st in statements:
+            await conn.execute(text(st))
+    assert not await _admin_ok(old)

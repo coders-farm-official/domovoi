@@ -717,8 +717,10 @@ async def end_admin_on_owner_change(
     admin sign-in ON that device ("This is not me", a switch, an admin
     re-linking it), but not the first claim of a device that was nobody's.
     Revokes the device's phone admin grant (V074; the sessions it minted
-    go with it) and, when the request comes from that device itself, the
-    admin session it presents (its Bearer, or the browser cookie's).
+    go with it), every admin session signed in on it (V090's
+    ``admin_sessions.device_id``) and, when the request comes from that
+    device itself, the admin session it presents (its Bearer, or the
+    browser cookie's) even if that one names no device.
     Returns whether this change ends admin there.
 
     A device that was nobody's taking a person (owner decision, review of
@@ -735,9 +737,12 @@ async def end_admin_on_owner_change(
             await s.execute(text("DELETE FROM admin_phone_grants WHERE device_id = :d"), {"d": device_id})
     except Exception as e:  # noqa: BLE001 — a database before V074
         log.info("device %s: no phone admin grant to drop (%s)", device_id, type(e).__name__)
-    if caller_is_device and request is not None:
-        from domovoi import admin_auth
+    from domovoi import admin_auth
 
+    # Every admin session signed in on this device (V090), wherever its tabs
+    # are: a closed tab's cookie is dead on its next request.
+    await admin_auth.revoke_device_sessions(s, device_id)
+    if caller_is_device and request is not None:
         bearer = admin_auth.bearer_token(request)
         token_hash = admin_auth.token_sha256(bearer) if bearer else await admin_auth.cookie_session_hash(
             s, admin_auth.cookie_token(request))

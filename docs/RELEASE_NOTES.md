@@ -33,7 +33,10 @@ a way that would otherwise get reported as a bug.
     added ("linked by approval from Pixel 7 on 30 Nov 2026").
 - **What to know.** Migration **V090** (`claim_requests`, `claim_blocks`,
   `device_moves`, `chat_threads.owner_person_id`, filled from each chat's
-  device's current person). A phone from before 1.5.0 that was given its
+  device's current person; `admin_sessions.device_id`). **Every admin is
+  signed out of the dashboard once after updating**: admin sign-ins are now
+  bound to the browser or phone they were made on, and the ones from
+  before don't know theirs. Sign in again; nothing else changes. A phone from before 1.5.0 that was given its
   person by an admin, or whose chats were migrated, shows its private
   chats again once one of that person's devices or an admin says yes on
   the dashboard. The claim route's 403 for a person another device has

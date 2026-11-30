@@ -95,6 +95,22 @@ CREATE INDEX IF NOT EXISTS idx_claim_requests_person
 -- household device's.
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS device_key_used_at TIMESTAMPTZ;
 
+-- Admin sessions are bound to the phone or browser they were signed in on
+-- (owner decision 2026-11-30): a change of whose that device is revokes
+-- every admin session bound to it, server-side, so a closed tab's cookie
+-- is dead on its next request. A session minted from a phone's day grant
+-- is that phone's. A sign-in that names no device (a script) stays
+-- unbound; only a password change ends it.
+ALTER TABLE admin_sessions ADD COLUMN IF NOT EXISTS device_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_device ON admin_sessions (device_id)
+    WHERE device_id IS NOT NULL;
+UPDATE admin_sessions s SET device_id = g.device_id
+  FROM admin_phone_grants g
+ WHERE s.phone_grant_id = g.id AND s.device_id IS NULL;
+-- Sessions from before this version know no device: they end once, here.
+-- Every admin signs in again after the update.
+DELETE FROM admin_sessions WHERE device_id IS NULL;
+
 -- A "No" blocks that (person, device) pair for an hour, unless an admin
 -- clears it.
 CREATE TABLE IF NOT EXISTS claim_blocks (
