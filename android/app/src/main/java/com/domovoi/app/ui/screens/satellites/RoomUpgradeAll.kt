@@ -37,11 +37,12 @@ fun roomUpgradeWatch(doc: RoomsDoc?, satId: String, expected: String?): String {
     return "done"
 }
 
-/** The dashboard's words for each outcome (ROOM_UPGRADE_SAID), word for word. */
+/** The dashboard's words for each outcome (ROOM_UPGRADE_SAID), word for
+ *  word, except that the app has no Logs tab: the logs are on the dashboard. */
 val ROOM_UPGRADE_SAID: Map<String, String> = mapOf(
     "done" to "upgraded",
-    "rolled_back" to "came back on its old code (its Logs say why)",
-    "old_code" to "is still on its old code (its Logs say why)",
+    "rolled_back" to "came back on its old code (its logs on the dashboard say why)",
+    "old_code" to "is still on its old code (its logs on the dashboard say why)",
     "not_back" to "didn’t come back yet",
     "timeout" to "no word within 6 minutes",
     "already" to "was already upgrading",

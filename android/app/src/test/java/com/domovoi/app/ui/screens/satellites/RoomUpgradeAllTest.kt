@@ -103,8 +103,8 @@ class RoomUpgradeAllTest {
         val (out, _) = run(fake)
         assertEquals(listOf("Satellite for the Kitchen" to "rolled_back", "Kitchen phone" to "old_code"), out)
         assertEquals(
-            "Upgraded 0 of 2 · Satellite for the Kitchen came back on its old code (its Logs say why)" +
-                " · Kitchen phone is still on its old code (its Logs say why)",
+            "Upgraded 0 of 2 · Satellite for the Kitchen came back on its old code (its logs on the dashboard say why)" +
+                " · Kitchen phone is still on its old code (its logs on the dashboard say why)",
             roomUpgradeSummary(out, 2),
         )
     }
