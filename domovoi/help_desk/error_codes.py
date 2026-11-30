@@ -479,6 +479,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                              "build here)." + _PLUGIN_RETRY, "plugins"),
     "plugin_file_too_large": _e("A file in the plugin is too large", "One of its files is over the limit." + _PLUGIN_ZIP,
                                 "plugins"),
+    "restart_required": _e("Restart Domovoi first",
+                           "This plugin was updated and its new version waits for a restart, so its cleanup "
+                           "can't run yet. Restart Domovoi (Settings → System), then uninstall it again. Or "
+                           "remove it without running its cleanup.", "plugins"),
     "repo_changed": _e("The plugin's repository moved or changed owner",
                        "Its GitHub repository isn't the one it was installed from, so no update is installed "
                        "from it. Reinstall the plugin from its new address if you trust it.", "plugins"),
