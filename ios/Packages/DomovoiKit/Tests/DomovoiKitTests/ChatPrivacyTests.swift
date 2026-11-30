@@ -190,11 +190,15 @@ final class ChatPrivacyTests: XCTestCase {
     func testAKeylessPhoneLeavesItToTheServer() async {
         let (model, house) = rig(key: false)
         model.startNewChat()
-        XCTAssertNil(model.privacyLine, "the household's, as before")
+        XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.sharedLine,
+                       "a keyless phone's new chat is the household's, and says so every time")
+        XCTAssertTrue(model.privacyShared)
         XCTAssertFalse(model.showsShareSwitch)
         model.send("hello")
         await settleUntil({ house.asked.current.contains { $0.line == "POST /api/chat/threads" } }, "the create")
         XCTAssertEqual(house.asked.current.first { $0.line == "POST /api/chat/threads" }?.body, "{}")
+        model.startNewChat()
+        XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.sharedLine, "the second new chat still says it")
     }
 
     // MARK: - shared screens

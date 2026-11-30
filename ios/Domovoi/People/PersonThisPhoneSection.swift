@@ -166,6 +166,12 @@ struct PersonThisPhoneSection: View {
                         onAsk: { model.askDevices(offer) },
                         onAdmin: { model.claimAsAdmin(offer, onPeopleChanged: onPeopleChanged) }
                     )
+                } else if model.refusalOffersKeyAsk {
+                    // Claimed before keys: its key needs a yes first.
+                    Button(ClaimStrings.askDevices(person.name)) { model.askForKey(person) }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .disabled(model.busy)
                 } else if model.refusalOffersDashboard, let url = model.dashboardURL {
                     Button(ListeningStrings.openTheDashboard) { openURL(url) }
                         .font(.subheadline)

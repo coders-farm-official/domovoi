@@ -1033,7 +1033,8 @@ public final class ChatModel {
     public var openWritable: Bool { openAccess?.writable ?? true }
 
     /// The chip under the conversation's title, or nil when nothing is said
-    /// (an older server, or a keyless phone's new chat: the household's).
+    /// (an older server's open chat). A keyless phone's new chat says
+    /// "Shared with the household".
     public var privacyLine: String? {
         if let access = openAccess {
             return ChatPrivacyRules.line(shared: access.shared == true, sharedScreen: isSharedScreen)
@@ -1046,7 +1047,7 @@ public final class ChatModel {
     public var privacyShared: Bool {
         if isSharedScreen { return true }
         if let access = openAccess { return access.shared == true }
-        return shareNew
+        return shareNew || !hasDeviceKey
     }
 
     /// The "Share with household" switch is drawn: for the owner or an admin

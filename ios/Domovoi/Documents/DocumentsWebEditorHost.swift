@@ -303,7 +303,7 @@ struct DocumentsWebFileShare: View {
             guard url == nil else { return }
             let manager = FileManager.default
             let dir = manager.temporaryDirectory
-                .appendingPathComponent("docs-share", isDirectory: true)
+                .appendingPathComponent(SharedTempFiles.docsShare, isDirectory: true)
             try? manager.createDirectory(at: dir, withIntermediateDirectories: true)
             // Emptied first, as Android empties its own share folder
             // (`WebEditorHost.kt:423`): yesterday's copy of somebody's

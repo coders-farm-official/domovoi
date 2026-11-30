@@ -230,7 +230,7 @@ final class ChatMoreTalker {
         if ChatMoreTestSeam.talkSeconds != nil { return true }
 
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("chatmore-turn-\(UUID().uuidString).wav")
+            .appendingPathComponent(SharedTempFiles.voiceTurnPrefix + UUID().uuidString + SharedTempFiles.voiceTurnSuffix)
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatLinearPCM),
             AVSampleRateKey: Double(ChatMoreVoiceTurn.sampleRate),

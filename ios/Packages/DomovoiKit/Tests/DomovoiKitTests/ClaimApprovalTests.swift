@@ -9,6 +9,7 @@ import XCTest
 final class ClaimApprovalTests: XCTestCase {
 
     private let server = "http://192.168.1.20:6369"
+    private let otherServer = "http://192.168.1.21:6369"
     private let deviceID = "ios-1"
     private let farFuture = "2099-01-01T00:00:00.123456+00:00"
 
@@ -37,6 +38,14 @@ final class ClaimApprovalTests: XCTestCase {
         }
 
         var seen: [String] { lock.lock(); defer { lock.unlock() }; return _seen }
+        /// A line whose answer waits for ``release()``.
+        private var _hold: String?
+        var hold: String? {
+            get { lock.lock(); defer { lock.unlock() }; return _hold }
+            set { lock.lock(); _hold = newValue; lock.unlock() }
+        }
+        private let gate = DispatchSemaphore(value: 0)
+        func release() { gate.signal() }
         func count(_ line: String) -> Int { seen.filter { $0 == line }.count }
         /// The device keys `line` was sent with, in order.
         func keys(_ line: String) -> [String?] { lock.lock(); defer { lock.unlock() }; return _keys[line] ?? [] }
@@ -53,6 +62,7 @@ final class ClaimApprovalTests: XCTestCase {
                     return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
                 }
                 lock.lock()
+                let held = _hold == line
                 _seen.append(line)
                 _keys[line, default: []].append(request.value(forHTTPHeaderField: deviceKeyHeader))
                 var answer = StubURLProtocol.Answer.json("{}", status: 404)
@@ -62,6 +72,7 @@ final class ClaimApprovalTests: XCTestCase {
                     routes[line] = queue
                 }
                 lock.unlock()
+                if held { _ = gate.wait(timeout: .now() + 5) }
                 return answer
             }
         }
@@ -133,6 +144,46 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual("Ask Sam's devices", ClaimStrings.askDevices("Sam"))
     }
 
+    /// Refusals are classified by `code` first, as Android (Main's review).
+    func testRefusalsAreClassifiedByCode() {
+        XCTAssertEqual(.needsApproval, claimRefusal(status: 403, detail: "say \"this is me\" again", code: "claim_needs_approval"),
+                       "claim_needs_approval is not can't-prove")
+        XCTAssertEqual(.cantProve, claimRefusal(status: 403, detail: "x", code: "claim_key_required"))
+        XCTAssertEqual(.needsAdmin, claimRefusal(status: 403, detail: "x", code: "claim_needs_admin"))
+        XCTAssertEqual(.sharedScreen, claimRefusal(status: 409, detail: "x", code: "shared_screen"))
+        XCTAssertEqual(.other, claimRefusal(status: 409, detail: "x", code: "claim_not_needed"), "not a shared screen")
+        XCTAssertEqual(.other, claimRefusal(status: 409, detail: "x", code: "claim_request_pending"), "not a shared screen")
+        XCTAssertEqual(.sharedScreen, claimRefusal(status: 409, detail: "this is a shared screen", code: nil),
+                       "only a codeless 409 is an older server's shared screen")
+        XCTAssertEqual(.gone, claimRefusal(status: 404, detail: "x", code: "not_found"))
+    }
+
+    /// claim_needs_approval keeps the claim key and offers "Ask <Name>'s
+    /// devices" (a device-key ask), never "this is me" again.
+    func testNeedsApprovalKeepsTheClaimKeyAndOffersTheKeyAsk() async {
+        let house = House()
+        house.on("PUT /api/devices/ios-1/person", .json(
+            #"{"detail":"this phone said \"this is me\" before claims had keys; one of Sam's devices has to confirm it first","code":"claim_needs_approval"}"#,
+            status: 403))
+        house.on("POST \(asks)", .json(Self.pending(kind: "device_key"), status: 201))
+        house.on("GET \(one)", .json(Self.pending(kind: "device_key")))
+        let (shell, book) = shell(house, owner: DeviceOwner(id: 7, name: "Sam"))
+        defer { shell.stop() }
+        let page = PeopleThisPhoneModel(shell: shell)
+        defer { page.stop() }
+        page.press(Self.sam, claim: true)
+        let refused = await awayEventually { page.refused != nil }
+        XCTAssertTrue(refused)
+        XCTAssertEqual(.needsApproval, page.refused?.refusal)
+        XCTAssertTrue(page.refusalOffersKeyAsk)
+        XCTAssertFalse(page.refusalOffersDashboard)
+        XCTAssertEqual("alex-claim-AAAAAAAA", book.claimKey(for: server), "the claim key was dropped")
+        page.askForKey(Self.sam)
+        let asked = await awayEventually { shell.claims.ask?.kind == .deviceKey }
+        XCTAssertTrue(asked)
+        XCTAssertEqual("device_key", body("POST \(asks)")?["kind"] as? String)
+    }
+
     /// An older server: no code, but the sentence still says it. No approval.
     func testTheSentenceAloneStillMeansClaimedElsewhere() {
         XCTAssertEqual(.takenByAnother, claimRefusal(
@@ -170,6 +221,30 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual(2, reads)
         // Every ask call proves this phone by its device key.
         XCTAssertEqual(["device-key-AAAAAAAAAAAA"], house.keys("POST \(asks)"))
+    }
+
+    /// A read of the ask that lands after a house switch is not applied:
+    /// the collected yes is never taken as the new house's (Main's review).
+    func testACollectedReadThatLandsAfterASwitchIsNotApplied() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.collectedFor7))
+        let (shell, _) = shell(house)
+        defer { shell.stop(); house.release() }
+        shell.claims.pollInterval = .seconds(60)
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        house.hold = "GET \(one)"
+        let epoch = shell.rebuildEpoch
+        let read = Task { await shell.claims.poll() }
+        let sent = await awayEventually { house.count("GET \(one)") == 1 }
+        XCTAssertTrue(sent)
+        shell.container.store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(shell.container.store.setServerURL(otherServer))
+        house.release()
+        await read.value
+        XCTAssertEqual("pending", shell.claims.ask?.status, "the old house's yes was applied after the switch")
+        XCTAssertEqual(epoch, shell.rebuildEpoch)
+        XCTAssertNil(shell.owners.deviceOwner(for: otherServer), "the new house got the old house's owner")
     }
 
     func testADeniedAskSaysSo() async {
@@ -317,7 +392,7 @@ final class ClaimApprovalTests: XCTestCase {
     func testTheOwnerEchoOfOurOwnAskRunsNoBlockingRefresh() async {
         let house = House()
         house.on("POST \(asks)", .json(Self.pending(), status: 201))
-        house.on("GET \(one)", .json(Self.pending()))
+        house.on("GET \(one)", .json(Self.collectedFor7))
         let (shell, _) = shell(house)
         defer { shell.stop() }
         shell.claims.pollInterval = .seconds(60)
@@ -327,8 +402,70 @@ final class ClaimApprovalTests: XCTestCase {
             frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":7}"#))
         let read = await awayEventually { house.count("GET \(one)") == 1 }
         XCTAssertTrue(read, "the echo did not read the ask")
+        for _ in 0..<500 { await Task.yield() }
         XCTAssertEqual(epoch, shell.rebuildEpoch)
         XCTAssertNil(shell.clearingText)
+    }
+
+    private static let collectedFor7 = pending(status: "approved", extra: #","claim_key":"sam-claim-BBBBBBBB","device":{"device_id":"ios-1","name":"iPhone","owner_person_id":7,"owner_person_name":"Sam","owner_claimed_at":"2026-11-30T03:11:00+00:00","claim_key":"sam-claim-BBBBBBBB"}"#)
+
+    /// Main's HIGH: once an ask is answered (approved, on screen until OK),
+    /// an admin giving the phone to someone else is the house's change, not
+    /// our echo: the full refresh runs, admin ends.
+    func testAnAdminsChangeAfterAnAnsweredAskRunsTheFullRefresh() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(kind: "new_person", person: "null"), status: 201))
+        house.on("GET \(one)", .json(Self.pending(kind: "new_person", person: "9", status: "approved",
+            extra: #","claim_key":"new-claim-CCCCCCCC","device":{"device_id":"ios-1","name":"iPhone","owner_person_id":9,"owner_person_name":"Robin","owner_claimed_at":"2026-11-30T03:11:00+00:00","claim_key":"new-claim-CCCCCCCC"}"#)))
+        house.on("POST /api/devices/register", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":4,"owner_person_name":"Alex","shared_screen":false,"device_key_ok":true}"#))
+        let (shell, book) = shell(house)
+        defer { shell.stop() }
+        await shell.claims.submit(.newPerson, name: "Robin")
+        let approved = await awayEventually { shell.claims.ask?.status == "approved" }
+        XCTAssertTrue(approved)
+        XCTAssertEqual(9, book.deviceOwner(for: server)?.id)
+        XCTAssertFalse(shell.claims.expects(owner: .some(4)), "an answered ask claims nothing")
+        XCTAssertFalse(shell.claims.expects(owner: .some(9)), "not even its own person")
+        let epoch = shell.rebuildEpoch
+        let reads = house.count("GET \(one)")
+        shell.deviceOwnerEventArrived(StateEvent(type: "device_owner_changed",
+            frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":4}"#))
+        let refreshed = await awayEventually { shell.rebuildEpoch == epoch + 1 && shell.clearingText == nil }
+        XCTAssertTrue(refreshed, "the admin's change ran no full refresh")
+        XCTAssertEqual(reads, house.count("GET \(one)"), "the answered ask was read again instead")
+    }
+
+    /// A waiting ask made of another house never takes this house's word.
+    func testAWaitingAskOfAnotherHouseClaimsNothing() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending()))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        shell.claims.pollInterval = .seconds(60)
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        XCTAssertTrue(shell.claims.expects(owner: .some(7)))
+        shell.container.store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(shell.container.store.setServerURL(otherServer))
+        XCTAssertFalse(shell.claims.expects(owner: .some(7)), "an ask of another house matched")
+    }
+
+    /// A waiting ask whose read doesn't store the owner the house named: the
+    /// owner moved another way, and the full refresh runs.
+    func testAnEchoThatTheAskDoesNotExplainRunsTheFullRefresh() async {
+        let house = House()
+        house.on("POST \(asks)", .json(Self.pending(), status: 201))
+        house.on("GET \(one)", .json(Self.pending()))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        shell.claims.pollInterval = .seconds(60)
+        await shell.claims.submit(.claim, personID: 7, personName: "Sam")
+        let epoch = shell.rebuildEpoch
+        shell.deviceOwnerEventArrived(StateEvent(type: "device_owner_changed",
+            frame: #"{"type":"device_owner_changed","device_id":"ios-1","owner_person_id":7}"#))
+        let refreshed = await awayEventually { shell.rebuildEpoch == epoch + 1 }
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(1, house.count("GET \(one)"), "the ask was read first")
     }
 
     // MARK: - the approver
@@ -455,6 +592,33 @@ final class ClaimApprovalTests: XCTestCase {
         XCTAssertEqual("No, keep mine", ClaimStrings.noKeepMine)
     }
 
+    /// "No, keep mine" keeps the card until the house has the no; a failure
+    /// says so plainly. The ask is the house's that sent it: another house
+    /// never shows it.
+    func testNoKeepMineKeepsTheCardUntilTheNoLandsAndIsTiedToItsHouse() async {
+        let house = House()
+        house.on("POST /api/claim-requests/cr_4/answer", .json(#"{"detail":"busy"}"#, status: 500),
+                 .json(#"{"id":"cr_4","status":"denied"}"#))
+        let (shell, _) = shell(house, owner: DeviceOwner(id: 3, name: "Alex"))
+        defer { shell.stop() }
+        shell.claims.eventArrived(StateEvent(type: "device_key_replace_requested",
+            frame: #"{"type":"device_key_replace_requested","device_id":"ios-1","request_id":"cr_4"}"#))
+        await shell.claims.refuseReplace("cr_4")
+        XCTAssertEqual(["cr_4"], shell.claims.replaceAsks, "the card went before the no reached the house")
+        XCTAssertEqual("Couldn't send your no. Try again.", shell.claims.answerNote)
+        await shell.claims.refuseReplace("cr_4")
+        XCTAssertTrue(shell.claims.replaceAsks.isEmpty)
+
+        shell.claims.eventArrived(StateEvent(type: "device_key_replace_requested",
+            frame: #"{"type":"device_key_replace_requested","device_id":"ios-1","request_id":"cr_5"}"#))
+        XCTAssertEqual(["cr_5"], shell.claims.replaceAsks)
+        shell.container.store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(shell.container.store.setServerURL(otherServer))
+        XCTAssertTrue(shell.claims.replaceAsks.isEmpty, "house A's replace ask shown at house B")
+        await shell.claims.refuseReplace("cr_5")
+        XCTAssertEqual(0, house.count("POST /api/claim-requests/cr_5/answer"), "answered at the wrong house")
+    }
+
     /// A shared screen, or a phone without its device key, can't approve:
     /// nothing is read.
     func testAPhoneWithoutItsKeyReadsNoCards() async {
@@ -534,6 +698,19 @@ final class ClaimApprovalTests: XCTestCase {
 
     /// A lost key: the id and key stay; the notice says so and points to an
     /// admin when no device of theirs can say yes.
+    /// A device-key ask the house refuses says the house's sentence.
+    func testADeviceKeyAskRefusalIsSaid() async {
+        let house = House()
+        house.on("POST /api/devices/register", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":null,"shared_screen":false,"device_key":null,"device_key_ok":false,"device_key_pending":{"reason":"lost","person_id":null,"person_name":null,"has_chats":true,"via":["admin"],"approval":{"available":false},"request":null}}"#))
+        house.on("POST \(asks)", .json(#"{"detail":"too many asks from this phone: try again in an hour","code":"too_many_requests"}"#, status: 429))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        await shell.register()
+        let out = await shell.claims.askForKey()
+        XCTAssertEqual(.refused("too many asks from this phone: try again in an hour"), out)
+        XCTAssertEqual("too many asks from this phone: try again in an hour", shell.claims.answerNote)
+    }
+
     func testALostKeyWithoutApproverPointsToAnAdmin() async {
         let house = House()
         house.on("POST /api/devices/register", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":null,"shared_screen":false,"device_key":null,"device_key_ok":false,"device_key_pending":{"reason":"lost","person_id":null,"person_name":null,"has_chats":true,"via":["admin"],"approval":{"available":false},"request":null}}"#))
@@ -641,6 +818,24 @@ final class ClaimApprovalTests: XCTestCase {
         }
         XCTAssertEqual(2, house.count("GET /api/people"), "the names were not read again")
         XCTAssertEqual(["Alex", "Sam"], shell.claims.people?.map(\.name), "the card came back with nobody to pick")
+    }
+
+    /// Main's MEDIUM: the card never shows (or claims) another house's
+    /// people: a roster read at A is not A's at B, and A's ids are never
+    /// claimed at B.
+    func testTheCardNeverShowsOrClaimsAnotherHousesPeople() async {
+        let house = House()
+        house.on("GET /api/people", .json(#"[{"id":3,"name":"Alex"},{"id":7,"name":"Sam"}]"#))
+        house.on("PUT /api/devices/ios-1/person", .json(#"{"device_id":"ios-1","name":"iPhone","owner_person_id":7}"#))
+        let (shell, _) = shell(house)
+        defer { shell.stop() }
+        await shell.claims.loadPeople()
+        XCTAssertEqual(["Alex", "Sam"], shell.claims.people?.map(\.name))
+        shell.container.store.trustServer(otherServer, identity: TestIdentity.real.pin)
+        XCTAssertTrue(shell.container.store.setServerURL(otherServer))
+        XCTAssertNil(shell.claims.people, "house A's people shown at house B")
+        await shell.claims.pick(Self.sam)
+        XCTAssertEqual(0, house.count("PUT /api/devices/ios-1/person"), "A's person id claimed at B")
     }
 
     /// A claim answer that says `refresh: full` on a phone this app thought

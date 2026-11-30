@@ -90,11 +90,13 @@ public enum ChatPrivacyRules {
 
     /// A new chat's chip before it exists on the server: private by default
     /// when this phone holds a key (`shareNew` when the switch was turned on
-    /// first), always shared on a shared screen, and nil without a key (an
-    /// older server, or no key yet: the household's, as before).
+    /// first), always shared on a shared screen, and "Shared with the
+    /// household" without a key: the house makes a keyless phone's chat the
+    /// household's (deliberately), and the line says so every time, not
+    /// only until the place chip has been seen once.
     public static func newChatLine(hasKey: Bool, sharedScreen: Bool, shareNew: Bool) -> String? {
         if sharedScreen { return ChatPrivacyStrings.sharedScreenLine }
-        guard hasKey else { return nil }
+        guard hasKey else { return ChatPrivacyStrings.sharedLine }
         return shareNew ? ChatPrivacyStrings.sharedLine : ChatPrivacyStrings.privateLine
     }
 

@@ -2248,7 +2248,19 @@ public final class ShellModel {
         // This phone's own ask being collected (claim approval): read the
         // ask now; its answer stores the owner and runs the claim's refresh.
         if claims.expects(owner: says) {
-            Task { @MainActor [weak self] in await self?.claims.poll() }
+            let before = owners.deviceOwner(for: active)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.claims.poll()
+                // The read didn't store the owner the house named (the ask is
+                // still waiting, or was answered otherwise): the owner moved
+                // some other way, an admin's say, and gets the full refresh.
+                guard case .some(.some(let named)) = says,
+                      ServerCredentials.normalize(self.container.store.serverURL) == ServerCredentials.normalize(active),
+                      self.owners.deviceOwner(for: active)?.id != named
+                else { return }
+                await self.ownerChangedByTheHouse(previous: .some(before))
+            }
             return
         }
         Task { @MainActor [weak self] in await self?.ownerChangedByTheHouse() }

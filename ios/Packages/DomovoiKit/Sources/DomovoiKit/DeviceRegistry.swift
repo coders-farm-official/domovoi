@@ -1023,8 +1023,15 @@ public func rememberDeviceAnswer(_ book: any ClaimBook, server: String, data: Da
 /// The server's refusals of a claim (the hand-off's table), by what the app
 /// does about each. `ClaimRefusal` (`DeviceRegistry.kt`).
 public enum ClaimRefusal: Equatable, Sendable {
-    /// Another phone or browser already has the person: an admin's yes.
+    /// Another phone or browser already has the person: ask their devices
+    /// (claim approval) or an admin.
     case takenByAnother
+    /// This phone said "this is me" before claims had keys and can't prove
+    /// it yet (`claim_needs_approval`): its device key needs a yes first,
+    /// asked of the person's devices. The claim key is kept.
+    case needsApproval
+    /// Only an admin can do this one (`claim_needs_admin`).
+    case needsAdmin
     /// The id in the path isn't this phone: a bug.
     case notThisDevice
     /// No claim key, or the wrong one: drop it, offer "this is me".
@@ -1040,9 +1047,22 @@ public enum ClaimRefusal: Equatable, Sendable {
 /// `code` (claim approval, 1.5.0) is read first: `claimed_elsewhere` is
 /// another device's person; without a code (an older server) the sentence
 /// "already claimed by another phone or browser" still says it.
+///
+/// Any other code (`claim_blocked`, `too_many_requests`, a 409's
+/// `claim_not_needed` or `claim_request_pending`) is its own refusal, said
+/// in the house's words: only a 409 WITHOUT a code (an older server) reads
+/// as a shared screen (as Android, core-0191).
 public func claimRefusal(status: Int, detail: String?, code: String? = nil) -> ClaimRefusal {
     let d = detail ?? ""
-    if status == 403, code == "claimed_elsewhere" { return .takenByAnother }
+    switch code {
+    case "claimed_elsewhere": return .takenByAnother
+    case "claim_needs_approval": return .needsApproval
+    case "shared_screen": return .sharedScreen
+    case "claim_key_required": return .cantProve
+    case "claim_needs_admin": return .needsAdmin
+    case nil: break
+    default: return status == 404 ? .gone : .other
+    }
     if status == 409 { return .sharedScreen }
     if status == 404 { return .gone }
     guard status == 403 else { return .other }
