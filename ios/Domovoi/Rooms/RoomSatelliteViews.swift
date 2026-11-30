@@ -462,7 +462,18 @@ struct RoomsSatelliteDeviceView: View {
                 }
                 RoomsSatelliteHealthSection(model: model, reads: reads, device: device, sat: sat)
                 RoomsMaintenanceSection(shell: shell, model: model, device: device, sat: sat, who: name)
-                RoomsSettingsTabView(shell: shell, model: model, reads: reads, room: device, part: .device)
+                // Its own configuration only when IT offers one (its own
+                // `supports`, never its speaker's): a phone in room mode
+                // with no list keeps its settings on the phone.
+                if roomsCan(device, "config") {
+                    RoomsSettingsTabView(shell: shell, model: model, reads: reads, room: device, part: .device)
+                } else {
+                    Text(roomsIsPhoneBoard(device.board)
+                         ? RoomSatelliteWords.phoneSettingsStayOnPhone : RoomSatelliteWords.settingsStayOnDevice)
+                        .font(.footnote)
+                        .foregroundStyle(Color.fgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

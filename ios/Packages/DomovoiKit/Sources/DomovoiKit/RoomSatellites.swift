@@ -104,8 +104,17 @@ public struct HouseSatellite: Equatable, Sendable, Decodable, Identifiable {
     public let connected: Bool
     public let speaksForRoom: Bool
     public let needsUpdate: Bool
-    /// `voice`, `phone`, `video`, `tablet` (reserved), or one added later.
+    /// `voice`, `phone`, `tablet` (a room-mode device whose hello said
+    /// `form_factor: "tablet"`), `video`, or one added later.
     public let kind: String?
+    /// What THIS satellite's live hello declared (contract rev 3), nil when
+    /// it is not connected or declared none (a Pi, which does everything).
+    /// Its controls follow its own list, never its room speaker's.
+    public let supports: [String]?
+    /// Whether the rooms answer carried `supports` at all (even as null):
+    /// a server before rev 3 doesn't, and then the device entry or the row
+    /// is asked instead (the dashboard's `sat.supports !== undefined`).
+    public let supportsSent: Bool
     /// The code version it last synced; nil when it never reported one.
     public let version: String?
     /// ISO 8601: its newest health sample, else its last hello after
@@ -119,8 +128,11 @@ public struct HouseSatellite: Equatable, Sendable, Decodable, Identifiable {
     public init(
         satelliteID: String, name: String? = nil, satType: String? = "voice", board: String? = nil,
         paired: Bool = true, connected: Bool = false, speaksForRoom: Bool = false, needsUpdate: Bool = false,
-        kind: String? = "voice", version: String? = nil, lastSeenAt: String? = nil, health: SatelliteHealth? = nil
+        kind: String? = "voice", version: String? = nil, lastSeenAt: String? = nil, health: SatelliteHealth? = nil,
+        supports: [String]? = nil, supportsSent: Bool = false
     ) {
+        self.supports = supports
+        self.supportsSent = supportsSent || supports != nil
         self.satelliteID = satelliteID
         self.name = name
         self.satType = satType
@@ -144,7 +156,7 @@ public struct HouseSatellite: Equatable, Sendable, Decodable, Identifiable {
         case needsUpdate = "needs_update"
         case kind, version
         case lastSeenAt = "last_seen_at"
-        case health
+        case health, supports
     }
 
     public init(from decoder: any Decoder) throws {
@@ -162,10 +174,12 @@ public struct HouseSatellite: Equatable, Sendable, Decodable, Identifiable {
         version = (try? c.decodeIfPresent(String.self, forKey: .version)) ?? nil
         lastSeenAt = (try? c.decodeIfPresent(String.self, forKey: .lastSeenAt)) ?? nil
         health = (try? c.decodeIfPresent(SatelliteHealth.self, forKey: .health)) ?? nil
+        supportsSent = c.contains(.supports)
+        supports = (try? c.decodeIfPresent([String].self, forKey: .supports)) ?? nil
     }
 
     /// A phone in room mode (the server's boards for one).
-    public var isPhone: Bool { board == "android_room" || board == "ios_room" }
+    public var isPhone: Bool { roomsIsPhoneBoard(board) }
 
     /// The state to draw: the server's, else (an older server) connected or
     /// not, as the dashboard falls back.
@@ -417,6 +431,10 @@ public enum RoomSatelliteWords {
     public static let updateTheApp = "Update the app on this phone."
     public static let updateTheSoftware = "Update the software on this satellite."
     public static let phoneSettingsStayOnPhone = "The phone’s other settings stay on the phone itself."
+    /// A device that offered no remote settings (the dashboard's empty
+    /// state, in one line).
+    public static let settingsStayOnDevice =
+        "This device didn't offer remote settings: change them on the device itself."
 
     /// "1 satellite" / "3 satellites".
     public static func count(_ n: Int) -> String { n == 1 ? "1 satellite" : "\(n) satellites" }
@@ -632,6 +650,18 @@ public func loneSatellite(_ row: RoomsSatellite) -> HouseSatellite {
 public func satelliteDeviceRow(_ sat: HouseSatellite, rows: [RoomsSatellite]) -> RoomsSatellite {
     let own = rows.first { $0.roomID == sat.satelliteID }
     let status = sat.connected ? "online" : (own?.status == "waiting" ? "waiting" : "offline")
+    // Its own entry in a row's `devices[]` (per-satellite `board` and
+    // `supports`, contract rev 3); a row's top-level pair is its room
+    // speaker's.
+    let entry = rows.lazy.flatMap(\.deviceEntries).first { $0.satelliteID == sat.satelliteID }
+    // What THIS device declared: the rooms API's word, else its device
+    // entry's, else (an older server) its own row's. Never its speaker's: a
+    // second satellite has no row of its own, and a null list on a phone
+    // board offers neither Restart nor config (``roomsCan(_:_:)``).
+    let supports: [String]? = sat.supportsSent ? sat.supports
+        : entry?.supportsSent == true ? entry?.supports
+        : own?.supports
+    let board = entry?.board ?? sat.board ?? own?.board
     return RoomsSatellite(
         roomID: sat.satelliteID,
         status: status,
@@ -647,9 +677,9 @@ public func satelliteDeviceRow(_ sat: HouseSatellite, rows: [RoomsSatellite]) ->
         inCallWith: own?.inCallWith,
         timersOwnOnly: own?.timersOwnOnly ?? false,
         upgrade: own?.upgrade,
-        supports: own?.supports ?? (sat.isPhone ? [] : nil),
+        supports: supports,
         satType: own?.satType ?? sat.satType,
-        board: own?.board ?? sat.board,
+        board: board,
         micEnabled: own?.micEnabled ?? true,
         paired: own?.paired ?? sat.paired
     )

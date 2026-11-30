@@ -296,7 +296,9 @@ final class RoomSatellitesTests: XCTestCase {
         XCTAssertEqual("kitchen_2", none.roomID)
         XCTAssertTrue(none.online)
         XCTAssertEqual("new1234", none.version)
-        XCTAssertEqual([], none.supports, "a phone with no row named nothing: it restarts and updates itself")
+        XCTAssertNil(none.supports, "a phone with no row named nothing")
+        XCTAssertFalse(roomsCan(none, "restart"), "a phone board with no list offers no Restart")
+        XCTAssertFalse(roomsCan(none, "config"), "nor the config editor")
 
         let own = RoomsSatellite(roomID: "kitchen_2", status: "online", volume: 40, version: "old0000",
                                  supports: ["restart"])
@@ -307,6 +309,70 @@ final class RoomSatellitesTests: XCTestCase {
         XCTAssertEqual("new1234", joined.version)
         XCTAssertEqual(40, joined.volume)
         XCTAssertEqual(["restart"], joined.supports)
+    }
+
+    /// Contract rev 3: each satellite's controls come from ITS OWN
+    /// `supports`, never its room speaker's.
+    func testASatellitesControlsFollowItsOwnSupportsNeverItsSpeakers() throws {
+        let doc = try decode(#"""
+        {"rooms":[{"room_id":"kitchen","name":"Kitchen","satellites":[
+          {"satellite_id":"kitchen","board":"android_room","connected":true,"kind":"phone",
+           "supports":["code_sync","config","restart"]},
+          {"satellite_id":"kitchen_2","board":"ios_room","connected":true,"kind":"tablet","supports":null},
+          {"satellite_id":"kitchen_3","board":"ios_room","connected":true,"kind":"phone","supports":["restart"]},
+          {"satellite_id":"kitchen_pi","board":null,"connected":true,"kind":"voice","supports":null}
+        ]}]}
+        """#)
+        let sats = try XCTUnwrap(doc.rooms.first).satellites
+        XCTAssertEqual(["code_sync", "config", "restart"], sats[0].supports)
+        XCTAssertTrue(sats[1].supportsSent)
+        XCTAssertNil(sats[1].supports)
+        XCTAssertEqual("tablet", sats[1].kind)
+        XCTAssertEqual("ipad", satKindSymbol(sats[1].kind))
+        // The room's row is the speaker's: its top-level list must not be
+        // borrowed by the room's other satellites.
+        let speakerRow = RoomsSatellite(roomID: "kitchen", status: "online", supports: ["code_sync", "config", "restart"],
+                                        board: "android_room", devices: ["kitchen", "kitchen_2", "kitchen_3", "kitchen_pi"])
+        let speaker = satelliteDeviceRow(sats[0], rows: [speakerRow])
+        XCTAssertTrue(roomsCan(speaker, "restart") && roomsCan(speaker, "config"))
+
+        let tablet = satelliteDeviceRow(sats[1], rows: [speakerRow])
+        XCTAssertNil(tablet.supports)
+        XCTAssertEqual("ios_room", tablet.board)
+        XCTAssertFalse(roomsCan(tablet, "restart"), "null on a room-mode board: no Restart")
+        XCTAssertFalse(roomsCan(tablet, "config"), "and no config")
+        let b = SatelliteMaintenanceButtons(device: tablet, sat: sats[1], coreSha: nil, restarting: false, asking: false)
+        XCTAssertFalse(b.restartEnabled)
+
+        let phone = satelliteDeviceRow(sats[2], rows: [speakerRow])
+        XCTAssertTrue(roomsCan(phone, "restart"))
+        XCTAssertFalse(roomsCan(phone, "config"), "its own list, which has no config")
+
+        let pi = satelliteDeviceRow(sats[3], rows: [speakerRow])
+        XCTAssertTrue(roomsCan(pi, "restart") && roomsCan(pi, "config"), "a Pi declares nothing and does everything")
+    }
+
+    /// `GET /api/satellites` devices[] carry each device's own board and
+    /// supports: used when the rooms answer (an older one) sent none.
+    func testADeviceEntrysOwnBoardAndSupportsAreUsed() throws {
+        let rows = try JSONDecoder().decode([RoomsSatellite].self, from: Data(#"""
+        [{"room_id":"kitchen","status":"online","board":null,"supports":null,
+          "devices":[{"satellite_id":"kitchen"},
+                     {"satellite_id":"kitchen_2","board":"android_room","supports":null},
+                     {"satellite_id":"kitchen_3","board":"ios_room","supports":["restart","config"]}]}]
+        """#.utf8))
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(["kitchen", "kitchen_2", "kitchen_3"], row.devices)
+        XCTAssertEqual(RoomsDeviceEntry(satelliteID: "kitchen_2", board: "android_room", supports: nil, supportsSent: true),
+                       row.deviceEntries[1])
+        XCTAssertFalse(row.deviceEntries[0].supportsSent)
+        // An older rooms answer: no `supports`, no board on the satellite.
+        let second = satelliteDeviceRow(HouseSatellite(satelliteID: "kitchen_2", connected: true, kind: "phone"), rows: rows)
+        XCTAssertEqual("android_room", second.board)
+        XCTAssertFalse(roomsCan(second, "restart"))
+        XCTAssertFalse(roomsCan(second, "config"))
+        let third = satelliteDeviceRow(HouseSatellite(satelliteID: "kitchen_3", connected: true, kind: "phone"), rows: rows)
+        XCTAssertTrue(roomsCan(third, "restart") && roomsCan(third, "config"))
     }
 
     func testMaintenanceFollowsTheServersHealth() {

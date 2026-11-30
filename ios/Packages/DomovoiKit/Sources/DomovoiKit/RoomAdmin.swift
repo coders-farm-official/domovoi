@@ -29,10 +29,17 @@ public func roomAdminHeld(_ state: AdminSession.State, sharedScreen: Bool) -> Bo
     return true
 }
 
-/// What the device declared (S0): a Pi sends no list, so everything
-/// (`satCan`).
+/// What the device declared (S0, `satCan`): its list when it sent one; with
+/// none, a Pi does everything and a phone in room mode (`android_room`,
+/// `ios_room`) offers nothing it would refuse — no Restart, no config.
 public func roomsCan(_ room: RoomsSatellite, _ ability: String) -> Bool {
-    room.supports?.contains(ability) ?? true
+    if let supports = room.supports { return supports.contains(ability) }
+    return !roomsIsPhoneBoard(room.board)
+}
+
+/// The boards of a phone or tablet in room mode.
+public func roomsIsPhoneBoard(_ board: String?) -> Bool {
+    board == "android_room" || board == "ios_room"
 }
 
 /// The two maintenance buttons, as Android draws them (`MaintenanceSection`):

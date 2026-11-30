@@ -152,6 +152,11 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
     /// here is not drawn as a room of its own (``rowIsOtherRoomsSatellite``).
     public let devices: [String]
 
+    /// The same devices with what each declared (contract rev 3): its own
+    /// `board` and `supports`. The row's top-level ``board`` and
+    /// ``supports`` stay the room speaker's.
+    public let deviceEntries: [RoomsDeviceEntry]
+
     public var online: Bool { status == "online" }
 
     public var id: String { roomID }
@@ -176,8 +181,10 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         board: String? = nil,
         micEnabled: Bool = true,
         paired: Bool? = nil,
-        devices: [String] = []
+        devices: [String] = [],
+        deviceEntries: [RoomsDeviceEntry] = []
     ) {
+        self.deviceEntries = deviceEntries
         self.roomID = roomID
         self.status = status
         self.lastConnectedAt = lastConnectedAt
@@ -222,7 +229,21 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
     private struct Pairing: Decodable { let paired: Bool? }
     private struct Device: Decodable {
         let satelliteID: String?
-        enum CodingKeys: String, CodingKey { case satelliteID = "satellite_id" }
+        let board: String?
+        let supports: [String]?
+        let supportsSent: Bool
+        enum CodingKeys: String, CodingKey {
+            case satelliteID = "satellite_id"
+            case board, supports
+        }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            satelliteID = (try? c.decodeIfPresent(String.self, forKey: .satelliteID)) ?? nil
+            board = (try? c.decodeIfPresent(String.self, forKey: .board)) ?? nil
+            supportsSent = c.contains(.supports)
+            supports = (try? c.decodeIfPresent([String].self, forKey: .supports)) ?? nil
+        }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -248,6 +269,31 @@ public struct RoomsSatellite: Equatable, Sendable, Decodable, Identifiable {
         paired = ((try? c.decodeIfPresent(Pairing.self, forKey: .pairing)) ?? nil)?.paired
         let devs = (try? c.decodeIfPresent([Lenient<Device>].self, forKey: .devices)) ?? nil
         devices = (devs ?? []).compactMap { $0.value?.satelliteID }
+        deviceEntries = (devs ?? []).compactMap { d in
+            d.value.flatMap { v in
+                v.satelliteID.map {
+                    RoomsDeviceEntry(satelliteID: $0, board: v.board, supports: v.supports, supportsSent: v.supportsSent)
+                }
+            }
+        }
+    }
+}
+
+/// One satellite of a `GET /api/satellites` row's `devices[]`, with what it
+/// declared itself (contract rev 3).
+public struct RoomsDeviceEntry: Equatable, Sendable {
+    public let satelliteID: String
+    public let board: String?
+    public let supports: [String]?
+    /// Whether the entry carried `supports` at all (a server before rev 3
+    /// doesn't).
+    public let supportsSent: Bool
+
+    public init(satelliteID: String, board: String? = nil, supports: [String]? = nil, supportsSent: Bool? = nil) {
+        self.satelliteID = satelliteID
+        self.board = board
+        self.supports = supports
+        self.supportsSent = supportsSent ?? (supports != nil)
     }
 }
 
