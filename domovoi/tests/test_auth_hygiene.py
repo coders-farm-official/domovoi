@@ -181,6 +181,9 @@ def test_confirmed_failure_after_reservation_is_not_double_counted() -> None:
 
 def test_released_reservations_never_trip_the_global_ceiling(monkeypatch) -> None:
     monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    # No reserve for fresh sources (R7-ROUTE-12), so "fresh" shows the
+    # ceiling itself.
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 0)
     b = admin_auth.LoginBackoff()
     for i in range(6):
         b.reserve(f"src{i}")

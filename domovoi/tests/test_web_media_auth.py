@@ -633,7 +633,6 @@ def test_reading_satellite_media_needs_an_admin_session(claimed, path):
 # registry, so the far side of the gate can be checked without either.
 SATELLITE_MEDIA_DB_FREE_READS = [
     "/api/satellites/media/targets",
-    "/api/satellites/media/jobs/1/credentials",
 ]
 
 
@@ -645,6 +644,47 @@ def test_an_admin_reads_satellite_media(claimed, path):
     c = _client()
     assert c.get(path, headers=ADMIN).status_code in (200, 404)
     assert c.get(path, headers=COOKIE_ONLY).status_code in (200, 404)
+
+
+# R7-ROUTE-2 (security review round 7): a card's setup network key and
+# console password, and the zip whose claim.json a program on this PC can
+# trade for that key, are secrets: Bearer-only, like the household token
+# read (the 2026-10-14 rule). The cookie alone is 403.
+SATELLITE_MEDIA_SECRET_READS = [
+    "/api/satellites/media/jobs/1/credentials",
+    "/api/satellites/media/jobs/1/download",
+]
+
+
+@pytest.mark.parametrize("path", SATELLITE_MEDIA_SECRET_READS)
+def test_card_secrets_are_bearer_only_reads(claimed, path):
+    c = _client()
+    r = c.get(path, headers=COOKIE_ONLY)
+    assert r.status_code == 403, r.text
+    assert "Bearer" in r.json()["detail"]
+    assert c.get(path).status_code == 401
+    assert c.get(path, headers=DEVICE).status_code == 401
+
+
+def test_an_admin_bearer_reads_card_setup_details(claimed):
+    c = _client()
+    assert c.get("/api/satellites/media/jobs/1/credentials", headers=ADMIN).status_code == 404
+
+
+def test_card_secret_routes_wear_the_bearer_only_gate():
+    from domovoi import admin_auth
+    from domovoi.tests.route_walk import iter_route_contexts
+    from domovoi.tests.test_route_auth_matrix import _dependency_calls
+
+    seen = set()
+    for rc in iter_route_contexts(app.routes):
+        path = getattr(rc, "path", None)
+        if path in ("/api/satellites/media/jobs/{job_id}/credentials",
+                    "/api/satellites/media/jobs/{job_id}/download"):
+            calls = list(_dependency_calls(getattr(rc, "dependant", None)))
+            assert admin_auth.require_admin_bearer_read in calls, path
+            seen.add(path)
+    assert len(seen) == 2
 
 
 def test_preparing_media_still_needs_an_admin_bearer(claimed):

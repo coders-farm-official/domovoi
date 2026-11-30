@@ -124,6 +124,7 @@ from web.backend.api.files_security import (
     core_library,
     has_sensitive_segment,
     is_sensitive_name,
+    os_error_detail,
     private_path_check,
     safe_join,
     unstorable_reason,
@@ -762,7 +763,7 @@ async def browse(
     try:
         page, fields, folder_total = await anyio.to_thread.run_sync(answer)
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"cannot list directory: {e}")
+        raise HTTPException(status_code=500, detail=os_error_detail("couldn't read that folder", e))
 
     blocked_reason = await _block_status(device_id)
     return BrowseResponse(
@@ -1285,7 +1286,9 @@ def make_upload_parents(root: Path, base: Path, folders: list[str]) -> Path:
         except FileExistsError:
             pass
         except OSError as e:
-            raise HTTPException(status_code=400, detail=f"couldn't make the folder {name!r}: {e}")
+            raise HTTPException(
+                status_code=400, detail=os_error_detail(f"couldn't make the folder {name!r}", e)
+            )
         if not _within(nxt, root):
             raise HTTPException(status_code=400, detail="path escapes library root")
         if not nxt.is_dir():
@@ -1603,7 +1606,7 @@ def _make_upload_folder(root: Path, path: str) -> tuple[Path, bool]:
     except FileExistsError:
         pass
     except OSError as e:
-        raise HTTPException(status_code=400, detail=f"couldn't make the folder: {e}")
+        raise HTTPException(status_code=400, detail=os_error_detail("couldn't make the folder", e))
     made = (parent / name).resolve(strict=False)
     try:
         made.relative_to(root)
@@ -1790,7 +1793,7 @@ async def import_media(request: Request, req: ImportRequest) -> ImportResponse:
         # Removable ejected mid-copy.
         raise HTTPException(status_code=410, detail="drive no longer present")
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"copy failed: {e}")
+        raise HTTPException(status_code=500, detail=os_error_detail("copy failed", e))
 
     listing_cache.invalidate(target.id)
     reindex_triggered = False

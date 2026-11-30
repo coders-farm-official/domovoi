@@ -97,7 +97,8 @@ const smCacheRows = (cache, dockerAvailable) => {
  * modal is the only place they appear for a zip build. Its copy says so.
  *
  * They live in the web process's memory and nowhere else, so a restart
- * loses them.
+ * loses them; and the server answers them once, within 15 minutes of the
+ * build (security review round 7, R7-ROUTE-2), with the admin's Bearer.
  */
 const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
   const ap = creds.ap;
@@ -147,14 +148,14 @@ const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
               {creds.reissued
                 ? 'These were made again after Domovoi restarted, when the card helper signed in as admin to write the card: the ones shown before no longer apply to this card. '
                 : 'This is the only place it is shown. '}
-              The downloaded zip contains no passwords, and these are held in
-              memory here until the dashboard restarts.
+              The downloaded zip contains no passwords, and these are shown
+              only this once: closing this window forgets them.
             </>
           ) : zip ? (
             <>
-              Write these down now — this is the only place they are shown. The
-              downloaded zip deliberately contains no passwords, and they are held
-              in memory here until the dashboard restarts.
+              Write these down now — this is the only place they are shown, and
+              only this once: closing this window forgets them. The downloaded
+              zip deliberately contains no passwords.
               {ap && (
                 <> To use the setup network, create{' '}
                   <span className="mono">domovoi/ap.json</span> on the card's boot
@@ -164,8 +165,8 @@ const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
             </>
           ) : (
             <>
-              Write these down now. They are shown from memory and disappear when the
-              dashboard restarts — after that, read <span className="mono">domovoi/ap.json</span> and{' '}
+              Write these down now. They are shown only this once — after that,
+              read <span className="mono">domovoi/ap.json</span> and{' '}
               <span className="mono">domovoi/console.json</span> from the card itself.
             </>
           )}
@@ -178,7 +179,7 @@ const CredentialsModal = ({ creds, zip, cardHelper, macHelper, onClose }) => {
   );
 };
 
-const MediaJobRow = ({ j, onShowCredentials, cardHelper, macHelper, byHand }) => {
+const MediaJobRow = ({ j, onShowCredentials, onDownload, cardHelper, macHelper, byHand }) => {
   const live = j.status === 'running' || j.status === 'pending';
   return (
     <div style={{ padding: '10px 0', borderTop: '1px solid var(--border-soft)' }}>
@@ -191,8 +192,12 @@ const MediaJobRow = ({ j, onShowCredentials, cardHelper, macHelper, byHand }) =>
         </span>
         <span style={{ flex: 1 }}/>
         {j.status === 'done' && j.has_artifact && (
-          <a className="mono" style={{ fontSize: 12, color: 'var(--brand-ink)' }}
-             href={`${API_BASE}/api/satellites/media/jobs/${j.id}/download`}>
+          // A button, not a link: the zip is a Bearer-only read
+          // (R7-ROUTE-2), and a plain link can't carry the Bearer.
+          <a className="mono" style={{ fontSize: 12, color: 'var(--brand-ink)', cursor: 'pointer' }}
+             role="button" tabIndex={0}
+             onClick={() => onDownload(j)}
+             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDownload(j); } }}>
             {cardHelper ? 'download for the card helper' : 'download zip'}
           </a>
         )}
@@ -247,12 +252,12 @@ const MediaJobRow = ({ j, onShowCredentials, cardHelper, macHelper, byHand }) =>
       {j.status === 'done' && j.has_credentials === false && (
         <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6 }}>
           {j.target_kind === 'zip' && byHand
-            ? 'Setup details were cleared when Domovoi restarted, and the zip never had them: prepare the card again.'
+            ? 'Setup details were cleared (they show once, for 15 minutes, and a restart forgets them), and the zip never had them: prepare the card again.'
             : j.target_kind === 'zip' && macHelper
-            ? "Setup details were cleared when Domovoi restarted. Write this card with the menu-bar icon's Prepare an SD card... (it can sign in as admin to make a new password)."
+            ? "Setup details were cleared (they show once, for 15 minutes, and a restart forgets them). Write this card with the menu-bar icon's Prepare an SD card... (it can sign in as admin to make a new password)."
             : j.target_kind === 'zip'
-            ? 'Setup details were cleared when Domovoi restarted. Write this card with the tray icon (it can sign in as admin to make a new password).'
-            : 'Setup details were cleared when Domovoi restarted. The card has them in domovoi/ap.json and domovoi/console.json.'}
+            ? 'Setup details were cleared (they show once, for 15 minutes, and a restart forgets them). Write this card with the tray icon (it can sign in as admin to make a new password).'
+            : 'Setup details were cleared (they show once, for 15 minutes, and a restart forgets them). The card has them in domovoi/ap.json and domovoi/console.json.'}
         </div>
       )}
     </div>
@@ -269,7 +274,7 @@ function openPrepareMediaCard() {
 const PrepareMediaCard = ({ fire }) => {
   const { data: status, refresh: refreshStatus } = useApiObject('/api/satellites/media/status');
   const { items: targets, refresh: refreshTargets } = useApiList('/api/satellites/media/targets');
-  const { items: jobs } = useApiList('/api/satellites/media/jobs', {
+  const { items: jobs, refresh: refreshJobs } = useApiList('/api/satellites/media/jobs', {
     eventTypes: ['satellites.media.changed'],
   });
   const [board, setBoard] = React.useState('pi02w');
@@ -311,14 +316,42 @@ const PrepareMediaCard = ({ fire }) => {
       const c = await apiGet(`/api/satellites/media/jobs/${job.id}/credentials`);
       // A zip build's passwords exist nowhere else, so the modal says so.
       setCreds({ ...c, zip: job.target_kind === 'zip' });
+      // Shown once: the server has forgotten them now, so the row's button
+      // goes (owner rule: no misleading controls).
+      if (refreshJobs) refreshJobs();
     } catch (e) {
-      // 404 is the normal case after a dashboard restart, not a fault. A
-      // card written from here still carries the files; a zip never did.
+      // A dismissed sign-in prompt owns its own story (the read is
+      // Bearer-only, R7-ROUTE-2).
+      if (isAuthFailure(e) || e.authCancelled) return;
+      // 404 is the normal case once they were shown, after 15 minutes or
+      // after a dashboard restart, not a fault. A card written from here
+      // still carries the files; a zip never did.
       fire(e.status !== 404
         ? `couldn't load setup details: ${e.message}`
         : job.target_kind === 'zip'
-          ? 'setup details are no longer in memory, and the zip never had them — prepare the zip again'
-          : 'setup details are no longer in memory — read domovoi/ap.json from the card');
+          ? 'setup details are no longer kept (they show once, for 15 minutes), and the zip never had them — prepare the zip again'
+          : 'setup details are no longer kept (they show once, for 15 minutes) — read domovoi/ap.json from the card');
+    }
+  };
+
+  // Save the zip with the admin's Bearer (a plain link can't carry it, and
+  // the zip is a Bearer-only read: R7-ROUTE-2). The server names the file.
+  const downloadZip = async (job) => {
+    try {
+      const r = await apiFetchRaw(`/api/satellites/media/jobs/${job.id}/download`);
+      if (!r.ok) throw new Error(`the server said ${r.status}`);
+      const cd = r.headers.get('content-disposition') || '';
+      const m = /filename="([^"]+)"/.exec(cd);
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = m ? m[1] : 'domovoi-satellite-overlay.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if (!isAuthFailure(e) && !e.authCancelled) fire(`couldn't download the zip: ${apiErrorText(e)}`);
     }
   };
 
@@ -603,7 +636,7 @@ const PrepareMediaCard = ({ fire }) => {
           {jobs.length > 0 && (
             <div style={{ marginTop: 10 }}>
               {jobs.slice(0, 5).map(j => (
-                <MediaJobRow key={j.id} j={j} onShowCredentials={showCredentials}
+                <MediaJobRow key={j.id} j={j} onShowCredentials={showCredentials} onDownload={downloadZip}
                              cardHelper={cardHelper} macHelper={macHelper} byHand={byHand}/>
               ))}
             </div>

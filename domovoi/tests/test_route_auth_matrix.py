@@ -443,6 +443,20 @@ SPEECH_READS: list[tuple[str, str]] = [
     ("web", "/api/chat/threads/{thread_id}/drafts"),
     # a recording of somebody in the house saying the wake phrase
     ("web", "/api/wake-words/{wake_word_id}/clips/{name}/audio"),
+    # a person's followed topics (free text: the nearest cousin of
+    # favorites), the stories fetched for them and their briefing
+    # (security review round 7, R7-ROUTE-4)
+    ("web", "/api/news/people/{person_id}/topics"),
+    ("web", "/api/news/topics/{topic_id}/feeds"),
+    ("web", "/api/news/people/{person_id}/items"),
+    ("web", "/api/news/people/{person_id}/briefing"),
+    # voice opt-outs: when and in which room each person opted out, and a
+    # phone's note used to name its device id (R7-VOICE-4)
+    ("web", "/api/denylist"),
+    # the acquisitions queue: what the household asked to download, and
+    # when (security review round 7), at both hops
+    ("web", "/api/acquisitions"),
+    ("core", "/v1/acquisitions"),
 ]
 
 # Speech that was already gated one tier HIGHER before the decision: the
@@ -497,12 +511,7 @@ SPEECH_ADJACENT_LEFT_OPEN: dict[tuple[str, str], str] = {
         "a room's \"Only reminders for this device\" flag — anyone in the house may see how a "
         "room behaves (the write is device tier)"
     ),
-    ("web", "/api/news/people/{person_id}/topics"): "a person's followed topics — the nearest cousin of favorites",
-    ("web", "/api/news/people/{person_id}/items"): "public stories fetched for a person's topics",
-    ("web", "/api/news/people/{person_id}/briefing"): "a summary of those stories",
     ("web", "/api/wake-words/{wake_word_id}/clips"): "clip names, quality metrics, an amplitude envelope — no audio",
-    ("web", "/api/denylist"): "opt-out rows: a date and an admin's note, never the embedding",
-    ("web", "/api/acquisitions"): "the media request queue — search text or a URL",
 }
 
 # Household PRESENCE and the calendar: paired devices only too (owner

@@ -1396,8 +1396,11 @@ const HomePage = ({ counts, badges }) => {
   // read, never issued for a guest.
   const musicGroups = useApiObject(guest ? null : '/api/music/groups',
                                    { eventTypes: ['music.now_playing.changed'], quiet: true });
+  // The download queue: a household read since security review round 7.
+  // Quiet, so an unpaired browser's 401 opens nothing and the card simply
+  // has no queue to show; it is read again once the browser is paired.
   const acq = useApiObject('/api/acquisitions?status=pending&limit=100',
-                           { eventTypes: ['acquisitions.changed'], quiet: true });
+                           { eventTypes: ['acquisitions.changed'], quiet: true, refetchOnAuth: true });
   // Friend Houses' unread count: the inbox's own tier (device), so only a
   // paired browser or an admin asks.
   const fhInbox = useApiObject(viewer.paired || admin ? HOME_FH_INBOX : null, { quiet: true, refetchOnAuth: true });

@@ -40,10 +40,12 @@ const AudiobooksPage = () => {
   };
 
   const save = (book) => {
-    // Single-file books save as the file; folder books arrive zipped —
-    // the server may take a moment to build the archive first.
+    // Single-file books save as the file; folder books arrive zipped as
+    // they download. A household read (R7-ROUTE-7): a link can't carry a
+    // header, so the household token rides as ?device_token= (the
+    // dashboard cookie also passes for an admin's browser).
     if (book.is_folder) fire('Zipping chapters — download will start shortly');
-    deviceDownload(`/api/audiobooks/${book.id}/download`);
+    deviceDownload(withDeviceToken(`/api/audiobooks/${book.id}/download`));
   };
 
   const play = async (book) => {

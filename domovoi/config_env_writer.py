@@ -76,13 +76,37 @@ def control_character(value: object) -> str | None:
     by hand with grep) sees the text after it as a line of its own, so a
     value could smuggle a second setting past the core (review of
     2026-10-13: a bot name carrying a WAKE_TRAINER_IMAGE line, which root's
-    update reads)."""
+    update reads).
+
+    Security review round 7 (R7-ROUTE-10): every character any line
+    reader may break a line on is refused too, not only the ASCII ones:
+    the C1 controls (U+0080 to U+009F, NEL among them) and the Unicode
+    line and paragraph separators (U+2028, U+2029), which Python's own
+    ``str.splitlines()`` splits on. A value carrying U+2028 used to be
+    saved as one line and split into two by the next save's re-read."""
     if isinstance(value, bool) or value is None:
         return None
     for ch in str(value):
-        if ord(ch) < 32 or ord(ch) == 127:
+        o = ord(ch)
+        if o < 32 or 127 <= o <= 159 or ch in _LINE_SEPARATORS:
             return repr(ch)
     return None
+
+
+# What ``str.splitlines()`` breaks a line on beyond the ASCII and C1
+# controls refused above (https://docs.python.org/3/library/stdtypes.html#str.splitlines).
+_LINE_SEPARATORS = frozenset("\u2028\u2029")
+
+
+def _env_lines(text: str) -> list[str]:
+    """The file's lines, split on ``"\\n"`` ONLY (a ``"\\r"`` before it is
+    dropped, so a CRLF file reads the same) — never ``str.splitlines()``,
+    which also splits on U+0085, U+2028, U+2029 and others that no other
+    reader of the file treats as line ends (R7-ROUTE-10)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
 
 
 def write_env_values(
@@ -103,7 +127,10 @@ def write_env_values(
 
     existing: list[str] = []
     if path.exists():
-        existing = path.read_text(encoding="utf-8").splitlines()
+        # newline="" keeps the file's own bytes: no universal-newline
+        # translation of a lone "\r" (R7-ROUTE-10).
+        with open(path, encoding="utf-8", newline="") as fh:
+            existing = _env_lines(fh.read())
 
     out: list[str] = []
     seen: set[str] = set()
@@ -129,7 +156,9 @@ def write_env_values(
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".env.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # newline="": write exactly "\n" on every platform (no "\r\n"
+        # translation on Windows), the same bytes the re-read splits on.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(content)
         os.replace(tmp, path)
     except BaseException:
@@ -148,11 +177,12 @@ def env_file_keys(env_path: Path | None = None) -> set[str]:
     writes a line here, and "follow the answer again" comments it out."""
     path = env_path or _ENV_FILE
     try:
-        text = path.read_text(encoding="utf-8")
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
     except (OSError, UnicodeDecodeError):
         return set()
     keys: set[str] = set()
-    for line in text.splitlines():
+    for line in _env_lines(text):
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
@@ -179,7 +209,11 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
     if not wanted or not path.exists():
         return []
     raw = path.read_bytes().decode("utf-8")
-    lines = raw.splitlines(keepends=True)
+    # Split on "\n" only, each line keeping its own ending (R7-ROUTE-10).
+    lines = [ln + "\n" for ln in raw.split("\n")]
+    lines[-1] = lines[-1][:-1]
+    if lines[-1] == "":
+        lines.pop()
     stamp = date.today().isoformat()
     out: list[str] = []
     removed: list[str] = []

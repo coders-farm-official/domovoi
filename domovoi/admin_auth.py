@@ -186,6 +186,14 @@ CHAT_CALLBACK_HEADER = "X-Chat-Callback"
 # rate so honest users never hit it.
 GLOBAL_LOGIN_WINDOW_SEC = 300.0
 GLOBAL_LOGIN_MAX_FAILURES = 50
+# Security review round 7 (R7-ROUTE-12): once the ceiling trips it holds
+# back only the sources that failed inside the window, so one LAN host
+# cycling addresses can no longer lock the admin out of signing in. A
+# source with no failure of its own in the window shares this small
+# reserve of attempts per window while the ceiling is tripped; a request
+# that presents the household token or a live admin cookie (a paired
+# browser) is not held by the ceiling at all, only by its own ladder.
+GLOBAL_LOGIN_RESERVE = 10
 
 COOKIE_NAME = "domovoi_admin"
 
@@ -1946,6 +1954,33 @@ async def require_admin_read(request: Request) -> None:
     raise HTTPException(status_code=401, detail="admin session required")
 
 
+async def require_admin_bearer_read(request: Request) -> None:
+    """Dependency for admin GETs that hand out a SECRET a person still
+    needs before setup is finished: a prepared satellite card's setup
+    network key and console password, and the card files that can be
+    traded for that key (security review round 7, R7-ROUTE-2).
+
+    Bearer-only after setup, like :func:`require_admin_security_read`
+    (the 2026-10-14 rule: the dashboard cookie reaches every port of its
+    host, so a cookie must never read a secret; a cookie alone is 403, and
+    a reloaded tab takes its Bearer back through ``POST /api/auth/resume``).
+    Unlike that gate it keeps the pre-setup grace, because the card itself
+    is prepared on the grace (``require_admin_mutation``) and there is no
+    cookie to replay before an admin exists. It moves no idle clock."""
+    result = await check_admin_request(request)
+    if result in ("ok", "pre-setup"):
+        return
+    if result == "cookie-only":
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "this needs the admin sign-in in this tab (Authorization: "
+                "Bearer) — the dashboard cookie does not read it"
+            ),
+        )
+    raise HTTPException(status_code=401, detail="admin session required")
+
+
 # ─── The security tier: admin, fail-closed before setup ───────────────────
 
 _SECURITY_TIER_PRE_SETUP_DETAIL = (
@@ -2479,7 +2514,12 @@ class LoginBackoff:
     the per-source backoff can be sidestepped by an attacker who rotates
     the source key, ``retry_after`` also throttles once aggregate failures
     within :data:`GLOBAL_LOGIN_WINDOW_SEC` cross
-    :data:`GLOBAL_LOGIN_MAX_FAILURES`, until the window drains.
+    :data:`GLOBAL_LOGIN_MAX_FAILURES`, until the window drains. Since
+    security review round 7 (R7-ROUTE-12) the tripped ceiling holds back
+    only the sources that failed inside the window; the rest share
+    :data:`GLOBAL_LOGIN_RESERVE` attempts per window, and a ``trusted``
+    caller (a paired browser: the household token or a live admin cookie)
+    is held by its own ladder only.
 
     Two knobs exist for the second user of this class, the household
     device-token throttle (:data:`DEVICE_TOKEN_BACKOFF`); both default to
@@ -2505,27 +2545,48 @@ class LoginBackoff:
         # source -> the last-failure time before its reservation, so a
         # released attempt leaves the wait where it was
         self._prior_last: dict[str, float] = {}
+        # When attempts drew on the reserve (R7-ROUTE-12), pruned to the
+        # window like the failures.
+        self._reserve_used: list[float] = []
 
     def _prune_global(self, now: float) -> None:
         cutoff = now - GLOBAL_LOGIN_WINDOW_SEC
         if self._global and self._global[0] < cutoff:
             self._global = [t for t in self._global if t >= cutoff]
+        if self._reserve_used and self._reserve_used[0] < cutoff:
+            self._reserve_used = [t for t in self._reserve_used if t >= cutoff]
 
-    def _global_retry_after(self, now: float) -> float:
+    def _tripped(self, now: float) -> bool:
         if not self.global_ceiling:
-            return 0.0
+            return False
         self._prune_global(now)
-        if len(self._global) < GLOBAL_LOGIN_MAX_FAILURES:
+        return len(self._global) >= GLOBAL_LOGIN_MAX_FAILURES
+
+    def _failed_in_window(self, source: str, now: float) -> bool:
+        entry = self._failures.get(source)
+        return entry is not None and entry[1] >= now - GLOBAL_LOGIN_WINDOW_SEC
+
+    def _global_retry_after(self, source: str, now: float, trusted: bool) -> float:
+        if trusted or not self._tripped(now):
             return 0.0
+        if not self._failed_in_window(source, now):
+            if len(self._reserve_used) < GLOBAL_LOGIN_RESERVE:
+                return 0.0
+            # The reserve is spent too: until its oldest use ages out (or,
+            # with no reserve at all, until the ceiling drains).
+            if self._reserve_used:
+                return max(0.0, (self._reserve_used[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
         # Ceiling tripped — blocked until the oldest in-window failure ages
         # out and drops the count back under the ceiling.
         return max(0.0, (self._global[0] + GLOBAL_LOGIN_WINDOW_SEC) - now)
 
-    def retry_after(self, source: str) -> float:
+    def retry_after(self, source: str, *, trusted: bool = False) -> float:
         """Seconds the source must still wait, or 0.0 when allowed — the
-        greater of the per-source backoff and the global ceiling."""
+        greater of the per-source backoff and the global ceiling (which a
+        ``trusted`` caller and, within the reserve, a source with no
+        failure in the window pass)."""
         now = time.monotonic()
-        wait = self._global_retry_after(now)
+        wait = self._global_retry_after(source, now, trusted)
         entry = self._failures.get(source)
         if entry is not None:
             failures, last = entry
@@ -2550,13 +2611,18 @@ class LoginBackoff:
         if self._reserved.pop(source, None) is None:
             self._count(source)
 
-    def reserve(self, source: str) -> None:
+    def reserve(self, source: str, *, trusted: bool = False) -> None:
         """Count the attempt BEFORE the expensive verify. The check in
         :meth:`retry_after` and the record used to sit either side of an
         ``await`` (the DB read + argon2), so several attempts from one
         source could all pass the check before any of them was recorded.
         Reserving up front closes that window: the attempt is a failure
-        until :meth:`record_success` says otherwise."""
+        until :meth:`record_success` says otherwise. ``trusted``: the
+        caller passed the ceiling as a paired browser, so it draws nothing
+        from the reserve."""
+        now = time.monotonic()
+        if not trusted and self._tripped(now) and not self._failed_in_window(source, now):
+            self._reserve_used.append(now)
         self._prior_last[source] = self._failures.get(source, (0, 0.0))[1]
         self._reserved[source] = self._count(source)
 
@@ -2604,6 +2670,7 @@ class LoginBackoff:
         self._global.clear()
         self._reserved.clear()
         self._prior_last.clear()
+        self._reserve_used.clear()
 
 
 LOGIN_BACKOFF = LoginBackoff()
@@ -2661,22 +2728,40 @@ def device_token_throttled_error(conn: Any) -> HTTPException:
     )
 
 
-def enforce_login_backoff(request: Request) -> str:
+def enforce_login_backoff(request: Request, *, trusted: bool = False) -> str:
     """Raise 429 (with Retry-After) while the source is throttled;
     otherwise RESERVE the attempt (it counts as a failure from this
     moment, before any ``await`` or argon2 work) and return the source
     key. The caller reports the outcome with ``LOGIN_BACKOFF.record_success``
-    (releases the reservation) or ``record_failure`` (confirms it)."""
+    (releases the reservation) or ``record_failure`` (confirms it).
+    ``trusted``: the request comes from a paired browser
+    (:func:`login_caller_is_paired`), which the global ceiling does not
+    hold (R7-ROUTE-12); its own per-source ladder still does."""
     source = request_source(request)
-    wait = LOGIN_BACKOFF.retry_after(source)
+    wait = LOGIN_BACKOFF.retry_after(source, trusted=trusted)
     if wait > 0:
         raise HTTPException(
             status_code=429,
             detail=f"too many failed attempts — retry in {wait:.0f}s",
             headers={"Retry-After": str(max(1, int(wait + 0.999)))},
         )
-    LOGIN_BACKOFF.reserve(source)
+    LOGIN_BACKOFF.reserve(source, trusted=trusted)
     return source
+
+
+async def login_caller_is_paired(request: Request) -> bool:
+    """Whether a sign-in attempt comes from a paired browser or phone: it
+    presents the household token (``X-Device-Token``) or a live admin
+    cookie. Such a caller is not held by the global failed-login ceiling
+    (R7-ROUTE-12), so a LAN host spraying wrong passwords from many
+    addresses can't keep the house's own devices from signing in. A check
+    that can't run reads as no (the ceiling applies)."""
+    try:
+        if await check_device_request(request) in ("ok", "admin"):
+            return True
+        return await check_admin_request(request) in ("ok", "cookie-only")
+    except Exception:  # noqa: BLE001 — can't tell: the ceiling applies
+        return False
 
 
 # ─── Outbound-fetch rate limit (in-memory, §7.3 / §4.8) ───────────────────

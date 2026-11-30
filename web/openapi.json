@@ -625,7 +625,7 @@
           "plugins"
         ],
         "summary": "List Installed",
-        "description": "Installed plugins for the admin page: registry row + the fields\nthe list renders (permissions, capabilities, pages), and what the\nplugin's running workers say about themselves (``worker_notes``, from\nthe core). Open read \u2014 \u00a712 keeps the registry list open; errors show\nfor everyone, but a web module's load error in full only for an admin\n(it can carry install paths).",
+        "description": "Installed plugins for the admin page: registry row + the fields\nthe list renders (permissions, capabilities, pages), and what the\nplugin's running workers say about themselves (``worker_notes``, from\nthe core). Open read \u2014 \u00a712 keeps the registry list open; errors show\nfor everyone, but a web module's load error in full only for an admin\n(it can carry install paths).\n\nSecurity review round 7 (R7-ROUTE-5): ``source_ref`` (the repo, a\nprivate one included), ``last_error`` (the core's exception text) and\n``worker_notes`` go to an admin (Bearer or the dashboard cookie) or\nanyone before setup only; anyone else reads ``source_ref`` null, a\nfixed \"failed to load\" for a plugin that failed, and no notes.",
         "operationId": "list_installed_api_plugins_get",
         "responses": {
           "200": {
@@ -649,7 +649,7 @@
           "plugins"
         ],
         "summary": "Updates",
-        "description": "Each GitHub-sourced plugin's update answer, from the core (open\nread, the list's tier): ``{plugins: {slug: {state, latest, notes, ...}}}``.\nRelease notes are plain text. A core that doesn't answer reads as an\nempty map, never as \"up to date\".",
+        "description": "Each GitHub-sourced plugin's update answer, from the core (open\nread, the list's tier): ``{plugins: {slug: {state, latest, notes, ...}}}``.\nRelease notes are plain text. A core that doesn't answer reads as an\nempty map, never as \"up to date\". The caller's credential is\nforwarded: the core gives the per-plugin answers (repo names, release\nnotes) to an admin only (R7-ROUTE-5).",
         "operationId": "updates_api_plugins_updates_get",
         "responses": {
           "200": {
@@ -689,7 +689,7 @@
           "plugins"
         ],
         "summary": "Purge Preview",
-        "description": "What uninstall-with-purge would drop (\u00a73.5): the plugin schema's\ntables + row counts. Rendered in the keep-vs-purge dialog.",
+        "description": "What uninstall-with-purge would drop (\u00a73.5): the plugin schema's\ntables + row counts. Rendered in the keep-vs-purge dialog. An admin\nread (R7-ROUTE-5): the counts are a per-plugin activity signal, and\neach call is a table scan; only the uninstall dialog asks.",
         "operationId": "purge_preview_api_plugins__slug__purge_preview_get",
         "parameters": [
           {
@@ -5547,6 +5547,7 @@
           "faces"
         ],
         "summary": "Not This Person",
+        "description": "\"Not this person\". On a suggestion, any household device. On a face\nCONFIRMED for a named person it takes their face training away for\ngood, so only an admin or that person's own long-claimed phone or\nbrowser may (security review round 7, R7-ROUTE-9), as for \"forget my\nface\"; every other way to take a face from a named person is admin.",
         "operationId": "not_this_person_api_faces_face__face_id__not_this_person_post",
         "parameters": [
           {
@@ -8576,7 +8577,7 @@
           "satellite-media"
         ],
         "summary": "Media Job Credentials",
-        "description": "The setup-AP and console credentials for a prepared card.\n\n404 once the web process has restarted \u2014 they live in memory only. A\ncard written straight to a drive still has them, so the message says\nwhere to look; a zip never carried them (WEB-1), so it says to build\nit again, or write it with the tray, whose admin sign-in makes a new\nsetup key and console login (``POST /jobs/{id}/setup-key``); then\n``reissued`` is true and these are the new ones.",
+        "description": "The setup-AP and console credentials for a prepared card.\n\nShown ONCE: the first answer forgets them (:func:`_forget_shown`),\nand none is given :data:`CREDENTIALS_SHOW_SEC` after the build. 404\nthen, and once the web process has restarted (memory only). A\ncard written straight to a drive still has them, so the message says\nwhere to look; a zip never carried them (WEB-1), so it says to build\nit again, or write it with the tray, whose admin sign-in makes a new\nsetup key and console login (``POST /jobs/{id}/setup-key``); then\n``reissued`` is true and these are the new ones.",
         "operationId": "media_job_credentials_api_satellites_media_jobs__job_id__credentials_get",
         "parameters": [
           {
@@ -8594,11 +8595,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Media Job Credentials Api Satellites Media Jobs  Job Id  Credentials Get"
-                }
+                "schema": {}
               }
             }
           },
@@ -8721,7 +8718,7 @@
           "satellite-media"
         ],
         "summary": "Media Download",
-        "description": "The built overlay, for the operator to unzip onto a flashed card.\n\nAdmin-gated with the rest of the router, and since WEB-1 the zip no\nlonger carries the setup-AP or console passwords \u2014 those are shown\nonce in the dashboard instead (see ``builder.build``).",
+        "description": "The built overlay, for the operator to unzip onto a flashed card.\n\nSince WEB-1 the zip no longer carries the setup-AP or console\npasswords \u2014 those are shown once in the dashboard instead (see\n``builder.build``).",
         "operationId": "media_download_api_satellites_media_jobs__job_id__download_get",
         "parameters": [
           {
@@ -23075,7 +23072,7 @@
           "audiobooks"
         ],
         "summary": "Download Book",
-        "description": "Save a whole book to the requesting device. Single-file books come\nback as the file itself (attachment); folder books are zipped (stored,\nnot compressed \u2014 it's already-compressed audio) into a temp file that a\nbackground task removes after the response is sent.",
+        "description": "Save a whole book to the requesting device. Single-file books come\nback as the file itself (attachment); folder books are zipped as the\nresponse goes out (``files._zip_stream``: about one chunk in memory,\nnothing on disk), so a client that walks away stops the work.\n\nA device read since security review round 7 (R7-ROUTE-7): saving a\nwhole book is a save-to-device action, and it used to copy the book\ninto a temp zip per request for anyone on the network. The household\ntoken (header or ``?device_token=``, which the dashboard's save link\ncarries), an admin or the dashboard cookie; the ``<audio>`` tag only\nneeds ``/audio``, which stays open like music's.",
         "operationId": "download_book_api_audiobooks__book_id__download_get",
         "parameters": [
           {

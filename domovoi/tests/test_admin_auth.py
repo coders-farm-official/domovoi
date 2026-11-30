@@ -406,20 +406,50 @@ def test_xff_honored_only_from_trusted_peer(monkeypatch) -> None:
 def test_global_login_ceiling_trips_across_sources(monkeypatch) -> None:
     """The per-source backoff can be sidestepped by rotating the source
     key; the global ceiling is the v1 backstop. Once aggregate failures
-    cross the ceiling within the window, even a brand-new source with a
-    clean per-source record is throttled."""
+    cross the ceiling within the window, brand-new sources with a clean
+    per-source record share only the small reserve (R7-ROUTE-12), then are
+    throttled too."""
     monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_RESERVE", 2)
     b = admin_auth.LoginBackoff()
     # Distinct sources so per-source backoff stays 0 for each — only the
     # global aggregate accumulates.
     for i in range(3):
         assert b.retry_after(f"src{i}") == 0.0
         b.record_failure(f"src{i}")
-    # A never-before-seen source is now throttled purely by the ceiling.
+    # Two fresh sources get through on the reserve...
+    for name in ("fresh-1", "fresh-2"):
+        assert b.retry_after(name) == 0.0
+        b.reserve(name)
+        b.record_failure(name)
+    # ...and a third never-before-seen source is throttled by the ceiling.
     assert b.retry_after("fresh-source") > 0.0
     # And a single per-source success does NOT drain the global backstop.
     b.record_success("src0")
     assert b.retry_after("another-fresh") > 0.0
+    # A paired browser (household token or a live admin cookie) is held
+    # by its own ladder only, never by the ceiling.
+    assert b.retry_after("the-admins-laptop", trusted=True) == 0.0
+
+
+def test_the_tripped_ceiling_holds_the_failing_sources_not_everyone(monkeypatch) -> None:
+    """R7-ROUTE-12: a host cycling addresses can't keep the admin from
+    signing in. Sources that failed inside the window wait the ceiling out;
+    a source with no failure of its own still has the reserve."""
+    monkeypatch.setattr(admin_auth, "GLOBAL_LOGIN_MAX_FAILURES", 3)
+    b = admin_auth.LoginBackoff()
+    for i in range(3):
+        b.record_failure(f"spray-{i}")
+    b.record_success("spray-0")       # its ladder clears; the window doesn't
+    b.record_failure("spray-0")
+    b._failures["spray-0"] = (0, b._failures["spray-0"][1])   # no ladder: only the ceiling
+    assert b.retry_after("spray-0") > 0.0
+    assert b.retry_after("the-admins-phone") == 0.0
+    # A paired caller draws nothing from the reserve.
+    b.reserve("paired", trusted=True)
+    assert b._reserve_used == []
+    b.reserve("unpaired")
+    assert len(b._reserve_used) == 1
 
 
 @requires_db
@@ -736,9 +766,11 @@ async def test_add_by_url_requires_admin_or_fulfiller_allowlist() -> None:
     async with _web() as client:
         token = await _claim_admin(client)
     body = {"room_id": "kitchen", "url": "https://example.com/watch?v=1"}
+    # A guest's add must say it came from the dashboard (R7-ROUTE-8).
+    xrw = {"X-Requested-With": "domovoi-tests"}
     async with _core() as core:
         # No admin, no fulfiller whose matcher claims the URL → 403.
-        r = await core.post("/v1/admin/music/add-by-url", json=body)
+        r = await core.post("/v1/admin/music/add-by-url", json=body, headers=xrw)
         assert r.status_code == 403
         # An admin session passes outright, any URL.
         r = await core.post(
@@ -754,10 +786,13 @@ async def test_add_by_url_requires_admin_or_fulfiller_allowlist() -> None:
         )
         try:
             ok = {"room_id": "kitchen", "url": "https://media.example.org/item/2"}
-            r = await core.post("/v1/admin/music/add-by-url", json=ok)
+            r = await core.post("/v1/admin/music/add-by-url", json=ok, headers=xrw)
             assert r.status_code == 200, r.text
+            # ...but never as a cross-site "simple" request (R7-ROUTE-8).
+            r = await core.post("/v1/admin/music/add-by-url", json=ok)
+            assert r.status_code == 403 and "X-Requested-With" in r.json()["detail"]
             bad = {"room_id": "kitchen", "url": "https://internal.host/secret"}
-            r = await core.post("/v1/admin/music/add-by-url", json=bad)
+            r = await core.post("/v1/admin/music/add-by-url", json=bad, headers=xrw)
             assert r.status_code == 403
         finally:
             ACQUISITIONS.unregister_fulfiller("prov")
@@ -782,6 +817,7 @@ async def test_add_by_url_unauthenticated_rate_limited(monkeypatch) -> None:
                         "url": f"https://media.example.org/item/{i}",
                         "dedup_key": f"prov:{i}",
                     },
+                    headers={"X-Requested-With": "domovoi-tests"},
                 )
                 assert r.status_code == 200, r.text
             r = await core.post(
@@ -791,6 +827,7 @@ async def test_add_by_url_unauthenticated_rate_limited(monkeypatch) -> None:
                     "url": "https://media.example.org/item/9",
                     "dedup_key": "prov:9",
                 },
+                headers={"X-Requested-With": "domovoi-tests"},
             )
             assert r.status_code == 429
             # …while the admin path is never throttled by this limiter.

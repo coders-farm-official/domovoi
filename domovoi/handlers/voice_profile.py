@@ -3876,7 +3876,13 @@ class VoiceProfileHandler(Handler):
             await VoiceDenylistRepository(session).add(
                 embedding=ctx.embedding_bytes,
                 model=VoiceDenylistRepository.EMBEDDING_MODEL_TAG,
-                notes=f"opted out from room={ctx.room_id}" if ctx.room_id else None,
+                # A phone's room id is phone-<device id>: the note names
+                # "phone", never the id (security review round 7,
+                # R7-VOICE-4: a device id is what a device-key takeover needs).
+                notes=(
+                    f"opted out from room={'phone' if is_phone_room(ctx.room_id) else ctx.room_id}"
+                    if ctx.room_id else None
+                ),
             )
         except Exception as e:
             log.warning("denylist add failed: %s", e)
