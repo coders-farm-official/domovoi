@@ -5044,6 +5044,8 @@ const RoomsCard = ({ rooms, merge, links = [], admin, onOpenRoom, fire, refresh 
   );
 };
 
+const SAT_ROOMS_DOC_EVENTS = ['satellites.presence.changed', 'satellites.health.changed', 'room_battery.changed'];
+
 const SatellitesPage = ({ embedded = false } = {}) => {
   const [tick, setTick] = React.useState(0);
   const [fire, toastNode] = useToast();
@@ -5076,7 +5078,12 @@ const SatellitesPage = ({ embedded = false } = {}) => {
   // Rooms and the satellites in them (1.5.0); a household read, the
   // changes on it are the admin's.
   const adminIn = useAdminSignedIn();
-  const { data: roomsDoc, refresh: refreshRoomsDoc } = useApiObject('/api/rooms', { quiet: true });
+  // Re-read on the pushes that move a room's health ("needs upgrade",
+  // "upgrading", offline, a device's issues): before 2026-11-30 only a
+  // change in how many satellites there are did, so an upgrade left the
+  // cards on "needs upgrade" until a reload. The phone apps' set.
+  const { data: roomsDoc, refresh: refreshRoomsDoc } = useApiObject('/api/rooms', {
+    quiet: true, eventTypes: SAT_ROOMS_DOC_EVENTS });
   const roomList = (roomsDoc && Array.isArray(roomsDoc.rooms)) ? roomsDoc.rooms : [];
   const mergeOffers = (roomsDoc && Array.isArray(roomsDoc.merge_offers)) ? roomsDoc.merge_offers : [];
   const linkOffers = (roomsDoc && Array.isArray(roomsDoc.link_suggestions)) ? roomsDoc.link_suggestions : [];
