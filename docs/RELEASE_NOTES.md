@@ -112,7 +112,11 @@ a way that would otherwise get reported as a bug.
     added ("linked by approval from Pixel 7 on 30 Nov 2026").
 - **What to know.** Migration **V090** (`claim_requests`, `claim_blocks`,
   `device_moves`, `chat_threads.owner_person_id`, filled from each chat's
-  device's current person; `admin_sessions.device_id`). **Every admin is
+  device's current person; `admin_sessions.device_id`;
+  `devices.device_key_used_at`, set to the update's time for every existing
+  key). Migration **V093** (`voice_profiles.self_claim_checked`: a voice
+  sample claimed under a person's own name before this version stays a
+  claim, not their own voice; nothing is deleted). **Every admin is
   signed out of the dashboard once after updating**: admin sign-ins are now
   bound to the browser or phone they were made on, and the ones from
   before don't know theirs. Sign in again; nothing else changes. A phone from before 1.5.0 that was given its

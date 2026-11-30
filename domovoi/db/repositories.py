@@ -1122,9 +1122,13 @@ class VoiceSample:
     (:meth:`VoiceProfilesRepository.person_samples`).
 
     ``claimed``: added with a claim mark (V029). ``claimed_by_self``: that
-    mark names the person themselves (``claimed_by_person_id``): a room
-    learned from their own recognized voice, which is their own sample, as
-    ``all_for_model``'s ``by_claim`` reads it (round 7 R7-VOICE-1).
+    mark names the person themselves (``claimed_by_person_id``) AND the save
+    checked the clip against their own samples (V093
+    ``self_claim_checked``): a room learned from their own recognized
+    voice, which is their own sample, as ``all_for_model``'s ``by_claim``
+    reads it (round 7 R7-VOICE-1). A self-named claim without the check
+    (written before 1.5.0, or by any other writer) stays a claim (round 7
+    final R7F-VOICECHAT-1 and -4).
     ``claim_of``: learned from a voice recognized only through the claim
     with that id. A claim by anyone else, or anything learned through one,
     is not the person's own voice (:attr:`own`)."""
@@ -1200,6 +1204,7 @@ class VoiceProfilesRepository:
         claim_of: int | None = None,
         satellite_id: str | None = None,
         learned: bool = False,
+        self_claim_checked: bool = False,
     ) -> int:
         """One sample. ``satellite_id``: the mic that heard it (V073;
         default: the device whose id is ``room_id``, as every device's
@@ -1209,20 +1214,24 @@ class VoiceProfilesRepository:
         ``claim_of``: a learned sample that rests on that claim.
         ``learned``: saved by the identifier on its own after confident
         matches (job 4), not enrolled on purpose (V076); a device moved to
-        another room drops its learned samples."""
+        another room drops its learned samples. ``self_claim_checked``
+        (V093): a claim naming the person themselves counts as their own
+        voice only with this, which only the room-learning save passes,
+        after it held the clip against their own samples; any other
+        self-named claim stays a claim."""
         row = await self.s.execute(
             text(
                 """
                 INSERT INTO voice_profiles
                     (person_id, embedding, model, room_id, satellite_id, sample_seconds,
                      source, claimed_at, claim_room, claimed_by_person_id, claim_of,
-                     learned)
+                     learned, self_claim_checked)
                 VALUES
                     (:person_id, :embedding, :model, :room_id, :satellite_id,
                      :sample_seconds, :source,
                      CASE WHEN :claimed THEN NOW() END, :claim_room,
                      (SELECT id FROM people WHERE id = :claimed_by), :claim_of,
-                     :learned)
+                     :learned, :self_checked)
                 RETURNING id
                 """
             ),
@@ -1238,6 +1247,10 @@ class VoiceProfilesRepository:
                 "claimed": bool(claimed),
                 "claim_room": claim_room if claimed else None,
                 "claimed_by": claimed_by if claimed else None,
+                "self_checked": bool(
+                    claimed and self_claim_checked and claimed_by is not None
+                    and int(claimed_by) == int(person_id)
+                ),
                 "claim_of": claim_of,
                 "learned": bool(learned),
             },
@@ -1339,7 +1352,7 @@ class VoiceProfilesRepository:
             text(
                 """
                 SELECT id, embedding, source, room_id, claimed_at, claim_of,
-                       claimed_by_person_id IS NOT DISTINCT FROM person_id AS by_self
+                       (claimed_by_person_id IS NOT DISTINCT FROM person_id AND self_claim_checked) AS by_self
                   FROM voice_profiles
                  WHERE person_id = :pid AND model = :model
                  ORDER BY id
@@ -1446,7 +1459,7 @@ class VoiceProfilesRepository:
                 """
                 SELECT id, person_id, embedding, room_id, sample_seconds,
                        ((claimed_at IS NOT NULL
-                         AND claimed_by_person_id IS DISTINCT FROM person_id)
+                         AND NOT (claimed_by_person_id IS NOT DISTINCT FROM person_id AND self_claim_checked))
                         OR claim_of IS NOT NULL) AS by_claim
                 FROM voice_profiles
                 WHERE model = :model AND source = 'satellite'

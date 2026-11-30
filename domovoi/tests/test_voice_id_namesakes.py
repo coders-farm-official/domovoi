@@ -1052,3 +1052,94 @@ async def test_the_forget_me_yes_needs_the_proven_room(db_session) -> None:
     named = Context(room_id=ROOM, online=True, caller_named_session=True)
     r = await h._handle_forget_reply(parked, "yes", named, object())
     assert r is not None and r.text == _ELSEWHERE_TEXT
+
+
+# ─── Round 7 final: self-named claims (V093) ─────────────────────────────
+
+
+def test_v093_marks_no_existing_row_checked() -> None:
+    """R7F-VOICECHAT-4: rows from before V093 get false, so a self-named
+    claim written earlier keeps its old meaning (a claim)."""
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[1] / "db" / "migrations"
+           / "V093__voice_self_claim_checked.sql").read_text(encoding="utf-8")
+    assert ("ALTER TABLE voice_profiles ADD COLUMN IF NOT EXISTS self_claim_checked "
+            "BOOLEAN NOT NULL DEFAULT false;") in sql
+    assert "DELETE" not in sql.upper().replace("DELETED", "")
+
+
+async def _own_and_claim(pid: int) -> tuple[list[bool], list[bool]]:
+    """(own per person_samples, by_claim per all_for_model) of ``pid``'s
+    satellite samples, oldest first."""
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        own = [x.own for x in await repo.person_samples(pid, repo.EMBEDDING_MODEL_TAG)
+               if x.source == "satellite"]
+        rows = sorted(r for r in await repo.all_for_model(repo.EMBEDDING_MODEL_TAG, with_claims=True)
+                      if r[1] == pid)
+    return own, [bool(r[5]) for r in rows]
+
+
+async def test_an_unchecked_self_named_claim_is_never_own(db_session) -> None:
+    """R7F-VOICECHAT-1/-4: a claim naming the person themselves, written
+    without the room-learning check (a row from before this version, or
+    any writer but _save_learned_room), is a claim: not their own voice, so
+    it never holds them to a room nor passes "forget me" as them. Nothing
+    deletes it: the per-room claim cap leaves self-named rows alone."""
+    priya = await _person("Priya", (PRIYA_OFFICE, "office"))
+    stranger = await _vec(STRANGER)
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        # As main wrote it before V093 (the default false), and as a writer
+        # that names the person without the check would now.
+        old = await repo.add(person_id=priya, embedding=stranger, model=repo.EMBEDDING_MODEL_TAG,
+                             room_id=ROOM, sample_seconds=5.0, claimed=True, claim_room=ROOM,
+                             claimed_by=priya)
+        await s.commit()
+    assert await _own_and_claim(priya) == ([True, False], [False, True])
+    assert not await _held(priya, ROOM)
+    # Claims by an unknown voice past the room's cap: the self-named row stays.
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        for _ in range(VoiceProfilesRepository.ROOM_CLAIM_CAP + 1):
+            await repo.add(person_id=priya, embedding=stranger, model=repo.EMBEDDING_MODEL_TAG,
+                           room_id=ROOM, sample_seconds=2.0, claimed=True, claim_room=ROOM)
+        await s.commit()
+    assert old in [r[0] for r in await _rows_of(priya)]
+
+
+async def test_only_the_checked_room_save_writes_an_own_self_named_claim(db_session) -> None:
+    """The flag is the repository's to honour: a self-named claim counts as
+    own only when the writer says it held the clip against the person's own
+    samples (``self_claim_checked``, _save_learned_room alone passes it)."""
+    priya = await _person("Priya", (PRIYA_OFFICE, "office"))
+    async with SessionLocal() as s:
+        repo = VoiceProfilesRepository(s)
+        await repo.add(person_id=priya, embedding=await _vec(PRIYA_HERE), model=repo.EMBEDDING_MODEL_TAG,
+                       room_id=ROOM, sample_seconds=5.0, claimed=True, claim_room=ROOM,
+                       claimed_by=priya, self_claim_checked=True)
+        # The flag never makes a claim by somebody else own.
+        other = int((await s.execute(text("INSERT INTO people (name) VALUES ('Jordan') RETURNING id"))).scalar_one())
+        await repo.add(person_id=priya, embedding=await _vec(STRANGER), model=repo.EMBEDDING_MODEL_TAG,
+                       room_id="hall", sample_seconds=5.0, claimed=True, claim_room="hall",
+                       claimed_by=other, self_claim_checked=True)
+        await s.commit()
+    assert await _own_and_claim(priya) == ([True, True, False], [False, False, True])
+
+
+def test_every_self_named_claim_writer_is_guarded() -> None:
+    """R7F-VOICECHAT-1, every writer: the handler passes the repository's
+    ``self_claim_checked`` in exactly one place (_save_learned_room), and
+    nothing else in the core does."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    hits = []
+    for f in root.rglob("*.py"):
+        if "tests" in f.parts:
+            continue
+        for m in re.finditer(r"self_claim_checked=", f.read_text(encoding="utf-8")):
+            hits.append(f.relative_to(root).as_posix())
+    assert hits == ["handlers/voice_profile.py"]

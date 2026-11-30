@@ -365,6 +365,15 @@ voice that matches them only through claims (claims are part of the
 person's mean, so repeated claims can make a voice recognized as them) is
 saved as part of its claim, beside theirs. A person keeps at most three
 claim samples in one room; the oldest goes first.
+That room-learning save is the only one whose sample, claimed by the
+person themselves, counts as their own (V093 `self_claim_checked`, round 7
+final R7F-VOICECHAT-1): a yes to "By the way, was that X?" in X's own voice
+says nothing about whose voice the introduced clip is, so it is saved as a
+claim by nobody. That question takes its answer only from the person who
+made the introduction, within a minute. Self-named claims written before
+1.5.0 (some by that path) stay claims, as they were then (R7F-VOICECHAT-4);
+nothing is deleted, the per-room cap leaves them alone, and rooms learn the
+person's own voice again as they hear it.
 
 A room's question about who is speaking or about its microphone ("forget
 me"'s yes, "Is that you?", an introduction, a drop-in invitation) is

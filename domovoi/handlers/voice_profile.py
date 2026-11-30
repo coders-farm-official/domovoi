@@ -2659,6 +2659,9 @@ class VoiceProfileHandler(Handler):
                 claim_room=room,
                 claimed_by=_claimed_by(data) if claim_of is None else None,
                 claim_of=claim_of,
+                # Held against the person's own samples just above: the one
+                # writer whose self-named claim counts as their own (V093).
+                self_claim_checked=claim_of is None,
             )
         except Exception as e:
             log.warning("learning a room: saving the sample failed: %s", e)
