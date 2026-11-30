@@ -125,7 +125,7 @@ fi
 if [ "${1-}" = enable ]; then
   rm -f "$SHIM_STATE/disabled-${!#}"
   # enable --now also starts it (a failed path unit watches again).
-  if [ "${2-}" = --now ]; then rm -f "$SHIM_STATE/stopped-${!#}"; fi
+  if [ "${2-}" = --now ]; then rm -f "$SHIM_STATE/stopped-${!#}" "$SHIM_STATE/killed-${!#}"; fi
 fi
 # stop-hangs lists units whose stop never finishes by itself: only a
 # SIGKILL (`systemctl kill`) ends it, and not even that for a unit also in
@@ -137,11 +137,17 @@ still_up() {
 }
 # Every unit runs until a stop finishes (stopped-<unit>) or a kill lands
 # (killed-<unit>); a start brings it back.
+# The unit is the LAST argument: `is-active --quiet <unit>` names it after
+# the flag (reading $2 there asked about a unit called "--quiet", so every
+# quiet check read active), and --quiet prints nothing.
 if [ "${1-}" = is-active ]; then
-  if still_up "${2-}"; then echo deactivating; exit 0; fi
-  if [ -f "$SHIM_STATE/killed-${2-}" ]; then echo failed; exit 3; fi
-  if [ -f "$SHIM_STATE/stopped-${2-}" ]; then echo inactive; exit 3; fi
-  echo active; exit 0
+  unit=${!#}
+  say() { case " $* " in *" --quiet "*) ;; *) echo "$state" ;; esac; }
+  state=""
+  if still_up "$unit"; then state=deactivating; say "$@"; exit 0; fi
+  if [ -f "$SHIM_STATE/killed-$unit" ]; then state=failed; say "$@"; exit 3; fi
+  if [ -f "$SHIM_STATE/stopped-$unit" ]; then state=inactive; say "$@"; exit 3; fi
+  state=active; say "$@"; exit 0
 fi
 if [ "${1-}" = kill ]; then
   : >"$SHIM_STATE/killed-${!#}"
@@ -2041,11 +2047,14 @@ case_ollama_parallel_failed_path_unit_is_reset() {
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
   ollama_parallel_unit
   MANAGE_OLLAMA_PARALLEL=1 run_update
-  # Its service hit the start limit: the path unit failed, stopped watching.
-  : >"$STATE/stopped-domovoi-ollama-parallel.path"
+  # Its service hit the start limit: the path unit failed, stopped watching
+  # (the shim's is-active then says "failed", exit 3).
+  : >"$STATE/killed-domovoi-ollama-parallel.path"
   : >"$STATE/calls.log"
   MANAGE_OLLAMA_PARALLEL=1 run_update
   check "status ok" eq "$(field status)" '"ok"'
+  check "it was asked whether it watches" called "systemctl is-active --quiet domovoi-ollama-parallel.path"
+  check "and watches again" test ! -e "$STATE/killed-domovoi-ollama-parallel.path"
   check "the failed marks cleared" called "systemctl reset-failed domovoi-ollama-parallel.service domovoi-ollama-parallel.path"
   check "before it is started again" before "systemctl reset-failed domovoi-ollama-parallel.service domovoi-ollama-parallel.path" "systemctl enable --now domovoi-ollama-parallel.path"
   check "an ok step" step_is ollama-parallel ok
