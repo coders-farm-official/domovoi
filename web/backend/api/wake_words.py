@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -245,13 +246,15 @@ def _guarded_clip_dir(slug: str) -> Path | None:
 
 def _guarded_raw_clip(cdir: Path, name: str) -> Path:
     """Resolve + path-guard a raw clip path within ``cdir``. Raises 400 on a
-    crafted name that escapes the dir."""
-    target = (cdir / name).resolve()
-    try:
-        target.relative_to(cdir)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail="invalid clip name") from e
-    return target
+    crafted name that escapes the dir, or a clip that is a link pointing out
+    of it. realpath + a prefix test on the separator: the form CodeQL reads
+    as a path sanitiser; callers use only the path returned."""
+    base = os.path.realpath(cdir)
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    full = os.path.realpath(os.path.join(base, name))
+    if not full.startswith(prefix):
+        raise HTTPException(status_code=400, detail="invalid clip name")
+    return Path(full)
 
 
 def _clips_dir() -> Path:

@@ -29,6 +29,7 @@ shipped voice's built-in clip before it is downloaded, or is not shown.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -131,6 +132,19 @@ class VoicePatch(BaseModel):
 
 def _voices_dir() -> Path:
     return Path(settings.voice_models_dir)
+
+
+def _voice_file(vdir: Path, filename: str) -> Path:
+    """``vdir/filename`` with every link followed, refused (400) unless it
+    stays inside ``vdir``. The slug is already filesystem-safe; this is the
+    realpath + separator-prefix check CodeQL reads as a path sanitiser, and
+    it also refuses a file there that is a link pointing out."""
+    base = os.path.realpath(vdir)
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    full = os.path.realpath(os.path.join(base, filename))
+    if not full.startswith(prefix):
+        raise HTTPException(status_code=400, detail="refusing that voice file name")
+    return Path(full)
 
 
 async def _trigger_rerender(request: Request) -> None:
@@ -305,12 +319,12 @@ async def _store_piper_voice(
 
     vdir = _voices_dir()
     vdir.mkdir(parents=True, exist_ok=True)
-    onnx_path = vdir / f"{slug}.onnx"
-    json_path = vdir / f"{slug}.onnx.json"
+    onnx_path = _voice_file(vdir, f"{slug}.onnx")
+    json_path = _voice_file(vdir, f"{slug}.onnx.json")
     # Staged names, so a refused upload (or a name collision) never leaves a
     # half-written model where the synth path would find it.
-    onnx_part = vdir / f"{slug}.onnx.part"
-    json_part = vdir / f"{slug}.onnx.json.part"
+    onnx_part = _voice_file(vdir, f"{slug}.onnx.part")
+    json_part = _voice_file(vdir, f"{slug}.onnx.json.part")
 
     await _save_under_budget(onnx, onnx_part, _MAX_ONNX_BYTES, "model file")
     try:

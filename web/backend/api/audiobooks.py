@@ -64,16 +64,19 @@ _OUTSIDE_DETAIL = "refusing that path: it is not inside AUDIOBOOKS_DIR"
 
 
 def _safe_within(target: Path) -> Path:
-    base = _audiobooks_dir()
-    resolved = target.resolve(strict=False)
-    try:
-        resolved.relative_to(base)
-    except ValueError:
+    """``target`` with every link followed, held inside AUDIOBOOKS_DIR (400
+    otherwise, a link that points out included) and an existing file (404
+    otherwise). The check is realpath + a prefix test on the separator, the
+    form CodeQL reads as a path sanitiser; everything after uses ``full``."""
+    base = os.path.realpath(_audiobooks_dir())
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    full = os.path.realpath(os.path.join(base, os.fspath(target)))
+    if not full.startswith(prefix):
         log.warning("audiobooks: refused a path outside AUDIOBOOKS_DIR: %s", target)
         raise HTTPException(status_code=400, detail=_OUTSIDE_DETAIL)
-    if not resolved.is_file():
+    if not os.path.isfile(full):
         raise HTTPException(status_code=404, detail="audio file missing on disk")
-    return resolved
+    return Path(full)
 
 
 class PositionSave(BaseModel):
