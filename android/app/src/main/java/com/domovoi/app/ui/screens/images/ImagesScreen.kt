@@ -1,6 +1,5 @@
 package com.domovoi.app.ui.screens.images
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.net.ServerFileTransfer
 import com.domovoi.app.net.decode
 import com.domovoi.app.net.rememberApi
 import com.domovoi.app.ui.components.DomovoiCard
@@ -136,7 +136,17 @@ private data class JobList(val jobs: List<ImageJob> = emptyList())
 @Serializable
 private data class HistoryList(val history: List<ImageJob> = emptyList())
 
-private fun filePath(name: String): String = "$IG_API/file/${Uri.encode(name)}"
+/**
+ * The plugin's route for picture [name] (a string from the house's history),
+ * or null for a name that is no file name: "", "." or "..", which OkHttp
+ * would resolve as a dot segment and so send the request to another route.
+ * Everything a path segment can't carry as itself ('/', '\\', '%', '?',
+ * '#', spaces…) is percent-encoded, so a name never changes the path. Pure.
+ */
+internal fun imageFilePath(name: String): String? {
+    if (name.isBlank() || name == "." || name == "..") return null
+    return "$IG_API/file/" + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+}
 
 // ---------------------------------------------------------------------------
 // Screen
@@ -214,10 +224,13 @@ fun ImagesScreen() {
                     // Fetched by the app (it carries the device token) and
                     // handed on as a file: a bare server address opened in
                     // the browser would be refused without the token.
-                    onOpen = { name ->
-                        com.domovoi.app.net.ServerFileTransfer.open(
-                            context, app, filePath(name), name,
-                            com.domovoi.app.ui.screens.files.mimeFor(name), toast,
+                    // The name is the house's: scrubbed to a plain file name
+                    // before it names anything on the phone (R7-APP3-1).
+                    onOpen = { name, path ->
+                        val local = ServerFileTransfer.saveName(name, false)
+                        ServerFileTransfer.open(
+                            context, app, path, local,
+                            com.domovoi.app.ui.screens.files.mimeFor(local), toast,
                         )
                     },
                 )
@@ -301,9 +314,9 @@ private fun JobCard(job: ImageJob) {
  * width the bin used to take.
  */
 @Composable
-private fun HistoryCard(h: ImageJob, onOpen: (String) -> Unit) {
+private fun HistoryCard(h: ImageJob, onOpen: (name: String, path: String) -> Unit) {
     val app = LocalApp.current
-    val names = h.result?.images.orEmpty()
+    val names = h.result?.images.orEmpty().mapNotNull { n -> imageFilePath(n)?.let { n to it } }
     val p = h.params
     val meta = listOfNotNull(
         h.model,
@@ -318,15 +331,15 @@ private fun HistoryCard(h: ImageJob, onOpen: (String) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f, fill = false),
             ) {
-                items(names.take(3), key = { it }) { name ->
+                items(names.take(3), key = { it.first }) { (name, path) ->
                     Box(
                         Modifier.size(84.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .border(1.dp, Domovoi.colors.border, RoundedCornerShape(8.dp))
-                            .clickable { onOpen(name) },
+                            .clickable { onOpen(name, path) },
                     ) {
                         SubcomposeAsyncImage(
-                            model = app.api.absolute(filePath(name)),
+                            model = app.api.absolute(path),
                             contentDescription = name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
