@@ -341,7 +341,7 @@ const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
         <StatusDot tone={online ? 'ok' : 'idle'} live={online}/>
         <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em', flex: 1, minWidth: 0,
                       color: online ? 'var(--fg)' : 'var(--fg-muted)' }}>
-          {room && room.room_id !== s.room_id ? room.name : s.room_id}
+          {roomCardName(s, room)}
         </div>
         {count && <span className="sat-card-count">{count}</span>}
         {satBoardLabel(s) && (
@@ -435,19 +435,20 @@ const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
  * Add a satellite, Delete this room for an admin). */
 const RoomOnlyCard = ({ room, onOpen, coreDown = false }) => {
   const n = (room.satellites || []).length;
+  const name = roomCardName({ room_id: room.room_id }, room);
   const live = !coreDown && (room.satellites || []).some((x) => x.connected);
   const icons = coreDown ? null : <SatelliteHealthIcons room={room} className="sat-card-sats"/>;
   return (
     <div className="sat-card-wrap room-only-card" data-health={room.health && !coreDown ? room.health.state : undefined}>
       <button type="button" onClick={() => onOpen(room)} className="sat-card" data-online={live}
-              aria-label={`${room.name}: ${n === 0 ? 'no satellites yet' : n === 1 ? '1 satellite' : `${n} satellites`}`}
+              aria-label={`${name}: ${n === 0 ? 'no satellites yet' : n === 1 ? '1 satellite' : `${n} satellites`}`}
               style={{ font: 'inherit', textAlign: 'left', cursor: 'pointer', background: 'var(--card)',
                        border: '1px solid var(--border)', borderRadius: 'var(--r-md)',
                        boxShadow: 'var(--inner-highlight)', padding: 0, overflow: 'hidden' }}>
         <div style={{ padding: '14px 16px 10px', display: 'flex', alignItems: 'center', gap: 10 }}>
           <StatusDot tone={live ? 'ok' : 'idle'} live={live}/>
           <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em', flex: 1, minWidth: 0,
-                        color: live ? 'var(--fg)' : 'var(--fg-muted)' }}>{room.name}</div>
+                        color: live ? 'var(--fg)' : 'var(--fg-muted)' }}>{name}</div>
           {roomSatCountText(room) && <span className="sat-card-count">{roomSatCountText(room)}</span>}
           <Pill tone={live ? 'ok' : 'idle'} live={live}>
             {live ? 'online' : n === 0 ? 'no satellites' : 'waiting'}

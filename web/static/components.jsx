@@ -1105,6 +1105,18 @@ const roomForRow = (row, rooms) => {
     || roomList.find((r) => (r.satellites || []).some((x) => x.satellite_id === row.room_id))
     || null;
 };
+/* The name a person reads for a room: its display name from GET /api/rooms
+ * (`rooms`, what the room drawer's header shows: "Kitchen"), found by the
+ * room's id or by one of its satellites' ids; the id ("kitchen") only when
+ * the room has no name or the rooms aren't known (a guest, before the read
+ * answers). Owner decision 2026-11-30: a room card never shows the id. */
+const roomDisplayName = (id, rooms) => {
+  if (id == null) return '';
+  const room = roomForRow({ room_id: id }, rooms);
+  return (room && room.name) || String(id);
+};
+/* A room card's title: the room it belongs to (roomForRow), else the id. */
+const roomCardName = (row, room) => (room && room.name) || (row ? row.room_id : '');
 /* A row that is a satellite of ANOTHER room, already drawn by that room's
  * card: the Rooms page and Home don't draw it as a room of its own. A room
  * with no row of its own (its satellites all still waiting to connect, so
@@ -5701,7 +5713,8 @@ Object.assign(window, {
   ConnectAsk, connectShows, ConnectPrompt,
   satCan, satBoardLabel, SAT_BOARD_LABELS,
   SAT_KIND_ICON, SAT_HEALTH_TONE, ROOM_HEALTH_TONE, ROOM_HEALTH_ICON, satelliteName, satHealthName,
-  roomDrawerHref, satDrawerHref, roomForRow, rowIsOtherRoomsSatellite, SatelliteHealthIcons,
+  roomDrawerHref, satDrawerHref, roomForRow, roomDisplayName, roomCardName, rowIsOtherRoomsSatellite,
+  SatelliteHealthIcons,
   DeleteConfirmDialog, useDeleteConfirm, askConfirm, askPrompt, TrustServerPrompt, WriteBlockedNotice,
   CaptureChip, useAdminSignedIn, adminReloadState, useAdminReloadState, AdminSignedOutNotice,
   PluginAiOffNotice,

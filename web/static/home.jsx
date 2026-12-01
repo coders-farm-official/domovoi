@@ -685,7 +685,7 @@ const HomeRoomSong = (s) => {
  * room hears what plays in another; it leaves the group it is in. Built from
  * the rooms read and /api/music/groups; the server says no (409) when the
  * music stopped meanwhile. A quiet room only gets the joins. */
-const HomeGroupChoices = (s, rooms, groups) => {
+const HomeGroupChoices = (s, rooms, groups, nameOf = (id) => id) => {
   const np = s.now_playing || {};
   const g = np.group || null;
   const inMine = new Set(g ? g.rooms : [s.room_id]);
@@ -706,13 +706,13 @@ const HomeGroupChoices = (s, rooms, groups) => {
                  body: { host_room: s.room_id, everywhere: true }, path: 'shared' });
     }
     others.filter((o) => !inMine.has(o.room_id)).forEach((o) => {
-      out.push({ key: `share:${o.room_id}`, icon: 'plus', label: `play in ${o.room_id} too`,
+      out.push({ key: `share:${o.room_id}`, icon: 'plus', label: `play in ${nameOf(o.room_id)} too`,
                  body: { host_room: s.room_id, rooms: [o.room_id] }, path: 'shared' });
     });
   }
   others.filter((o) => !inMine.has(o.room_id) && HomeRoomSong(o)).forEach((o) => {
-    out.push({ key: `join:${o.room_id}`, icon: 'log-in', label: `join ${o.room_id}`,
-               hint: `hear what plays in ${o.room_id}`,
+    out.push({ key: `join:${o.room_id}`, icon: 'log-in', label: `join ${nameOf(o.room_id)}`,
+               hint: `hear what plays in ${nameOf(o.room_id)}`,
                body: { room_id: s.room_id, host_room: o.room_id }, path: 'shared/join' });
   });
   if (g) {
@@ -772,10 +772,10 @@ const HomeGroupMenu = ({ room, items, disabled, onPick }) => {
 
 /* The chip on a room in a group: the group's name, or the rooms it plays
  * with. */
-const HomeGroupChipText = (s) => {
+const HomeGroupChipText = (s, nameOf = (id) => id) => {
   const g = s.now_playing && s.now_playing.group;
   if (!g) return null;
-  const others = g.rooms.filter((r) => r !== s.room_id);
+  const others = g.rooms.filter((r) => r !== s.room_id).map(nameOf);
   const withText = others.length ? `with ${others.join(', ')}` : '';
   return g.name ? `${g.name}${withText ? ` · ${withText}` : ''}` : withText;
 };
@@ -783,10 +783,10 @@ const HomeGroupChipText = (s) => {
 /* The stop button's title: in a group a stop stops every room of it, as
  * pause pauses them (2026-11-15); "leave the group" in the rooms menu
  * stops this room alone. */
-const HomeStopTitle = (s) => {
+const HomeStopTitle = (s, nameOf = (id) => id) => {
   const g = s.now_playing && s.now_playing.group;
-  if (!g || !g.rooms || g.rooms.length < 2) return `stop ${s.room_id}`;
-  return `stop ${g.name || 'the group'}: ${g.rooms.join(', ')}`;
+  if (!g || !g.rooms || g.rooms.length < 2) return `stop ${nameOf(s.room_id)}`;
+  return `stop ${g.name || 'the group'}: ${g.rooms.map(nameOf).join(', ')}`;
 };
 
 /* One room. Not SatCard: that is a single <button>, and a button can't
@@ -796,7 +796,11 @@ const HomeStopTitle = (s) => {
  * paused. A quiet room has none: starting something in a room belongs to
  * the Music page, which picks the room and the track together. */
 const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
-                       rooms = [], groups = null, onGroup = null, room = null }) => {
+                       rooms = [], groups = null, onGroup = null, room = null, roomInfo = null }) => {
+  // What a person reads: the room's display name, never its id (owner,
+  // 2026-11-30); the id only for a room with no name or before the rooms read.
+  const nameOf = (id) => roomDisplayName(id, roomInfo || (room ? [room] : []));
+  const name = roomCardName(s, room);
   const online = s.status === 'online';
   const np = s.now_playing;
   const song = HomeRoomSong(s);
@@ -854,7 +858,7 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
     chips.push(<span key="timer" className="home-chip"><Icon name="timer" size={12}/>{HomeFmtLeft(nextTimerLeft)}</span>);
   }
   if (online && s.in_call_with) {
-    chips.push(<span key="call" className="home-chip"><Icon name="phone" size={12}/>in call with {s.in_call_with}</span>);
+    chips.push(<span key="call" className="home-chip"><Icon name="phone" size={12}/>in call with {nameOf(s.in_call_with)}</span>);
   }
   if (kioskDead) chips.push(<Pill key="kiosk" tone="warn">screen stopped</Pill>);
   if (weakWifi) chips.push(<span key="wifi" className="home-chip"><Icon name="wifi-off" size={12}/>weak wi-fi</span>);
@@ -862,14 +866,14 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
   // a room that records says so where people look at it.
   if (s.capture_commands) chips.push(<CaptureChip key="capture"/>);
   // A room in a group hears one shared queue with other rooms (V060).
-  const groupText = online ? HomeGroupChipText(s) : null;
+  const groupText = online ? HomeGroupChipText(s, nameOf) : null;
   if (groupText) {
     chips.push(<span key="group" className="home-chip" title="these rooms play one shared queue">
       <Icon name="speaker" size={12}/>{groupText}</span>);
   }
-  const groupItems = onGroup && online && !stale ? HomeGroupChoices(s, rooms, groups) : [];
+  const groupItems = onGroup && online && !stale ? HomeGroupChoices(s, rooms, groups, nameOf) : [];
   const groupMenu = groupItems.length > 0 && (
-    <HomeGroupMenu room={s.room_id} items={groupItems} disabled={!canAct}
+    <HomeGroupMenu room={name} items={groupItems} disabled={!canAct}
                    onPick={(it) => onGroup(s.room_id, it)}/>
   );
 
@@ -878,9 +882,9 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
     if (playing) {
       actions = (
         <>
-          <IconButton name="pause" title={`pause ${s.room_id}`} disabled={!canAct} onClick={() => { onAct(s.room_id, 'pause'); }}/>
-          <IconButton name="square" title={HomeStopTitle(s)} disabled={!canAct} onClick={() => { onAct(s.room_id, 'stop'); }}/>
-          <IconButton name="list-music" title={`${s.room_id}'s queue`} aria-label={`open ${s.room_id}'s queue`}
+          <IconButton name="pause" title={`pause ${name}`} disabled={!canAct} onClick={() => { onAct(s.room_id, 'pause'); }}/>
+          <IconButton name="square" title={HomeStopTitle(s, nameOf)} disabled={!canAct} onClick={() => { onAct(s.room_id, 'stop'); }}/>
+          <IconButton name="list-music" title={`${name}'s queue`} aria-label={`open ${name}'s queue`}
                       onClick={() => { HomeOpenQueue(s.room_id); }}/>
           {groupMenu}
         </>
@@ -888,9 +892,9 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
     } else if (paused) {
       actions = (
         <>
-          <IconButton name="play" title={`resume ${s.room_id}`} disabled={!canAct} onClick={() => { onAct(s.room_id, 'resume'); }}/>
-          <IconButton name="square" title={HomeStopTitle(s)} disabled={!canAct} onClick={() => { onAct(s.room_id, 'stop'); }}/>
-          <IconButton name="list-music" title={`${s.room_id}'s queue`} aria-label={`open ${s.room_id}'s queue`}
+          <IconButton name="play" title={`resume ${name}`} disabled={!canAct} onClick={() => { onAct(s.room_id, 'resume'); }}/>
+          <IconButton name="square" title={HomeStopTitle(s, nameOf)} disabled={!canAct} onClick={() => { onAct(s.room_id, 'stop'); }}/>
+          <IconButton name="list-music" title={`${name}'s queue`} aria-label={`open ${name}'s queue`}
                       onClick={() => { HomeOpenQueue(s.room_id); }}/>
           {groupMenu}
         </>
@@ -908,10 +912,10 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
   return (
     <div className={`home-room${online && !stale ? '' : ' dim'}`} data-room={s.room_id} data-health={health}>
       <a className="home-room-main" href={room ? roomDrawerHref(room.room_id) : '#settings/rooms'}
-         title={`${room ? room.name : s.room_id} in Settings → Rooms`}>
+         title={`${name} in Settings → Rooms`}>
         <div className="home-room-top">
           <StatusDot tone={online ? 'ok' : s.status === 'waiting' ? 'warn' : 'idle'} live={online && !stale}/>
-          <span className="home-room-name">{room && room.room_id !== s.room_id ? room.name : s.room_id}</span>
+          <span className="home-room-name">{name}</span>
           {pill}
         </div>
         {body}
@@ -989,7 +993,7 @@ const HomeRooms = ({ rooms, answered, failed, dbDown, stale, fetchedAt, timerLef
                        nextTimerLeft={timerLeftByRoom[s.room_id]}
                        busy={!!busy[s.room_id]} onAct={onAct}
                        rooms={rooms} groups={groups} onGroup={onGroup}
-                       room={roomForRow(s, roomInfo)}/>
+                       room={roomForRow(s, roomInfo)} roomInfo={roomInfo}/>
         ))}
       </div>
     );
