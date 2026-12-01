@@ -4,254 +4,248 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-## 1.5.0 (unreleased) — One calm notice at the update for the music player image
+## 2026-11-30 — 1.5.0
 
-- **What changed.** The first update into 1.5.0 rebuilds the music player
-  image under the update verifier installed before it, which didn't yet
-  copy `domovoi/Dockerfile.mpd`, so that one build reads the checkout. The
-  container guard used to open an amber "image to check" failure for it
-  on every house. Now, when the update unit's record names exactly that
-  image for the code the core runs, it is one calm notice at the update:
-  the Health line "Updated the music player for this version. Nothing to
-  do unless you changed its files yourself", nothing to acknowledge.
-- **What to know.** A rebuild from anywhere else (a rollback, the
-  installer without a verified copy, an unreadable record) and any image
-  no record names still get the amber incident or the tamper report, as
-  before ([CONTAINER_GUARD.md](CONTAINER_GUARD.md)). Once a verified build
-  has been recorded for the house, the calm line is closed for good: a
-  later update build that didn't read the verified copy is amber again.
-  A house that already has the amber incident from this update can
-  acknowledge it.
+Version 1.5.0: the server, the Windows Setup (1.5.0, with the Windows
+satellite Setup beside it), the Mac server's installer and, released with
+it under its own version, the Android app 1.5.0 (docs/CONTRIBUTING.md,
+"Releasing"): a phone chats with the house from away over the house's own
+Tor connection, typed chat does house commands, and a room can have
+several satellites. It follows 1.4.1 (2026-11-24) and holds every entry
+between this heading and "1.4.1", gathered here under one heading by area
+(each was written as "1.5.0 (unreleased)"). The plain-language summary is
+`docs/release/v1.5.0.md`. The iPhone app has its own version and ships
+separately.
 
-## 1.5.0 (unreleased) — offline kits: everything checked against the signed release
+### Highlights
 
-- **What changed.**
-  - A server installed or updated from an offline kit places the Windows
-    room Setup only when the release's signed manifest names it
-    (`kit_files` in `DomovoiSetup.manifest.json` and the Mac's, checked
-    with Domovoi's release key and required to name the release the server
-    runs). The stick's own `SHA256SUMS` no longer vouches for it. A kit of
-    a release whose manifest doesn't name it has its Setup refused, with
-    why, in the log and where the dashboard would ask for internet.
-  - An update from a kit loads only the image archives the compose file
-    pins, each read first so it loads under its own name only, then held
-    to its digest; the music player image only from its own archive and
-    only under its own tag. Anything else under `images/` stays unloaded
-    and is named in the update's log.
-  - A Raspberry Pi card's wheels are pinned: online and from a kit, they
-    are exactly the files `satellite/locks/pc-cp313-aarch64.txt` and the
-    new `satellite/locks/pi-bootstrap.txt` (pip, setuptools, wheel) pin.
-    The XVF3800 tool from a kit is held to its pin. Raspberry Pi OS's
-    `.deb` packages and the mic-board overlays have no pin in a release,
-    so kits no longer carry them and a server refuses them from an older
-    kit: a card an offline server prepares installs them at its first
-    start, from the internet.
-  - Root checks the kit's signed release manifest itself, with the
-    release key it carries, before it uses anything from a kit: the update
-    unit (`apply-update.sh`, which no longer takes the core's upload and
-    `request` file on the service account's word) and `provision.sh
-    --offline-kit`, whoever started it. Both read every image archive
-    before loading it, so it loads under its own name only (the music
-    player's included, at install too).
-  - The update's apt source for the kit's Ubuntu packages holds every
-    suite and component folder name to the same rule as `install.sh` and
-    `provision.sh`, and tells apt never to take an unsigned index.
-  - Friend Houses' Tor and listener images run only when they are the
-    image this house built and recorded for the container guard; one that
-    arrived under the same tag another way is rebuilt, and the guard flags
-    a container running anything but the recorded image (it no longer
-    falls back to the tag name for these two).
-  - Preparing a Raspberry Pi card holds the cache to its pins as it copies
-    it onto the card: a wheel no lock allows, an XVF3800 tool or a
-    wake-word model that isn't its pin is left off, and the build says so.
-  - `install.sh --kit` checks the stick's release signature before it
-    installs a missing tool (git, usually) from the stick's Ubuntu
-    packages, when `ssh-keygen` is there to check with
-    ([LINUX_HOST.md](LINUX_HOST.md#installing-without-internet) says the
-    limit).
-  - The four "Update from an offline kit" routes (upload, file, apply,
-    cancel) are security tier at both hops, like **Update Domovoi**: `501`
-    before setup or after `--reset-admin`.
-- **What to know.** Release makers: `finish_release.py` writes
-  `kit_files` into both signed manifests by itself (`KIT_FILES`); a kit
-  made for 1.5.0 needs a 1.5.0 release that carries it.
+- Chat with your house from your phone when you are away, with no cloud.
+- Typed chat does real house commands, even with AI off.
+- A room can have several satellites, and every speaker plays together.
 
-## 1.5.0 (unreleased) — Chat from away in the phone apps
+### In short
 
-- **What changed.** The Android and iPhone apps chat with the house from
-  away, over the house's away onion ("Chat from away", above): offered at
-  home right after pairing and when someone claims the phone, and in
-  Settings → Chat & AI → Chat. Tor is Arti, built into each app from the
-  repository's new `native/domovoi-tor` crate, and runs only while Chat is
-  open away from home. Both apps' chat also gains a failed send marked
-  under its message ("Not sent. Tap to retry"), the house's "AI is off"
-  notice at the top of a chat, and Yes / No buttons under a reply that
-  asks and waits (`stats.yes_no` and `stats.expect_followup` both true);
-  away, a "May I look this up online?" card says lookups work at home
-  instead of offering its buttons, and "getting ready" counts down the
-  house's `seconds_left`. Phone-side only: nothing on the server changed.
-- **What to know.** The app builds now download the Tor library: Gradle
-  fetches `libdomovoi_tor.so` for each ABI and SwiftPM the
-  `DomovoiTor.xcframework` zip from the domovoi-models release
-  `domovoi-tor-arti-0.48.0`, and each stops on any SHA-256 other than the
-  one the repository records (`android/native/domovoi-tor/SHA256SUMS`,
-  `ios/Vendor/domovoi-tor/Package.swift`). An offline Android build takes a
-  local build of the crate instead (`-Pdomovoi.tor.fromSource`, after
-  `native/domovoi-tor/build-android.sh`), as F-Droid does. LICENSES.md
-  lists Arti, the crates inside it and Bouncy Castle; INTERNET.md lists
-  the phones' Tor connection. The apps ship separately.
+What a household notices:
 
-## 1.5.0 (unreleased) — "This is me" on a second device, asked of your own devices
+* **Chat from away:** a household member's phone chats with the house
+  over mobile data or someone else's Wi-Fi, text and pictures, through a
+  Tor connection of the house's own. A new chat is private to the phone or
+  browser that started it.
+* **Typed chat does house commands** (timers, music, announcements,
+  "remember that …"), with AI off too, and a reply that claims a house
+  action nobody did is replaced.
+* **Voice:** questions sound like questions and take answers in your own
+  words; announcements to a room, a person or everyone; a command in a
+  loud room is said back; spoken turns go first at the AI models.
+* **Music:** a phone at home listens along to a room; Music → **Smart
+  matching** checks song names and can undo a batch; internet radio plays
+  through the server.
+* **Rooms:** several satellites to a room, every speaker playing
+  together, satellites that name themselves, and per-satellite
+  diagnostics and support sessions for an admin.
+* **Photos and videos:** found by words, dates, places and people, on the
+  server; faces and photo places are off until an admin turns them on.
+* **Play:** games and cards for the household, built in.
+* **No internet needed:** an online server makes an offline kit that
+  installs Domovoi on Linux, Windows or a Mac, adds rooms, and updates a
+  house that is never online.
+* **Updates:** Home says when a new signed release is out; the stable
+  channel installs signed releases only; a reinstall keeps its rooms.
+* **Security:** the round 7 review's fixes, the code scan's fixes, and a
+  6-digit friend code for Friend Houses.
 
-- **What changed.**
-  - A second phone or browser of someone who already has one no longer
-    needs an admin: it presses **ask Sam's devices**, and Sam's other
-    phones and browsers (and admins) get a card, "A phone wants to be
-    Sam's too: Pixel 8 (Android phone). Is it yours?", with a code to
-    compare. The first **yes** adds it; a **no** makes it wait an hour
-    (an admin can clear that in Settings → Phones & browsers). Admins can
-    still add it on People.
-  - **Who's using this browser?** on Home, for a paired browser that is
-    nobody's: pick your name, or **Someone new? Welcome!** (an admin says
-    yes, or at once with People → "New people can add themselves" on),
-    **this is a shared screen**, or **not now** (a week).
-  - A private chat is now the phone's or browser's **and** the person's it
-    was made under: **This is not me** hides that person's private chats
-    and personal things on it (nothing is deleted) until they claim it
-    again; the browser warns first and reloads.
-  - A device id alone no longer gets a device key for a phone or browser
-    that already has a person or chats (review round 7, R7-CHAT-1): it
-    asks the person's devices or an admin to confirm it, and keeps working
-    with shared chats meanwhile. Whoever says yes types the 4-digit code
-    the asking device shows. A browser that lost its key asks under its
-    own id, instead of starting over and leaving its chats behind; only an
-    admin can say yes to replacing a key. Admins can move chats left under an old id to the device's new
-    one (Settings → Phones & browsers → Earlier chats under an old id).
-  - People → a person lists their phones and browsers and how each was
-    added ("linked by approval from Pixel 7 on 30 Nov 2026").
-- **What to know.** Migration **V090** (`claim_requests`, `claim_blocks`,
-  `device_moves`, `chat_threads.owner_person_id`, filled from each chat's
-  device's current person; `admin_sessions.device_id`;
-  `devices.device_key_used_at`, set to the update's time for every existing
-  key). Migration **V093** (`voice_profiles.self_claim_checked`: a voice
-  sample claimed under a person's own name before this version stays a
-  claim, not their own voice; nothing is deleted). **Every admin is
-  signed out of the dashboard once after updating**: admin sign-ins are now
-  bound to the browser or phone they were made on, and the ones from
-  before don't know theirs. Sign in again; nothing else changes. A phone from before 1.5.0 that was given its
-  person by an admin, or whose chats were migrated, shows its private
-  chats again once one of that person's devices or an admin says yes on
-  the dashboard. The claim route's 403 for a person another device has
-  now carries `code: "claimed_elsewhere"` and `approval`; the
-  registration answer can carry `device_key_pending`. API_REFERENCE.md
-  lists every route.
+**Migrations V073 to V093**, run by the update: rooms with several
+satellites, phone admin grants, the 6-digit friend code, voice profiles,
+support sessions, photos and videos, voice history, plugin repository
+pins, plugin mail, private chats, chat from away, song name changes,
+listeners, claim requests and the admin session. Nothing to do.
 
-## 1.5.0 (unreleased) — Security review round 7: the route tier
+By hand, after updating:
 
-- **What changed.**
-  - The core's `GET /v1/admin/snapshot` (port 6370) needs the household
-    credential (a device read): it carries the Wi-Fi name, live calls,
-    what plays where and open support sessions. The dashboard's poll
-    loop already sends the household token; nothing else calls it.
-  - A prepared satellite card's setup details (`GET
-    /api/satellites/media/jobs/{id}/credentials`) and its zip (`…/download`)
-    need the admin's sign-in in that tab (Bearer), never the dashboard
-    cookie alone (`403`); the dashboard asks for the admin sign-in when
-    a reloaded tab has none. The tray's and the Mac menu-bar card
-    helpers are unchanged (their one-time pass and admin sign-in still work).
-  - A person's news topics, a topic's feeds, a person's stories and
-    briefing, and the audiobook "save to device" download are household
-    reads (`401` without the household token, an admin or the cookie).
-    The book's zip is streamed (nothing on disk) and leaves out a chapter
-    that links out of the audiobooks folder. The voice opt-out list
-    (`GET /api/denylist`) is a household read too, and a phone's opt-out
-    note says "phone", never the phone's device id. The acquisitions
-    (downloads) list is a household read at both hops (`GET
-    /api/acquisitions`, the core's `GET /v1/acquisitions`); Home shows
-    its queue to a paired browser or an admin only.
-  - The open plugin lists show each plugin's source repo, its error text,
-    what its workers say and its update answers (repo, release notes)
-    to an admin only; anyone else sees "the plugin failed to load" and
-    no notes. `purge-preview` is an admin read.
-  - "Not this person" on a face confirmed for a named person takes an
-    admin or that person's own long-claimed phone or browser.
-  - A guest's add-by-URL needs the dashboard's header, never attaches to
-    a playlist and logs a fixed line.
-  - Settings refuse a value holding any line separator (U+2028, U+2029,
-    U+0085 and the other C1 controls), and `.env` is read back on `\n` only.
-  - `/v1/health` answers `db unreachable` without the driver's text; disk
-    errors answer in words ("the disk is full"), never with a server path.
-  - The failed-login ceiling no longer locks everyone out: a paired
-    browser (the dashboard's sign-in now sends its household token, or a
-    live admin cookie) counts against its own ceiling (30 a window), which
-    other hosts' failures never fill, and networks (an IPv6 /64, an IPv4
-    address) that never failed share a small reserve. Wrong admin passwords are logged (the address, never
-    the password). `/v1/alive` no longer carries the core's pid.
-- **What to know.** Nothing to do; no migration. A script that read the
-  core's snapshot without a credential now gets `401`.
+* **Upgrade each room** (Settings → Household → Rooms → the room's
+  **Overview** tab → **Upgrade satellite**): the satellite code changed,
+  for several satellites per room, synced speakers, the music ring and
+  support sessions. A room on older software keeps working.
+* **Update the phone app** (Android 1.5.0) for chat from away, listening
+  along, the AI-off notice and admin on the phone. Older apps keep working
+  on shared chats.
+* **Private chats can't be undone:** after 1.5.0's first start, going back
+  to 1.4.x would show every chat to everyone again.
+* **Plugins that ask for SDK 1.15 to 1.22** install only on this release:
+  update Domovoi first.
 
-## 1.5.0 (unreleased) — Stable installs signed releases only; main is the development channel
+### Chat
 
-- **What changed.** On the `stable` channel, **Check for updates** and
-  **Update Domovoi** take only a commit a signed Domovoi release names:
-  the release's `DomovoiSetup.manifest.json`, signed with Domovoi's release
-  key, must name the very commit `stable` points at. The core checks it
-  before the pull moves anything, and root's update verifier checks it
-  again before anything of the commit runs (security review round 7,
-  R7-SUPPLY-3). Otherwise nothing changes and the card says "This update
-  isn't signed, so Domovoi won't install it." A server on `stable` at code
-  no signed release holds yet stays as it is and is offered "wait for the
-  next signed release" or **Turn on development updates**; it is never
-  moved back. The channel choice in Settings → Updates is now one switch,
-  **Development channel (unsigned)**, off by default, with the warning
-  "Development updates aren't signed. Use them only if you test Domovoi for
-  Coders Farm." On, the server follows `main` and updates unsigned, as
-  before. A release's highlights come from its signed commit; only on the
-  development channel, when that file has none, from `main`, labelled as
-  unsigned (R7-SUPPLY2-6).
-- **What to know.** A house already following `main` keeps following it
-  (the switch reads as on) and sees once: "Your house follows development
-  updates, which aren't signed. You can switch to signed releases in
-  Settings → Updates." Its updates don't change. The first update of a
-  `stable` house to 1.5.0 is checked by the verifier it already has; every
-  update after that by the new one. The check answers a new
-  `signed_update` field (`{required, ok, message}`), the version read
-  `signed_updates_required` and `dev_channel_notice`, and a refused pull
-  `unsigned: true` (or `stays: true` for code off the release line). New:
-  `POST /api/config/version/dev-notice/dismiss`. A release that moves
-  `stable` must carry its signed manifest: `finish_release.py` stops one
-  without it before anything is published. The rule fails closed: only a
-  checkout that follows exactly `origin/main` updates unsigned (any other
-  branch, or a channel that can't be told, takes signed releases only), on
-  stable an update never moves back past the applied commit, turning
-  development updates off while a pulled update waits for its restart says
-  "restart first", and the update unit's verifier is replaced only after a
-  healthy update, never by one that aborts or rolls back. `provision.sh`
-  runs the same gate on every re-run of an installed house. The kit update leaves the kit's signed
-  manifest for the verifier the same way. Root's git no longer runs in the
-  service account's checkout at all (R7-OPS-1): `provision.sh` verifies
-  HEAD only in root's mirror, and `install-update-unit.sh` runs its
-  signature and branch checks in the verifier's mirror, isolated from any
-  config, or as the service account when that mirror doesn't hold HEAD
-  yet.
-- **No fallback to main.** If the repository has no `stable` branch, an
-  install that asks for `stable` (the default, and the Windows and Mac
-  Setup's) now stops with a plain message, and nothing is installed from
-  `main` instead. `install.sh --channel main` and `provision.sh --ref main`
-  still install `main`, on purpose. A hand-made install (`git clone`, then
-  `provision.sh`) checks no release signature; `install.sh` and the Setup
-  do. A house on `main` is protected by TLS to GitHub only.
-- **Smaller fixes.** `provision.sh` now installs `openssh-client`: root's
-  check needs `ssh-keygen`, and without it a refused update now says
-  "ssh-keygen is missing on this server" instead of calling the release
-  unsigned. A pull or kit update that fails no longer replaces the signed
-  release waiting for its restart (the manifest is handed to root only
-  after the move worked). "Restart first" now compares with the commit the
-  update service last applied, so a house that pulled `main` and then
-  rebooted can't switch to `stable` into a state where every restart is
-  refused.
+#### Chat from away
 
-## 1.5.0 (unreleased) — Voice first at the AI models, and answers at once when there is room
+- **What changed.** A household member's phone can chat with the house
+  from away (text and pictures), through a Tor onion of the house's own
+  (`hs-away`) and the Friend Houses listener container, with no company
+  server in between. Migration **V087** adds `away_phones` and
+  `away_sends`; the setting is the household setting `away_chat`. New
+  routes: `/api/away/*` (API_REFERENCE.md 3.18b) and the core's
+  `/v1/away/reconcile`, `/v1/away/state`. The listener image now also
+  carries `domovoi/away/` (it is rebuilt by itself).
+- **What to know.** "Chat from away" is **on** by default, but nothing
+  runs until a phone sets it up at home; when one does, the house runs
+  Tor for it even with Friend Houses off. Turn it off in Settings →
+  System → Chat from away. The internet answer "never" turns it off.
+  SECURITY_PRIVACY.md, "Away chat".
+
+#### Away chat's setup is signed, and every setup is shown to admins
+
+- **What changed.** `POST /api/away/enroll` answers with `signed`: the
+  server identity key's signature (context `domovoi-away-enroll-v1`) over
+  the phone's two keys as the house stored them, its device id, the onion,
+  port, house key, protocol and `issued_at`. `GET /api/away/status` adds
+  the same envelope (`domovoi-away-status-v1`) while the phone is enrolled,
+  over what the house holds for it now. Both take an optional `challenge`
+  (a body field on enroll, `?challenge=` on status) that the signed
+  document then carries. The apps refuse an unsigned or wrong answer, and
+  a phone whose house holds other keys for it sets away chat up again.
+  Every enrolment and key replacement adds a line on System → Chat from
+  away ("Away chat was turned on for …", "…set up again"), and each phone
+  shows its last setup time (`/api/away/phones`: `log`,
+  `last_enrolled_at`). Security review round 7 (R7-TOR-1, R7-AWAY-1); the
+  test vector is `domovoi/tests/data/away_enroll_vector.json`.
+- **Also from that review.** The away listener counts a handshake only
+  after the Noise check says which current phone it is (12 a minute per
+  phone, 60 across the house, and a reserve of 16 for phones not seen in
+  the last minute), so a lost or removed phone can't lock the others out
+  (R7-AWAY-2). A core restart over a still-running Tor restarts it when
+  what's on disk differs from what Tor was last given, instead of a
+  `docker start` that applied nothing (R7-AWAY-3; the record is
+  `~/.domovoi/friend-houses/tor/applied-config.sha256`). The last phone
+  leaving rewrites the torrc before deleting its key (R7-AWAY-4). The
+  core's `/v1/away/reconcile` and `/v1/away/state` answer 501 before an
+  admin exists, and a reconcile that changed nothing no longer reloads Tor
+  (R7-AWAY-5).
+- **What to know.** A web process that can't read
+  `~/.domovoi/server-identity.json` (the core makes it at its first start)
+  answers enroll `503 identity_unavailable` and enrols nothing. The first
+  core start after this update restarts a running Tor container once (no
+  record of what it was given exists yet).
+
+#### Typed chat does house commands, and catches a reply claiming one it didn't do
+
+- **What changed.** With AI on too, a typed chat message on the
+  dashboard, the phone or from away that is a house command ("set a timer
+  for 5 minutes", "announce dinner is ready", the answer to a question
+  the house just asked) goes to the house's router, as the chat mic's
+  turn does without speech (`POST /v1/phone/text`), and the house does
+  it; the chat model isn't asked. "Remember that …", "forget that" and "what
+  do you remember about me?" are done by a memory step before the model,
+  for the person the phone or browser belongs to. When the house service
+  is down, not set up yet, busy or refuses, the reply is a fixed line
+  ("I can't do that from chat yet. …"), never the model's. And when a
+  message is left to the chat model and its reply says a house action was
+  done or will be ("I've announced it to everyone", "I'll remind you at
+  six") with none run, the reply is replaced by "I didn't do that. I can
+  only do it if you ask me directly, like “announce dinner is ready” or
+  “set a timer for 10 minutes”." Before, the model could say "I'll
+  remember that" or "announced" with nothing done.
+- **What to know.** A replaced reply streams a `replace` event with the
+  new text, and the stored row keeps the model's words in
+  `stats.claimed_text` with `stats.claim_replaced: true`. The house's
+  reply row has `stats.model_role: "action"` and can't be retried. A
+  device linked to nobody is told to say "this is me" before memory
+  commands work for it. API_REFERENCE.md has the send route's steps.
+
+#### Typed house commands with AI off
+
+- **What changed.** With AI features off, a typed chat message (dashboard,
+  phone, away chat) that is a house command ("announce dinner is ready",
+  "set a timer for 5 minutes", the answer to the house's own question) is
+  done, as it is by voice. "Remember that …", house facts and "print it"
+  work too. Before, every typed message was refused.
+- **What to know.** A message only the chat model could answer (a
+  question, a joke, a lookup, help, a picture, a document) still answers
+  `409` with `X-Domovoi-Refusal: ai-off` (away chat: `ai_off`), and nothing
+  of it is kept. Its `detail` is now "AI is off on this house, so I can
+  only do house commands, like timers, music and announcements." instead
+  of "AI features are turned off for this home (…)". The dashboard's Chat
+  stays on the menus with AI off and shows that sentence as a notice at
+  the top of every chat, new or old, without the paperclip, a draft's
+  Revise box or a lookup card's answers; a refused message gets the
+  server's sentence as its reply. A new chat's first reply with AI off
+  starts with the same sentence on its own line (stored in the reply, so
+  phones and away chat show it too; once a chat). The thread list and a
+  chat's messages say `ai_off` and `ai_off_notice` for the apps' notice,
+  and so do away chat's `chat.list` and `chat.history`. Once updated to
+  the next app version, the phone apps show the notice and keep the
+  message box too; an older app may still say "chat is off".
+
+#### Private chats on the home server
+
+- **Your existing server chats are now private to the phone or browser
+  that wrote the first message in them. Chats nobody can be matched to are
+  visible to admins only. An admin can share any of them again.** Migration
+  V086 does this on the first start of 1.5.0, and it can't be undone:
+  going back to 1.4.x would show every chat to everyone again.
+- **What changed.** A new home-server chat is private to the phone or
+  browser that started it. **Share with household** (the chat's header)
+  shares it with every phone and browser in the house and can be turned
+  off again. Admins can read, share and delete every chat (**All chats in
+  the house**), but not write in another device's private chat. On a
+  shared screen every chat is shared. A letter taken by voice in a room
+  makes a shared chat; photos sent to a phone make a chat private to that
+  phone (the person's most recently used one), and only that phone is
+  notified.
+- **How a device is known.** The server gives each phone and browser a
+  device key the first time it registers (a browser keeps it in a cookie
+  no page script can read; the apps in their secure storage). Only its
+  hash is stored. A browser whose site data was cleared starts again as a
+  new device; its old private chats stay, for the admins. A phone that
+  said "this is me" before 1.5.0 gets its first device key only by
+  presenting the claim key it got then (`X-Domovoi-Claim-Key`), so knowing
+  its id is not enough to take its chats or its claim.
+- **Older apps (1.4.x)** send no key: they keep working on shared chats
+  only, and the chats they start are shared. Their own chats from before
+  the upgrade are private now and disappear from them until the app is
+  updated; the updated app gets its device key on its next start, with no
+  pairing, and has them back.
+- **Phone admin grants** are bound to the phone's device key too.
+- **"My" actions follow the key.** Whose mix a room follows and whose a
+  listen is, clearing a person's listening history, their mix, forgetting
+  their face and "this is me" find the phone or browser by its device key.
+  The key proves a claim as the claim key does, and the claim key is still
+  accepted, so an older app can still clear its person's history; but what
+  an older app plays counts as the household's until it is updated.
+  Typed-chat memory ("remember that …", "forget that", "what do you
+  remember about me?") acts for a device's person only when the device
+  proves itself the same way (its device key, or an older app's claim
+  key); a device id alone gets the "isn't linked to a person" answer.
+- **For API readers:** thread JSON gains `shared`, `mine`, `can_write`,
+  `can_share`, `can_delete`, `admin_view` and `owner_name`;
+  `GET /api/chat/threads?scope=mine|all`; `POST /api/chat/threads` and
+  `PATCH` take `shared`; new refusals `403 not_yours`, `403
+  admin_read_only`, `403 admin_required`, `409 device_key_missing`, `409
+  shared_screen`; a chat the caller can't see is the same `404` as a
+  missing one. `POST /api/devices/register` answers `device_key` (once)
+  and `device_key_ok`; send it back as `X-Domovoi-Device-Key`. A message's
+  device is the one its key names: a body `device_id` is ignored.
+  docs/API_REFERENCE.md §3.18, docs/SECURITY_PRIVACY.md "Private chats".
+
+#### Chat: the live events carry no chat content
+
+- **What changed.** Two live events on `/ws/state` went to every paired
+  phone and browser with chat content in them. `chat.changed` carried the
+  house's thread count and when a chat was last written; it is now
+  `{"changed": "<opaque digest>"}`, which only moves, and each client
+  reads its own thread list again, as the dashboard and both apps already
+  did. `help_deliveries.changed` carried each delivered chat's title
+  ("Photos: …"); its `title` is now "Photos from Domovoi" for a photo
+  search sent to a phone and empty otherwise, so a phone's notification
+  reads "Help: Photos from Domovoi". The full title is in the chat, and in
+  `GET /api/help/deliveries`.
+- **For API readers:** don't read `threads` or `latest` from `chat.changed`
+  (they are gone), or a title from a `help_deliveries.changed` row.
+  `person_id` and `thread_id` stay in the push for the apps that post from
+  it.
+
+### Voice
+
+#### Voice first at the AI models, and answers at once when there is room
 
 - **What changed.** Every request to the house's Ollama now queues in
   the core: spoken turns first, then typed chat (dashboard, phone, away),
@@ -273,76 +267,54 @@ a way that would otherwise get reported as a bug.
   Ollama is elsewhere (`--ollama-url`, the Mac's) gets the queue only:
   nothing restarts its Ollama.
 
-## 1.5.0 (unreleased) — Uninstalling a plugin can stop its server (SDK 1.22)
+#### "One moment." only when an answer is really slow
 
-- **What changed.** Uninstalling a plugin that runs its own server in
-  Docker (a media or game server, an offline library) used to leave that
-  server running: Domovoi never asked the plugin to clean up, and the
-  uninstall dialog didn't say so. Plugin SDK **1.22.0** adds an uninstall
-  hook, `ctx.on_uninstall(cb)`, run with `"keep"` or `"purge"` before the
-  plugin's files and (on purge) its database schema go, whether the plugin
-  is enabled or disabled at the time. A plugin that uses it declares
-  `[uninstall] hook = true` in its manifest and can add a `keep` and a
-  `purge` line, which the Plugins page's uninstall dialog shows: what
-  happens to its server and data for each choice.
-- **What to know (admins).** If a plugin's cleanup fails or takes longer
-  than its budget (180 seconds for a plugin that runs containers, 60 for
-  any other), the plugin is still uninstalled, and the dialog says
-  "<plugin>'s cleanup failed: <reason>; its server may still be running"
-  (the uninstall answer adds `warning`). For a plugin that declares
-  containers but has no hook, the dialog now says uninstalling leaves them
-  running. For a disabled plugin the dialog says uninstalling runs its
-  cleanup code, and offers **Remove without running its code** (an enabled
-  one offers **Remove without running its cleanup**; the request's
-  `cleanup: "skip"`). A disabled plugin whose code never ran on this
-  server (installed or upgraded while disabled) gets no cleanup: Domovoi
-  never runs a plugin's code for the first time at an uninstall. Migration
-  **V091** adds `plugins.ran_version`, the version whose code last loaded,
-  set for every plugin loaded at the time. A plugin whose code failed to load is not run again: the
-  dialog says its cleanup was skipped. While an upgraded plugin waits for
-  a restart, its uninstall is refused until Domovoi restarts. A plugin
-  without the hook uninstalls exactly as before; the
-  Jellyfin, RomM and Kiwix plugins stop their servers on uninstall once
-  their own releases add the hook.
-- **What to know (plugin authors).** The hook and `[uninstall] hook = true`
-  go together: either one without the other fails the load. `keep` and
-  `purge` lines without the hook are a manifest error, since nothing of the
-  plugin runs on uninstall to make them true. Lines are plain text, one
-  line, 240 characters at most. For a disabled plugin the core imports it
-  and runs `register()` in cleanup-only mode (`ctx.cleanup_only` is True:
-  nothing it registers is started, mounted or offered); see
-  docs/PLUGIN_DEVELOPMENT.md, §4.23.
+- **What changed.** A spoken question no longer hears "Just a moment, I'm
+  waking up my language model." The room now says a line only when about
+  3 seconds have passed with no word of the answer yet, once per question:
+  "Just a moment, I'm getting ready." when the model wasn't loaded
+  (Ollama's `/api/ps`), "One moment." when it was, or when that couldn't
+  be told. A model that wasn't listed but answers quickly hears nothing
+  first. The setting keeps its name (`OLLAMA_COLD_START_NOTICE`, Settings →
+  *Say "one moment" when an answer is slow*) and turns both lines off.
+  The other spoken and chat lines say "the AI" instead of "my language
+  model": "The AI isn't answering right now — timers, music and the clock
+  still work.", "The AI for answering questions isn't installed yet …",
+  and the chat's "Domovoi couldn't reach its AI.", "The AI took too long
+  to answer." and "The AI couldn't answer this message.".
+- **What to know.** Fast-path commands (timers, music, announcements) and
+  typed or away chat never get the line. The `response_start` frame of
+  the core's line carries `matched_handler: "interim"` (was
+  `cold_start`). `sdk.speech.interim` follows the same rules (see the SDK
+  1.20 entry below).
 
-## 1.5.0 (unreleased) — Posters and thumbnails without a disk storm
+#### Questions you can hear are questions
 
-- **What changed.** Opening Videos or Photos for the first time no longer
-  hits the disk all at once (on a house whose media folders are a Windows
-  drive reached from WSL, that froze the PC). Posters and thumbnails are
-  made one at a time in the background, newest request first, with a rest
-  and a read budget between files, and paused while a voice turn is
-  answered. The page shows a plain placeholder and each tile fills in as
-  its picture is saved. Video posters take one ffmpeg run instead of up to
-  three. The Videos walk reads one library at a time, is kept on disk
-  across restarts, and an open page checks its folders every 20 s instead
-  of every 1.5 s.
-- **What to know.** Posters that failed only because they timed out are
-  tried again once after the upgrade (the old failure marks are cleared
-  one time). `GET /api/videos/poster` and `GET /api/images/thumb` answer
-  `204` with `Cache-Control: no-store` for a picture not made yet, and the
-  state socket's `media_thumbs.ready` names it when it is; a client that
-  doesn't listen gets it on a later view. A list row's new `v` field is the
-  poster's cache key: put it in the poster URL (`&v=`) and the saved
-  poster is cached for good (the key changes with the file).
-  Posters and thumbnails are now saved under the file's canonical path,
-  never the way a request spelled it. Where the disk ignores case (a
-  Windows drive reached from WSL, a Mac volume, Windows itself) that path
-  is lower-cased (and Unicode-normalised), so a picture whose path has
-  capital letters is made once more, in the background like any other,
-  and its old copy is left in the cache folder (`~/.domovoi/video_posters`,
-  `~/.domovoi/image_thumbs`). Nothing to do; the old copies can be
-  deleted by hand.
+- **What changed.** Every question the house waits on now ends on the
+  question, in a clear question form, and by voice an answer cue follows:
+  "I'll say a joke in every room. Should I go ahead? Say yes or no." (was
+  "Tell everyone a joke? I'll say it in every room."). The speech voice
+  has no rising inflection, so the old prompts sounded like statements.
+  Typed chat (dashboard, phone, away) gets the same question without the
+  cue, and a typed announcement is read back as "Here's the announcement:
+  I'm on my way. Should I send it to every room?" (was "Announce “I'm on
+  my way” to every room?"). The dashboard chat shows **Yes** and **No**
+  buttons under a yes/no question from the house.
+- **Answers in your own words.** "Yeah please", "go for it", "sounds
+  good", "okay" are a yes; "nah", "no thanks", "never mind", "not now",
+  "cancel" a no; "yeah, no" is a no. A yes or no that also asks for
+  something does both ("no, what time is it"). Words the house can't read,
+  said right after the question, get the question once more ("Sorry, I
+  didn't catch that. Should I send it? Say yes or no."), then it's
+  dropped. After a scanned page, "one more" or "there's another" scans the
+  next and "no, we're done" or "that's the last one" saves the scan.
+- **What to know.** "yes", "no", "the first one" still work. "Okay",
+  "stop" and "cancel" answer a question only when said alone: "okay, set a
+  timer" and "stop the music" are commands. A reply row's `stats` carries `yes_no: true` when the
+  house asked a yes/no question. A script that matched the old wording
+  ("Want me to …?", "Announce “…” to …?") needs the new one.
 
-## 1.5.0 (unreleased) — Every typed announcement is read back; "announce in the office" is the office
+#### Every typed announcement is read back; "announce in the office" is the office
 
 - **What changed.** A typed or away-chat announcement is now always read
   back first, "announce …" and "broadcast …" too: "can you announce that
@@ -380,7 +352,274 @@ a way that would otherwise get reported as a bug.
   "Broadcasting to the house." now gets the read-back first and needs a
   "yes".
 
-## 1.5.0 (unreleased) — Cover art no longer drops tag frames from MP3 files; a check for files it did
+#### "Announce something", a room named, no raw 500 in chat
+
+- **What changed.**
+  - "Can you announce something for me?", "I have an announcement",
+    "can I announce something?" and "make an announcement for me" ask
+    "What should I announce?", by voice, typed and from away, with a
+    greeting in front ("Hey!", "Hi,", "Hey Domovoi,") taken as filler.
+    "Can you announce things?" is still a question about the ability.
+  - A room named in the sentence wins: "In the office, tell Alex dinner
+    is ready" and "tell Alex in the office dinner is ready" announce
+    "Alex, dinner is ready" in the office, wherever Alex was last heard;
+    "in the kitchen, let everyone know …" is the kitchen alone. Typed chat
+    reads it back first ("… Should I send it to the office?").
+  - Many typed chat messages failed with a raw "500 Internal Server
+    Error" on the dashboard: the web process refused an import the
+    music groups' fast path makes while the message was planned. The
+    import is allowed, a planning or hop failure is a plain "Something
+    went wrong. Try again." (the message goes back in the box), and the
+    dashboard never shows a raw HTTP error for a send.
+  - Recent problems collapses a line said again into one line with a
+    count ("×37, last just now"); Copy and the report include it. The
+    API adds `count`, `first_at` and `last_at` to each line.
+- **What to know.** Nothing to do; no migration.
+
+#### "Tell everyone a joke" asks first
+
+- **What changed.** "Tell everyone a joke", "tell the house a story about
+  dragons" and "tell everyone a fun fact" are asked about first, the same
+  by voice, typed and from away: "I'll say a joke in every room. Should I
+  go ahead? Say yes or no." by voice, and the same without "Say yes or
+  no." typed. On a yes the Q&A model makes one (as "tell me a joke" does),
+  a story is cut at about 600 characters at a sentence, every wake phrase
+  is taken out, and it is said in every room ("Broadcasting to the
+  house."). A no, or a yes more than a minute after the question, gets
+  "Okay." and nothing is announced. Before, the tool model handled it and could announce the
+  words "a joke".
+- **What to know.** It needs AI features on: with AI off the house gives
+  its AI-off answer for a joke and announces nothing, and a model that
+  gives nothing gets "I can't make one up right now.". "Tell everyone at
+  home a joke" is a joke for every room, never the message "at home a
+  joke".
+
+#### "Let Sam know …" announces where Sam was last heard
+
+- **What changed.** "Let Sam know dinner's ready" and "tell Sam that …"
+  announce "Sam, dinner's ready" in the room where Sam last spoke in the
+  last 15 minutes, when that room still has a speaker. The reply names
+  Sam, never the room, to whoever asks, at home or from away: by voice
+  "Announcing to Sam."; typed it is read back first ("Here's the
+  announcement: … Should I send it to Sam?"), then "Announcing to Sam."
+  on a yes. When that room's satellite is offline: "I can't reach Sam
+  right now. Should I announce it to every room?". When Sam hasn't been
+  heard lately: "I don't know which room Sam is in. Should I announce it
+  to every room?", and a yes broadcasts it.
+- **What to know.** A person's announcement isn't kept for "announce
+  that" (repeating it would name the room). A phone is never counted
+  as the room someone was heard in.
+
+#### "Tell them to …" is said as given
+
+- **What changed.** "Tell them to come down", "tell everyone to wash
+  their hands", "tell the house to keep it down, please" announce the
+  instruction in every room as it was said ("Come down.", "Keep it down,
+  please."), with the speaker in front when the house knows who asked
+  ("Alex says: come down."). By voice it is announced at once; typed in a
+  chat or from away it is read back first ("Here's the announcement: Come
+  down. Should I send it to every room?"). Before, the tool model wrote its own line and could name
+  a room the house doesn't have.
+- **What to know.** "Tell them a joke", "tell them about …", "tell them
+  what …" and "let him / her know …" still go to the model.
+
+#### Music questions stay with the music
+
+- **What changed.** A reply to "Did you mean …?" that names no option is
+  never handed to the language model: options are matched by how the
+  reply sounds ("by Eminem", "the Sum 41 one", a misheard "biomina"), the
+  question is asked once more briefly ("Which one, Sum 41 or Eminem?"), and a second
+  miss says "Sorry, I didn't catch that." and brings the music back. That
+  happens only on the open mic right after the question: a command with a
+  fast path, a question, "shut up", a wake word (also one said over the
+  question), the phone's mic and typed chat are turns of their own. A "play" said after other words ("Then wait. Play …", "Play, you
+  should be here") is the music's title search. A title nothing plays is
+  answered `I couldn't find "<words>" in the library.` (`… in the library
+  or online.` when a streaming provider looked too); it used to be "I
+  couldn't find anything called <words>."
+- **What to know.** Satellites show the thinking ring, not the speaking
+  pulse, while a reply has gone quiet mid-answer (a cold model load):
+  Upgrade satellite to get it.
+
+#### A command in a loud room is said back, and asked about first
+
+- **What changed.** When a room is too loud for the capture to end (it
+  runs to the 30 s cap), a 1.5.0 satellite says where your speech began
+  and the server transcribes only the few seconds from there. A command
+  at the start that only reads something is answered after "It's loud in
+  here. I heard: ...". One that would change the house (music, lists,
+  timers, messages, plugins) is asked about first: "It's loud in here.
+  Should I ...?", and runs only on a yes within a minute.
+- **What to know.** Before 1.5.0 such a command ran at once; it now
+  waits for the yes. True background talk is still ignored. An older
+  satellite is transcribed whole, as before. New `utterance_end` field
+  `first_voiced_frame`; new `Handler.read_only` (plugins: set it on a
+  handler whose fast paths only read, or the loud-room question is asked
+  first). The XVF3800 DSP boot default (`MIC_DSP_DEFAULT_PRESET`) exists
+  but is empty until the noisy-room test decides it; denoising is not on.
+  [SATELLITE_HARDWARE.md](SATELLITE_HARDWARE.md#a-command-in-a-loud-room).
+
+#### "Add milk, eggs and bread" asks which list; "tell me, how far …" is answered
+
+- **What changed.** "Add milk, eggs and bread" with no list named asks
+  which list and keeps the items: "You have to-do and shopping. Which one
+  should I add milk, eggs, and bread to?", and "shopping" (or "the to-do
+  list", or "never mind") answers it. "Add milk to my list" keeps the item
+  the same way. An "add" that belongs to another feature (a song, the
+  queue, a timer, a time, "add it") is left to that feature. Before, such
+  a turn could reach the wrong feature and get a reply like "I don't know
+  how to add the library."
+- **What changed.** When the routing model picks an action a feature
+  doesn't have, the turn is answered as a question instead of by that
+  feature, so the house never says a broken "I don't know how to …"
+  sentence.
+- **What changed.** A question that opens with "tell me", "can you tell
+  me", "do you know" or "I was wondering" ("Tell me, how far away is
+  Saturn from Earth?") is answered like the bare question. Before, the
+  answer model sometimes took the opening as a request to do something and
+  said it couldn't.
+
+#### Voice help no longer sends the steps to your phone
+
+- **What changed.** Ask "how do I add a room?" out loud and Domovoi says
+  the short answer and the page it came from, then "The full answer is in
+  the manual." (for a plugin's page: "The full answer is in that plugin's
+  help."). It no longer asks "Want me to send the steps to your phone?",
+  never asks "Who should I send it to?", and makes no "Help: …" chat. It
+  needed three things at once (Domovoi knowing your voice, a phone marked
+  as yours, and the app reaching the server), and the manual is a tap
+  away. The **?** panel, **ask Domovoi** and help in chat work as before.
+- **What to know.** Nothing to do, no migration. "Help: …" chats sent
+  before stay in Chat. Photos are unchanged: a voice photo search still
+  asks "Do you want them on your phone?" and sends a "Photos: …" chat.
+  `GET /api/help/deliveries` and the `help_deliveries` live channel stay,
+  for the photos and for the apps that read them; they just get no new
+  help rows.
+
+#### Noise cleanup before speech to text, an experiment (off)
+
+- **What changed.** New setting `stt_denoise` (`STT_DENOISE`; Settings →
+  Configuration → Speech-to-text, advanced): `off` (the default) or
+  `spectral` (a built-in filter). When on, a spoken command's audio is
+  cleaned before Whisper hears it; the wake word, voice recognition and
+  command recordings keep the raw audio, and any error falls back to it.
+- **What to know.** Nothing changes unless you turn it on. On synthetic
+  party noise `spectral` was neutral; RNNoise cut off command starts and
+  is not offered (a saved `rnnoise` reads as off). The default waits for
+  the XVF3800 room test.
+  [SATELLITE_HARDWARE.md](SATELLITE_HARDWARE.md#a-command-in-a-loud-room).
+
+### Music, radio and listening along
+
+#### Listen along on a phone
+
+- **What changed.** A paired phone at home can join the music playing in a
+  room and play it itself, on its speaker or headphones, as a listener of
+  that room's queue: it plays the room's live stream, about one to three
+  seconds behind the room. It follows the music when a group's queue moves
+  to another room, stops when someone stops the music or the queue runs
+  out, and leaving changes nothing in any room. A listener is never one of
+  a group's rooms. The dashboard's now-playing card says "Sam's phone is
+  listening along". New household-tier routes (API_REFERENCE.md):
+  `POST /api/music/listen/join`, `/leave` and `/heartbeat`, proxied to
+  `/v1/admin/music/listen/…` on the core; refusals carry
+  `detail: {code, message}`. `GET /api/music/now-playing` and the group
+  list gain `listeners: [{device_id, name}]` (named only to the household,
+  like `added_by`). Migration **V089** adds `music_listeners`.
+- **What to know.** Home network only in 1.5.0 (not from away chat), and a
+  guest phone can't listen along. The phone apps that offer it ship
+  separately.
+
+#### Listen along: the phone's own name and the house's own stream
+
+- **What changed.** A phone listening along is named for its person when
+  it is linked to one ("This is me"): "Sam's phone", or "Sam's browser"
+  for a browser; else the device's own name, else "A phone". The
+  listen-along `stream_url` is always on the address the phone dialed,
+  whatever `MPD_HTTP_BASE` says: the apps now play only a stream on the
+  host of the house they paired with and refuse any other. A failed add to
+  a queue on the dashboard says the house's sentence alone, with no
+  "Couldn't add X:" in front; a technical-looking one (an "error:", MPD,
+  an exception name) reads "The house couldn't play it there. Try again.",
+  as in both phone apps, and none at all "Couldn't add X. Try again.".
+- **What to know.** `MPD_HTTP_BASE` (a host name too) still decides what a
+  room's satellite is given; it no longer changes what a phone is given.
+
+#### Music → Smart matching: check song names from the dashboard
+
+- **What changed.** The Music page has a **Smart matching** tab while
+  song recognition (`library_enricher_enabled`) is on, hidden while it is
+  off. Everyone sees a status line: songs matched, needing review,
+  disagreed and not recognized, and when it last matched a song. A
+  signed-in admin on a set-up Domovoi also gets **Check song names**,
+  which runs the re-match's dry run and lists every song whose names
+  don't match its file (its names now, what the file says, what fixing it
+  does; every row ticked except **bad encoding** ones, which can't be
+  applied; a filter box for long lists). **Apply selected** sends the dry
+  run's `batch_id` with the ticked `track_ids`, **Apply all** the
+  `batch_id` alone. Below it: **Needs review** (the same list as Tools,
+  plus **Edit names**), **Recent name changes** with **Undo** per batch,
+  and a link to the setting. Before, the re-match was reachable only
+  with curl.
+- **What to know.** One new open read, `GET /api/music/library/matching`
+  (counts and the switch only, no names, like `/library/stats`): nothing
+  else told the dashboard whether song recognition is on or what it has
+  done. The actions call the existing security-tier routes
+  (`/api/music/library/enrich/rematch`, its `/status`,
+  `/api/music/library/tag-changes` and its `/undo`) with the tab's admin
+  sign-in and follow a `202` through the status route; a `409` "the
+  library changed" is said as a sentence with **Check again**. **Edit
+  names** saves like the track drawer's edit (`PATCH
+  /api/music/library/{id}`), then marks the review decided (its skip
+  route).
+
+#### Song recognition checks the title; name changes can be undone
+
+- **What changed.** A fingerprint answer was used whenever its artist
+  agreed with the track's, whatever its title, so a sweep could rename a
+  song to another one by the same artist ("Mo'murda" became "Ghetto
+  Cowboy", a file 20 s longer in the same folder). Now, when a track has a
+  real title (its tag title, or else its file name without the video id
+  and upload words such as "(Official Video)", "(Lyrics)", "- Remastered
+  2009" and an "Artist - " in front), the answer's title must be that
+  title too, compared without case, Unicode hyphens and quotes, "feat."
+  credits, "&"/"and" and version suffixes. Every recording the
+  fingerprint names is tried, so the right one is used when it is listed;
+  otherwise the track is marked `disagreed` and waits in "Needs review". A
+  file with no artist tag is held to its file name ("Track 3"-style names
+  still aren't). Migration **V088** adds `library_tag_changes`: every name
+  a sweep, the repair or the re-match changes is kept with what it was,
+  and a whole batch can be undone. Tag text that can't be decoded is no
+  longer stored as it is: it is decoded properly where possible (UTF-8 or
+  Windows-1252 bytes in a Latin-1 tag, a file name that isn't UTF-8),
+  otherwise the character becomes U+FFFD. New routes, on the security
+  tier (admin Bearer, nothing before setup):
+  `/v1/admin/library/enrich/rematch` (and its `/status`),
+  `/v1/admin/library/tag-changes/undo` and `/v1/admin/library/tag-changes`,
+  with their `/api/music/library/...` proxies (API_REFERENCE.md, §2.8 and
+  §3.5). **The repair is retired:** `POST /api/music/library/enrich/repair`
+  without a body now answers `410` and points at the re-match, because
+  under the stricter check it would rewrite that whole list at once,
+  unasked. Its `requeue_disagreed` window still works.
+- **What to do.** A library an earlier sweep renamed this way is fixed by
+  the re-match, in two steps, with the admin Bearer. First the dry run,
+  which changes nothing: `POST /api/music/library/enrich/rematch` with no
+  body. It lists each wrong track, what it holds and what the file says,
+  and the action it would take: "restore file names, then re-match", or
+  "restore only, needs review"; tracks whose names hold undecodable text
+  are listed as "bad encoding" and never changed. Then, to apply exactly
+  that list: the same call with `{"apply": true, "batch_id": "<the dry
+  run's batch_id>"}`, adding `"track_ids": [...]` to apply only the rows
+  you agree with (`409` if the library changed since: run the dry run
+  again). A dry run can take minutes: an answer of `202` means it is
+  still running, and `GET /api/music/library/enrich/rematch/status` gives
+  it once done. Sending the same apply twice changes nothing.
+  `POST /api/music/library/tag-changes/undo` with the apply's `batch_id`
+  puts the old names back; undoing a sweep's matches marks those tracks
+  for "Needs review" rather than queueing them to be matched again.
+  Tracks edited by hand are never touched.
+
+#### Cover art no longer drops tag frames from MP3 files; a check for files it did
 
 - **What was wrong (since 1.3.0).** Writing a Cover Art Archive cover into
   an MP3 rebuilt the file's ID3 tag from the frames the writer had read.
@@ -467,960 +706,25 @@ a way that would otherwise get reported as a bug.
   /api/music/library-tools/cover-art/check` (admin; start the check, see
   its progress and result).
 
-## 1.5.0 (unreleased) — Listen along: the phone's own name and the house's own stream
-
-- **What changed.** A phone listening along is named for its person when
-  it is linked to one ("This is me"): "Sam's phone", or "Sam's browser"
-  for a browser; else the device's own name, else "A phone". The
-  listen-along `stream_url` is always on the address the phone dialed,
-  whatever `MPD_HTTP_BASE` says: the apps now play only a stream on the
-  host of the house they paired with and refuse any other. A failed add to
-  a queue on the dashboard says the house's sentence alone, with no
-  "Couldn't add X:" in front; a technical-looking one (an "error:", MPD,
-  an exception name) reads "The house couldn't play it there. Try again.",
-  as in both phone apps, and none at all "Couldn't add X. Try again.".
-- **What to know.** `MPD_HTTP_BASE` (a host name too) still decides what a
-  room's satellite is given; it no longer changes what a phone is given.
-
-## 1.5.0 (unreleased) — Away chat's setup is signed, and every setup is shown to admins
-
-- **What changed.** `POST /api/away/enroll` answers with `signed`: the
-  server identity key's signature (context `domovoi-away-enroll-v1`) over
-  the phone's two keys as the house stored them, its device id, the onion,
-  port, house key, protocol and `issued_at`. `GET /api/away/status` adds
-  the same envelope (`domovoi-away-status-v1`) while the phone is enrolled,
-  over what the house holds for it now. Both take an optional `challenge`
-  (a body field on enroll, `?challenge=` on status) that the signed
-  document then carries. The apps refuse an unsigned or wrong answer, and
-  a phone whose house holds other keys for it sets away chat up again.
-  Every enrolment and key replacement adds a line on System → Chat from
-  away ("Away chat was turned on for …", "…set up again"), and each phone
-  shows its last setup time (`/api/away/phones`: `log`,
-  `last_enrolled_at`). Security review round 7 (R7-TOR-1, R7-AWAY-1); the
-  test vector is `domovoi/tests/data/away_enroll_vector.json`.
-- **Also from that review.** The away listener counts a handshake only
-  after the Noise check says which current phone it is (12 a minute per
-  phone, 60 across the house, and a reserve of 16 for phones not seen in
-  the last minute), so a lost or removed phone can't lock the others out
-  (R7-AWAY-2). A core restart over a still-running Tor restarts it when
-  what's on disk differs from what Tor was last given, instead of a
-  `docker start` that applied nothing (R7-AWAY-3; the record is
-  `~/.domovoi/friend-houses/tor/applied-config.sha256`). The last phone
-  leaving rewrites the torrc before deleting its key (R7-AWAY-4). The
-  core's `/v1/away/reconcile` and `/v1/away/state` answer 501 before an
-  admin exists, and a reconcile that changed nothing no longer reloads Tor
-  (R7-AWAY-5).
-- **What to know.** A web process that can't read
-  `~/.domovoi/server-identity.json` (the core makes it at its first start)
-  answers enroll `503 identity_unavailable` and enrols nothing. The first
-  core start after this update restarts a running Tor container once (no
-  record of what it was given exists yet).
-
-## 1.5.0 (unreleased) — Windows: Setup's folder changes go through one handle; the media folder can't be renamed by other accounts
-
-- **What changed.** Domovoi Setup's elevated helper (install, repair,
-  the Windows part of an update, and uninstall) no longer checks a folder
-  for links and then opens it again by name to change its access rules:
-  every folder it changes or makes is opened once, checked on that handle
-  (a real folder at the path asked for, no link on the way) and changed
-  through it, and folders are made relative to their parent's handle
-  (security review round 7, R7-HOSTKIT-1: another signed-in account could
-  swap `C:\Users\Public\Domovoi` for a junction mid-step and get the
-  household's Modify rule written onto `C:\Program Files\Domovoi` or
-  `C:\ProgramData\Domovoi`). Under ProgramData the check starts at
-  ProgramData's own real location, so an administrator's junction there
-  still works. A kept disk is taken back only from an administrators-only
-  folder, and moved relative to the held folders. The log copy (**Save
-  logs for support...**) makes only the last folder of its destination,
-  relative to a checked parent, and never in ProgramData or a folder named
-  like the kept data (R7-SUPPLY2-5). As an extra layer, a media folder
-  Setup made now has its own rules: every account may still add, change
-  and delete what is in it, but only administrators may rename or delete
-  the folder itself. Another account can still swap an empty folder for a
-  junction in place; the handle checks make Setup stop on it, not follow
-  it.
-- **What to know.** An installed PC gets this with the Windows part of
-  the next update (**Update Domovoi**, which runs the new Setup as a
-  silent repair) or by running the new `DomovoiSetup.exe`. That first
-  repair's media step changes a media folder an older Setup made: it drops
-  the rules the folder inherited from `C:\Users\Public` and gives it its
-  own; what is inside works as before. Until then the installed helper is
-  the old one. After an uninstall, a media folder that still has files in
-  it keeps those rules (only an administrator can rename or delete the
-  folder itself). Nothing else to do.
-
-## 1.5.0 (unreleased) — "One moment." only when an answer is really slow
-
-- **What changed.** A spoken question no longer hears "Just a moment, I'm
-  waking up my language model." The room now says a line only when about
-  3 seconds have passed with no word of the answer yet, once per question:
-  "Just a moment, I'm getting ready." when the model wasn't loaded
-  (Ollama's `/api/ps`), "One moment." when it was, or when that couldn't
-  be told. A model that wasn't listed but answers quickly hears nothing
-  first. The setting keeps its name (`OLLAMA_COLD_START_NOTICE`, Settings →
-  *Say "one moment" when an answer is slow*) and turns both lines off.
-  The other spoken and chat lines say "the AI" instead of "my language
-  model": "The AI isn't answering right now — timers, music and the clock
-  still work.", "The AI for answering questions isn't installed yet …",
-  and the chat's "Domovoi couldn't reach its AI.", "The AI took too long
-  to answer." and "The AI couldn't answer this message.".
-- **What to know.** Fast-path commands (timers, music, announcements) and
-  typed or away chat never get the line. The `response_start` frame of
-  the core's line carries `matched_handler: "interim"` (was
-  `cold_start`). `sdk.speech.interim` follows the same rules (see the SDK
-  1.20 entry below).
-
-## 1.5.0 (unreleased) — The container guard reads more risky settings; new `allow` words
-
-- **What changed.** The container guard's settings check (T3) also reads
-  added capabilities outside Docker's default set, host devices,
-  seccomp/AppArmor/system paths `unconfined`, the host's IPC, UTS and user
-  namespaces, and bind mounts of `/etc`, `/proc`, `/sys`,
-  `/var/lib/docker` and the folders that hold the Docker socket (security
-  review round 7). In 1.5.0 these open an amber incident ("risky
-  settings"), never a freeze; the five settings it read before still
-  freeze. A music player image taken on from a record that doesn't say it
-  was built from root's verified copy (an offline kit's, a rollback's, an
-  older script's) opens an amber "image to check" until an admin
-  acknowledges it. A plugin container whose resolver reports an image from
-  another repository than its manifest declares is known but its image is
-  no longer checked.
-- **What to know — plugin authors.** A container that runs with one of
-  these settings on purpose declares it in its `[[containers]]` entry:
-  `allow = ["devices"]` (for example `/dev/dri` for hardware video
-  decoding), `"added_capabilities"`, `"unconfined"`, `"host_ipc"`,
-  `"host_uts"`, `"host_userns"`, `"system_mount"`, or `"docker_socket"`
-  for a bind of `/run` or `/var/run`, with a `permissions.warnings` entry
-  saying why (docs/PLUGIN_DEVELOPMENT.md). The amber incident names the
-  word. A later release will treat an undeclared one as tampering.
-
-
-## 1.5.0 (unreleased) — Chat from away in the phone apps
-
-- **What changed.** The Android and iPhone apps chat with the house from
-  away, over the house's away onion ("Chat from away", above): offered at
-  home right after pairing and when someone claims the phone, and in
-  Settings → Chat & AI → Chat. Tor is Arti, built into each app from the
-  repository's new `native/domovoi-tor` crate, and runs only while Chat is
-  open away from home. Both apps' chat also gains a failed send marked
-  under its message ("Not sent. Tap to retry"), the house's "AI is off"
-  notice at the top of a chat, and Yes / No buttons under a reply that
-  asks and waits (`stats.yes_no` and `stats.expect_followup` both true);
-  away, a "May I look this up online?" card says lookups work at home
-  instead of offering its buttons, and "getting ready" counts down the
-  house's `seconds_left`. Phone-side only: nothing on the server changed.
-- **What to know.** The app builds now download the Tor library: Gradle
-  fetches `libdomovoi_tor.so` for each ABI and SwiftPM the
-  `DomovoiTor.xcframework` zip from the domovoi-models release
-  `domovoi-tor-arti-0.48.0`, and each stops on any SHA-256 other than the
-  one the repository records (`android/native/domovoi-tor/SHA256SUMS`,
-  `ios/Vendor/domovoi-tor/Package.swift`). An offline Android build takes a
-  local build of the crate instead (`-Pdomovoi.tor.fromSource`, after
-  `native/domovoi-tor/build-android.sh`), as F-Droid does. LICENSES.md
-  lists Arti, the crates inside it and Bouncy Castle; INTERNET.md lists
-  the phones' Tor connection. The apps ship separately.
-
-## 1.5.0 (unreleased) — "Announce something", a room named, no raw 500 in chat
-
-- **What changed.**
-  - "Can you announce something for me?", "I have an announcement",
-    "can I announce something?" and "make an announcement for me" ask
-    "What should I announce?", by voice, typed and from away, with a
-    greeting in front ("Hey!", "Hi,", "Hey Domovoi,") taken as filler.
-    "Can you announce things?" is still a question about the ability.
-  - A room named in the sentence wins: "In the office, tell Alex dinner
-    is ready" and "tell Alex in the office dinner is ready" announce
-    "Alex, dinner is ready" in the office, wherever Alex was last heard;
-    "in the kitchen, let everyone know …" is the kitchen alone. Typed chat
-    reads it back first ("… Should I send it to the office?").
-  - Many typed chat messages failed with a raw "500 Internal Server
-    Error" on the dashboard: the web process refused an import the
-    music groups' fast path makes while the message was planned. The
-    import is allowed, a planning or hop failure is a plain "Something
-    went wrong. Try again." (the message goes back in the box), and the
-    dashboard never shows a raw HTTP error for a send.
-  - Recent problems collapses a line said again into one line with a
-    count ("×37, last just now"); Copy and the report include it. The
-    API adds `count`, `first_at` and `last_at` to each line.
-- **What to know.** Nothing to do; no migration.
-
-## 1.5.0 (unreleased) — OpenSSF Best Practices: the passing badge
-
-- **What changed.** The project holds the OpenSSF Best Practices passing
-  badge, and the README shows it next to the OpenSSF Scorecard badge.
-- **What to know.** Nothing to do; nothing in Domovoi itself changed.
-
-## 1.5.0 (unreleased) — "Tell everyone a joke" asks first
-
-- **What changed.** "Tell everyone a joke", "tell the house a story about
-  dragons" and "tell everyone a fun fact" are asked about first, the same
-  by voice, typed and from away: "I'll say a joke in every room. Should I
-  go ahead? Say yes or no." by voice, and the same without "Say yes or
-  no." typed. On a yes the Q&A model makes one (as "tell me a joke" does),
-  a story is cut at about 600 characters at a sentence, every wake phrase
-  is taken out, and it is said in every room ("Broadcasting to the
-  house."). A no, or a yes more than a minute after the question, gets
-  "Okay." and nothing is announced. Before, the tool model handled it and could announce the
-  words "a joke".
-- **What to know.** It needs AI features on: with AI off the house gives
-  its AI-off answer for a joke and announces nothing, and a model that
-  gives nothing gets "I can't make one up right now.". "Tell everyone at
-  home a joke" is a joke for every room, never the message "at home a
-  joke".
-
-## 1.5.0 (unreleased) — "Let Sam know …" announces where Sam was last heard
-
-- **What changed.** "Let Sam know dinner's ready" and "tell Sam that …"
-  announce "Sam, dinner's ready" in the room where Sam last spoke in the
-  last 15 minutes, when that room still has a speaker. The reply names
-  Sam, never the room, to whoever asks, at home or from away: by voice
-  "Announcing to Sam."; typed it is read back first ("Here's the
-  announcement: … Should I send it to Sam?"), then "Announcing to Sam."
-  on a yes. When that room's satellite is offline: "I can't reach Sam
-  right now. Should I announce it to every room?". When Sam hasn't been
-  heard lately: "I don't know which room Sam is in. Should I announce it
-  to every room?", and a yes broadcasts it.
-- **What to know.** A person's announcement isn't kept for "announce
-  that" (repeating it would name the room). A phone is never counted
-  as the room someone was heard in.
-
-## 1.5.0 (unreleased) — The satellite ring shows music after a reconnect; a playing group survives a restart
-
-- **What changed.** A room that kept playing music while the core
-  restarted, or while its satellite lost its connection, showed an idle
-  ring (dark on an XVF3800) after it reconnected. Now the satellite puts
-  the music ring back whenever the ring is handed back, matched to what
-  its player is doing. A group (a shared queue) that had played for more
-  than two hours was ended by a core restart while its rooms kept playing
-  the host's stream, so the dashboard and the rooms' buttons took them
-  for rooms playing alone; the core now marks a playing group alive every
-  five minutes, so a restart keeps it.
-- **What to know.** The ring fix is in the satellite code: press
-  **Upgrade satellite** on each room. The group fix is the core's alone.
-
-## 1.5.0 (unreleased) — Typed chat does house commands, and catches a reply claiming one it didn't do
-
-- **What changed.** With AI on too, a typed chat message on the
-  dashboard, the phone or from away that is a house command ("set a timer
-  for 5 minutes", "announce dinner is ready", the answer to a question
-  the house just asked) goes to the house's router, as the chat mic's
-  turn does without speech (`POST /v1/phone/text`), and the house does
-  it; the chat model isn't asked. "Remember that …", "forget that" and "what
-  do you remember about me?" are done by a memory step before the model,
-  for the person the phone or browser belongs to. When the house service
-  is down, not set up yet, busy or refuses, the reply is a fixed line
-  ("I can't do that from chat yet. …"), never the model's. And when a
-  message is left to the chat model and its reply says a house action was
-  done or will be ("I've announced it to everyone", "I'll remind you at
-  six") with none run, the reply is replaced by "I didn't do that. I can
-  only do it if you ask me directly, like “announce dinner is ready” or
-  “set a timer for 10 minutes”." Before, the model could say "I'll
-  remember that" or "announced" with nothing done.
-- **What to know.** A replaced reply streams a `replace` event with the
-  new text, and the stored row keeps the model's words in
-  `stats.claimed_text` with `stats.claim_replaced: true`. The house's
-  reply row has `stats.model_role: "action"` and can't be retried. A
-  device linked to nobody is told to say "this is me" before memory
-  commands work for it. API_REFERENCE.md has the send route's steps.
-
-## 1.5.0 (unreleased) — Play: games and cards for the household, built in
-
-- **What changed.** Domovoi now ships two Coders Farm plugins (MIT) the
-  way it ships Radio: **Games** 0.1.12, the dashboard's **Play** page
-  (device-only player profiles, a lobby, rooms with a join code), and
-  **Cards** 0.2.3 (Countdown, Go Fish and Spades, played on that page).
-  A new server registers both on first boot, switched on. Either can be
-  disabled or uninstalled on the Plugins page; an uninstall is remembered
-  across restarts and updates, and **reinstall** on its row brings the
-  bundled copy back.
-- **Installed from a zip before?** At the first boot of this version, a
-  Games or Cards installed from its release zip (or from GitHub) switches
-  to the bundled copy when the bundled version is the same or newer. Its
-  tables, profiles, saved by-mail games and on/off state carry over; only
-  migrations newer than the installed ones run. The Plugins page then
-  shows the bundled version with the **bundled** badge, and the log says
-  "plugin games: using the bundled 0.1.12 (was installed from a zip,
-  0.1.5)". The old zip's files move to
-  `~/.domovoi/plugins/.previous/<slug>-<version>` and can be deleted. A
-  zip that is newer than the bundled copy stays as it is, and one you
-  uninstalled stays uninstalled.
-- **What to know.** Playing with a friend house (Play Online) stays off
-  until an admin turns on "Apps with this friend" for that friend and
-  allows Games for them, on the Friend Houses page. Bundled plugins
-  update with Domovoi, so the Plugins page no longer offers a zip or
-  GitHub upgrade for these two. Nothing to do; no core migration.
-
-## 1.5.0 (unreleased) — Photos and videos on first use
-
-- **What changed.** Media ▸ Photos lists every photo and video the house
-  has found straight away, newest first, before any has been looked at;
-  a tile not looked at yet says so, and a line on top says how many are
-  done. Settings → Chat & AI → Photos and videos says how many are waiting
-  and when they are done ("Up to date" only when nothing is left), says
-  "Starting soon" after **Run now** until the work begins, and lists the
-  folders it looks in. Media ▸ Videos has an **Info** button on each tile
-  and in the player.
-- **What to know.** Nothing to do; no migration. `/api/media/search`
-  items carry `state`, and `GET /api/media/items/details?library_id=&path=`
-  answers a file's details by its path.
-
-## 1.5.0 (unreleased) — Satellites live inside their room
-
-- **What changed.** A room's satellites are its **Satellites** tab now:
-  the room drawer (Settings → Household → Rooms, a room) lists each one
-  with its icon, name, health and version, and opening one shows its own
-  controls in the tab (Restart satellite, Upgrade satellite, Reset
-  pairing, Retire, volume, wake words, its Health, microphone, light ring
-  and other settings, logs, diagnostics). **Upgrade all** upgrades every
-  satellite of the room that needs it, one at a time. The separate
-  satellite drawer is gone; everything that opened it opens the room on
-  that satellite. Room cards (Home and Settings → Rooms) show one small
-  icon per satellite, coloured by its health with a shape mark and its
-  health in words, and a thin accent for the room: yellow when a
-  satellite needs something, red when nothing in the room can hear.
-- **What to know.** `GET /api/rooms` adds `kind`, `version`,
-  `last_seen_at` and `health` to each satellite and `health` to each room
-  (docs/API_REFERENCE.md, "Room and satellite health"); nothing was
-  removed. The buttons are named **Restart satellite**, **Upgrade
-  satellite** and **Retire satellite** (they were "… room"). The room
-  drawer's address is `#settings/rooms/room/<room>` (on a satellite:
-  `…/sat/<satellite>`); the help desk's room problems link there.
-
-## 1.5.0 (unreleased) — Fixes from the code scan
-
-- **What changed.** GitHub's code scanning (CodeQL) flagged these; each
-  is fixed with a test, and nothing a household does changes.
-  - The text patterns that clean up speech and list names take time in
-    proportion to the text, however it's written.
-  - The download routes for room sounds, satellite code and wake-word
-    models serve only files inside their own folders, checked before a
-    file is opened.
-  - The places and face-model statuses say why a download failed in
-    fixed, plain words ("the size didn't match", "the checksum didn't
-    match", "the server answered 503"); the full error goes to the log.
-  - `GET /v1/admin/hardware` (the Models page's hardware and speech
-    status) needs a household credential once the server is set up: the
-    household token, an admin sign-in or the dashboard's cookie.
-  - A failed save of the speech-recognition setting
-    (`POST /v1/admin/stt-engine`) answers "Couldn't save the speech
-    settings." and logs the error itself.
-- **What to know.** Nothing to do; no migration. A script that reads
-  `/v1/admin/hardware` without the household token gets `401` after
-  setup. A script that matched the old status text ("HTTP 503",
-  "checksum mismatch: …") in `fetch_error` needs the new wording.
-
-## 1.5.0 (unreleased) — Questions you can hear are questions
-
-- **What changed.** Every question the house waits on now ends on the
-  question, in a clear question form, and by voice an answer cue follows:
-  "I'll say a joke in every room. Should I go ahead? Say yes or no." (was
-  "Tell everyone a joke? I'll say it in every room."). The speech voice
-  has no rising inflection, so the old prompts sounded like statements.
-  Typed chat (dashboard, phone, away) gets the same question without the
-  cue, and a typed announcement is read back as "Here's the announcement:
-  I'm on my way. Should I send it to every room?" (was "Announce “I'm on
-  my way” to every room?"). The dashboard chat shows **Yes** and **No**
-  buttons under a yes/no question from the house.
-- **Answers in your own words.** "Yeah please", "go for it", "sounds
-  good", "okay" are a yes; "nah", "no thanks", "never mind", "not now",
-  "cancel" a no; "yeah, no" is a no. A yes or no that also asks for
-  something does both ("no, what time is it"). Words the house can't read,
-  said right after the question, get the question once more ("Sorry, I
-  didn't catch that. Should I send it? Say yes or no."), then it's
-  dropped. After a scanned page, "one more" or "there's another" scans the
-  next and "no, we're done" or "that's the last one" saves the scan.
-- **What to know.** "yes", "no", "the first one" still work. "Okay",
-  "stop" and "cancel" answer a question only when said alone: "okay, set a
-  timer" and "stop the music" are commands. A reply row's `stats` carries `yes_no: true` when the
-  house asked a yes/no question. A script that matched the old wording
-  ("Want me to …?", "Announce “…” to …?") needs the new one.
-
-## 1.5.0 (unreleased) — Music → Smart matching: check song names from the dashboard
-
-- **What changed.** The Music page has a **Smart matching** tab while
-  song recognition (`library_enricher_enabled`) is on, hidden while it is
-  off. Everyone sees a status line: songs matched, needing review,
-  disagreed and not recognized, and when it last matched a song. A
-  signed-in admin on a set-up Domovoi also gets **Check song names**,
-  which runs the re-match's dry run and lists every song whose names
-  don't match its file (its names now, what the file says, what fixing it
-  does; every row ticked except **bad encoding** ones, which can't be
-  applied; a filter box for long lists). **Apply selected** sends the dry
-  run's `batch_id` with the ticked `track_ids`, **Apply all** the
-  `batch_id` alone. Below it: **Needs review** (the same list as Tools,
-  plus **Edit names**), **Recent name changes** with **Undo** per batch,
-  and a link to the setting. Before, the re-match was reachable only
-  with curl.
-- **What to know.** One new open read, `GET /api/music/library/matching`
-  (counts and the switch only, no names, like `/library/stats`): nothing
-  else told the dashboard whether song recognition is on or what it has
-  done. The actions call the existing security-tier routes
-  (`/api/music/library/enrich/rematch`, its `/status`,
-  `/api/music/library/tag-changes` and its `/undo`) with the tab's admin
-  sign-in and follow a `202` through the status route; a `409` "the
-  library changed" is said as a sentence with **Check again**. **Edit
-  names** saves like the track drawer's edit (`PATCH
-  /api/music/library/{id}`), then marks the review decided (its skip
-  route).
-
-## 1.5.0 (unreleased) — "Tell them to …" is said as given
-
-- **What changed.** "Tell them to come down", "tell everyone to wash
-  their hands", "tell the house to keep it down, please" announce the
-  instruction in every room as it was said ("Come down.", "Keep it down,
-  please."), with the speaker in front when the house knows who asked
-  ("Alex says: come down."). By voice it is announced at once; typed in a
-  chat or from away it is read back first ("Here's the announcement: Come
-  down. Should I send it to every room?"). Before, the tool model wrote its own line and could name
-  a room the house doesn't have.
-- **What to know.** "Tell them a joke", "tell them about …", "tell them
-  what …" and "let him / her know …" still go to the model.
-
-## 1.5.0 (unreleased) — Typed house commands with AI off
-
-- **What changed.** With AI features off, a typed chat message (dashboard,
-  phone, away chat) that is a house command ("announce dinner is ready",
-  "set a timer for 5 minutes", the answer to the house's own question) is
-  done, as it is by voice. "Remember that …", house facts and "print it"
-  work too. Before, every typed message was refused.
-- **What to know.** A message only the chat model could answer (a
-  question, a joke, a lookup, help, a picture, a document) still answers
-  `409` with `X-Domovoi-Refusal: ai-off` (away chat: `ai_off`), and nothing
-  of it is kept. Its `detail` is now "AI is off on this house, so I can
-  only do house commands, like timers, music and announcements." instead
-  of "AI features are turned off for this home (…)". The dashboard's Chat
-  stays on the menus with AI off and shows that sentence as a notice at
-  the top of every chat, new or old, without the paperclip, a draft's
-  Revise box or a lookup card's answers; a refused message gets the
-  server's sentence as its reply. A new chat's first reply with AI off
-  starts with the same sentence on its own line (stored in the reply, so
-  phones and away chat show it too; once a chat). The thread list and a
-  chat's messages say `ai_off` and `ai_off_notice` for the apps' notice,
-  and so do away chat's `chat.list` and `chat.history`. Once updated to
-  the next app version, the phone apps show the notice and keep the
-  message box too; an older app may still say "chat is off".
-
-## 1.5.0 (unreleased) — Recent problems on Health
-
-- **What changed.** Settings → System → Health has a **Recent problems**
-  section for admins: the last warnings and errors the core and the
-  dashboard logged since they started, newest first, with the time, which
-  of the two logged it and the message, a **copy** button and a refresh.
-  No more saving the logs from the tray and opening `core.log` to see what
-  just went wrong. "Report a problem" gains *include recent problems* for
-  a signed-in admin, which adds the newest 50 to the summary. New
-  security-tier reads (API_REFERENCE.md; an admin Bearer, `501` before
-  setup, `403` on the cookie alone): `GET /v1/admin/health/recent-problems`
-  on the core and `GET /api/health/recent-problems` on the web, which
-  merges both and says `core: "unreachable"` when the core doesn't answer.
-  Before the admin password is set the section isn't shown.
-- **What to know.** The lines live in memory only (200 per process, 500
-  characters each): a restart empties them, and nothing new is written to
-  disk. They are redacted the way the journal is (tokens, passwords and a
-  Bearer blanked; what people said shown as a word count unless the server
-  logs at DEBUG), but they still name rooms, plugins and what failed, so
-  read a copy before you post it.
-
-## 1.5.0 (unreleased) — A plugin's own audio stays out of the music library (SDK 1.21)
-
-- **What changed.** Plugin SDK **1.21.0** adds
-  `sdk.playback.relay_file(room_id, path)`: a room's music player plays a
-  file from the plugin's own data folder, read from disk by the core
-  through the same relay that plays remote files. A plugin that makes or
-  keeps audio of its own, such as sleep sounds or a bedtime story, no
-  longer has to put it in the music folder, where it showed up in the
-  Music page and in searches.
-- **What to know.** Only files inside the asking plugin's data folder can
-  be played this way, only by the room that asked, and only audio types
-  (ogg, opus, mp3, flac, wav, m4a, aac). Plugins update separately: the
-  Sleep plugin moves its sounds out of the music folder in its own
-  release.
-
-## 1.5.0 (unreleased) — "Still looking…" during a slow search (SDK 1.20)
-
-- **What changed.** Plugin SDK **1.20.0** adds `sdk.speech.interim(ctx,
-  text)`: a plugin's handler can say one short line in the room ("Still
-  looking…") while it keeps working, the way the core says "One moment."
-  while a model is slow. Once per turn, voice turns only, and never in
-  the turn's first 3 seconds (`sdk.speech.INTERIM_AFTER_SEC`): an earlier
-  call returns `False`. "Play <song>" that the library doesn't have and a
-  streaming provider is searching for says "Still looking…" when the
-  search takes more than 3 seconds; the song still plays.
-- **What to know.** Typed chat shows nothing for these lines. The
-  `response_start` frame of such a line carries the handler that said it
-  as `matched_handler` (the core's own line says `interim`).
-
-## 1.5.0 (unreleased) — Listen along on a phone
-
-- **What changed.** A paired phone at home can join the music playing in a
-  room and play it itself, on its speaker or headphones, as a listener of
-  that room's queue: it plays the room's live stream, about one to three
-  seconds behind the room. It follows the music when a group's queue moves
-  to another room, stops when someone stops the music or the queue runs
-  out, and leaving changes nothing in any room. A listener is never one of
-  a group's rooms. The dashboard's now-playing card says "Sam's phone is
-  listening along". New household-tier routes (API_REFERENCE.md):
-  `POST /api/music/listen/join`, `/leave` and `/heartbeat`, proxied to
-  `/v1/admin/music/listen/…` on the core; refusals carry
-  `detail: {code, message}`. `GET /api/music/now-playing` and the group
-  list gain `listeners: [{device_id, name}]` (named only to the household,
-  like `added_by`). Migration **V089** adds `music_listeners`.
-- **What to know.** Home network only in 1.5.0 (not from away chat), and a
-  guest phone can't listen along. The phone apps that offer it ship
-  separately.
-
-## 1.5.0 (unreleased) — Music questions stay with the music
-
-- **What changed.** A reply to "Did you mean …?" that names no option is
-  never handed to the language model: options are matched by how the
-  reply sounds ("by Eminem", "the Sum 41 one", a misheard "biomina"), the
-  question is asked once more briefly ("Which one, Sum 41 or Eminem?"), and a second
-  miss says "Sorry, I didn't catch that." and brings the music back. That
-  happens only on the open mic right after the question: a command with a
-  fast path, a question, "shut up", a wake word (also one said over the
-  question), the phone's mic and typed chat are turns of their own. A "play" said after other words ("Then wait. Play …", "Play, you
-  should be here") is the music's title search. A title nothing plays is
-  answered `I couldn't find "<words>" in the library.` (`… in the library
-  or online.` when a streaming provider looked too); it used to be "I
-  couldn't find anything called <words>."
-- **What to know.** Satellites show the thinking ring, not the speaking
-  pulse, while a reply has gone quiet mid-answer (a cold model load):
-  Upgrade satellite to get it.
-
-## 1.5.0 (unreleased) — Song recognition checks the title; name changes can be undone
-
-- **What changed.** A fingerprint answer was used whenever its artist
-  agreed with the track's, whatever its title, so a sweep could rename a
-  song to another one by the same artist ("Mo'murda" became "Ghetto
-  Cowboy", a file 20 s longer in the same folder). Now, when a track has a
-  real title (its tag title, or else its file name without the video id
-  and upload words such as "(Official Video)", "(Lyrics)", "- Remastered
-  2009" and an "Artist - " in front), the answer's title must be that
-  title too, compared without case, Unicode hyphens and quotes, "feat."
-  credits, "&"/"and" and version suffixes. Every recording the
-  fingerprint names is tried, so the right one is used when it is listed;
-  otherwise the track is marked `disagreed` and waits in "Needs review". A
-  file with no artist tag is held to its file name ("Track 3"-style names
-  still aren't). Migration **V088** adds `library_tag_changes`: every name
-  a sweep, the repair or the re-match changes is kept with what it was,
-  and a whole batch can be undone. Tag text that can't be decoded is no
-  longer stored as it is: it is decoded properly where possible (UTF-8 or
-  Windows-1252 bytes in a Latin-1 tag, a file name that isn't UTF-8),
-  otherwise the character becomes U+FFFD. New routes, on the security
-  tier (admin Bearer, nothing before setup):
-  `/v1/admin/library/enrich/rematch` (and its `/status`),
-  `/v1/admin/library/tag-changes/undo` and `/v1/admin/library/tag-changes`,
-  with their `/api/music/library/...` proxies (API_REFERENCE.md, §2.8 and
-  §3.5). **The repair is retired:** `POST /api/music/library/enrich/repair`
-  without a body now answers `410` and points at the re-match, because
-  under the stricter check it would rewrite that whole list at once,
-  unasked. Its `requeue_disagreed` window still works.
-- **What to do.** A library an earlier sweep renamed this way is fixed by
-  the re-match, in two steps, with the admin Bearer. First the dry run,
-  which changes nothing: `POST /api/music/library/enrich/rematch` with no
-  body. It lists each wrong track, what it holds and what the file says,
-  and the action it would take: "restore file names, then re-match", or
-  "restore only, needs review"; tracks whose names hold undecodable text
-  are listed as "bad encoding" and never changed. Then, to apply exactly
-  that list: the same call with `{"apply": true, "batch_id": "<the dry
-  run's batch_id>"}`, adding `"track_ids": [...]` to apply only the rows
-  you agree with (`409` if the library changed since: run the dry run
-  again). A dry run can take minutes: an answer of `202` means it is
-  still running, and `GET /api/music/library/enrich/rematch/status` gives
-  it once done. Sending the same apply twice changes nothing.
-  `POST /api/music/library/tag-changes/undo` with the apply's `batch_id`
-  puts the old names back; undoing a sweep's matches marks those tracks
-  for "Needs review" rather than queueing them to be matched again.
-  Tracks edited by hand are never touched.
-
-## 1.5.0 (unreleased) — Chat from away
-
-- **What changed.** A household member's phone can chat with the house
-  from away (text and pictures), through a Tor onion of the house's own
-  (`hs-away`) and the Friend Houses listener container, with no company
-  server in between. Migration **V087** adds `away_phones` and
-  `away_sends`; the setting is the household setting `away_chat`. New
-  routes: `/api/away/*` (API_REFERENCE.md 3.18b) and the core's
-  `/v1/away/reconcile`, `/v1/away/state`. The listener image now also
-  carries `domovoi/away/` (it is rebuilt by itself).
-- **What to know.** "Chat from away" is **on** by default, but nothing
-  runs until a phone sets it up at home; when one does, the house runs
-  Tor for it even with Friend Houses off. Turn it off in Settings →
-  System → Chat from away. The internet answer "never" turns it off.
-  SECURITY_PRIVACY.md, "Away chat".
-
-## 1.5.0 (unreleased) — Offline kit: "AI chat" unticked still installs
-
-- **What changed.** Every offline kit carries Domovoi's own Ollama (Ollama
-  for Linux on a PC kit, `mac/ollama-darwin.tgz` on a Mac kit), whatever
-  the **AI chat and questions** box says; the box now decides only whether
-  the AI models go on. Before, a kit made with it unticked had no Ollama
-  and every install from it was refused ("This kit is missing what every
-  install needs: Ollama"). `provision.sh --offline-kit` (and `install.sh
-  --kit`) installs from a kit without models with AI chat and questions
-  off (`AI_FEATURES=false`), without asking, Ollama installed and running
-  and nothing pulled; only an explicit `--ai-models` with such a kit is
-  refused. The card refuses a Mac kit when the release pins no Ollama for
-  macOS.
-- **What to know.** A PC kit without AI is about 1.4 GB bigger than
-  before (still an 8 GB stick). AI chat can be turned on later, with
-  internet, in Settings → Models. OFFLINE_KIT.md, "Making a kit".
-
-## 1.5.0 (unreleased) — Plugin SDK numbers after 1.4.1's
-
-- **What changed.** Domovoi 1.4.1 shipped SDK 1.14.0 ("needs AI": the
-  household's AI switch for plugins). The 1.5.0 additions move up one:
-  home cards 1.15, `playback.player_route` 1.16, `playback.relay_url` 1.17,
-  `core.voice_history_deleted` 1.18, `sdk.friend_houses` 1.19. The SDK is
-  **1.19.0**. A plugin asking for one of these asks for its new number
-  (the bundled radio plugin now declares `domovoi_api = ">=1.17,<2.0"`).
-- **On a house where AI is off** a plugin's `needs_ai` handlers and `[ai]`
-  routes stay off in 1.5.0, as in 1.4.1.
-- **"Can you update yourself?"** on a house set up from an offline kit is
-  answered by the house: it updates from a newer kit (Settings → System →
-  About & updates → Update from an offline kit), by an admin.
-
-## 1.5.0 (unreleased) — Private chats on the home server
-
-- **Your existing server chats are now private to the phone or browser
-  that wrote the first message in them. Chats nobody can be matched to are
-  visible to admins only. An admin can share any of them again.** Migration
-  V086 does this on the first start of 1.5.0, and it can't be undone:
-  going back to 1.4.x would show every chat to everyone again.
-- **What changed.** A new home-server chat is private to the phone or
-  browser that started it. **Share with household** (the chat's header)
-  shares it with every phone and browser in the house and can be turned
-  off again. Admins can read, share and delete every chat (**All chats in
-  the house**), but not write in another device's private chat. On a
-  shared screen every chat is shared. A letter taken by voice in a room
-  makes a shared chat; photos sent to a phone make a chat private to that
-  phone (the person's most recently used one), and only that phone is
-  notified.
-- **How a device is known.** The server gives each phone and browser a
-  device key the first time it registers (a browser keeps it in a cookie
-  no page script can read; the apps in their secure storage). Only its
-  hash is stored. A browser whose site data was cleared starts again as a
-  new device; its old private chats stay, for the admins. A phone that
-  said "this is me" before 1.5.0 gets its first device key only by
-  presenting the claim key it got then (`X-Domovoi-Claim-Key`), so knowing
-  its id is not enough to take its chats or its claim.
-- **Older apps (1.4.x)** send no key: they keep working on shared chats
-  only, and the chats they start are shared. Their own chats from before
-  the upgrade are private now and disappear from them until the app is
-  updated; the updated app gets its device key on its next start, with no
-  pairing, and has them back.
-- **Phone admin grants** are bound to the phone's device key too.
-- **"My" actions follow the key.** Whose mix a room follows and whose a
-  listen is, clearing a person's listening history, their mix, forgetting
-  their face and "this is me" find the phone or browser by its device key.
-  The key proves a claim as the claim key does, and the claim key is still
-  accepted, so an older app can still clear its person's history; but what
-  an older app plays counts as the household's until it is updated.
-  Typed-chat memory ("remember that …", "forget that", "what do you
-  remember about me?") acts for a device's person only when the device
-  proves itself the same way (its device key, or an older app's claim
-  key); a device id alone gets the "isn't linked to a person" answer.
-- **For API readers:** thread JSON gains `shared`, `mine`, `can_write`,
-  `can_share`, `can_delete`, `admin_view` and `owner_name`;
-  `GET /api/chat/threads?scope=mine|all`; `POST /api/chat/threads` and
-  `PATCH` take `shared`; new refusals `403 not_yours`, `403
-  admin_read_only`, `403 admin_required`, `409 device_key_missing`, `409
-  shared_screen`; a chat the caller can't see is the same `404` as a
-  missing one. `POST /api/devices/register` answers `device_key` (once)
-  and `device_key_ok`; send it back as `X-Domovoi-Device-Key`. A message's
-  device is the one its key names: a body `device_id` is ignored.
-  docs/API_REFERENCE.md §3.18, docs/SECURITY_PRIVACY.md "Private chats".
-
-## 1.5.0 (unreleased) — Chat: the live events carry no chat content
-
-- **What changed.** Two live events on `/ws/state` went to every paired
-  phone and browser with chat content in them. `chat.changed` carried the
-  house's thread count and when a chat was last written; it is now
-  `{"changed": "<opaque digest>"}`, which only moves, and each client
-  reads its own thread list again, as the dashboard and both apps already
-  did. `help_deliveries.changed` carried each delivered chat's title
-  ("Photos: …"); its `title` is now "Photos from Domovoi" for a photo
-  search sent to a phone and empty otherwise, so a phone's notification
-  reads "Help: Photos from Domovoi". The full title is in the chat, and in
-  `GET /api/help/deliveries`.
-- **For API readers:** don't read `threads` or `latest` from `chat.changed`
-  (they are gone), or a title from a `help_deliveries.changed` row.
-  `person_id` and `thread_id` stay in the push for the apps that post from
-  it.
-## 1.5.0 (unreleased) — Phones: room media and update notices
-
-- **Room media on the phones.** A phone in room mode shows what the room
-  is playing on its screen, the same as other room displays (Android and
-  iPhone).
-- **Update notices on the phones.** Home on the Android and iPhone apps
-  says when a new signed Domovoi release is available, worded the same as
-  the dashboard. For now every phone gets the household row ("An admin
-  can install it."); the update itself is started from the dashboard.
-- **Photos sent to a phone** arrive under the chat's own title, no
-  longer prefixed with "Help: ".
-
-## 1.5.0 (unreleased) — Voice help no longer sends the steps to your phone
-
-- **What changed.** Ask "how do I add a room?" out loud and Domovoi says
-  the short answer and the page it came from, then "The full answer is in
-  the manual." (for a plugin's page: "The full answer is in that plugin's
-  help."). It no longer asks "Want me to send the steps to your phone?",
-  never asks "Who should I send it to?", and makes no "Help: …" chat. It
-  needed three things at once (Domovoi knowing your voice, a phone marked
-  as yours, and the app reaching the server), and the manual is a tap
-  away. The **?** panel, **ask Domovoi** and help in chat work as before.
-- **What to know.** Nothing to do, no migration. "Help: …" chats sent
-  before stay in Chat. Photos are unchanged: a voice photo search still
-  asks "Do you want them on your phone?" and sends a "Photos: …" chat.
-  `GET /api/help/deliveries` and the `help_deliveries` live channel stay,
-  for the photos and for the apps that read them; they just get no new
-  help rows.
-
-## 1.5.0 (unreleased) — Settings → Privacy: Keep voice history, Command recordings
-
-- **What changed.** "What's kept and for how long" is in one place,
-  Settings → Privacy. **Keep voice history** (`voice_history_keep`: 30
-  days, 90 days by default, 1 year or Forever) has its own section there,
-  `#settings/keep-voice-history`; an admin changes it, through the same
-  config edit as before (`PATCH /api/config/editable`). Settings →
-  Household → People → Voice history (which keeps **Delete all voice
-  history**) and Settings → System → Advanced → Privacy now show its value
-  and link there instead of a second control.
-- **Renamed.** The page that was called **Voice history** in Settings →
-  Privacy holds the opt-in command recordings, so it is now **Command
-  recordings**, at `#settings/command-recordings`. Its old addresses,
-  `#settings/voice-history` and `#settings/recordings`, still open it. The
-  room drawer's capture hint, the manual, the FAQ and SECURITY_PRIVACY.md
-  use the new names.
-
-## 1.5.0 (unreleased) — Rooms: satellites name themselves; press Upgrade satellite
-
-- **What to do.** Press **Upgrade satellite** on every Raspberry Pi and
-  spare-computer satellite (the room drawer's Overview tab) once the server
-  runs 1.5.0. Until then a Pi or spare computer learns only when it
-  connects whether its room takes one turn per wake word (a satellite
-  added to its room later goes unnoticed until it reconnects), and moving
-  it to another room closes its connection (it comes back in the new room
-  a few seconds later) instead of carrying on.
-- **What changed.** A satellite now names itself in its hello
-  (`satellite_id`, the id in its address), as the phone apps do since
-  1.5.0, so a move reaches it without a reconnect. The room it was asked
-  to join (an enrolment's `in=`, `[satellite] requested_room`) is sent only
-  until it is first accepted, then cleared from its `config.toml`. If the
-  server ever reads another device's name in its hello, the satellite says
-  so in plain words ("the Domovoi server did not recognise this device")
-  and changes nothing.
-- **"Add a satellite to the …" works for every room.** A room named by the
-  Wi-Fi setup portal (`living-room`, `2nd-bedroom`) was refused by the
-  dashboard's add-a-satellite code (422) and by a Pi or PC reading the code.
-  One rule now checks a room id everywhere (`domovoi/room_ids.py`
-  `is_room_id`).
-- **For API readers:** `ready.room.name` (and the `room` frame's) is `null`
-  when the server could not read the room's row; it used to be the room's
-  id. Clients keep the name they last had for that room, or say "this
-  room". docs/uml/satellite-protocol.md, "Rooms and satellites".
-
-## 1.5.0 (unreleased) — Update notices: Domovoi says when a new release is out
-
-- **What changed.** Domovoi looks for a new **signed release** by itself,
-  once a day and a couple of minutes after it starts, and Home says
-  "Domovoi 1.5.0 is available" to every paired phone and browser and to
-  the admin (an admin gets **Update**, which opens Settings → System →
-  About & updates and runs that card's own update; everyone else reads
-  "An admin can install it."). About & updates shows the release's three
-  **Highlights**, has a **Check for updates by itself** box, and on a
-  house following `main` says how many changes it is past the latest
-  release instead of "main channel: not a signed release (expected)" and
-  "latest release: X". Commits on `main` never make a notice. Nothing is
-  ever installed by itself.
-- **What to know.** The automatic check is **on by default, but only when
-  the house's internet answer is Yes**: a house answered Yes starts
-  looking at its first 1.5.0 start, then once a day against GitHub (a
-  `git fetch`, and for a new release two small signed files from the
-  GitHub release), with no admin action; Sometimes, No, not answered and
-  the offline kit never look by themselves. An admin turns it off by
-  unticking **Check for updates by itself** in Settings → System → About &
-  updates (`update_auto_check` / `UPDATE_AUTO_CHECK`);
-  that also drops a notice the automatic check found. **Check for
-  updates** now also checks the release's signature and returns the new
-  `updates` key, which `GET /v1/admin/version` and `GET /api/config/version`
-  carry too; new route `GET /v1/updates/notice` and its dashboard mirror
-  `GET /api/updates/notice` (device tier: paired phones and browsers and
-  the admin, never an unpaired guest). No migration: the state is the
-  `household_settings` row `update_check`. Release notes now carry three
-  **Highlights** (`docs/release/v<version>.md` and the dated section here),
-  which the release script checks from 1.5.0 on.
-
-## 1.5.0 (unreleased) — Rooms: diagnostics and support sessions per satellite
-
-- **A room with several satellites is checked one device at a time.** The
-  room drawer's Diagnostics tab shows a device picker when the room has
-  more than one device; every check goes to the chosen satellite, and the
-  Settings tab's support switch and support session follow the same
-  choice. A single-device room, and a dashboard talking to an older
-  server, show no picker and address the room's speaker as before.
-- **For API readers:** the open snapshot's `satellite_diagnostics` now
-  lists satellite ids (a device from before 1.5.0 has its room's id, so a
-  single-device room reads as before) and adds `active_satellites`, every
-  connected satellite by id. `GET /api/satellites` adds `devices`, the
-  room's satellites with each one's own diagnostics and support-session
-  facts; `diagnostics` is true when any of them offers checks. The core's
-  diagnostics routes take a satellite id, or a room id for its speaker.
-
-
-## 1.5.0 (unreleased) — Rooms: mic presets per satellite, older rooms removable
-
-- **Every XVF3800 in a shared room gets its own Microphone DSP block** in
-  the room's Settings tab, not only the room's speaker. The open snapshot's
-  `satellite_mic_dsp` now lists satellite ids (a device from before 1.5.0
-  has its room's id, so a single-device room reads as before), and
-  `GET /api/satellites` adds `mic_dsp_satellites`, the room's connected
-  satellites that declared mic_dsp; `mic_dsp` is whether that list is
-  non-empty.
-- **A room with an id from before the one id rule can be deleted** from
-  the Rooms drawer (`DELETE /v1/admin/rooms/{room_id}`), as 1.4.1 allowed
-  for satellites. Such an id that names no room is still refused (422);
-  every other rooms route keeps refusing it.
-
-## 1.5.0 (unreleased) — Friend Houses: pictures fit an image mail
-
-- **What changed.** `send_image` now writes every picture as Domovoi's own
-  compact PNG before it is queued (exact palette for 256 colours or fewer,
-  PNG filtering, maximum compression): a plugin's own drawing and a
-  friend's picture passed on to another friend alike. A picture that still
-  doesn't fit the 16,384-byte image mail loses colours, then size (768,
-  512, 384, 256, 192, 128 px on the long side); one that doesn't fit even
-  at 128 px is refused with `TooLarge`. Pictures a plugin receives are
-  written the same way, losslessly, at their own size. A typical drawing
-  (a few colours on a plain background) goes at the full 768 px; a photo
-  arrives smaller, around 256 px.
-- **What to know.** Nothing changes on the receiving side or in the wire
-  format: it is still a plain PNG, opened only in the friend's decode-only
-  container. A plugin's own JPEG or WebP now leaves as a PNG, without its
-  metadata.
-
-## 1.5.0 (unreleased) — Friend Houses: apps with friends, sending and the page
-
-- **What changed.** Plugins can now send as well as receive: SDK 1.19's
-  `friends()` lists the friends a plugin may mail (by the plugin's own id
-  for each), `send_mail` queues mail for one, and the new `send_image`
-  sends a picture, which the friend's house opens only in that friend's
-  decode-only container and hands its plugin as a PNG Domovoi wrote itself
-  (at most 768 pixels a side, no metadata). `on_friends_changed` handlers
-  run when the list may have changed. The Friend Houses page has
-  **Apps with this friend** in each friend's row and a notices card in
-  "Friends and connections" (paused mail with **Resume now**, apps waiting
-  to be allowed, Docker problems); an admin's Home lists the same notices.
-  New route: `GET /v1/admin/friend-houses/apps/notices` and its dashboard
-  mirror (security tier).
-- **What to know.** Migration V085 adds the mail kind (data or image). A
-  plugin holding the `friend_houses` permission has every reply of its
-  voice handlers filtered before a room says it (wake phrases and the
-  assistant's name removed, at most 400 characters), and the chat history
-  and conversation log keep "[text from a friend house]" unless the plugin
-  gives its own history line; its plain `sdk.speech` lines get the same
-  cap. `friends()`, `send_mail` and `send_image` refuse a request that came
-  in on a route anyone on the network can call (an `@open_endpoint`, or a
-  GET that is neither `@device_endpoint` nor behind `admin_required`).
-  `friends()` is empty while Friend Houses is off or dark. Plugin ids for
-  friends are keyed by their own derived key now, so an id a 1.5.0
-  development build handed out before this change is different; nothing
-  stores them on the server.
-
-## 1.5.0 (unreleased) — Friend Houses: apps with friends
-
-- **What changed.** Plugins with the `friend_houses` permission can now
-  receive mail from the same plugin in a friend's house ("apps with
-  friends"). An admin turns **"Apps with this friend"** on per friend and
-  allows each such plugin for that friend; a plugin installed later starts
-  allowed for nobody until an admin confirms it. Turning it on is
-  announced like a new friend. Mail is stored before it is acknowledged,
-  decoded only in that friend's own decode-only container, and handed to
-  the plugin with every piece of text marked as a friend's. A friend whose
-  mail keeps failing for one plugin is paused for that plugin only (an
-  hour, doubling to a day) and the admin is told why, including when a
-  mail made Domovoi restart; other friends carry on. Plugin mail also
-  gets a per-friend budget of 16 MiB an hour. New admin routes:
-  `GET`/`PUT /v1/admin/friend-houses/friends/{id}/apps`,
-  `PUT …/apps/{slug}` and `POST …/apps/{slug}/resume` (security tier at
-  both hops, and their `/api/friend-houses/...` mirrors on the dashboard).
-- **What to know.** Migration V084 adds the tables. Turning apps off with
-  a friend, revoking an app, disabling or uninstalling the plugin, or
-  removing or blocking the friend deletes that app's waiting mail with the
-  friend; going dark keeps it until it expires (3 days at most). Disabling
-  a plugin now waits for an install or upgrade in progress. Sending and the
-  dashboard's apps section are in the entry above. The listener's image is
-  rebuilt once after the upgrade (its code changed).
-
-## 1.5.0 (unreleased) — Plugins: SDK 1.19 for apps with friends
-
-- **What changed.** The plugin SDK is 1.18. A plugin with the
-  `friend_houses` permission gets `sdk.friend_houses` (its friends, sending
-  and receiving mail with the same plugin in friend houses), `FriendText`
-  for words a friend supplied (never kept in the chat history; filtered of
-  wake phrases before a room says them) and its own id for each friend.
-  The install screen now says what a `friend_houses` plugin does with
-  friend houses, and flags one that also has routes anyone on the network
-  can call; the core logs a warning when it loads one.
-- **What to know.** Receiving, sending and the Friend Houses page's "Apps
-  with this friend" are in the entries above. A plugin that asks for
-  `domovoi_api = ">=1.19"` won't load on an older core.
-
-## 1.5.0 (unreleased) — Friend Houses: plugin mail on the wire
-
-- **What changed.** Friend Houses learned the wire for plugin mail ("apps
-  with friends"): a plugin mail envelope kind, a `CAPS` frame in which a
-  house tells a friend its protocol number and which of its apps that
-  friend may mail (sent only to friends an admin turned "Apps with this
-  friend" on for; never plugin versions), and a `MESSAGE_NACK` frame that
-  refuses one plugin mail with a reason and a wait. The listener sorts
-  plugin mail from people's messages before spending any budget and gives
-  it budgets of its own (2,400 an hour per friend and app, 3,600 per friend,
-  7,200 and 64 MiB per house); people's 60 messages an hour per friend now
-  count text and list changes only. The listener's friend list carries
-  each friend's allowed apps (`"apps"` in `friends.json`).
-- **What to know.** Plugin mail never reaches the house inbox; what is
-  accepted is described under "apps with friends" above. Houses before 1.5.0 are
-  unaffected: people's messages, lists and presence work as before in a
-  mixed pair, an older house is never sent the new frames on a connection
-  that carries people's messages, and one that closes on `CAPS` is
-  recorded as older, not offline. The listener's image is rebuilt once
-  after the upgrade (its code changed).
-
-## 1.5.0 (unreleased) — Plugins: decode-only containers
-
-- **What changed.** A plugin can declare an `[isolated]` decoder: a
-  function in its own `domovoi_isolated_<slug>` package that runs outside
-  the core, in containers the core builds from the plugin's decoder files
-  on its own pinned Debian base, one per friend (no network, read-only, no
-  mounts, no capabilities, a fixed unprivileged user, memory, process, CPU
-  and file caps), talking over stdin and stdout only. The core checks every
-  answer (size, depth, value counts, string and key lengths, characters,
-  numbers), re-serializes it and checks it against the schema the plugin
-  registered. A plugin with the new `friend_houses` permission must declare
-  one (its install is refused otherwise); the Friend Houses features for
-  plugins come with SDK 1.19. Images never come out of a container as
-  files: the container answers raw pixels (PNG, JPEG or WebP in, at most 4
-  megapixels, first frame, at most 768 pixels a side), and the core writes
-  the PNG itself.
-- **What to know.** The containers are named `domovoi-plugin-dec-<slug>-<n>`
-  (`n` 0 to 3); the container guard watches them, expects exactly the image
-  the core built, and reports any other container under that prefix. A
-  container starts for a friend's first item and stops after 2 minutes
-  idle; at most 8 run at once (128 MB each). A friend whose items keep
-  crashing a decoder is paused for that plugin for an hour, and the item
-  is dropped after two crashes; other friends carry on. The image is built
-  (with Docker, downloading Debian packages) the first time it is needed,
-  and only when the internet answer isn't "never" and, for a
-  `friend_houses` plugin, Friend Houses is on and a friend has "Apps with
-  this friend" on; again after an upgrade or when 30 days old; it is
-  removed with the plugin. The build is capped at 1 GB of memory and a low
-  CPU weight, which needs Docker's classic builder (`DOCKER_BUILDKIT=0`,
-  still in Docker 29; BuildKit ignores the caps): on a Docker without it
-  the image isn't built and the plugin's decoder reports why. Without
-  Docker nothing is decoded. Plugins without the table are unchanged.
-
-## 1.5.0 (unreleased) — Photos and videos
+#### Rooms play internet radio through the core
+
+- **What changed.** A room's music player no longer fetches an internet
+  radio station itself. The radio plugin (1.5.2) hands it a one-use URL on
+  the core, and the core fetches the station, every redirect checked, and
+  passes the audio on. Before, the player made its own request to the
+  station and followed its own redirects, unchecked. FM is unchanged.
+- **What to know.** The player reaches the core on port 6370 from its
+  container: on Linux, in the Windows installer's WSL distro and in the
+  Mac VM it dials its Docker network's gateway, so a host firewall must
+  let the Docker bridge reach port 6370. A station a room was playing is
+  not resumed after its player restarts (the relay URL is spent): play it
+  again. The radio
+  plugin now needs SDK 1.16 (new: `playback.player_route`).
+  SECURITY_PRIVACY.md, "Radio streams".
+
+### Photos and videos
+
+#### Photos and videos
 
 Domovoi now works out what is in the photos in Pictures and the videos in
 Videos, on the server, so you can find them by words, times, places and
@@ -1564,62 +868,52 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   iPhone room modes and chats draw it in their own release. Captions are a
   picture model's words and every screen draws them as text.
 
-## 1.5.0 (unreleased) — Security: photos, faces and room screens
+#### Photos and videos on first use
 
-- **What changed.** Findings of the 2026-11-23 security review on the photo
-  and video work (H1, H4, M9, M10, M11 and the media lows).
-- **Room screens.** The open status snapshot now says only which rooms
-  show photo results (`{room: results id}`); what was said, captions,
-  names, dates and paths come from the device-read
-  `GET /v1/admin/room-media/{room_id}`. A room screen's thumbnail token
-  works only while its results are on the screen, is answered `no-store`
-  and is blanked in the log.
-- **Nightly face re-group** runs in a short-lived child process at low
-  priority whose maths library is held to one thread (set before numpy
-  loads, so no helper package is needed), a blocked neighbour search, at
-  most 20,000 faces a night, pausing for voice; the night is marked done
-  before it starts.
-- **Forget my face.** A phone's claim must be older than the person's
-  oldest confirmed face (else admin); moving someone's face to another
-  person, and naming, merging, splitting or confirming in a hidden group,
-  are admin. Admins can list and undo forgotten faces
-  (`GET` / `DELETE /api/faces/denylist`). Forgetting a face, and faces
-  off, strip chat replies' person results; deleting a person un-names
-  their faces.
-- **Missing is not deleted.** A file the hourly look doesn't see is marked
-  missing (V080) and deleted only after three complete looks and a day
-  (two weeks for a mass loss). An empty mount point, an unreadable folder
-  or the file cap never deletes analysis, face confirmations or names. A
-  file only touched keeps its results; a move across libraries is matched.
-- **Smaller.** The face stage skips photos over 80 MiB and HEIC/HEIF/TIFF;
-  library reads run in a worker thread; only regular files are
-  catalogued; library videos keep to a container and codec allow-list;
-  a video's faces pass and transcript have their own time budget; a cloud
-  or off-network vision model skips library work; "Rescan" is admin; an
-  unrecognized voice gets the same refusal for any household name; an
-  edge-of-calendar EXIF date or a non-UTF-8 file name no longer fails.
-- SECURITY_PRIVACY.md ("Photos and videos", "Faces and people", "The room
-  display"), API_REFERENCE.md, PHOTOS_AND_VIDEOS.md.
+- **What changed.** Media ▸ Photos lists every photo and video the house
+  has found straight away, newest first, before any has been looked at;
+  a tile not looked at yet says so, and a line on top says how many are
+  done. Settings → Chat & AI → Photos and videos says how many are waiting
+  and when they are done ("Up to date" only when nothing is left), says
+  "Starting soon" after **Run now** until the work begins, and lists the
+  folders it looks in. Media ▸ Videos has an **Info** button on each tile
+  and in the player.
+- **What to know.** Nothing to do; no migration. `/api/media/search`
+  items carry `state`, and `GET /api/media/items/details?library_id=&path=`
+  answers a file's details by its path.
 
-## 1.5.0 (unreleased) — A QR code for the setup code
+#### Posters and thumbnails without a disk storm
 
-- **What changed.** Where the setup code is shown (the core's terminal
-  banner and `--reset-admin` in a terminal, the Windows installer's last
-  page under **Set up from a phone**, Mac Setup's last page and its
-  **Show Setup Code...** (when the Mac has a home-network address), and the new
-  `python -m domovoi.setup_qr` the Linux installer now names), a QR code
-  is shown with it. A phone's camera opens the dashboard with the code
-  already in the claim form. The code rides in the address's `#` part
-  only (`http://<server>:6369/#setup-code=<code>`), which no request
-  carries, and the page clears it from the address bar at once.
-- **What to know.** No endpoint returns the code, and its 24-hour window
-  and single use are unchanged; the claim still posts it to
-  `POST /api/auth/setup` as typing does. A phone app that opens
-  dashboard links itself needs to pass the `#setup-code=` fragment through
-  unchanged (and never move it into a path or query) for the form to fill
-  in.
+- **What changed.** Opening Videos or Photos for the first time no longer
+  hits the disk all at once (on a house whose media folders are a Windows
+  drive reached from WSL, that froze the PC). Posters and thumbnails are
+  made one at a time in the background, newest request first, with a rest
+  and a read budget between files, and paused while a voice turn is
+  answered. The page shows a plain placeholder and each tile fills in as
+  its picture is saved. Video posters take one ffmpeg run instead of up to
+  three. The Videos walk reads one library at a time, is kept on disk
+  across restarts, and an open page checks its folders every 20 s instead
+  of every 1.5 s.
+- **What to know.** Posters that failed only because they timed out are
+  tried again once after the upgrade (the old failure marks are cleared
+  one time). `GET /api/videos/poster` and `GET /api/images/thumb` answer
+  `204` with `Cache-Control: no-store` for a picture not made yet, and the
+  state socket's `media_thumbs.ready` names it when it is; a client that
+  doesn't listen gets it on a later view. A list row's new `v` field is the
+  poster's cache key: put it in the poster URL (`&v=`) and the saved
+  poster is cached for good (the key changes with the file).
+  Posters and thumbnails are now saved under the file's canonical path,
+  never the way a request spelled it. Where the disk ignores case (a
+  Windows drive reached from WSL, a Mac volume, Windows itself) that path
+  is lower-cased (and Unicode-normalised), so a picture whose path has
+  capital letters is made once more, in the background like any other,
+  and its old copy is left in the cache folder (`~/.domovoi/video_posters`,
+  `~/.domovoi/image_thumbs`). Nothing to do; the old copies can be
+  deleted by hand.
 
-## 1.5.0 (unreleased) — A room can have several satellites
+### Rooms and satellites
+
+#### A room can have several satellites
 
 - **What changed.** A room is a place; a satellite is a device in it, and
   a room can now hold several (a Pi on the counter, a phone on the shelf).
@@ -1661,77 +955,46 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   [TROUBLESHOOTING.md](TROUBLESHOOTING.md#rooms-with-several-satellites),
   [ROOM_AUDIO_PROTOCOL.md](ROOM_AUDIO_PROTOCOL.md).
 
-## 1.5.0 (unreleased) — Security: the player relay, plugin update sources, offline kit packages
+#### Several satellites in one room, managed from Settings → Rooms
 
-- **What changed.** Items of the 2026-11-23 security review on 1.5.0
-  code. The core's player relay asks a station for uncompressed audio and
-  refuses any compressed answer, reading raw bytes in small chunks (H2);
-  a station has 15 seconds to start answering, a stalled stream ends
-  after 30 seconds, and a stop ends a stalled stream at once (M4). A
-  relay link presented by any address but the room's player's, or with a
-  forwarding header, is refused without ending the room's stream, and
-  the access log no longer holds it, nor do the open now-playing and
-  queue reads or the play history (L23, L24); a relay is made only for
-  a room with a music player, after the outbound check (L25). No raw
-  internet address stays in a room's music queue: anything that adds one
-  is refused or goes through the relay, and each room's queue is checked
-  at core start, at every start of its player and when a group hands its
-  queue to another room, an internet entry being moved onto the relay or
-  removed; a queued station renews its relay link when it plays again,
-  so it resumes after a restart (L20). Plugins installed from GitHub are
-  pinned to their repository when the install is confirmed, and an
-  update from the same address is held to that pin whichever download it
-  uses (M6). Plugin
-  update checks pin each plugin's GitHub repository by its numeric ids:
-  a repository that moved, changed owner or was re-registered under the
-  same name reads "the repository moved or changed owner" and offers no
-  update, and the update's download is refused (M6). The update trust
-  screen lists a changed publisher and any new permission; a check
-  answer is dropped when the plugin was reinstalled from another repo
-  (L36), and one unreadable answer no longer stops the other plugins'
-  checks (L37). Installing from an offline kit stops when a package
-  folder on the stick is a link or has a name apt doesn't use, and apt
-  runs with unsigned sources refused (M12); the kit checker names
-  links and unlisted folders, and Windows Setup refuses such a stick
-  before it uses anything on it, naming what it found (links and
-  junctions, entries kit.json doesn't account for, an odd package
-  folder name; only the system's own files, and its own folders at a
-  drive's top, are let be); Whisper's files come off a stick only by
-  name (L39). Windows Setup deletes its copy of the house identity
-  backup once the restore is recorded (L42).
-- **What to know.** The first update check after upgrading pins each
-  plugin's repository as it is then, in the database (migration V081);
-  pins a 1.5.0 test build kept in `~/.domovoi/plugin_repo_pins.json` are
-  imported once and the file renamed `.imported`. A station queued before
-  the upgrade is kept when the room's play history names it, else it is
-  removed from the queue at the first start: play it again by name.
-  A plugin whose repository really moved shows "the repository moved or
-  changed owner": reinstall it from the new address to pin that one. A
-  plugin card on Home runs as part of the dashboard, like plugin pages:
-  "household-tier data only" is a rule for plugin authors, not a control
-  (L38, now said in PLUGIN_DEVELOPMENT.md).
+- **What changed.** Settings → Rooms shows each room as one card (with
+  "2 satellites" when it has several); clicking it opens the room's
+  satellites. Open a room to rename a satellite, move it to another
+  room or a new one, or rename, add or delete a room. Approving a new
+  satellite asks "Which room is it in?" (the room it asked for is
+  pre-selected). Rooms that share a name are offered for a merge.
+- **What to know.** These controls are for a signed-in admin; everyone
+  else sees the rooms. Nothing merges on its own: the merge happens only
+  when an admin presses **Merge into one** and confirms. Moving a
+  satellite keeps its history with the old room, forgets the voices it
+  learned there (enrolled voices stay) and clears its speaker tuning. A
+  room can be deleted only when it is empty. The phone apps have no
+  admin screens and say "the Kitchen", never "satellite".
+  [SPARE_DEVICE_SATELLITES.md](SPARE_DEVICE_SATELLITES.md#rooms-and-their-satellites).
 
-## 1.5.0 (unreleased) — Security: pairing proof v2, chat reads, music-mix claim key
+#### Satellites live inside their room
 
-- **What changed.** Three items of the 2026-11-22 security review (L9,
-  L39, L40). The approval exchange a room device runs with a server it
-  found by itself also binds its pairing token (`/v1/health` now says
-  `pairing_proof: 2`); a 1.5.0 core still approves 1.4.0 devices, and a
-  1.5.0 device still runs the old exchange with a 1.4.0 core. Chat reads
-  (`GET /api/chat/threads/{id}/messages`, `GET /api/chat/drafts/{id}`)
-  no longer return the device id of each message or draft version: each
-  row says `mine` instead, for the id in the caller's own `X-Device-Id`
-  header. Changing a person's own music-mix sliders from their phone or
-  browser now needs that device's claim key (`X-Domovoi-Claim-Key`), as
-  clearing their listening history does.
-- **What to know.** A phone app that does not yet send `X-Device-Id` on
-  those chat reads shows no "this phone" / "edited by you" marks until it
-  does. A phone app that does not yet send its claim key on the music-mix
-  change is refused with `claim_key_required` (an admin can still make
-  the change); the web dashboard sends it already. A browser or phone
-  that said "this is me" before claims had keys says it again once.
+- **What changed.** A room's satellites are its **Satellites** tab now:
+  the room drawer (Settings → Household → Rooms, a room) lists each one
+  with its icon, name, health and version, and opening one shows its own
+  controls in the tab (Restart satellite, Upgrade satellite, Reset
+  pairing, Retire, volume, wake words, its Health, microphone, light ring
+  and other settings, logs, diagnostics). **Upgrade all** upgrades every
+  satellite of the room that needs it, one at a time. The separate
+  satellite drawer is gone; everything that opened it opens the room on
+  that satellite. Room cards (Home and Settings → Rooms) show one small
+  icon per satellite, coloured by its health with a shape mark and its
+  health in words, and a thin accent for the room: yellow when a
+  satellite needs something, red when nothing in the room can hear.
+- **What to know.** `GET /api/rooms` adds `kind`, `version`,
+  `last_seen_at` and `health` to each satellite and `health` to each room
+  (docs/API_REFERENCE.md, "Room and satellite health"); nothing was
+  removed. The buttons are named **Restart satellite**, **Upgrade
+  satellite** and **Retire satellite** (they were "… room"). The room
+  drawer's address is `#settings/rooms/room/<room>` (on a satellite:
+  `…/sat/<satellite>`); the help desk's room problems link there.
 
-## 1.5.0 (unreleased) — Every speaker in a room plays together
+#### Every speaker in a room plays together
 
 - **What changed.** In a room with several satellites, music, radio,
   podcasts, answers, timers, alarms, announcements and plugins' speech
@@ -1755,135 +1018,92 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   with the others).
   [SPARE_DEVICE_SATELLITES.md](SPARE_DEVICE_SATELLITES.md#a-room-with-several-speakers).
 
-## 1.5.0 (unreleased) — Noise cleanup before speech to text, an experiment (off)
+#### The satellite ring shows music after a reconnect; a playing group survives a restart
 
-- **What changed.** New setting `stt_denoise` (`STT_DENOISE`; Settings →
-  Configuration → Speech-to-text, advanced): `off` (the default) or
-  `spectral` (a built-in filter). When on, a spoken command's audio is
-  cleaned before Whisper hears it; the wake word, voice recognition and
-  command recordings keep the raw audio, and any error falls back to it.
-- **What to know.** Nothing changes unless you turn it on. On synthetic
-  party noise `spectral` was neutral; RNNoise cut off command starts and
-  is not offered (a saved `rnnoise` reads as off). The default waits for
-  the XVF3800 room test.
-  [SATELLITE_HARDWARE.md](SATELLITE_HARDWARE.md#a-command-in-a-loud-room).
+- **What changed.** A room that kept playing music while the core
+  restarted, or while its satellite lost its connection, showed an idle
+  ring (dark on an XVF3800) after it reconnected. Now the satellite puts
+  the music ring back whenever the ring is handed back, matched to what
+  its player is doing. A group (a shared queue) that had played for more
+  than two hours was ended by a core restart while its rooms kept playing
+  the host's stream, so the dashboard and the rooms' buttons took them
+  for rooms playing alone; the core now marks a playing group alive every
+  five minutes, so a restart keeps it.
+- **What to know.** The ring fix is in the satellite code: press
+  **Upgrade satellite** on each room. The group fix is the core's alone.
 
-## 1.5.0 (unreleased) — A command in a loud room is said back, and asked about first
+#### Rooms: satellites name themselves; press Upgrade satellite
 
-- **What changed.** When a room is too loud for the capture to end (it
-  runs to the 30 s cap), a 1.5.0 satellite says where your speech began
-  and the server transcribes only the few seconds from there. A command
-  at the start that only reads something is answered after "It's loud in
-  here. I heard: ...". One that would change the house (music, lists,
-  timers, messages, plugins) is asked about first: "It's loud in here.
-  Should I ...?", and runs only on a yes within a minute.
-- **What to know.** Before 1.5.0 such a command ran at once; it now
-  waits for the yes. True background talk is still ignored. An older
-  satellite is transcribed whole, as before. New `utterance_end` field
-  `first_voiced_frame`; new `Handler.read_only` (plugins: set it on a
-  handler whose fast paths only read, or the loud-room question is asked
-  first). The XVF3800 DSP boot default (`MIC_DSP_DEFAULT_PRESET`) exists
-  but is empty until the noisy-room test decides it; denoising is not on.
-  [SATELLITE_HARDWARE.md](SATELLITE_HARDWARE.md#a-command-in-a-loud-room).
+- **What to do.** Press **Upgrade satellite** on every Raspberry Pi and
+  spare-computer satellite (the room drawer's Overview tab) once the server
+  runs 1.5.0. Until then a Pi or spare computer learns only when it
+  connects whether its room takes one turn per wake word (a satellite
+  added to its room later goes unnoticed until it reconnects), and moving
+  it to another room closes its connection (it comes back in the new room
+  a few seconds later) instead of carrying on.
+- **What changed.** A satellite now names itself in its hello
+  (`satellite_id`, the id in its address), as the phone apps do since
+  1.5.0, so a move reaches it without a reconnect. The room it was asked
+  to join (an enrolment's `in=`, `[satellite] requested_room`) is sent only
+  until it is first accepted, then cleared from its `config.toml`. If the
+  server ever reads another device's name in its hello, the satellite says
+  so in plain words ("the Domovoi server did not recognise this device")
+  and changes nothing.
+- **"Add a satellite to the …" works for every room.** A room named by the
+  Wi-Fi setup portal (`living-room`, `2nd-bedroom`) was refused by the
+  dashboard's add-a-satellite code (422) and by a Pi or PC reading the code.
+  One rule now checks a room id everywhere (`domovoi/room_ids.py`
+  `is_room_id`).
+- **For API readers:** `ready.room.name` (and the `room` frame's) is `null`
+  when the server could not read the room's row; it used to be the room's
+  id. Clients keep the name they last had for that room, or say "this
+  room". docs/uml/satellite-protocol.md, "Rooms and satellites".
 
-## 1.5.0 (unreleased) — Several satellites in one room, managed from Settings → Rooms
+#### Diagnostics for a satellite, in its room drawer
 
-- **What changed.** Settings → Rooms shows each room as one card (with
-  "2 satellites" when it has several); clicking it opens the room's
-  satellites. Open a room to rename a satellite, move it to another
-  room or a new one, or rename, add or delete a room. Approving a new
-  satellite asks "Which room is it in?" (the room it asked for is
-  pre-selected). Rooms that share a name are offered for a merge.
-- **What to know.** These controls are for a signed-in admin; everyone
-  else sees the rooms. Nothing merges on its own: the merge happens only
-  when an admin presses **Merge into one** and confirms. Moving a
-  satellite keeps its history with the old room, forgets the voices it
-  learned there (enrolled voices stay) and clears its speaker tuning. A
-  room can be deleted only when it is empty. The phone apps have no
-  admin screens and say "the Kitchen", never "satellite".
-  [SPARE_DEVICE_SATELLITES.md](SPARE_DEVICE_SATELLITES.md#rooms-and-their-satellites).
+- **What changed.** A room's drawer has a **Diagnostics** tab: **Run all**
+  shows, from the device itself, its recent log lines, its network (Wi-Fi
+  signal, address, gateway, DNS and latency to the server; the network's
+  name only as a short hash), disk, memory, load, CPU temperature and
+  uptime, its audio devices, its versions, its service restarts and last
+  exit, and on an XVF3800 its active mic DSP preset with the five values
+  the chip holds. Each result has a time, can be run again on its own, and
+  **Copy** puts them all on the clipboard. New: `POST
+  /v1/admin/satellite/{room}/diagnostics` and `.../diagnostics/{probe}`
+  (admin), and their `/api/satellites/...` twins.
+- **What to know.** Read-only, from a fixed list of named probes: no
+  command can be typed or sent, and the device refuses a name it doesn't
+  know. Tokens, keys and passwords are taken out on the device and again
+  on the server. Admin only, and rate-limited per satellite. The tab shows
+  only for a connected satellite on code that declares it (a new
+  `diagnostics` hello key), so press **Upgrade satellite** on older ones;
+  phones in room mode don't offer it. SECURITY_PRIVACY.md,
+  "Satellite diagnostics".
+- **Security review fixes (2026-11-23).** A satellite's answer can no
+  longer stall the server: the cleaning rules are bounded, answers are cut
+  to size before they run, and the cleaning runs off the event loop with a
+  deadline. The Wi-Fi network's name is also taken out of the recent-logs
+  probe and hashed with a key of the house's; multi-word secrets are
+  blanked to the end of the line; and the satellite limits probe requests
+  itself.
 
-## 1.5.0 (unreleased) — Rooms play internet radio through the core
+#### Rooms: diagnostics and support sessions per satellite
 
-- **What changed.** A room's music player no longer fetches an internet
-  radio station itself. The radio plugin (1.5.2) hands it a one-use URL on
-  the core, and the core fetches the station, every redirect checked, and
-  passes the audio on. Before, the player made its own request to the
-  station and followed its own redirects, unchecked. FM is unchanged.
-- **What to know.** The player reaches the core on port 6370 from its
-  container: on Linux, in the Windows installer's WSL distro and in the
-  Mac VM it dials its Docker network's gateway, so a host firewall must
-  let the Docker bridge reach port 6370. A station a room was playing is
-  not resumed after its player restarts (the relay URL is spent): play it
-  again. The radio
-  plugin now needs SDK 1.16 (new: `playback.player_route`).
-  SECURITY_PRIVACY.md, "Radio streams".
+- **A room with several satellites is checked one device at a time.** The
+  room drawer's Diagnostics tab shows a device picker when the room has
+  more than one device; every check goes to the chosen satellite, and the
+  Settings tab's support switch and support session follow the same
+  choice. A single-device room, and a dashboard talking to an older
+  server, show no picker and address the room's speaker as before.
+- **For API readers:** the open snapshot's `satellite_diagnostics` now
+  lists satellite ids (a device from before 1.5.0 has its room's id, so a
+  single-device room reads as before) and adds `active_satellites`, every
+  connected satellite by id. `GET /api/satellites` adds `devices`, the
+  room's satellites with each one's own diagnostics and support-session
+  facts; `diagnostics` is true when any of them offers checks. The core's
+  diagnostics routes take a satellite id, or a room id for its speaker.
 
-## 1.5.0 (unreleased) — Reinstall without losing your rooms
-
-- **What changed.** Rooms trust one server by its identity, and a reinstall
-  used to make a new one, so every room then refused the house. Now:
-  - **Uninstalling keeps your data by default**, the identity included.
-    Linux has an uninstaller, `sudo bash /opt/domovoi/scripts/linux/uninstall.sh`
-    (keep data, or `--remove-everything`, which asks you to type it); the
-    Windows uninstaller asks first, and keeping moves the data to an
-    administrators-only `C:\ProgramData\Domovoi-kept-<time>` that the next
-    Setup offers to use. Installing again brings everything back and the
-    rooms reconnect by themselves.
-  - **House identity backup**: Settings → System → About & updates →
-    **Download house identity backup** (admins, with the password typed
-    again). Give it to a new install, `install.sh --restore-identity FILE`,
-    Windows Setup's **Restore the house identity from a backup file** or
-    Mac Setup's **Restore from a Backup...**, and the rooms trust it. The
-    file is checked before it is used. Mac Setup's **Remove everything**
-    now warns that the rooms will need setting up again, and says where
-    to download the backup first.
-  - **A room whose server changed says so**: a teal light (not the
-    "no server" orange) and "My Domovoi server has changed… please set me
-    up again", once, then at most every 12 hours, and whenever you say the
-    wake word. It still refuses the new server: set it up again, or restore
-    the identity. New: `POST /v1/admin/server-identity/backup` and
-    `/api/config/server-identity/backup`, the canned line
-    `server_changed.mp3`, the satellite LED state `server_changed`.
-- **What to know.** The backup file is the server's private key: anyone
-  with it can pass for your house to your rooms, so keep it like a
-  password. A restore never replaces a different identity already on the
-  server. Rooms re-pinning over the network was rejected on purpose.
-  LINUX_HOST.md and WINDOWS_HOST.md ("…without losing your rooms"),
-  SECURITY_PRIVACY.md ("Keeping the house identity across a reinstall").
-
-## 1.5.0 (unreleased) — Plugins forget people too (SDK 1.18)
-
-- **What changed.** When someone says "forget me", an admin deletes a
-  person on People, or an admin deletes all voice history, plugins are
-  now told: the core emits `core.voice_history_deleted` with
-  `{person_id}` (`None` for all of it) once the deletion has committed.
-  A delete made on the dashboard while the core is down is announced
-  when the core is back. Plugins can also read "Keep voice history" as
-  `sdk.core_config.voice_history_keep`. Security review M8: a plugin
-  could keep a lookup history that "forget me" never reached.
-- **What to know.** A plugin that stores anything tied to a person must
-  delete it on this event and keep nothing longer than
-  `voice_history_keep` (PLUGIN_DEVELOPMENT.md §4.21). The daily trim
-  sends no event. Migration V079 adds the small `voice_history_forgets`
-  table the core announces from.
-
-## 1.5.0 (unreleased) — Any plugin can play a remote URL through the core (SDK 1.17)
-
-- **What changed.** The relay that plays internet radio in a room is now
-  the core's, for any plugin: `sdk.playback.relay_url(room_id, url,
-  kind="file"|"radio")` returns a URL on the core (`GET
-  /v1/player-relay/<token>`) to hand a room's player instead of the
-  remote URL. `kind="file"` serves byte ranges, so a player can seek in
-  and resume a file; `kind="radio"` is the one-connection stream with ICY
-  titles. The radio plugin (1.5.4, needs SDK 1.17) uses it and no longer
-  has its own `/v1/plugins/radio/player-relay/<token>` route.
-- **What to know.** A plugin from outside this repo that hands a room's
-  player a remote URL should use it: feature-test
-  `getattr(sdk.playback, "relay_url", None)` and fall back to the direct
-  play on older cores (PLUGIN_DEVELOPMENT.md §4.5).
-
-## 1.5.0 (unreleased) — Support sessions: an admin's shell on one satellite
+#### Support sessions: an admin's shell on one satellite
 
 - **What changed.** For the rare fault the Diagnostics tab can't explain,
   an admin can open a shell on one satellite from its drawer's Settings tab
@@ -1963,35 +1183,167 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   the key it presents at that moment, and the dashboard asks first and
   says so.
 
-## 1.5.0 (unreleased) — Diagnostics for a satellite, in its room drawer
+#### Rooms: mic presets per satellite, older rooms removable
 
-- **What changed.** A room's drawer has a **Diagnostics** tab: **Run all**
-  shows, from the device itself, its recent log lines, its network (Wi-Fi
-  signal, address, gateway, DNS and latency to the server; the network's
-  name only as a short hash), disk, memory, load, CPU temperature and
-  uptime, its audio devices, its versions, its service restarts and last
-  exit, and on an XVF3800 its active mic DSP preset with the five values
-  the chip holds. Each result has a time, can be run again on its own, and
-  **Copy** puts them all on the clipboard. New: `POST
-  /v1/admin/satellite/{room}/diagnostics` and `.../diagnostics/{probe}`
-  (admin), and their `/api/satellites/...` twins.
-- **What to know.** Read-only, from a fixed list of named probes: no
-  command can be typed or sent, and the device refuses a name it doesn't
-  know. Tokens, keys and passwords are taken out on the device and again
-  on the server. Admin only, and rate-limited per satellite. The tab shows
-  only for a connected satellite on code that declares it (a new
-  `diagnostics` hello key), so press **Upgrade satellite** on older ones;
-  phones in room mode don't offer it. SECURITY_PRIVACY.md,
-  "Satellite diagnostics".
-- **Security review fixes (2026-11-23).** A satellite's answer can no
-  longer stall the server: the cleaning rules are bounded, answers are cut
-  to size before they run, and the cleaning runs off the event loop with a
-  deadline. The Wi-Fi network's name is also taken out of the recent-logs
-  probe and hashed with a key of the house's; multi-word secrets are
-  blanked to the end of the line; and the satellite limits probe requests
-  itself.
+- **Every XVF3800 in a shared room gets its own Microphone DSP block** in
+  the room's Settings tab, not only the room's speaker. The open snapshot's
+  `satellite_mic_dsp` now lists satellite ids (a device from before 1.5.0
+  has its room's id, so a single-device room reads as before), and
+  `GET /api/satellites` adds `mic_dsp_satellites`, the room's connected
+  satellites that declared mic_dsp; `mic_dsp` is whether that list is
+  non-empty.
+- **A room with an id from before the one id rule can be deleted** from
+  the Rooms drawer (`DELETE /v1/admin/rooms/{room_id}`), as 1.4.1 allowed
+  for satellites. Such an id that names no room is still refused (422);
+  every other rooms route keeps refusing it.
 
-## 1.5.0 (unreleased) — Friend Houses: the friend code is 6 digits
+### People, privacy and the dashboard
+
+#### "This is me" on a second device, asked of your own devices
+
+- **What changed.**
+  - A second phone or browser of someone who already has one no longer
+    needs an admin: it presses **ask Sam's devices**, and Sam's other
+    phones and browsers (and admins) get a card, "A phone wants to be
+    Sam's too: Pixel 8 (Android phone). Is it yours?", with a code to
+    compare. The first **yes** adds it; a **no** makes it wait an hour
+    (an admin can clear that in Settings → Phones & browsers). Admins can
+    still add it on People.
+  - **Who's using this browser?** on Home, for a paired browser that is
+    nobody's: pick your name, or **Someone new? Welcome!** (an admin says
+    yes, or at once with People → "New people can add themselves" on),
+    **this is a shared screen**, or **not now** (a week).
+  - A private chat is now the phone's or browser's **and** the person's it
+    was made under: **This is not me** hides that person's private chats
+    and personal things on it (nothing is deleted) until they claim it
+    again; the browser warns first and reloads.
+  - A device id alone no longer gets a device key for a phone or browser
+    that already has a person or chats (review round 7, R7-CHAT-1): it
+    asks the person's devices or an admin to confirm it, and keeps working
+    with shared chats meanwhile. Whoever says yes types the 4-digit code
+    the asking device shows. A browser that lost its key asks under its
+    own id, instead of starting over and leaving its chats behind; only an
+    admin can say yes to replacing a key. Admins can move chats left under an old id to the device's new
+    one (Settings → Phones & browsers → Earlier chats under an old id).
+  - People → a person lists their phones and browsers and how each was
+    added ("linked by approval from Pixel 7 on 30 Nov 2026").
+- **What to know.** Migration **V090** (`claim_requests`, `claim_blocks`,
+  `device_moves`, `chat_threads.owner_person_id`, filled from each chat's
+  device's current person; `admin_sessions.device_id`;
+  `devices.device_key_used_at`, set to the update's time for every existing
+  key). Migration **V093** (`voice_profiles.self_claim_checked`: a voice
+  sample claimed under a person's own name before this version stays a
+  claim, not their own voice; nothing is deleted). **Every admin is
+  signed out of the dashboard once after updating**: admin sign-ins are now
+  bound to the browser or phone they were made on, and the ones from
+  before don't know theirs. Sign in again; nothing else changes. A phone from before 1.5.0 that was given its
+  person by an admin, or whose chats were migrated, shows its private
+  chats again once one of that person's devices or an admin says yes on
+  the dashboard. The claim route's 403 for a person another device has
+  now carries `code: "claimed_elsewhere"` and `approval`; the
+  registration answer can carry `device_key_pending`. API_REFERENCE.md
+  lists every route.
+
+#### Admin on a phone for the rest of the day (server side)
+
+- **What changed.** After signing in as admin with the password, a phone
+  may keep admin for the rest of the day behind its fingerprint or Face ID:
+  it asks the server for a **phone grant** (`POST /api/auth/phone-grant`,
+  only within 5 minutes of a password sign-in) and later swaps it for a
+  fresh admin sign-in (`POST /api/auth/phone-grant/exchange`). A grant is
+  bound to the phone's device id and ends 24 hours after it was issued,
+  whatever happens. Migration V074 adds the `admin_phone_grants` table.
+- **What to know.** Settings → Advanced lists the phones under "Admin on
+  phones", each with a revoke. Changing the admin password, or
+  `--reset-admin`, ends every grant. The phone apps use it from their next
+  release; until then the list stays empty.
+
+#### Settings → Privacy: Keep voice history, Command recordings
+
+- **What changed.** "What's kept and for how long" is in one place,
+  Settings → Privacy. **Keep voice history** (`voice_history_keep`: 30
+  days, 90 days by default, 1 year or Forever) has its own section there,
+  `#settings/keep-voice-history`; an admin changes it, through the same
+  config edit as before (`PATCH /api/config/editable`). Settings →
+  Household → People → Voice history (which keeps **Delete all voice
+  history**) and Settings → System → Advanced → Privacy now show its value
+  and link there instead of a second control.
+- **Renamed.** The page that was called **Voice history** in Settings →
+  Privacy holds the opt-in command recordings, so it is now **Command
+  recordings**, at `#settings/command-recordings`. Its old addresses,
+  `#settings/voice-history` and `#settings/recordings`, still open it. The
+  room drawer's capture hint, the manual, the FAQ and SECURITY_PRIVACY.md
+  use the new names.
+
+#### Recent problems on Health
+
+- **What changed.** Settings → System → Health has a **Recent problems**
+  section for admins: the last warnings and errors the core and the
+  dashboard logged since they started, newest first, with the time, which
+  of the two logged it and the message, a **copy** button and a refresh.
+  No more saving the logs from the tray and opening `core.log` to see what
+  just went wrong. "Report a problem" gains *include recent problems* for
+  a signed-in admin, which adds the newest 50 to the summary. New
+  security-tier reads (API_REFERENCE.md; an admin Bearer, `501` before
+  setup, `403` on the cookie alone): `GET /v1/admin/health/recent-problems`
+  on the core and `GET /api/health/recent-problems` on the web, which
+  merges both and says `core: "unreachable"` when the core doesn't answer.
+  Before the admin password is set the section isn't shown.
+- **What to know.** The lines live in memory only (200 per process, 500
+  characters each): a restart empties them, and nothing new is written to
+  disk. They are redacted the way the journal is (tokens, passwords and a
+  Bearer blanked; what people said shown as a word count unless the server
+  logs at DEBUG), but they still name rooms, plugins and what failed, so
+  read a copy before you post it.
+
+#### A QR code for the setup code
+
+- **What changed.** Where the setup code is shown (the core's terminal
+  banner and `--reset-admin` in a terminal, the Windows installer's last
+  page under **Set up from a phone**, Mac Setup's last page and its
+  **Show Setup Code...** (when the Mac has a home-network address), and the new
+  `python -m domovoi.setup_qr` the Linux installer now names), a QR code
+  is shown with it. A phone's camera opens the dashboard with the code
+  already in the claim form. The code rides in the address's `#` part
+  only (`http://<server>:6369/#setup-code=<code>`), which no request
+  carries, and the page clears it from the address bar at once.
+- **What to know.** No endpoint returns the code, and its 24-hour window
+  and single use are unchanged; the claim still posts it to
+  `POST /api/auth/setup` as typing does. A phone app that opens
+  dashboard links itself needs to pass the `#setup-code=` fragment through
+  unchanged (and never move it into a path or query) for the form to fill
+  in.
+
+#### Play: games and cards for the household, built in
+
+- **What changed.** Domovoi now ships two Coders Farm plugins (MIT) the
+  way it ships Radio: **Games** 0.1.12, the dashboard's **Play** page
+  (device-only player profiles, a lobby, rooms with a join code), and
+  **Cards** 0.2.3 (Countdown, Go Fish and Spades, played on that page).
+  A new server registers both on first boot, switched on. Either can be
+  disabled or uninstalled on the Plugins page; an uninstall is remembered
+  across restarts and updates, and **reinstall** on its row brings the
+  bundled copy back.
+- **Installed from a zip before?** At the first boot of this version, a
+  Games or Cards installed from its release zip (or from GitHub) switches
+  to the bundled copy when the bundled version is the same or newer. Its
+  tables, profiles, saved by-mail games and on/off state carry over; only
+  migrations newer than the installed ones run. The Plugins page then
+  shows the bundled version with the **bundled** badge, and the log says
+  "plugin games: using the bundled 0.1.12 (was installed from a zip,
+  0.1.5)". The old zip's files move to
+  `~/.domovoi/plugins/.previous/<slug>-<version>` and can be deleted. A
+  zip that is newer than the bundled copy stays as it is, and one you
+  uninstalled stays uninstalled.
+- **What to know.** Playing with a friend house (Play Online) stays off
+  until an admin turns on "Apps with this friend" for that friend and
+  allows Games for them, on the Friend Houses page. Bundled plugins
+  update with Domovoi, so the Plugins page no longer offers a zip or
+  GitHub upgrade for these two. Nothing to do; no core migration.
+
+### Friend Houses
+
+#### Friend Houses: the friend code is 6 digits
 
 - **What changed.** When two houses become friends, both now show a
   **6-digit** code (it was 4), which makes a swapped friend file far
@@ -2009,7 +1361,261 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   V075 lets the stored code be 4 or 6 digits. SECURITY_PRIVACY.md,
   "Pairing versions, and no way back to 4 digits".
 
-## 1.5.0 (unreleased) — Plugin update checks on the Plugins page
+#### Friend Houses: apps with friends
+
+- **What changed.** Plugins with the `friend_houses` permission can now
+  receive mail from the same plugin in a friend's house ("apps with
+  friends"). An admin turns **"Apps with this friend"** on per friend and
+  allows each such plugin for that friend; a plugin installed later starts
+  allowed for nobody until an admin confirms it. Turning it on is
+  announced like a new friend. Mail is stored before it is acknowledged,
+  decoded only in that friend's own decode-only container, and handed to
+  the plugin with every piece of text marked as a friend's. A friend whose
+  mail keeps failing for one plugin is paused for that plugin only (an
+  hour, doubling to a day) and the admin is told why, including when a
+  mail made Domovoi restart; other friends carry on. Plugin mail also
+  gets a per-friend budget of 16 MiB an hour. New admin routes:
+  `GET`/`PUT /v1/admin/friend-houses/friends/{id}/apps`,
+  `PUT …/apps/{slug}` and `POST …/apps/{slug}/resume` (security tier at
+  both hops, and their `/api/friend-houses/...` mirrors on the dashboard).
+- **What to know.** Migration V084 adds the tables. Turning apps off with
+  a friend, revoking an app, disabling or uninstalling the plugin, or
+  removing or blocking the friend deletes that app's waiting mail with the
+  friend; going dark keeps it until it expires (3 days at most). Disabling
+  a plugin now waits for an install or upgrade in progress. Sending and the
+  dashboard's apps section are in the entry above. The listener's image is
+  rebuilt once after the upgrade (its code changed).
+
+#### Friend Houses: apps with friends, sending and the page
+
+- **What changed.** Plugins can now send as well as receive: SDK 1.19's
+  `friends()` lists the friends a plugin may mail (by the plugin's own id
+  for each), `send_mail` queues mail for one, and the new `send_image`
+  sends a picture, which the friend's house opens only in that friend's
+  decode-only container and hands its plugin as a PNG Domovoi wrote itself
+  (at most 768 pixels a side, no metadata). `on_friends_changed` handlers
+  run when the list may have changed. The Friend Houses page has
+  **Apps with this friend** in each friend's row and a notices card in
+  "Friends and connections" (paused mail with **Resume now**, apps waiting
+  to be allowed, Docker problems); an admin's Home lists the same notices.
+  New route: `GET /v1/admin/friend-houses/apps/notices` and its dashboard
+  mirror (security tier).
+- **What to know.** Migration V085 adds the mail kind (data or image). A
+  plugin holding the `friend_houses` permission has every reply of its
+  voice handlers filtered before a room says it (wake phrases and the
+  assistant's name removed, at most 400 characters), and the chat history
+  and conversation log keep "[text from a friend house]" unless the plugin
+  gives its own history line; its plain `sdk.speech` lines get the same
+  cap. `friends()`, `send_mail` and `send_image` refuse a request that came
+  in on a route anyone on the network can call (an `@open_endpoint`, or a
+  GET that is neither `@device_endpoint` nor behind `admin_required`).
+  `friends()` is empty while Friend Houses is off or dark. Plugin ids for
+  friends are keyed by their own derived key now, so an id a 1.5.0
+  development build handed out before this change is different; nothing
+  stores them on the server.
+
+#### Friend Houses: plugin mail on the wire
+
+- **What changed.** Friend Houses learned the wire for plugin mail ("apps
+  with friends"): a plugin mail envelope kind, a `CAPS` frame in which a
+  house tells a friend its protocol number and which of its apps that
+  friend may mail (sent only to friends an admin turned "Apps with this
+  friend" on for; never plugin versions), and a `MESSAGE_NACK` frame that
+  refuses one plugin mail with a reason and a wait. The listener sorts
+  plugin mail from people's messages before spending any budget and gives
+  it budgets of its own (2,400 an hour per friend and app, 3,600 per friend,
+  7,200 and 64 MiB per house); people's 60 messages an hour per friend now
+  count text and list changes only. The listener's friend list carries
+  each friend's allowed apps (`"apps"` in `friends.json`).
+- **What to know.** Plugin mail never reaches the house inbox; what is
+  accepted is described under "apps with friends" above. Houses before 1.5.0 are
+  unaffected: people's messages, lists and presence work as before in a
+  mixed pair, an older house is never sent the new frames on a connection
+  that carries people's messages, and one that closes on `CAPS` is
+  recorded as older, not offline. The listener's image is rebuilt once
+  after the upgrade (its code changed).
+
+#### Friend Houses: pictures fit an image mail
+
+- **What changed.** `send_image` now writes every picture as Domovoi's own
+  compact PNG before it is queued (exact palette for 256 colours or fewer,
+  PNG filtering, maximum compression): a plugin's own drawing and a
+  friend's picture passed on to another friend alike. A picture that still
+  doesn't fit the 16,384-byte image mail loses colours, then size (768,
+  512, 384, 256, 192, 128 px on the long side); one that doesn't fit even
+  at 128 px is refused with `TooLarge`. Pictures a plugin receives are
+  written the same way, losslessly, at their own size. A typical drawing
+  (a few colours on a plain background) goes at the full 768 px; a photo
+  arrives smaller, around 256 px.
+- **What to know.** Nothing changes on the receiving side or in the wire
+  format: it is still a plain PNG, opened only in the friend's decode-only
+  container. A plugin's own JPEG or WebP now leaves as a PNG, without its
+  metadata.
+
+### Plugins
+
+#### Plugin SDK numbers after 1.4.1's
+
+- **What changed.** Domovoi 1.4.1 shipped SDK 1.14.0 ("needs AI": the
+  household's AI switch for plugins). The 1.5.0 additions move up one:
+  home cards 1.15, `playback.player_route` 1.16, `playback.relay_url` 1.17,
+  `core.voice_history_deleted` 1.18, `sdk.friend_houses` 1.19. The SDK is
+  **1.19.0**. A plugin asking for one of these asks for its new number
+  (the bundled radio plugin now declares `domovoi_api = ">=1.17,<2.0"`).
+- **On a house where AI is off** a plugin's `needs_ai` handlers and `[ai]`
+  routes stay off in 1.5.0, as in 1.4.1.
+- **"Can you update yourself?"** on a house set up from an offline kit is
+  answered by the house: it updates from a newer kit (Settings → System →
+  About & updates → Update from an offline kit), by an admin.
+
+#### Any plugin can play a remote URL through the core (SDK 1.17)
+
+- **What changed.** The relay that plays internet radio in a room is now
+  the core's, for any plugin: `sdk.playback.relay_url(room_id, url,
+  kind="file"|"radio")` returns a URL on the core (`GET
+  /v1/player-relay/<token>`) to hand a room's player instead of the
+  remote URL. `kind="file"` serves byte ranges, so a player can seek in
+  and resume a file; `kind="radio"` is the one-connection stream with ICY
+  titles. The radio plugin (1.5.4, needs SDK 1.17) uses it and no longer
+  has its own `/v1/plugins/radio/player-relay/<token>` route.
+- **What to know.** A plugin from outside this repo that hands a room's
+  player a remote URL should use it: feature-test
+  `getattr(sdk.playback, "relay_url", None)` and fall back to the direct
+  play on older cores (PLUGIN_DEVELOPMENT.md §4.5).
+
+#### Plugins forget people too (SDK 1.18)
+
+- **What changed.** When someone says "forget me", an admin deletes a
+  person on People, or an admin deletes all voice history, plugins are
+  now told: the core emits `core.voice_history_deleted` with
+  `{person_id}` (`None` for all of it) once the deletion has committed.
+  A delete made on the dashboard while the core is down is announced
+  when the core is back. Plugins can also read "Keep voice history" as
+  `sdk.core_config.voice_history_keep`. Security review M8: a plugin
+  could keep a lookup history that "forget me" never reached.
+- **What to know.** A plugin that stores anything tied to a person must
+  delete it on this event and keep nothing longer than
+  `voice_history_keep` (PLUGIN_DEVELOPMENT.md §4.21). The daily trim
+  sends no event. Migration V079 adds the small `voice_history_forgets`
+  table the core announces from.
+
+#### Plugins: SDK 1.19 for apps with friends
+
+- **What changed.** The plugin SDK is 1.18. A plugin with the
+  `friend_houses` permission gets `sdk.friend_houses` (its friends, sending
+  and receiving mail with the same plugin in friend houses), `FriendText`
+  for words a friend supplied (never kept in the chat history; filtered of
+  wake phrases before a room says them) and its own id for each friend.
+  The install screen now says what a `friend_houses` plugin does with
+  friend houses, and flags one that also has routes anyone on the network
+  can call; the core logs a warning when it loads one.
+- **What to know.** Receiving, sending and the Friend Houses page's "Apps
+  with this friend" are in the entries above. A plugin that asks for
+  `domovoi_api = ">=1.19"` won't load on an older core.
+
+#### "Still looking…" during a slow search (SDK 1.20)
+
+- **What changed.** Plugin SDK **1.20.0** adds `sdk.speech.interim(ctx,
+  text)`: a plugin's handler can say one short line in the room ("Still
+  looking…") while it keeps working, the way the core says "One moment."
+  while a model is slow. Once per turn, voice turns only, and never in
+  the turn's first 3 seconds (`sdk.speech.INTERIM_AFTER_SEC`): an earlier
+  call returns `False`. "Play <song>" that the library doesn't have and a
+  streaming provider is searching for says "Still looking…" when the
+  search takes more than 3 seconds; the song still plays.
+- **What to know.** Typed chat shows nothing for these lines. The
+  `response_start` frame of such a line carries the handler that said it
+  as `matched_handler` (the core's own line says `interim`).
+
+#### A plugin's own audio stays out of the music library (SDK 1.21)
+
+- **What changed.** Plugin SDK **1.21.0** adds
+  `sdk.playback.relay_file(room_id, path)`: a room's music player plays a
+  file from the plugin's own data folder, read from disk by the core
+  through the same relay that plays remote files. A plugin that makes or
+  keeps audio of its own, such as sleep sounds or a bedtime story, no
+  longer has to put it in the music folder, where it showed up in the
+  Music page and in searches.
+- **What to know.** Only files inside the asking plugin's data folder can
+  be played this way, only by the room that asked, and only audio types
+  (ogg, opus, mp3, flac, wav, m4a, aac). Plugins update separately: the
+  Sleep plugin moves its sounds out of the music folder in its own
+  release.
+
+#### Uninstalling a plugin can stop its server (SDK 1.22)
+
+- **What changed.** Uninstalling a plugin that runs its own server in
+  Docker (a media or game server, an offline library) used to leave that
+  server running: Domovoi never asked the plugin to clean up, and the
+  uninstall dialog didn't say so. Plugin SDK **1.22.0** adds an uninstall
+  hook, `ctx.on_uninstall(cb)`, run with `"keep"` or `"purge"` before the
+  plugin's files and (on purge) its database schema go, whether the plugin
+  is enabled or disabled at the time. A plugin that uses it declares
+  `[uninstall] hook = true` in its manifest and can add a `keep` and a
+  `purge` line, which the Plugins page's uninstall dialog shows: what
+  happens to its server and data for each choice.
+- **What to know (admins).** If a plugin's cleanup fails or takes longer
+  than its budget (180 seconds for a plugin that runs containers, 60 for
+  any other), the plugin is still uninstalled, and the dialog says
+  "<plugin>'s cleanup failed: <reason>; its server may still be running"
+  (the uninstall answer adds `warning`). For a plugin that declares
+  containers but has no hook, the dialog now says uninstalling leaves them
+  running. For a disabled plugin the dialog says uninstalling runs its
+  cleanup code, and offers **Remove without running its code** (an enabled
+  one offers **Remove without running its cleanup**; the request's
+  `cleanup: "skip"`). A disabled plugin whose code never ran on this
+  server (installed or upgraded while disabled) gets no cleanup: Domovoi
+  never runs a plugin's code for the first time at an uninstall. Migration
+  **V091** adds `plugins.ran_version`, the version whose code last loaded,
+  set for every plugin loaded at the time. A plugin whose code failed to load is not run again: the
+  dialog says its cleanup was skipped. While an upgraded plugin waits for
+  a restart, its uninstall is refused until Domovoi restarts. A plugin
+  without the hook uninstalls exactly as before; the
+  Jellyfin, RomM and Kiwix plugins stop their servers on uninstall once
+  their own releases add the hook.
+- **What to know (plugin authors).** The hook and `[uninstall] hook = true`
+  go together: either one without the other fails the load. `keep` and
+  `purge` lines without the hook are a manifest error, since nothing of the
+  plugin runs on uninstall to make them true. Lines are plain text, one
+  line, 240 characters at most. For a disabled plugin the core imports it
+  and runs `register()` in cleanup-only mode (`ctx.cleanup_only` is True:
+  nothing it registers is started, mounted or offered); see
+  docs/PLUGIN_DEVELOPMENT.md, §4.23.
+
+#### Plugins: decode-only containers
+
+- **What changed.** A plugin can declare an `[isolated]` decoder: a
+  function in its own `domovoi_isolated_<slug>` package that runs outside
+  the core, in containers the core builds from the plugin's decoder files
+  on its own pinned Debian base, one per friend (no network, read-only, no
+  mounts, no capabilities, a fixed unprivileged user, memory, process, CPU
+  and file caps), talking over stdin and stdout only. The core checks every
+  answer (size, depth, value counts, string and key lengths, characters,
+  numbers), re-serializes it and checks it against the schema the plugin
+  registered. A plugin with the new `friend_houses` permission must declare
+  one (its install is refused otherwise); the Friend Houses features for
+  plugins come with SDK 1.19. Images never come out of a container as
+  files: the container answers raw pixels (PNG, JPEG or WebP in, at most 4
+  megapixels, first frame, at most 768 pixels a side), and the core writes
+  the PNG itself.
+- **What to know.** The containers are named `domovoi-plugin-dec-<slug>-<n>`
+  (`n` 0 to 3); the container guard watches them, expects exactly the image
+  the core built, and reports any other container under that prefix. A
+  container starts for a friend's first item and stops after 2 minutes
+  idle; at most 8 run at once (128 MB each). A friend whose items keep
+  crashing a decoder is paused for that plugin for an hour, and the item
+  is dropped after two crashes; other friends carry on. The image is built
+  (with Docker, downloading Debian packages) the first time it is needed,
+  and only when the internet answer isn't "never" and, for a
+  `friend_houses` plugin, Friend Houses is on and a friend has "Apps with
+  this friend" on; again after an upgrade or when 30 days old; it is
+  removed with the plugin. The build is capped at 1 GB of memory and a low
+  CPU weight, which needs Docker's classic builder (`DOCKER_BUILDKIT=0`,
+  still in Docker 29; BuildKit ignores the caps): on a Docker without it
+  the image isn't built and the plugin's decoder reports why. Without
+  Docker nothing is decoded. Plugins without the table are unchanged.
+
+#### Plugin update checks on the Plugins page
 
 - **What changed.** A plugin installed from GitHub is checked once a day
   for a newer `vX.Y.Z` release on its repo; the Plugins page shows
@@ -2030,7 +1636,217 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   reserved plugin slug. INTERNET.md, and PLUGIN_DEVELOPMENT.md,
   "Publishing so updates are found".
 
-## 1.5.0 (unreleased) — Install Domovoi on a Mac with no internet, from an offline kit
+### The server, updates and the offline kit
+
+#### Update notices: Domovoi says when a new release is out
+
+- **What changed.** Domovoi looks for a new **signed release** by itself,
+  once a day and a couple of minutes after it starts, and Home says
+  "Domovoi 1.5.0 is available" to every paired phone and browser and to
+  the admin (an admin gets **Update**, which opens Settings → System →
+  About & updates and runs that card's own update; everyone else reads
+  "An admin can install it."). About & updates shows the release's three
+  **Highlights**, has a **Check for updates by itself** box, and on a
+  house following `main` says how many changes it is past the latest
+  release instead of "main channel: not a signed release (expected)" and
+  "latest release: X". Commits on `main` never make a notice. Nothing is
+  ever installed by itself.
+- **What to know.** The automatic check is **on by default, but only when
+  the house's internet answer is Yes**: a house answered Yes starts
+  looking at its first 1.5.0 start, then once a day against GitHub (a
+  `git fetch`, and for a new release two small signed files from the
+  GitHub release), with no admin action; Sometimes, No, not answered and
+  the offline kit never look by themselves. An admin turns it off by
+  unticking **Check for updates by itself** in Settings → System → About &
+  updates (`update_auto_check` / `UPDATE_AUTO_CHECK`);
+  that also drops a notice the automatic check found. **Check for
+  updates** now also checks the release's signature and returns the new
+  `updates` key, which `GET /v1/admin/version` and `GET /api/config/version`
+  carry too; new route `GET /v1/updates/notice` and its dashboard mirror
+  `GET /api/updates/notice` (device tier: paired phones and browsers and
+  the admin, never an unpaired guest). No migration: the state is the
+  `household_settings` row `update_check`. Release notes now carry three
+  **Highlights** (`docs/release/v<version>.md` and the dated section here),
+  which the release script checks from 1.5.0 on.
+
+#### Stable installs signed releases only; main is the development channel
+
+- **What changed.** On the `stable` channel, **Check for updates** and
+  **Update Domovoi** take only a commit a signed Domovoi release names:
+  the release's `DomovoiSetup.manifest.json`, signed with Domovoi's release
+  key, must name the very commit `stable` points at. The core checks it
+  before the pull moves anything, and root's update verifier checks it
+  again before anything of the commit runs (security review round 7,
+  R7-SUPPLY-3). Otherwise nothing changes and the card says "This update
+  isn't signed, so Domovoi won't install it." A server on `stable` at code
+  no signed release holds yet stays as it is and is offered "wait for the
+  next signed release" or **Turn on development updates**; it is never
+  moved back. The channel choice in Settings → Updates is now one switch,
+  **Development channel (unsigned)**, off by default, with the warning
+  "Development updates aren't signed. Use them only if you test Domovoi for
+  Coders Farm." On, the server follows `main` and updates unsigned, as
+  before. A release's highlights come from its signed commit; only on the
+  development channel, when that file has none, from `main`, labelled as
+  unsigned (R7-SUPPLY2-6).
+- **What to know.** A house already following `main` keeps following it
+  (the switch reads as on) and sees once: "Your house follows development
+  updates, which aren't signed. You can switch to signed releases in
+  Settings → Updates." Its updates don't change. The first update of a
+  `stable` house to 1.5.0 is checked by the verifier it already has; every
+  update after that by the new one. The check answers a new
+  `signed_update` field (`{required, ok, message}`), the version read
+  `signed_updates_required` and `dev_channel_notice`, and a refused pull
+  `unsigned: true` (or `stays: true` for code off the release line). New:
+  `POST /api/config/version/dev-notice/dismiss`. A release that moves
+  `stable` must carry its signed manifest: `finish_release.py` stops one
+  without it before anything is published. The rule fails closed: only a
+  checkout that follows exactly `origin/main` updates unsigned (any other
+  branch, or a channel that can't be told, takes signed releases only), on
+  stable an update never moves back past the applied commit, turning
+  development updates off while a pulled update waits for its restart says
+  "restart first", and the update unit's verifier is replaced only after a
+  healthy update, never by one that aborts or rolls back. `provision.sh`
+  runs the same gate on every re-run of an installed house. The kit update leaves the kit's signed
+  manifest for the verifier the same way. Root's git no longer runs in the
+  service account's checkout at all (R7-OPS-1): `provision.sh` verifies
+  HEAD only in root's mirror, and `install-update-unit.sh` runs its
+  signature and branch checks in the verifier's mirror, isolated from any
+  config, or as the service account when that mirror doesn't hold HEAD
+  yet.
+- **No fallback to main.** If the repository has no `stable` branch, an
+  install that asks for `stable` (the default, and the Windows and Mac
+  Setup's) now stops with a plain message, and nothing is installed from
+  `main` instead. `install.sh --channel main` and `provision.sh --ref main`
+  still install `main`, on purpose. A hand-made install (`git clone`, then
+  `provision.sh`) checks no release signature; `install.sh` and the Setup
+  do. A house on `main` is protected by TLS to GitHub only.
+- **Smaller fixes.** `provision.sh` now installs `openssh-client`: root's
+  check needs `ssh-keygen`, and without it a refused update now says
+  "ssh-keygen is missing on this server" instead of calling the release
+  unsigned. A pull or kit update that fails no longer replaces the signed
+  release waiting for its restart (the manifest is handed to root only
+  after the move worked). "Restart first" now compares with the commit the
+  update service last applied, so a house that pulled `main` and then
+  rebooted can't switch to `stable` into a state where every restart is
+  refused.
+
+#### Reinstall without losing your rooms
+
+- **What changed.** Rooms trust one server by its identity, and a reinstall
+  used to make a new one, so every room then refused the house. Now:
+  - **Uninstalling keeps your data by default**, the identity included.
+    Linux has an uninstaller, `sudo bash /opt/domovoi/scripts/linux/uninstall.sh`
+    (keep data, or `--remove-everything`, which asks you to type it); the
+    Windows uninstaller asks first, and keeping moves the data to an
+    administrators-only `C:\ProgramData\Domovoi-kept-<time>` that the next
+    Setup offers to use. Installing again brings everything back and the
+    rooms reconnect by themselves.
+  - **House identity backup**: Settings → System → About & updates →
+    **Download house identity backup** (admins, with the password typed
+    again). Give it to a new install, `install.sh --restore-identity FILE`,
+    Windows Setup's **Restore the house identity from a backup file** or
+    Mac Setup's **Restore from a Backup...**, and the rooms trust it. The
+    file is checked before it is used. Mac Setup's **Remove everything**
+    now warns that the rooms will need setting up again, and says where
+    to download the backup first.
+  - **A room whose server changed says so**: a teal light (not the
+    "no server" orange) and "My Domovoi server has changed… please set me
+    up again", once, then at most every 12 hours, and whenever you say the
+    wake word. It still refuses the new server: set it up again, or restore
+    the identity. New: `POST /v1/admin/server-identity/backup` and
+    `/api/config/server-identity/backup`, the canned line
+    `server_changed.mp3`, the satellite LED state `server_changed`.
+- **What to know.** The backup file is the server's private key: anyone
+  with it can pass for your house to your rooms, so keep it like a
+  password. A restore never replaces a different identity already on the
+  server. Rooms re-pinning over the network was rejected on purpose.
+  LINUX_HOST.md and WINDOWS_HOST.md ("…without losing your rooms"),
+  SECURITY_PRIVACY.md ("Keeping the house identity across a reinstall").
+
+#### A server can make an offline kit
+
+- **Plugins can add a card to Home (SDK 1.15).** A plugin declares
+  `[[web.home_cards]]` in its manifest and registers the component from its
+  panel bundle; Home shows it quietly (a card with nothing to show, or that
+  fails, leaves no trace). Nothing changes for a house with no such plugin.
+  See docs/PLUGIN_DEVELOPMENT.md.
+
+- **What changed.** Settings → System → **Offline kit** (admins): the
+  server writes a USB stick image with everything an install downloads
+  (the installers, Domovoi's source, the Ubuntu and Docker packages, the
+  Python packages, the database images, Ollama and the AI models, the
+  speech models, the wake words, the phone app, WSL and Ubuntu for
+  Windows, the Mac parts when ticked, what rooms need), for a house that
+  is never online. The household writes it with Raspberry Pi Imager, like
+  the room stick. Installing from the stick arrives with the installers'
+  part of 1.5.0; docs/OFFLINE_KIT.md says what works so far.
+- **What to know.** A kit is made only from a server on the stable
+  channel, at a release; a server behind the latest release is warned and
+  may go on. The server needs the `dosfstools` and `mtools` packages (the
+  next dashboard update or Restart installs them on a server set up
+  before 1.5.0, from Ubuntu's archive, and puts the core's account in the
+  `ollama` group so it copies the models this server has instead of
+  downloading them again; on a server you set up yourself,
+  `sudo apt install dosfstools mtools`) and Docker's containerd image store (the default of the Docker that
+  provision.sh installs). A kit is about 12 GB for a PC with AI, pictures
+  and rooms (a 16 GB stick), about 3.3 GB without AI; the image is deleted
+  by itself after 3 days. On a Windows or Mac server, Domovoi's disk grows
+  by the image's size and doesn't shrink by itself: delete the kit once
+  the stick is written. Some files on a kit (the Domovoi wake word) may
+  only be shared for free: don't sell a stick.
+
+#### Install Domovoi on Linux with no internet, from an offline kit
+
+- **What changed.** A computer with Ubuntu 26.04 and no internet installs
+  Domovoi from an offline kit, a USB stick an online Domovoi server makes:
+  `sudo bash /media/alex/DOMOVOIKIT/linux/install.sh --kit`. Before it
+  runs anything from the stick it checks the stick's checksums, the
+  release signature on the kit's manifest (Domovoi's release key, as the
+  online install), the source at the signed commit, and every file with
+  the checker from that commit; the install then checks each file against
+  the same pins as online, and nothing reaches the internet.
+  `provision.sh --offline-kit DIR` is the step underneath.
+- **What to know.** Ubuntu 26.04 only; other Linux systems still install
+  with internet, and Windows and Mac follow. The internet question
+  defaults to "No" from a kit. Not on the kit: the search helper and the
+  wake-word trainer's GPU runtime (training uses the CPU until an update
+  with internet). A kit that doesn't fit (a newer Domovoi's, a Mac-only
+  one, one without AI models when AI is wanted, a damaged stick) is
+  refused in plain words before anything changes. LINUX_HOST.md,
+  "Installing without internet".
+- **Also.** provision.sh now installs `dosfstools` and `mtools` (the
+  server makes a kit's FAT32 image with them), and puts the service user
+  in the `ollama` group with the `ollama` account's home open to that
+  group (not to others), so the server can put the AI models it already
+  has on a kit instead of downloading them again. A box set up before
+  gets both when provision.sh runs again (Windows Setup's repair, or by
+  hand); the dashboard's update doesn't add them yet.
+
+#### Install Domovoi on Windows with no internet, from an offline kit
+
+- **What changed.** `DomovoiSetup.exe` installs from an offline kit: run
+  `release\DomovoiSetup.exe` on the stick and it says "Installing from the
+  offline kit. No internet needed." Setup on a PC with no internet also
+  offers **Use an offline kit...** to choose the stick's folder. Before it
+  changes anything, Setup checks the stick's checksums, the release
+  signature on the kit's manifest (the key Setup already pins for updates),
+  that the kit is the same release as the Setup (tag and commit), that the
+  parts are there, and the disk. It then takes WSL and Ubuntu's image from
+  the stick, each checked against Setup's pins, and DomovoiHost opens the
+  stick read-only inside Domovoi's Linux system for `provision.sh
+  --offline-kit`, which checks everything else as on Linux.
+- **What to know.** Use the Setup on the stick: another release's Setup
+  refuses the kit. Keep the stick plugged in until Setup finishes (it is
+  needed again after the restart for WSL too). The kit must be on the stick
+  or a folder on this PC every account can read, not a network folder. The
+  internet question starts at "No". Nothing on Windows reaches the internet
+  in kit mode: a download would be a fault, and Setup stops on it.
+  WINDOWS_HOST.md, "Installing without internet".
+- **Needs from the kit builder.** The kit has to carry `linux/provision.sh`
+  at the release commit (Setup checks it against its own pin); kits made
+  before that are refused with "missing Domovoi's install script".
+
+#### Install Domovoi on a Mac with no internet, from an offline kit
 
 - **What changed.** `DomovoiSetup-mac.pkg` installs from an offline kit
   made with "A Mac with an Apple chip" ticked: open
@@ -2063,7 +1879,39 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   machine): it needs no Ollama for Linux on the kit then, and finds the
   models in the Mac's Ollama instead of copying them.
 
-## 1.5.0 (unreleased) — Update a house with no internet from a newer offline kit
+#### Add rooms with no internet, from an offline kit
+
+- **What changed.** A kit made with **Rooms** ticked carries what a new
+  room installs, under `rooms/`: the Windows room Setup
+  (`DomovoiSatelliteSetup.exe`) with the Windows laptop's Python and
+  packages, a Linux computer's own Python and its packages (one wheel per
+  package for every `satellite/locks/pc-*.txt`), the Raspberry Pi card's
+  packages and every pinned openWakeWord model, and Debian's installer for
+  the room stick. Each is held to its pin in the release (`kit.json`
+  names it); the Pi's packages have none and are marked "from the house
+  that made this kit". The kit builder fetches what the server lacks
+  first, as "get the Windows files" and preparing a Pi's card would.
+  Installing from the kit puts them where the server serves them (in the
+  phone-app step, each checked again against this release's pins), so
+  Settings → Household → Rooms adds a Windows PC, a Linux computer and a
+  Raspberry Pi with no internet, under internet access "No". New open
+  routes `GET /v1/satellite-linux/wheels/{lock}/` (pip's `--find-links`
+  page, offered only when every package of that lock is here) and
+  `GET /v1/satellite-linux/wheels/{lock}/{name}`; `install-pc.sh` uses
+  them when the server offers them, else PyPI, `--require-hashes` either
+  way.
+- **What to know.** The room stick for an old computer still needs
+  internet in that room: Debian installs over the network. A Linux
+  computer needs its own sound packages (PortAudio, mpg123, the ALSA
+  utilities), which most desktops already have. A server installed from a
+  kit made without Rooms says so where it used to say only "internet
+  access is off" (the add-a-room cards, the room stick, the Pi card),
+  with what brings them: a kit with Rooms ticked, or internet for a
+  while. Rooms now also brings the Windows runtime (about 96 MB), the
+  Linux Python (about 66 MB) and the Linux packages; the card's size is
+  an estimate until the server has looked those packages up once.
+
+#### Update a house with no internet from a newer offline kit
 
 - **What changed.** Settings → System → About & updates → **Update from an
   offline kit** (admins): plug the newer kit's stick into any computer and
@@ -2098,154 +1946,372 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
   `apply-update.sh` also takes `DOMOVOI_OFFLINE_SOURCE=<kit folder>` for an
   administrator's own run. OFFLINE_KIT.md, "Updating from a kit".
 
-## 1.5.0 (unreleased) — Add rooms with no internet, from an offline kit
+#### Offline kit: "AI chat" unticked still installs
 
-- **What changed.** A kit made with **Rooms** ticked carries what a new
-  room installs, under `rooms/`: the Windows room Setup
-  (`DomovoiSatelliteSetup.exe`) with the Windows laptop's Python and
-  packages, a Linux computer's own Python and its packages (one wheel per
-  package for every `satellite/locks/pc-*.txt`), the Raspberry Pi card's
-  packages and every pinned openWakeWord model, and Debian's installer for
-  the room stick. Each is held to its pin in the release (`kit.json`
-  names it); the Pi's packages have none and are marked "from the house
-  that made this kit". The kit builder fetches what the server lacks
-  first, as "get the Windows files" and preparing a Pi's card would.
-  Installing from the kit puts them where the server serves them (in the
-  phone-app step, each checked again against this release's pins), so
-  Settings → Household → Rooms adds a Windows PC, a Linux computer and a
-  Raspberry Pi with no internet, under internet access "No". New open
-  routes `GET /v1/satellite-linux/wheels/{lock}/` (pip's `--find-links`
-  page, offered only when every package of that lock is here) and
-  `GET /v1/satellite-linux/wheels/{lock}/{name}`; `install-pc.sh` uses
-  them when the server offers them, else PyPI, `--require-hashes` either
-  way.
-- **What to know.** The room stick for an old computer still needs
-  internet in that room: Debian installs over the network. A Linux
-  computer needs its own sound packages (PortAudio, mpg123, the ALSA
-  utilities), which most desktops already have. A server installed from a
-  kit made without Rooms says so where it used to say only "internet
-  access is off" (the add-a-room cards, the room stick, the Pi card),
-  with what brings them: a kit with Rooms ticked, or internet for a
-  while. Rooms now also brings the Windows runtime (about 96 MB), the
-  Linux Python (about 66 MB) and the Linux packages; the card's size is
-  an estimate until the server has looked those packages up once.
+- **What changed.** Every offline kit carries Domovoi's own Ollama (Ollama
+  for Linux on a PC kit, `mac/ollama-darwin.tgz` on a Mac kit), whatever
+  the **AI chat and questions** box says; the box now decides only whether
+  the AI models go on. Before, a kit made with it unticked had no Ollama
+  and every install from it was refused ("This kit is missing what every
+  install needs: Ollama"). `provision.sh --offline-kit` (and `install.sh
+  --kit`) installs from a kit without models with AI chat and questions
+  off (`AI_FEATURES=false`), without asking, Ollama installed and running
+  and nothing pulled; only an explicit `--ai-models` with such a kit is
+  refused. The card refuses a Mac kit when the release pins no Ollama for
+  macOS.
+- **What to know.** A PC kit without AI is about 1.4 GB bigger than
+  before (still an 8 GB stick). AI chat can be turned on later, with
+  internet, in Settings → Models. OFFLINE_KIT.md, "Making a kit".
 
-## 1.5.0 (unreleased) — Install Domovoi on Windows with no internet, from an offline kit
+#### Offline kits: everything checked against the signed release
 
-- **What changed.** `DomovoiSetup.exe` installs from an offline kit: run
-  `release\DomovoiSetup.exe` on the stick and it says "Installing from the
-  offline kit. No internet needed." Setup on a PC with no internet also
-  offers **Use an offline kit...** to choose the stick's folder. Before it
-  changes anything, Setup checks the stick's checksums, the release
-  signature on the kit's manifest (the key Setup already pins for updates),
-  that the kit is the same release as the Setup (tag and commit), that the
-  parts are there, and the disk. It then takes WSL and Ubuntu's image from
-  the stick, each checked against Setup's pins, and DomovoiHost opens the
-  stick read-only inside Domovoi's Linux system for `provision.sh
-  --offline-kit`, which checks everything else as on Linux.
-- **What to know.** Use the Setup on the stick: another release's Setup
-  refuses the kit. Keep the stick plugged in until Setup finishes (it is
-  needed again after the restart for WSL too). The kit must be on the stick
-  or a folder on this PC every account can read, not a network folder. The
-  internet question starts at "No". Nothing on Windows reaches the internet
-  in kit mode: a download would be a fault, and Setup stops on it.
-  WINDOWS_HOST.md, "Installing without internet".
-- **Needs from the kit builder.** The kit has to carry `linux/provision.sh`
-  at the release commit (Setup checks it against its own pin); kits made
-  before that are refused with "missing Domovoi's install script".
+- **What changed.**
+  - A server installed or updated from an offline kit places the Windows
+    room Setup only when the release's signed manifest names it
+    (`kit_files` in `DomovoiSetup.manifest.json` and the Mac's, checked
+    with Domovoi's release key and required to name the release the server
+    runs). The stick's own `SHA256SUMS` no longer vouches for it. A kit of
+    a release whose manifest doesn't name it has its Setup refused, with
+    why, in the log and where the dashboard would ask for internet.
+  - An update from a kit loads only the image archives the compose file
+    pins, each read first so it loads under its own name only, then held
+    to its digest; the music player image only from its own archive and
+    only under its own tag. Anything else under `images/` stays unloaded
+    and is named in the update's log.
+  - A Raspberry Pi card's wheels are pinned: online and from a kit, they
+    are exactly the files `satellite/locks/pc-cp313-aarch64.txt` and the
+    new `satellite/locks/pi-bootstrap.txt` (pip, setuptools, wheel) pin.
+    The XVF3800 tool from a kit is held to its pin. Raspberry Pi OS's
+    `.deb` packages and the mic-board overlays have no pin in a release,
+    so kits no longer carry them and a server refuses them from an older
+    kit: a card an offline server prepares installs them at its first
+    start, from the internet.
+  - Root checks the kit's signed release manifest itself, with the
+    release key it carries, before it uses anything from a kit: the update
+    unit (`apply-update.sh`, which no longer takes the core's upload and
+    `request` file on the service account's word) and `provision.sh
+    --offline-kit`, whoever started it. Both read every image archive
+    before loading it, so it loads under its own name only (the music
+    player's included, at install too).
+  - The update's apt source for the kit's Ubuntu packages holds every
+    suite and component folder name to the same rule as `install.sh` and
+    `provision.sh`, and tells apt never to take an unsigned index.
+  - Friend Houses' Tor and listener images run only when they are the
+    image this house built and recorded for the container guard; one that
+    arrived under the same tag another way is rebuilt, and the guard flags
+    a container running anything but the recorded image (it no longer
+    falls back to the tag name for these two).
+  - Preparing a Raspberry Pi card holds the cache to its pins as it copies
+    it onto the card: a wheel no lock allows, an XVF3800 tool or a
+    wake-word model that isn't its pin is left off, and the build says so.
+  - `install.sh --kit` checks the stick's release signature before it
+    installs a missing tool (git, usually) from the stick's Ubuntu
+    packages, when `ssh-keygen` is there to check with
+    ([LINUX_HOST.md](LINUX_HOST.md#installing-without-internet) says the
+    limit).
+  - The four "Update from an offline kit" routes (upload, file, apply,
+    cancel) are security tier at both hops, like **Update Domovoi**: `501`
+    before setup or after `--reset-admin`.
+- **What to know.** Release makers: `finish_release.py` writes
+  `kit_files` into both signed manifests by itself (`KIT_FILES`); a kit
+  made for 1.5.0 needs a 1.5.0 release that carries it.
 
-## 1.5.0 (unreleased) — Install Domovoi on Linux with no internet, from an offline kit
+#### One calm notice at the update for the music player image
 
-- **What changed.** A computer with Ubuntu 26.04 and no internet installs
-  Domovoi from an offline kit, a USB stick an online Domovoi server makes:
-  `sudo bash /media/alex/DOMOVOIKIT/linux/install.sh --kit`. Before it
-  runs anything from the stick it checks the stick's checksums, the
-  release signature on the kit's manifest (Domovoi's release key, as the
-  online install), the source at the signed commit, and every file with
-  the checker from that commit; the install then checks each file against
-  the same pins as online, and nothing reaches the internet.
-  `provision.sh --offline-kit DIR` is the step underneath.
-- **What to know.** Ubuntu 26.04 only; other Linux systems still install
-  with internet, and Windows and Mac follow. The internet question
-  defaults to "No" from a kit. Not on the kit: the search helper and the
-  wake-word trainer's GPU runtime (training uses the CPU until an update
-  with internet). A kit that doesn't fit (a newer Domovoi's, a Mac-only
-  one, one without AI models when AI is wanted, a damaged stick) is
-  refused in plain words before anything changes. LINUX_HOST.md,
-  "Installing without internet".
-- **Also.** provision.sh now installs `dosfstools` and `mtools` (the
-  server makes a kit's FAT32 image with them), and puts the service user
-  in the `ollama` group with the `ollama` account's home open to that
-  group (not to others), so the server can put the AI models it already
-  has on a kit instead of downloading them again. A box set up before
-  gets both when provision.sh runs again (Windows Setup's repair, or by
-  hand); the dashboard's update doesn't add them yet.
+- **What changed.** The first update into 1.5.0 rebuilds the music player
+  image under the update verifier installed before it, which didn't yet
+  copy `domovoi/Dockerfile.mpd`, so that one build reads the checkout. The
+  container guard used to open an amber "image to check" failure for it
+  on every house. Now, when the update unit's record names exactly that
+  image for the code the core runs, it is one calm notice at the update:
+  the Health line "Updated the music player for this version. Nothing to
+  do unless you changed its files yourself", nothing to acknowledge.
+- **What to know.** A rebuild from anywhere else (a rollback, the
+  installer without a verified copy, an unreadable record) and any image
+  no record names still get the amber incident or the tamper report, as
+  before ([CONTAINER_GUARD.md](CONTAINER_GUARD.md)). Once a verified build
+  has been recorded for the house, the calm line is closed for good: a
+  later update build that didn't read the verified copy is amber again.
+  A house that already has the amber incident from this update can
+  acknowledge it.
 
-## 1.5.0 (unreleased) — A server can make an offline kit
+#### The container guard reads more risky settings; new `allow` words
 
-- **Plugins can add a card to Home (SDK 1.15).** A plugin declares
-  `[[web.home_cards]]` in its manifest and registers the component from its
-  panel bundle; Home shows it quietly (a card with nothing to show, or that
-  fails, leaves no trace). Nothing changes for a house with no such plugin.
-  See docs/PLUGIN_DEVELOPMENT.md.
+- **What changed.** The container guard's settings check (T3) also reads
+  added capabilities outside Docker's default set, host devices,
+  seccomp/AppArmor/system paths `unconfined`, the host's IPC, UTS and user
+  namespaces, and bind mounts of `/etc`, `/proc`, `/sys`,
+  `/var/lib/docker` and the folders that hold the Docker socket (security
+  review round 7). In 1.5.0 these open an amber incident ("risky
+  settings"), never a freeze; the five settings it read before still
+  freeze. A music player image taken on from a record that doesn't say it
+  was built from root's verified copy (an offline kit's, a rollback's, an
+  older script's) opens an amber "image to check" until an admin
+  acknowledges it. A plugin container whose resolver reports an image from
+  another repository than its manifest declares is known but its image is
+  no longer checked.
+- **What to know — plugin authors.** A container that runs with one of
+  these settings on purpose declares it in its `[[containers]]` entry:
+  `allow = ["devices"]` (for example `/dev/dri` for hardware video
+  decoding), `"added_capabilities"`, `"unconfined"`, `"host_ipc"`,
+  `"host_uts"`, `"host_userns"`, `"system_mount"`, or `"docker_socket"`
+  for a bind of `/run` or `/var/run`, with a `permissions.warnings` entry
+  saying why (docs/PLUGIN_DEVELOPMENT.md). The amber incident names the
+  word. A later release will treat an undeclared one as tampering.
 
-- **What changed.** Settings → System → **Offline kit** (admins): the
-  server writes a USB stick image with everything an install downloads
-  (the installers, Domovoi's source, the Ubuntu and Docker packages, the
-  Python packages, the database images, Ollama and the AI models, the
-  speech models, the wake words, the phone app, WSL and Ubuntu for
-  Windows, the Mac parts when ticked, what rooms need), for a house that
-  is never online. The household writes it with Raspberry Pi Imager, like
-  the room stick. Installing from the stick arrives with the installers'
-  part of 1.5.0; docs/OFFLINE_KIT.md says what works so far.
-- **What to know.** A kit is made only from a server on the stable
-  channel, at a release; a server behind the latest release is warned and
-  may go on. The server needs the `dosfstools` and `mtools` packages (the
-  next dashboard update or Restart installs them on a server set up
-  before 1.5.0, from Ubuntu's archive, and puts the core's account in the
-  `ollama` group so it copies the models this server has instead of
-  downloading them again; on a server you set up yourself,
-  `sudo apt install dosfstools mtools`) and Docker's containerd image store (the default of the Docker that
-  provision.sh installs). A kit is about 12 GB for a PC with AI, pictures
-  and rooms (a 16 GB stick), about 3.3 GB without AI; the image is deleted
-  by itself after 3 days. On a Windows or Mac server, Domovoi's disk grows
-  by the image's size and doesn't shrink by itself: delete the kit once
-  the stick is written. Some files on a kit (the Domovoi wake word) may
-  only be shared for free: don't sell a stick.
+#### Windows: Setup's folder changes go through one handle; the media folder can't be renamed by other accounts
 
-## 1.5.0 (unreleased) — Admin on a phone for the rest of the day (server side)
+- **What changed.** Domovoi Setup's elevated helper (install, repair,
+  the Windows part of an update, and uninstall) no longer checks a folder
+  for links and then opens it again by name to change its access rules:
+  every folder it changes or makes is opened once, checked on that handle
+  (a real folder at the path asked for, no link on the way) and changed
+  through it, and folders are made relative to their parent's handle
+  (security review round 7, R7-HOSTKIT-1: another signed-in account could
+  swap `C:\Users\Public\Domovoi` for a junction mid-step and get the
+  household's Modify rule written onto `C:\Program Files\Domovoi` or
+  `C:\ProgramData\Domovoi`). Under ProgramData the check starts at
+  ProgramData's own real location, so an administrator's junction there
+  still works. A kept disk is taken back only from an administrators-only
+  folder, and moved relative to the held folders. The log copy (**Save
+  logs for support...**) makes only the last folder of its destination,
+  relative to a checked parent, and never in ProgramData or a folder named
+  like the kept data (R7-SUPPLY2-5). As an extra layer, a media folder
+  Setup made now has its own rules: every account may still add, change
+  and delete what is in it, but only administrators may rename or delete
+  the folder itself. Another account can still swap an empty folder for a
+  junction in place; the handle checks make Setup stop on it, not follow
+  it.
+- **What to know.** An installed PC gets this with the Windows part of
+  the next update (**Update Domovoi**, which runs the new Setup as a
+  silent repair) or by running the new `DomovoiSetup.exe`. That first
+  repair's media step changes a media folder an older Setup made: it drops
+  the rules the folder inherited from `C:\Users\Public` and gives it its
+  own; what is inside works as before. Until then the installed helper is
+  the old one. After an uninstall, a media folder that still has files in
+  it keeps those rules (only an administrator can rename or delete the
+  folder itself). Nothing else to do.
 
-- **What changed.** After signing in as admin with the password, a phone
-  may keep admin for the rest of the day behind its fingerprint or Face ID:
-  it asks the server for a **phone grant** (`POST /api/auth/phone-grant`,
-  only within 5 minutes of a password sign-in) and later swaps it for a
-  fresh admin sign-in (`POST /api/auth/phone-grant/exchange`). A grant is
-  bound to the phone's device id and ends 24 hours after it was issued,
-  whatever happens. Migration V074 adds the `admin_phone_grants` table.
-- **What to know.** Settings → Advanced lists the phones under "Admin on
-  phones", each with a revoke. Changing the admin password, or
-  `--reset-admin`, ends every grant. The phone apps use it from their next
-  release; until then the list stays empty.
+### Security
 
-## 1.5.0 (unreleased) — "Add milk, eggs and bread" asks which list; "tell me, how far …" is answered
+#### Security review round 7: the route tier
 
-- **What changed.** "Add milk, eggs and bread" with no list named asks
-  which list and keeps the items: "You have to-do and shopping. Which one
-  should I add milk, eggs, and bread to?", and "shopping" (or "the to-do
-  list", or "never mind") answers it. "Add milk to my list" keeps the item
-  the same way. An "add" that belongs to another feature (a song, the
-  queue, a timer, a time, "add it") is left to that feature. Before, such
-  a turn could reach the wrong feature and get a reply like "I don't know
-  how to add the library."
-- **What changed.** When the routing model picks an action a feature
-  doesn't have, the turn is answered as a question instead of by that
-  feature, so the house never says a broken "I don't know how to …"
-  sentence.
-- **What changed.** A question that opens with "tell me", "can you tell
-  me", "do you know" or "I was wondering" ("Tell me, how far away is
-  Saturn from Earth?") is answered like the bare question. Before, the
-  answer model sometimes took the opening as a request to do something and
-  said it couldn't.
+- **What changed.**
+  - The core's `GET /v1/admin/snapshot` (port 6370) needs the household
+    credential (a device read): it carries the Wi-Fi name, live calls,
+    what plays where and open support sessions. The dashboard's poll
+    loop already sends the household token; nothing else calls it.
+  - A prepared satellite card's setup details (`GET
+    /api/satellites/media/jobs/{id}/credentials`) and its zip (`…/download`)
+    need the admin's sign-in in that tab (Bearer), never the dashboard
+    cookie alone (`403`); the dashboard asks for the admin sign-in when
+    a reloaded tab has none. The tray's and the Mac menu-bar card
+    helpers are unchanged (their one-time pass and admin sign-in still work).
+  - A person's news topics, a topic's feeds, a person's stories and
+    briefing, and the audiobook "save to device" download are household
+    reads (`401` without the household token, an admin or the cookie).
+    The book's zip is streamed (nothing on disk) and leaves out a chapter
+    that links out of the audiobooks folder. The voice opt-out list
+    (`GET /api/denylist`) is a household read too, and a phone's opt-out
+    note says "phone", never the phone's device id. The acquisitions
+    (downloads) list is a household read at both hops (`GET
+    /api/acquisitions`, the core's `GET /v1/acquisitions`); Home shows
+    its queue to a paired browser or an admin only.
+  - The open plugin lists show each plugin's source repo, its error text,
+    what its workers say and its update answers (repo, release notes)
+    to an admin only; anyone else sees "the plugin failed to load" and
+    no notes. `purge-preview` is an admin read.
+  - "Not this person" on a face confirmed for a named person takes an
+    admin or that person's own long-claimed phone or browser.
+  - A guest's add-by-URL needs the dashboard's header, never attaches to
+    a playlist and logs a fixed line.
+  - Settings refuse a value holding any line separator (U+2028, U+2029,
+    U+0085 and the other C1 controls), and `.env` is read back on `\n` only.
+  - `/v1/health` answers `db unreachable` without the driver's text; disk
+    errors answer in words ("the disk is full"), never with a server path.
+  - The failed-login ceiling no longer locks everyone out: a paired
+    browser (the dashboard's sign-in now sends its household token, or a
+    live admin cookie) counts against its own ceiling (30 a window), which
+    other hosts' failures never fill, and networks (an IPv6 /64, an IPv4
+    address) that never failed share a small reserve. Wrong admin passwords are logged (the address, never
+    the password). `/v1/alive` no longer carries the core's pid.
+- **What to know.** Nothing to do; no migration. A script that read the
+  core's snapshot without a credential now gets `401`.
+
+#### Security: pairing proof v2, chat reads, music-mix claim key
+
+- **What changed.** Three items of the 2026-11-22 security review (L9,
+  L39, L40). The approval exchange a room device runs with a server it
+  found by itself also binds its pairing token (`/v1/health` now says
+  `pairing_proof: 2`); a 1.5.0 core still approves 1.4.0 devices, and a
+  1.5.0 device still runs the old exchange with a 1.4.0 core. Chat reads
+  (`GET /api/chat/threads/{id}/messages`, `GET /api/chat/drafts/{id}`)
+  no longer return the device id of each message or draft version: each
+  row says `mine` instead, for the id in the caller's own `X-Device-Id`
+  header. Changing a person's own music-mix sliders from their phone or
+  browser now needs that device's claim key (`X-Domovoi-Claim-Key`), as
+  clearing their listening history does.
+- **What to know.** A phone app that does not yet send `X-Device-Id` on
+  those chat reads shows no "this phone" / "edited by you" marks until it
+  does. A phone app that does not yet send its claim key on the music-mix
+  change is refused with `claim_key_required` (an admin can still make
+  the change); the web dashboard sends it already. A browser or phone
+  that said "this is me" before claims had keys says it again once.
+
+#### Security: the player relay, plugin update sources, offline kit packages
+
+- **What changed.** Items of the 2026-11-23 security review on 1.5.0
+  code. The core's player relay asks a station for uncompressed audio and
+  refuses any compressed answer, reading raw bytes in small chunks (H2);
+  a station has 15 seconds to start answering, a stalled stream ends
+  after 30 seconds, and a stop ends a stalled stream at once (M4). A
+  relay link presented by any address but the room's player's, or with a
+  forwarding header, is refused without ending the room's stream, and
+  the access log no longer holds it, nor do the open now-playing and
+  queue reads or the play history (L23, L24); a relay is made only for
+  a room with a music player, after the outbound check (L25). No raw
+  internet address stays in a room's music queue: anything that adds one
+  is refused or goes through the relay, and each room's queue is checked
+  at core start, at every start of its player and when a group hands its
+  queue to another room, an internet entry being moved onto the relay or
+  removed; a queued station renews its relay link when it plays again,
+  so it resumes after a restart (L20). Plugins installed from GitHub are
+  pinned to their repository when the install is confirmed, and an
+  update from the same address is held to that pin whichever download it
+  uses (M6). Plugin
+  update checks pin each plugin's GitHub repository by its numeric ids:
+  a repository that moved, changed owner or was re-registered under the
+  same name reads "the repository moved or changed owner" and offers no
+  update, and the update's download is refused (M6). The update trust
+  screen lists a changed publisher and any new permission; a check
+  answer is dropped when the plugin was reinstalled from another repo
+  (L36), and one unreadable answer no longer stops the other plugins'
+  checks (L37). Installing from an offline kit stops when a package
+  folder on the stick is a link or has a name apt doesn't use, and apt
+  runs with unsigned sources refused (M12); the kit checker names
+  links and unlisted folders, and Windows Setup refuses such a stick
+  before it uses anything on it, naming what it found (links and
+  junctions, entries kit.json doesn't account for, an odd package
+  folder name; only the system's own files, and its own folders at a
+  drive's top, are let be); Whisper's files come off a stick only by
+  name (L39). Windows Setup deletes its copy of the house identity
+  backup once the restore is recorded (L42).
+- **What to know.** The first update check after upgrading pins each
+  plugin's repository as it is then, in the database (migration V081);
+  pins a 1.5.0 test build kept in `~/.domovoi/plugin_repo_pins.json` are
+  imported once and the file renamed `.imported`. A station queued before
+  the upgrade is kept when the room's play history names it, else it is
+  removed from the queue at the first start: play it again by name.
+  A plugin whose repository really moved shows "the repository moved or
+  changed owner": reinstall it from the new address to pin that one. A
+  plugin card on Home runs as part of the dashboard, like plugin pages:
+  "household-tier data only" is a rule for plugin authors, not a control
+  (L38, now said in PLUGIN_DEVELOPMENT.md).
+
+#### Security: photos, faces and room screens
+
+- **What changed.** Findings of the 2026-11-23 security review on the photo
+  and video work (H1, H4, M9, M10, M11 and the media lows).
+- **Room screens.** The open status snapshot now says only which rooms
+  show photo results (`{room: results id}`); what was said, captions,
+  names, dates and paths come from the device-read
+  `GET /v1/admin/room-media/{room_id}`. A room screen's thumbnail token
+  works only while its results are on the screen, is answered `no-store`
+  and is blanked in the log.
+- **Nightly face re-group** runs in a short-lived child process at low
+  priority whose maths library is held to one thread (set before numpy
+  loads, so no helper package is needed), a blocked neighbour search, at
+  most 20,000 faces a night, pausing for voice; the night is marked done
+  before it starts.
+- **Forget my face.** A phone's claim must be older than the person's
+  oldest confirmed face (else admin); moving someone's face to another
+  person, and naming, merging, splitting or confirming in a hidden group,
+  are admin. Admins can list and undo forgotten faces
+  (`GET` / `DELETE /api/faces/denylist`). Forgetting a face, and faces
+  off, strip chat replies' person results; deleting a person un-names
+  their faces.
+- **Missing is not deleted.** A file the hourly look doesn't see is marked
+  missing (V080) and deleted only after three complete looks and a day
+  (two weeks for a mass loss). An empty mount point, an unreadable folder
+  or the file cap never deletes analysis, face confirmations or names. A
+  file only touched keeps its results; a move across libraries is matched.
+- **Smaller.** The face stage skips photos over 80 MiB and HEIC/HEIF/TIFF;
+  library reads run in a worker thread; only regular files are
+  catalogued; library videos keep to a container and codec allow-list;
+  a video's faces pass and transcript have their own time budget; a cloud
+  or off-network vision model skips library work; "Rescan" is admin; an
+  unrecognized voice gets the same refusal for any household name; an
+  edge-of-calendar EXIF date or a non-UTF-8 file name no longer fails.
+- SECURITY_PRIVACY.md ("Photos and videos", "Faces and people", "The room
+  display"), API_REFERENCE.md, PHOTOS_AND_VIDEOS.md.
+
+#### Fixes from the code scan
+
+- **What changed.** GitHub's code scanning (CodeQL) flagged these; each
+  is fixed with a test, and nothing a household does changes.
+  - The text patterns that clean up speech and list names take time in
+    proportion to the text, however it's written.
+  - The download routes for room sounds, satellite code and wake-word
+    models serve only files inside their own folders, checked before a
+    file is opened.
+  - The places and face-model statuses say why a download failed in
+    fixed, plain words ("the size didn't match", "the checksum didn't
+    match", "the server answered 503"); the full error goes to the log.
+  - `GET /v1/admin/hardware` (the Models page's hardware and speech
+    status) needs a household credential once the server is set up: the
+    household token, an admin sign-in or the dashboard's cookie.
+  - A failed save of the speech-recognition setting
+    (`POST /v1/admin/stt-engine`) answers "Couldn't save the speech
+    settings." and logs the error itself.
+- **What to know.** Nothing to do; no migration. A script that reads
+  `/v1/admin/hardware` without the household token gets `401` after
+  setup. A script that matched the old status text ("HTTP 503",
+  "checksum mismatch: …") in `fetch_error` needs the new wording.
+
+#### OpenSSF Best Practices: the passing badge
+
+- **What changed.** The project holds the OpenSSF Best Practices passing
+  badge, and the README shows it next to the OpenSSF Scorecard badge.
+- **What to know.** Nothing to do; nothing in Domovoi itself changed.
+
+### Android and iPhone
+
+#### Chat from away in the phone apps
+
+- **What changed.** The Android and iPhone apps chat with the house from
+  away, over the house's away onion ("Chat from away", above): offered at
+  home right after pairing and when someone claims the phone, and in
+  Settings → Chat & AI → Chat. Tor is Arti, built into each app from the
+  repository's new `native/domovoi-tor` crate, and runs only while Chat is
+  open away from home. Both apps' chat also gains a failed send marked
+  under its message ("Not sent. Tap to retry"), the house's "AI is off"
+  notice at the top of a chat, and Yes / No buttons under a reply that
+  asks and waits (`stats.yes_no` and `stats.expect_followup` both true);
+  away, a "May I look this up online?" card says lookups work at home
+  instead of offering its buttons, and "getting ready" counts down the
+  house's `seconds_left`. Phone-side only: nothing on the server changed.
+- **What to know.** The app builds now download the Tor library: Gradle
+  fetches `libdomovoi_tor.so` for each ABI and SwiftPM the
+  `DomovoiTor.xcframework` zip from the domovoi-models release
+  `domovoi-tor-arti-0.48.0`, and each stops on any SHA-256 other than the
+  one the repository records (`android/native/domovoi-tor/SHA256SUMS`,
+  `ios/Vendor/domovoi-tor/Package.swift`). An offline Android build takes a
+  local build of the crate instead (`-Pdomovoi.tor.fromSource`, after
+  `native/domovoi-tor/build-android.sh`), as F-Droid does. LICENSES.md
+  lists Arti, the crates inside it and Bouncy Castle; INTERNET.md lists
+  the phones' Tor connection. The apps ship separately.
+
+#### Phones: room media and update notices
+
+- **Room media on the phones.** A phone in room mode shows what the room
+  is playing on its screen, the same as other room displays (Android and
+  iPhone).
+- **Update notices on the phones.** Home on the Android and iPhone apps
+  says when a new signed Domovoi release is available, worded the same as
+  the dashboard. For now every phone gets the household row ("An admin
+  can install it."); the update itself is started from the dashboard.
+- **Photos sent to a phone** arrive under the chat's own title, no
+  longer prefixed with "Help: ".
 
 ## 2026-11-24 — 1.4.1
 
