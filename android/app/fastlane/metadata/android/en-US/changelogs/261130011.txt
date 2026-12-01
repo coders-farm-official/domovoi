@@ -1,0 +1,10 @@
+Domovoi 1.5.0
+
+- Chat with your house when you are away, over its own Tor connection
+- Listen along to a room's music on your phone, at home
+- Admin on this phone for the rest of the day, behind your fingerprint
+- Private chats, and "Who's using this phone?"
+- A room's satellites in the room, and "Play on…" in every player
+- Home says when a new Domovoi release is out
+- Yes and No buttons when the house asks you something
+- Security fixes and library updates

@@ -12,27 +12,15 @@ or as a [feature request](https://github.com/coders-farm-official/domovoi/issues
 
 ## Now
 
-Being worked on: the next release, 1.5.0. Its changes will be listed
-under "1.5.0 (unreleased)" in the [release notes](RELEASE_NOTES.md) as
-they reach `main`.
+Being worked on: the next release. Its changes will be listed as
+"(unreleased)" in the [release notes](RELEASE_NOTES.md) as they reach
+`main`. What the latest release brought is in the README's
+[Status and roadmap](../README.md#status-and-roadmap).
 
-Built for 1.5.0 so far:
-
-- **Chat with the house from away,** from the phone app, with a signed
-  setup.
-- **Listen along:** a phone plays what a room is playing.
-- **Satellites inside their room,** several to a room; see
-  [rooms and their satellites](SPARE_DEVICE_SATELLITES.md#rooms-and-their-satellites).
-- **Games and cards built in,** on the dashboard's Play page.
-- **Photos and videos,** set up the first time you open them.
-- **The offline kit:** a server with internet copies what an install
-  needs to a USB drive, for a Linux, Windows or Mac install that never
-  goes online, and for adding rooms and updating later.
-- **Typed house commands** in chat, and questions you can hear are
-  questions.
-- **Who's using this phone or browser,** and a person's own devices
-  approving a second one.
-- **The round 7 security fixes.**
+- **Listen along from Home's room cards,** not only from Music.
+- **"Remember to …" offers a reminder,** instead of only remembering it.
+- **Fixes from testing the latest release** in real houses, rooms and
+  phones.
 
 ## Next
 
