@@ -71,7 +71,7 @@ struct RoomsSettingsTabView: View {
             Button(RoomAdminWords.saveConfirmButton) { save() }
             Button(RoomAdminWords.cancel, role: .cancel) {}
         } message: {
-            Text(RoomAdminWords.saveConfirm(room.roomID))
+            Text(RoomAdminWords.saveConfirm(model.displayName(room.roomID)))
         }
     }
 

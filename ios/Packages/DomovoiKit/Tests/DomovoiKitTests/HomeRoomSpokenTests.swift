@@ -57,6 +57,11 @@ final class HomeRoomSpokenTests: XCTestCase {
             spokenRoom(kitchen, stale: false, elapsedSec: 99, nowMs: 0, timerLeftSec: nil),
             "kitchen, playing, Harvest Moon · Neil Young, 1:39 / 5:02"
         )
+        // With the house's name for it (#110), the name is what is read.
+        XCTAssertEqual(
+            spokenRoom(kitchen, stale: false, elapsedSec: 99, nowMs: 0, timerLeftSec: nil, name: "Kitchen"),
+            "Kitchen, playing, Harvest Moon · Neil Young, 1:39 / 5:02"
+        )
     }
 
     /// The stub house's study: offline, last seen three hours ago.

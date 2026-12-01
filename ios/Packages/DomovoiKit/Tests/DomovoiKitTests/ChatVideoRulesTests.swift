@@ -44,6 +44,22 @@ final class ChatVideoRulesTests: XCTestCase {
         XCTAssertFalse(ChatVideoRules.offered(nil), "a models read that never answered offers nothing")
     }
 
+    /// No vision model reported: no video control, even when `video` says
+    /// available (1.5.0, as Android).
+    func testAVideoNeedsAVisionModelTheHouseReports() throws {
+        let video = #""video":{"available":true,"max_seconds":180,"max_mb":2048}"#
+        XCTAssertFalse(ChatVideoRules.offered(try models("{\"vision_installed\":false,\(video)}")),
+                       "the house said its vision model isn't installed")
+        XCTAssertFalse(ChatVideoRules.offered(try models("{\"installed\":[\"qwen3:8b\"],\(video)}")),
+                       "no vision model named")
+        XCTAssertFalse(ChatVideoRules.offered(try models("{\(video)}")), "nothing said: no")
+        XCTAssertFalse(ChatVideoRules.offered(try models(
+            "{\"installed\":[\"qwen3:8b\"],\"vision_model\":\"llava:7b\",\(video)}")), "named, not installed")
+        XCTAssertTrue(ChatVideoRules.offered(try models(
+            "{\"installed\":[\"llava:latest\"],\"vision_model\":\"llava\",\(video)}")), "named and installed")
+        XCTAssertTrue(ChatVideoRules.offered(try models("{\"vision_installed\":true,\(video)}")))
+    }
+
     /// A `video` object this app cannot read is a house that did not say
     /// yes — and it must not cost the rest of the models answer.
     func testAnUnreadableVideoKeyIsNoAndKeepsTheRest() throws {
