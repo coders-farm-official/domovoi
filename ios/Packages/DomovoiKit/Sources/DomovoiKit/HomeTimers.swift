@@ -181,14 +181,16 @@ public func timerNoun(_ timer: HomeTimer, shared: Bool) -> String {
 
 /// The room part of a timer row and of a `done ·` line: the room, or the
 /// literal `no room` (`HomeSections.kt:430`, `:541`).
-public func timerRoomLabel(_ roomID: String?) -> String {
+/// `names`: the rooms' display names by id (#110): "Kitchen", never the id
+/// when the house names it.
+public func timerRoomLabel(_ roomID: String?, names: [String: String] = [:]) -> String {
     guard let roomID, !roomID.isEmpty else { return HomeTimerStrings.noRoom }
-    return roomID
+    return names[roomID] ?? roomID
 }
 
 /// `done · kitchen` (`HomeSections.kt:430`). **U+00B7.**
-public func doneLineTitle(_ roomID: String?) -> String {
-    HomeTimerStrings.done + HomeTimerStrings.middot + timerRoomLabel(roomID)
+public func doneLineTitle(_ roomID: String?, names: [String: String] = [:]) -> String {
+    HomeTimerStrings.done + HomeTimerStrings.middot + timerRoomLabel(roomID, names: names)
 }
 
 // MARK: - the fire ledger

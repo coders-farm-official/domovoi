@@ -274,6 +274,10 @@ public final class RoomsModel {
 
     public func houseRoom(_ roomID: String) -> HouseRoom? { houseRooms.data?.room(roomID) }
 
+    /// A room's display name (``roomDisplayName(_:rooms:)``): "Kitchen", the
+    /// id only before the rooms read knows it.
+    public func displayName(_ roomID: String) -> String { roomDisplayName(roomID, rooms: houseRoomList) }
+
     /// What a card opens.
     public func target(of card: RoomsCard) -> RoomsLinkTarget {
         roomsCardTarget(card, rooms: houseRoomList ?? [])

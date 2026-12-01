@@ -260,9 +260,11 @@ return { before, after: !!h.find({ type: 'aside' }), replaced: w.__replaced };
 const w = h.global('window'); h.render(); await w.__settle(h, 8);
 const cards = h.findAll((e) => w.__cls(e).includes('sat-card'));
 const wraps = h.findAll((e) => w.__cls(e).includes('sat-card-wrap')).map((e) => e.props['data-health'] || null);
-await h.click((e) => w.__cls(e).includes('sat-card') && w.__deep(e).includes('kitchen')); await w.__settle(h);
+// The card reads the room's name, "Kitchen", not its id (owner, 2026-11-30).
+const named = cards.map((c) => w.__deep(c)).filter((t) => t.includes('Kitchen')).length;
+await h.click((e) => w.__cls(e).includes('sat-card') && w.__deep(e).includes('Kitchen')); await w.__settle(h);
 const aside = h.find({ type: 'aside' });
-return { cards: cards.length, wraps, aside: aside ? aside.props['aria-label'] : null,
+return { cards: cards.length, named, wraps, aside: aside ? aside.props['aria-label'] : null,
          tab: !!h.find((e) => w.__cls(e).includes('sat-device-view')) };
 """),
 }
@@ -338,6 +340,7 @@ def test_the_rooms_page_folds_a_second_devices_row_into_its_room(driven):
     assert r["cards"] == 3
     assert r["wraps"] == ["warn", "deaf", None]   # kitchen, den, garage (in no room)
     assert r["aside"] == "Kitchen room" and r["tab"] is False
+    assert r["named"] == 1
 
 
 # ─── the icons ────────────────────────────────────────────────────────────

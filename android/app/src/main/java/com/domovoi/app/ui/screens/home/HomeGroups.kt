@@ -36,7 +36,12 @@ internal data class GroupChoice(
 )
 
 /** The share menu for [r], among [rooms], with the household's named [groups]. */
-internal fun homeGroupChoices(r: HomeRoom, rooms: List<HomeRoom>, groups: List<MusicGroup>): List<GroupChoice> {
+internal fun homeGroupChoices(
+    r: HomeRoom,
+    rooms: List<HomeRoom>,
+    groups: List<MusicGroup>,
+    nameOf: (String) -> String = { it },
+): List<GroupChoice> {
     val room = r.room_id
     val g = r.now_playing?.group
     val inMine = (g?.rooms ?: listOf(room)).toSet()
@@ -69,7 +74,7 @@ internal fun homeGroupChoices(r: HomeRoom, rooms: List<HomeRoom>, groups: List<M
         others.filter { it.room_id !in inMine }.forEach { o ->
             out += GroupChoice(
                 key = "share:${o.room_id}", kind = GroupChoiceKind.ShareRoom,
-                label = "play in ${o.room_id} too",
+                label = "play in ${nameOf(o.room_id)} too",
                 path = MusicGroupsApi.SHARED,
                 body = buildJsonObject {
                     put("host_room", room)
@@ -82,7 +87,7 @@ internal fun homeGroupChoices(r: HomeRoom, rooms: List<HomeRoom>, groups: List<M
     others.filter { it.room_id !in inMine && roomSong(it) != null }.forEach { o ->
         out += GroupChoice(
             key = "join:${o.room_id}", kind = GroupChoiceKind.Join,
-            label = "join ${o.room_id}", hint = "hear what plays in ${o.room_id}",
+            label = "join ${nameOf(o.room_id)}", hint = "hear what plays in ${nameOf(o.room_id)}",
             path = MusicGroupsApi.JOIN,
             body = buildJsonObject { put("room_id", room); put("host_room", o.room_id) },
             touched = listOf(room),

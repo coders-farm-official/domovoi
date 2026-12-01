@@ -1788,13 +1788,14 @@ people. The user guide is [PHOTOS_AND_VIDEOS.md](PHOTOS_AND_VIDEOS.md).
 
 ## 1.5.0 (unreleased) — Several satellites in one room, managed from Settings → Rooms
 
-- **What changed.** Settings → Rooms now lists each room with the
-  satellites in it. Open a room to rename a satellite, move it to another
+- **What changed.** Settings → Rooms shows each room as one card (with
+  "2 satellites" when it has several); clicking it opens the room's
+  satellites. Open a room to rename a satellite, move it to another
   room or a new one, or rename, add or delete a room. Approving a new
   satellite asks "Which room is it in?" (the room it asked for is
   pre-selected). Rooms that share a name are offered for a merge.
 - **What to know.** These controls are for a signed-in admin; everyone
-  else sees the list. Nothing merges on its own: the merge happens only
+  else sees the rooms. Nothing merges on its own: the merge happens only
   when an admin presses **Merge into one** and confirms. Moving a
   satellite keeps its history with the old room, forgets the voices it
   learned there (enrolled voices stay) and clears its speaker tuning. A

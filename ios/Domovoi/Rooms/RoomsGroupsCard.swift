@@ -33,6 +33,9 @@ struct RoomsGroupsCard: View {
 
     /// The house's room ids, unique and sorted.
     let roomIDs: [String]
+    /// Their display names (#110): what a person reads; the ids stay the
+    /// values sent.
+    var roomNames: [String: String] = [:]
 
     @State private var editing: GroupFormTarget?
     @State private var name = ""
@@ -99,7 +102,7 @@ struct RoomsGroupsCard: View {
                 Text(group.name)
                     .font(.subheadline.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
-                Text(group.rooms.joined(separator: ", "))
+                Text(group.rooms.map { roomNames[$0] ?? $0 }.joined(separator: ", "))
                     .font(.footnote)
                     .foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -209,7 +212,7 @@ struct RoomsGroupsCard: View {
             HStack(spacing: 8) {
                 Image(systemName: on ? "checkmark.square.fill" : "square")
                     .accessibilityHidden(true)
-                Text(room)
+                Text(roomNames[room] ?? room)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -219,7 +222,7 @@ struct RoomsGroupsCard: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.brandInk)
-        .accessibilityLabel(room)
+        .accessibilityLabel(roomNames[room] ?? room)
         .accessibilityAddTraits(on ? .isSelected : [])
         // A fixed handle for UI tests: the roster's own cards carry the
         // room's id in their labels too.

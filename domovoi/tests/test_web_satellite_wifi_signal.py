@@ -31,6 +31,8 @@ const card = h.find((e) => w.__cls(e).includes('sat-card'));
 const cardText = w.__deep(card);
 const signalEl = h.find((e) => e.props && typeof e.props.title === 'string' && e.props.title.startsWith('signal '));
 await h.click((e) => w.__cls(e).includes('sat-card')); await w.__settle(h, 8);
+// A card opens on the Satellites tab (2026-11-30); the Overview is a tab away.
+await h.click({ type: 'button', title: 'Overview' }); await w.__settle(h, 8);
 const overviewTab = h.text().join(' | ');
 // The Health section (wi-fi included) lives in the satellite's own
 // Settings: the room drawer's Satellites tab, that satellite (1.5.0).

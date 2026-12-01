@@ -128,7 +128,7 @@ fun SatelliteDetail(
                     .verticalScroll(rememberScrollState()),
             ) {
                 when (shown) {
-                    SatTab.Overview -> row?.let { SatOverviewTab(it, sats, onRefresh) }
+                    SatTab.Overview -> row?.let { SatOverviewTab(it, sats, onRefresh, roomName = shownRoom?.title) }
                     SatTab.Satellites -> RoomSatellitesTab(shownRoom, orphan, sats, openSat, { openSat = it }, onRefresh)
                     SatTab.Sessions -> SatSessionsTab(roomId)
                     SatTab.Conversations -> SatConversationsTab(roomId)
@@ -191,7 +191,7 @@ private fun CardHeader(room: RoomInfo?, row: Satellite?, roomId: String, onClose
             )
         }
         if (row != null) {
-            Pill(row.status ?: "offline", if (online) Tone.Brand else Tone.Idle, live = online)
+            Pill(row.status ?: "offline", onlinePillTone(online), live = online)
             // The room's queue, one tap from the room (batch 2 §2).
             RoomQueueButton(row.room_id, onQueue)
         }

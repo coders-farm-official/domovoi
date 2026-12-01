@@ -4637,6 +4637,9 @@
        "text": "online or offline;"
       },
       {
+       "text": "on the dashboard, how many satellites it has when there are several (**2 satellites**);"
+      },
+      {
        "text": "what's playing;"
       },
       {
@@ -4659,7 +4662,7 @@
     },
     {
      "type": "p",
-     "text": "Open a room for its tabs. They are the icons along the top: **Overview** (the \"i\"), **Satellites** (the tower), **Sessions**, **Conversations**, **Recently played**, **Notes**, **Timers**, and **Settings** (the gear: the room's quiet hours and command recordings). **Satellites** lists every satellite in the room with its name, how it is doing and its version; open one for its own **Controls** (volume, wake words, **Restart satellite**, **Upgrade satellite**, **Reset pairing**), **Settings** (its Health, microphone, light ring and the rest), **Logs** and, when it offers them, **Diagnostics**. **Upgrade all** upgrades every satellite in the room that needs it, one after another. A satellite that isn't in a room yet opens on its own.",
+     "text": "Click a room's card (or Tab to it and press Enter) to open the room on its **Satellites** tab. A room with no satellites yet, or whose satellites haven't connected, has a small card of its own that opens the same way. An admin's **Add a room**, and the offers to link or merge rooms, sit above the cards. The room's tabs are the icons along the top: **Overview** (the \"i\"), **Satellites** (the tower), **Sessions**, **Conversations**, **Recently played**, **Notes**, **Timers**, and **Settings** (the gear: the room's quiet hours and command recordings). **Satellites** lists every satellite in the room with its name, how it is doing and its version; open one for its own **Controls** (volume, wake words, **Restart satellite**, **Upgrade satellite**, **Reset pairing**), **Settings** (its Health, microphone, light ring and the rest), **Logs** and, when it offers them, **Diagnostics**. **Upgrade all** upgrades every satellite in the room that needs it, one after another. A satellite that isn't in a room yet opens on its own.",
      "only": "dashboard"
     },
     {

@@ -207,12 +207,28 @@ internal data class VideoResults(
 
 /**
  * Whether the paperclip offers a video: a home-server chat, the household's
- * AI features on, and the server saying it can watch one. Anything else
- * (a phone chat, AI off, no ffmpeg, an older server with no `video` key, the
- * models not read yet) offers nothing: a control that can't work isn't shown.
+ * AI features on, the server saying it can watch one, and a vision model the
+ * house reports installed ([visionReported]: a video is understood through
+ * its frames). Anything else (a phone chat, AI off, no ffmpeg, no vision
+ * model, an older server with no `video` key, the models not read yet)
+ * offers nothing: a control that can't work isn't shown.
  */
 internal fun videoOffered(info: ChatModelsInfo?, place: ChatPlaceKind, aiOn: Boolean): Boolean =
-    place == ChatPlaceKind.Server && aiOn && info?.video?.available == true
+    place == ChatPlaceKind.Server && aiOn && info?.video?.available == true && visionReported(info)
+
+/**
+ * Whether the house reports a vision model it can use: `vision_installed`
+ * true, or, from a server too old to say, its vision model among those
+ * installed. Unknown is no (1.5.0 testing: Video was offered on a house with
+ * no vision model).
+ */
+internal fun visionReported(info: ChatModelsInfo?): Boolean {
+    if (info == null) return false
+    info.vision_installed?.let { return it }
+    val model = info.vision_model?.trim().orEmpty()
+    if (model.isEmpty()) return false
+    return info.installed.isNotEmpty() && !visionMissing(info)
+}
 
 /** `2:05` for 125 s (`1:02:05` past an hour), as the server writes it. */
 internal fun videoClock(seconds: Double?): String {

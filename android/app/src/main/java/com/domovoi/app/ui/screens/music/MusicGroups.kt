@@ -155,9 +155,9 @@ internal val GROUP_EVENTS = setOf("music.now_playing.changed")
 
 /** The chip on a room in a group (home.jsx HomeGroupChipText): the group's
  *  name, or the rooms it plays with. Null outside a group. */
-internal fun groupChipText(room: String, g: NowPlayingGroup?): String? {
+internal fun groupChipText(room: String, g: NowPlayingGroup?, nameOf: (String) -> String = { it }): String? {
     if (g == null) return null
-    val others = g.rooms.filter { it != room }
+    val others = g.rooms.filter { it != room }.map(nameOf)
     val with = if (others.isNotEmpty()) "with ${others.joinToString(", ")}" else ""
     val name = g.name?.takeIf { it.isNotEmpty() }
     return when {
@@ -186,9 +186,9 @@ internal fun queueGroupLine(room: String, g: NowPlayingGroup?): String? {
  * Anywhere else it is [plain] ("stop garage" on Home, "stop" on Music).
  * "leave the group" is the stop for this room alone; there is no other.
  */
-internal fun groupStopLabel(g: NowPlayingGroup?, plain: String): String {
+internal fun groupStopLabel(g: NowPlayingGroup?, plain: String, nameOf: (String) -> String = { it }): String {
     if (g == null || g.rooms.size < 2) return plain
-    return "stop ${g.name?.takeIf { it.isNotEmpty() } ?: "the group"}: ${g.rooms.joinToString(", ")}"
+    return "stop ${g.name?.takeIf { it.isNotEmpty() } ?: "the group"}: ${g.rooms.joinToString(", ") { nameOf(it) }}"
 }
 
 /** The mini player's close while casting to a room of a group: it stops

@@ -349,7 +349,7 @@ struct HomeRoomsView: View {
                 }
                 .foregroundStyle(Color.brandInk)
                 .disabled(busy(room.roomID))
-                .accessibilityLabel(GroupStrings.menuLabel(room.roomID))
+                .accessibilityLabel(GroupStrings.menuLabel(roomDisplayName(room.roomID, rooms: houseRooms)))
             }
         }
     }
@@ -375,7 +375,7 @@ struct HomeRoomsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     ToneDot(tone: dotTone(room), live: room.online && !stale)
-                    Text(room.roomID)
+                    Text(roomDisplayName(room.roomID, rooms: houseRooms))
                         .font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
@@ -409,7 +409,8 @@ struct HomeRoomsView: View {
                 stale: stale,
                 elapsedSec: roomElapsedSec(room, stale: stale, sinceReadSec: sinceReadSec),
                 nowMs: nowMs,
-                timerLeftSec: timerLeft[room.roomID]
+                timerLeftSec: timerLeft[room.roomID],
+                name: roomDisplayName(room.roomID, rooms: houseRooms)
             )
         )
     }

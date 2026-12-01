@@ -8,8 +8,8 @@ the real JSX (jsx_interact_harness.js):
   phone." (owner answer Q6), and nothing when it can;
 * "Rooms that can hear this one": linked rooms listed, an admin adds and
   removes them (removal through askConfirm), a household member only reads;
-* the Rooms page's link suggestion: "Link them" links, "Keep them separate"
-  dismisses (both admin only);
+* the Rooms page's link suggestion (RoomTools, above the room cards):
+  "Link them" links, "Keep them separate" dismisses (both admin only);
 * "Add a satellite to the Kitchen": the drawer's button, and the spare
   device card asking for a code with `in_room`.
 """
@@ -114,10 +114,10 @@ SCENARIOS = {
       await h.settle();
       return { fired: h.fnCalls };
     """),
-    "offer": {"files": FILES, "component": "RoomsCard",
+    "offer": {"files": FILES, "component": "RoomTools",
               "props": {"rooms": ROOMS, "merge": [], "admin": True,
                         "links": [{"rooms": ["den", "kitchen"], "count": 3}]},
-              "fnProps": ["onOpenRoom", "fire", "refresh"],
+              "fnProps": ["fire", "refresh"],
               "api": {"POST /api/rooms/den/links": {}, "POST /api/rooms/den/links/kitchen/dismiss": {}},
               "script": """
       h.render(); await h.settle();
@@ -128,10 +128,10 @@ SCENARIOS = {
       await h.settle();
       return { texts, calls: """ + MUTATIONS + """ };
     """},
-    "offer_household": {"files": FILES, "component": "RoomsCard",
+    "offer_household": {"files": FILES, "component": "RoomTools",
                         "props": {"rooms": ROOMS, "merge": [], "admin": False,
                                   "links": [{"rooms": ["den", "kitchen"], "count": 3}]},
-                        "fnProps": ["onOpenRoom", "fire", "refresh"], "api": {}, "script": READ},
+                        "fnProps": ["fire", "refresh"], "api": {}, "script": READ},
     "spare_in_room": {"files": FILES, "component": "SpareDeviceCard",
                       "props": {"target": {"room_id": "kitchen", "name": "Kitchen", "at": 1}},
                       "fnProps": ["fire"],

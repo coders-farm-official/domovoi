@@ -293,11 +293,20 @@ const RoomWakeWords = ({ s, fire, refresh }) => {
   );
 };
 
+/* "2 satellites" for a room with more than one; nothing for one or none. */
+const roomSatCountText = (room) => {
+  const n = room && Array.isArray(room.satellites) ? room.satellites.length : 0;
+  return n > 1 ? `${n} satellites` : '';
+};
+
 /* One room's card. `room` (GET /api/rooms) adds the room's satellites as
  * small icons, bottom right above the "active now" line, each a link to
  * the room drawer on that satellite, and the room's health as a thin
  * accent with its words (components.jsx SatelliteHealthIcons). The icons
- * sit beside the card's button, not in it: a link can't live in a button. */
+ * sit beside the card's button, not in it: a link can't live in a button.
+ * The card is the room's way in: a real button (Enter and Space open it,
+ * a focus ring shows), opening the room drawer on its Satellites tab. A
+ * room with several satellites says how many beside its name. */
 const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
   const online = s.status === 'online' && !coreDown;
   const np = s.now_playing;
@@ -314,10 +323,11 @@ const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
   const wText = wifiLinkText(s.wifi);
 
   const icons = room && !coreDown ? <SatelliteHealthIcons room={room} className="sat-card-sats"/> : null;
+  const count = roomSatCountText(room);
   return (
     <div className="sat-card-wrap" data-health={room && room.health && !coreDown ? room.health.state : undefined}
          data-icons={icons ? 'yes' : undefined}>
-    <button onClick={() => onOpen(s)}
+    <button type="button" onClick={() => onOpen(s)}
             className="sat-card"
             data-online={online}
             style={{ font: 'inherit', textAlign: 'left', cursor: 'pointer',
@@ -331,8 +341,9 @@ const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
         <StatusDot tone={online ? 'ok' : 'idle'} live={online}/>
         <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em', flex: 1, minWidth: 0,
                       color: online ? 'var(--fg)' : 'var(--fg-muted)' }}>
-          {room && room.room_id !== s.room_id ? room.name : s.room_id}
+          {roomCardName(s, room)}
         </div>
+        {count && <span className="sat-card-count">{count}</span>}
         {satBoardLabel(s) && (
           <span className="sat-board-badge" title={`board: ${s.board}`}>
             <Icon name={s.board === 'android_room' ? 'smartphone' : 'laptop'} size={12}/> {satBoardLabel(s)}
@@ -355,7 +366,9 @@ const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
           </Pill>
         )}
         <span title={coreDown ? 'the server’s core isn’t answering, so no room can connect' : undefined}>
-          <Pill tone={online ? 'live' : coreDown ? 'warn' : 'idle'} live={online}>
+          {/* Online is the healthy state: green, like the dot beside the
+            * name and "active now" (amber 'live' read like a warning). */}
+          <Pill tone={online ? 'ok' : coreDown ? 'warn' : 'idle'} live={online}>
             {online ? 'online' : coreDown ? 'can’t connect' : s.status === 'waiting' ? 'waiting' : 'offline'}
           </Pill>
         </span>
@@ -410,6 +423,42 @@ const SatCard = ({ s, room = null, onOpen, tick, coreDown = false }) => {
       </div>
     </button>
     {icons}
+    </div>
+  );
+};
+
+/* A room of GET /api/rooms that no card above draws: an empty room (added
+ * with "Add a room", or emptied by a move) or one whose satellites haven't
+ * connected yet, so no GET /api/satellites row. It was a line of the old
+ * "rooms and their satellites" list; now a small card of its own that
+ * opens the same drawer (its Satellites tab: "no satellites here yet",
+ * Add a satellite, Delete this room for an admin). */
+const RoomOnlyCard = ({ room, onOpen, coreDown = false }) => {
+  const n = (room.satellites || []).length;
+  const name = roomCardName({ room_id: room.room_id }, room);
+  const live = !coreDown && (room.satellites || []).some((x) => x.connected);
+  const icons = coreDown ? null : <SatelliteHealthIcons room={room} className="sat-card-sats"/>;
+  return (
+    <div className="sat-card-wrap room-only-card" data-health={room.health && !coreDown ? room.health.state : undefined}>
+      <button type="button" onClick={() => onOpen(room)} className="sat-card" data-online={live}
+              aria-label={`${name}: ${n === 0 ? 'no satellites yet' : n === 1 ? '1 satellite' : `${n} satellites`}`}
+              style={{ font: 'inherit', textAlign: 'left', cursor: 'pointer', background: 'var(--card)',
+                       border: '1px solid var(--border)', borderRadius: 'var(--r-md)',
+                       boxShadow: 'var(--inner-highlight)', padding: 0, overflow: 'hidden' }}>
+        <div style={{ padding: '14px 16px 10px', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <StatusDot tone={live ? 'ok' : 'idle'} live={live}/>
+          <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em', flex: 1, minWidth: 0,
+                        color: live ? 'var(--fg)' : 'var(--fg-muted)' }}>{name}</div>
+          {roomSatCountText(room) && <span className="sat-card-count">{roomSatCountText(room)}</span>}
+          <Pill tone={live ? 'ok' : 'idle'} live={live}>
+            {live ? 'online' : n === 0 ? 'no satellites' : 'waiting'}
+          </Pill>
+        </div>
+        <div style={{ padding: n ? '0 16px 40px' : '0 16px 14px', fontSize: 12, color: 'var(--fg-faint)' }}>
+          {n === 0 ? 'nothing set up here yet' : 'its satellites haven’t connected yet'}
+        </div>
+      </button>
+      {n > 0 && icons}
     </div>
   );
 };
@@ -4796,10 +4845,13 @@ const satFromRow = (row) => ({
   health: null, last_seen_at: satLastSeen(row),
 });
 
-const RoomDrawer = ({ room, row = null, rooms = [], sats = [], admin, focus = null, onClose,
-                      onAddSatellite, fire, refresh }) => {
+const RoomDrawer = ({ room, row = null, rooms = [], sats = [], admin, focus = null, startTab = null,
+                      onClose, onAddSatellite, fire, refresh }) => {
   const roomId = room ? room.room_id : row ? row.room_id : null;
-  const firstTab = (focus && focus.satId) || !row ? 'satellites' : 'overview';
+  // A room card opens on Satellites (startTab); a link to the room
+  // (Home, Health, the help desk) on Overview, or on its satellite.
+  const firstTab = (focus && focus.satId) || !row ? 'satellites'
+    : startTab && ROOM_TABS.some((t) => t.id === startTab) ? startTab : 'overview';
   const [tab, setTab] = React.useState(firstTab);
   const [openSat, setOpenSat] = React.useState((focus && focus.satId) || null);
   const [renaming, setRenaming] = React.useState(false);
@@ -5015,7 +5067,12 @@ const RoomLinkOffer = ({ offer, rooms, fire, refresh }) => {
   );
 };
 
-const RoomsCard = ({ rooms, merge, links = [], admin, onOpenRoom, fire, refresh }) => {
+/* The admin's room tools above the room cards: "Add a room", and the
+ * offers to link or merge rooms. Until 2026-11-30 these sat with a second
+ * list of the rooms ("rooms and their satellites") under the cards; the
+ * cards are the one list now and each opens its room's drawer. Nothing
+ * here for anyone else (every one of these is an admin's change). */
+const RoomTools = ({ rooms, merge = [], links = [], admin, fire, refresh }) => {
   const [adding, setAdding] = React.useState(false);
   const [name, setName] = React.useState('');
   const [busy, setBusy] = React.useState('');
@@ -5044,13 +5101,15 @@ const RoomsCard = ({ rooms, merge, links = [], admin, onOpenRoom, fire, refresh 
     } catch (e) { const t = roomsErrText(e, 'merge'); if (t) fire(t); }
     finally { setBusy(''); }
   };
+  if (!admin) return null;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <div className="label" style={{ flex: 1 }}>rooms and their satellites</div>
-        {admin && !adding && <Button variant="ghost" icon="plus" onClick={() => setAdding(true)}>Add a room</Button>}
-      </div>
-      {admin && adding && (
+    <div className="room-tools" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {!adding && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <Button variant="ghost" icon="plus" onClick={() => setAdding(true)}>Add a room</Button>
+        </div>
+      )}
+      {adding && (
         <Card>
           <div style={{ display: 'flex', gap: 6, padding: '10px 16px' }}>
             <input value={name} onChange={e => setName(e.target.value)} aria-label="new room name"
@@ -5062,10 +5121,10 @@ const RoomsCard = ({ rooms, merge, links = [], admin, onOpenRoom, fire, refresh 
           </div>
         </Card>
       )}
-      {admin && links.map(offer => (
+      {links.map(offer => (
         <RoomLinkOffer key={offer.rooms.join(',')} offer={offer} rooms={rooms} fire={fire} refresh={refresh}/>
       ))}
-      {admin && merge.map(offer => (
+      {merge.map(offer => (
         <Card key={offer.rooms.join(',')}>
           <div className="room-merge-offer" style={{ display: 'flex', alignItems: 'center', gap: 10,
                                                       padding: '10px 16px', flexWrap: 'wrap' }}>
@@ -5076,26 +5135,6 @@ const RoomsCard = ({ rooms, merge, links = [], admin, onOpenRoom, fire, refresh 
           </div>
         </Card>
       ))}
-      <Card>
-        {rooms.length === 0 ? (
-          <div style={{ padding: '12px 16px', fontSize: 12, color: 'var(--fg-muted)' }}>no rooms yet</div>
-        ) : rooms.map(r => {
-          const n = (r.satellites || []).length;
-          const live = (r.satellites || []).filter(x => x.connected).length;
-          return (
-            <button key={r.room_id} type="button" className="room-row" onClick={() => onOpenRoom(r.room_id)}
-                    style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left',
-                             padding: '10px 16px', background: 'none', border: 0, font: 'inherit',
-                             color: 'var(--fg)', cursor: 'pointer', borderBottom: '1px solid var(--border-soft)' }}>
-              <StatusDot tone={live ? 'ok' : 'idle'} live={live > 0}/>
-              <span style={{ fontWeight: 600, flex: 1 }}>{r.name}</span>
-              <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                {n === 0 ? 'empty' : n === 1 ? '1 satellite' : `${n} satellites`}
-              </span>
-            </button>
-          );
-        })}
-      </Card>
     </div>
   );
 };
@@ -5273,10 +5312,19 @@ const SatellitesPage = ({ embedded = false } = {}) => {
   // unlabeled satellites stay in a flat grid below.
   const labels = [...new Set(cardRows.map(s => s.room_label).filter(Boolean))].sort();
   const unlabeled = cardRows.filter(s => !s.room_label);
-  const grid = (list) => (
+  // Rooms no card draws (empty, or nothing connected yet): a small card
+  // each, after the others, so every room of GET /api/rooms has one way in.
+  const drawnRooms = new Set(cardRows.map(s => (roomOfRow(s) || {}).room_id).filter(Boolean));
+  const bareRooms = roomList.filter(r => !drawnRooms.has(r.room_id)
+    && !sats.some(s => s.room_id === r.room_id));
+  // A card opens its room's drawer on the Satellites tab (owner, 2026-11-30).
+  const openCard = (row) => openDrawer({ ...roomDrawerForRow(row, roomList), tab: 'satellites' });
+  const grid = (list, extra = []) => (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 14 }}>
       {list.map(s => <SatCard key={s.room_id} s={s} room={roomOfRow(s)} tick={tick} coreDown={coreDown}
-                              onOpen={(row) => openDrawer(roomDrawerForRow(row, roomList))}/>)}
+                              onOpen={openCard}/>)}
+      {extra.map(r => <RoomOnlyCard key={`room:${r.room_id}`} room={r} coreDown={coreDown}
+                                    onOpen={() => openDrawer({ roomId: r.room_id, rowId: null, satId: null, tab: 'satellites' })}/>)}
     </div>
   );
 
@@ -5354,9 +5402,12 @@ const SatellitesPage = ({ embedded = false } = {}) => {
         </div>
       )}
 
+      <RoomTools rooms={roomList} merge={mergeOffers} links={linkOffers} admin={adminIn}
+                 fire={fire} refresh={refreshRooms}/>
+
       {loading && sats.length === 0 ? (
         <Card><div style={{ padding: 40, textAlign: 'center', fontSize: 12, color: 'var(--fg-muted)' }}>loading rooms…</div></Card>
-      ) : sats.length === 0 ? (
+      ) : sats.length === 0 && bareRooms.length === 0 ? (
         <Card><Empty glyph="sleeping" title="no rooms set up yet"
                      sub={onWsl
                        ? "build the card's files below, write them with the tray icon's card helper, then set the room up from a phone — no USB adoption while Domovoi runs inside WSL on Windows"
@@ -5369,7 +5420,7 @@ const SatellitesPage = ({ embedded = false } = {}) => {
                        prepare a room's SD card
                      </Button> : null}/></Card>
       ) : labels.length === 0 ? (
-        grid(cardRows)
+        grid(cardRows, bareRooms)
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           {labels.map(label => (
@@ -5378,19 +5429,13 @@ const SatellitesPage = ({ embedded = false } = {}) => {
               {grid(cardRows.filter(s => s.room_label === label))}
             </div>
           ))}
-          {unlabeled.length > 0 && (
+          {(unlabeled.length > 0 || bareRooms.length > 0) && (
             <div>
               {labels.length > 0 && <div className="label" style={{ marginBottom: 8 }}>ungrouped</div>}
-              {grid(unlabeled)}
+              {grid(unlabeled, bareRooms)}
             </div>
           )}
         </div>
-      )}
-
-      {roomList.length > 0 && (
-        <RoomsCard rooms={roomList} merge={mergeOffers} links={linkOffers} admin={adminIn}
-                   onOpenRoom={(id) => openDrawer({ roomId: id, rowId: null, satId: null })}
-                   fire={fire} refresh={refreshRooms}/>
       )}
 
       <Broadcast onlineCount={onlineCount} fire={fire}/>
@@ -5405,6 +5450,7 @@ const SatellitesPage = ({ embedded = false } = {}) => {
       {drawer && (drawerRoom || drawerRow) && (
         <RoomDrawer room={drawerRoom} row={drawerRow} rooms={roomList} sats={sats} admin={adminIn}
                     focus={drawer.satId ? { satId: drawer.satId, at: drawer.at } : null}
+                    startTab={drawer.tab || null}
                     onClose={closeDrawer}
                     onAddSatellite={(r) => { closeDrawer(); setSpareTarget({ room_id: r.room_id, name: r.name, at: Date.now() }); }}
                     fire={fire} refresh={refreshRooms}/>

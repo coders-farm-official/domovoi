@@ -95,16 +95,20 @@ def _clean_name(name: str | None) -> str:
     return base or "video.mp4"
 
 
-def availability() -> dict[str, Any]:
+def availability(vision_installed: bool | None = None) -> dict[str, Any]:
     """Whether the composer offers videos, and its limits (``GET
     /api/chat/models`` → ``video``). Hidden (``available`` false) with AI
-    features off or with no ffmpeg on the server: no control that can't do
-    what it says."""
+    features off, with no ffmpeg on the server, or when the vision model
+    that watches a video is known not to be installed (``vision_installed``
+    False; None, Ollama not asked, leaves it to the send): no control that
+    can't do what it says."""
     reason = None
     if ai_features.turned_off():
         reason = "ai-off"
     elif not media.tools_present():
         reason = "no-ffmpeg"
+    elif vision_installed is False:
+        reason = "no-vision-model"
     return {"available": reason is None, "reason": reason, "max_seconds": int(limits.MAX_DURATION_SEC),
             "max_mb": limits.MAX_BYTES // 2 ** 20, "accept": limits.ACCEPT,
             "extensions": list(limits.EXTENSIONS)}

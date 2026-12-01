@@ -1177,3 +1177,34 @@ async def test_frame_grabs_stop_at_their_budget(clips, no_other_jobs, monkeypatc
     assert row["state"] == "done"
     assert row["plan"]["frames"] == []
     assert "vision" not in [k for k, _ in brains.calls]
+
+
+def test_no_vision_model_hides_videos() -> None:
+    """Watching a video needs the vision model: with it known missing the
+    composer offers no video (owner, 2026-11-30; it said "I'm watching it
+    now", then "needs the vision model"). Unknown (Ollama not asked) leaves
+    it to the send."""
+    from web.backend.api import chat_videos
+
+    with ai_features.override(True):
+        missing = chat_videos.availability(False)
+        assert missing["available"] is False
+        assert missing["reason"] == ("no-vision-model" if HAVE_FFMPEG else "no-ffmpeg")
+        assert chat_videos.availability(None)["available"] is HAVE_FFMPEG
+        assert chat_videos.availability(True)["available"] is HAVE_FFMPEG
+
+
+def test_the_models_route_passes_the_vision_answer_to_videos(monkeypatch) -> None:
+    from web.backend.api import chat as chat_api
+
+    seen = []
+    monkeypatch.setattr(chat_api._videos, "availability", lambda v=None: seen.append(v) or {"available": False})
+
+    async def tags():
+        return [{"name": "other:1b"}]
+
+    monkeypatch.setattr(chat_api.ollama_client, "tags_or_none", tags)
+    import asyncio
+    out = asyncio.run(chat_api.chat_models())
+    assert out["vision_installed"] is False and seen == [False]
+

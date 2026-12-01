@@ -257,6 +257,10 @@ final class HomeSectionRulesTests: XCTestCase {
         XCTAssertEqual("no room", timerRoomLabel(""))
         XCTAssertEqual("kitchen", timerRoomLabel("kitchen"))
         XCTAssertEqual("done · kitchen", doneLineTitle("kitchen"))
+        // The room's display name when the house names it (#110).
+        XCTAssertEqual("Kitchen", timerRoomLabel("kitchen", names: ["kitchen": "Kitchen"]))
+        XCTAssertEqual("done · Kitchen", doneLineTitle("kitchen", names: ["kitchen": "Kitchen"]))
+        XCTAssertEqual("office", timerRoomLabel("office", names: ["kitchen": "Kitchen"]))
         XCTAssertEqual("done · no room", doneLineTitle(nil))
     }
 

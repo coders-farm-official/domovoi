@@ -30,8 +30,23 @@ public enum ChatVideoRules {
     /// `video.available` is true. An older server sends no `video` key, a
     /// models read that failed sends nothing, and AI features off or no
     /// ffmpeg send `available: false` — every one of those is "no control".
+    ///
+    /// And only when the house REPORTS a vision model it has (1.5.0, as
+    /// Android): watching a video is reading its frames, so a house without
+    /// one would only refuse the clip after its upload.
     public static func offered(_ info: ChatModelsInfo?) -> Bool {
-        info?.video?.available == true
+        guard let info, info.video?.available == true else { return false }
+        return visionReported(info)
+    }
+
+    /// The house says it has its vision model: `vision_installed: true`, or
+    /// (a house that doesn't say) a named vision model among the installed
+    /// ones. Unknown is no.
+    public static func visionReported(_ info: ChatModelsInfo) -> Bool {
+        if let installed = info.visionInstalled { return installed }
+        let model = info.visionModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !model.isEmpty else { return false }
+        return info.installed.contains { modelKey($0) == modelKey(model) }
     }
 
     // MARK: - checked on the phone first

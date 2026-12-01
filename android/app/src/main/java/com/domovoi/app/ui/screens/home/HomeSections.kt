@@ -81,6 +81,7 @@ import com.domovoi.app.ui.screens.satellites.SatelliteHealthIcons
 import com.domovoi.app.ui.screens.satellites.cardTitle
 import com.domovoi.app.ui.screens.satellites.roomAccentEdge
 import com.domovoi.app.ui.screens.satellites.roomForRow
+import com.domovoi.app.ui.screens.satellites.roomNamer
 import com.domovoi.app.ui.components.EmptyState
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.RoomChip
@@ -489,6 +490,8 @@ internal fun HomeTimers(
     onNotNow: () -> Unit = {},
     onAllowExact: () -> Unit = {},
     onExactNotNow: () -> Unit = {},
+    /** A room's display name for its id ([roomDisplayName]). */
+    nameOf: (String) -> String = { it },
 ) {
     if (!timersShown(view)) return
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -518,7 +521,7 @@ internal fun HomeTimers(
             if (compact && i >= HOME_PHONE_TIMERS && !expanded) return@forEachIndexed
             if (!first) HorizontalDivider(color = Domovoi.colors.borderSoft)
             first = false
-            TimerRow(t, nowMs, shared, compact, t.room_id in onlineRooms, t.id in cancelling, onCancel)
+            TimerRow(t, nowMs, shared, compact, t.room_id in onlineRooms, t.id in cancelling, onCancel, nameOf)
         }
         view.done.forEach { d ->
             if (!first) HorizontalDivider(color = Domovoi.colors.borderSoft)
@@ -535,13 +538,13 @@ internal fun HomeTimers(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "done · ${d.timer.room_id ?: "no room"}",
+                            "done · ${d.timer.room_id?.let(nameOf) ?: "no room"}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Domovoi.colors.fg,
                         )
                         if (!(shared && d.timer.is_reminder)) {
                             Text(
-                                timerTitle(d.timer, shared),
+                                timerTitle(d.timer, shared, nameOf),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Domovoi.colors.fgMuted,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -574,6 +577,7 @@ private fun TimerRow(
     roomOnline: Boolean,
     busy: Boolean,
     onCancel: (HomeTimer) -> Unit,
+    nameOf: (String) -> String = { it },
 ) {
     val left = secondsLeft(t, nowMs)
     Box(Modifier.fillMaxWidth()) {
@@ -585,12 +589,12 @@ private fun TimerRow(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (t.room_id != null) {
-                    RoomChip(t.room_id, Modifier.alpha(if (roomOnline) 1f else 0.7f))
+                    RoomChip(nameOf(t.room_id), Modifier.alpha(if (roomOnline) 1f else 0.7f))
                 } else {
                     NoRoomChip()
                 }
                 Text(
-                    timerTitle(t, shared),
+                    timerTitle(t, shared, nameOf),
                     style = MaterialTheme.typography.titleSmall,
                     color = Domovoi.colors.fg,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -681,6 +685,8 @@ internal fun HomeRooms(
     /** "+N": the room on its Satellites tab. */
     onOpenSatellites: (room: String) -> Unit = {},
 ) {
+    // Every room named by its display name (roomDisplayName).
+    val nameOf = roomNamer(roomInfo)
     val playing = if (stale) emptyList() else rooms.filter { roomRank(it) == 0 }.map { it.room_id }
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -727,10 +733,11 @@ internal fun HomeRooms(
                             tile = tile, onOpen = { onOpenRoom(r.room_id) }, onAct = onAct,
                             onQueue = { onOpenQueue(r.room_id) },
                             groupChoices = if (musicGroups != null && r.online && !stale) {
-                                homeGroupChoices(r, rooms, musicGroups)
+                                homeGroupChoices(r, rooms, musicGroups, nameOf)
                             } else emptyList(),
                             onGroup = { onGroup(r.room_id, it) },
                             room = if (stale) null else roomForRow(r.room_id, roomInfo),
+                            nameOf = nameOf,
                             onSatellite = { room, sat -> onOpenSatellite(room, sat) },
                             onSatellites = onOpenSatellites,
                         )
@@ -828,7 +835,12 @@ private fun HomeRoomRow(
     room: RoomInfo? = null,
     onSatellite: (String, String) -> Unit = { _, _ -> },
     onSatellites: (String) -> Unit = {},
+    /** A room's display name for its id ([roomDisplayName]). */
+    nameOf: (String) -> String = { it },
 ) {
+    // What a person reads: the room's display name, never its id (owner,
+    // 2026-11-30); the id only for a room with no name.
+    val name = cardTitle(r.room_id, room)
     val online = r.online
     val np = r.now_playing
     // A stopped room keeps its last song loaded; it is quiet, not playing.
@@ -858,7 +870,7 @@ private fun HomeRoomRow(
                         live = online && !stale,
                     )
                     Text(
-                        cardTitle(r.room_id, room),
+                        name,
                         style = MaterialTheme.typography.titleMedium,
                         color = Domovoi.colors.fg,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -909,11 +921,11 @@ private fun HomeRoomRow(
                 val weak = weakWifi(r)
                 val call = online && r.in_call_with != null
                 // A room in a group hears one shared queue with other rooms (V060).
-                val groupText = if (online) groupChipText(r.room_id, np?.group) else null
+                val groupText = if (online) groupChipText(r.room_id, np?.group, nameOf) else null
                 if (nextTimerLeft != null || call || kioskDead(r) || weak || groupText != null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         nextTimerLeft?.let { HomeChip(Icons.Filled.Timer, fmtLeft(it)) }
-                        if (call) HomeChip(Icons.Filled.Phone, "in call with ${r.in_call_with}")
+                        if (call) HomeChip(Icons.Filled.Phone, "in call with ${nameOf(r.in_call_with!!)}")
                         if (kioskDead(r)) Pill("screen stopped", Tone.Warn)
                         if (weak) HomeChip(Icons.Filled.WifiOff, "weak wi-fi")
                         groupText?.let { HomeChip(Icons.Filled.Speaker, it) }
@@ -923,21 +935,21 @@ private fun HomeRoomRow(
             if (online && !stale) {
                 Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     // The room's queue, one tap from the room (batch 2 §2).
-                    RoomQueueButton(r.room_id, onQueue)
+                    RoomQueueButton(name, onQueue)
                     // In a group a stop stops every room of it, so it says so
                     // (home.jsx HomeStopTitle); "leave the group" stops this one.
-                    val stopLabel = groupStopLabel(np?.group, "stop ${r.room_id}")
+                    val stopLabel = groupStopLabel(np?.group, "stop $name", nameOf)
                     when {
                         playing -> {
-                            TransportButton(Icons.Filled.Pause, "pause ${r.room_id}", canAct) { onAct(r.room_id, "pause") }
+                            TransportButton(Icons.Filled.Pause, "pause $name", canAct) { onAct(r.room_id, "pause") }
                             TransportButton(Icons.Filled.Stop, stopLabel, canAct) { onAct(r.room_id, "stop") }
                         }
                         paused -> {
-                            TransportButton(Icons.Filled.PlayArrow, "resume ${r.room_id}", canAct) { onAct(r.room_id, "resume") }
+                            TransportButton(Icons.Filled.PlayArrow, "resume $name", canAct) { onAct(r.room_id, "resume") }
                             TransportButton(Icons.Filled.Stop, stopLabel, canAct) { onAct(r.room_id, "stop") }
                         }
                     }
-                    if (groupChoices.isNotEmpty()) GroupMenu(r.room_id, groupChoices, canAct, onGroup)
+                    if (groupChoices.isNotEmpty()) GroupMenu(name, groupChoices, canAct, onGroup)
                 }
             }
         }

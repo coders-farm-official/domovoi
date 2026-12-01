@@ -73,7 +73,7 @@ import kotlin.math.roundToInt
  *  moved to the room's Satellites tab ([SatDeviceView]), as on the
  *  dashboard. [sats] is kept for the callers' signature. */
 @Composable
-fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = {}) {
+fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = {}, roomName: String? = null) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -195,7 +195,7 @@ fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = 
         }
         HorizontalDivider(color = Domovoi.colors.borderSoft)
 
-        AnnounceSection(s)
+        AnnounceSection(s, roomName)
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         TimerScopeSection(s, onRefresh)
         HorizontalDivider(color = Domovoi.colors.borderSoft)
@@ -342,7 +342,7 @@ internal fun VolumeSection(s: Satellite, who: String = s.room_id) {
 /* ---- Announce ------------------------------------------------------------- */
 
 @Composable
-private fun AnnounceSection(s: Satellite) {
+private fun AnnounceSection(s: Satellite, roomName: String? = null) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val scope = rememberCoroutineScope()
@@ -388,7 +388,7 @@ private fun AnnounceSection(s: Satellite) {
                 value = msg,
                 onValueChange = { msg = it },
                 placeholder = {
-                    Text("speak in the ${s.room_id} room…", color = Domovoi.colors.fgSubtle)
+                    Text("speak in the ${roomName ?: s.room_id} room…", color = Domovoi.colors.fgSubtle)
                 },
                 enabled = s.online,
                 singleLine = true,

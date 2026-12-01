@@ -315,7 +315,7 @@ private fun SatCard(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Pill(if (online) "online" else "offline", if (online) Tone.Brand else Tone.Idle, live = online)
+            Pill(if (online) "online" else "offline", onlinePillTone(online), live = online)
         }
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp)) {
@@ -508,7 +508,7 @@ private fun BroadcastComposer(onlineCount: Int) {
                 fontWeight = FontWeight.SemiBold,
                 color = Domovoi.colors.fg,
             )
-            Pill("$onlineCount online", if (onlineCount > 0) Tone.Brand else Tone.Idle, live = onlineCount > 0)
+            Pill("$onlineCount online", onlinePillTone(onlineCount > 0), live = onlineCount > 0)
         }
         HorizontalDivider(color = Domovoi.colors.borderSoft)
         Column(Modifier.fillMaxWidth().background(Domovoi.colors.sunken).padding(16.dp)) {

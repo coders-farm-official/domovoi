@@ -4012,15 +4012,17 @@ async def chat_models() -> dict[str, Any]:
     first before a picture is attached, and leave the second to the send."""
     tags = await ollama_client.tags_or_none()
     vision = core_settings.ollama_vision_model
+    vision_installed = None if tags is None else ollama_client.model_installed(vision, tags)
     return {
         "installed": sorted(
             {m.get("name") or m.get("model") for m in tags or [] if (m.get("name") or m.get("model"))}
         ),
         "default_model": core_settings.ollama_model,
         "vision_model": vision,
-        "vision_installed": None if tags is None else ollama_client.model_installed(vision, tags),
-        # Videos in chat (chat_videos.py): offered only when they can work.
-        "video": _videos.availability(),
+        "vision_installed": vision_installed,
+        # Videos in chat (chat_videos.py): offered only when they can work,
+        # and watching one needs the vision model.
+        "video": _videos.availability(vision_installed),
     }
 
 

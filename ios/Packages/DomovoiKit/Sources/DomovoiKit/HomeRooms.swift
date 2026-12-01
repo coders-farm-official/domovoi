@@ -540,9 +540,10 @@ public func spokenRoom(
     stale: Bool,
     elapsedSec: Double,
     nowMs: Int64,
-    timerLeftSec: Int64?
+    timerLeftSec: Int64?,
+    name: String? = nil
 ) -> String {
-    var parts = [room.roomID]
+    var parts = [name ?? room.roomID]
     if let pill = roomPill(room, stale: stale) { parts.append(pill.label) }
     switch roomSecondLine(room) {
     case .song(let song):

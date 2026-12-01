@@ -1265,8 +1265,11 @@ What moves and what stays is in the next list.
 
 ### Managing rooms and satellites
 
-- **Open a room** to see its satellites: name, what it is, whether it is
-  connected, and which one currently speaks for the room.
+- **Open a room** (click its card) to see its satellites: name, what it
+  is, whether it is connected, and which one currently speaks for the
+  room. A card shows how many satellites the room has when there are
+  several ("2 satellites"); a room with none yet has a small card of its
+  own.
 - **Rename** a satellite (an unnamed one reads "Satellite for the
   Kitchen"), or **move** it to another room or a brand-new one. Its
   history stays with the old room, voices it learned there are forgotten
