@@ -225,10 +225,18 @@ final class RoomSatellitesTests: XCTestCase {
         ]
         let cards = roomsCards(rows: rows, rooms: rooms)
         XCTAssertEqual(["kitchen", "garage", "spare", "attic"], cards.map(\.id))
-        XCTAssertEqual("kitchen", cards[0].title)
+        XCTAssertEqual("Kitchen", cards[0].title, "the room's display name, never its id (#110)")
         XCTAssertEqual("Garage", cards[1].title, "a satellite's row stands in for a room with no row: the room's name")
         XCTAssertEqual("garage_pi", cards[1].row?.roomID)
         XCTAssertNil(cards[2].room, "a row in no room")
+        XCTAssertEqual("spare", cards[2].title, "no room, no name: the id")
+        // Before the rooms read answers, the row's id.
+        XCTAssertEqual("kitchen", roomsCards(rows: rows, rooms: nil).first?.title)
+        XCTAssertEqual("Kitchen", roomDisplayName("kitchen", rooms: rooms))
+        XCTAssertEqual("Garage", roomDisplayName("garage_pi", rooms: rooms), "a stand-in row says its room's name")
+        XCTAssertEqual("spare", roomDisplayName("spare", rooms: rooms))
+        XCTAssertEqual("kitchen", roomDisplayName("kitchen", rooms: nil))
+        XCTAssertEqual(["kitchen": "Kitchen", "garage": "Garage", "attic": "Attic"], roomDisplayNames(rooms))
         XCTAssertNil(cards[3].row, "every satellite still waiting: still a card")
         XCTAssertEqual("Attic", cards[3].title)
 

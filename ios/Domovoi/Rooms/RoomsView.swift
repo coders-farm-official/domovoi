@@ -399,7 +399,8 @@ struct RoomsView: View {
                     RoomsGroupsCard(
                         shell: model,
                         groups: groups,
-                        roomIDs: Array(Set(list.map(\.roomID))).sorted()
+                        roomIDs: Array(Set(list.map(\.roomID))).sorted(),
+                        roomNames: roomDisplayNames(rooms.houseRoomList)
                     )
                 }
             }

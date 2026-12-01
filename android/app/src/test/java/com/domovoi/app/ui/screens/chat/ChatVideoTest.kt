@@ -60,7 +60,7 @@ class ChatVideoTest {
     // --- The gate -----------------------------------------------------------
 
     @Test fun theVideoIsOfferedOnlyWhenTheServerCanWatchOne() {
-        val on = models("""{"installed":["llama3.2:3b"],"video":{"available":true,"reason":null,"max_seconds":180,"max_mb":2048,""" +
+        val on = models("""{"installed":["llama3.2:3b"],"vision_installed":true,"video":{"available":true,"reason":null,"max_seconds":180,"max_mb":2048,""" +
             """"accept":"video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm","extensions":[".mp4",".m4v",".mov",".webm"]}}""")
         assertTrue(videoOffered(on, ChatPlaceKind.Server, aiOn = true))
         assertEquals(180.0, on.video!!.max_seconds, 0.0)
@@ -78,9 +78,23 @@ class ChatVideoTest {
     }
 
     @Test fun aiOffOrThePhonesOwnChatNeverOfferAVideo() {
-        val on = models("""{"video":{"available":true}}""")
+        val on = models("""{"vision_installed":true,"video":{"available":true}}""")
         assertFalse("the household's AI features off: hidden", videoOffered(on, ChatPlaceKind.Server, aiOn = false))
         assertFalse("Domovoi on this phone: the server's feature only", videoOffered(on, ChatPlaceKind.Phone, aiOn = true))
+    }
+
+    @Test fun noVisionModelNoVideo() {
+        // 1.5.0 testing: a house with no vision model offered Video anyway.
+        val noVision = models("""{"installed":["llama3.2:3b"],"vision_model":"llava:7b","vision_installed":false,"video":{"available":true}}""")
+        assertFalse(videoOffered(noVision, ChatPlaceKind.Server, aiOn = true))
+        val unknown = models("""{"video":{"available":true}}""")
+        assertFalse("the house didn't say: not offered", videoOffered(unknown, ChatPlaceKind.Server, aiOn = true))
+        // An older server that names its vision model among those installed.
+        val older = models("""{"installed":["llama3.2:3b","llava:7b"],"vision_model":"llava:7b","video":{"available":true}}""")
+        assertTrue(videoOffered(older, ChatPlaceKind.Server, aiOn = true))
+        val olderMissing = models("""{"installed":["llama3.2:3b"],"vision_model":"llava:7b","video":{"available":true}}""")
+        assertFalse(videoOffered(olderMissing, ChatPlaceKind.Server, aiOn = true))
+        assertFalse(visionReported(models("""{"installed":["llama3.2:3b"]}""")))
     }
 
     @Test fun thePaperclipItemSaysTheLimit() {

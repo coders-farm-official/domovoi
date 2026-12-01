@@ -167,7 +167,7 @@ struct RoomsOverviewView: View {
     /// says so. That is the whole reason the answer is read at all.
     private var announce: some View {
         VStack(alignment: .leading, spacing: 6) {
-            RoomsSectionLabel(text: RoomsStrings.announceTo(room: room.roomID))
+            RoomsSectionLabel(text: RoomsStrings.announceTo(room: model.displayName(room.roomID)))
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     announceField
@@ -184,14 +184,14 @@ struct RoomsOverviewView: View {
 
     private var announceField: some View {
         TextField(
-            RoomsStrings.announcePlaceholder(room: room.roomID),
+            RoomsStrings.announcePlaceholder(room: model.displayName(room.roomID)),
             text: Binding(get: { reads.announceDraft }, set: { reads.announceDraft = $0 }),
             // Owner answer 65's vertical leg. Train I005 measured one vertical-axis
             // field (Music's, at AX5: 1.70:1 with both `UITextField` placeholder
             // setters swizzled), and the swizzle did not reach it, so the hint is
             // passed as a prompt here too; whether the swizzle would reach this
             // particular field is unmeasured.
-            prompt: ShellHintPrompt.text(RoomsStrings.announcePlaceholder(room: room.roomID)),
+            prompt: ShellHintPrompt.text(RoomsStrings.announcePlaceholder(room: model.displayName(room.roomID))),
             axis: .vertical
         )
         .lineLimit(1...)
@@ -206,7 +206,7 @@ struct RoomsOverviewView: View {
         // The **placeholder**, not the section label above it: that label is
         // drawn as a `Text` of its own, and two elements answering to one
         // name is what sends a tap to the heading instead of the field.
-        .accessibilityLabel(RoomsStrings.announcePlaceholder(room: room.roomID))
+        .accessibilityLabel(RoomsStrings.announcePlaceholder(room: model.displayName(room.roomID)))
         // **No `submitLabel` and no `onSubmit`.** A vertical-axis field's
         // Return key makes a newline and `onSubmit` never fires, so a key
         // labelled `send` would lie — the defect measured in the Chat composer

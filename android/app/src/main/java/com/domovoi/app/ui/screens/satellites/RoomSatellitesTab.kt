@@ -156,7 +156,7 @@ private fun SatListRow(sat: RoomSat, room: RoomInfo, onOpen: () -> Unit) {
 fun SatHealthPill(sat: RoomSat) {
     val h = sat.health
     if (h == null) {
-        Pill(satHealthPillText(sat), if (sat.connected) Tone.Brand else Tone.Idle, live = sat.connected)
+        Pill(satHealthPillText(sat), onlinePillTone(sat.connected), live = sat.connected)
         return
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

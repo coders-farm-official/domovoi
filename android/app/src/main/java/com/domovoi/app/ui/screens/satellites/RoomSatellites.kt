@@ -105,6 +105,10 @@ enum class SatMark { Dot, Triangle, Square, Ring, Plain }
 fun satState(sat: RoomSat): String = sat.health?.state ?: if (sat.connected) "ok" else "down"
 
 /** web SAT_HEALTH_TONE: green, yellow, red, grey; unknown grey. */
+/** An "online"/"connected" pill: the healthy green, as the web's (#110),
+ *  never the brand amber; grey when not. */
+fun onlinePillTone(online: Boolean): Tone = if (online) Tone.Ok else Tone.Idle
+
 fun satTone(state: String?): Tone = when (state) {
     "ok" -> Tone.Ok
     "warn" -> Tone.Warn
@@ -264,8 +268,18 @@ fun roomsWithoutCard(rooms: List<RoomInfo>?, cards: List<RowRef>): List<RoomInfo
 
 /** The name on a row's card: the room's name when the row stands in for
  *  another room, else the row's own id (as the dashboard). */
-fun cardTitle(rowId: String, room: RoomInfo?): String =
-    if (room != null && room.room_id != rowId) room.title else rowId
+fun cardTitle(rowId: String, room: RoomInfo?): String = room?.title ?: rowId
+
+/**
+ * The name a person reads for a room (web roomDisplayName, owner decision
+ * 2026-11-30): its display name from GET /api/rooms ("Kitchen"), found by
+ * the room's id or one of its satellites' ids; the id ("kitchen") only when
+ * the room has no name or the rooms aren't known.
+ */
+fun roomDisplayName(id: String, rooms: List<RoomInfo>?): String = roomForRow(id, rooms)?.title ?: id
+
+/** [roomDisplayName] over [rooms], for passing around. */
+fun roomNamer(rooms: List<RoomInfo>?): (String) -> String = { roomDisplayName(it, rooms) }
 
 // ---- opening the room on a satellite (contract §7) ---------------------------
 
