@@ -490,6 +490,22 @@ public struct RoomSatIcons: Equatable, Sendable {
 
 /// The room a `GET /api/satellites` row belongs to: the room with its id,
 /// else the room holding the satellite of that id (`roomForRow`).
+/// What a room is called on screen: its name from `GET /api/rooms`
+/// ("Kitchen"), never its id ("kitchen"); the id only when the rooms read
+/// has no such room (or hasn't answered). #110, as the dashboard's
+/// `roomDisplayName`.
+public func roomDisplayName(_ id: String, rooms: [HouseRoom]?) -> String {
+    guard let rooms, let room = roomForRow(id, rooms: rooms) else { return id }
+    return room.name.isEmpty ? id : room.name
+}
+
+/// ``roomDisplayName(_:rooms:)`` for every room the read has, by id.
+public func roomDisplayNames(_ rooms: [HouseRoom]?) -> [String: String] {
+    var names: [String: String] = [:]
+    for room in rooms ?? [] where !room.name.isEmpty { names[room.roomID] = room.name }
+    return names
+}
+
 public func roomForRow(_ rowID: String, rooms: [HouseRoom]) -> HouseRoom? {
     rooms.first { $0.roomID == rowID }
         ?? rooms.first { $0.satellites.contains { $0.satelliteID == rowID } }
@@ -531,14 +547,12 @@ public struct RoomsCard: Equatable, Sendable, Identifiable {
         self.room = room
     }
 
-    /// The card's title: the room's name when the row stands in for its
-    /// room, else the row's id (the dashboard's SatCard), else the name.
+    /// The card's title: the room's DISPLAY name ("Kitchen") from the rooms
+    /// read, never its id; the row's id only before that read, or for a row
+    /// in no room (owner decision 2026-11-30, #110).
     public var title: String {
-        if let row {
-            if let room, room.roomID != row.roomID { return room.name }
-            return row.roomID
-        }
-        return room?.name ?? ""
+        if let room { return room.name }
+        return row?.roomID ?? ""
     }
 }
 

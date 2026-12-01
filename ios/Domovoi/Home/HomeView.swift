@@ -343,6 +343,7 @@ struct HomeView: View {
         HomeTimersView(
             view: timers,
             serverNowMs: home.serverNowMs,
+            roomNames: roomDisplayNames(home.houseRooms.data?.rooms),
             shared: shared,
             onlineRooms: Set(rooms.filter(\.online).map(\.roomID)),
             // The read landed if it produced rows. A house with no rooms at

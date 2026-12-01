@@ -56,6 +56,8 @@ struct HomeTimersView: View {
 
     /// ``HomeModel/serverNowMs``. **Not** `nowMs`, and not `Date()`.
     let serverNowMs: Int64
+    /// The rooms' display names by id (#110).
+    var roomNames: [String: String] = [:]
 
     /// ``ShellModel``'s `visibility.sharedScreen`: a reminder on a hall screen
     /// reads `reminder · office` and never its own words.
@@ -210,7 +212,7 @@ struct HomeTimersView: View {
                 // one-line rows, for the reason the attention card's is.
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
-            Text(timerRoomLabel(timer.roomID))
+            Text(timerRoomLabel(timer.roomID, names: roomNames))
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
                 // `alpha 0.7` when the room is not online
@@ -343,7 +345,7 @@ struct HomeTimersView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 ToneDot(tone: done.tone)
-                Text(doneLineTitle(done.timer.roomID))
+                Text(doneLineTitle(done.timer.roomID, names: roomNames))
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 if !(shared && done.timer.isReminder) {
