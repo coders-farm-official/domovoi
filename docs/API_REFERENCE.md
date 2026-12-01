@@ -2807,7 +2807,8 @@ Domovoi", "Waiting to start…", "Watched", "Stopped", "Couldn't watch it").
 Progress also fires `chat_video_changed` NOTIFY → the `chat.video.changed` WS
 event. `GET /api/chat/models` adds `video: {available, reason, max_seconds,
 max_mb, accept, extensions}`: `available` is false with AI features off
-(`reason: ai-off`) or no ffmpeg on the server (`no-ffmpeg`), and then
+(`reason: ai-off`), no ffmpeg on the server (`no-ffmpeg`), or the vision
+model known not to be installed (`no-vision-model`, 1.5.0), and then
 clients offer no video control at all.
 
 **Photos and videos in a chat** (1.5.0, media understanding slice 6;
