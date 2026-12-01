@@ -72,6 +72,8 @@ internal fun healthChecks(
     plugins: HomePlugins?,
     acq: HomeAcquisitions?,
     guard: IncidentState? = null,
+    /** A room's display name for its id ([roomDisplayName]). */
+    nameOf: (String) -> String = { it },
 ): List<HealthCheck> {
     val out = mutableListOf<HealthCheck>()
     val dbDown = health?.db_reachable == false
@@ -141,21 +143,21 @@ internal fun healthChecks(
         fixLabel = "rooms", order = 5)
     roomCheck(offlineBase, { l -> l.filter { it.status == "offline" } }, { off ->
         if (off.size == 1) offlineBase.copy(tone = Tone.Warn, at = off[0].last_connected_at,
-            text = "${off[0].room_id} is offline · it can't hear anyone right now")
+            text = "${nameOf(off[0].room_id)} is offline · it can't hear anyone right now")
         else offlineBase.copy(tone = Tone.Warn, text = "${off.size} rooms offline")
     }, "none")
     val waitingBase = HealthCheck("waiting", HealthPart.Rooms, "set up, not connected yet", Tone.Ok, "none",
         fix = roomFix, fixLabel = "rooms", order = 6)
     roomCheck(waitingBase, { l -> l.filter { it.status == "waiting" } }, { w ->
         waitingBase.copy(tone = Tone.Warn,
-            text = if (w.size == 1) "${w[0].room_id} was set up but hasn't connected yet"
+            text = if (w.size == 1) "${nameOf(w[0].room_id)} was set up but hasn't connected yet"
             else "${w.size} rooms were set up but haven't connected yet")
     }, "none")
     val kioskBase = HealthCheck("kiosk", HealthPart.Rooms, "screens", Tone.Ok, "every screen is showing",
         fix = roomFix, fixLabel = "rooms", order = 7)
     roomCheck(kioskBase, { l -> l.filter { kioskDead(it) } }, { dead ->
         kioskBase.copy(tone = Tone.Warn,
-            text = if (dead.size == 1) "the ${dead[0].room_id} screen stopped showing anything"
+            text = if (dead.size == 1) "the ${nameOf(dead[0].room_id)} screen stopped showing anything"
             else "${dead.size} screens stopped showing anything")
     }, "every screen is showing")
 
@@ -274,8 +276,9 @@ internal fun attentionRows(
     plugins: HomePlugins?,
     acq: HomeAcquisitions?,
     guard: IncidentState? = null,
+    nameOf: (String) -> String = { it },
 ): List<AttentionRow> =
-    healthChecks(health, rooms, plugins, acq, guard)
+    healthChecks(health, rooms, plugins, acq, guard, nameOf)
         .filter { it.problem }
         .sortedWith(compareBy({ if (it.tone == Tone.Err) 0 else 1 }, { it.order }))
         .map { it.row() }

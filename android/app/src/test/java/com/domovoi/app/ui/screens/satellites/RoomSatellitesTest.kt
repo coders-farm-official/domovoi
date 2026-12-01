@@ -230,6 +230,45 @@ class RoomSatellitesTest {
 
     // ---- cards ------------------------------------------------------------------
 
+    @Test fun roomsAreCalledByTheirNameEverywhere() {
+        // A room's id, or one of its satellites', reads as the room's name.
+        assertEquals("Kitchen", roomDisplayName("kitchen", doc.rooms))
+        assertEquals("Kitchen", roomDisplayName("kitchen_2", doc.rooms))
+        assertEquals("the id only when the rooms aren't known", "kitchen", roomDisplayName("kitchen", null))
+        assertEquals("garage_pi", roomDisplayName("garage_pi", doc.rooms))
+        val nameOf = roomNamer(doc.rooms)
+        assertEquals("Attic", nameOf("attic"))
+        // Home's words: groups, stop, timers, health lines.
+        val group = com.domovoi.app.ui.screens.music.NowPlayingGroup(rooms = listOf("kitchen", "attic"))
+        assertEquals("with Attic", com.domovoi.app.ui.screens.music.groupChipText("kitchen", group, nameOf))
+        assertEquals("stop the group: Kitchen, Attic", com.domovoi.app.ui.screens.music.groupStopLabel(group, "stop Kitchen", nameOf))
+        val reminder = com.domovoi.app.ui.screens.home.HomeTimer(id = 1, room_id = "kitchen", is_reminder = true)
+        assertEquals("reminder · Kitchen", com.domovoi.app.ui.screens.home.timerTitle(reminder, shared = true, nameOf = nameOf))
+        val offline = com.domovoi.app.ui.screens.home.HomeRoom(room_id = "kitchen", status = "offline")
+        val checks = com.domovoi.app.ui.screens.home.healthChecks(null, listOf(offline), null, null, nameOf = nameOf)
+        assertTrue(checks.any { it.text == "Kitchen is offline · it can't hear anyone right now" })
+        // Every place on Rooms and Home that drew `room_id` as a title now goes through a name.
+        val root = listOf("src/main/java", "app/src/main/java").map { java.io.File(it) }.first { it.isDirectory }
+        val home = root.resolve("com/domovoi/app/ui/screens/home/HomeSections.kt").readText()
+        for (bad in listOf("\"pause ${'$'}{r.room_id}\"", "\"resume ${'$'}{r.room_id}\"", "\"stop ${'$'}{r.room_id}\"",
+            "RoomQueueButton(r.room_id", "GroupMenu(r.room_id", "RoomChip(t.room_id")) {
+            assertFalse(bad, home.contains(bad))
+        }
+    }
+
+    @Test fun theOnlinePillIsTheHealthyGreen() {
+        // Web #110: an online room's pill is the ok tone, not the brand amber.
+        assertEquals(Tone.Ok, onlinePillTone(true))
+        assertEquals(Tone.Idle, onlinePillTone(false))
+        val root = listOf("src/main/java", "app/src/main/java").map { java.io.File(it) }.first { it.isDirectory }
+        val sats = root.resolve("com/domovoi/app/ui/screens/satellites")
+        for (f in listOf("SatellitesScreen.kt", "SatelliteDetail.kt", "RoomSatellitesTab.kt")) {
+            val src = sats.resolve(f).readText()
+            assertFalse(f, Regex("""if \((online|sat\.connected|onlineCount > 0)\) Tone\.Brand""").containsMatchIn(src))
+            assertTrue(f, src.contains("onlinePillTone("))
+        }
+    }
+
     @Test fun anotherRoomsSatelliteIsNotARoom() {
         val rows = rowIds.map { RowRef(it) }
         val cards = cardRows(rows, doc.rooms).map { it.id }
@@ -239,7 +278,9 @@ class RoomSatellitesTest {
         // The attic has no row of its own: its first satellite's row stands for it.
         assertEquals("attic", roomForRow("attic_sat", doc.rooms)?.room_id)
         assertEquals("Attic", cardTitle("attic_sat", roomForRow("attic_sat", doc.rooms)))
-        assertEquals("kitchen", cardTitle("kitchen", kitchen))
+        // The room's display name, never its id (owner, 2026-11-30; web #110).
+        assertEquals("Kitchen", cardTitle("kitchen", kitchen))
+        assertEquals("kitchen", cardTitle("kitchen", null))
         // Rooms with no row still get a card: the empty den.
         assertEquals(listOf("den"), roomsWithoutCard(doc.rooms, cardRows(rows, doc.rooms)).map { it.room_id })
         // Before the rooms answer, a row another row lists among its devices.

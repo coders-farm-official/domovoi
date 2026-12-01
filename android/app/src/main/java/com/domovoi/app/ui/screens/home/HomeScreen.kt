@@ -49,7 +49,9 @@ import com.domovoi.app.net.decode
 import com.domovoi.app.ui.screens.satellites.RoomLink
 import com.domovoi.app.ui.screens.satellites.RoomLinks
 import com.domovoi.app.ui.screens.satellites.RoomsDoc
+import com.domovoi.app.ui.screens.satellites.roomDisplayName
 import com.domovoi.app.ui.screens.satellites.roomForRow
+import com.domovoi.app.ui.screens.satellites.roomNamer
 import com.domovoi.app.ui.shell.LocalOpenSettingsTab
 import com.domovoi.app.ui.shell.PhoneBar
 import com.domovoi.app.ui.shell.Route
@@ -335,7 +337,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     val checking = listOf(health, sats, plugins, acq, cfg).any { !it.answered() }
     // The container guard's incidents, from the shell's one read (alerts/IncidentAlerts.kt).
     val guard by app.containerAlerts.state.collectAsState()
-    val rows = attentionRows(health.data, rooms, plugins.data, acq.data, guard)
+    val rows = attentionRows(health.data, rooms, plugins.data, acq.data, guard, roomNamer(roomList))
     val attention = withRow(
         withRow(
             attentionView(rows, cfg.data?.home_problems_visibility, shared, cfg.answered()),
@@ -417,7 +419,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             scope.launch {
                 try {
                     MusicGroupsApi(app.api).send(c.path, c.body)
-                    if (app.prefs.serverUrl.value == at) toast(groupChoiceDoneToast(room, c))
+                    if (app.prefs.serverUrl.value == at) toast(groupChoiceDoneToast(roomDisplayName(room, roomList), c))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -516,6 +518,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             onNotNow = { app.alerts.dismissHint() },
             onAllowExact = openExactAlarmSettings,
             onExactNotNow = { app.alerts.dismissExactHint() },
+            nameOf = roomNamer(roomList),
         )
     }
     val roomsSec: @Composable () -> Unit = {

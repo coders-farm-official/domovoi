@@ -301,9 +301,9 @@ internal fun fmtLeft(sec: Long): String {
  * — except on a shared screen, where it reads "reminder · office". A timer's
  * own label ("pasta") is low-risk and always shows.
  */
-internal fun timerTitle(t: HomeTimer, shared: Boolean): String {
+internal fun timerTitle(t: HomeTimer, shared: Boolean, nameOf: (String) -> String = { it }): String {
     if (t.is_reminder) {
-        return if (shared) "reminder · ${t.room_id ?: "no room"}"
+        return if (shared) "reminder · ${t.room_id?.let(nameOf) ?: "no room"}"
         else t.message?.takeIf { it.isNotEmpty() } ?: t.label?.takeIf { it.isNotEmpty() } ?: "reminder"
     }
     t.label?.takeIf { it.isNotEmpty() }?.let { return it }

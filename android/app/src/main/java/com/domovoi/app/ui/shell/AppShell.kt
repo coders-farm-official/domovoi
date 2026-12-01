@@ -768,7 +768,12 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     // shorter for a moment after the app is rebuilt (the saved-book check is
     // still out), and a kept index was reset to Music by that, or showed a
     // different tab until the check came back (away-layout audit, 2026-11-19).
-    var tabName by rememberSaveable { mutableStateOf(Route.Music.name) }
+    // Its own key and a typed saver: a saved value of another type (an
+    // older build's Int index, restored after an update) is ignored, never
+    // a crash (HOME-03; SafeSaveable.kt).
+    var tabName by rememberSaveable(key = OFFLINE_TAB_KEY, saver = typedStateSaver(String::class)) {
+        mutableStateOf(Route.Music.name)
+    }
     val tab = tabs.indexOfFirst { it.name == tabName }.coerceAtLeast(0)
     // "Ask about this document" in Files: to the Chat tab, which opens it.
     // A notification tapped while away asks for a screen of the workspace
@@ -802,7 +807,9 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
     // This phone's own settings (voice, problem reports, the app's version
     // and developer options): the top bar's gear opens them, with no server
     // needed.
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable(key = OFFLINE_SETTINGS_KEY, saver = typedStateSaver(Boolean::class)) {
+        mutableStateOf(false)
+    }
     if (settingsOpen) {
         LocalSettingsScreen(onBack = { settingsOpen = false })
         return
