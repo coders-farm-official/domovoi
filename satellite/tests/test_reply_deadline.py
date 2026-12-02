@@ -508,6 +508,14 @@ def test_after_a_core_restart_the_next_blank_captures_end_is_not_swallowed(loop)
 # ─── the backstop, once the core has answered something ───────────────────
 
 BACKSTOP = 0.3
+# For the tests that keep a turn alive with frames: a backstop long enough
+# that a busy CI runner oversleeping between two frames can't end the turn
+# by accident. With 0.3 s and a frame every 0.1 s, one 0.3 s stall on a
+# loaded runner failed "a turn the core keeps answering is not given up"
+# (Dependabot #108, 2026-12-02). Frames go every FRAME_EVERY; a turn ends
+# only after a whole KEEPALIVE_BACKSTOP of silence.
+KEEPALIVE_BACKSTOP = 2.0
+FRAME_EVERY = 0.1
 
 
 def test_the_backstop_fires_after_silence_following_a_transcript(loop, caplog):
@@ -574,16 +582,16 @@ def test_the_backstop_never_fires_while_the_room_is_busy(loop, busy):
 
 
 def test_each_frame_starts_the_backstop_again(loop):
-    sat = turn_sat(loop, backstop=BACKSTOP)
+    sat = turn_sat(loop, backstop=KEEPALIVE_BACKSTOP)
     start_turn(sat)
     receive(sat, [json.dumps({"type": "transcript", "text": "a long one"})])
     th, out = wait_in_thread(sat)
-    t_end = time.monotonic() + BACKSTOP * 4
+    t_end = time.monotonic() + KEEPALIVE_BACKSTOP * 2.5
     while time.monotonic() < t_end:
-        time.sleep(BACKSTOP / 3)
+        time.sleep(FRAME_EVERY)
         receive(sat, [json.dumps({"type": "transcript", "text": "still going"})])
     assert th.is_alive(), "a turn the core keeps answering is not given up"
-    th.join(5.0)
+    th.join(KEEPALIVE_BACKSTOP * 5)
     assert out["outcome"] == "done"
 
 
@@ -627,16 +635,16 @@ def test_a_working_frame_is_the_cores_first_answer(loop):
 
 
 def test_working_frames_keep_the_backstop_off(loop):
-    sat = turn_sat(loop, backstop=BACKSTOP)
+    sat = turn_sat(loop, backstop=KEEPALIVE_BACKSTOP)
     start_turn(sat)
     receive(sat, [json.dumps({"type": "transcript", "text": "plan my week"})])
     th, out = wait_in_thread(sat)
-    t_end = time.monotonic() + BACKSTOP * 4
+    t_end = time.monotonic() + KEEPALIVE_BACKSTOP * 2.5
     while time.monotonic() < t_end:
-        time.sleep(BACKSTOP / 3)
+        time.sleep(FRAME_EVERY)
         receive(sat, [_working("asking the model")])
     assert th.is_alive(), "a core that says it is still working is not given up on"
-    th.join(5.0)          # then it goes silent: the backstop fires
+    th.join(KEEPALIVE_BACKSTOP * 5)   # then it goes silent: the backstop fires
     assert out["outcome"] == "done"
 
 

@@ -1654,6 +1654,10 @@ def _lighten_wake_streaming(oww: Any) -> bool:
     return True
 
 
+#: How often the wake loop logs what the model made of the room (seconds).
+WAKE_STATS_EVERY_SEC = 600.0
+
+
 def _reset_wake_model(oww: Any) -> None:
     """`oww.reset()`, without recomputing the noise features it refills the
     feature buffer with: the library's own reset runs, but its one call to
@@ -6848,6 +6852,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
         ambient_samples: list[float] = []
         max_ambient = int(30 * 1000 / FRAME_MS)
         last_recalibrate = time.monotonic()
+        # What the wake model made of the room, logged every
+        # WAKE_STATS_EVERY_SEC (office satellite, 2026-12-02: after a socket
+        # drop mid-turn it ran the model for 26 minutes, heard the room
+        # getting louder, and never logged a single near miss while its
+        # wake word was said. One line like this would have said whether
+        # the scores were zero or just under the bar).
+        stats_since = time.monotonic()
+        stats_chunks = 0
+        stats_best = 0.0
+        stats_best_word = self._wake_word
 
         while not self.shutdown_event.is_set():
             # A drop-in started while we were idle — bail so the mic thread's
@@ -6887,6 +6901,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
             if now - last_recalibrate > self.cfg.noise_gate_recalibrate_interval_sec:
                 self._maybe_recalibrate(ambient_samples)
                 last_recalibrate = now
+            if now - stats_since >= WAKE_STATS_EVERY_SEC:
+                loud = _percentile_dbfs(ambient_samples, 0.95)
+                log.info(
+                    "wake loop: %d chunks scored in %.0fs, best %.3f (%r, threshold %.2f); "
+                    "room p95 %s dBFS",
+                    stats_chunks, now - stats_since, stats_best, stats_best_word,
+                    thresholds.get(stats_best_word, self._wake_threshold),
+                    "-" if loud is None else f"{loud:.1f}",
+                )
+                stats_since, stats_chunks, stats_best = now, 0, 0.0
 
             pending = np.concatenate([pending, np.frombuffer(frame, dtype=np.int16)])
             while pending.size >= OWW_CHUNK:
@@ -6900,6 +6924,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
                         g.reset()
                     continue
                 chunk_at = time.monotonic()
+                stats_chunks += 1
+                for slug in gates:
+                    try:
+                        sc = float(pred.get(slug, 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                    if sc > stats_best:
+                        stats_best, stats_best_word = sc, slug
                 fired = False
                 fired_slug = self._wake_word
                 recent_scores = recents[fired_slug] if fired_slug in recents else deque()
@@ -10033,6 +10065,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         _remember_approved()
         self._approval_code = None
         self._approval_pending = False
+        # Every kind of device: `_conn_state` below is the spare PC's tray
+        # state and never moves on a Pi (`_set_conn` returns there), so the
+        # session's end reads this instead (`_on_session_ended`).
+        self._session_held_ring = True
         self._set_conn("connected")
         self._server_changed_cleared()
         # Before the opener, because this is the frame that says the core
@@ -10094,8 +10130,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
         in `__init__`) rather than piling into a queue nothing drains.
         """
         log.info("session ended; signaling mic thread to drop back to wake-word listen")
-        was_connected = getattr(self, "_conn_state", None) == "connected"
-        if was_connected:
+        # Whether a session the core accepted (`ready`) is what ended. Not
+        # `_conn_state`: that is the spare PC's tray state, and `_set_conn`
+        # does nothing on a Pi, so there it read "connecting" for ever and
+        # a Pi whose socket dropped mid-turn kept its yellow "thinking" ring
+        # while it listened again (office satellite, 2026-12-02).
+        was_connected = bool(getattr(self, "_session_held_ring", False))
+        self._session_held_ring = False
+        if getattr(self, "_conn_state", None) == "connected":
             self._set_conn("offline", "the session with the core ended")
         # First, so a frame the mic thread emits while the rest of this
         # runs is dropped rather than queued. Idempotent: on a failed
@@ -10179,6 +10221,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
             except Exception:
                 pass
 
+    # A session the core accepted is open (`ready` .. `_on_session_ended`).
+    _session_held_ring: bool = False
     _house_pairing: Any = None
     _house_status: str | None = None
     _code_said_at: float | None = None

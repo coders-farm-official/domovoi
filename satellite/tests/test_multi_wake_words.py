@@ -534,3 +534,19 @@ def test_with_no_pushed_words_a_failing_load_is_not_retried(sidecars, monkeypatc
     with pytest.raises(RuntimeError):
         sat._load_wake_model()
     assert tried == [1]
+
+
+def test_the_wake_loop_says_what_the_model_made_of_the_room(monkeypatch, caplog):
+    """Office satellite, 2026-12-02: deaf for 26 minutes with nothing in its
+    log to say whether the scores were zero or just under the bar. Every
+    WAKE_STATS_EVERY_SEC the loop logs its best score and the room's level."""
+    monkeypatch.setattr(client, "WAKE_STATS_EVERY_SEC", 0.0)
+    sat, loop = _sat(monkeypatch, "none", [])
+    caplog.set_level(logging.INFO, logger="satellite")
+    try:
+        assert sat._wait_for_wake(_TwoWords([(0.2, 0.05), (0.9, 0.0)])) is True
+    finally:
+        loop.close()
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("wake loop: ")]
+    assert lines, "no wake loop summary"
+    assert any("best 0.200 ('hey_jarvis', threshold 0.50)" in m for m in lines), lines

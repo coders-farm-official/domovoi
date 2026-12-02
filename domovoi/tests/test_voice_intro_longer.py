@@ -58,6 +58,7 @@ from domovoi.tests.test_voice_id_namesakes import (  # noqa: F401 — the room f
 )
 from domovoi.voice_identifier import (
     OUTCOME_AMBIGUOUS,
+    OUTCOME_DENYLIST,
     OUTCOME_MATCH,
     OUTCOME_NO_MATCH,
     OUTCOME_NOISY,
@@ -635,16 +636,52 @@ async def test_another_enrolled_persons_yes_is_refused_and_saves_nothing(db_sess
     assert await _count(db_session, sarah) == sarah_before
 
 
+# Owner decision 2026-12-02 (#1355/#1356: "Yes, it was." refused as too
+# short after the asking turn scored 0.57 against the next person's -0.02):
+# a yes too short or noisy to score counts as X's, on the asking turn's own
+# score. One that clearly scores as someone else is still refused (above).
+
+
 @requires_db
-async def test_a_yes_too_short_to_tell_whose_it_is_saves_nothing(db_session, quiet_rooms) -> None:
-    pid, ctx, pending = await _asked(db_session)
-    no = await VoiceProfileHandler().handle_choice_reply(
+async def test_a_yes_too_short_to_score_counts_on_the_asking_turns_score(db_session, quiet_rooms) -> None:
+    pid, ctx, pending = await _asked(db_session, secs=10.0)
+    yes = await VoiceProfileHandler().handle_choice_reply(
+        "core.room_check", pending, "Yes, it was.", _yes(ctx, None), db_session,
+    )
+    assert "won't save it" not in yes.text
+    assert "know your voice in this room now, Priya" in yes.text
+    assert await _count(db_session, pid) == 2
+
+
+@requires_db
+async def test_a_noisy_yes_counts_on_the_asking_turns_score(db_session, quiet_rooms) -> None:
+    pid, ctx, pending = await _asked(db_session, secs=10.0)
+    yes = await VoiceProfileHandler().handle_choice_reply(
+        "core.room_check", pending, "Yes.",
+        _yes(ctx, await _voice(788), voice_outcome=OUTCOME_NOISY), db_session,
+    )
+    assert "know your voice in this room now, Priya" in yes.text
+    assert await _count(db_session, pid) == 2
+
+
+@requires_db
+async def test_a_short_sample_rooms_unscored_yes_offers_the_learning(db_session, quiet_rooms) -> None:
+    pid, ctx, pending = await _asked(db_session, "office", "kitchen")
+    offer = await VoiceProfileHandler().handle_choice_reply(
         "core.room_check", pending, "Yes.", _yes(ctx, None), db_session,
     )
-    assert no.text == (
-        "I couldn't hear enough to be sure that was you, so I won't save it. "
-        "I'll ask Priya myself next time."
+    assert offer.text == OFFER and offer.expect_followup is True
+    assert await _count(db_session, pid) == 2     # the offer saved nothing
+
+
+@requires_db
+async def test_an_opted_out_voices_yes_is_still_refused(db_session, quiet_rooms) -> None:
+    pid, ctx, pending = await _asked(db_session, secs=10.0)
+    no = await VoiceProfileHandler().handle_choice_reply(
+        "core.room_check", pending, "Yes.",
+        _yes(ctx, await _voice(788), voice_outcome=OUTCOME_DENYLIST), db_session,
     )
+    assert no.text == REFUSED_OTHER
     assert await _count(db_session, pid) == 1
 
 

@@ -2994,9 +2994,14 @@ class VoiceProfileHandler(Handler):
         samples here are all short, a bare yes instead OFFERS the
         room-learning collection (:data:`ROOM_CHECK_LEARNING`;
         :meth:`_offer_room_learning`), which replaces them only with more
-        speech. A yes in somebody else's voice, or too short or noisy to
-        tell whose, saves nothing. No: nothing. Anything else isn't an
-        answer (None: routed as usual), and saves nothing either.
+        speech. A yes in somebody else's voice saves nothing. A yes too
+        short or noisy to tell whose (``"unheard"``) counts as X's, on the
+        asking turn's own score (owner decision 2026-12-02: that score was
+        already at least :data:`ROOM_CHECK_FLOOR` with nobody else close;
+        the owner accepts that someone else in the room could say yes for
+        X and one near-match clip be saved, :data:`ROOM_CHECK_CAP` still
+        applying). No: nothing. Anything else isn't an answer (None: routed
+        as usual), and saves nothing either.
 
         A yes or a no that says more (:func:`read_reply`: "yes, wrong song
         though. Play X") is answered the same way, without the learning
@@ -3048,6 +3053,18 @@ class VoiceProfileHandler(Handler):
                 return self._then("", rest, ctx)
             return self._say("Something went wrong storing that — your voice wasn't added.", ctx)
         verdict = await self._room_check_voice(data, person_id, room_id, ctx, session)
+        if verdict == "unheard":
+            # Too short or noisy to score (live 2026-12-02: "Yes, it was."
+            # refused after the asking turn scored 0.57 against the next
+            # person's -0.02). The asking turn's score decides (owner
+            # decision 2026-12-02); a yes that clearly scores as someone
+            # else is still refused below, and an opted-out voice too.
+            log.info(
+                "room check: the yes for person_id=%d in room=%s had no voice to score; "
+                "counted on the asking turn's score (%s)",
+                person_id, room_id, data.get("score"),
+            )
+            verdict = "theirs"
         if verdict != "theirs":
             log.info(
                 "room check: a yes for person_id=%d in room=%s refused (%s voice)",
@@ -3056,11 +3073,6 @@ class VoiceProfileHandler(Handler):
             if rest is not None:
                 # The request is what this turn is for; the refusal is only logged.
                 return self._then("", rest, ctx)
-            if verdict == "unheard":
-                return self._say(
-                    f"I couldn't hear enough to be sure that was you, so I won't save it. "
-                    f"I'll ask {name} myself next time.", ctx,
-                )
             return self._say(
                 f"That didn't sound like {name}, so I won't save it. "
                 f"I'll ask {name} myself next time.", ctx,
@@ -3295,7 +3307,9 @@ class VoiceProfileHandler(Handler):
         """Whose voice said yes to "was that you, X?" (owner decision
         2026-11-22: only X's may). ``"theirs"``, ``"someone else"`` or
         ``"unheard"`` (no voiceprint: too short, under music, or the scores
-        couldn't be read).
+        couldn't be read). The caller counts ``"unheard"`` as X's, on the
+        asking turn's score (owner decision 2026-12-02); only
+        ``"someone else"`` refuses.
 
         The rule. Requiring the yes to MATCH X (score over the bar) would
         refuse exactly the person the question is for: their voice scored

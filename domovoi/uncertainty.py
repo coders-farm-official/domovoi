@@ -180,6 +180,45 @@ def answer_offers_lookup(answer: str) -> bool:
     return bool(text) and bool(_OFFERS_LOOKUP_RE.search(text))
 
 
+# Closers that only offer more help or check in ("Anything else?", "Is there
+# anything else I can help with?", "Does that help?", "Would you like to know
+# more?"): a reply ending in one of these does NOT open the follow-up mic
+# (owner, 2026-12-02); the prompts tell the model not to write them at all.
+_FILLER_QUESTION_RE = re.compile(
+    r"(?:"
+    r"\banything else\b|\bsomething else\b|\bany other (?:questions?|way)\b|"
+    r"\b(?:how|what) else\b|\bhow can i (?:help|assist)\b|"
+    r"\bcan i (?:help|assist|do) (?:you )?(?:with )?(?:anything|something)\b|"
+    r"\b(?:help|assist) (?:you )?with (?:anything|something)\b|"
+    r"\bdoes (?:that|this) (?:help|make sense|answer)\b|"
+    r"\b(?:would|do) you (?:like|want) (?:me )?(?:to )?(?:know|hear|learn) more\b|"
+    r"\b(?:would|do) you (?:like|want) (?:me )?to (?:explain|tell you|go into|elaborate)\b|"
+    r"\b(?:want|like) (?:more|to know more)\b|"
+    r"\blet me know\b"
+    r")"
+)
+_LAST_SENTENCE_RE = re.compile(r"[^.!?]*[.!?]+[\"')\u201d\u2019]*\s*\Z")
+
+
+def answer_asks_user(answer: str) -> bool:
+    """True when the answer ENDS in a real question to the person ("Could
+    you remind me what's on your mind?"), so the room listens for the reply
+    without the wake word (owner, 2026-12-02). False for a filler closer
+    (:data:`_FILLER_QUESTION_RE`) and for the model's own offer to look it
+    up (that one is the parked online-check offer, or nothing)."""
+    text = (answer or "").strip().replace("\u2019", "'")
+    if not text:
+        return False
+    m = _LAST_SENTENCE_RE.search(text)
+    last = (m.group(0) if m else text).strip()
+    if not last.rstrip("\"')\u201d ").endswith("?"):
+        return False
+    low = last.lower()
+    if _FILLER_QUESTION_RE.search(low):
+        return False
+    return not answer_offers_lookup(text)
+
+
 def looks_like_question(transcript: str) -> bool:
     """True for something the user asked — Whisper's closing "?" or an
     interrogative first word — as opposed to a remark or background speech

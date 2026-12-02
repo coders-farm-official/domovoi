@@ -1917,10 +1917,12 @@ class _Playing:
 
 
 def _connected(rec):
-    """As after `ready`: the session holds the ring."""
-    rec.s._conn_state = "connected"
-    rec.s._set_conn = lambda state, *a: setattr(rec.s, "_conn_state", state)
+    """As after `ready`: the session holds the ring. Through the real
+    `_note_session_accepted`, with the real `_set_conn`, so a Pi is a Pi:
+    a stubbed `_set_conn` once hid that it never moves `_conn_state` there."""
     rec.s._music_run = None
+    rec.s._note_session_accepted()
+    rec.s._leds.states = []
     return rec
 
 
@@ -1935,6 +1937,33 @@ def test_a_dropped_session_with_no_music_rests_the_ring(monkeypatch):
     rec = _connected(make_sat(monkeypatch))
     rec.s._on_session_ended()
     assert rec.s._leds.states[-1] == "idle"
+
+
+def test_a_pi_whose_socket_drops_mid_turn_leaves_the_thinking_ring(monkeypatch):
+    """Office satellite, 2026-12-02: the socket dropped while the turn
+    waited for its reply and the ring stayed yellow for good. `_conn_state`
+    is the spare PC's tray state and reads "connecting" for ever on a Pi,
+    so the ending session never counted as accepted and never repainted."""
+    rec = make_sat(monkeypatch)
+    rec.s._conn_state = "connecting"          # what `_pc_init` leaves on a Pi
+    _connected(rec)
+    assert not client.pc_engine.is_pc(rec.s.cfg)
+    assert rec.s._conn_state != "connected"   # the Pi's: never moves
+    rec.s._leds.set_state("thinking")
+    rec.s._on_session_ended()
+    assert rec.s._leds.states[-1] == "idle"
+
+
+def test_a_spare_pc_whose_socket_drops_mid_turn_leaves_the_thinking_ring(monkeypatch):
+    rec = make_sat(monkeypatch)
+    monkeypatch.setattr(client.pc_engine, "is_pc", lambda cfg: True)
+    rec.s._control_server = None
+    _connected(rec)
+    assert rec.s._conn_state == "connected"
+    rec.s._leds.set_state("thinking")
+    rec.s._on_session_ended()
+    assert rec.s._leds.states[-1] == "idle"
+    assert rec.s._conn_state == "offline"
 
 
 def test_a_failed_attempt_leaves_the_outage_ring_alone(monkeypatch):

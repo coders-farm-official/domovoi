@@ -17,6 +17,7 @@ exactly those files.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -129,6 +130,16 @@ def payload_files(root: Path, decl: dict[str, Any]) -> dict[str, Path]:
     return files
 
 
+def _hash_payload(slug: str, root: Any, decl: dict[str, Any]) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for rel, path in payload_files(root, decl).items():
+        try:
+            files[f"{slug}/{rel}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as e:
+            log.warning("satellite payload: unreadable %s: %s", path, e)
+    return files
+
+
 async def build_channel_manifest() -> dict[str, Any]:
     """The ``/v1/satellite-plugins/manifest`` document:
     ``{"files": {"<slug>/<rel>": sha256}, "meta": {slug: {...}}}``."""
@@ -140,14 +151,9 @@ async def build_channel_manifest() -> dict[str, Any]:
     offline = egress.internet_turned_off()
     for entry in await enabled_satellite_plugins():
         slug, decl = entry["slug"], entry["decl"]
-        plugin_files = payload_files(entry["root"], decl)
-        for rel, path in plugin_files.items():
-            try:
-                files[f"{slug}/{rel}"] = hashlib.sha256(
-                    path.read_bytes()
-                ).hexdigest()
-            except OSError as e:
-                log.warning("satellite payload: unreadable %s: %s", path, e)
+        # Off the event loop: satellites ask for this on every reconnect
+        # (domovoi/main.py, `_sounds_manifest_sync`).
+        files.update(await asyncio.to_thread(_hash_payload, slug, entry["root"], decl))
         meta[slug] = {
             "version": entry["version"],
             "apt_packages": decl["apt_packages"],
