@@ -246,6 +246,171 @@ def test_a_sha256sums_without_the_sboms_is_refused(tmp_path):
     assert p.returncode != 0 and "names no domovoi-web.cdx.json" in p.stdout + p.stderr
 
 
+def test_the_bundle_a_run_before_attached_is_no_subject(tmp_path):
+    """A re-run of attest finds publish-provenance's bundle on the release:
+    neither a subject nor a reason to refuse. Any other extra file is."""
+    files = _every_kind()
+    sums = _sums_for(files)
+    bundle = {"name": fr.provenance_asset("v1.3.0"), "digest": "sha256:" + "0" * 64}
+    p = _run_check(tmp_path, sums, _assets(files, sums) + [bundle])
+    assert p.returncode == 0, p.stdout + p.stderr
+    subjects = (tmp_path / "attest" / "subjects.txt").read_text(encoding="ascii")
+    assert ".intoto.jsonl" not in subjects
+    other = {"name": fr.provenance_asset("v1.2.0"), "digest": "sha256:" + "0" * 64}
+    (tmp_path / "b").mkdir()
+    p = _run_check(tmp_path / "b", sums, _assets(files, sums) + [other])
+    assert p.returncode != 0 and "the release holds" in p.stdout + p.stderr
+
+
+# ─── the provenance bundle, on the release ───────────────────────────────
+
+def _bundle_check() -> str:
+    (step,) = [s for s in JOBS["attest"]["steps"] if s.get("name") == "The provenance bundle, for the release"]
+    return step["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+
+
+def _bundle(subjects: dict[str, str], *, lines: int = 1, payload_type: str = "application/vnd.in-toto+json") -> str:
+    import base64
+    statement = {"_type": "https://in-toto.io/Statement/v1", "predicateType": "https://slsa.dev/provenance/v1",
+                 "subject": [{"name": n, "digest": {"sha256": s}} for n, s in subjects.items()], "predicate": {}}
+    one = json.dumps({"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+                      "verificationMaterial": {}, "dsseEnvelope": {
+                          "payload": base64.b64encode(json.dumps(statement).encode()).decode(),
+                          "payloadType": payload_type, "signatures": [{"sig": "MEUC"}]}})
+    return "\n".join([one] * lines) + "\n"
+
+
+def _run_bundle_check(tmp_path: Path, subjects: dict[str, str], bundle: str) -> tuple[subprocess.CompletedProcess, Path]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "attestation.json").write_text(bundle, encoding="utf-8")
+    (tmp_path / "subjects.txt").write_text("".join(f"{s}  {n}\n" for n, s in sorted(subjects.items())), encoding="ascii")
+    out = tmp_path / fr.provenance_asset("v1.3.0")
+    script = tmp_path / "bundle.py"
+    script.write_text(_bundle_check(), encoding="utf-8")
+    p = subprocess.run([sys.executable, "-I", str(script), str(tmp_path / "attestation.json"),
+                        str(tmp_path / "subjects.txt"), str(out)], capture_output=True, text=True)
+    return p, out
+
+
+def test_the_bundle_goes_on_the_release_only_when_it_names_exactly_the_subjects(tmp_path):
+    subjects = {"DomovoiSetup.exe": "a" * 64, "SHA256SUMS": "b" * 64}
+    p, out = _run_bundle_check(tmp_path / "ok", subjects, _bundle(subjects))
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert out.read_text(encoding="utf-8") == _bundle(subjects)
+    for name, bundle, why in (
+            ("fewer", _bundle({"DomovoiSetup.exe": "a" * 64}), "the bundle names"),
+            ("other", _bundle({**subjects, "SHA256SUMS": "c" * 64}), "the bundle names"),
+            ("two", _bundle(subjects, lines=2), "2 lines"),
+            ("type", _bundle(subjects, payload_type="text/plain"), "no signed in-toto"),
+            ("media", _bundle(subjects).replace("vnd.dev.sigstore.bundle", "vnd.other"), "not a Sigstore bundle")):
+        p, out = _run_bundle_check(tmp_path / name, subjects, bundle)
+        assert p.returncode != 0 and why in p.stdout + p.stderr, (name, p.stdout + p.stderr)
+        assert not out.exists(), name
+
+
+def test_the_attest_job_hands_the_bundle_on_as_an_artifact():
+    steps = JOBS["attest"]["steps"]
+    (att,) = [s for s in steps if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")]
+    assert att["id"] == "provenance"
+    (check,) = [s for s in steps if s.get("name") == "The provenance bundle, for the release"]
+    assert check["env"] == {"BUNDLE": "${{ steps.provenance.outputs.bundle-path }}"}
+    assert '"$RUNNER_TEMP/provenance/domovoi-$TAG.intoto.jsonl"' in check["run"]
+    (up,) = [s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+    assert up["with"]["name"] == "release-provenance" and up["with"]["if-no-files-found"] == "error"
+    assert steps.index(att) < steps.index(check) < steps.index(up)
+    assert fr.provenance_asset("v1.6.0") == "domovoi-v1.6.0.intoto.jsonl", \
+        "Scorecard's Signed-Releases counts *.intoto.jsonl as provenance"
+
+
+def test_publish_provenance_attaches_the_bundle_with_contents_write_alone():
+    job = JOBS["publish-provenance"]
+    assert job["permissions"] == {"contents": "write"}
+    assert "environment" not in job and "secrets." not in _job_text("publish-provenance")
+    assert set(job["needs"]) == {"plan", "attest"}
+    cond = job["if"]
+    assert "!cancelled()" in cond and "needs.attest.result == 'success'" in cond
+    assert "github.ref == 'refs/heads/main'" in cond
+    assert not [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+    (down,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+    assert down["with"] == {"name": "release-provenance", "path": "${{ runner.temp }}/provenance"}
+    (step,) = [s for s in job["steps"] if "run" in s]
+    run = step["run"]
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert 'name="domovoi-$TAG.intoto.jsonl"' in run
+    assert 'gh release upload "$rel" "$file" --repo "$GITHUB_REPOSITORY" --clobber' in run
+    assert "contents/android/release.json?ref=refs/tags/$TAG" in run and 'print(f"app-{name}")' in run
+    assert "gh release download" in run, "each upload is read back"
+
+
+def test_finish_release_leaves_the_bundle_where_publish_provenance_put_it():
+    """A second finish-release run (Re-run failed jobs) finds the bundle on
+    both releases: it is neither unknown nor outside SHA256SUMS."""
+    name = fr.provenance_asset("v1.6.0")
+    apk = [{"file": "a.apk", "size": 1, "sha256": "1" * 64}]
+    fr._check_published_apks({"assets": [{"name": "a.apk", "size": 1}, {"name": name}]}, apk, "v1.6.0")
+    with pytest.raises(fr.Refused):
+        fr._check_published_apks({"assets": [{"name": "a.apk", "size": 1}, {"name": name}]}, apk)
+    assert fr._check_app_tag_release({"assets": [{"name": "a.apk", "size": 1}, {"name": name}]},
+                                     "app-1.6.0", apk, "v1.6.0") == []
+    with pytest.raises(fr.Refused):
+        fr._check_app_tag_release({"assets": [{"name": "a.apk", "size": 1}, {"name": name}]}, "app-1.6.0", apk)
+
+
+# ─── the app path's release branch and its pull request ──────────────────
+
+def test_the_app_path_commits_on_release_tag_never_main():
+    steps = JOBS["release"]["steps"]
+    names = [str(s.get("name", "")) for s in steps]
+    branch = names.index("The release branch, release/<tag>, at the dispatched commit")
+    sign = names.index("Sign and publish the app (release.ps1)")
+    key = names.index("Check the release key secrets (nothing pushed yet)")
+    assert key < branch < sign
+    step = steps[branch]
+    assert step["if"] == "steps.plan.outputs.sign_app == 'true'"
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}, "no secret in the branch step"
+    run = step["run"]
+    assert 'branch="release/$TAG"' in run
+    assert 'git push --quiet origin "$DISPATCHED:refs/heads/$branch"' in run
+    assert "--force" not in run and " -f " not in run and "+$DISPATCHED" not in run
+    assert 'git merge-base --is-ancestor "$there" "$DISPATCHED"' in run
+    assert 'git branch --quiet --set-upstream-to="origin/$branch" "$branch"' in run
+    # Nothing in the release job pushes to main any more.
+    for s in steps:
+        assert "refs/heads/main" not in str(s.get("run", "")).replace("+refs/heads/main:refs/remotes/origin/main", "")
+    assert fr.release_branch("v1.6.0") == "release/v1.6.0"
+
+
+def test_the_release_pr_job_opens_the_pull_request_and_waits_for_nobody():
+    job = JOBS["release-pr"]
+    assert job["permissions"] == {"contents": "write", "pull-requests": "write", "actions": "write"}
+    assert "environment" not in job and "secrets." not in _job_text("release-pr")
+    assert set(job["needs"]) == {"plan", "release"}
+    cond = job["if"]
+    assert "needs.plan.outputs.path == 'app'" in cond and "needs.release.result == 'success'" in cond
+    assert "github.ref == 'refs/heads/main'" in cond and "!cancelled()" in cond
+    assert not [s for s in job["steps"] if "uses" in s], "no action, no checkout: gh alone"
+    (step,) = job["steps"]
+    run = step["run"]
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert 'gh pr create --repo "$repo" --base main --head "$branch"' in run
+    # The token's own pull request starts no workflow; a dispatch does.
+    assert 'gh workflow run ci.yml --repo "$repo" --ref "$branch"' in run
+    # A merge commit keeps the tag's commit (and stable) on main's history.
+    assert "--auto --merge" in run and "--squash" not in run and "--rebase" not in run
+    assert "--admin" not in run, "never past the rule"
+    # The branch's tip must be the tag's commit, or the PR carries another.
+    assert '[ "$head" = "$tagged" ]' in run
+    for word in ("sleep", "gh pr checks", "--watch"):
+        assert word not in run, "nothing waits for the review or CI"
+
+
+def test_ci_can_be_started_by_hand_on_the_release_branch():
+    ci = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    on = ci[True] if True in ci else ci["on"]
+    assert "workflow_dispatch" in on
+    assert ci["jobs"]["ci-ok"]["name"] == "ci passed"
+
+
 # ─── the sbom job and its hand-over ──────────────────────────────────────
 
 def test_the_sbom_job_is_read_only_and_secret_free():

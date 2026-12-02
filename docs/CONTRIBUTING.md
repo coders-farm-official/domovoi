@@ -766,8 +766,9 @@ wrong unless that migration has never shipped anywhere.
 
 `main` takes changes only through pull requests (2026-11-17), each with one
 approving review from a maintainer other than its author (2026-11-29). A
-branch rule refuses direct pushes, with no bypass at all; for a release, the owner
-switches it off while the release run pushes ("Releasing", step 0).
+branch rule refuses direct pushes, with no bypass at all, and stays on
+during a release too: the release workflow's own change to `main` comes
+as a pull request ("Releasing", step 9).
 
 1. Work on a branch: `git switch -c wf/<name> origin/main`, or a worktree.
 2. Open one pull request per batch of related work, not one per small
@@ -781,8 +782,9 @@ switches it off while the release run pushes ("Releasing", step 0).
 4. Red? Read the failed job (see "CI" above), push a fix to the same
    branch, and the run starts again.
 5. An emergency that can't wait for CI: the owner switches the rule off in
-   **Settings → Rules**, pushes, and switches it back on. A release does the
-   same for its own pushes ("Releasing", step 0).
+   **Settings → Rules**, pushes, and switches it back on. A release made
+   with the workflow doesn't; only the local fallback's app path does
+   ("On the owner's PC", step 2).
 
 ### What a pull request should be
 
@@ -862,11 +864,14 @@ owner's approval, or, as the fallback, by the same scripts on the owner's
 PC. Release from a `main` whose CI run is green ("CI", above); pushing a
 tag starts no workflow. The `android/release.json` commit the app path
 makes changes only that file, on top of the release commit whose CI
-passed. Pushed by the release scripts on the owner's PC, it starts CI
-like any other commit (a quick run). Pushed by the release workflow, it
-starts none: GitHub runs no workflow for a push made with a workflow's
-own token, so `main`'s tip after an Actions release shows no CI run, and
-that is expected (as for 1.4.0 and 1.4.1).
+passed. The release workflow makes it on its own branch,
+`release/v<version>`, never on `main`: the tag and `stable` point at it
+at once, and `main` gets it through a pull request the workflow opens
+(step 9 below). GitHub runs no workflow for a push or pull request made
+with a workflow's own token, so the workflow starts CI on that branch
+itself (`workflow_dispatch`, the one event it may start). Pushed by the
+release scripts on the owner's PC (the fallback), it goes to the branch
+checked out, and starts CI like any other push.
 
 ### With GitHub Actions (the usual way)
 
@@ -875,19 +880,20 @@ and only from `main`'s tip. Its signing secrets live in the repository's
 `release` environment, which waits for the owner's approval; the one-time
 setup is [docs/release/ACTIONS-SETUP.md](release/ACTIONS-SETUP.md).
 
-0. **Switch the branch rule off.** The release run pushes the Android
-   release record straight to `main` and moves `stable`, and a repository
-   owned by a personal account can't exempt GitHub Actions from the rule.
-   **Settings → Rules → Main through pull requests → Enforcement: Disabled.**
-   Switch it back to **Active** as soon as the run has finished, whether or
-   not it worked. (Once the repository belongs to the Coders Farm
-   organization, GitHub Actions goes on the rule's bypass list instead and
-   this step goes away.)
+The branch rule *Main through pull requests* **stays on** for the whole
+release (since December 2026): the run pushes only the tag, `stable`
+(fast-forward), the app tag and, when the app changed, the branch
+`release/v<version>`; none of those is `main`. Releases up to 1.5.0
+pushed the app's release record straight to `main` and needed the rule
+switched off; that step is gone.
+
 1. **The release commit** on `main`, through its own pull request, exactly as
    in step 1 below. It must be `main`'s tip when the run starts: the workflow checks that the
    commit raises `pyproject.toml`'s version and leaves
    `android/release.json` alone, and that GitHub has no tag
-   `v<version>` yet.
+   `v<version>` yet. It also checks that every earlier release tag is on
+   `main`'s history: the last app release's pull request (step 9) must be
+   merged, with a merge commit, before the next release starts.
    Write the three **Highlights** (one line each, plain words, at most 80
    characters, no Markdown) in `docs/release/v<version>.md` (`## Highlights`,
    right above `## At a glance`) and under `### Highlights` in the release's
@@ -929,8 +935,9 @@ setup is [docs/release/ACTIONS-SETUP.md](release/ACTIONS-SETUP.md).
    `android/scripts/release.ps1 -SkipBuild` signs them with the
    keystore from the environment's secrets (`--alignment-preserved`, then
    `apksigcopier compare`), commits `android/release.json`
-   on `main`, pushes it with its tag and publishes the release with the
-   APKs (step 2 below). Then, always, `finish_release.py --signing-agent` (what
+   on the branch `release/v<version>` (which the job makes at the
+   dispatched commit), pushes it with its tag and publishes the release
+   with the APKs (step 2 below). Then, always, `finish_release.py --signing-agent` (what
    `finish-release.sh` runs) builds the Windows Setup from the tag, signs it with the release key
    (loaded into an `ssh-agent` for that one step: no key file, no prompt),
    publishes the files, checks them and moves `stable` (step 3 below). The
@@ -961,7 +968,12 @@ setup is [docs/release/ACTIONS-SETUP.md](release/ACTIONS-SETUP.md).
    build provenance for every file in that `SHA256SUMS`, once the release
    on GitHub holds exactly those files; the signing job hands it
    `SHA256SUMS` as an artifact (`release-sums`), since GitHub drops a job
-   output that holds a secret's value. If attest fails, the release is
+   output that holds a secret's value. It checks that the attestation's
+   Sigstore bundle names exactly those files, and **publish-provenance**
+   (Linux, no secrets, `contents: write` only) attaches it as
+   `domovoi-v<version>.intoto.jsonl` to the release and, when the app
+   changed, to the app's release `app-<versionName>` too (OpenSSF
+   Scorecard's *Signed-Releases* looks for it there). If attest fails, the release is
    already out: **Re-run failed jobs** runs it again, and nothing is
    published twice. There is no provenance-only run: the
    `attest_published` box that backfilled 1.3.0's ran attest with no
@@ -970,6 +982,24 @@ setup is [docs/release/ACTIONS-SETUP.md](release/ACTIONS-SETUP.md).
    provenance by **Re-run failed jobs** on that release's own run, while
    GitHub keeps it. How a user checks a file:
    [SECURITY.md, "Verifying a release"](../SECURITY.md#verifying-a-release).
+9. **Only when the app changed: the release's pull request.** The
+   **release-pr** job (Linux, no secrets) opens the pull request
+   `release/v<version>` → `main` ("android: release v<version>"; its only
+   change is `android/release.json`), starts CI on that branch
+   (`workflow_dispatch`; the pull request itself starts none, being
+   opened by the workflow's own token) and turns on auto-merge with a
+   merge commit. The run doesn't wait for it. **Approve it** (its author
+   is `github-actions[bot]`, so the owner's review counts); it merges once
+   `ci passed` is green. Never squash or rebase it: the tag's commit, and
+   so `stable`, must stay on `main`'s history. If the job's summary lists
+   a step **By hand** (GitHub refused the workflow's token), do that one:
+   open the pull request from the compare link it gives (then another
+   maintainer approves it), start **Actions → ci → Run workflow** on
+   `release/v<version>`, or merge with **Create a merge commit**. If
+   `ci passed` doesn't show on the pull request, run CI on the branch the
+   same way. Until it merges, `stable` (at the tag) is one commit ahead of
+   `main`, and houses on `main` still hand phones the previous app; the
+   next release's plan refuses to start until it is merged.
 
 Every check the scripts make still runs; the workflow adds the plan, and a
 check that the release key's secrets load and are the key the commit pins
@@ -984,8 +1014,10 @@ push. Then:
   fix the cause on `main` (a new release commit if the commit itself was
   wrong) and run the workflow again.
 - **After a push** (the tag, or the app's `android/release.json` commit
-  and its tag, are on GitHub): **Re-run failed jobs**, or run the workflow
-  again on `main`. The plan sees the tag and finishes the release from it:
+  on `release/v<version>` and its tag, are on GitHub): **Re-run failed
+  jobs**, or run the workflow again on `main` while its tip is still the
+  commit the run was started on (for the app path, before the release's
+  pull request is merged). The plan sees the tag and finishes the release from it:
   finish-release replaces its files (`--clobber`) and moves `stable` only
   forward; nothing is signed with the app key again.
 - **The app path, pushed but its APKs not published** (`release.ps1`
@@ -1025,6 +1057,16 @@ workflow runs the same scripts. In order:
    publishes the release on that tag with the APKs, as a full release
    marked Latest (release candidates too; `-Prerelease` makes it a
    pre-release). `-NoPublish` is its dry run.
+   It pushes to the branch checked out. From `main`, that push is refused
+   while the rule *Main through pull requests* is on: switch it off for
+   that push (**Settings → Rules → Main through pull requests →
+   Enforcement: Disabled**, and back to **Active** right after). To keep
+   the rule on, run it from the workflow's branch instead:
+   `git switch -c release/v<version> origin/main`, then
+   `git push -u origin release/v<version>`, then the script; then open the
+   pull request into `main` yourself, which another maintainer must
+   approve (an author can't approve their own), and merge it with a merge
+   commit.
    [android/README.md, "Publishing a release"](../android/README.md#publishing-a-release-the-app-every-domovoi-server-hands-out)
    has the details. Skip this step for a server and Windows release.
 3. **`scripts/release/finish-release.ps1`** from a clean checkout at the
@@ -1071,7 +1113,8 @@ workflow runs the same scripts. In order:
    pre-release, checks the tag on GitHub once more and pushes the commit
    it checked, `git push origin <that SHA>:refs/heads/stable` (never
    forced). Run again, it replaces those files and leaves `stable` where
-   it is.
+   it is. It never pushes `main`, so the branch rule stays on for it
+   (a server and Windows release needs no rule change at all).
 
    **The Windows update's signatures.** When the tag pins Domovoi's release
    key (`windows/installer/release-signing.pub`), finish-release also
@@ -1230,10 +1273,13 @@ Every Domovoi server follows `stable` or `main` and fast-forwards only
   holds that code again.
 - **`stable` stays on `main`'s history.** Release commits are made on
   `main` and tagged there; `stable` only fast-forwards to a release's
-  commit (`git push origin "vX.Y.Z^{commit}:refs/heads/stable"`). A release
-  commit made only on `stable`, or a `release/1.0` hotfix not merged back,
-  leaves every server that switched channels unable to fast-forward until
-  `main` holds it.
+  commit (`git push origin "vX.Y.Z^{commit}:refs/heads/stable"`). The one
+  exception is brief: an app release's `android/release.json` commit sits
+  on `release/vX.Y.Z` (tagged, and `stable` at it) until its pull request
+  merges, with a merge commit so that very commit lands on `main`; merge it
+  promptly, and never squash or rebase it. A release commit made only on
+  `stable`, or a `release/1.0` hotfix not merged back, leaves every server
+  that switched channels unable to fast-forward until `main` holds it.
 
 ---
 

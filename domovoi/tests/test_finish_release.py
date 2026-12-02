@@ -1667,6 +1667,43 @@ def test_plan_resumes_a_run_that_stopped_after_tagging(tmp_path, monkeypatch):
     assert doc["path"] == "app" and doc["sign_app"] is False and doc["finish_at"] == release_commit
 
 
+def _app_release_on_its_branch(w: World) -> tuple[str, str]:
+    """The release workflow's app path for v1.0.1: the release commit on
+    main, android/release.json on release/v1.0.1 (tagged), not on main."""
+    head = _server_only(w, gradle=APP_1_0_1)
+    rc = _app_release_commit(w, head, "v1.0.1")
+    _git(w.work, "push", "--quiet", "origin", f"{rc}:refs/tags/v1.0.1", f"{rc}:refs/heads/release/v1.0.1")
+    _git(w.work, "reset", "--quiet", "--hard", head)
+    return head, rc
+
+
+@pytest.mark.parametrize("merge", ["none", "squash", "merge"])
+@requires_git
+def test_plan_waits_for_the_last_app_release_s_pull_request(tmp_path, monkeypatch, merge):
+    """The next release starts only once main holds the last app release's
+    android/release.json commit itself (a merge commit): unmerged, main's
+    android/release.json names the release before (the app would be signed
+    again) and stable couldn't fast-forward; squashed, the same commit
+    never reaches main."""
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    _head, rc = _app_release_on_its_branch(w)
+    if merge == "merge":
+        _git(w.work, "merge", "--quiet", "--no-ff", "-m", "Merge release/v1.0.1", rc)
+    elif merge == "squash":
+        _git(w.work, "checkout", "--quiet", rc, "--", "android/release.json")
+        _git(w.work, "commit", "--quiet", "-m", "android: release v1.0.1 (squashed)")
+    if merge != "none":
+        _git(w.work, "push", "--quiet", "origin", "main")
+    _server_only(w, "1.0.2", gradle=APP_1_0_1)
+    if merge == "merge":
+        doc = _plan(w)
+        assert doc["path"] == "server" and doc["sign_app"] is False
+        return
+    with pytest.raises(fr.Refused, match=r"v1\.0\.1 .* not on main's history yet: merge its pull request from "
+                                         r"release/v1\.0\.1 into main with a merge commit"):
+        _plan(w)
+
+
 @requires_git
 def test_plan_refuses_a_tag_on_github_elsewhere_or_a_finished_release(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, version="1.0.0")
@@ -2017,6 +2054,22 @@ def test_an_app_release_also_publishes_the_app_tag_s_release_never_latest(tmp_pa
     # The app tag is where release.ps1 put it: nothing moved it.
     assert _git(w.work, "ls-remote", str(w.origin), f"refs/tags/{w.app_tag}").split()[0] == w.build
     assert any(f"{w.app_tag} holds" in s and "still Latest" in s for s in w.said)
+
+
+@requires_git
+def test_an_app_release_finishes_with_its_commit_on_the_release_branch_not_main(tmp_path, monkeypatch):
+    """The release workflow's app path: android/release.json is committed on
+    release/<tag>, and main gets it only when the pull request merges. The
+    release finishes from the tag all the same, stable moves to the tag's
+    commit (ahead of main for now), and main is never pushed."""
+    w = World(tmp_path, monkeypatch, version="1.0.0")
+    _git(w.work, "push", "--quiet", "--force", "origin", f"{w.build}:refs/heads/main",
+         f"{w.tag_commit}:refs/heads/release/v1.0.0")
+    _git(w.work, "checkout", "--quiet", "--detach", w.tag_commit)
+    assert w.run() == 0
+    assert w.stable() == w.tag_commit
+    assert _git(w.work, "ls-remote", str(w.origin), "refs/heads/main").split()[0] == w.build, "main untouched"
+    assert _app_calls(w, "create"), "the app's own release too"
 
 
 @requires_git

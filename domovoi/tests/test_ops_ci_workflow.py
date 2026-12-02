@@ -65,9 +65,9 @@ def test_permissions_are_declared_and_read_only(path: Path) -> None:
         perms_job = job.get("permissions", perms)
         assert isinstance(perms_job, dict), f"{path.name}:{job_name} permissions must be a mapping"
         for scope, level in {**perms, **perms_job}.items():
-            # The one write anywhere: release.yml's `release` job, which runs
-            # in the approval-gated `release` environment, may write contents
-            # (tag, release, stable). Nothing else, and nowhere else.
+            # The one write with secrets: release.yml's `release` job, which
+            # runs in the approval-gated `release` environment, may write
+            # contents (tag, release/<tag>, release, stable).
             if (path.name, job_name, scope, level) == ("release.yml", "release", "contents", "write"):
                 assert job.get("environment") in ("release", {"name": "release"}), \
                     "release.yml's writing job must run in the release environment"
@@ -78,6 +78,18 @@ def test_permissions_are_declared_and_read_only(path: Path) -> None:
             if (path.name, job_name, scope, level) in (("release.yml", "attest", "id-token", "write"),
                                                        ("release.yml", "attest", "attestations", "write")):
                 assert "environment" not in job, "the attest job must stay outside the release environment"
+                continue
+            # And the two jobs after the release, neither with a checkout or
+            # a secret (test_release_provenance.py): publish-provenance
+            # uploads the attestation bundle to the release; release-pr
+            # opens the pull request of the app path's android/release.json
+            # commit, starts CI on it and turns on auto-merge.
+            if (path.name, job_name, scope, level) in (
+                    ("release.yml", "publish-provenance", "contents", "write"),
+                    ("release.yml", "release-pr", "contents", "write"),
+                    ("release.yml", "release-pr", "pull-requests", "write"),
+                    ("release.yml", "release-pr", "actions", "write")):
+                assert "environment" not in job and "secrets." not in str(job), job_name
                 continue
             # And scorecard.yml's one job: code scanning upload, and the OIDC
             # token scorecard.dev checks a published result against.
