@@ -572,7 +572,7 @@ abstract class DomovoiTorLibsTask : DefaultTask() {
 
 /** The release of coders-farm-official/domovoi-models that holds this
  *  Arti's libraries (native/domovoi-tor/README.md, "Releases"). */
-val domovoiTorRelease = "domovoi-tor-arti-0.48.0"
+val domovoiTorRelease = "domovoi-tor-arti-0.49.0"
 val domovoiTorUrl = ((findProperty("domovoi.tor.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: "https://github.com/coders-farm-official/domovoi-models/releases/download/$domovoiTorRelease").trimEnd('/')
 val domovoiTorSource: File? = (findProperty("domovoi.tor.fromSource") as String?)?.trim()?.let { p ->

@@ -228,11 +228,11 @@ those voices shaped it; **Synthetic voices only** avoids that.
   GPL-2.0, taken under Apache-2.0; unicode-ident adds the Unicode licence).
   The licence texts and an SBOM of every crate come inside the wheel
   (`cryptography-*.dist-info/licenses/` and `sboms/`).
-- **Away chat's Tor, in both phone apps** (1.5.0): **Arti** 2.8.0
-  (`arti-client` 0.48.0), the Tor Project's Tor in Rust, under MIT or
+- **Away chat's Tor, in both phone apps** (1.5.0): **Arti** 2.9.0
+  (`arti-client` 0.49.0), the Tor Project's Tor in Rust, under MIT or
   Apache-2.0, built from this repository's `native/domovoi-tor` crate into
   `libdomovoi_tor.so` (Android) and `DomovoiTor.xcframework` (iPhone). The
-  built libraries are the domovoi-models release `domovoi-tor-arti-0.48.0`;
+  built libraries are the domovoi-models release `domovoi-tor-arti-0.49.0`;
   each app's build downloads them and stops on any SHA-256 other than the
   one the repository records. About 430 crates are built in, nearly all MIT
   or Apache-2.0; ring is Apache-2.0 and ISC, the bundled SQLite is public
