@@ -975,8 +975,8 @@ jobs:
         run: |
           set -euo pipefail
           props=gradle/wrapper/gradle-wrapper.properties
-          grep -qF gradle-8.14.6-bin.zip "$props"             || { echo "::error::the wrapper moved off Gradle 8.14.6: update its pinned SHA-256 here and in release.yml"; exit 1; }
-          grep -qF distributionSha256Sum "$props"             || echo 'distributionSha256Sum=7988ed071b2a07900e2ec715fca15c6ab72bce6db433af301fa7fa7e9407bd24' >>"$props"
+          grep -qF gradle-8.14.7-bin.zip "$props"             || { echo "::error::the wrapper moved off Gradle 8.14.7: update its pinned SHA-256 here and in release.yml"; exit 1; }
+          grep -qF distributionSha256Sum "$props"             || echo 'distributionSha256Sum=903bfc4bc7622323124054c10f509246212a1902948bdaf26c379cca8735e856' >>"$props"
           export JAVA_HOME="$JAVA_HOME_17_X64"
           # Google's mirror of Maven Central right after google(), as
           # build-apks.sh and release.yml do: a runner Central turns away
