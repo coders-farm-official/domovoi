@@ -301,7 +301,12 @@ the very next turn in that room, within 30 seconds, adds that turn's clip
 to X's satellite samples for the room (marked as claimed, V029, like
 every sample a yes adds; at most three per person per room); anything else
 adds nothing. Nothing is learned from a borderline match without that
-yes.
+yes. The yes is scored too: one that sounds like someone else (another
+person scores higher, or over their own bar, or X scores well under the
+asking turn) adds nothing. A yes too short or noisy to score counts, on
+the asking turn's own score (owner decision 2026-12-02): someone else in
+the room could say yes for X, and one near-match clip would then be
+saved, which an admin can delete.
 
 Next to the learning from a run of confident matches, these answers are
 the only ways a satellite sample is added to someone who already exists,
