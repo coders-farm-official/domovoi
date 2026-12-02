@@ -2099,12 +2099,33 @@ async def sounds_manifest(voice: str | None = None) -> dict[str, str]:
     are relative to the voice subtree, so a satellite's cache is voice-
     agnostic at canonical paths (greetings/…, network_issues.mp3)."""
     root = await _resolve_voice_root(voice)
+    # Off the event loop (incident 2026-12-02): every satellite asks for
+    # this on every reconnect, and reading each clip on the loop while the
+    # disk was saturated froze the core long enough to drop every room.
+    return await asyncio.to_thread(_sounds_manifest_sync, root)
+
+
+def _sounds_manifest_sync(root: Path) -> dict[str, str]:
     manifest: dict[str, str] = {}
     if root.is_dir():
         for p in sorted(root.rglob("*.mp3")):
             rel = p.relative_to(root).as_posix()
             manifest[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
     return manifest
+
+
+async def _signed_envelope(channel: str, manifest: Any, *, serial_key: str | None = None) -> dict[str, Any]:
+    """``identity.signed_manifest`` in a worker thread: loading the key and
+    the serial store's read (and write, when a list changed) are file I/O,
+    and the satellites ask for these envelopes on every reconnect, all at
+    once after a core hiccup (incident 2026-12-02: a loop frozen on a file
+    call under disk pressure dropped every room)."""
+
+    def sign() -> dict[str, Any]:
+        identity = server_identity.load_or_create()
+        return identity.signed_manifest(channel, manifest, serial_key=serial_key)
+
+    return await asyncio.to_thread(sign)
 
 
 @app.get("/v1/sounds/manifest.sig")
@@ -2128,9 +2149,8 @@ async def sounds_manifest_signed(voice: str | None = None) -> dict[str, Any]:
         voice_key = ""
     else:
         root = await _resolve_voice_root(voice)
-        voice_key = root.name if root.is_dir() else "?"
-    identity = server_identity.load_or_create()
-    return identity.signed_manifest(
+        voice_key = root.name if await asyncio.to_thread(root.is_dir) else "?"
+    return await _signed_envelope(
         server_identity.SOUNDS_CHANNEL, manifest,
         serial_key=server_identity.sounds_serial_key(voice_key),
     )
@@ -2219,6 +2239,12 @@ async def satellite_code_manifest() -> dict[str, str]:
     into its own checkout. Empty if the tree is missing (non-clone deploy).
     423 while the container guard's freeze is on (docs/CONTAINER_GUARD.md)."""
     await container_freeze.require_unfrozen("satellite_channel", public=True)
+    # Off the event loop: it hashes the whole satellite tree, on every
+    # satellite's reconnect (see `_sounds_manifest_sync`).
+    return await asyncio.to_thread(_satellite_code_manifest_sync)
+
+
+def _satellite_code_manifest_sync() -> dict[str, str]:
     manifest: dict[str, str] = {}
     if SATELLITE_CODE_DIR.is_dir():
         for p in SATELLITE_CODE_DIR.rglob("*"):
@@ -2250,8 +2276,7 @@ async def satellite_code_manifest_signed() -> dict[str, Any]:
     devices prepared before identities existed.
     """
     manifest = await satellite_code_manifest()
-    identity = server_identity.load_or_create()
-    return identity.signed_manifest(server_identity.CODE_CHANNEL, manifest)
+    return await _signed_envelope(server_identity.CODE_CHANNEL, manifest)
 
 
 @app.get("/v1/satellite-code/bundle.tar.gz")
@@ -3207,8 +3232,7 @@ async def satellite_plugins_manifest_signed() -> dict[str, Any]:
     device, so this is the channel where authenticity matters most. The
     unsigned ``manifest`` endpoint is unchanged."""
     manifest = await satellite_plugins_manifest()
-    identity = server_identity.load_or_create()
-    return identity.signed_manifest(server_identity.PLUGIN_CHANNEL, manifest)
+    return await _signed_envelope(server_identity.PLUGIN_CHANNEL, manifest)
 
 
 @app.get("/v1/satellite-plugins/{path:path}")
@@ -3245,6 +3269,11 @@ async def wake_models_manifest() -> dict[str, str]:
     POSIX-relative to wake_models_dir so the Pi can mirror them straight into
     its own ~/.domovoi/wake_models/ cache. Empty before the first model is
     trained."""
+    # Off the event loop (see `_sounds_manifest_sync`).
+    return await asyncio.to_thread(_wake_models_manifest_sync)
+
+
+def _wake_models_manifest_sync() -> dict[str, str]:
     root = Path(settings.wake_models_dir)
     manifest: dict[str, str] = {}
     if root.is_dir():
@@ -3268,8 +3297,7 @@ async def wake_models_manifest_signed() -> dict[str, Any]:
     before the ``{path:path}`` catch-all; the unsigned ``manifest`` keeps
     serving older satellites."""
     manifest = await wake_models_manifest()
-    identity = server_identity.load_or_create()
-    return identity.signed_manifest(server_identity.WAKE_MODELS_CHANNEL, manifest)
+    return await _signed_envelope(server_identity.WAKE_MODELS_CHANNEL, manifest)
 
 
 @app.get("/v1/wake-models/{path:path}")
@@ -3314,8 +3342,7 @@ async def wake_base_manifest_signed() -> dict[str, Any]:
     from domovoi import wake_base_models
 
     manifest = await asyncio.to_thread(wake_base_models.served_models)
-    identity = server_identity.load_or_create()
-    return identity.signed_manifest(wake_base_models.WAKE_BASE_CHANNEL, manifest)
+    return await _signed_envelope(wake_base_models.WAKE_BASE_CHANNEL, manifest)
 
 
 @app.get("/v1/wake-base/{name}")
@@ -4215,7 +4242,10 @@ async def windows_update_state(request: Request, tray: str | None = None, seen: 
     someone at the PC (``request.seen_at``, words for the card only)."""
     if not local_peer.from_this_pc(request):
         return JSONResponse(_NOT_LOCAL, status_code=403, headers={"Cache-Control": "no-store"})
-    windows_side.note_tray(tray)
+    # A file write, so off the loop: two of the three event-loop freezes
+    # the loop watchdog caught on a house (2026-11-30) were this write,
+    # stuck while the disk was saturated.
+    await asyncio.to_thread(windows_side.note_tray, tray)
     if seen:
         await asyncio.to_thread(windows_side.note_seen, seen[:64])
     return JSONResponse(await windows_side.tray_state(), headers={"Cache-Control": "no-store"})
@@ -4299,7 +4329,7 @@ async def mac_update_state(request: Request, app_version: str | None = Query(def
     # Only the app says who it is: the helper's own wait on the update unit
     # (HelperUpdate.swift) polls without ``app`` and is no app.
     if state["mac"] is not None and app_version is not None:
-        windows_side.note_tray(app_version)
+        await asyncio.to_thread(windows_side.note_tray, app_version)
     return JSONResponse(state, headers={"Cache-Control": "no-store"})
 
 

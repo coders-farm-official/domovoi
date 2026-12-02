@@ -112,6 +112,7 @@ import re
 import secrets
 import stat
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -602,15 +603,22 @@ def record_result(body: dict, target_tag: str | None, host: str = "windows") -> 
 _TRAY_WRITE_SEC = 20
 
 
+_TRAY_LOCK = threading.Lock()
+
+
 def note_tray(version: object) -> None:
     """The tray polled: it runs, as this version. Kept in memory and, at
     most every 20 s, in tray.json, so a core restart (every update) doesn't
-    make the card say nobody is signed in on the PC."""
+    make the card say nobody is signed in on the PC. Writes a file: the
+    poll's route calls it in a worker thread, never on the event loop; the
+    lock keeps two polls from writing the same temp file at once."""
     now = _now()
     ver = version if valid_version(version) else None
-    last_written = _TRAY.get("written")
-    _TRAY.update({"at": now, "version": ver})
-    if last_written is None or now - last_written >= _TRAY_WRITE_SEC:
+    with _TRAY_LOCK:
+        last_written = _TRAY.get("written")
+        _TRAY.update({"at": now, "version": ver})
+        if last_written is not None and now - last_written < _TRAY_WRITE_SEC:
+            return
         try:
             _write_json("tray.json", {"at": now, "version": ver})
             _TRAY["written"] = now
