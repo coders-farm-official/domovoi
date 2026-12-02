@@ -22,10 +22,39 @@ static partial class Tests
     const string MsiBytes = "fixture: WSL's MSI\n";
     const string ProvisionBytes = "#!/bin/bash\n# fixture\nusage() {\n  --offline-kit DIR     install from the offline kit at DIR\n}\n";
 
+    // The whole fixture, made once per run under %TEMP%: tests\kit-fixture
+    // plus its two binary stand-ins, which are not checked in (OpenSSF
+    // Scorecard's Binary-Artifacts). Both are fixed bytes, so kit.json's and
+    // SHA256SUMS's hashes hold: the Setup is release-sig\setup.bin (its hash
+    // is in the signed manifest), the bundle 5000 bytes of i % 250 (the
+    // Python test's fixture_copy makes the same).
+    static string kitFixture;
+
     static string KitFixture()
     {
+        if (kitFixture != null) return kitFixture;
         string exeDir = Path.GetDirectoryName(typeof(Tests).Assembly.Location);
-        return Path.GetFullPath(Path.Combine(exeDir, @"..\..\tests\kit-fixture"));
+        string tests = Path.GetFullPath(Path.Combine(exeDir, @"..\..\tests"));
+        string dest = CopyTree(Path.Combine(tests, "kit-fixture"));
+        File.Copy(Path.Combine(tests, @"release-sig\setup.bin"), Path.Combine(dest, @"release\DomovoiSetup.exe"));
+        byte[] bundle = new byte[5000];
+        for (int i = 0; i < bundle.Length; i++) bundle[i] = (byte)(i % 250);
+        Directory.CreateDirectory(Path.Combine(dest, "source"));
+        File.WriteAllBytes(Path.Combine(dest, @"source\domovoi.bundle"), bundle);
+        return kitFixture = dest;
+    }
+
+    static string CopyTree(string src)
+    {
+        string dest = Path.Combine(Path.GetTempPath(), "domovoi-kit-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dest);
+        foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+        {
+            string to = Path.Combine(dest, f.Substring(src.Length + 1));
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            File.Copy(f, to);
+        }
+        return dest;
     }
 
     static string ShaOf(string text)
@@ -53,15 +82,7 @@ static partial class Tests
     // A copy of the fixture to change.
     static string KitCopy()
     {
-        string dest = Path.Combine(Path.GetTempPath(), "domovoi-kit-" + Guid.NewGuid().ToString("N"));
-        string src = KitFixture();
-        foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
-        {
-            string to = Path.Combine(dest, f.Substring(src.Length + 1));
-            Directory.CreateDirectory(Path.GetDirectoryName(to));
-            File.Copy(f, to);
-        }
-        return dest;
+        return CopyTree(KitFixture());
     }
 
     // SHA256SUMS made again for what is there now (a kit made that way,

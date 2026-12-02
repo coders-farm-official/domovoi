@@ -16,6 +16,14 @@ keeps that C# honest against the Python side it mirrors:
 * Setup's script never downloads in kit mode, and carries the kit across
   the restart.
 
+The fixture's two binary stand-ins (STAND_INS: the Setup and the source
+bundle) are not checked in, so the repo holds no binaries for OpenSSF
+Scorecard to flag. Each side makes them at test time from fixed bytes:
+fixture_copy() here, KitTests.cs's KitFixture() there. kit.json and
+SHA256SUMS keep their hashes, which can't change: the Setup is
+release-sig/setup.bin, whose hash the signed manifest names, and the bundle
+is a fixed byte pattern nothing reads as a git bundle.
+
 Regenerate the fixture after a format change:
     python domovoi/tests/test_windows_offline_kit.py --write
 """
@@ -52,19 +60,43 @@ MSI = b"fixture: WSL's MSI\n"
 PROVISION_SH = b"#!/bin/bash\n# fixture\nusage() {\n  --offline-kit DIR     install from the offline kit at DIR\n}\n"
 
 
+def _setup_bytes() -> bytes:
+    """The Setup's stand-in: the bytes release-sig's signed manifest names."""
+    return (SIG / "setup.bin").read_bytes()
+
+
+def _bundle_bytes() -> bytes:
+    """The source bundle's stand-in (KitTests.cs: i % 250, 5000 bytes)."""
+    return bytes(range(250)) * 20
+
+
+# Made at test time, never checked in (binaries; Scorecard's Binary-Artifacts).
+STAND_INS = {"release/DomovoiSetup.exe": _setup_bytes, "source/domovoi.bundle": _bundle_bytes}
+
+
+def fixture_copy(dest: Path) -> Path:
+    """The checked-in fixture plus its stand-ins, at dest: the whole kit."""
+    import shutil
+    shutil.copytree(FIXTURE, dest)
+    for rel, make in STAND_INS.items():
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dest / rel).write_bytes(make())
+    return dest
+
+
 def _components() -> list[Component]:
     def c(kind, name, licence, *files):
         return Component(kind=kind, name=name, version="1.0.1", licence=licence,
                          files=tuple(Source(p, b) for p, b in files), pinned_by="fixture")
     return [
         c("release", "DomovoiSetup.exe", "MIT",
-          ("release/DomovoiSetup.exe", (SIG / "setup.bin").read_bytes()),
+          ("release/DomovoiSetup.exe", _setup_bytes()),
           ("release/DomovoiSetup.manifest.json", (SIG / "manifest-1.0.1.json").read_bytes()),
           ("release/DomovoiSetup.manifest.json.sig", (SIG / "manifest-1.0.1.json.sig").read_bytes())),
         c("linux-installer", "install.sh", "MIT",
           ("linux/install.sh", b"#!/bin/bash\n# fixture\n"),
           ("linux/provision.sh", PROVISION_SH)),
-        c("source", "Domovoi's source", "MIT", ("source/domovoi.bundle", bytes(range(250)) * 20)),
+        c("source", "Domovoi's source", "MIT", ("source/domovoi.bundle", _bundle_bytes())),
         c("apt", "Ubuntu's packages", "LicenseRef-distro-archive",
           ("apt/amd64/ubuntu/dists/resolute/InRelease", b"fixture\n")),
         c("apt", "Docker's packages", "LicenseRef-distro-archive",
@@ -93,7 +125,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 def test_the_fixture_is_what_the_real_writer_makes(tmp_path):
     build_fixture(tmp_path / "kit")
-    want, have = _tree(tmp_path / "kit"), _tree(FIXTURE)
+    want, have = _tree(tmp_path / "kit"), _tree(fixture_copy(tmp_path / "fixture"))
     assert sorted(have) == sorted(want), "regenerate: python domovoi/tests/test_windows_offline_kit.py --write"
     for p in want:
         assert have[p] == want[p], f"{p} differs; regenerate: python domovoi/tests/test_windows_offline_kit.py --write"
@@ -102,17 +134,31 @@ def test_the_fixture_is_what_the_real_writer_makes(tmp_path):
     assert sum(map(len, have.values())) < 64 * 1024
 
 
-def test_the_real_checker_accepts_the_fixture_with_the_test_key():
+def test_the_stand_ins_are_not_checked_in():
+    """Scorecard's Binary-Artifacts: the repo keeps no .exe or .bundle here."""
+    for rel in STAND_INS:
+        assert not (FIXTURE / rel).exists(), f"{rel} is made at test time; remove it from {FIXTURE.name}"
+
+
+def test_the_csharp_tests_make_the_same_stand_ins():
+    cs = KIT_TESTS_CS.read_text(encoding="ascii")
+    assert r'@"release-sig\setup.bin"' in cs and r'@"release\DomovoiSetup.exe"' in cs
+    assert r'@"source\domovoi.bundle"' in cs
+    assert "new byte[5000]" in cs and "(byte)(i % 250)" in cs
+    assert _bundle_bytes() == bytes(i % 250 for i in range(5000))
+
+
+def test_the_real_checker_accepts_the_fixture_with_the_test_key(tmp_path):
     from domovoi.offline_kit.checker import verify
-    report = verify(FIXTURE, release_key=(SIG / "test-key.pub").read_text(encoding="ascii"))
+    report = verify(fixture_copy(tmp_path / "kit"), release_key=(SIG / "test-key.pub").read_text(encoding="ascii"))
     assert report.ok, report.errors
 
 
-def test_the_real_checker_refuses_it_with_the_release_key():
+def test_the_real_checker_refuses_it_with_the_release_key(tmp_path):
     """What the C# test does with another key: the release key isn't the
     fixture's, so both sides refuse it."""
     from domovoi.offline_kit.checker import verify
-    report = verify(FIXTURE)
+    report = verify(fixture_copy(tmp_path / "kit"))
     assert not report.ok
 
 
@@ -208,4 +254,6 @@ if __name__ == "__main__" and "--write" in sys.argv:
         if FIXTURE.exists():
             shutil.rmtree(FIXTURE)
         shutil.copytree(Path(t) / "kit", FIXTURE)
+    for rel in STAND_INS:   # made at test time, never checked in
+        (FIXTURE / rel).unlink()
     print(f"wrote {FIXTURE}")
