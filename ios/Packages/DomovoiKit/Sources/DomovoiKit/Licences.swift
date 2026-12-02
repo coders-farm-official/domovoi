@@ -111,7 +111,7 @@ public enum Licences {
         ),
         // Linked since 1.5.0 (away chat): ios/Vendor/domovoi-tor, the static
         // library native/domovoi-tor/build-ios.sh builds from the shared Rust
-        // crate, Arti 2.8.0 and the crates Cargo.lock pins. Its notice is
+        // crate, Arti 2.9.0 and the crates Cargo.lock pins. Its notice is
         // every one of those crates' own licence files, written by
         // native/domovoi-tor/third_party_licences.py --ios (the same
         // generator as Android's). One crate is MPL-2.0, option-ext,
@@ -119,7 +119,7 @@ public enum Licences {
         // notice, as Eigen's is; one is under the Unlicense alone,
         // async_executors 0.7.0 (the owner's yes, 2026-11-28), credited beside it.
         LicenceRule(
-            title: "Arti 2.8 (arti-client 0.48.0), the Tor Project's Tor in Rust",
+            title: "Arti 2.9 (arti-client 0.49.0), the Tor Project's Tor in Rust",
             identities: ["domovoi-tor"],
             licence: "MIT OR Apache-2.0",
             source: "gitlab.torproject.org/tpo/core/arti",

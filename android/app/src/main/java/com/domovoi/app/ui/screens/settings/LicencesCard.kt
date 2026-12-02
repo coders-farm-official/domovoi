@@ -93,7 +93,7 @@ internal val OPEN_SOURCE_PARTS: List<OpenSourcePart> = listOf(
         ),
     ),
     OpenSourcePart(
-        "Arti 2.8 (arti-client 0.48.0), the Tor Project's Tor in Rust", "MIT OR Apache-2.0", "gitlab.torproject.org/tpo/core/arti",
+        "Arti 2.9 (arti-client 0.49.0), the Tor Project's Tor in Rust", "MIT OR Apache-2.0", "gitlab.torproject.org/tpo/core/arti",
         "Chat from away: reaches your house's onion over Tor, only while that chat is open (native/domovoi-tor). " +
             "Built in: 434 Rust crates, nearly all MIT or Apache-2.0; ring (Apache-2.0 AND ISC), SQLite (public domain), " +
             "Zstandard (BSD-3-Clause), the Unicode tables (Unicode-3.0), a few under ISC, Zlib, BSD or CC0, one under " +

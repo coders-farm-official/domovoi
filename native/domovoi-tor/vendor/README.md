@@ -4,7 +4,7 @@
 
 [sysinfo](https://github.com/GuillaumeGomez/sysinfo) 0.38.4 (MIT, by
 Guillaume Gomez; `LICENSE` in the folder, unchanged), which Arti's
-`tor-memquota` 0.48.0 depends on (`^0.38.4`, feature `system`), used through
+`tor-memquota` 0.49.0 depends on (`^0.38.4`, feature `system`), used through
 `[patch.crates-io]` in `../Cargo.toml`. 0.38.4 doesn't build for iOS:
 `Process::open_files()` calls `libc::proc_pidinfo` with `PROC_PIDLISTFDS`,
 which the `libc` crate declares for macOS only.
@@ -36,7 +36,7 @@ a registry one, so `android/native/domovoi-tor/SHA256SUMS` was written again
 then.
 
 **Upstream:** fixed in sysinfo 0.40.0 ("iOS: Make `Process::open_files`
-return `None`", PR #1679, merged 2026-06-18). `tor-memquota` 0.48.0 still
+return `None`", PR #1679, merged 2026-06-18). `tor-memquota` 0.49.0 still
 asks for `^0.38.4`, which can't take 0.40. When an Arti release moves to a
 sysinfo with the fix, drop this folder and the `[patch.crates-io]` entry,
 then rebuild both platforms and their notices.

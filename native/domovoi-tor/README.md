@@ -61,7 +61,7 @@ cargo test --locked     # in native/domovoi-tor, on the Mac (or Linux)
 
 ## Pins
 
-- `arti-client = "=0.48.0"` (Arti 2.8.0) and its `tor-*` crates exactly;
+- `arti-client = "=0.49.0"` (Arti 2.9.0) and its `tor-*` crates exactly;
   `Cargo.lock` is committed and every build is `--locked`. Stable features
   only: tokio, rustls (ring), onion-service-client, vanguards, keymgr,
   static-sqlite, compression.
