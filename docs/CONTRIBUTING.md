@@ -519,8 +519,10 @@ merge it if CI is green.
 files, which Dependabot can't read: it checks `requirements.lock`, the two
 Linux py314 locks, the satellite's `satellite/locks/pc-*.txt`, the three
 build-tool requirement files (installer art, g2p training, wake-word
-trainer) and the wake trainer image's `requirements.lock` and
-`torch-cpu.lock` against the OSV database on every push to `main`, on pull
+trainer), the wake trainer image's `requirements.lock` and
+`torch-cpu.lock`, and away chat's Tor library,
+`native/domovoi-tor/Cargo.lock` (Arti, built into both phone apps; its own
+step, with the `osv-scanner.toml` beside it), against the OSV database on every push to `main`, on pull
 requests that touch them, by hand, and **daily**, so a new advisory turns
 the job red the same day. It fails on any known vulnerability. The fix is a
 bump of the lock (a regenerated lock, a new hash-pinned requirement; for
@@ -540,8 +542,14 @@ acceptance gets looked at again. Never accept something a bump would fix.
 OpenSSF Scorecard's Vulnerabilities check runs OSV-Scanner over the whole
 repo without `--config`, and then the scanner reads only the
 `osv-scanner.toml` in each lock file's own folder: an acceptance for a lock
-outside the root (the editor bundles' `scripts/vendor/editors/package-lock.json`)
-goes in an `osv-scanner.toml` beside it, under the same rules. The Android
+outside the root (the editor bundles' `scripts/vendor/editors/package-lock.json`,
+`native/domovoi-tor/Cargo.lock`)
+goes in an `osv-scanner.toml` beside it, under the same rules. The
+workflow's scan of `native/domovoi-tor/Cargo.lock` names that file with
+`--config` (which replaces the per-folder lookup), so CI and Scorecard
+accept the same advisories there; the root file never covers it. A bump
+of that lock is a rebuild of both phone apps' Tor libraries
+(`native/domovoi-tor/README.md`). The Android
 build tools' own libraries are lifted past their advisories by the security
 floors in `android/settings.gradle.kts`.
 To run it yourself, download the same release binary and run
