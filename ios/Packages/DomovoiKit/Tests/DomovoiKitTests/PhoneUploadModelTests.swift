@@ -622,11 +622,13 @@ final class PhoneUploadModelTests: XCTestCase {
 
         let big = Data(count: 80 * 1024 * 1024)
         model.uploadPicked(name: "grendalf huge raw.wav", bytes: big, kind: .audio)
-        await settle({ posts.count == 1 }, "the picked upload")
+        // Against a clock, not a count of yields: the 80 MiB spool is real
+        // disk work, and on a busy CI runner it outlasted 20 000 yields
+        // ("the picked upload never happened", main 4eb583c1, 2026-12-02).
+        await waitUntil("the picked upload", seconds: 60) { posts.count == 1 }
         XCTAssertEqual(posts.lastPath, PhoneUploadPath.music)
-        await settle(
-            { model.toast == "uploaded \"grendalf huge raw.wav\" to Music" },
-            "the finished toast (last seen: \(model.toast ?? "nil"))"
-        )
+        await waitUntil("the finished toast", seconds: 60) {
+            model.toast == "uploaded \"grendalf huge raw.wav\" to Music"
+        }
     }
 }
