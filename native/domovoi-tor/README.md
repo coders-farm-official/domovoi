@@ -61,7 +61,7 @@ cargo test --locked     # in native/domovoi-tor, on the Mac (or Linux)
 
 ## Pins
 
-- `arti-client = "=0.48.0"` (Arti 2.8.0) and its `tor-*` crates exactly;
+- `arti-client = "=0.49.0"` (Arti 2.9.0) and its `tor-*` crates exactly;
   `Cargo.lock` is committed and every build is `--locked`. Stable features
   only: tokio, rustls (ring), onion-service-client, vanguards, keymgr,
   static-sqlite, compression.
@@ -78,7 +78,7 @@ cargo test --locked     # in native/domovoi-tor, on the Mac (or Linux)
 The built libraries are not committed. Each Arti version's binaries are a
 release of [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
 tagged `domovoi-tor-arti-<arti-client version>` (today
-`domovoi-tor-arti-0.48.0`), as the ONNX Runtime mirror there is:
+`domovoi-tor-arti-0.49.0`), as the ONNX Runtime mirror there is:
 
 | Asset | What |
 |---|---|
@@ -126,7 +126,7 @@ puts `libdomovoi_tor.so` for each ABI it packages into
 `app/build/domovoi-tor/jniLibs/`, before the native libraries are merged:
 
 - By default it downloads
-  `https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-0.48.0/libdomovoi_tor-<abi>.so`
+  `https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-0.49.0/libdomovoi_tor-<abi>.so`
   (plain HTTPS, no account; CI does the same), checks it against
   `android/native/domovoi-tor/SHA256SUMS`, and keeps it in the Gradle
   home's `caches/domovoi-tor/<sha256>/`, so it is fetched once per machine.

@@ -100,7 +100,7 @@ class OpenSourceLicencesTest {
         // Away chat's Tor: every crate's own licence files, the one MPL-2.0
         // crate and the one under the Unlicense alone among them.
         File(dir, OpenSourceLicences.DOMOVOI_TOR_NOTICE).readText().let { t ->
-            assertTrue(t.contains("arti-client 0.48.0"))
+            assertTrue(t.contains("arti-client 0.49.0"))
             assertTrue(t.contains("option-ext") && t.contains("Mozilla Public License"))
             assertTrue(t.contains("async_executors 0.7.0: LICENSE") && t.contains("free and unencumbered software released into the public domain"))
         }

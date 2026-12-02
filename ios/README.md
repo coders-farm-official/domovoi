@@ -289,7 +289,7 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   `max_picture` are honoured. With the house's AI off, chat keeps its box
   and says so at the top; Yes / No buttons go under a reply that asks
   (`stats.yes_no`).
-- **The engine** is Arti 2.8.0, from the shared Rust crate
+- **The engine** is Arti 2.9.0, from the shared Rust crate
   `native/domovoi-tor` (Android's too), linked in as
   `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;
   about 4.8 MB of the arm64 binary). Not in git: the local package

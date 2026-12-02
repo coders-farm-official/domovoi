@@ -15,7 +15,7 @@ final class SystemSettingsLicencesTests: XCTestCase {
     func testNoRowNamesSomethingThisAppDoesNotLink() {
         let parts = systemSettingsLicenceParts()
         XCTAssertEqual([SystemSettingsStrings.applesFrameworks, "ONNX Runtime 1.24.2",
-                        "Arti 2.8 (arti-client 0.48.0), the Tor Project's Tor in Rust"], parts.map(\.title))
+                        "Arti 2.9 (arti-client 0.49.0), the Tor Project's Tor in Rust"], parts.map(\.title))
         let text = parts.map { [$0.title, $0.licence, $0.source ?? "", $0.note ?? ""].joined(separator: " ") }
             .joined(separator: "\n")
             .lowercased()

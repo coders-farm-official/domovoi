@@ -13,9 +13,9 @@ name = "domovoi_tor"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-# Exactly this Arti (2.8.0): its 0.x API changes about monthly. Stable,
+# Exactly this Arti (2.9.0): its 0.x API changes about monthly. Stable,
 # non-experimental features only.
-arti-client = { version = "=0.48.0", default-features = false, features = [
+arti-client = { version = "=0.49.0", default-features = false, features = [
     "tokio",
     "rustls",
     "onion-service-client",
@@ -24,8 +24,8 @@ arti-client = { version = "=0.48.0", default-features = false, features = [
     "static-sqlite",
     "compression",
 ] }
-tor-keymgr = { version = "=0.48.0", default-features = false, features = ["keymgr"] }
-tor-rtcompat = { version = "=0.48.0", default-features = false }
+tor-keymgr = { version = "=0.49.0", default-features = false, features = ["keymgr"] }
+tor-rtcompat = { version = "=0.49.0", default-features = false }
 fs-mistrust = "=0.16.1"
 # ring, not aws-lc-rs: no cmake, builds with the NDK and for iOS.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -49,5 +49,5 @@ strip = true
 [patch.crates-io]
 # sysinfo 0.38.4 (through tor-memquota) calls proc_pidinfo, which is
 # macOS-only, so it doesn't build for iOS. Upstream fixed it in 0.40.0, which
-# tor-memquota 0.48.0 can't take yet; vendor/README.md has the one change.
+# tor-memquota 0.49.0 can't take yet; vendor/README.md has the one change.
 sysinfo = { path = "vendor/sysinfo-0.38.4" }

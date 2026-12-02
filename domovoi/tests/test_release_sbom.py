@@ -275,7 +275,7 @@ def test_the_app_sbom_lists_away_chat_s_tor_and_every_crate_inside_it(tmp_path):
     assert files == {f"{sbom.TOR}/jniLibs/{abi}/libdomovoi_tor.so": sums[f"jniLibs/{abi}/libdomovoi_tor.so"]
                      for abi in sbom.RELEASE_ABIS}
     crates = {c["name"]: c for c in tor["components"] if c["type"] == "library"}
-    assert crates["arti-client"]["purl"] == "pkg:cargo/arti-client@0.48.0"
+    assert crates["arti-client"]["purl"] == "pkg:cargo/arti-client@0.49.0"
     assert crates["option-ext"]["licenses"] == [{"license": {"id": "MPL-2.0"}}]
     assert crates["async_executors"]["licenses"] == [{"license": {"id": "Unlicense"}}]
     terms = set()
