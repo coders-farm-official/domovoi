@@ -41,6 +41,7 @@ from domovoi.uncertainty import (
     CATEGORY_WEATHER,
     VOLATILE_CATEGORIES,
     answer_admits_staleness,
+    answer_asks_user,
     answer_offers_lookup,
     categorize_question,
     is_local_lookup,
@@ -2284,6 +2285,27 @@ async def _finish_qa(
                 # Drop the offer text if we can't park it.
                 offer = ""
 
+    # The answer itself ends in a real question to the person ("Could you
+    # remind me what's on your mind?"): the room listens for the reply
+    # without the wake word (owner, 2026-12-02). Nothing is parked: the
+    # reply is an ordinary turn, routed with this answer in its history.
+    # Not after a long capture (its mic stays closed, as above), not on a
+    # typed turn (no mic), not for a filler closer ("Anything else?"), and
+    # not over an offer already made. An interrupted answer never opens it
+    # (the streaming layer, which also re-checks the long capture).
+    if (
+        not expect_followup
+        and not offer
+        and not note
+        and not ctx.long_capture
+        and not asking.typed(ctx)
+        and answer_asks_user(answer)
+    ):
+        expect_followup = True
+        log.info("qa: the answer asks the person something; listening for the reply")
+        open_question = True
+    else:
+        open_question = False
     # The conversation history the model reads next turn keeps the answer
     # without a memory offer: a history of answers ending "By the way,
     # <a fact about you>" teaches the model to tack facts on itself.
@@ -2292,9 +2314,11 @@ async def _finish_qa(
     history_text = answer if (offer and memory_offer_made) else None
     if offer:
         answer = _end_sentence(answer) + " " + offer
-    if expect_followup:
+    if expect_followup and not open_question:
         # A parked offer (ours, or the model's own "…can I look that up?"):
         # a voice turn hears the answer cue after it (domovoi/asking.py).
+        # The model's own open question gets none: "Say yes or no." after
+        # "what's on your mind?" would be wrong.
         answer = asking.ask(ctx, answer)
     response = Response(
         text=answer,
@@ -2316,7 +2340,7 @@ async def _finish_qa(
         latency_ms=latency_ms(),
     )
     rest = " ".join(part for part in (note, offer) if part)
-    if expect_followup:
+    if expect_followup and not open_question:
         # What is said after a streamed answer carries the cue too.
         rest = asking.ask(ctx, rest).strip()
     return response, (rest if spoken else response.text)
