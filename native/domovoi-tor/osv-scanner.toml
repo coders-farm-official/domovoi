@@ -1,0 +1,48 @@
+# Accepted advisories for Cargo.lock beside this file: away chat's Tor
+# (Arti, built into both phone apps). OpenSSF Scorecard's Vulnerabilities
+# check runs OSV-Scanner over the whole repo, and the scanner reads the
+# osv-scanner.toml in each lock file's own folder, so these live here, not
+# in the root one. Same rules as the root osv-scanner.toml:
+#   id           the advisory's id as the scanner prints it; one entry
+#                covers its aliases too
+#   ignoreUntil  at most about two months out; the entry stops counting
+#                then, so every acceptance gets looked at again (renew it
+#                only after checking, e.g. on the next Arti bump)
+#   reason       what the advisory needs, and why we don't meet it
+# Never ignore something that has a fixed version we can take: bump the
+# lock (README.md beside this file, "Releases", says what a bump takes).
+#
+# "Not built" below means the crate is in Cargo.lock (Cargo locks optional
+# dependencies too) but no feature we build turns it on: `cargo tree
+# --locked -i <crate> -e normal,build --target all` prints nothing, and a
+# build of the library and its tests never compiles it.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+ignoreUntil = 2027-01-31
+reason = "rsa 0.9.10, Marvin timing attack: recovers an RSA private key by timing its decryptions or signatures. The phone is a Tor client: it only verifies RSA signatures (public keys, consensus and relay documents) and never holds or uses an RSA private key (Arti signs with RSA only as a relay). Fixed in rsa 0.10, which tor-llcrypto and tor-key-forge 0.49 (^0.9.10) can't take yet."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+ignoreUntil = 2027-01-31
+reason = "crypto-bigint 0.5.5, timing variability: not built. Only elliptic-curve 0.13 (ssh-key's optional ECDSA keys) asks for it, and nothing we build turns that on. The fix (0.7.6) is a semver break elliptic-curve 0.13 can't take."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0141"
+ignoreUntil = 2027-01-31
+reason = "bincode 2.0.1 is unmaintained (informational, no vulnerability, no fixed version). Not built: only typed-index-collections' optional bincode feature asks for it, and Arti doesn't turn it on."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-01-31
+reason = "chrono 0.4.45 is unmaintained (informational, no vulnerability, no fixed version). Not built: only serde_with's optional chrono feature asks for it, and Arti doesn't turn it on."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0542"
+ignoreUntil = 2027-01-31
+reason = "humantime 2.4.0 is unmaintained (informational, no vulnerability, no fixed version). Arti uses it to read and write durations and times in its configuration and logs; the app builds that configuration in code (src/lib.rs). Arti 0.49 still depends on it."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+ignoreUntil = 2027-01-31
+reason = "paste 1.0.15 is unmaintained (informational, no vulnerability, no fixed version). A proc-macro: it runs in the compiler at build time and none of its code is in the library. Arti 0.49 still depends on it."

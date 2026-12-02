@@ -132,7 +132,7 @@ def test_every_accepted_vulnerability_has_a_reason_and_a_near_expiry():
         entries += tomllib.loads(path.read_text(encoding="utf-8")).get("IgnoredVulns", [])
     today = datetime.date.today()
     for e in entries:
-        assert re.fullmatch(r"(GHSA(-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+|CVE-\d{4}-\d+)", e["id"]), e
+        assert re.fullmatch(r"(GHSA(-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+|CVE-\d{4}-\d+|RUSTSEC-\d{4}-\d{4})\Z", e["id"]), e
         assert len(e["reason"]) >= 40, e["id"]
         until = e["ignoreUntil"]
         assert isinstance(until, datetime.date), e["id"]

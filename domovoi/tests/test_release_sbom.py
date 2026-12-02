@@ -14,6 +14,7 @@ import importlib.util
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -294,6 +295,21 @@ def test_the_tor_release_the_sbom_names_is_the_one_both_apps_fetch():
     assert f'val domovoiTorRelease = "{release}"' in gradle
     swift = (REPO / "ios" / "Vendor" / "domovoi-tor" / "Package.swift").read_text(encoding="utf-8")
     assert f"/releases/download/{release}\"" in swift
+
+
+def test_the_published_tor_libraries_were_built_from_the_arti_the_crate_pins():
+    """A bump of native/domovoi-tor (Cargo.toml, Cargo.lock, the licence
+    notices) isn't finished until both apps' libraries are rebuilt and
+    recorded (README.md there, "Releases"); until then the apps would ship
+    the old binaries under the new notice. Each BUILD-INFO.txt names the
+    arti-client its libraries were built from."""
+    crate = tomllib.loads((REPO / "native" / "domovoi-tor" / "Cargo.toml").read_text(encoding="utf-8"))
+    pin = crate["dependencies"]["arti-client"]["version"]
+    assert re.fullmatch(r"=\d+\.\d+\.\d+\Z", pin), pin
+    for info in (REPO / sbom.TOR / "BUILD-INFO.txt", REPO / "ios" / "Vendor" / "domovoi-tor" / "BUILD-INFO.txt"):
+        lines = info.read_text(encoding="utf-8").splitlines()
+        built = [m.group(1) for m in (re.fullmatch(r"arti-client: (\S+)\s*\Z", s) for s in lines) if m]
+        assert built == [pin[1:]], f"{info.relative_to(REPO)}: rebuild for arti-client {pin[1:]} (says {built})"
 
 
 def test_a_tor_notice_that_miscounts_its_crates_is_refused():
