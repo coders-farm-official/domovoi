@@ -186,3 +186,15 @@ suspend fun clearListeningHistory(
     )
     return ((answer as? JsonObject)?.get("deleted") as? JsonPrimitive)?.intOrNull ?: 0
 }
+
+/** The same clear as an admin ([headers]: the admin session's, at
+ *  [server]): the house lets an admin clear anyone's. */
+suspend fun clearListeningHistoryAsAdmin(
+    api: ApiClient,
+    server: String,
+    headers: Map<String, String>,
+    personId: Long,
+): Int {
+    val answer = api.delete("/api/music/listens/people/$personId", headers = headers, onlyTo = server)
+    return ((answer as? JsonObject)?.get("deleted") as? JsonPrimitive)?.intOrNull ?: 0
+}
