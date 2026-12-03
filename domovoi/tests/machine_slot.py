@@ -5,12 +5,14 @@ Several test runs at once on one disk (parallel sessions, agents, a
 second terminal) starved the disk and froze the machine, including a house
 running on it. So by default:
 
-* **The slot.** Every pytest run takes the machine-wide test slot before
-  it starts and waits, saying who holds it, while another run has it. The
+* **The slot, opt-in.** With ``DOMOVOI_TEST_SLOT=on`` (for a small
+  laptop), every pytest run takes the machine-wide test slot before it
+  starts and waits, saying who holds it, while another run has it. The
   slot is an OS file lock on a per-user file, so it goes when its run
-  ends, crashed or not: no stale lock to clear. Set
-  ``DOMOVOI_TEST_SLOT=off`` to run alongside anyway. CI (``CI=true``)
-  never waits. A pytest that a test starts runs inside its parent's slot.
+  ends, crashed or not: no stale lock to clear. Off by default (owner,
+  2026-12-03: the goal is leaving nothing behind, not limiting tests;
+  scripts/dev/leftovers.py). CI (``CI=true``) never waits, and a pytest
+  that a test starts runs inside its parent's slot.
 * **Low priority.** Every pytest process (the run and its ``-n`` workers)
   lowers its own CPU and IO priority, so the machine stays usable while
   it runs. ``DOMOVOI_TEST_FULL_PRIORITY=1`` keeps normal priority. CI
@@ -47,9 +49,10 @@ def in_ci() -> bool:
 
 
 def slot_wanted() -> bool:
+    """Only when asked for: ``DOMOVOI_TEST_SLOT=on`` (or 1, yes, true)."""
     if in_ci() or os.environ.get(HELD_ENV):
         return False
-    return os.environ.get(SLOT_ENV, "").strip().lower() not in ("off", "0", "no", "false")
+    return os.environ.get(SLOT_ENV, "").strip().lower() in ("on", "1", "yes", "true")
 
 
 def slot_dir() -> Path:
@@ -104,7 +107,7 @@ def take_slot(say=None) -> bool:
     while not _try_lock(fh):
         if not told and say is not None:
             say(f"pytest: waiting for this machine's test slot, held by {_holder(info)}. "
-                f"One run at a time keeps the disk usable; set {SLOT_ENV}=off to run alongside.")
+                f"{SLOT_ENV}=on asks for one run at a time; unset it to run alongside.")
             told = True
         time.sleep(WAIT_POLL_SEC)
     _held = fh
