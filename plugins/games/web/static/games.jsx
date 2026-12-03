@@ -344,7 +344,15 @@ function UnityHost({ base, onMessage, onInstance, aspect = '16 / 10' }) {
   const [progress, setProgress] = React.useState(0);
   const [error, setError] = React.useState(null);
   React.useEffect(() => {
-    let instance = null; let cancelled = false;
+    let instance = null; let cancelled = false; let quitting = false;
+    // Unity's shutdown frame can throw after Quit() (Android Chrome:
+    // "reading 'deleteFramebuffer'"), and its loader turns an unhandled
+    // error into a blocking alert(). Swallow errors only while quitting.
+    const errorHandler = (message) => {
+      const q = quitting || !!(instance && instance.Module && instance.Module.shouldQuit);
+      if (q) console.warn('Unity error while quitting, ignored:', message);
+      return q;
+    };
     const emit = (msg) => handler.current && handler.current(msg, instance);
     window.DomovoiUnity = { emit };
     fetchBuild(base).then((b) => {
@@ -352,16 +360,17 @@ function UnityHost({ base, onMessage, onInstance, aspect = '16 / 10' }) {
       return loadScript(`${base}/${b.loader}`).then(() => window.createUnityInstance(canvasRef.current, {
         dataUrl: `${base}/${b.data}`, frameworkUrl: `${base}/${b.framework}`, codeUrl: `${base}/${b.code}`,
         streamingAssetsUrl: `${base}/StreamingAssets`, companyName: 'Domovoi', productName: b.name, productVersion: b.version || '1',
+        errorHandler,
       }, (p) => !cancelled && setProgress(p)));
     }).then((inst) => {
-      if (cancelled) { inst.Quit(); return; }
+      if (cancelled) { quitting = true; inst.Quit().catch(() => {}); return; }
       instance = inst;
       onInstance && onInstance(inst);
     }).catch((e) => !cancelled && setError(String(e.message || e)));
     return () => {
       cancelled = true;
       if (window.DomovoiUnity && window.DomovoiUnity.emit === emit) delete window.DomovoiUnity;
-      if (instance) instance.Quit().catch(() => {});
+      if (instance) { quitting = true; instance.Quit().catch(() => {}); }
     };
   }, [base]);
   return (
