@@ -18,6 +18,10 @@ Kinds and their boards:
     plugin                     -> plugin
     app                        -> android / ios
 
+Each api and ws item also carries an ``area`` (its router module, or a
+path group for routes defined in the core's main module): the API board
+keeps one card per area (see assign_areas and board_sync.py).
+
 Sources (each extractor warns on stderr and goes on when its source moved):
 
 * pages: ``window.DomovoiCore.pages`` in web/static/index.html, the nav
@@ -659,6 +663,126 @@ def extract_routes(repo: Path, inv: Inventory, *, api: bool, ws: bool, use_impor
                         row["source"], d)
 
 
+# Areas: the API board groups its routes, one card per router or area.
+# A route's area is the router module it is defined in (web/backend/api/
+# rooms.py -> ``rooms``; a generic module name such as ``routes.py`` takes
+# its folder's). Routes defined in one of PATH_GROUPED_SOURCES group by
+# their first two path segments after /v1/ (``core:admin/library``); a
+# path group under MIN_PATH_AREA routes folds into its first segment, and
+# a first segment still under it into ``core:other``. An area over
+# MAX_AREA routes splits by its next path segment (a part of at least
+# MIN_SPLIT routes becomes its own area). Core areas start ``core:``.
+PATH_GROUPED_SOURCES = {"domovoi/main.py"}
+MAX_AREA = 40
+MIN_PATH_AREA = 3
+MIN_SPLIT = 5
+_GENERIC_MODULES = {"routes", "api", "__init__", "router"}
+_WORD_SEG = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+def _route_segs(path: str) -> list[str]:
+    segs = [s for s in path.split("/") if s]
+    while segs and segs[0] in ("api", "v1", "ws"):
+        segs = segs[1:]
+    return segs
+
+
+def _norm(s: str) -> str:
+    return s.replace("-", "_").lower()
+
+
+def _nice(name: str) -> str:
+    return name.replace("_", " ").replace("-", " ").strip().capitalize() or name
+
+
+def _base_area(item: dict) -> tuple[str, str] | None:
+    """(area, title) from the route's module; None for a path-grouped route."""
+    core = item["key"].startswith(("api:core:", "ws:core:"))
+    src = item["source"].split(":", 1)[0]
+    if src in PATH_GROUPED_SOURCES:
+        return None
+    if src.startswith("<"):
+        # FastAPI's own pages (/docs, /redoc, /openapi.json).
+        name, title = "docs", "API docs"
+    else:
+        parts = src.split("/")
+        stem = parts[-1].rsplit(".", 1)[0]
+        if stem in _GENERIC_MODULES and len(parts) > 1:
+            stem = parts[-2]
+        stem = re.sub(r"_routes$", "", stem)
+        name = stem
+        title = "Web app" if (stem == "main" and not core) else _nice(stem)
+    return (f"core:{name}", f"Core · {title}") if core else (name, title)
+
+
+def _split_area(name: str, title: str, items: list[dict], k: int = 1) -> list[tuple[str, str, list[dict]]]:
+    """``items`` as one area, or split by path segment ``k`` while over MAX_AREA."""
+    if len(items) <= MAX_AREA or k > 8:
+        return [(name, title, items)]
+    subs: dict[tuple, list[dict]] = {}
+    for it in items:
+        subs.setdefault(tuple(_route_segs((it.get("details") or {}).get("path", ""))[:k]), []).append(it)
+    last = _norm(name.split(":")[-1].split("/")[-1])
+    out: list[tuple[str, str, list[dict]]] = []
+    rest: list[dict] = []
+    for key, its in sorted(subs.items()):
+        seg = key[-1] if key else ""
+        if len(subs) == 1 or (seg and _norm(seg) == last):
+            out += _split_area(name, title, its, k + 1)       # the area's own segment: go deeper
+        elif seg and len(its) >= MIN_SPLIT:
+            out += _split_area(f"{name}/{seg}", f"{title} · {seg}", its, k + 1)
+        else:
+            rest += its
+    if rest:
+        out.append((name, title, rest))
+    merged: dict[str, tuple[str, list[dict]]] = {}
+    for n, t, its in out:
+        merged.setdefault(n, (t, []))[1].extend(its)
+    return [(n, t, its) for n, (t, its) in merged.items()]
+
+
+def assign_areas(inv: Inventory) -> dict[str, int]:
+    """Set ``area`` (and ``details.area`` / ``details.area_title``) on
+    every api and ws item. Returns routes per area."""
+    routes = [it for it in inv.items.values() if it["kind"] in ("api", "ws")]
+    groups: dict[str, tuple[str, list[dict]]] = {}
+
+    def put(name: str, title: str, its: list[dict]) -> None:
+        groups.setdefault(name, (title, []))[1].extend(its)
+
+    by_path: dict[tuple[str, ...], list[dict]] = {}
+    for it in routes:
+        base = _base_area(it)
+        if base:
+            put(base[0], base[1], [it])
+            continue
+        segs = [s for s in _route_segs((it.get("details") or {}).get("path", "")) if _WORD_SEG.fullmatch(s)]
+        by_path.setdefault(tuple(segs[:2]), []).append(it)
+    firsts: dict[tuple[str, ...], list[dict]] = {}
+    has_parts: set[str] = set()
+    for key, its in sorted(by_path.items()):
+        if len(key) == 2 and len(its) >= MIN_PATH_AREA:
+            put(f"core:{key[0]}/{key[1]}", f"Core · {key[0]}/{key[1]}", its)
+            has_parts.add(key[0])
+        else:
+            firsts.setdefault(key[:1], []).extend(its)
+    for key, its in sorted(firsts.items()):
+        if key and len(its) >= MIN_PATH_AREA:
+            put(f"core:{key[0]}", f"Core · {key[0]}" + (" (other)" if key[0] in has_parts else ""), its)
+        else:
+            put("core:other", "Core · other routes", its)
+
+    counts: dict[str, int] = {}
+    for name, (title, its) in sorted(groups.items()):
+        for sub, sub_title, sub_its in _split_area(name, title, its):
+            counts[sub] = len(sub_its)
+            for it in sub_its:
+                it["area"] = sub
+                it["details"]["area"] = sub
+                it["details"]["area_title"] = sub_title
+    return counts
+
+
 # ---------------------------------------------------------------------------
 # Voice intents (core handlers)
 
@@ -950,6 +1074,10 @@ def build(repo: Path, kinds: set[str], plugin_extra: list[Path], *, use_import: 
         extract_settings(repo, inv, pages=bool(kinds & {"web", "page"}), settings="setting" in kinds)
     if kinds & {"api", "ws"}:
         extract_routes(repo, inv, api="api" in kinds, ws="ws" in kinds, use_import=use_import)
+        areas = assign_areas(inv)
+        if areas:
+            big = max(areas.items(), key=lambda kv: kv[1])
+            print(f"inventory: {len(areas)} api areas (largest {big[0]}: {big[1]} routes)", file=sys.stderr)
     if "intent" in kinds:
         extract_intents(repo, inv)
     if "plugin" in kinds:
