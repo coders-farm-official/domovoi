@@ -202,6 +202,8 @@ var
   Preflight: TArrayOfString;
   PreflightDone: Boolean;
   LanIp, LanMac, LanSubnet, LanPrivate, WslMemGb, VmpState, WslState: String;
+  { The memory page's size once it was passed (the changes page says it). }
+  MemConsentGb: String;
 
   PreflightPage: TOutputMsgMemoWizardPage;
   ConsentPage: TOutputMsgMemoWizardPage;
@@ -883,6 +885,13 @@ begin
     Result := 'about 6.4 GB of AI models (about 9.1 GB on a PC with 32 GB of memory or more)';
 end;
 
+function MemConsentText: String;
+begin
+  Result := MemConsentGb;
+  if Result = '' then
+    Result := WslMemGb;
+end;
+
 function ConsentText: String;
 var
   N: Integer;
@@ -904,7 +913,7 @@ begin
   N := N + 1;
   S := S + IntToStr(N) + '. A Windows service, DomovoiHost (starts automatically), running as domovoi-svc. It keeps Domovoi running even when nobody is signed in.' + #13#10#13#10;
   N := N + 1;
-  S := S + IntToStr(N) + '. A private WSL distro named "domovoi" (Ubuntu 26.04) that belongs to domovoi-svc, stored in C:\ProgramData\Domovoi. WSL settings for domovoi-svc alone: mirrored networking, memory up to ' + WslMemGb + ' GB. Your own WSL distros, your .wslconfig and Docker Desktop are not touched.' + #13#10#13#10;
+  S := S + IntToStr(N) + '. A private WSL distro named "domovoi" (Ubuntu 26.04) that belongs to domovoi-svc, stored in C:\ProgramData\Domovoi. WSL settings for domovoi-svc alone: mirrored networking, memory up to ' + MemConsentText + ' GB. Your own WSL distros, your .wslconfig and Docker Desktop are not touched.' + #13#10#13#10;
   N := N + 1;
   if LanPrivate = '1' then
     S := S + IntToStr(N) + '. Seven Hyper-V firewall rules for WSL, named Domovoi-..., so phones and rooms on your home network (' + LanSubnet + ') reach Domovoi: TCP 80 (the short address: domovoi.local opens without :6369, when nothing else on this PC uses port 80), 6369 (dashboard), 6370 (voice), 8050-8099 (music streams), 8096, 7676 and 9467 (plugins). They apply to every WSL VM on this PC, your own WSL distros and Docker Desktop''s included: anything of yours listening on those ports in mirrored mode becomes reachable from your home network too. And one Windows firewall rule, Domovoi-mDNS-5353: DomovoiHost.exe may receive UDP 5353 (mDNS) from your home network on Private and Domain networks, so other devices find this PC as domovoi.local.' + #13#10#13#10
@@ -1041,6 +1050,238 @@ begin
     RadioAiNo.Checked := True
   else
     RadioAiYes.Checked := True;
+end;
+
+{ -- the memory page (1.6.0, windows/common/MemoryShare.cs) ------------ }
+
+{ "Domovoi may use up to X GB of your Y GB": a slider from 8 GB to this
+  PC's memory minus 4 GB (the helper's preflight works the range out as
+  DomovoiHost and the dashboard count it), starting at the automatic share
+  (WslConfig.MemoryCapGb, unchanged) or, on a re-run, at the household's
+  own choice. Moved, the pick goes to the job (--memory-gb) and DomovoiHost
+  keeps it as the household's choice; left where it started, nothing
+  changes. The words are MemoryShare.cs's (test_windows_installer.py checks
+  they match). Inno Setup has no slider of its own: this is Windows' own
+  trackbar (msctls_trackbar32), read on a timer. }
+
+const
+  TBS_AUTOTICKS = $0001;
+  TBM_GETPOS = $0400;
+  TBM_SETPOS = $0405;
+  TBM_SETRANGEMIN = $0407;
+  TBM_SETRANGEMAX = $0408;
+  TBM_SETTICFREQ = $0414;
+  TBM_SETPAGESIZE = $0415;
+  MemWarnBelowGb = 16;
+  MemTrainingGb = 24;
+  MemStandardModelsGb = 23;
+
+var
+  MemPage: TWizardPage;
+  MemPanel: TPanel;
+  MemTrack: HWND;
+  MemTimer: LongWord;
+  MemHeadline, MemMinText, MemValueText, MemMaxText, MemNotes: TNewStaticText;
+  MemMore: TNewMemo;
+  MemRam, MemMin, MemMax, MemStart, MemShown: Integer;
+  MemReady: Boolean;
+
+function CreateWindowExW(dwExStyle: DWORD; lpClassName, lpWindowName: String; dwStyle: DWORD; X, Y, nWidth, nHeight: Integer;
+  hWndParent: HWND; hMenu: HWND; hInstance: HWND; lpParam: Longint): HWND; external 'CreateWindowExW@user32.dll stdcall';
+function SetTimer(hWnd: HWND; nIDEvent, uElapse: LongWord; lpTimerFunc: LongWord): LongWord; external 'SetTimer@user32.dll stdcall';
+function KillTimer(hWnd: HWND; uIDEvent: LongWord): BOOL; external 'KillTimer@user32.dll stdcall';
+function EnableWindow(hWnd: HWND; bEnable: BOOL): BOOL; external 'EnableWindow@user32.dll stdcall';
+
+function MemHeadlineText(Gb: Integer): String;
+begin
+  Result := 'Domovoi may use up to ' + IntToStr(Gb) + ' GB of your ' + IntToStr(MemRam) + ' GB of memory.';
+end;
+
+{ MemoryShare.Notes: answers at once, the smaller models, the under-16 GB
+  warning (the dashboard's own words), wake-word training. }
+function MemNotesText(Gb: Integer): String;
+begin
+  if Gb < 24 then
+    Result := 'At this size the AI models answer one request at a time.'
+  else if Gb < 48 then
+    Result := 'At this size the AI models answer up to two requests at once.'
+  else
+    Result := 'At this size the AI models answer up to three requests at once.';
+  if Gb < MemStandardModelsGb then
+    Result := Result + #13#10 + 'Under 23 GB a first Setup installs the smaller AI models, and larger ones may not fit.';
+  if Gb < MemWarnBelowGb then
+    Result := Result + #13#10 + 'Under 16 GB the AI models, speech recognition and the rooms'' music may not all fit, and Domovoi gets slow.';
+  if Gb < MemTrainingGb then
+    Result := Result + #13#10 + 'Training wake words needs 24 GB.';
+end;
+
+function MemMoreText: String;
+begin
+  Result :=
+    'Domovoi''s Linux system runs in a virtual machine on this PC. This is the most memory that machine may take. It often takes less, and Domovoi hands back file cache it doesn''t need.' + #13#10#13#10 +
+    'A lower limit leaves more memory for the rest of this PC. What it costs: Domovoi may answer more slowly, it answers fewer requests at once, and larger AI models may not fit.' + #13#10#13#10 +
+    'Task Manager shows Domovoi''s virtual machine as "VmmemWSL". It counts file cache too, so it can look bigger than what Domovoi''s programs use.' + #13#10#13#10 +
+    'The limit is for Domovoi''s own Linux system only: it is kept in the .wslconfig of Domovoi''s hidden account. Your own WSL distros and Docker Desktop keep their own settings. If you run them too, each runs in its own virtual machine (another VmmemWSL), and they all share this PC''s memory.' + #13#10#13#10 +
+    'You can change it later: the Domovoi icon''s Memory item by the clock, or the dashboard''s Settings > System > Health > This PC.';
+end;
+
+function MemPicked: Integer;
+begin
+  Result := MemStart;
+  if MemTrack <> 0 then
+    Result := SendMessage(MemTrack, TBM_GETPOS, 0, 0);
+  if Result < MemMin then
+    Result := MemMin;
+  if Result > MemMax then
+    Result := MemMax;
+end;
+
+procedure MemShow(Gb: Integer);
+begin
+  MemShown := Gb;
+  MemHeadline.Caption := MemHeadlineText(Gb);
+  MemValueText.Caption := IntToStr(Gb) + ' GB';
+  MemNotes.Caption := MemNotesText(Gb);
+  if Gb < MemWarnBelowGb then
+    MemNotes.Font.Color := $0000A0
+  else
+    MemNotes.Font.Color := clWindowText;
+end;
+
+{ The timer: the trackbar tells nobody when it moves, so it is read. }
+procedure MemTimerProc(Wnd: HWND; Msg: LongWord; IdEvent: LongWord; Time: LongWord);
+var
+  Gb: Integer;
+begin
+  if not MemReady then
+    Exit;
+  Gb := MemPicked;
+  if Gb <> MemShown then
+    MemShow(Gb);
+end;
+
+{ The preflight's numbers, once it has run. }
+procedure MemFromPreflight;
+var
+  Def: Integer;
+begin
+  MemRam := StrToIntDef(KvValue(Preflight, 'ram_gb'), 16);
+  MemMin := StrToIntDef(KvValue(Preflight, 'wsl_memory_min_gb'), 8);
+  MemMax := StrToIntDef(KvValue(Preflight, 'wsl_memory_max_gb'), MemMin);
+  if MemMax < MemMin then
+    MemMax := MemMin;
+  Def := StrToIntDef(KvValue(Preflight, 'wsl_memory_chosen_gb'), StrToIntDef(WslMemGb, 10));
+  if Def < MemMin then
+    Def := MemMin;
+  if Def > MemMax then
+    Def := MemMax;
+  MemStart := Def;
+end;
+
+procedure CreateMemoryPage(AfterID: Integer);
+var
+  H: Integer;
+begin
+  MemPage := CreateCustomPage(AfterID, 'How much memory may Domovoi use?', 'The automatic size is picked for you; change it if you like.');
+  MemHeadline := AddText(MemPage, MemHeadlineText(10), 0, 0, False, True);
+  MemPanel := TPanel.Create(MemPage);
+  MemPanel.Parent := MemPage.Surface;
+  MemPanel.BevelOuter := bvNone;
+  MemPanel.Caption := '';
+  MemPanel.Left := 0;
+  MemPanel.Top := MemHeadline.Top + MemHeadline.Height + ScaleY(6);
+  MemPanel.Width := MemPage.SurfaceWidth;
+  MemPanel.Height := ScaleY(30);
+  H := MemPanel.Top + MemPanel.Height;
+  MemMinText := AddText(MemPage, '8 GB', H, 0, False, False);
+  MemMinText.WordWrap := False;
+  MemMinText.Width := ScaleX(60);
+  MemValueText := AddText(MemPage, '', H, MemPage.SurfaceWidth div 2 - ScaleX(30), False, True);
+  MemValueText.WordWrap := False;
+  MemValueText.Width := ScaleX(60);
+  MemMaxText := AddText(MemPage, '', H, MemPage.SurfaceWidth - ScaleX(60), False, False);
+  MemMaxText.WordWrap := False;
+  MemMaxText.Width := ScaleX(60);
+  MemNotes := AddText(MemPage, MemNotesText(10), MemMinText.Top + MemMinText.Height + ScaleY(6), 0, False, False);
+  MemMore := TNewMemo.Create(MemPage);
+  MemMore.Parent := MemPage.Surface;
+  MemMore.ReadOnly := True;
+  MemMore.ScrollBars := ssVertical;
+  MemMore.WordWrap := True;
+  MemMore.Left := 0;
+  MemMore.Width := MemPage.SurfaceWidth;
+  MemMore.Text := MemMoreText;
+  { The trackbar itself: Windows' own control, in the panel. }
+  MemTrack := CreateWindowExW(0, 'msctls_trackbar32', '', $40000000 or $10000000 or $00010000 or TBS_AUTOTICKS,
+    0, 0, MemPanel.Width, MemPanel.Height, MemPanel.Handle, 0, 0, 0);
+  MemTimer := SetTimer(0, 0, 150, CreateCallback(@MemTimerProc));
+end;
+
+{ Places the notes and the scrolling text under the slider. }
+procedure LayoutMemoryPage;
+begin
+  MemNotes.AdjustHeight;
+  MemMore.Top := MemNotes.Top + MemNotes.Height + ScaleY(8);
+  MemMore.Height := MemPage.SurfaceHeight - MemMore.Top;
+  if MemMore.Height < ScaleY(40) then
+    MemMore.Height := ScaleY(40);
+end;
+
+{ Each time the page shows: the range and where it starts (kept as the
+  person left it when they come back to it). }
+procedure ShowMemoryPage;
+var
+  Freq: Integer;
+begin
+  if not MemReady then
+  begin
+    MemFromPreflight;
+    if MemTrack <> 0 then
+    begin
+      SendMessage(MemTrack, TBM_SETRANGEMIN, 0, MemMin);
+      SendMessage(MemTrack, TBM_SETRANGEMAX, 1, MemMax);
+      Freq := 1;
+      if MemMax - MemMin > 16 then
+        Freq := 4;
+      if MemMax - MemMin > 32 then
+        Freq := 8;
+      SendMessage(MemTrack, TBM_SETTICFREQ, Freq, 0);
+      SendMessage(MemTrack, TBM_SETPAGESIZE, 0, 4);
+      SendMessage(MemTrack, TBM_SETPOS, 1, MemStart);
+      EnableWindow(MemTrack, MemMax > MemMin);
+    end;
+    MemMinText.Caption := IntToStr(MemMin) + ' GB';
+    MemMaxText.Caption := IntToStr(MemMax) + ' GB';
+    MemReady := True;
+  end;
+  MemShow(MemPicked);
+  LayoutMemoryPage;
+end;
+
+{ The job's --memory-gb: only when the slider moved (or the resume after a
+  restart carries it as /memgb=). }
+function MemoryChoiceGb: Integer;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:memgb|0}'), 0);
+  if Result > 0 then
+    Exit;
+  Result := 0;
+  if MemReady and (MemPicked <> MemStart) then
+    Result := MemPicked;
+end;
+
+function MemoryJobArg: String;
+begin
+  Result := '';
+  if MemoryChoiceGb > 0 then
+    Result := ' --memory-gb ' + IntToStr(MemoryChoiceGb);
+end;
+
+procedure StopMemoryTimer;
+begin
+  if MemTimer <> 0 then
+    KillTimer(0, MemTimer);
+  MemTimer := 0;
 end;
 
 { -- the internet page -------------------------------------------------- }
@@ -1788,7 +2029,7 @@ begin
       if not Step('Bringing back the data kept from the last install', 'adopt-kept --dir ' + AddQuotes(UseKeptDir), 10, Lines) then Exit;
     if not Step('Handing the work to DomovoiHost', 'job' + OfflineArg + KitArg + IdentityJobArgs + ' --image ' + AddQuotes(ImagePath) +
       ' --image-sha256 {#UbuntuSha256} --provision ' + AddQuotes(ProvisionPath) +
-      ' --provision-sha256 {#ProvisionSha256} --repo-url {#DomovoiRepoUrl} --ref {#DomovoiCommit} --track-branch {#DomovoiChannel} --lan-ip auto', 12, Lines) then Exit;
+      ' --provision-sha256 {#ProvisionSha256} --repo-url {#DomovoiRepoUrl} --ref {#DomovoiCommit} --track-branch {#DomovoiChannel} --lan-ip auto' + MemoryJobArg, 12, Lines) then Exit;
     if not Step('Starting DomovoiHost', 'host-start', 14, Lines) then Exit;
     if not WaitForHost then Exit;
     ProgressPage.SetProgress(100, 100);
@@ -2006,6 +2247,8 @@ begin
     Exit;
   Data := AddQuotes(ResumeExe) + ' /resume=1 /internet=' + InternetAnswer + ' /ai=' + AiPrepareArg +
     ' /mediaroot=' + AddQuotes(RemoveBackslashUnlessRoot(MediaPage.Values[0]));
+  if MemoryChoiceGb > 0 then
+    Data := Data + ' /memgb=' + IntToStr(MemoryChoiceGb);
   { The kit's folder (no trailing backslash: "E:" stays E:). }
   if KitMode then
     Data := Data + ' /kit=' + AddQuotes(RemoveBackslash(KitRoot));
@@ -2200,13 +2443,15 @@ var
   Root: String;
 begin
   PreflightPage := CreateOutputMsgMemoPage(wpWelcome, 'This PC', 'What Setup found', 'Setup checked this PC. Nothing has been changed yet.', '');
+  { The memory page first: the AI models' download follows its size. }
+  CreateMemoryPage(PreflightPage.ID);
   { Before the changes page: its download size follows the answer. Only
     when the pinned provision.sh takes it (pins.iss ProvisionAiChoice). }
 #ifdef ProvisionAiChoice
-  CreateAiPage(PreflightPage.ID);
+  CreateAiPage(MemPage.ID);
   ConsentPage := CreateOutputMsgMemoPage(AiPage.ID, 'What Setup will change', 'Read this before you go on',
 #else
-  ConsentPage := CreateOutputMsgMemoPage(PreflightPage.ID, 'What Setup will change', 'Read this before you go on',
+  ConsentPage := CreateOutputMsgMemoPage(MemPage.ID, 'What Setup will change', 'Read this before you go on',
 #endif
     'Domovoi runs a small Linux system on this PC, as its own hidden account. To set that up, Setup makes these changes:', '');
   CreateInternetPage(ConsentPage.ID);
@@ -2249,14 +2494,17 @@ begin
   end;
   if Resumed and (ExpandConstant('{param:internet|}') <> '') then
 #ifdef ProvisionAiChoice
-    Result := (PageID = AiPage.ID) or (PageID = ConsentPage.ID) or (PageID = InternetPage.ID) or (PageID = MediaPage.ID) or (PageID = IdentityPage.ID);
+    Result := (PageID = MemPage.ID) or (PageID = AiPage.ID) or (PageID = ConsentPage.ID) or (PageID = InternetPage.ID) or (PageID = MediaPage.ID) or (PageID = IdentityPage.ID);
 #else
-    Result := (PageID = ConsentPage.ID) or (PageID = InternetPage.ID) or (PageID = MediaPage.ID) or (PageID = IdentityPage.ID);
+    Result := (PageID = MemPage.ID) or (PageID = ConsentPage.ID) or (PageID = InternetPage.ID) or (PageID = MediaPage.ID) or (PageID = IdentityPage.ID);
 #endif
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if CurPageID = MemPage.ID then
+    ShowMemoryPage
+  else
 #ifdef ProvisionAiChoice
   if CurPageID = AiPage.ID then
   begin
@@ -2384,6 +2632,16 @@ begin
       ForceCancel := True;
       WizardForm.Close;
     end;
+  end
+  else if CurPageID = MemPage.ID then
+  begin
+    MemConsentGb := IntToStr(MemPicked);
+    { The AI models' download follows the size (common\Provision.cs AiModels). }
+    if AiModelsGb <> '' then
+      if MemPicked >= MemStandardModelsGb then
+        AiModelsGb := '9.1'
+      else
+        AiModelsGb := '6.4';
   end
   else if CurPageID = InternetPage.ID then
     Result := InternetAnswer <> ''
@@ -2593,6 +2851,7 @@ var
   Code: Integer;
   Lines: TArrayOfString;
 begin
+  StopMemoryTimer;
   { The code was only ever in memory; drop it. }
   SetupCodeText := '';
   SetupQrSize := 0;

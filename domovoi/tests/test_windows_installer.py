@@ -454,8 +454,8 @@ def test_the_ai_question_lives_behind_the_pin():
     memo (Setup as it was before the question); /ai=no is refused at once."""
     s = SCRIPT.read_text(encoding="ascii")
     assert s.count("CreateAiPage(") == 2  # the procedure and its one call
-    assert "#ifdef ProvisionAiChoice\n  CreateAiPage(PreflightPage.ID);\n  ConsentPage := CreateOutputMsgMemoPage(AiPage.ID," in s
-    assert "#else\n  ConsentPage := CreateOutputMsgMemoPage(PreflightPage.ID," in s
+    assert "#ifdef ProvisionAiChoice\n  CreateAiPage(MemPage.ID);\n  ConsentPage := CreateOutputMsgMemoPage(AiPage.ID," in s
+    assert "#else\n  ConsentPage := CreateOutputMsgMemoPage(MemPage.ID," in s
     body = s[s.index("function AiAnswer: String;"):]
     body = body[: body.index("\nend;")]
     assert "#ifdef ProvisionAiChoice\n  if RadioAiNo.Checked then" in body and "#else\n  Result := 'yes';\n#endif" in body
@@ -1039,3 +1039,76 @@ def test_the_resume_copy_reports_windows_error_and_never_dead_ends():
         i = prep.index(f"Result := ArrangeResume('{what}');")
         assert prep.index("FailureText := Result;", i) < prep.index("NeedsRestart := True;", i)
     assert "CreateRunOnceEntry;" not in prep
+
+
+# --- the memory page (1.6.0, windows/common/MemoryShare.cs) ---------------
+
+MEMORY_SHARE = WIN / "common" / "MemoryShare.cs"
+
+
+def _cs_const(name: str) -> str:
+    m = re.search(rf'public const string {name} = "((?:[^"\\]|\\.)*)";', MEMORY_SHARE.read_text(encoding="ascii"))
+    assert m, name
+    return m.group(1).replace('\\"', '"')
+
+
+def _iss_text() -> str:
+    """The script's Pascal strings as they read (doubled quotes undone)."""
+    return SCRIPT.read_text(encoding="ascii").replace("''", "'")
+
+
+@pytest.mark.parametrize("name", ["WhatItIs", "Cost", "LowWarning", "TrainingNote", "TaskManager", "Scope"])
+def test_the_memory_page_says_what_the_tray_says(name):
+    """Setup's page and the tray's dialog say the same thing: Inno Setup
+    can't call MemoryShare.cs, so its words are copied, and held equal here."""
+    assert _cs_const(name) in _iss_text(), f"DomovoiSetup.iss lacks MemoryShare.{name}"
+
+
+def test_the_memory_warning_is_the_dashboards():
+    """Under 16 GB the page warns in the dashboard's own words (health.jsx,
+    which writes a curly apostrophe) and at the core's threshold."""
+    jsx = (REPO_ROOT / "web" / "static" / "health.jsx").read_text(encoding="utf-8")
+    assert "the rooms\u2019 music may not all fit, and Domovoi gets slow." in jsx
+    assert _cs_const("LowWarning").endswith("the rooms' music may not all fit, and Domovoi gets slow.")
+    from domovoi import host_limits
+
+    cs = MEMORY_SHARE.read_text(encoding="ascii")
+    assert f"public const int WarnBelowGb = {host_limits.WARN_BELOW_GB};" in cs
+    assert f"public const int TrainingGb = {host_limits.TRAINING_GB};" in cs
+    s = SCRIPT.read_text(encoding="ascii")
+    assert f"MemWarnBelowGb = {host_limits.WARN_BELOW_GB};" in s and f"MemTrainingGb = {host_limits.TRAINING_GB};" in s
+    m = re.search(r"public const int StandardMinCapGb = (\d+);", (WIN / "common" / "Provision.cs").read_text(encoding="ascii"))
+    assert m and f"MemStandardModelsGb = {m.group(1)};" in s
+
+
+def test_the_memory_page_shape():
+    """A slider (Windows' own trackbar: Inno Setup has none) over the
+    preflight's range, starting at the automatic share or the household's
+    choice; only a moved slider reaches the job, and the resume after a
+    restart carries it; update mode and the resume skip the page."""
+    s = SCRIPT.read_text(encoding="ascii")
+    assert "CreateWindowExW(0, 'msctls_trackbar32'" in s
+    for key in ("wsl_memory_min_gb", "wsl_memory_max_gb", "wsl_memory_chosen_gb", "ram_gb"):
+        assert f"KvValue(Preflight, '{key}')" in s, key
+    choice = _pascal_block(s, "function MemoryChoiceGb: Integer;")
+    assert "{param:memgb|0}" in choice and "MemPicked <> MemStart" in choice
+    assert "--lan-ip auto' + MemoryJobArg" in s
+    assert "' /memgb=' + IntToStr(MemoryChoiceGb)" in s
+    assert "Result := (PageID = MemPage.ID) or (PageID = AiPage.ID)" in s
+    assert "CreateMemoryPage(PreflightPage.ID);" in s
+    assert "StopMemoryTimer;" in _pascal_block(s, "procedure DeinitializeSetup;")
+    # The helper's side: the range and the household's choice, and the job's pick.
+    pre = (WIN / "helper" / "Preflight.cs").read_text(encoding="ascii")
+    for key in ("wsl_memory_min_gb", "wsl_memory_max_gb", "wsl_memory_chosen_gb"):
+        assert f'o.Kv("{key}"' in pre, key
+    assert 'a.Opt("--memory-gb")' in (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+
+
+def test_nothing_on_windows_runs_wsl_shutdown_but_the_host():
+    """wsl --shutdown ends the CALLER's WSL session: from the tray or the
+    helper (the household's account, or their administrator) it would stop
+    every WSL distro of theirs. Only DomovoiHost, as domovoi-svc, runs it."""
+    for path in [*(WIN / "tray").glob("*.cs"), *(WIN / "helper").glob("*.cs"), *(WIN / "common").glob("*.cs")]:
+        text = path.read_text(encoding="ascii")
+        assert '"--shutdown"' not in text, path.name
+    assert '"--shutdown"' in (WIN / "host" / "Host.cs").read_text(encoding="ascii")

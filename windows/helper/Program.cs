@@ -23,6 +23,7 @@
 //   firewall [--subnet CIDR]
 //   job --image P --image-sha256 H --provision P --provision-sha256 H --repo-url U --ref SHA [--track-branch stable|main] [--lan-ip IP|auto|none] [--kit DIR]
 //       [--restore-identity FILE] [--import-in-place]   S3-4: a house identity backup; the kept disk
+//       [--memory-gb N]                                 1.6.0: Setup's memory page, when the slider moved
 //   kit-check --kit DIR --commit SHA --version V --ubuntu-name N --ubuntu-sha256 H
 //             --wsl-msi-name N --wsl-msi-sha256 H [--need-wsl] [--provision-sha256 H]   read-only (KitCheck.cs)
 //   Any verb with --offline: an install from an offline kit; nothing may
@@ -35,6 +36,10 @@
 //   adopt-kept --dir DIR                            S3-4: move a kept distro disk back in
 //   kept-data | check-backup --file FILE            S3-4, read-only: kept data; a backup's shape
 //   uninstall [--dry-run] [--keep-data]             exit 3: done, with leftovers
+//   memory --gb N [--restart]                       the tray's "Memory ... change": DomovoiHost keeps the
+//                                                   new limit and, with --restart, restarts Domovoi's Linux
+//                                                   system (exit 4: the restart waits for an update; 5:
+//                                                   kept, Domovoi isn't running to restart) (MemoryStep.cs)
 //   copy-logs --kind install|uninstall --dest DIR [--uninstall-log FILE] [--note ID]   (ID: the tray's note, common\LogsFolder.cs)
 
 using System;
@@ -134,7 +139,7 @@ namespace Domovoi.Windows.Helper
                     case "job":
                         Steps.WriteJob(o, a.Req("--image"), a.Req("--image-sha256"), a.Req("--provision"), a.Req("--provision-sha256"),
                             a.Req("--repo-url"), a.Req("--ref"), a.Opt("--track-branch") ?? "stable", a.Opt("--lan-ip") ?? "auto", a.Opt("--kit"),
-                            a.Opt("--restore-identity"), a.Flag("--import-in-place"));
+                            a.Opt("--restore-identity"), a.Flag("--import-in-place"), a.Opt("--memory-gb"));
                         return 0;
                     case "kit-check": KitCheck.Run(o, a); return 0;
                     case "host-start": Steps.HostStart(o); return 0;
@@ -153,6 +158,7 @@ namespace Domovoi.Windows.Helper
                     case "adopt-kept": KeptData.Adopt(o, a.Req("--dir")); return 0;
                     case "kept-data": KeptData.Find(o); return 0;
                     case "check-backup": o.Kv("fingerprint", BackupShape.Fingerprint(KeptData.ReadBackup(a.Req("--file")))); return 0;
+                    case "memory": return MemoryStep.Run(o, a.Req("--gb"), a.Flag("--restart"));
                     case "copy-logs": Logs.Copy(o, a.Req("--dest"), a.Req("--kind"), a.Opt("--uninstall-log"), a.Opt("--note")); return 0;
                     default:
                         o.Kv("error", "unknown verb: " + verb);
@@ -179,7 +185,7 @@ namespace Domovoi.Windows.Helper
             {
                 string k = argv[i];
                 if (!k.StartsWith("--", StringComparison.Ordinal)) throw new ArgumentException("unexpected argument: " + k);
-                if (k == "--dry-run" || k == "--ports-only" || k == "--skip-internet" || k == "--have-image" || k == "--no-deny-logon" || k == "--installing" || k == "--wait" || k == "--linuxfirst" || k == "--offline" || k == "--need-wsl" || k == "--keep-data" || k == "--import-in-place") { flags.Add(k); continue; }
+                if (k == "--dry-run" || k == "--ports-only" || k == "--skip-internet" || k == "--have-image" || k == "--no-deny-logon" || k == "--installing" || k == "--wait" || k == "--linuxfirst" || k == "--offline" || k == "--need-wsl" || k == "--keep-data" || k == "--import-in-place" || k == "--restart") { flags.Add(k); continue; }
                 if (i + 1 >= argv.Length) throw new ArgumentException(k + " needs a value");
                 values[k] = argv[++i];
             }

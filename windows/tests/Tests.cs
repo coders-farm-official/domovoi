@@ -104,6 +104,7 @@ static partial class Tests
         UpdateTests();
         LanNameTests();
         KitTests();
+        MemoryTests();
         Console.WriteLine();
         Console.WriteLine(Inv.F("{0} passed, {1} failed", passed, failed));
         return failed == 0 ? 0 : 1;

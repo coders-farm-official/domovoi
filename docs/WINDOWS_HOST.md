@@ -99,7 +99,19 @@ signature, before it runs it.
    `C:\Program Files\Domovoi`, or the `DomovoiRemoveProfile` task), Setup
    asks you to restart first: Windows deletes those by path, and would take
    a new install's files of the same name with them.
-2. **Asks "Include AI chat and questions?"** Yes is picked to begin with:
+2. **Asks how much memory Domovoi may use.** The page says it as "Domovoi
+   may use up to X GB of your Y GB of memory", with a slider from 8 GB to
+   the PC's memory minus 4 GB, starting at the automatic share (below) or,
+   when Setup runs again, at the household's own choice. Under the slider
+   it says what that size means: how many requests the AI models answer at
+   once, the smaller AI models under 23 GB, the dashboard's warning under
+   16 GB, and that training wake words needs 24 GB. Further down: what a
+   lower limit costs, that Task Manager shows Domovoi's virtual machine as
+   **VmmemWSL**, and what the limit covers. Left where it starts, nothing
+   is chosen and the automatic share applies; moved, the size goes to
+   DomovoiHost as the household's choice, and the AI download on the next
+   page follows it. See [How much of this PC Domovoi may use](#how-much-of-this-pc-domovoi-may-use).
+3. **Asks "Include AI chat and questions?"** Yes is picked to begin with:
    Domovoi then answers questions and chats, and Setup downloads about
    6.4 GB of AI models (about 9.1 GB on a PC with about 32 GB of memory or
    more, which gets the standard models; the page shows the one for this
@@ -116,13 +128,13 @@ signature, before it runs it.
    actually installed. `DomovoiSetup.exe /ai=no` (or `/ai=yes`) starts the
    page at that answer, over the saved one (how Setup reads the home's
    answer: [Building it](#building-it)).
-3. **Lists every change it will make** (the table below) before it makes
+4. **Lists every change it will make** (the table below) before it makes
    any.
-4. **Asks whether this PC will have internet after setup** (Yes, always /
+5. **Asks whether this PC will have internet after setup** (Yes, always /
    Sometimes / No; nothing is preselected). The answer goes to
    `provision.sh --internet`; see [INTERNET.md](INTERNET.md). You can
    change it later in **Settings > Privacy > Internet**.
-5. **Asks for the media folder** (default `C:\Users\Public\Domovoi`), the
+6. **Asks for the media folder** (default `C:\Users\Public\Domovoi`), the
    Windows folder you open in Explorer and copy music, pictures, videos,
    documents and audiobooks into, and where downloaded podcast episodes go
    (Settings → Household → Media folders
@@ -132,18 +144,18 @@ signature, before it runs it.
    its AppData isn't), anything holding one of those, and links (junctions)
    are refused, because Domovoi's account and its Linux system can write
    there.
-6. **Downloads** Ubuntu 26.04.1's official WSL image, and Domovoi's
+7. **Downloads** Ubuntu 26.04.1's official WSL image, and Domovoi's
    install script, `provision.sh`, from the release's commit, each checked
    against a pinned SHA-256 (`windows/installer/pins.iss`; see
    [Building it](#building-it)).
-7. **Turns on Virtual Machine Platform** and installs WSL 2.7.14 only if
+8. **Turns on Virtual Machine Platform** and installs WSL 2.7.14 only if
    they are missing. If Windows needs a restart, Setup asks, and starts
    again by itself after you sign in, from a copy of itself in
    `C:\Program Files\Domovoi\resume` (administrators only). If Windows
    refuses that copy (an antivirus, or a copy from an earlier try still
    open), Setup says why with Windows' error and its log's path, and
    offers **Try again** ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#on-the-windows-installer)).
-8. **Makes the hidden account and the service**, sets the folders' access,
+9. **Makes the hidden account and the service**, sets the folders' access,
    adds the firewall rules, and hands the rest to the service:
    `DomovoiHost`, running as the hidden account, writes that account's
    `.wslconfig`, imports the distro, switches the distro's interop with
@@ -177,7 +189,7 @@ signature, before it runs it.
    administrator too). Every line is filtered on the
    way: passwords, tokens and setup codes are blanked as far as Setup can
    recognise them.
-9. **Shows your setup code** once, with a **Copy** button, **Open
+10. **Shows your setup code** once, with a **Copy** button, **Open
    Domovoi**, **Set up from a phone** (1.5.0: a QR code of the dashboard's
    address on your network with the code in its `#` part, which a phone's
    camera opens with the code filled in; shown when Setup knows this PC's
@@ -503,6 +515,7 @@ asked for from another device waits, a single click finishes it.
 | **Show a code for your phone** | That address as a QR code: point the phone's camera at it. |
 | **User manual** | The dashboard's manual (`#manual`). |
 | **Prepare a room's SD card...** | The card helper, below. |
+| **Memory: using A of B GB · change...** | A is what Domovoi's virtual machine holds now (programs, AI models and file cache, about what Task Manager shows as **VmmemWSL**), B its limit; "Memory: up to B GB" while Domovoi isn't running. Opens the same slider as Setup's memory page, with **Save** and **Save and restart Domovoi...**; see [How much of this PC Domovoi may use](#how-much-of-this-pc-domovoi-may-use). A second line, "Restart Domovoi to use B GB", shows while Domovoi still runs on another size. Not shown until DomovoiHost reports it (1.6.0 and later). |
 | **Keep this PC awake** | On by default: Windows doesn't put the PC to sleep while the icon runs (the screen may still turn off). The line under it says, from the power plan (never changed), whether Windows would still sleep it when nobody is signed in. |
 | **Start with Windows** | This account's sign-in start, on by default. |
 | **Update Domovoi...** | The whole update, both halves, behind one administrator's permission prompt ([Updates and the release channel](#updates-and-the-release-channel)). It reads **Finish updating Domovoi...** while the dashboard has asked for the Windows part; the icon then wears a blue **!** and a click on it does the same ([A request from another device](#a-request-from-another-device)). |
@@ -717,13 +730,56 @@ turning training on and again before each **Train**.
 
 Domovoi's Linux side is a virtual machine, and its size is the hidden
 account's `.wslconfig` (`memory=`, `processors=`), which WSL reads when
-that VM starts. Settings → System → Health → **This PC** (signed in as the
-admin) shows this PC's memory and processor cores and sets the ceiling:
+that VM starts. The memory limit can be set in three places, all the same
+setting: Setup's memory page, the tray icon's **Memory** item, and
+Settings → System → Health → **This PC** (signed in as the admin), which
+also shows this PC's memory and processor cores and sets the processor
+count:
 
 | | Automatic (the default) | Range | Notes |
 |---|---|---|---|
 | **Memory** | The installer's share: 10 GB on a PC under 24 GB; above that half the PC's memory, between 24 and 32 GB, never more than the memory minus 8 GB (24 GB PC: 16, 32 GB: 24, 64 GB and up: 32) | 8 GB to the PC's memory minus 4 GB | A warning under 16 GB: the AI models, speech recognition and the rooms' music may not all fit. Wake-word training needs 24 GB. |
 | **Processor cores** | All of them (WSL's default) | 2 to all of the PC's logical processors | Fewer cores leave more of the PC to games and work, and make answers and transcription slower. |
+
+**What the limit covers.** A `.wslconfig` belongs to one Windows user and
+applies to every WSL distro of that user, because they all run in that
+user's one virtual machine. Domovoi's is the `.wslconfig` of its hidden
+account, `domovoi-svc`, whose only distro is `domovoi`; so the limit is
+Domovoi's alone. Your own `.wslconfig` (in your user folder), your own WSL
+distros and Docker Desktop are never changed and keep their own limits.
+The catch is that they all share the PC: if you run your own WSL or Docker
+Desktop too, that is a second virtual machine with its own limit (by WSL's
+default, half the PC's memory), and both together can ask for more than
+the PC has. Task Manager shows each as a **VmmemWSL** process; Domovoi's
+is the one that runs when nobody is signed in. VmmemWSL counts file cache
+too, so it can look bigger than what Domovoi's programs use (the tray's
+"using" figure counts the same way).
+
+**What a lower limit costs.** It leaves more of the PC to everything else.
+Domovoi may answer more slowly, it answers fewer requests at once (below),
+and larger AI models may not fit: under 23 GB a first Setup installs the
+smaller AI models; under 16 GB the AI models, speech recognition and the
+rooms' music may not all fit, and Domovoi gets slow; wake-word training
+needs 24 GB.
+
+**From the tray icon.** **Memory: using A of B GB · change...** opens the
+slider. The tray runs as you, and can't write the hidden account's files,
+so **Save** runs Setup's helper (`DomovoiSetupHelper.exe memory --gb N`)
+after Windows asks for an administrator; the helper asks DomovoiHost, which
+keeps the size as the household's choice and writes `.wslconfig`. **Save
+and restart Domovoi...** asks once more ("Should Domovoi restart now?")
+before anything restarts, and then DomovoiHost restarts Domovoi's Linux
+system its usual way (below): the tray and the helper never run
+`wsl --shutdown`, which from your account would stop every WSL distro of
+yours. The restart is refused while an update or a restart of Domovoi
+runs; the limit is still kept and applies at the next start.
+
+**The newest choice wins.** A choice made on Windows (Setup's page, the
+tray) and one made on the card are the same setting. The dashboard's
+request stays in the distro after DomovoiHost has read it, so DomovoiHost
+takes it again only when it was written after the last choice made on
+Windows; the card then shows the Windows choice (`chosen_from` in the
+report).
 
 **When it applies.** The VM reads `.wslconfig` only when it starts, so a
 new limit applies when Domovoi's Linux system next starts: after Windows
@@ -738,6 +794,14 @@ restarted in between, say) is not done: the VM already starts with the
 new size. The dashboard's other
 **Restart Domovoi** restarts the services inside the VM and doesn't apply
 it.
+
+**The default on a 16 GB PC.** The automatic share there is 10 GB, and
+Windows keeps the other 6. It is already tight: Domovoi's programs (the
+database, SearXNG, a music player per room, speech recognition, the core
+and the dashboard) use between 5 and 10 GB, and the smaller AI models
+about 2.5 GB each for the routing and answer models, kept loaded so a
+spoken question doesn't wait for them. With less, an AI model may not fit
+next to the rest, and answers wait or fail.
 
 **Why 32 GB at most by default.** Domovoi's programs use between 5 and
 10 GB, the AI models up to 9 GB more, and wake-word training 24 GB while
@@ -759,7 +823,19 @@ while nothing is asking them anything; Settings → Models → **Answers at
 once** shows it and can fix it at 1, 2 or 3
 ([CPU_HOST.md, "Answers at once"](CPU_HOST.md#answers-at-once)).
 
-**How it reaches the PC.** The dashboard can't write a Windows file, and
+**How it reaches the PC from Windows.** Setup passes a moved slider to the
+helper's `job --memory-gb N`; the job carries it with an id, and
+DomovoiHost takes it once per id before it writes `.wslconfig` (a first
+install starts with it). The tray's helper call is a one-off request in
+`host\in` (verb `memory`), which only an administrator can write.
+DomovoiHost keeps the choice in `host\out\host-state.json` (`limits`,
+`limits_from`, `limits_windows_at`) and tells the tray in
+`host\out\memory.json` every 30 seconds: this PC's memory, the range,
+the automatic share, the limit in `.wslconfig`, and, while Domovoi runs,
+the VM's `MemTotal` and `MemTotal - MemFree` from `/proc/meminfo` (read as
+the service user).
+
+**How it reaches the PC from the dashboard.** The dashboard can't write a Windows file, and
 nothing inside the distro can either. The core writes the admin's choice
 to `~/.domovoi/hardware_limits/request.json` in the distro; DomovoiHost
 reads it every 30 seconds, as the distro's service user, checks it (two

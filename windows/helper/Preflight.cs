@@ -297,7 +297,30 @@ namespace Domovoi.Windows.Helper
             o.Kv("wsl_memory_gb", Inv.S(WslConfig.MemoryCapGb(bytes)));
             // What the AI models download on this PC, for Setup's AI page.
             o.Kv("ai_models_gb", AiModels.DownloadGb(WslConfig.MemoryCapGb(bytes)));
+            // Setup's memory page (MemoryShare.cs): the slider's range, and
+            // the household's own choice on a re-run (DomovoiHost keeps it
+            // in host-state.json, as the dashboard's), which the page starts at.
+            LimitsBounds b = MemoryShare.Bounds(bytes, HardwareLimits.UsableRamBytes());
+            o.Kv("wsl_memory_min_gb", Inv.S(b.MemoryMin));
+            o.Kv("wsl_memory_max_gb", Inv.S(b.MemoryMax));
+            int? chosen = ChosenMemoryGb();
+            o.Kv("wsl_memory_chosen_gb", chosen.HasValue ? Inv.S(MemoryShare.Clamp(chosen.Value, b)) : "");
             if (gb < MinRamGb) o.Kv("fatal", "Domovoi needs at least " + Inv.S(MinRamGb) + " GB of memory; this PC has " + Inv.S(gb) + " GB.");
+        }
+
+        // The household's memory choice DomovoiHost keeps, or null (none,
+        // or no install to read it from).
+        static int? ChosenMemoryGb()
+        {
+            try
+            {
+                var st = Steps.ReadHostFile(Path.Combine(Paths.HostOut, "host-state.json"));
+                return LimitsChoice.FromJson(Json.Obj(st, "limits")).MemoryGb;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (FormatException) { return null; }
+            catch (InvalidOperationException) { return null; }
         }
 
         static void Virtualization(Output o)
