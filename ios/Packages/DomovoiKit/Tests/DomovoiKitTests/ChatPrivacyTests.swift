@@ -25,6 +25,8 @@ final class ChatPrivacyTests: XCTestCase {
         let create = Shared<(status: Int, body: String)>((200, #"{"id":77,"title":null,"shared":false,"mine":true,"can_write":true,"can_share":true,"can_delete":true}"#))
         let patch = Shared<(status: Int, body: String)>((200, "{}"))
         let asked = Shared<[(line: String, body: String, key: String?)]>([])
+        /// Each request's `Authorization` header, by its line.
+        let bearers = Shared<[(line: String, bearer: String?)]>([])
 
         func install() {
             StubURLProtocol.dispatch { [self] request in
@@ -39,7 +41,10 @@ final class ChatPrivacyTests: XCTestCase {
                 let body = StubURLProtocol.recorded.last?.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 let line = parts.query.map { "\(method) \(parts.path)?\($0)" } ?? "\(method) \(parts.path)"
                 asked.mutate { $0.append((line, body, request.value(forHTTPHeaderField: deviceKeyHeader))) }
+                bearers.mutate { $0.append((line, request.value(forHTTPHeaderField: "Authorization"))) }
                 switch (method, parts.path) {
+                case ("POST", "/api/auth/login"):
+                    return .json(#"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)
                 case ("GET", "/api/chat/threads"):
                     return .json(#"{"threads":[\#(threads.current.joined(separator: ","))]}"#)
                 case ("GET", "/api/chat/models"):
@@ -62,6 +67,9 @@ final class ChatPrivacyTests: XCTestCase {
         }
     }
 
+    /// The container the last ``rig`` built: its admin session.
+    private var lastContainer: AppContainer?
+
     private func rig(
         house: House = House(),
         key: Bool = true,
@@ -81,9 +89,12 @@ final class ChatPrivacyTests: XCTestCase {
             configuration: StubURLProtocol.session(timeout: 1),
             deviceKeys: keys
         )
+        lastContainer = container
         let model = ChatModel(
             in: container, deviceID: "ios-1",
             pins: ChatPinBook(place: SavedStateBox()),
+            // No debounce: the search runs at once.
+            wait: { _ in },
             sharedScreen: { sharedScreen.current },
             onSharedScreen: { sharedScreen.set(true) },
             privateNote: note
@@ -129,7 +140,7 @@ final class ChatPrivacyTests: XCTestCase {
         XCTAssertEqual(model.actions(for: byID["3"]!).count, 5)
         XCTAssertEqual(model.deleteText(byID["3"]!), "Delete \"T3\"? This can't be undone.")
         XCTAssertEqual(model.deleteText(byID["1"]!), "Delete \"T1\"? Deletes it for everyone in the house. This can't be undone.")
-        XCTAssertTrue(model.offersScope, "an owner_name in the list: this phone is an admin")
+        XCTAssertFalse(model.offersScope, "an owner_name in the list is no admin session on this phone (CH-08)")
 
         // Opened, the admin's view: banner, no composer, the switch.
         model.open(byID["2"]!)
@@ -283,11 +294,54 @@ final class ChatPrivacyTests: XCTestCase {
         let house = House()
         house.threads.set([Self.thread(1, #""shared":true,"mine":true,"owner_name":"Pixel""#)])
         let (model, _) = rig(house: house)
+        let admin = lastContainer!.admin
+        XCTAssertFalse(model.offersScope, "not signed in: no filter")
+        let signedIn = await admin.signIn(password: "right-password", label: "phone")
+        XCTAssertEqual(.ok, signedIn)
+        XCTAssertTrue(model.offersScope, "signed in as an admin: the filter")
         model.start()
-        await settleUntil({ model.offersScope }, "the list")
+        await settleUntil({ model.rows.count == 1 }, "the list")
         model.showAllChats(true)
+        XCTAssertTrue(model.allChats)
         await settleUntil({ house.asked.current.contains { $0.line == "GET /api/chat/threads?scope=all" } }, "the scope=all read")
+        await settleUntil({ house.asked.current.contains { $0.line == "GET /api/chat/threads?archived=true&scope=all" } }, "the archived scope=all read")
         XCTAssertEqual(ChatPrivacyRules.threadsPath(archived: true, all: true), "/api/chat/threads?archived=true&scope=all")
+        // The list went with the admin session's Bearer.
+        let bearer = "Bearer " + String(repeating: "a", count: 64)
+        XCTAssertEqual(bearer, house.bearers.current.last { $0.line == "GET /api/chat/threads?scope=all" }?.bearer)
+        // The search follows the filter, as the admin.
+        model.typed("soup")
+        await settleUntil({ house.asked.current.contains { $0.line == "GET /api/chat/threads?q=soup&scope=all" } }, "the search")
+        XCTAssertEqual(bearer, house.bearers.current.last { $0.line == "GET /api/chat/threads?q=soup&scope=all" }?.bearer)
+        // Opening and deleting another device's chat go as the admin too.
+        model.open(model.rows[0])
+        await settleUntil({ house.asked.current.contains { $0.line == "GET /api/chat/threads/1/messages" } }, "the open")
+        XCTAssertEqual(bearer, house.bearers.current.last { $0.line == "GET /api/chat/threads/1/messages" }?.bearer)
+        model.delete(model.rows[0])
+        await settleUntil({ house.asked.current.contains { $0.line == "DELETE /api/chat/threads/1" } }, "the delete")
+        XCTAssertEqual(bearer, house.bearers.current.last { $0.line == "DELETE /api/chat/threads/1" }?.bearer)
+
+        // Signed out: no filter, "All chats" left on reads "My chats", and
+        // nothing carries a Bearer.
+        admin.forget()
+        XCTAssertFalse(model.allChats)
+        XCTAssertFalse(model.offersScope)
+        house.bearers.set([])
+        model.showAllChats(false)
+        model.showAllChats(true)
+        await settleUntil({ house.bearers.current.contains { $0.line == "GET /api/chat/threads" } }, "the phone's read")
+        XCTAssertFalse(house.bearers.current.contains { $0.line.contains("scope=all") })
+        XCTAssertTrue(house.bearers.current.allSatisfy { $0.bearer == nil })
+    }
+
+    func testTheSearchPathCarriesTheAdminScope() {
+        XCTAssertEqual("/api/chat/threads?q=soup&scope=all", ChatRules.threadSearchPath(query: "soup", all: true))
+        XCTAssertEqual("/api/chat/threads?q=soup", ChatRules.threadSearchPath(query: "soup", all: false))
+        XCTAssertFalse(ChatPrivacyRules.offersScope(adminSignedIn: false))
+        XCTAssertTrue(ChatPrivacyRules.offersScope(adminSignedIn: true))
+        XCTAssertTrue(ChatPrivacyRules.listAll(adminSignedIn: true, wantAll: true))
+        XCTAssertFalse(ChatPrivacyRules.listAll(adminSignedIn: true, wantAll: false))
+        XCTAssertFalse(ChatPrivacyRules.listAll(adminSignedIn: false, wantAll: true))
     }
 
     func testTheStringsAreTheDesignNotes() {

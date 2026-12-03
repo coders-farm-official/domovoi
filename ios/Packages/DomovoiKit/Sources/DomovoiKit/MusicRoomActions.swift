@@ -23,7 +23,8 @@ public extension MusicModel {
     /// what stops this being a method whose refusal is invisible.
     @discardableResult
     func control(_ action: MusicTransportAction, in room: String) -> Bool {
-        guard castRooms.contains(room) else { return false }
+        // A reported room, online or not: pausing or stopping it is no Play.
+        guard reportedRooms.contains(room) else { return false }
         post(
             MusicQueuePath.transport(action, room: room),
             failure: { trouble in houseFailure(trouble) { MusicStrings.actionFailed(action.label, $0) } }
@@ -78,7 +79,7 @@ public extension MusicModel {
     /// not, because nothing on screen changed (`MusicScreen.kt:219`).
     @discardableResult
     func favoriteNowPlaying(in room: String) -> Bool {
-        guard castRooms.contains(room) else { return false }
+        guard reportedRooms.contains(room) else { return false }
         let client = container.client
         Task { @MainActor [weak self] in
             do throws(DomovoiError) {

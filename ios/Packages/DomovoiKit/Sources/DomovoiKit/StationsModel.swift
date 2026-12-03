@@ -150,6 +150,8 @@ public final class StationsModel {
     /// becomes possible**: a screen that will never offer it asks nothing
     /// about rooms (Android reads them only while `roomPlayPossible`).
     public private(set) var rooms: ApiRead<[NowPlayingRoom]>?
+    /// The rooms with no device connected (MUS-17/21), read beside ``rooms``.
+    public private(set) var offlineRooms: OfflineRooms?
 
     /// The station whose room picker is up, or nil.
     public private(set) var roomPick: StationsRow?
@@ -845,7 +847,8 @@ public final class StationsModel {
     /// while the control is not possible.
     public var roomChoices: [String] {
         guard roomPlayPossible else { return [] }
-        return MusicPage.castRooms(rooms?.data ?? [])
+        // Not a room with no device connected (MUS-17/21, as Music).
+        return MusicPage.playableRooms(MusicPage.castRooms(rooms?.data ?? []), offline: offlineRooms?.names ?? [])
     }
 
     /// Whether "play in a room" is drawn for `station`: the gate, at least
@@ -880,7 +883,9 @@ public final class StationsModel {
                 try await client.get(StationsPath.rooms, as: [NowPlayingRoom].self)
             }
         }
+        if offlineRooms == nil { offlineRooms = OfflineRooms(container: container) }
         rooms?.refresh()
+        offlineRooms?.refresh()
     }
 
     /// Open the room picker for `station` — drawn only where
@@ -983,6 +988,7 @@ public final class StationsModel {
         results.stop()
         detail?.stop()
         rooms?.stop()
+        offlineRooms?.stop()
         running = false
         roomPick = nil
     }
@@ -994,7 +1000,10 @@ public final class StationsModel {
         badge.received(event)
         favorites.received(event)
         detail?.received(event)
-        if roomPlayPossible { rooms?.received(event) }
+        if roomPlayPossible {
+            rooms?.received(event)
+            offlineRooms?.received(event)
+        }
     }
 
     /// The app moved house. Everything this screen holds is the old house's —
@@ -1029,5 +1038,7 @@ public final class StationsModel {
         roomGate = .closed
         rooms?.stop()
         rooms = nil
+        offlineRooms?.stop()
+        offlineRooms = nil
     }
 }

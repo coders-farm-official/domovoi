@@ -95,7 +95,12 @@ public final class MusicQueueModel {
         self.deviceID = deviceID
         self.api = RoomQueueApi(client: container.client, deviceID: deviceID)
         self.read = Self.reader(room: nil, api: api, in: container)
+        self.offline = OfflineRooms(container: container)
     }
+
+    /// The rooms with no device connected (MUS-17/21): their entries get no
+    /// "play now", though their queue can still be read and edited.
+    public let offline: OfflineRooms
 
     /// One read for one room.
     ///
@@ -154,8 +159,11 @@ public final class MusicQueueModel {
 
     public func mayRemove(_ item: QueueItem) -> Bool { queue.mayRemove(item) && !busy }
 
-    /// Tap a row to play it now: an editable queue, never the row playing.
-    public func mayPlayNow(_ item: QueueItem) -> Bool { controls.playNow && !busy && !item.playing }
+    /// Tap a row to play it now: an editable queue, never the row playing,
+    /// and never in a room with no device connected (MUS-17/21).
+    public func mayPlayNow(_ item: QueueItem) -> Bool {
+        controls.playNow && !busy && !item.playing && !(room.map(offline.names.contains) ?? false)
+    }
 
     /// "save as playlist": the household's, over a queue with something in it.
     public var maySave: Bool { controls.save }
@@ -233,6 +241,7 @@ public final class MusicQueueModel {
                 self.read.refresh()
             }
         }
+        offline.refresh()
         // One request, not two: ``offer(rooms:playing:)`` builds a new read
         // and sends it when the room moves.
         if !offer(rooms: rooms, playing: playing) {
@@ -276,11 +285,13 @@ public final class MusicQueueModel {
             self.nudgeSink = nil
         }
         read.stop()
+        offline.stop()
     }
 
     /// A push arrived. Re-reads only when it is this room's change
     /// (``RoomPlayWatch``); an event without the rooms re-reads, as before.
     public func received(_ event: StateEvent) {
+        offline.received(event)
         guard Self.events.contains(event.type) else { return }
         if watch.shouldReread(server: container.store.serverURL, room: room, data: RoomQueueWindow.eventData(event)) {
             read.refresh()
@@ -291,6 +302,7 @@ public final class MusicQueueModel {
     /// a room name is one house's word.
     public func serverChanged() {
         read.stop()
+        offline.serverChanged()
         room = nil
         resetRoomState()
         read = Self.reader(room: nil, api: api, in: container)

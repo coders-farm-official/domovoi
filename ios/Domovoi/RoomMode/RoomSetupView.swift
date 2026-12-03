@@ -19,6 +19,9 @@ struct RoomSetupScreen: View {
             lock: RoomModeRuntime.lockFacts(fixed: scene.launch.fixedLock),
             permissions: RoomPermissions(feed: scene.launch.feed),
             micRefusal: { PlayerMicArbiter.refusal(.roomMode) },
+            kept: KeptRoom.of(scene.store),
+            onBackToKept: { scene.resumeKept() },
+            onForgetKept: { scene.store.forget() },
             onBegin: { scene.begin($0) }
         ))
     }
@@ -43,7 +46,9 @@ struct RoomSetupView: View {
 
     var body: some View {
         Group {
-            if model.step == .explain {
+            if model.step == .kept, let kept = model.kept {
+                keptOffer(kept)
+            } else if model.step == .explain || model.step == .kept {
                 RoomExplainerView(model: model, onCancel: onCancel)
             } else if !model.lockOK {
                 needsLock
@@ -54,6 +59,51 @@ struct RoomSetupView: View {
             }
         }
         .background(Color(.systemBackground).ignoresSafeArea())
+    }
+
+    /// "Keep this room" brought this phone here (RM-06): go back to it, use a
+    /// new room code, or forget it (asked first: its key is deleted).
+    private func keptOffer(_ kept: KeptRoom) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                RoomSetupHeading(RoomStatusText.keptTitle(kept.name))
+                Text(RoomStatusText.keptBody(kept.name))
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(RoomModeStrings.chargerTip)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let problem = model.problem {
+                    Text(problem)
+                        .foregroundStyle(Color.errInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button(RoomStatusText.keptBack(kept.name)) { model.goBackToKept() }
+                    .buttonStyle(BrandFillButtonStyle())
+                    .frame(minHeight: 44)
+                    .padding(.top, 8)
+                Button(RoomModeStrings.useNewCode) { model.useNewCode() }
+                    .buttonStyle(InkOutlineButtonStyle())
+                    .frame(minHeight: 44)
+                Button(RoomModeStrings.forgetThisRoom, role: .destructive) { model.askForget() }
+                    .frame(minHeight: 44)
+                Button(RoomModeStrings.notNow, action: onCancel)
+                    .frame(minHeight: 44)
+            }
+            .padding(20)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .alert(
+            RoomModeStrings.forgetAskTitle,
+            isPresented: Binding(get: { model.askingForget }, set: { if !$0 { model.cancelForget() } })
+        ) {
+            Button(RoomModeStrings.forgetThisRoom, role: .destructive) { model.forgetKept() }
+            Button(RoomModeStrings.keepIt, role: .cancel) { model.cancelForget() }
+        } message: {
+            Text(RoomStatusText.keptForget)
+        }
     }
 
     /// A household phone without a passcode (``RoomLockRules``). No button
@@ -83,6 +133,11 @@ struct RoomSetupView: View {
                 Text(RoomModeStrings.micBody)
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
+                if let problem = model.problem {
+                    Text(problem)
+                        .foregroundStyle(Color.errInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if model.micDenied {
                     Text(RoomModeStrings.micDenied)
                         .foregroundStyle(Color.errInk)

@@ -166,9 +166,19 @@ public final class ChatModel {
     /// The unshare confirmation is open.
     public private(set) var unsharing = false
 
-    /// An admin's "All chats in the house" (`scope=all`).
-    public private(set) var allChats = false
+    /// An admin's "All chats in the house" (`scope=all`), while this phone
+    /// holds an admin session (CH-08): signed out, it reads "My chats".
+    public var allChats: Bool {
+        _ = identityTick
+        return ChatPrivacyRules.listAll(adminSignedIn: container.admin.signedIn, wantAll: wantAll)
+    }
+    /// What the filter was set to; ``allChats`` is what is asked for.
+    private var wantAll = false
     private let scope = ChatScopeBox()
+
+    /// Every home-server chat read and change: as an admin while this phone
+    /// holds an admin session, else as the phone (``ChatCaller``, CH-08).
+    private let caller: ChatCaller
 
     /// The phone's own chat exists in this build and here (the view says so:
     /// ``AssistantPlaceSwitch`` knows), so a private chat may say once that
@@ -245,6 +255,9 @@ public final class ChatModel {
         self.pinKeys = pins.all
 
         let client = container.client
+        let caller = ChatCaller(client: client, admin: container.admin)
+        self.caller = caller
+        let admin = container.admin
         let scope = self.scope
         let away = self.awayBox
         // Keyed by who asks, person included: a private chat belongs to the
@@ -253,11 +266,13 @@ public final class ChatModel {
         // the lists at once (``PersonScope``).
         self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
             if let link = away.link { return try await link.threads(archived: false) }
-            return try await client.get(ChatPrivacyRules.threadsPath(archived: false, all: scope.showingAll), as: ChatThreadList.self)
+            let all = ChatPrivacyRules.listAll(adminSignedIn: admin.signedIn, wantAll: scope.showingAll)
+            return try await caller.get(ChatPrivacyRules.threadsPath(archived: false, all: all), as: ChatThreadList.self)
         }
         self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
             if let link = away.link { return try await link.threads(archived: true) }
-            return try await client.get(ChatPrivacyRules.threadsPath(archived: true, all: scope.showingAll), as: ChatThreadList.self)
+            let all = ChatPrivacyRules.listAll(adminSignedIn: admin.signedIn, wantAll: scope.showingAll)
+            return try await caller.get(ChatPrivacyRules.threadsPath(archived: true, all: all), as: ChatThreadList.self)
         }
         // No `eventTypes`: what Ollama has installed does not change because a
         // chat did, and `chat.changed` arrives on every message.
@@ -400,14 +415,16 @@ public final class ChatModel {
     private func search(_ trimmed: String) async {
         // Away there is no search (v1): the screen offers none.
         guard awayBox.link == nil else { return }
-        let client = container.client
-        let path = ChatRules.threadSearchPath(query: trimmed)
+        let caller = caller
+        // The search follows the admin's filter (`scope=all`), as the
+        // dashboard's does (CH-08).
+        let path = ChatRules.threadSearchPath(query: trimmed, all: allChats)
         // Another house or asking device by the time it answers: the hits
         // are the old one's (``identityChanged()``), whatever the cancel did.
         let epoch = houseEpoch
         let asked = container.store.serverURL
         do {
-            let found = try await client.get(path, as: ChatThreadList.self)
+            let found = try await caller.get(path, as: ChatThreadList.self)
             // **The hits are sorted by date and nothing else.** `?q=` with no
             // `archived` searches the archived threads as well
             // (`chat.py:235`), so running them through `orderChats` would
@@ -530,12 +547,14 @@ public final class ChatModel {
     ) {
         // Away, the house takes no writes but a send (§6).
         guard awayBox.link == nil else { return }
-        let client = container.client
+        let caller = caller
         let epoch = houseEpoch
         Task { @MainActor [weak self] in
             var said: String? = said
             do {
-                try await client.send(method: method, path: path, body: body, onlyTo: onlyTo)
+                // As an admin while signed in, and still only to `onlyTo`
+                // (``ChatCaller``).
+                try await caller.send(method: method, path: path, body: body, onlyTo: onlyTo)
             } catch let trouble as DomovoiError {
                 said = isAiOffRefusal(trouble) ? aiChatOffText : failureText(verb, trouble)
             } catch {
@@ -562,7 +581,7 @@ public final class ChatModel {
     /// rather than an empty sheet, exactly as Android's `getOrNull()` does.
     public func share(_ row: ChatRow) {
         guard let id = row.threadID else { return }
-        let client = container.client
+        let caller = caller
         let title = row.title
         let epoch = houseEpoch
         let away = awayBox.link
@@ -571,7 +590,7 @@ public final class ChatModel {
             if let away {
                 read = try? await away.messages(id)
             } else {
-                read = try? await client.get(ChatPath.messages(id), as: ChatMessageList.self)
+                read = try? await caller.get(ChatPath.messages(id), as: ChatMessageList.self)
             }
             guard let list = read else { return }
             // ``houseEpoch``: this one hands a whole conversation to the share
@@ -728,7 +747,7 @@ public final class ChatModel {
     }
 
     private func loadMessages(_ id: Int64, resume: Bool = false) {
-        let client = container.client
+        let caller = caller
         let who = deviceID
         let epoch = houseEpoch
         if let away = awayBox.link {
@@ -737,7 +756,9 @@ public final class ChatModel {
         }
         Task { @MainActor [weak self] in
             do {
-                let list = try await client.get(ChatPath.messages(id), as: ChatMessageList.self)
+                // As an admin when signed in (``ChatCaller``): another
+                // device's private chat opened from "All chats in the house".
+                let list = try await caller.get(ChatPath.messages(id), as: ChatMessageList.self)
                 // **The thread that is open now, in the house that is open
                 // now.** The id alone is not the key: a thread id belongs to a
                 // house, two houses can both have a thread 7, and house A's
@@ -1099,11 +1120,11 @@ public final class ChatModel {
     /// `PATCH /threads/{id}` with `shared` (the owning phone, or an admin).
     private func setShared(_ want: Bool) {
         guard awayBox.link == nil, let id = openThread else { return }
-        let client = container.client
+        let caller = caller
         let epoch = houseEpoch
         Task { @MainActor [weak self] in
             do throws(DomovoiError) {
-                let answer = try await client.patch(ChatPath.thread(id), body: ChatPrivacyRules.shareBody(want), as: ChatThread.self)
+                let answer = try await caller.patch(ChatPath.thread(id), body: ChatPrivacyRules.shareBody(want), as: ChatThread.self)
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
                 if answer.knowsSharing { self.storedAccess = answer }
                 self.toast = want ? ChatPrivacyStrings.sharedToast : ChatPrivacyStrings.unsharedToast
@@ -1128,18 +1149,23 @@ public final class ChatModel {
         closeChat()
     }
 
-    /// The admin's filter is offered (``ChatPrivacyRules/offersScope(_:showingAll:)``).
+    /// The admin's filter is offered: while this phone holds an admin
+    /// session (``ChatPrivacyRules/offersScope(adminSignedIn:)``, CH-08).
+    /// Signing in or out is an identity change (``identityChanged()``), which
+    /// bumps ``identityTick``, so a view drawing this draws again.
     public var offersScope: Bool {
-        !onAway && ChatPrivacyRules.offersScope(
-            (threads.data?.threads ?? []) + (archivedThreads.data?.threads ?? []), showingAll: allChats
-        )
+        _ = identityTick
+        return !onAway && ChatPrivacyRules.offersScope(adminSignedIn: container.admin.signedIn)
     }
 
     public func showAllChats(_ all: Bool) {
-        guard all != allChats else { return }
-        allChats = all
+        guard all != wantAll else { return }
+        wantAll = all
         scope.showingAll = all
         refreshLists()
+        // The search follows the filter.
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { typed(filter) }
     }
 
     /// The device key came or went: the lists were read with the old one.
@@ -1246,7 +1272,7 @@ public final class ChatModel {
         storedAccess = nil
         shareNew = false
         unsharing = false
-        allChats = false
+        wantAll = false
         scope.showingAll = false
         // A picture is keyed by the message id, which is the other house's
         // (core-0078: the wrong-key class).
@@ -1334,7 +1360,7 @@ extension ChatModel {
         filter = ""
         hits = nil
         searchFailed = false
-        allChats = false
+        wantAll = false
         scope.showingAll = false
         unsharing = false
         threadAiOff = nil
