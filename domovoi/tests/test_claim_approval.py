@@ -1384,7 +1384,9 @@ async def test_a_nobodys_keyed_device_cant_be_claimed_by_its_id_alone(_db, clean
                    "VALUES ('private', 'browser-v', false)")
         r = await attacker.put("/api/devices/browser-v/person", json={"person_id": sam})
         assert r.status_code == 403, r.text
-        assert "only that phone or browser itself, or an admin" in r.json()["detail"]
+        # Refused as before; the words say why (owner, 2026-12-03).
+        assert r.json()["code"] == "device_key_missing" and r.json()["update_app"] is False
+        assert "browser didn't send the key" in r.json()["detail"]
         r = await attacker.post("/api/devices/register", json={
             "device_id": "browser-v", "platform": "browser", "want_device_key": True, "owner_person_id": sam,
         })
@@ -1462,3 +1464,28 @@ async def test_a_nobodys_keyless_device_with_chats_cant_be_claimed_by_its_id(_db
         await _reg(plain, "plain-old", want=False)
         r = await plain.put("/api/devices/plain-old/person", json={"person_id": robin})
         assert r.status_code == 200 and r.json()["claim_key"], r.text
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_phone_without_its_key_is_told_to_update_the_app(_db, clean, rec) -> None:
+    """Owner, 2026-12-03: a phone on an older app said "this is me" about
+    itself and read "only that phone or browser itself, or an admin, can
+    change whose it is". A keyed phone that names itself without its device
+    key is still refused, and told to update the app (``update_app``), in
+    words an app that doesn't know the code shows as they are."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    async with _dev(token, "pixel-old") as p, web_client(headers={**RW, **bearer(admin)}) as adm:
+        assert (await _reg(p, "pixel-old", platform="android"))["device_key"]
+        _drop_key(p)
+        r = await p.put("/api/devices/pixel-old/person", json={"person_id": sam})
+        assert r.status_code == 403, r.text
+        body = r.json()
+        assert body["code"] == "device_key_missing" and body["update_app"] is True
+        assert "Update the Domovoi app" in body["detail"] and "only that phone" not in body["detail"]
+        assert (await _sql("SELECT owner_person_id FROM devices WHERE device_id = 'pixel-old'")).scalar() is None
+        assert rec.of("device_owner_changed") == []
+        # An admin is never refused this way.
+        r = await adm.put("/api/devices/pixel-old/person", json={"person_id": sam})
+        assert r.status_code == 200, r.text
