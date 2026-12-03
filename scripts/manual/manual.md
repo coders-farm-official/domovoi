@@ -174,6 +174,13 @@ On a Windows PC:
 - With 16 GB of memory it gets the smaller models; with 32 GB, the
   standard ones and wake-word training.
 - Whisper always runs on the processor there.
+- Setup asks how much memory Domovoi may use: "up to X GB of your Y GB",
+  from 8 GB to the PC's memory minus 4 GB. Less leaves more for the rest
+  of the PC, but Domovoi may answer more slowly, answers fewer requests
+  at once, and larger AI models may not fit. Task Manager shows it as
+  **VmmemWSL**. Change it later with the tray icon's **Memory** item, or
+  in [Settings → System → Health](#settings/health) → **This PC**. A new
+  size applies when Domovoi restarts.
 
 A graphics card is optional everywhere. [More detail](docs/WINDOWS_HOST.md#which-pcs)
 

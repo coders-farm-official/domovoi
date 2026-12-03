@@ -105,6 +105,16 @@ namespace Domovoi.Windows.Host
         // media folders: at most one per HardwareLimits.RestartGap.
         DateTime lastLinuxRestart = DateTime.MinValue;
         string limitsRestartState = "none";
+        // The memory limit (MemoryShare.cs): the job the main loop last read
+        // (a "memory" request writes .wslconfig from it), a restart the
+        // tray asked for and the request answered "started", and when
+        // memory.json was last written.
+        HostJob currentJob;
+        bool memoryRestartWanted;
+        DateTime memoryReportNext = DateTime.MinValue;
+        // Setup's last memory pick already taken (its id): host-state.json
+        // isn't read for it every loop.
+        string memoryChoiceSeen;
         // The media folders (MediaFolders.cs): when the move request is next
         // read, and the report and tray list last written.
         DateTime mediaNext = DateTime.MinValue;
@@ -281,6 +291,10 @@ namespace Domovoi.Windows.Host
                         continue;
                     }
                     lock (statusGate) { status.Generation = job.Generation; status.Attempt = job.Attempt; }
+                    currentJob = job;
+                    // Setup's memory page, once per pick: before a bring-up
+                    // writes .wslconfig, so a first install starts with it.
+                    AdoptSetupMemory(job, ready);
                     bool newJob = job.Generation != lastGen || job.Attempt != lastAttempt;
                     if (newJob)
                     {
@@ -317,6 +331,25 @@ namespace Domovoi.Windows.Host
                             WriteStatus(false);
                     }
                     ProcessRequests(ready);
+                    if (memoryRestartWanted)
+                    {
+                        memoryRestartWanted = false;
+                        if (ready)
+                        {
+                            NoteLinuxRestart();
+                            ready = RestartLinux(job, "its new memory limit (" + HardwareLimits.Describe(StoredLimits()) + ")",
+                                "Restarting Domovoi so it starts with its new memory limit");
+                            limitsRestartState = ready ? "done" : "failed";
+                            limitsNext = DateTime.MinValue;
+                            memoryReportNext = DateTime.MinValue;
+                            if (!ready && !Stopping)
+                            {
+                                DomovoiDown("Domovoi didn't come up after the restart for its new memory limit", WslGoneNow());
+                                continue;
+                            }
+                        }
+                    }
+                    ReportMemory(job, ready);
                     MaybeReportWindowsSide();
                     if (ready) PeriodicCoreLog();
                     TrackLanName(ready);
@@ -756,9 +789,15 @@ namespace Domovoi.Windows.Host
                 limitsLastProblem = req.Problem;
             }
             else limitsLastProblem = null;
-            if (req.Choice != null && !req.Choice.SameAs(StoredLimits()))
+            Dictionary<string, object> before = ReadState();
+            if (req.Choice != null && !req.Choice.SameAs(StoredLimits())
+                && MemoryShare.NewerThanWindowsChoice(req, MemoryShare.ParseUtc(Json.Str(before, "limits_windows_at"))))
             {
-                UpdateState("limits", req.Choice.ToJson());
+                var changes = new Dictionary<string, object>();
+                changes["limits"] = req.Choice.ToJson();
+                changes["limits_from"] = "dashboard";
+                string why;
+                if (!Store.Update(changes, DateTime.UtcNow, out why)) log.Write("can't record the household's limits: " + why);
                 log.Write("the household's limits are now " + HardwareLimits.Describe(req.Choice)
                     + (req.State == "clamped" ? " (moved inside this PC's bounds)" : "")
                     + "; WSL uses them when Domovoi's Linux system next starts");
@@ -823,9 +862,10 @@ namespace Domovoi.Windows.Host
             defaults.Processors = null;
             LimitsChoice chosen = HardwareLimits.Within(StoredLimits(), b);
             LimitsChoice inFile = HardwareLimits.InFile(WslText(job));
-            string key = HardwareLimits.Report(b, defaults, chosen, inFile, req, limitsRestartState, DateTime.MinValue);
+            string from = Json.Str(ReadState(), "limits_from");
+            string key = HardwareLimits.Report(b, defaults, chosen, inFile, req, limitsRestartState, DateTime.MinValue, from);
             if (key == limitsLastReport) return;
-            string text = HardwareLimits.Report(b, defaults, chosen, inFile, req, limitsRestartState, DateTime.UtcNow);
+            string text = HardwareLimits.Report(b, defaults, chosen, inFile, req, limitsRestartState, DateTime.UtcNow, from);
             byte[] body = new UTF8Encoding(false).GetBytes(text);
             string sha;
             using (var h = System.Security.Cryptography.SHA256.Create()) sha = Sha256.Hex(h.ComputeHash(body));
@@ -1845,6 +1885,7 @@ namespace Domovoi.Windows.Host
                     else if (verb == "ai-features") AnswerAiFeatures(ready, resp);
                     else if (verb == "linux-update") AnswerLinuxUpdate(ready, resp);
                     else if (verb == CoreLog.Verb) AnswerCoreLog(resp);
+                    else if (verb == MemoryShare.Verb) AnswerMemory(d, ready, resp);
                     else { resp["ok"] = false; resp["error"] = "unknown request"; }
                 }
                 catch (FormatException e) { resp["ok"] = false; resp["error"] = "bad request: " + e.Message; }
@@ -1893,6 +1934,113 @@ namespace Domovoi.Windows.Host
             }
             catch (FormatException e) { resp["error"] = "bad public key: " + e.Message; }
             catch (System.Security.Cryptography.CryptographicException e) { resp["error"] = "encryption failed: " + e.Message; }
+        }
+
+        // -- the memory limit from Windows (MemoryShare.cs) -----------------
+
+        // Setup's memory page: the job's pick becomes the household's
+        // choice once per pick id, and wins over an older dashboard request.
+        void AdoptSetupMemory(HostJob job, bool running)
+        {
+            if (!job.MemoryChoiceGb.HasValue || job.MemoryChoiceId == null || job.MemoryChoiceId == memoryChoiceSeen) return;
+            Dictionary<string, object> st = Store.ReadStrict();
+            if (st == null) return;
+            if (Json.Str(st, "memory_choice_id") == job.MemoryChoiceId) { memoryChoiceSeen = job.MemoryChoiceId; return; }
+            LimitsBounds b = CurrentBounds();
+            int gb = MemoryShare.Clamp(job.MemoryChoiceGb.Value, b);
+            if (!SetWindowsMemory(gb, "memory_choice_id", job.MemoryChoiceId)) return;
+            memoryChoiceSeen = job.MemoryChoiceId;
+            log.Write("Setup's memory page: Domovoi may use up to " + Inv.S(gb) + " GB"
+                + (running ? "; it applies when Domovoi's Linux system next starts" : ""));
+            if (running)
+            {
+                string error = WriteWslFile(WslText(job));
+                if (error != null) log.Write("the new memory limit is kept, but " + error);
+            }
+        }
+
+        // The household's limits with this memory size (the processor count
+        // kept), marked as chosen on Windows now. extraKey/extraValue: also
+        // recorded in the same write (Setup's pick id). False when it didn't land.
+        bool SetWindowsMemory(int gb, string extraKey, object extraValue)
+        {
+            var changes = new Dictionary<string, object>();
+            changes["limits"] = MemoryShare.WithMemory(StoredLimits(), gb).ToJson();
+            changes["limits_from"] = "windows";
+            changes["limits_windows_at"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            if (extraKey != null) changes[extraKey] = extraValue;
+            string why;
+            if (Store.Update(changes, DateTime.UtcNow, out why))
+            {
+                limitsLastReport = null;
+                memoryReportNext = DateTime.MinValue;
+                return true;
+            }
+            log.Write("can't record the memory limit: " + why);
+            return false;
+        }
+
+        // The tray's "change" (helper memory, elevated): keep the size,
+        // write .wslconfig, and restart only when asked and nothing else is
+        // restarting or updating Domovoi. The restart itself runs from the
+        // main loop once this answer is written (memoryRestartWanted).
+        void AnswerMemory(Dictionary<string, object> d, bool ready, Dictionary<string, object> resp)
+        {
+            resp["ok"] = false;
+            HostJob job = currentJob;
+            if (job == null) { resp["error"] = "Domovoi isn't set up yet"; return; }
+            bool restart;
+            string why;
+            int? gb = MemoryShare.CheckRequest(d, CurrentBounds(), out restart, out why);
+            if (gb == null) { resp["error"] = why; log.Write("memory request refused: " + why); return; }
+            if (!SetWindowsMemory(gb.Value, null, null)) { resp["error"] = "the new limit could not be recorded"; return; }
+            string error = WriteWslFile(WslText(job));
+            if (error != null) { resp["error"] = "the limit is kept, but " + error; log.Write("memory request: " + (string)resp["error"]); return; }
+            resp["ok"] = true;
+            resp["memory_gb"] = gb.Value;
+            string r = "none";
+            if (restart)
+            {
+                if (!ready || holder == null || SafeExited(holder)) r = "not_running";
+                else if (!HardwareLimits.UpdateIdle(UpdateUnitState())) r = "busy";
+                else { r = "started"; memoryRestartWanted = true; }
+            }
+            resp["restart"] = r;
+            log.Write("memory request: Domovoi may use up to " + Inv.S(gb.Value) + " GB (from Windows)"
+                + (restart ? "; restart " + r : "; it applies when Domovoi's Linux system next starts"));
+        }
+
+        // host\out\memory.json for the tray, every 30 s: the range, the
+        // limit in .wslconfig, and while Domovoi runs what its VM holds.
+        void ReportMemory(HostJob job, bool ready)
+        {
+            if (DateTime.UtcNow < memoryReportNext) return;
+            memoryReportNext = DateTime.UtcNow + HardwareLimits.Every;
+            LimitsBounds b = CurrentBounds();
+            var r = new MemoryReport();
+            r.RamGb = b.RamGb;
+            r.MinGb = b.MemoryMin;
+            r.MaxGb = b.MemoryMax;
+            LimitsChoice defaults = HardwareLimits.InFile(job.WslConfig);
+            LimitsChoice inFile = HardwareLimits.InFile(WslText(job));
+            if (!defaults.MemoryGb.HasValue || !inFile.MemoryGb.HasValue) return;
+            r.DefaultGb = defaults.MemoryGb.Value;
+            r.CapGb = inFile.MemoryGb.Value;
+            // A wsl.exe -d would start a stopped distro: only while it runs.
+            if (ready && holder != null && !SafeExited(holder))
+            {
+                try
+                {
+                    WslResult m = Wsl.Run(MemoryShare.MeminfoArgs(Paths.DistroName), HardwareLimits.TimeoutMs, null, 8192 + 64);
+                    MemInfo mi = !m.TimedOut && m.ExitCode == 0 ? MemoryShare.ParseMeminfo(m.Stdout) : null;
+                    if (mi != null) { r.RunningMib = mi.TotalMib; r.InUseMib = mi.InUseMib; }
+                }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+            r.WrittenAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            try { AtomicFile.WriteAllText(Path.Combine(Paths.HostOut, MemoryShare.TrayFile), Json.Serialize(r.ToJson()) + "\n"); }
+            catch (IOException e) { log.Write("can't write memory.json: " + e.Message); }
+            catch (UnauthorizedAccessException e) { log.Write("can't write memory.json: " + e.Message); }
         }
 
         // The household's AI_FEATURES (Settings > Models writes it to

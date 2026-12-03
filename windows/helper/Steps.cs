@@ -407,7 +407,7 @@ namespace Domovoi.Windows.Helper
         }
 
         public static void WriteJob(Output o, string image, string imageSha, string provision, string provisionSha, string repoUrl, string commit, string trackBranch, string lanIp, string kit,
-            string restoreIdentity, bool importInPlace)
+            string restoreIdentity, bool importInPlace, string memoryGb)
         {
             Ledger l = NeedLedger();
             // From an offline kit: the image and provision.sh are read off
@@ -474,6 +474,18 @@ namespace Domovoi.Windows.Helper
                 job.RestoreIdentitySha256 = restoreSha;
             }
             job.ImportInPlace = importInPlace;
+            // Setup's memory page, when the slider was moved (MemoryShare.cs):
+            // inside this PC's range, or refused. DomovoiHost takes it as the
+            // household's choice once (a new id each run).
+            if (memoryGb != null)
+            {
+                int gb;
+                LimitsBounds mb = MemoryShare.Bounds(Preflight.InstalledRamBytes(), HardwareLimits.UsableRamBytes());
+                if (!int.TryParse(memoryGb, NumberStyles.None, CultureInfo.InvariantCulture, out gb) || gb < mb.MemoryMin || gb > mb.MemoryMax)
+                    throw new ArgumentException("--memory-gb takes " + Inv.S(mb.MemoryMin) + " to " + Inv.S(mb.MemoryMax) + " on this PC");
+                job.MemoryChoiceGb = gb;
+                job.MemoryChoiceId = Guid.NewGuid().ToString("N");
+            }
 
             // Same inputs, same generation: the host then skips work it did.
             HostJob old = null;
@@ -492,7 +504,8 @@ namespace Domovoi.Windows.Helper
             SaveLedger(l);
             if (kitRoot != null) o.Say("installing from the offline kit at " + kitRoot + "; DomovoiHost mounts it in the distro at " + OfflineKit.MountPoint);
             o.Say("wrote the host's job (generation " + Inv.S(job.Generation) + "): provision.sh " + string.Join(" ", job.ProvisionArgs.ToArray()));
-            o.Say("the account's .wslconfig will cap its WSL VM at " + Inv.S(w.MemoryGb) + " GB, mirrored networking");
+            o.Say("the account's .wslconfig will cap its WSL VM at " + Inv.S(job.MemoryChoiceGb ?? w.MemoryGb) + " GB"
+                + (job.MemoryChoiceGb.HasValue ? " (picked in Setup; the automatic share is " + Inv.S(w.MemoryGb) + " GB)" : "") + ", mirrored networking");
         }
 
         // -- the host service -------------------------------------------

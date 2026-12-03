@@ -115,6 +115,14 @@ namespace Domovoi.Windows
         // (Setup's "use the kept data"): the host imports it in place
         // instead of importing the Ubuntu image.
         public bool ImportInPlace;
+        // 1.6.0: the memory limit picked on Setup's memory page (MemoryShare.cs),
+        // when it was moved from where it started; null otherwise. The host
+        // takes it as the household's choice once per MemoryChoiceId (32 hex
+        // digits, new for each Setup run that picks one). Not one of the
+        // inputs that make a new generation: a new size alone never
+        // provisions again.
+        public int? MemoryChoiceGb;
+        public string MemoryChoiceId;
 
         public Dictionary<string, object> ToJson()
         {
@@ -137,6 +145,11 @@ namespace Domovoi.Windows
                 d["restore_identity_sha256"] = RestoreIdentitySha256;
             }
             if (ImportInPlace) d["import_in_place"] = true;
+            if (MemoryChoiceGb.HasValue && MemoryChoiceId != null)
+            {
+                d["memory_choice_gb"] = MemoryChoiceGb.Value;
+                d["memory_choice_id"] = MemoryChoiceId;
+            }
             return d;
         }
 
@@ -164,6 +177,14 @@ namespace Domovoi.Windows
                 && (!string.Equals(j.RestoreIdentity, Paths.RestoreIdentityFile, StringComparison.OrdinalIgnoreCase) || !Sha256.IsHex(j.RestoreIdentitySha256)))
                 throw new FormatException("job.json: restore_identity must be " + Paths.RestoreIdentityFile + " with its SHA-256");
             j.ImportInPlace = Json.Bool(d, "import_in_place") == true;
+            j.MemoryChoiceGb = Json.Int(d, "memory_choice_gb");
+            j.MemoryChoiceId = Json.Str(d, "memory_choice_id");
+            if (j.MemoryChoiceGb.HasValue || j.MemoryChoiceId != null)
+            {
+                if (!j.MemoryChoiceGb.HasValue || j.MemoryChoiceGb.Value < HardwareLimits.MemoryFloorGb || j.MemoryChoiceGb.Value > 1024
+                    || j.MemoryChoiceId == null || !System.Text.RegularExpressions.Regex.IsMatch(j.MemoryChoiceId, "^[0-9a-f]{32}\\z"))
+                    throw new FormatException("job.json: memory_choice_gb needs a size and a memory_choice_id of 32 hex digits");
+            }
             if (string.IsNullOrEmpty(j.Image) || string.IsNullOrEmpty(j.Provision) || string.IsNullOrEmpty(j.WslConfig))
                 throw new FormatException("job.json: missing image, provision or wslconfig");
             if (!Sha256.IsHex(j.ImageSha256) || !Sha256.IsHex(j.ProvisionSha256))

@@ -4456,7 +4456,24 @@ hidden `domovoi-svc` account and writes that account's `.wslconfig`.
   core only while root owns it and its folder alone: the PC's RAM and
   processor count, the bounds, the default and the choice. That is the one
   new fact about the Windows PC the Linux side learns, and only an admin
-  reads it.
+  reads it. Since 1.6.0 it also says where the choice was made last
+  (`chosen_from`: the dashboard, or Windows).
+- **The memory limit from Windows (1.6.0)**: Setup's memory page and the
+  tray icon's **Memory** item set the same memory limit
+  ([WINDOWS_HOST.md](WINDOWS_HOST.md#how-much-of-this-pc-domovoi-may-use)).
+  The tray runs as the household's user and can't write the hidden
+  account's files: it runs Setup's helper from `C:\Program Files\Domovoi`
+  behind Windows' administrator prompt, and the helper writes a one-off
+  request into `host\in`, which only administrators can write. DomovoiHost
+  takes a whole number inside this PC's range (refused, not clamped,
+  outside it) and a restart flag, nothing else. A restart from there is
+  DomovoiHost's own (`wsl --shutdown` as `domovoi-svc` only), asked again
+  in words before it happens, and refused while an update or a restart of
+  Domovoi runs. DomovoiHost tells the tray in `host\out\memory.json`,
+  readable by the PC's accounts: the PC's memory, the range, the limit and
+  how much of it the VM holds (`/proc/meminfo`'s totals, read as the
+  service user). Nothing in it comes from the Linux side except those two
+  numbers, and the tray only displays them.
 
 ## The media folders channel (Windows install)
 
