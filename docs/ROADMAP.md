@@ -41,6 +41,15 @@ Planned for the next feature release, not started or only begun.
 - **Phone backup to the house,** with Photos in the phone apps.
 - **Cooking mode:** recipes step by step by voice, from common recipe
   formats.
+- **A guest Wi-Fi card:** an admin sets the network's name and password,
+  and the house prints a QR card or shows it on a screen. The password is
+  never said out loud.
+- **Compress and extract files** in Files, with an optional password.
+- **Listening in on a kids' room,** like a baby monitor, and talking
+  back. The chime and the listening light are an admin's choice for each
+  kids' room.
+- **Car mode** in the phone app: maps, directions, voice and music that
+  work offline first.
 
 ## On their own tracks
 
