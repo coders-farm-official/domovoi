@@ -46,7 +46,7 @@ from typing import Callable
 REPO = Path(__file__).resolve().parents[2]
 DEV_LABEL = "org.domovoi.dev"
 PYTEST_KEEP = 3
-_GW_RE = re.compile(r"^(?P<stem>.+)_gw\d+_test$")
+_GW_RE = re.compile(r"^(?P<stem>.+)_gw\d+_test\Z")
 
 
 @dataclass
