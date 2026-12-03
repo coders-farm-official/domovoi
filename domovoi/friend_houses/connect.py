@@ -102,6 +102,56 @@ async def open_stream(socks_path: Path, *, onion: str,
         raise Unreachable("timed out reaching the other house") from exc
 
 
+async def _plan(house_key: bytes):
+    from domovoi.friend_houses import hybrid
+
+    return await hybrid.dial_plan(house_key)
+
+
+async def _gate_caps(friend: fs.Friend) -> bytes:
+    """The CAPS the DFH1 fallback's check carries: the same apps this house
+    would announce to that friend anyway (none unless an admin turned
+    "Apps with this friend" on), so the friend's record of them stays right."""
+    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import plugin_mail, plugin_wire
+
+    slugs: list[str] = []
+    try:
+        async with session_scope() as s:
+            row = await plugin_mail.friend_row(s, house=friend.house_key)
+            if row is not None and row["apps_on"]:
+                slugs = list(await plugin_mail.caps_slugs(s, row))
+    except Exception:  # noqa: BLE001 — no apps said is safe; the 3-hour refresh corrects it
+        slugs = []
+    return plugin_wire.encode_caps(slugs)
+
+
+async def _hybrid_hello() -> fs.Hello | None:
+    from domovoi.friend_houses import service
+
+    return await service.my_hello_pq()
+
+
+async def _pinned(house_key: bytes, how: str) -> None:
+    from domovoi.friend_houses import hybrid
+
+    await hybrid.pin(house_key, how)
+
+
+async def _fell_back(house_key: bytes) -> None:
+    from domovoi.friend_houses import hybrid
+
+    await hybrid.spoke_dfh1(house_key)
+
+
+#: Seams the tests replace (loopback houses have no database or service).
+PLAN = _plan
+GATE_CAPS = _gate_caps
+HYBRID_HELLO = _hybrid_hello
+PINNED = _pinned
+FELL_BACK = _fell_back
+
+
 async def open_session(
     socks_path: Path,
     *,
@@ -115,19 +165,63 @@ async def open_session(
     if sys.platform == "win32":  # pragma: no cover — the daemon runs on Linux
         raise Unreachable("Friend Houses runs on the Linux side of the server")
 
-    async def _dial() -> fs.Session:
+    async def _connect() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         try:
             reader, writer = await asyncio.open_unix_connection(str(socks_path))
         except OSError as exc:
             raise Unreachable("the Tor daemon isn't running") from exc
         try:
             await socks_connect(reader, writer, onion)
-            return await fs.initiate(reader, writer, keys=keys, me=me, friend=friend)
         except BaseException:
             writer.close()
             raise
+        return reader, writer
 
     try:
-        return await asyncio.wait_for(_dial(), timeout)
+        return await asyncio.wait_for(dial(_connect, keys=keys, me=me, friend=friend), timeout)
     except asyncio.TimeoutError as exc:
         raise Unreachable("timed out reaching the friend house") from exc
+
+
+async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend) -> fs.Session:
+    """The calling rules of PQ-HYBRID 5.2 over ``connect()`` (a fresh
+    stream each time it is called):
+
+    * a house that doesn't speak DFH2 itself calls with DFH1, as before;
+    * a friend pinned to DFH2 is called with DFH2 only (with an admin's
+      allowance for it: DFH1 after a close before message 2);
+    * any other friend: DFH2 first, and only a close before message 2 falls
+      back to DFH1 (remembered for a day). Every DFH1 call an upgraded
+      house makes then sends CAPS 4 and a PING and nothing else until the
+      PONG (:func:`fs.caps_gate`), except to a friend recorded as older
+      than 1.5.0 before this house upgraded.
+    """
+    plan = await PLAN(friend.house_key)
+    if plan is not None:
+        friend = plan.friend
+    me_v2 = await HYBRID_HELLO() if plan is not None and plan.hybrid_first else None
+    if plan is not None and plan.hybrid_first and me_v2 is not None:
+        reader, writer = await connect()
+        try:
+            sess = await fs.initiate(reader, writer, keys=keys, me=me_v2, friend=friend, hybrid=True)
+        except fs.ClosedBeforeAnswer:
+            writer.close()
+            if not plan.fallback:
+                raise
+            await FELL_BACK(friend.house_key)
+        except BaseException:
+            writer.close()
+            raise
+        else:
+            sess.no_legacy = True
+            await PINNED(friend.house_key, "dfh2")
+            return sess
+    reader, writer = await connect()
+    try:
+        sess = await fs.initiate(reader, writer, keys=keys, me=me, friend=friend)
+        if plan is not None and plan.gate:
+            await fs.caps_gate(sess, await GATE_CAPS(friend))
+    except BaseException:
+        writer.close()
+        raise
+    return sess

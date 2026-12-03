@@ -67,16 +67,26 @@ async def friend_by_house(s: AsyncSession, house_key: bytes) -> FriendRow | None
 async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_key: bytes,
                         onion_key: bytes, statement: bytes, statement_at: int,
                         reach_public: bytes, reach_private: bytes | None, local_name: str,
-                        code: str | None, added_by: str | None) -> None:
+                        code: str | None, added_by: str | None, pinned: bool = False) -> None:
+    """A new friend. Its hybrid columns (V103) come from ``statement``: a
+    v2 statement pins its ML-DSA commitment from first sight and, when it
+    says DFH2, the friend; ``pinned`` also pins it (a DFP3 friending)."""
+    from domovoi.friend_houses import hybrid
+    from domovoi.friend_houses import identity as fid
+
+    pq = hybrid.new_friend_columns(fid.AddressStatement.parse(statement))
     await s.execute(
         text(
             "INSERT INTO friend_houses_friends (id, house_key, session_key, onion_key, statement, "
-            "statement_at, reach_public, reach_private, local_name, state, code, added_by) "
-            "VALUES (:i, :h, :s, :o, :st, :sa, :rp, :rv, :n, 'active', :c, :by)"
+            "statement_at, reach_public, reach_private, local_name, state, code, added_by, "
+            "statement_version, pq_commit, pq_since) "
+            "VALUES (:i, :h, :s, :o, :st, :sa, :rp, :rv, :n, 'active', :c, :by, :sv, :pc, "
+            "CASE WHEN :pin THEN now() ELSE NULL END)"
         ),
         {"i": id, "h": house_key, "s": session_key, "o": onion_key, "st": statement,
          "sa": statement_at, "rp": reach_public, "rv": reach_private, "n": local_name,
-         "c": code, "by": added_by},
+         "c": code, "by": added_by, "sv": pq["statement_version"], "pc": pq["pq_commit"],
+         "pin": bool(pq["pinned"] or pinned)},
     )
 
 
@@ -157,29 +167,32 @@ _OPEN = "used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()"
 
 async def open_invites(s: AsyncSession) -> list[dict[str, Any]]:
     rows = await s.execute(text(
-        f"SELECT id, label, created_at, expires_at FROM friend_houses_invites WHERE {_OPEN} "
+        f"SELECT id, label, created_at, expires_at, version FROM friend_houses_invites WHERE {_OPEN} "
         "ORDER BY created_at"))
-    return [{"id": r[0], "label": r[1], "created_at": r[2], "expires_at": r[3]} for r in rows]
+    return [{"id": r[0], "label": r[1], "created_at": r[2], "expires_at": r[3], "version": int(r[4])}
+            for r in rows]
 
 
 async def invite(s: AsyncSession, invite_id: str) -> dict[str, Any] | None:
     row = (await s.execute(text(
-        "SELECT id, label, created_at, expires_at, used_at, cancelled_at FROM friend_houses_invites "
+        "SELECT id, label, created_at, expires_at, used_at, cancelled_at, version FROM friend_houses_invites "
         "WHERE id = :i"), {"i": invite_id})).first()
     if row is None:
         return None
     return {"id": row[0], "label": row[1], "created_at": row[2], "expires_at": row[3],
-            "used_at": row[4], "cancelled_at": row[5]}
+            "used_at": row[4], "cancelled_at": row[5], "version": int(row[6])}
 
 
 async def insert_invite(s: AsyncSession, *, invite_id: str, label: str | None, days: int,
-                        created_by: str | None) -> None:
+                        created_by: str | None, version: int = 2) -> None:
+    """``version``: the friend file it hands out (3 once the house speaks
+    the hybrid pairing, DFP3; else 2)."""
     await s.execute(
         text(
-            "INSERT INTO friend_houses_invites (id, label, expires_at, created_by) "
-            "VALUES (:i, :l, now() + make_interval(days => :d), :by)"
+            "INSERT INTO friend_houses_invites (id, label, expires_at, created_by, version) "
+            "VALUES (:i, :l, now() + make_interval(days => :d), :by, :v)"
         ),
-        {"i": invite_id, "l": label, "d": days, "by": created_by},
+        {"i": invite_id, "l": label, "d": days, "by": created_by, "v": int(version)},
     )
 
 

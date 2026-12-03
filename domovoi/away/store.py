@@ -37,6 +37,8 @@ class Phone:
     device_id: str
     tor_auth_pub: str
     noise_pub: bytes
+    # 1.6.0 (V104): pinned to DAC2 with this Noise key; DAC1 then refused.
+    pq: bool = False
 
     @property
     def file_id(self) -> str:
@@ -116,7 +118,9 @@ async def enroll(s: Any, device_id: str, device_key_hash: str, tor_auth_pub: str
             "INSERT INTO away_phones (device_id, device_key_hash, tor_auth_pub, noise_pub) "
             "VALUES (:d, :h, :t, :n) "
             "ON CONFLICT (device_id) DO UPDATE SET device_key_hash = EXCLUDED.device_key_hash, "
-            "tor_auth_pub = EXCLUDED.tor_auth_pub, noise_pub = EXCLUDED.noise_pub, updated_at = now()"
+            "tor_auth_pub = EXCLUDED.tor_auth_pub, noise_pub = EXCLUDED.noise_pub, updated_at = now(), "
+            # New keys, set up at home: the DAC2 pin starts again (PQ-HYBRID 5.3).
+            "pq_since = NULL"
         ),
         {"d": device_id, "h": device_key_hash, "t": tor_auth_pub, "n": noise_pub},
     )
@@ -226,9 +230,20 @@ async def is_enrolled(s: Any, device_id: str) -> bool:
 
 async def current_phones(s: Any) -> list[Phone]:
     rows = (await s.execute(
-        text(f"SELECT a.device_id, a.tor_auth_pub, a.noise_pub {_CURRENT_SQL} ORDER BY a.device_id")
+        text(f"SELECT a.device_id, a.tor_auth_pub, a.noise_pub, a.pq_since IS NOT NULL {_CURRENT_SQL} "
+             "ORDER BY a.device_id")
     )).all()
-    return [Phone(str(r[0]), str(r[1]), bytes(r[2])) for r in rows]
+    return [Phone(str(r[0]), str(r[1]), bytes(r[2]), bool(r[3])) for r in rows]
+
+
+async def pin_phone(s: Any, device_id: str, noise_pub: bytes) -> bool:
+    """Pin a phone to DAC2 (it completed one, or its app version speaks
+    it), only for the Noise key it is enrolled with now. True when newly
+    pinned."""
+    res = await s.execute(text(
+        "UPDATE away_phones SET pq_since = now() WHERE device_id = :d AND noise_pub = :n "
+        "AND pq_since IS NULL"), {"d": device_id, "n": noise_pub})
+    return bool(res.rowcount)
 
 
 async def phone_for(s: Any, device_id: str, noise_pub: bytes) -> bool:

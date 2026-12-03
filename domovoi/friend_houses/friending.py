@@ -152,8 +152,11 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
             raise FriendingError(
                 f"There are already {MAX_OPEN_INVITES} unused friend files. Cancel one first.")
         invite_id = secrets.token_hex(16)
+        # A house that speaks the hybrid pairing hands out v3 files only
+        # (PQ-HYBRID 2.4); the version is the invite's, signed in its file.
         await store.insert_invite(s, invite_id=invite_id, label=label, days=days,
-                                  created_by=created_by)
+                                  created_by=created_by,
+                                  version=ff.VERSION_PQ if _service().pq_ready() else ff.VERSION)
         await _set_notice(s, None)  # a new file answers a "file closed" notice
     await _service().reconcile_within(60.0)
     log.info("Friend Houses: made a friend file (%d days)", days)
@@ -176,7 +179,7 @@ async def invite_with_file(invite_id: str) -> dict[str, Any]:
         return out
     f = ff.make(keys, pairing_onion=pairing, invite_id=bytes.fromhex(invite_id),
                 expires_day=int(row["expires_at"].timestamp() // 86400) + 1,
-                name=await house_name())
+                name=await house_name(), version=int(row.get("version") or ff.VERSION))
     out["file"] = {"text": f.to_text(), "filename": ff.filename_for(f.name)}
     return out
 
@@ -292,9 +295,21 @@ async def deliver_request(row: dict[str, Any]) -> bool:
             async with _db() as s:
                 await store.update_request(s, row["id"], last_error=reason)
         return False
+    statement = hello.statement
+    if f.version >= ff.VERSION_PQ:
+        # A v3 file is asked with the hybrid pairing only: this house must
+        # speak it too (its v2 statement goes in the request).
+        hello2 = await _service().my_hello_pq()
+        if hello2 is None:
+            reason = PQ_FILE_ERROR
+            if row["last_error"] != reason:
+                async with _db() as s:
+                    await store.update_request(s, row["id"], last_error=reason)
+            return False
+        statement = hello2.statement
     try:
         r, w = await fc.open_stream(_service().socks_path(), onion=f.pairing_address)
-        code = await fp.ask(r, w, file=f, keys=keys, statement=hello.statement,
+        code = await fp.ask(r, w, file=f, keys=keys, statement=statement,
                             reach_private=row["reach_gift"], name=await house_name())
         w.close()
     except (fc.Unreachable, fp.PairingRefused) as e:
@@ -321,6 +336,8 @@ async def deliver_request(row: dict[str, Any]) -> bool:
     return True
 
 
+PQ_FILE_ERROR = ("This friend file needs this house's future-proof connections, which aren't "
+                 "working right now. Restart Domovoi, or update it if this keeps happening.")
 STOPPED_ERROR = ("Stopped: the other house broke off partway through. Withdraw this "
                  "request and import the friend file again, or ask for a new one.")
 
@@ -647,12 +664,21 @@ async def recent_changes(days: int = 7) -> list[dict[str, Any]]:
 
 
 async def list_friends() -> list[dict[str, Any]]:
+    """The friends. ``protection`` (1.6.0, PQ-HYBRID 8): null, or the
+    friend's future-proof state for its card (the badge, an admin's
+    allowance, or "Can't connect safely"), with its words."""
+    from domovoi.friend_houses import hybrid
+
     async with _db() as s:
         rows = await store.active_friends(s)
+        pins = await hybrid.all_friends_pq(s)
+    by_house = {p.house_key: p for p in pins.values()}
+    ready = _service().pq_ready()
     return [{"id": f.id, "name": f.local_name, "fingerprint": fid.fingerprint(f.house_key),
              "house": f.house_key.hex(), "alert": f.alert, **presence.view(f.last_seen_at),
              "code": f.code, "verified": f.verified_at is not None,
-             "added_at": f.added_at.isoformat() if f.added_at else None} for f in rows]
+             "added_at": f.added_at.isoformat() if f.added_at else None,
+             "protection": hybrid.card(by_house.get(f.house_key), ready=ready)} for f in rows]
 
 
 async def list_requests() -> list[dict[str, Any]]:

@@ -14,6 +14,18 @@ On the wire::
     house -> frame(Noise IK message 2)            payload: HOUSE_HELLO
     either-> frame(Noise transport message)       payload: one message
 
+Since 1.6.0 the hybrid version (design note PQ-HYBRID 2, 5.3;
+docs/FRIEND_HOUSES_WIRE.md "Away chat: DAC2")::
+
+    phone -> "DAC2"
+    phone -> frame(IK message 1)   payload: PHONE_HELLO (proto 2) || 0x01 || ek (1,184)
+    house -> frame(IK message 2)   payload: HOUSE_HELLO (proto 2) || ct (1,088)
+
+with prologue ``domovoi-away-v2-pq`` and the transport keyed by the hybrid
+combiner (label ``away``); each side rekeys its sending direction with a
+``REKEY`` message (phone 0x05, house 0x86) every 65,536 messages or 10
+minutes. DAC1 is unchanged; its PHONE_HELLO says proto 1 only.
+
 A frame is a 2-byte big-endian length (1..65535) and that many bytes. A
 message is a 6-byte header (``kind u8``, ``req u32``, ``flags u8``) and a
 body. Two kinds of failure, and they never mix:
@@ -38,6 +50,19 @@ from typing import Any
 PREFACE = b"DAC1"
 PROLOGUE = b"domovoi-away-v1"
 PROTO = 1
+PREFACE_PQ = b"DAC2"
+PROLOGUE_PQ = b"domovoi-away-v2-pq"
+PROTO_PQ = 2
+#: ML-KEM-768 sizes (FIPS 203), as domovoi.friend_houses.pq has them.
+EK_SIZE = 1184
+CT_SIZE = 1088
+PQ_VERSION = 1
+#: The first app version of each platform that speaks DAC2 (the two apps'
+#: versions are independent). A DAC1 hello from a version at or above it
+#: is a forced fallback: the house pins that phone and closes before
+#: message 2 (PQ-HYBRID 5.3, H1). None until that app release exists:
+#: TODO(Mac session): set each to the release that ships DAC2.
+DAC2_FIRST_VERSION: dict[str, str | None] = {"android": None, "iphone": None}
 
 TAGLEN = 16
 MAX_FRAME = 65535
@@ -52,9 +77,12 @@ _VERSION = re.compile(rb"^[0-9A-Za-z.+\-]*\Z")
 # Noise IK message 1 = e (32) + encrypted s (32 + 16) + encrypted payload.
 MSG1_MIN = 32 + 32 + TAGLEN + HELLO_MIN + TAGLEN
 MSG1_MAX = 32 + 32 + TAGLEN + HELLO_MAX + TAGLEN
+MSG1_MIN_PQ = MSG1_MIN + 1 + EK_SIZE
+MSG1_MAX_PQ = MSG1_MAX + 1 + EK_SIZE
 
 MAX_PICTURE = 1_048_576
 HOUSE_HELLO = struct.pack(">HI", PROTO, MAX_PICTURE)
+HOUSE_HELLO_PQ = struct.pack(">HI", PROTO_PQ, MAX_PICTURE)
 
 # The header.
 _HEADER = struct.Struct(">BIB")
@@ -66,13 +94,16 @@ REQ = 0x01
 BLOB = 0x02
 PING = 0x03
 BYE = 0x04
+REKEY = 0x05  # DAC2 only: the phone's last message under its old sending key
 PHONE_KINDS = frozenset({REQ, BLOB, PING, BYE})
+PHONE_KINDS_PQ = PHONE_KINDS | {REKEY}
 # House -> phone.
 RESP = 0x81
 EVENT = 0x82
 ERR = 0x83
 PONG = 0x84
 HOUSE_BYE = 0x85
+HOUSE_REKEY = 0x86  # DAC2 only
 
 #: A REQ's JSON, all its pieces together.
 MAX_REQ = 160 * 1024
@@ -130,14 +161,14 @@ class PhoneHello:
     version: str
 
 
-def parse_phone_hello(data: bytes) -> PhoneHello:
-    """PHONE_HELLO, exactly: ``proto u16`` (1), ``platform u8`` (1 Android,
-    2 iPhone), ``ver_len u8`` (0..32), then ``version`` in
-    ``[0-9A-Za-z.+-]``. Anything else is a :class:`ProtocolError`."""
+def parse_phone_hello(data: bytes, *, proto: int = PROTO) -> PhoneHello:
+    """PHONE_HELLO, exactly: ``proto u16`` (1 on DAC1, 2 on DAC2),
+    ``platform u8`` (1 Android, 2 iPhone), ``ver_len u8`` (0..32), then
+    ``version`` in ``[0-9A-Za-z.+-]``. Anything else is a :class:`ProtocolError`."""
     if not HELLO_MIN <= len(data) <= HELLO_MAX:
         raise ProtocolError("hello has the wrong size")
-    proto, platform, ver_len = struct.unpack(">HBB", data[:4])
-    if proto != PROTO:
+    said, platform, ver_len = struct.unpack(">HBB", data[:4])
+    if said != proto:
         raise ProtocolError("a proto this house doesn't speak")
     if platform not in PLATFORMS:
         raise ProtocolError("unknown platform")
@@ -146,17 +177,45 @@ def parse_phone_hello(data: bytes) -> PhoneHello:
     version = data[4:]
     if not _VERSION.match(version):
         raise ProtocolError("bad version")
-    return PhoneHello(proto, PLATFORMS[platform], version.decode("ascii"))
+    return PhoneHello(said, PLATFORMS[platform], version.decode("ascii"))
 
 
-def encode_phone_hello(platform: int = 1, version: str = "") -> bytes:
+def split_pq_payload(payload: bytes) -> tuple[bytes, bytes]:
+    """DAC2 message 1's payload as ``(PHONE_HELLO, ek)``: the hello, the
+    ML-KEM version byte (1) and the 1,184-byte key. A :class:`ProtocolError`
+    for anything else."""
+    if not HELLO_MIN + 1 + EK_SIZE <= len(payload) <= HELLO_MAX + 1 + EK_SIZE:
+        raise ProtocolError("message 1 has the wrong size")
+    hello, version, ek = payload[:-EK_SIZE - 1], payload[-EK_SIZE - 1], payload[-EK_SIZE:]
+    if version != PQ_VERSION:
+        raise ProtocolError("an ML-KEM version this house doesn't speak")
+    return hello, ek
+
+
+def speaks_dac2(hello: PhoneHello) -> bool:
+    """Whether the app that sent this (authenticated) hello is a release
+    that speaks DAC2 (:data:`DAC2_FIRST_VERSION`)."""
+    floor = DAC2_FIRST_VERSION.get(hello.platform)
+    if floor is None:
+        return False
+
+    def _v(text: str) -> tuple[int, ...] | None:
+        m = re.match(r"^(\d{1,6})(?:\.(\d{1,6}))?(?:\.(\d{1,6}))?", text)
+        return tuple(int(g) if g else 0 for g in m.groups()) if m else None
+
+    have, need = _v(hello.version), _v(floor)
+    return have is not None and need is not None and have >= need
+
+
+def encode_phone_hello(platform: int = 1, version: str = "", *, proto: int = PROTO) -> bytes:
     """For tests and the loopback client."""
     raw = version.encode("ascii")
-    return struct.pack(">HBB", PROTO, platform, len(raw)) + raw
+    return struct.pack(">HBB", proto, platform, len(raw)) + raw
 
 
 def parse_house_hello(data: bytes) -> tuple[int, int]:
-    """For tests and the loopback client: ``(proto, max_picture)``."""
+    """For tests and the loopback client: ``(proto, max_picture)`` (DAC2:
+    the first 6 bytes of message 2's payload; the ciphertext follows)."""
     if len(data) != len(HOUSE_HELLO):
         raise ProtocolError("house hello has the wrong size")
     return struct.unpack(">HI", data)
@@ -190,21 +249,22 @@ class Message:
     body: bytes
 
 
-def parse_message(plain: bytes) -> Message:
+def parse_message(plain: bytes, *, hybrid: bool = False) -> Message:
     """One phone message (a decrypted transport payload), its header
     checked: a known phone kind, flags with only MORE, ``req`` zero exactly
-    for PING and BYE (empty, never MORE), and a BLOB at least an offset and
-    one byte, at most :data:`MAX_BLOB_PIECE` bytes of picture."""
+    for PING, BYE and (DAC2 only) REKEY (empty, never MORE), and a BLOB at
+    least an offset and one byte, at most :data:`MAX_BLOB_PIECE` bytes of
+    picture."""
     if len(plain) < HEADER_SIZE:
         raise ProtocolError("short message")
     kind, req, flags = _HEADER.unpack_from(plain)
     body = plain[HEADER_SIZE:]
-    if kind not in PHONE_KINDS:
+    if kind not in (PHONE_KINDS_PQ if hybrid else PHONE_KINDS):
         raise ProtocolError("unknown message kind")
     if flags & ~FLAG_MORE:
         raise ProtocolError("unknown flags")
     more = bool(flags & FLAG_MORE)
-    if kind in (PING, BYE):
+    if kind in (PING, BYE, REKEY):
         if req != 0 or more or body:
             raise ProtocolError("malformed ping or bye")
     elif req == 0:

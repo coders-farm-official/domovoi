@@ -82,8 +82,12 @@ class Caps:
     slugs: tuple[str, ...]
 
 
-def encode_caps(slugs: Iterable[str], *, proto: int = fs.PROTO_SENT) -> bytes:
-    """A CAPS body: sorted, de-duplicated, every slug checked."""
+def encode_caps(slugs: Iterable[str], *, proto: int | None = None) -> bytes:
+    """A CAPS body: sorted, de-duplicated, every slug checked. ``proto``
+    defaults to what this house says now (:func:`fs.proto_sent`: 4 once it
+    speaks DFH2, else 3)."""
+    if proto is None:
+        proto = fs.proto_sent()
     wanted = sorted(set(slugs))
     if len(wanted) > MAX_SLUGS:
         raise ValueError(f"at most {MAX_SLUGS} apps")
@@ -252,9 +256,12 @@ async def offer(sess: fs.Session, caps_body: bytes, *,
             try:
                 kind, body = await sess.recv(timeout=deadline + 5, accept=fs.SENDER_ACCEPTS)
             except fs.SessionRefused:
-                return Offer.LEGACY  # closed (or answered with a kind we don't take)
+                # Closed (or answered with a kind we don't take). An upgraded
+                # house never learns "older house" from a close (H1): its
+                # session already passed DFH2 or the CAPS check.
+                return Offer.NO_ANSWER if sess.no_legacy else Offer.LEGACY
             if kind is fs.Kind.BYE:
-                return Offer.LEGACY
+                return Offer.NO_ANSWER if sess.no_legacy else Offer.LEGACY
             if kind is fs.Kind.PONG and body == token:
                 return Offer.DELIVERED
 

@@ -123,6 +123,11 @@ async def tell_core(request: Request | None) -> bool:
         return False
 
 
+#: What the core last said about the hybrid protocol (``pq`` in
+#: ``/v1/away/state``): only then are the signed documents v2 (PQ-HYBRID 5.3).
+_CORE: dict[str, bool] = {"pq": False}
+
+
 async def core_state(device_id: str) -> tuple[str | None, int | None]:
     """The core's word on the away onion for this phone, as ``(state,
     seconds_left)``: ``ready``, ``publishing`` (Tor has its key; the
@@ -139,6 +144,7 @@ async def core_state(device_id: str) -> tuple[str | None, int | None]:
                                  params={"device": device_id}, headers=headers)
         if r.status_code == 200:
             said = r.json()
+            _CORE["pq"] = said.get("pq") is True
             state = said.get("state")
             if state not in STATES:
                 return None, None
@@ -192,10 +198,14 @@ def _signed(identity: server_identity.ServerIdentity, kind: str, device_id: str,
     import time
 
     tor_auth_pub, noise_pub = keys
+    # v2 (DAC2, the -v2 context) only while the core says the house speaks
+    # it and its ML-DSA commitment exists; otherwise exactly 1.5.0's document.
+    commitment = server_identity.pq_id_commitment(identity.path) if _CORE["pq"] else None
     doc = server_identity.away_doc(
         kind, device_id=device_id, noise_pub=away_keys.b64url(noise_pub), tor_auth_pub=tor_auth_pub,
-        onion=onion, port=PORT, house_noise_pub=house_noise_pub, proto=wire.PROTO,
-        issued_at=int(time.time()), challenge=challenge)
+        onion=onion, port=PORT, house_noise_pub=house_noise_pub,
+        proto=wire.PROTO_PQ if commitment else wire.PROTO,
+        issued_at=int(time.time()), challenge=challenge, pq_id_commitment=commitment)
     return identity.signed_away(doc)
 
 

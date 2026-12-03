@@ -5073,6 +5073,62 @@ async def admin_friend_houses_friends() -> dict[str, Any]:
             "quiet_hours": await messages.quiet_hours_now()}
 
 
+@app.post("/v1/admin/friend-houses/friends/{friend_id}/allow-classical", dependencies=_FH_WRITE)
+async def admin_friend_houses_allow_classical(friend_id: str) -> dict[str, Any]:
+    """"Allow without future-proof protection" for one friend whose house
+    went back to an older Domovoi (design note PQ-HYBRID 5.4): DFH1 calls
+    with it work for at most 7 days, or until its next DFH2 handshake.
+    Logged; the friend's card says so while it lasts. Never clears the
+    friend's pinned ML-DSA commitment or statement version. 400 for a
+    friend whose security key changed (no override there)."""
+    from domovoi.friend_houses import hybrid
+
+    try:
+        return await hybrid.allow_classical(friend_id, by="admin")
+    except hybrid.AllowanceError as e:
+        raise _fh_error(e) from e
+
+
+@app.delete("/v1/admin/friend-houses/friends/{friend_id}/allow-classical", dependencies=_FH_WRITE)
+async def admin_friend_houses_end_classical(friend_id: str) -> dict[str, Any]:
+    """End an allowance early (logged)."""
+    from domovoi.friend_houses import hybrid
+
+    if not await hybrid.end_classical(friend_id, by="admin"):
+        raise HTTPException(status_code=404, detail="No allowance for that friend house.")
+    return {"ended": True}
+
+
+@app.get("/v1/admin/friend-houses/friends/{friend_id}/protection-log", dependencies=_FH_READ)
+async def admin_friend_houses_protection_log(friend_id: str) -> dict[str, Any]:
+    """Who allowed this friend without future-proof protection, when, and
+    when it ended (newest first)."""
+    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import hybrid, store
+
+    async with session_scope() as s:
+        row = await store.friend(s, friend_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such friend house.")
+    return {"log": await hybrid.log_for(row.house_key)}
+
+
+@app.post("/v1/admin/friend-houses/protection/new-key", dependencies=_FH_WRITE)
+async def admin_friend_houses_new_pq_key() -> dict[str, Any]:
+    """"Make a new key" after this house's future-proof (ML-DSA) key went
+    missing (PQ-HYBRID 3): friends that saw the old key must friend this
+    house again. 409 when no key is missing."""
+    from domovoi.friend_houses import hybrid
+    from domovoi.friend_houses import service as friend_houses_service
+
+    if hybrid.house_state().get("problem") != "key_missing":
+        raise HTTPException(status_code=409, detail="This house's key isn't missing.")
+    if not await hybrid.make_new_key():
+        raise HTTPException(status_code=409, detail="Friend Houses isn't set up on this house.")
+    friend_houses_service.listener_files_soon(onion=True)
+    return {"made": True}
+
+
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/verified", dependencies=_FH_WRITE)
 async def admin_friend_houses_verified(friend_id: str) -> dict[str, Any]:
     """Someone compared the 4-digit codes and they matched."""
