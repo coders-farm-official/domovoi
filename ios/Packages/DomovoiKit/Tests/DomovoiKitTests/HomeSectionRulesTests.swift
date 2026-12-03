@@ -1002,15 +1002,15 @@ final class HomeSectionRulesTests: XCTestCase {
 
         XCTAssertEqual(
             ["1 timer", "1 reminder"],
-            statusLine(rooms: nil, coreDown: false, active: timers),
+            statusLine(rooms: nil, coreDown: false, active: timers, nowMs: noon),
             "a failed rooms read is no reason to stop counting the timers"
         )
         XCTAssertEqual(
             ["no rooms yet", "1 timer", "1 reminder"],
-            statusLine(rooms: [], coreDown: false, active: timers),
+            statusLine(rooms: [], coreDown: false, active: timers, nowMs: noon),
             "an empty house is a statement about the house"
         )
-        XCTAssertEqual([], statusLine(rooms: nil, coreDown: false, active: []))
+        XCTAssertEqual([], statusLine(rooms: nil, coreDown: false, active: [], nowMs: noon))
     }
 
     /// The order, pinned verbatim on Android by
@@ -1026,15 +1026,16 @@ final class HomeSectionRulesTests: XCTestCase {
         ]
         XCTAssertEqual(
             ["3 online", "1 offline", "1 waiting", "2 playing"],
-            statusLine(rooms: rooms, coreDown: false, active: [])
+            statusLine(rooms: rooms, coreDown: false, active: [], nowMs: noon)
         )
-        // `last known` first, and playing forced to 0, while the core is down.
-        XCTAssertEqual(
-            ["last known", "3 online", "1 offline", "1 waiting"],
-            statusLine(rooms: rooms, coreDown: true, active: [])
+        // While the core is down: no online, offline or playing counts at
+        // all (1.5.1), see `testWhileTheCoreIsDownTheLineSaysWhenRoomsWereLastHeard`.
+        XCTAssertFalse(
+            statusLine(rooms: rooms, coreDown: true, active: [], nowMs: noon)
+                .contains { $0.hasSuffix(" online") || $0.hasSuffix(" offline") || $0.hasSuffix(" playing") }
         )
         // The zero branches are absent rather than zero.
-        XCTAssertEqual(["1 online"], statusLine(rooms: [room("kitchen")], coreDown: false, active: []))
+        XCTAssertEqual(["1 online"], statusLine(rooms: [room("kitchen")], coreDown: false, active: [], nowMs: noon))
         // …and the plurals.
         XCTAssertEqual(
             ["1 online", "2 timers", "3 reminders"],
@@ -1046,9 +1047,109 @@ final class HomeSectionRulesTests: XCTestCase {
                     timer(3, expires: noon, reminder: true),
                     timer(4, expires: noon, reminder: true),
                     timer(5, expires: noon, reminder: true),
-                ]
+                ],
+                nowMs: noon
             )
         )
+    }
+
+    /// Owner, 2026-12-02 (the web's `585afef71`): the core stalled and Home
+    /// read "0 online · 4 offline", though every room had been heard moments
+    /// before. With the core down the server reads every room as offline, so
+    /// the line says only how many rooms there are and when one was last
+    /// heard from — the newest of the rooms' last-heard times.
+    func testWhileTheCoreIsDownTheLineSaysWhenRoomsWereLastHeard() {
+        let rooms = [
+            // What the server says with the core down: every room offline,
+            // `last_connected_at` weeks old.
+            HomeRoom(roomID: "kitchen", status: "offline", lastConnectedAt: iso(noon - 37 * 86_400_000),
+                     lastSeenAt: iso(noon - 5 * 60_000)),
+            HomeRoom(roomID: "office", status: "offline", lastConnectedAt: iso(noon - 37 * 86_400_000),
+                     seenOnlineAt: iso(noon - 2 * 60_000)),
+            HomeRoom(roomID: "loft", status: "offline"),
+        ]
+        XCTAssertEqual(
+            ["last known", "3 rooms", "last seen 2m ago", "1 timer"],
+            statusLine(rooms: rooms, coreDown: true, active: [timer(1, expires: noon + 60_000)], nowMs: noon)
+        )
+        // No room ever heard: no time at all, rather than an em dash.
+        XCTAssertEqual(
+            ["last known", "1 room"],
+            statusLine(rooms: [HomeRoom(roomID: "loft", status: "offline")], coreDown: true, active: [], nowMs: noon)
+        )
+        // An empty house is still an empty house.
+        XCTAssertEqual(["no rooms yet"], statusLine(rooms: [], coreDown: true, active: [], nowMs: noon))
+    }
+
+    /// A read kept after a newer one failed says when it is from, not an age.
+    func testAHeldReadSaysWhenItIsFrom() {
+        let rooms = [room("kitchen"), room("shed", status: "offline")]
+        XCTAssertEqual(
+            ["last known as of 3:05pm", "2 rooms"],
+            statusLine(rooms: rooms, coreDown: false, active: [], nowMs: noon, heldAsOf: "3:05pm")
+        )
+        XCTAssertEqual(
+            ["last known as of 3:05pm", "2 rooms"],
+            statusLine(rooms: rooms, coreDown: true, active: [], nowMs: noon, heldAsOf: "3:05pm"),
+            "the held read's time is the more exact of the two"
+        )
+        let threeOhFive = at(2026, 11, 2, 15, 5)
+        XCTAssertEqual("3:05pm", homeAsOf(ms: threeOhFive, nowMs: threeOhFive + 3_600_000, timeZone: utc))
+        XCTAssertEqual(
+            "Nov 2, 3:05pm",
+            homeAsOf(ms: threeOhFive, nowMs: threeOhFive + 86_400_000, timeZone: utc),
+            "a read from another day says which"
+        )
+    }
+
+    /// `last_connected_at` moves only when the room's MPD row is allocated,
+    /// so it is never the last-seen time on its own: the newest of it, the
+    /// server's `last_seen_at` and when this phone saw the room online.
+    func testARoomWasLastHeardAtTheNewestOfItsThreeTimes() {
+        let weeks = iso(noon - 37 * 86_400_000)
+        let minutes = iso(noon - 5 * 60_000)
+        let now = iso(noon)
+        XCTAssertEqual(minutes, HomeRoom(lastConnectedAt: weeks, lastSeenAt: minutes).lastHeardAt)
+        XCTAssertEqual(now, HomeRoom(lastConnectedAt: weeks, lastSeenAt: minutes, seenOnlineAt: now).lastHeardAt)
+        XCTAssertEqual(minutes, HomeRoom(lastConnectedAt: minutes, lastSeenAt: weeks).lastHeardAt)
+        XCTAssertEqual(weeks, HomeRoom(lastConnectedAt: weeks).lastHeardAt, "an older server's only stamp")
+        XCTAssertEqual(minutes, HomeRoom(lastConnectedAt: "soon", lastSeenAt: minutes).lastHeardAt)
+        XCTAssertEqual("soon", HomeRoom(lastConnectedAt: "soon", lastSeenAt: " ").lastHeardAt,
+                       "an unreadable stamp is an unknown time, not never")
+        XCTAssertNil(HomeRoom(lastSeenAt: "").lastHeardAt)
+
+        let gone = HomeRoom(roomID: "k", status: "offline", lastConnectedAt: weeks, lastSeenAt: minutes)
+        XCTAssertEqual(.lastSeen(minutes), roomSecondLine(gone))
+        XCTAssertEqual("last seen 5m ago", lastSeenLine(minutes, nowMs: noon))
+    }
+
+    /// With the core down an online room's card says when it was last heard
+    /// from, under the `last known` pill, never `quiet`.
+    func testALastKnownCardSaysWhenTheRoomWasLastHeard() {
+        let seen = iso(noon - 60_000)
+        let online = HomeRoom(roomID: "k", status: "online", lastSeenAt: seen)
+        XCTAssertEqual(.quiet, roomSecondLine(online))
+        XCTAssertEqual(.lastSeen(seen), roomSecondLine(online, stale: true))
+        XCTAssertEqual(.lastKnown, roomPill(online, stale: true))
+        XCTAssertEqual(
+            "k, last known, last seen 1m ago",
+            spokenRoom(online, stale: true, elapsedSec: 0, nowMs: noon, timerLeftSec: nil)
+        )
+        // Nothing known at all: still `quiet` rather than "never connected".
+        XCTAssertEqual(.quiet, roomSecondLine(HomeRoom(roomID: "k", status: "online"), stale: true))
+    }
+
+    /// The healthcheck's offline row carries the time the room was last
+    /// heard from (the web's `health.jsx`), not its MPD row's.
+    func testTheOfflineRowSaysWhenTheRoomWasLastHeard() {
+        let minutes = iso(noon - 5 * 60_000)
+        let checks = healthChecks(
+            health: HomeHealth(dbReachable: true, domovoiReachable: true),
+            rooms: [HomeRoom(roomID: "study", status: "offline",
+                             lastConnectedAt: iso(noon - 37 * 86_400_000), lastSeenAt: minutes)],
+            plugins: HomePlugins(), acq: nil
+        )
+        XCTAssertEqual(minutes, checks.first { $0.key == "offline" }?.at)
     }
 
     func testPluralCountsAndPicksTheWord() {

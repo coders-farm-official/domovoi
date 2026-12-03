@@ -530,6 +530,11 @@ public final class AppContainer: Sendable {
     /// all at once when it moves. Not ``identity``, which is the SERVER's key.
     public let personScope = PersonScope()
 
+    /// When this phone last saw each room online (``RoomsSeenOnline``): in
+    /// memory for the app's life, per server, so Home's "last seen" survives
+    /// leaving the screen while the core is down.
+    public let roomsSeenOnline = RoomsSeenOnline()
+
     /// The app's client: the only one that carries the household token.
     public let client: DomovoiClient
 

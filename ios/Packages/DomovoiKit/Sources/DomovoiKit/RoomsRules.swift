@@ -174,7 +174,7 @@ public func roomsSongClock(elapsed: Double, duration: Double?) -> String {
 
 // MARK: - when a room was last heard from
 
-/// **`last_seen_at` first**, falling back to `last_connected_at`.
+/// **`last_seen_at`**, with `last_connected_at` only as a fallback.
 ///
 /// The divergence from Android, and the schema's own words for why:
 /// `last_connected_at` is when the MPD row was last allocated, "so it is NOT
@@ -188,11 +188,11 @@ public func roomsSongClock(elapsed: Double, duration: Double?) -> String {
 /// A blank string counts as absent: the backend has sent `""` for an
 /// unconnected room, and `relTime("")` would be an em dash where the real
 /// stamp is one field over.
+///
+/// 1.5.1: the newer of the two (``newestStamp(_:)``), the rule Home's
+/// ``HomeRoom/lastHeardAt`` uses too, so the two screens can't disagree.
 public func roomsLastSeenISO(_ room: RoomsSatellite) -> String? {
-    if let seen = room.lastSeenAt, !seen.trimmingCharacters(in: .whitespaces).isEmpty { return seen }
-    guard let connected = room.lastConnectedAt,
-          !connected.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-    return connected
+    newestStamp([room.lastSeenAt, room.lastConnectedAt])
 }
 
 /// What the card's footer and the overview's headline say: `active now` for an

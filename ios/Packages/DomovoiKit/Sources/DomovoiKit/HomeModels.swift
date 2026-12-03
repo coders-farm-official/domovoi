@@ -281,7 +281,21 @@ public struct HomeRoom: Equatable, Sendable, Decodable {
 
     /// `online` | `offline` | `waiting` (set up, never connected).
     public let status: String?
+
+    /// When the room's MPD row was last (re)allocated. **Not** when the room
+    /// was last heard from: a room connected for weeks reads weeks here
+    /// (`web/backend/schemas.py`, incident 2026-10-14). Kept as a fallback
+    /// for a server too old to send ``lastSeenAt``; read ``lastHeardAt``.
     public let lastConnectedAt: String?
+
+    /// The server's `last_seen_at`: health samples and the paired hello.
+    public let lastSeenAt: String?
+
+    /// When this phone last saw the room online in a rooms read made while
+    /// the core answered (``RoomsSeenOnline``). Never on the wire: Home
+    /// stamps it on the rooms it draws.
+    public let seenOnlineAt: String?
+
     public let nowPlaying: HomeNowPlaying?
     public let wifi: HomeWifi?
     public let inCallWith: String?
@@ -291,10 +305,18 @@ public struct HomeRoom: Equatable, Sendable, Decodable {
 
     public var online: Bool { status == "online" }
 
+    /// When the room was last heard from: the newest of ``lastSeenAt``,
+    /// ``lastConnectedAt`` and ``seenOnlineAt`` (the web's `HomeLastSeen`,
+    /// owner 2026-12-02: with the core stalled every card read "last seen
+    /// 37d ago" for rooms heard moments before). Nil when there is none.
+    public var lastHeardAt: String? { newestStamp([lastSeenAt, lastConnectedAt, seenOnlineAt]) }
+
     public init(
         roomID: String = "",
         status: String? = nil,
         lastConnectedAt: String? = nil,
+        lastSeenAt: String? = nil,
+        seenOnlineAt: String? = nil,
         nowPlaying: HomeNowPlaying? = nil,
         wifi: HomeWifi? = nil,
         inCallWith: String? = nil,
@@ -305,6 +327,8 @@ public struct HomeRoom: Equatable, Sendable, Decodable {
         self.roomID = roomID
         self.status = status
         self.lastConnectedAt = lastConnectedAt
+        self.lastSeenAt = lastSeenAt
+        self.seenOnlineAt = seenOnlineAt
         self.nowPlaying = nowPlaying
         self.wifi = wifi
         self.inCallWith = inCallWith
@@ -317,6 +341,7 @@ public struct HomeRoom: Equatable, Sendable, Decodable {
         case roomID = "room_id"
         case status
         case lastConnectedAt = "last_connected_at"
+        case lastSeenAt = "last_seen_at"
         case nowPlaying = "now_playing"
         case wifi
         case inCallWith = "in_call_with"
@@ -330,6 +355,10 @@ public struct HomeRoom: Equatable, Sendable, Decodable {
         roomID = try c.decodeIfPresent(String.self, forKey: .roomID) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status)
         lastConnectedAt = try c.decodeIfPresent(String.self, forKey: .lastConnectedAt)
+        // Lenient: an older server sends none, and a garbled one is no reason
+        // to lose the whole rooms read.
+        lastSeenAt = (try? c.decodeIfPresent(String.self, forKey: .lastSeenAt)) ?? nil
+        seenOnlineAt = nil
         nowPlaying = try c.decodeIfPresent(HomeNowPlaying.self, forKey: .nowPlaying)
         wifi = try c.decodeIfPresent(HomeWifi.self, forKey: .wifi)
         inCallWith = try c.decodeIfPresent(String.self, forKey: .inCallWith)
