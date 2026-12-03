@@ -760,6 +760,69 @@ async def test_someone_new_no_and_expiry_create_nobody(_db, clean) -> None:
         assert r.status_code == 429
 
 
+def test_someone_new_waits_an_hour_and_the_rest_five_minutes() -> None:
+    """Owner, 2026-12-02: with 5 minutes a "Someone new" ask usually ran out
+    before an admin got to it. A claim and a device key keep 5 minutes (a
+    device-key ask holds its id: nobody else can ask under it meanwhile)."""
+    assert cr.request_ttl("new_person") == 60 * 60
+    assert cr.request_ttl("claim") == cr.request_ttl("device_key") == 5 * 60
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_anyone_paired_reads_how_many_wait_for_an_admin(_db, clean) -> None:
+    """The count-only read behind "Someone is waiting for an admin to say
+    yes · sign in": a count and a time, no name, code, person or device;
+    the asker's own asks don't count; a claim (asking the person's own
+    devices) doesn't either; nor does one that ran out or was answered."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    try:
+        async with _dev(token, "phone-new") as p, _dev(token, "kitchen") as k, \
+                web_client(headers={**RW, **bearer(admin)}) as adm, web_client(headers=RW) as anon:
+            await _reg(p, "phone-new", name="New Pixel")
+            await _reg(k, "kitchen", name="Kitchen tablet", platform="browser")
+            assert (await anon.get("/api/claim-requests/waiting")).status_code in (401, 403)
+            assert (await k.get("/api/claim-requests/waiting")).json() == {"admin_waiting": 0, "latest_at": None}
+            # A claim asks Sam's devices, not an admin.
+            assert (await _ask(two, "phone-two", person_id=sam)).status_code == 201
+            assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+            r = await _ask(p, "phone-new", kind="new_person", name="Robin")
+            assert r.status_code == 201, r.text
+            rid = r.json()["id"]
+            left = (await _sql(
+                "SELECT EXTRACT(EPOCH FROM expires_at - created_at) FROM claim_requests WHERE id = :i", i=rid,
+            )).scalar()
+            assert abs(float(left) - 3600) < 5, left
+            got = await k.get("/api/claim-requests/waiting")
+            assert got.status_code == 200 and set(got.json()) == {"admin_waiting", "latest_at"}
+            assert got.json()["admin_waiting"] == 1 and got.json()["latest_at"]
+            for n in ("Robin", "Pixel", "Sam", "phone-new", r.json()["match_code"]):
+                assert n not in got.text, n
+            # Sam's phone and an admin see it too; the asker never counts its own.
+            assert (await one.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
+            assert (await adm.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
+            assert (await p.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+            # Ran out: gone from the count even before anything marks it.
+            await _sql("UPDATE claim_requests SET expires_at = now() - interval '1 second' WHERE id = :i", i=rid)
+            assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+            await _sql("UPDATE claim_requests SET expires_at = now() + interval '1 hour' WHERE id = :i", i=rid)
+            assert (await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "no"})).status_code == 200
+            assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+    finally:
+        await _close(one, two)
+
+
+def test_the_dashboard_says_someone_is_waiting_without_naming_them() -> None:
+    page = (REPO / "web" / "static" / "claim_approval.jsx").read_text(encoding="utf-8")
+    assert "'/api/claim-requests/waiting'" in page
+    assert "Someone is waiting for an admin to say yes." in page
+    assert "label: 'sign in'" in page and "Auth.ensureLoggedIn" in page
+    # The asker's line says how long it waits, from the request itself.
+    assert "Waiting for an admin to say yes${claimUntil(s.expiresAt)}" in page
+
+
 @requires_db
 @pytest.mark.asyncio
 async def test_self_add_on_adds_at_once(_db, clean) -> None:

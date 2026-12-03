@@ -36,6 +36,11 @@ admin's to answer.
 Realtime events (§4) carry ids only, never a name: the hub goes to every
 household socket. Devices read the details with their proven GETs.
 
+A request waits :data:`REQUEST_TTL_SEC` (5 minutes) for an answer, a
+"Someone new" one :data:`NEW_PERSON_TTL_SEC` (an hour). Anyone who isn't
+signed in as admin can read how many wait for an admin (``GET
+/api/claim-requests/waiting``: a count, no names).
+
 Expiry is lazy (every route first marks what ran out, in its own short
 transaction, and tells the sockets) plus an hourly sweep in the web
 process, which also drops finished blocks and month-old unanswered asks.
@@ -72,6 +77,14 @@ log = logging.getLogger(__name__)
 
 #: A request lives this long without an answer (§3).
 REQUEST_TTL_SEC = 5 * 60
+#: ... except "Someone new", which only an admin answers: an admin may have
+#: to get to a phone and sign in first, and with 5 minutes the asker
+#: usually waited for nothing (owner, 2026-12-02). A claim stays at 5
+#: minutes (the person's own devices, usually in the same hand), and so
+#: does a device key: while one ask waits under an id, nobody else can ask
+#: under it, so a longer window would let whoever asked first under a
+#: phone's id keep that phone from asking for longer.
+NEW_PERSON_TTL_SEC = 60 * 60
 #: An approved claim can be collected for this long after the answer.
 COLLECT_WINDOW_SEC = 10 * 60
 #: At most RATE_MAX new requests per asking device in RATE_WINDOW_SEC.
@@ -164,6 +177,11 @@ def kind_label(platform: str | None) -> str:
         "ios": "iPhone",
         "browser": "browser",
     }.get((platform or "").strip().lower(), "phone or browser")
+
+
+def request_ttl(kind: str) -> int:
+    """How long a request of this kind waits for an answer (seconds)."""
+    return NEW_PERSON_TTL_SEC if kind == "new_person" else REQUEST_TTL_SEC
 
 
 def _new_id() -> str:
@@ -496,7 +514,7 @@ async def _insert(
         ),
         {"id": _new_id(), "k": kind, "p": person_id, "d": device_id, "n": name, "ak": kind_label(platform),
          "mc": _match_code(), "h": key_hash, "ph": prior_key_hash, "pn": proposed_name,
-         "ttl": REQUEST_TTL_SEC},
+         "ttl": request_ttl(kind)},
     )).first()
 
 
@@ -937,6 +955,38 @@ async def list_for_person(person_id: int, request: Request) -> list[dict[str, An
             {"p": person_id},
         )).all()
     return [_approver_view(r) for r in rows]
+
+
+#: Requests only an admin can say yes to: "Someone new", a device key for
+#: a row with no person, and a key replacement (an admin's alone while
+#: :data:`KEY_REPLACE_BY_OWN_DEVICES` is off). A claim, and a first key for
+#: someone's row, ask that person's own devices first.
+_FOR_ADMIN = (
+    "(kind = 'new_person' OR (kind = 'device_key' AND (person_id IS NULL OR prior_key_hash IS NOT NULL)))"
+)
+
+
+@answer_router.get("/waiting", dependencies=[Depends(require_device_read)])
+async def waiting_for_admin(request: Request) -> dict[str, Any]:
+    """``{admin_waiting, latest_at}``: how many requests wait for an admin's
+    yes, and when the newest was made (owner, 2026-12-02: a lapsed admin
+    sign-in hid them). A count and a time, nothing else: no name, code,
+    person or device, so every paired device may read it, for the "Someone
+    is waiting for an admin to say yes · sign in" line and an admin
+    phone's notification. The caller's own asks don't count: a device
+    never approves itself."""
+    me = devices_api.caller_device(request) or ""
+    async with session_scope() as s:
+        if not await has_tables(s):
+            return {"admin_waiting": 0, "latest_at": None}
+        row = (await s.execute(
+            text(
+                "SELECT COUNT(*), MAX(created_at) FROM claim_requests WHERE status = 'pending' "
+                f"AND expires_at > now() AND {_FOR_ADMIN} AND asker_device_id <> :me"
+            ),
+            {"me": me},
+        )).first()
+    return {"admin_waiting": int(row[0] or 0), "latest_at": _iso(row[1])}
 
 
 class ClaimAnswer(BaseModel):

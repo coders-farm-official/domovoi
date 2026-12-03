@@ -21,6 +21,7 @@
  * Realtime events carry ids only; every name is read with a proven GET. */
 
 const CLAIM_POLL_MS = 3000;
+const CLAIM_WAITING_REREAD_MS = 60 * 1000;
 const WHO_SNOOZE_MS = 7 * 24 * 3600 * 1000;
 
 /* "phone" or "browser" for an asker kind (the server's kind label). */
@@ -28,6 +29,13 @@ const claimNoun = (kind) => (String(kind || '').toLowerCase() === 'browser' ? 'b
 const claimDate = (iso) => {
   try { return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); }
   catch { return String(iso || ''); }
+};
+/* " (until 9:42 PM)" for a waiting ask's expires_at; "" without one. */
+const claimUntil = (iso) => {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t)) return '';
+  try { return ` (until ${new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`; }
+  catch { return ''; }
 };
 const claimDeviceId = () => { try { return DeviceIdentity.id(); } catch { return null; } };
 const claimIsAdmin = () => { try { return !!(Auth.isLoggedIn && Auth.isLoggedIn()); } catch { return false; } };
@@ -67,7 +75,7 @@ const ClaimAsk = (() => {
       : kind === 'new_person' ? { kind, name } : { kind };
     const r = await apiFetch(path(), { method: 'POST', body: JSON.stringify(body), noPrompt: true });
     set({ id: r.id, kind, personId: r.person_id, personName: personName || '', name: r.proposed_name || name,
-          status: 'pending', matchCode: r.match_code });
+          status: 'pending', matchCode: r.match_code, expiresAt: r.expires_at || null });
     if (r.status === 'pending') { stop(); timer = setInterval(poll, CLAIM_POLL_MS); }
     else apply(r);
     return r;
@@ -205,7 +213,7 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   const who = s.personName || 'that person';
   let line;
   if (s.status === 'pending') {
-    line = s.kind === 'new_person' ? `Welcome, ${s.name}! Waiting for an admin to say yes.`
+    line = s.kind === 'new_person' ? `Welcome, ${s.name}! Waiting for an admin to say yes${claimUntil(s.expiresAt)}.`
       : s.kind === 'device_key' ? (s.personId ? `Waiting for one of ${who}’s devices or an admin to say yes…`
                                              : 'Waiting for an admin to say yes…')
       : `Waiting for one of ${who}’s devices to say yes…`;
@@ -252,6 +260,8 @@ const claimAskCode = async (q) => {
 const ClaimApprovalHost = () => {
   const [mine, setMine] = React.useState([]);     // requests for this browser's person
   const [admin, setAdmin] = React.useState([]);   // every waiting request, for an admin
+  const [waiting, setWaiting] = React.useState(null);   // {n, latest}: asks for an admin, when not one
+  const [waitingSeen, setWaitingSeen] = React.useState('');   // the latest_at "not now" was said to
   const [gone, setGone] = React.useState(() => new Set());
   const [busy, setBusy] = React.useState(null);
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
@@ -267,12 +277,28 @@ const ClaimApprovalHost = () => {
       } catch { setMine([]); }
     } else setMine([]);
     if (claimIsAdmin()) {
+      setWaiting(null);
       try {
         const r = await apiGet('/api/admin/claim-requests', { quiet: true });
         setAdmin((r && Array.isArray(r.requests)) ? r.requests : []);
       } catch { setAdmin([]); }
-    } else setAdmin([]);
+    } else {
+      setAdmin([]);
+      // Not signed in as admin (or the sign-in lapsed): only how many wait
+      // for an admin, never who (owner, 2026-12-02).
+      try {
+        const r = await apiGet('/api/claim-requests/waiting', { quiet: true });
+        setWaiting(r && r.admin_waiting > 0 ? { n: r.admin_waiting, latest: r.latest_at || '' } : null);
+      } catch { setWaiting(null); }
+    }
   }, []);
+  // A request runs out with no event on this socket: re-read now and then
+  // while some wait, so the line goes when they do.
+  React.useEffect(() => {
+    if (!waiting) return undefined;
+    const t = setInterval(() => refresh(), CLAIM_WAITING_REREAD_MS);
+    return () => clearInterval(t);
+  }, [waiting, refresh]);
 
   React.useEffect(() => { refresh(); }, [refresh]);
   React.useEffect(() => {
@@ -388,6 +414,17 @@ const ClaimApprovalHost = () => {
         const no = { label: 'no', onClick: () => { if (busy !== q.id) answer(q, false); } };
         return <ToastNotice key={q.id} text={cardText(q)} detail={detail} actions={adminOnly ? [no] : [yes, no]}/>;
       })}
+      {waiting && waiting.latest !== waitingSeen && !claimIsAdmin() && (
+        <ToastNotice key="claim-waiting"
+                     text={waiting.n === 1 ? 'Someone is waiting for an admin to say yes.'
+                                           : `${waiting.n} asks are waiting for an admin to say yes.`}
+                     detail="Sign in as admin to see who."
+                     onDismiss={() => setWaitingSeen(waiting.latest)}
+                     actions={[{ label: 'sign in', onClick: async () => {
+                       try { if (Auth.ensureLoggedIn) await Auth.ensureLoggedIn(); } catch { /* still not signed in */ }
+                       refresh();
+                     } }]}/>
+      )}
       {replaceAsks.map((rid) => (
         <ToastNotice key={`replace-${rid}`} tone="warn"
                      text="Someone asked to replace this browser’s key."
