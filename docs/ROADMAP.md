@@ -10,25 +10,44 @@ Ideas and votes are welcome on [Discord](https://discord.gg/j3H5XamSxg)
 and in [Discussions](https://github.com/coders-farm-official/domovoi/discussions),
 or as a [feature request](https://github.com/coders-farm-official/domovoi/issues/new/choose).
 
-## Now
+## Now: 1.5.1
 
-Being worked on: the next release. Its changes will be listed as
-"(unreleased)" in the [release notes](RELEASE_NOTES.md) as they reach
-`main`. What the latest release brought is in the README's
+Being worked on: fixes and small follow-ups to the latest release. Their
+changes will be listed as "(unreleased)" in the
+[release notes](RELEASE_NOTES.md) as they reach `main`. What the latest release brought is in the README's
 [Status and roadmap](../README.md#status-and-roadmap).
+
+- **Fixes from testing the latest release** in real houses, rooms and
+  phones.
+- **Asks that wait for an admin reach the admins:** "Someone new" waits
+  until an admin answers, and anyone not signed in as admin sees that
+  someone is waiting.
+
+## 1.6.0
+
+Planned for the next feature release, not started or only begun.
 
 - **Listen along from Home's room cards,** not only from Music.
 - **"Remember to …" offers a reminder,** instead of only remembering it.
-- **Fixes from testing the latest release** in real houses, rooms and
-  phones.
+- **Photos and files shared between friend houses,** sent straight from
+  one house to the other, with the friend link only arranging it.
+- **Live calls from a room to your phone app,** house to app, with
+  voice messages when a live call can't connect.
+- **Routines,** such as "Goodnight" and "Good morning": one phrase that
+  does several things.
+- **Back up the whole house and move it to a new machine.**
+- **"Is my house OK?"** One place, and one question, for the house's
+  health.
+- **Phone backup to the house,** with Photos in the phone apps.
+- **Cooking mode:** recipes step by step by voice, from common recipe
+  formats.
 
-## Next
+## On their own tracks
 
-Planned, not started or only begun.
+Planned apart from the server's releases.
 
 - **The iPhone app in the App Store.** The app works today when
-  installed by hand; a store build is being prepared, on its own track
-  apart from the server's releases.
+  installed by hand; a store build is being prepared.
 - **The Android app on F-Droid,** beside Google Play and the GitHub
   releases. The part that makes it possible is done and shipped: the app's
   release builds are reproducible, so F-Droid can check them and publish
@@ -46,15 +65,6 @@ Wanted, not yet scheduled.
   "write a cover letter" in Chat already works.
 - **The USB stick tried on more real computers,** to take it out of
   preview (so far it has been tried in virtual machines) ([hardware validation](HARDWARE_VALIDATION.md)).
-- **Routines,** such as "Goodnight" and "Good morning": one phrase that
-  does several things.
-- **Back up the whole house and move it to a new machine.**
-- **"Is my house OK?"** One place, and one question, for the house's
-  health.
-- **Phone backup to the house,** with Photos in the phone apps.
-- **Cooking mode:** recipes step by step by voice, from common recipe
-  formats.
-- **Photos and documents shared between friend houses.**
 - **More Linux distributions,** such as Fedora and Arch, if people ask
   for them. Say so in [Discussions](https://github.com/coders-farm-official/domovoi/discussions).
 - **TLS on the household network,** from the
