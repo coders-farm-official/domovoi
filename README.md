@@ -1,6 +1,6 @@
 <p align="center">
   <img src="docs/assets/banner.jpg" width="100%"
-       alt="Domovoi, the home computer system that just works. Keeps it in the house. The amber cat saying &quot;Hello Domo&quot;, with music, movies, files, every room and your phone. Private AI at home, when you want it. Free, open source, no cloud, no subscription. github.com/coders-farm-official/domovoi">
+       alt="Domovoi, the home computer system that just works. Keeps it in the house. Friends only if you say so. The amber cat saying &quot;Hey Domovoi&quot;, with music, friends, files, every room and your phone. Houses talk directly. No company in the middle. Keep your friends. Skip the middleman. Free, open source, no cloud, no subscription. github.com/coders-farm-official/domovoi">
 </p>
 
 <h1 align="center">Domovoi</h1>
