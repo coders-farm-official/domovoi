@@ -296,7 +296,7 @@ fun SettingsScreen(navigate: (Route) -> Unit) {
     BackHandler(enabled = place != SettingsPlace.Index) { at = place.up()?.key ?: "" }
 
     when (place) {
-        SettingsPlace.Index -> SettingsIndex(query, { query = it }, shared, openGroup = { at = SettingsPlace.Group(it).key }) { at = it.key }
+        SettingsPlace.Index -> SettingsIndex(query, { query = it }, shared, navigate, openGroup = { at = SettingsPlace.Group(it).key }) { at = it.key }
         is SettingsPlace.Group -> SettingsGroupList(place.group, shared, onBack = { at = "" }) { at = it.key }
         is SettingsPlace.Section -> Column(Modifier.fillMaxSize()) {
             BackRow(place.section.group.label) { at = SettingsPlace.Group(place.section.group).key }
@@ -374,6 +374,7 @@ private fun SettingsIndex(
     query: String,
     onQuery: (String) -> Unit,
     shared: Boolean,
+    navigate: (Route) -> Unit,
     openGroup: (SettingsGroup) -> Unit,
     open: (SettingsSection) -> Unit,
 ) {
@@ -386,6 +387,9 @@ private fun SettingsIndex(
         item(key = "header") {
             PageHeader("Settings", "Everything Domovoi does, in groups. Search to jump straight to a setting.")
         }
+        // Whose phone this is, and the admin state (the dashboard's sidebar
+        // footer, 1.5.1).
+        item(key = "who") { com.domovoi.app.ui.shell.ThisPhoneWho(navigate) }
         item(key = "search") {
             OutlinedTextField(
                 value = query,
