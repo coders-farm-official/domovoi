@@ -73,6 +73,7 @@ import com.domovoi.app.net.visibleApprovals
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -115,11 +116,12 @@ internal fun startAsk(app: AppContainer, toast: (String) -> Unit, onPersonExists
 }
 
 /**
- * "This is me" as an admin, for a person another device has: the claim
- * route with this phone's admin session (the admin bypass). Only offered
- * where the phone has one ([rememberAdminHere]).
+ * "This is me" (or "not me", [personId] null) as an admin: the claim route
+ * with this phone's admin session (the admin bypass), after any refusal an
+ * admin gets past ([com.domovoi.app.net.claimAdminFixes]). Offered where
+ * the phone has an admin sign-in, or can get one ("Sign in as admin").
  */
-internal suspend fun adminClaimHere(app: AppContainer, personId: Long, deleteChats: Boolean): ClaimOutcome {
+internal suspend fun adminClaimHere(app: AppContainer, personId: Long?, deleteChats: Boolean): ClaimOutcome {
     val server = ServerCredentials.normalize(app.prefs.serverUrl.value)
     val before = app.prefs.deviceOwnerFor(server)
     app.ownerFrames.claimStarted()
@@ -132,7 +134,7 @@ internal suspend fun adminClaimHere(app: AppContainer, personId: Long, deleteCha
                     com.domovoi.app.net.requireSameServer(srv, server)
                     app.api.put(
                         "/api/devices/${encodePathSegment(deviceId)}/person",
-                        buildJsonObject { put("person_id", personId) },
+                        buildJsonObject { if (personId == null) put("person_id", JsonNull) else put("person_id", personId) },
                         headers = claimHeaders(deviceId, app.prefs.claimKeyFor(srv)) + h,
                         onlyTo = srv,
                     )
@@ -183,16 +185,19 @@ internal fun ClaimOfferBlock(offer: ElsewhereOffer, deleteChats: Boolean = false
                     }
                 }) { Text(askDevicesLabel(offer.personName)) }
             }
-            if (admin) {
-                OutlinedButton(enabled = !busy, onClick = {
-                    busy = true
-                    app.scope.launch {
-                        val out = adminClaimHere(app, offer.personId, deleteChats)
-                        busy = false
-                        toast(out.message)
-                        if (out.ok) onDone()
-                    }
-                }) { Text("make it ${offer.personName}’s as admin") }
+            // Signed in as admin here: at once. Not yet, where the phone can
+            // sign in: "Sign in as admin", then the same (core-0204).
+            com.domovoi.app.ui.screens.settings.SignInAsAdminButton(
+                enabled = !busy,
+                label = if (admin) "make it ${offer.personName}’s as admin" else com.domovoi.app.ui.screens.settings.SIGN_IN_AS_ADMIN,
+            ) {
+                busy = true
+                app.scope.launch {
+                    val out = adminClaimHere(app, offer.personId, deleteChats)
+                    busy = false
+                    toast(out.message)
+                    if (out.ok) onDone()
+                }
             }
         }
     }
@@ -395,6 +400,12 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
             ) {
                 if (com.domovoi.app.net.approvalYesShown(q, liveAdmin)) {
                     Button(enabled = busy != q.id, onClick = { if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true) }) { Text("Yes") }
+                } else {
+                    // Only an admin's yes: sign in here, then say it (core-0204).
+                    // Nothing on a phone that can't sign in as admin.
+                    com.domovoi.app.ui.screens.settings.SignInAsAdminButton(enabled = busy != q.id) {
+                        if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true)
+                    }
                 }
                 OutlinedButton(enabled = busy != q.id, onClick = { answer(q, false) }) { Text("No") }
             }

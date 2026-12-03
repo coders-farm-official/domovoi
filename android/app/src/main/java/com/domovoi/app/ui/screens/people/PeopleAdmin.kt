@@ -54,6 +54,9 @@ internal object PeopleAdminWords {
     /** The profile's line, signed out on a household phone. */
     const val EDIT_OR_PHONE = "renaming and forgetting someone are done on the dashboard, or sign in as admin on this phone"
 
+    /** Room mode: admin sign-in is off while the phone is a room. */
+    const val EDIT_ON_DASHBOARD_ONLY = "renaming and forgetting someone are done on the dashboard"
+
     const val RENAME = "rename"
     const val SAVE = "save"
     const val CANCEL = "cancel"
@@ -91,10 +94,12 @@ fun peopleAdminHeld(state: AdminSession.State, shared: Boolean): Boolean =
     !shared && state !is AdminSession.State.SignedOut
 
 /** The profile's line about renaming and forgetting: none with admin held
- *  (the buttons are there), the old one on a shared screen. */
-fun peopleEditLine(state: AdminSession.State, shared: Boolean): String? = when {
+ *  (the buttons are there), the old one on a shared screen, and in room
+ *  mode (admin sign-in is off there) the dashboard alone. */
+fun peopleEditLine(state: AdminSession.State, shared: Boolean, roomMode: Boolean = false): String? = when {
     peopleAdminHeld(state, shared) -> null
     shared -> PEOPLE_EDIT_ON_DASHBOARD
+    roomMode -> PeopleAdminWords.EDIT_ON_DASHBOARD_ONLY
     else -> PeopleAdminWords.EDIT_OR_PHONE
 }
 
