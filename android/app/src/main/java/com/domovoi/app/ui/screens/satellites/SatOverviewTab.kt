@@ -74,19 +74,23 @@ import kotlin.math.roundToInt
  *  dashboard. [sats] is kept for the callers' signature. */
 @Composable
 fun SatOverviewTab(s: Satellite, sats: List<Satellite>, onRefresh: () -> Unit = {}, roomName: String? = null) {
+    // When the room was last heard from, never the MPD row's connect time
+    // alone (RoomLastSeen.kt; web satellites.jsx "last heard from").
+    val server by LocalApp.current.prefs.serverUrl.collectAsState()
+    val heard = satLastSeenIso(s, RoomsSeenOnline.at(server, s.room_id))
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 14.dp)) {
-                SectionLabel("last connected")
+                SectionLabel("last heard from")
                 Text(
-                    if (s.online) "active now" else relTime(s.last_connected_at),
+                    if (s.online) "active now" else heard?.let(::relTime) ?: "never",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = Domovoi.colors.fg,
                     modifier = Modifier.padding(top = 2.dp),
                 )
                 Text(
-                    s.last_connected_at?.replace('T', ' ')?.take(16)?.plus(" UTC") ?: "—",
+                    heard?.replace('T', ' ')?.take(16)?.plus(" UTC") ?: "—",
                     style = MaterialTheme.typography.labelSmall,
                     color = Domovoi.colors.fgMuted,
                 )
