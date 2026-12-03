@@ -135,11 +135,15 @@ class ChatPrivacyTest {
             adminBanner("Sam's tablet"),
         )
         assertTrue(adminBanner(null).startsWith("You're reading another device's private chat"))
-        val plain = listOf(thread("""{"id":1,"shared":true,"mine":true}"""))
-        assertFalse(offersAdminScope(plain, showingAll = false))
-        assertTrue(offersAdminScope(listOf(thread("""{"id":1,"owner_name":"Pixel 8"}""")), showingAll = false))
-        assertTrue(offersAdminScope(listOf(thread("""{"id":1,"admin_view":true}""")), showingAll = false))
-        assertTrue("once showing all, the way back stays", offersAdminScope(emptyList(), showingAll = true))
+        // CH-08: the filter is the signed-in admin's, as on the dashboard;
+        // "All chats" left on after signing out reads this phone's chats.
+        assertFalse(offersAdminScope(adminSignedIn = false))
+        assertTrue(offersAdminScope(adminSignedIn = true))
+        assertTrue(chatListAll(adminSignedIn = true, wantAll = true))
+        assertFalse(chatListAll(adminSignedIn = true, wantAll = false))
+        assertFalse(chatListAll(adminSignedIn = false, wantAll = true))
+        assertEquals("/api/chat/threads?q=soup&scope=all", threadSearchPath("soup", all = true))
+        assertEquals("/api/chat/threads?q=soup", threadSearchPath("soup", all = false))
         assertEquals("/api/chat/threads", threadListPath(archived = false, all = false))
         assertEquals("/api/chat/threads?archived=true", threadListPath(archived = true, all = false))
         assertEquals("/api/chat/threads?scope=all", threadListPath(archived = false, all = true))

@@ -175,7 +175,13 @@ internal fun roomQueueSubline(item: QueueItem): String = buildString {
  * live inside one of them.
  */
 @Composable
-internal fun rememberRoomQueue(rooms: List<String>, playingRoom: String?): RoomQueueModel {
+internal fun rememberRoomQueue(
+    rooms: List<String>,
+    playingRoom: String?,
+    /** Rooms with no device connected: their entries get no "play now"
+     *  (MUS-17/21), though their queue can still be read and edited. */
+    offline: Set<String> = emptySet(),
+): RoomQueueModel {
     val app = LocalApp.current
     val toast = LocalToast.current
     // The app's scope: this model leaves composition with its tab, and an
@@ -262,7 +268,7 @@ internal fun rememberRoomQueue(rooms: List<String>, playingRoom: String?): RoomQ
         remove = { item -> edit("remove", { rq.remove(it, listOf(item.songId)) }) { "removed \"${item.title ?: "track"}\"" } },
         move = { item, to -> edit("move", { rq.move(it, item.songId, roomMoveTarget(items, to)) }) },
         clear = { edit("clear", { rq.clear(it) }) { "cleared ${sel.room}'s queue" } },
-        playNow = if (!controls.playNow) null else { item ->
+        playNow = if (!controls.playNow || room in offline) null else { item ->
             edit("play", { rq.play(it, item.songId) }) { "playing \"${item.title ?: "track"}\" in ${sel.room}" }
         },
         items = items,

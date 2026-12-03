@@ -191,7 +191,8 @@ class IdentityDeltaTest {
         assertTrue("item 16: the claim waits for a registration", reg.contains("): DeviceOwner? = registering.withLock {"))
         assertTrue(reg.substringAfter("suspend fun renameDevice(").substringBefore("\n}\n").contains("onlyTo = server"))
         val place = src("ui/screens/chat/ServerChatPlace.kt")
-        assertTrue(place.contains("app.api.delete(\"/api/chat/threads/\${row.id}\", onlyTo = server)"))
+        // As an admin while signed in (CH-08, ChatAsAdmin.kt), still only to that server.
+        assertTrue(place.contains("chatCall(app, \"DELETE\", \"/api/chat/threads/\${row.id}\", onlyTo = server)"))
         assertEquals(2, Regex("""\}, onlyTo = server\)""").findAll(place).count())
         val panel = src("ui/screens/settings/ConnectionPanel.kt")
         assertTrue("the parting DELETE goes to the server it was pressed for",

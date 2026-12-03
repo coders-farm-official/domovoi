@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.net.AdminSession
 import com.domovoi.app.net.ApiState
 import com.domovoi.app.net.decode
 import com.domovoi.app.net.failureText
@@ -37,9 +38,11 @@ internal fun ThreadRow.toChatRow(): ChatRow = ChatRow(
 )
 
 /** The search route for [query]: `GET /api/chat/threads?q=` (archived
- *  threads included). */
-internal fun threadSearchPath(query: String): String =
-    "/api/chat/threads?q=" + URLEncoder.encode(query.trim().take(SEARCH_MAX_CHARS), "UTF-8").replace("+", "%20")
+ *  threads included), and an admin's "All chats in the house" (`scope=all`)
+ *  as the dashboard's chatRailPath adds it. */
+internal fun threadSearchPath(query: String, all: Boolean = false): String =
+    "/api/chat/threads?q=" + URLEncoder.encode(query.trim().take(SEARCH_MAX_CHARS), "UTF-8").replace("+", "%20") +
+        (if (all) "&scope=all" else "")
 
 /** The longest search the server takes. */
 internal const val SEARCH_MAX_CHARS = 200
@@ -74,18 +77,24 @@ internal fun rememberServerChatPlace(): ChatPlace {
     // Read again when this phone's device key comes or goes: a list read
     // without one shows the shared chats only (1.5.0).
     val keysTick by app.prefs.deviceKeysChanged.collectAsState()
-    // An admin's "All chats in the house" (`scope=all`).
-    var all by rememberSaveable { mutableStateOf(false) }
+    // An admin's "All chats in the house" (`scope=all`). The list, its
+    // search, and every read and change of a chat go with this phone's
+    // admin session while it holds one (ChatAsAdmin.kt, CH-08); signing in
+    // or out reads the list again.
+    val adminState by app.admin.state.collectAsState()
+    val asAdmin = adminState is AdminSession.State.SignedIn
+    var wantAll by rememberSaveable { mutableStateOf(false) }
+    val all = chatListAll(asAdmin, wantAll)
     // Who the list is read as (R7-APP-1): whose phone the server says this
     // is, the household token, and whether it called this a shared screen.
     // Any change reads the list again, and the old one is never shown for
     // the new answer (rememberApi; net/PersonScope.kt clears it at once).
     val asWho = rememberChatReader()
-    val threads = rememberApi("chat-threads", keysTick, all, asWho, eventTypes = setOf("chat.changed")) {
-        it.api.get(threadListPath(archived = false, all = all)).decode<ThreadList>().threads
+    val threads = rememberApi("chat-threads", keysTick, all, asAdmin, asWho, eventTypes = setOf("chat.changed")) {
+        chatCall(it, "GET", threadListPath(archived = false, all = all)).decode<ThreadList>().threads
     }
-    val archived = rememberApi("chat-threads-archived", keysTick, all, asWho, eventTypes = setOf("chat.changed")) {
-        it.api.get(threadListPath(archived = true, all = all)).decode<ThreadList>().threads
+    val archived = rememberApi("chat-threads-archived", keysTick, all, asAdmin, asWho, eventTypes = setOf("chat.changed")) {
+        chatCall(it, "GET", threadListPath(archived = true, all = all)).decode<ThreadList>().threads
     }
     // Whether the server's chat model is installed: the first default place.
     val models = rememberApi("chat-models") {
@@ -94,7 +103,7 @@ internal fun rememberServerChatPlace(): ChatPlace {
     // The server these rows were read from: a delete, rename or archive goes
     // there only (never to a server the app moved to meanwhile).
     val listServer by app.prefs.serverUrl.collectAsState()
-    return ServerChatPlace(app, toast, listServer, threads, archived, serverHasChatModel(models.data), all) { all = it }
+    return ServerChatPlace(app, toast, listServer, threads, archived, serverHasChatModel(models.data), all, asAdmin) { wantAll = it }
 }
 
 /** Who the active server's chat list is read as, as one value that
@@ -131,6 +140,7 @@ private class ServerChatPlace(
     private val archivedThreads: ApiState<List<ThreadRow>>,
     override val ready: Boolean?,
     override val allChats: Boolean,
+    private val asAdmin: Boolean,
     private val setAll: (Boolean) -> Unit,
 ) : ChatPlace {
     override val kind = ChatPlaceKind.Server
@@ -154,13 +164,13 @@ private class ServerChatPlace(
     // admins'); a shared one's is the household's.
     override fun deleteText(row: ChatRow): String = deleteChatText(row.title, row.shared)
 
-    override val offersScope: Boolean = offersAdminScope(rows, allChats)
+    override val offersScope: Boolean = offersAdminScope(asAdmin)
 
     override fun showAllChats(all: Boolean) = setAll(all)
 
     override fun delete(row: ChatRow) {
         app.scope.launch {
-            runCatching { app.api.delete("/api/chat/threads/${row.id}", onlyTo = server) }
+            runCatching { chatCall(app, "DELETE", "/api/chat/threads/${row.id}", onlyTo = server) }
                 .onFailure { toast(failureText("delete", it)) }
             refresh()
         }
@@ -170,7 +180,7 @@ private class ServerChatPlace(
         val name = title.trim()
         if (name.isEmpty()) return
         app.scope.launch {
-            runCatching { app.api.patch("/api/chat/threads/${row.id}", buildJsonObject { put("title", name) }, onlyTo = server) }
+            runCatching { chatCall(app, "PATCH", "/api/chat/threads/${row.id}", buildJsonObject { put("title", name) }, onlyTo = server) }
                 .onFailure { toast(failureText("rename", it)) }
             refresh()
         }
@@ -178,7 +188,7 @@ private class ServerChatPlace(
 
     override fun setArchived(row: ChatRow, archived: Boolean) {
         app.scope.launch {
-            runCatching { app.api.patch("/api/chat/threads/${row.id}", buildJsonObject { put("archived", archived) }, onlyTo = server) }
+            runCatching { chatCall(app, "PATCH", "/api/chat/threads/${row.id}", buildJsonObject { put("archived", archived) }, onlyTo = server) }
                 .onSuccess { toast(if (archived) "archived" else "moved back to chats") }
                 .onFailure { toast(failureText(if (archived) "archive" else "move back", it)) }
             refresh()
@@ -188,10 +198,10 @@ private class ServerChatPlace(
     // A failure is thrown: the list says it couldn't search, not "no chats
     // match".
     override suspend fun search(query: String): List<ChatRow> =
-        app.api.get(threadSearchPath(query)).decode<ThreadList>().threads.map { it.toChatRow() }
+        chatCall(app, "GET", threadSearchPath(query, allChats)).decode<ThreadList>().threads.map { it.toChatRow() }
 
     override suspend fun shareText(row: ChatRow): String? = runCatching {
-        val messages = app.api.get("/api/chat/threads/${row.id}/messages").decode<MessageList>().messages
+        val messages = chatCall(app, "GET", "/api/chat/threads/${row.id}/messages").decode<MessageList>().messages
         serverChatText(row.title, messages)
     }.getOrNull()
 

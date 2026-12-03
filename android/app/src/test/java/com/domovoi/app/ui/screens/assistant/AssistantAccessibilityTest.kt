@@ -147,7 +147,8 @@ class AssistantAccessibilityTest {
         assertTrue("exit is reachable from a screen reader's actions", display.contains("CustomAccessibilityAction(EXIT_ACTION)"))
         assertTrue("the big buttons are buttons", display.contains(".clickable(role = Role.Button, onClick = onClick)"))
         val setup = source("roommode/RoomSetupActivity.kt")
-        assertEquals("every step's title and the explainer's points", 5, Regex("""semantics \{ heading\(\) \}""").findAll(setup).count())
+        // Six: the kept room's offer has its title too (RM-06).
+        assertEquals("every step's title and the explainer's points", 6, Regex("""semantics \{ heading\(\) \}""").findAll(setup).count())
         assertTrue(setup.contains("contentDescription = \"camera: point it at the room code on the dashboard\""))
     }
 

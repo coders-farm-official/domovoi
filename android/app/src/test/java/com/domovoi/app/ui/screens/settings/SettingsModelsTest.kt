@@ -127,6 +127,21 @@ class SettingsModelsTest {
         assertEquals(emptyList<SettingsSection>(), searchSettings("  "))
     }
 
+    // NAV-04: what a section holds is found by its own words, not only by
+    // the section's name ("quiet" found nothing; quiet hours are a room's).
+    @Test fun searchFindsWhatASectionHolds() {
+        assertEquals(SettingsSection.Rooms, searchSettings("quiet").first())
+        assertEquals(SettingsSection.Rooms, searchSettings("quiet hours").first())
+        assertEquals(SettingsSection.Rooms, searchSettings("do not disturb").first())
+        assertEquals(SettingsSection.Rooms, searchSettings("intercom").first())
+        assertEquals(SettingsSection.People, searchSettings("memories").first())
+        assertEquals(SettingsSection.PhonesAndBrowsers, searchSettings("shared screen").first())
+        assertEquals(SettingsSection.Voices, searchSettings("pronunciation").first())
+        assertEquals(SettingsSection.About, searchSettings("license").first())
+        // Still first by its own name.
+        assertEquals(SettingsSection.WakeWords, searchSettings("wake").first())
+    }
+
     @Test fun dashboardSettingsUrl_deepLinksToTheConnectedServersSettingsPage() {
         assertEquals("http://192.168.1.10:6369/#settings", dashboardSettingsUrl("http://192.168.1.10:6369"))
         // A trailing slash or stray whitespace from the Connection field is tolerated.

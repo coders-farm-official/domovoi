@@ -148,7 +148,10 @@ fun StationsScreen() {
         if (!roomPlayPossible) emptyList()
         else castRooms(it.api.get("/api/music/now-playing").decode<List<NowPlayingRoom>>())
     }
-    val rooms = roomsState.data.orEmpty()
+    // Not a room with no device connected (MUS-17/21, as Music).
+    val rooms = com.domovoi.app.ui.screens.music.playableRooms(
+        roomsState.data.orEmpty(), com.domovoi.app.ui.screens.music.rememberOfflineRooms(),
+    )
     val canRoomPlay = offersRoomPlay(caps, paired, RoomPlayRoute.missingOn(server), rooms)
     var roomPick by remember { mutableStateOf<Station?>(null) }
     val onPlayInRoom: ((Station) -> Unit)? = if (canRoomPlay) ({ roomPick = it }) else null

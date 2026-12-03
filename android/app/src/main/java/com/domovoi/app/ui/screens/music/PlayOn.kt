@@ -81,7 +81,39 @@ internal fun rememberCastRooms(): List<String> {
         it.api.get("/api/music/now-playing").decode<List<NowPlayingRoom>>()
     }
     // A failed read is no rooms, not the last list: the house isn't there.
-    return if (np.error != null) emptyList() else castRooms(np.data.orEmpty())
+    // A room with no device connected is no place to send the queue.
+    val offline = rememberOfflineRooms()
+    return if (np.error != null) emptyList() else playableRooms(castRooms(np.data.orEmpty()), offline)
+}
+
+/**
+ * The rooms no device is connected in (MUS-17/21, 1.6.0): rooms
+ * `GET /api/rooms` lists with none of their devices connected. Music offered
+ * Play in a room while every room was offline, and the song went to a
+ * speaker nobody hears. A room is left out only on the server's word: while
+ * that read hasn't answered, or failed (an older server has no
+ * `/api/rooms`), none is.
+ */
+internal fun offlineRooms(doc: com.domovoi.app.ui.screens.satellites.RoomsDoc?): Set<String> =
+    doc?.rooms.orEmpty().filter { r -> r.room_id.isNotBlank() && r.satellites.none { it.connected } }
+        .map { it.room_id }.toSet()
+
+/** The rooms a Play may go to: [rooms] without the ones [offline] names. */
+internal fun playableRooms(rooms: List<String>, offline: Set<String>): List<String> = rooms.filter { it !in offline }
+
+/** Said where a room Play would be, when rooms exist but none is online. */
+internal const val NO_ROOM_ONLINE = "no rooms online: a room's device has to be connected to play there"
+
+/** [offlineRooms], read and kept fresh as the rooms come and go. */
+@Composable
+internal fun rememberOfflineRooms(): Set<String> {
+    val app = LocalApp.current
+    val token by app.prefs.deviceToken.collectAsState()
+    val doc = rememberApi("offline-rooms", token, eventTypes = com.domovoi.app.ui.screens.satellites.ROOM_HEALTH_EVENTS) {
+        if (token.isNullOrBlank()) null
+        else it.api.get("/api/rooms").decode<com.domovoi.app.ui.screens.satellites.RoomsDoc>()
+    }
+    return if (doc.error != null) emptySet() else offlineRooms(doc.data)
 }
 
 /**
