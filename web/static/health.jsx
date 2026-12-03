@@ -365,7 +365,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
               fix: '#settings/rooms', fixLabel: 'rooms' },
             (xs) => xs.filter((s) => s.status === 'offline'),
             (off) => (off.length === 1
-              ? { tone: 'warn', at: off[0].last_connected_at,
+              ? { tone: 'warn', at: off[0].last_seen_at || off[0].last_connected_at,
                   text: off[0].battery && off[0].battery.probably_out
                     ? `${off[0].room_id} is offline · probably out of battery`
                     : `${off[0].room_id} is offline · it can't hear anyone right now` }

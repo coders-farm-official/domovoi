@@ -87,7 +87,7 @@ class Prefs(
     ) { Log.w(TAG, it.replace("token", "away key")) },
 ) : IdentityGate.PinStore, DeveloperOptions.Store, TokenHealth.RejectedBook, ClaimBook,
     com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook,
-    com.domovoi.app.away.AwayKeyBook {
+    com.domovoi.app.away.AwayKeyBook, com.domovoi.app.net.ClaimWaitingBook, com.domovoi.app.net.AdminPhoneMarks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Who hears that a server was forgotten ([onServerForgotten]). */
@@ -162,6 +162,14 @@ class Prefs(
      *  Kept on the phone; the card shows again after 7 days, or when the
      *  phone stops being someone's (net/ClaimApproval.kt). */
     private val kWhoSnooze = stringPreferencesKey("who_snooze")
+    /** Claim approval, 1.5.1 (net/ClaimWaiting.kt), per server: the
+     *  `latest_at` the "someone is waiting for an admin" notification was
+     *  last posted for (never twice for one, across restarts), the one its
+     *  in-app hint was dismissed at, and the servers this phone signed in
+     *  as admin at and hasn't signed out of. Times and addresses only. */
+    private val kClaimNotified = stringPreferencesKey("claim_waiting_notified")
+    private val kClaimDismissed = stringPreferencesKey("claim_waiting_dismissed")
+    private val kAdminPhones = stringPreferencesKey("admin_phone_servers")
 
     private val _serverUrl = MutableStateFlow("")
     val serverUrl: StateFlow<String> = _serverUrl
@@ -268,6 +276,16 @@ class Prefs(
     /** "Not now" on the who's-using card, per server (epoch ms). */
     private val _whoSnooze = MutableStateFlow<Map<String, String>>(emptyMap())
     val whoSnooze: StateFlow<Map<String, String>> = _whoSnooze
+
+    private val _claimNotified = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _claimDismissed = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** The hint's "dismiss", per server (the `latest_at` it was said to). */
+    val claimDismissed: StateFlow<Map<String, String>> = _claimDismissed
+    private val _adminPhones = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Servers this phone signed in as admin at and hasn't signed out of. */
+    val adminPhones: StateFlow<Set<String>> = _adminPhones
 
     /** Device ids by server, where one differs from [baseDeviceId]. */
     @Volatile
@@ -443,6 +461,9 @@ class Prefs(
             _awayOffered.value = ServerCredentials.decodeTrusted(p[kAwayOffered])
             _reconnectNeeded.value = ServerCredentials.decodeTrusted(p[kReconnectNeeded])
             _whoSnooze.value = ServerCredentials.decodeOwners(p[kWhoSnooze])
+            _claimNotified.value = ServerCredentials.decodeOwners(p[kClaimNotified])
+            _claimDismissed.value = ServerCredentials.decodeOwners(p[kClaimDismissed])
+            _adminPhones.value = ServerCredentials.decodeTrusted(p[kAdminPhones])
             deviceIds = ServerCredentials.decodeOwners(p[kDeviceIds])
             var picks = ServerCredentials.decodeOwners(p[kListenerPicks])
             val legacyPick = p[kListener]
@@ -772,6 +793,10 @@ class Prefs(
         forgetAway(url)
         setAwayOffered(url, false)
         setReconnectNeeded(url, false)
+        // Claim approval's notes about the house (1.5.1).
+        setClaimNotifiedAt(url, null)
+        setClaimHintDismissedAt(url, null)
+        markAdminPhone(url, false)
         // What lives outside Prefs (the listening-history outbox: R7-APP-6).
         val clean = ServerCredentials.normalize(url)
         if (clean.isNotBlank()) serverForgotten.forEach { hook -> runCatching { hook(clean) } }
@@ -1172,6 +1197,51 @@ class Prefs(
         if (next == _whoSnooze.value) return
         _whoSnooze.value = next
         scope.launch { context.dataStore.edit { it[kWhoSnooze] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    // ── Someone waiting for an admin (net.ClaimWaitingBook, 1.5.1) ─────
+
+    override fun claimNotifiedAt(server: String): String? = _claimNotified.value[ServerCredentials.normalize(server)]
+
+    override fun setClaimNotifiedAt(server: String, latestAt: String?) {
+        val next = ServerCredentials.withOwner(_claimNotified.value, server, latestAt)
+        if (next == _claimNotified.value) return
+        _claimNotified.value = next
+        scope.launch { context.dataStore.edit { it[kClaimNotified] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    override fun claimHintDismissedAt(server: String): String? = _claimDismissed.value[ServerCredentials.normalize(server)]
+
+    override fun setClaimHintDismissedAt(server: String, latestAt: String?) {
+        val next = ServerCredentials.withOwner(_claimDismissed.value, server, latestAt)
+        if (next == _claimDismissed.value) return
+        _claimDismissed.value = next
+        scope.launch { context.dataStore.edit { it[kClaimDismissed] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    // ── Admin phones (net.AdminPhoneMarks, 1.5.1) ──────────────────────
+
+    /** Whether this phone signed in as admin at [server] and hasn't signed out. */
+    fun adminPhoneAt(server: String): Boolean = ServerCredentials.normalize(server) in _adminPhones.value
+
+    /** Whether today's grant held here is [server]'s (expired or not: it
+     *  was taken after a sign-in there that no sign-out ended). */
+    fun grantHeldFor(server: String): Boolean =
+        readGrant()?.let { ServerCredentials.normalize(it.server) == ServerCredentials.normalize(server) } == true
+
+    override fun markAdminPhone(server: String, on: Boolean) {
+        val key = ServerCredentials.normalize(server)
+        if (key.isBlank()) return
+        val next = if (on) _adminPhones.value + key else _adminPhones.value - key
+        if (next == _adminPhones.value) return
+        _adminPhones.value = next
+        scope.launch { context.dataStore.edit { it[kAdminPhones] = ServerCredentials.encodeTrusted(next) } }
+    }
+
+    override fun clearAdminPhones() {
+        if (_adminPhones.value.isEmpty()) return
+        _adminPhones.value = emptySet()
+        scope.launch { context.dataStore.edit { it[kAdminPhones] = ServerCredentials.encodeTrusted(emptySet()) } }
     }
 
     @Synchronized

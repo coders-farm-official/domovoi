@@ -191,6 +191,9 @@ suspend fun registerDevice(app: AppContainer): DeviceRow? = runCatching {
     // The server answered: a good moment to send the songs waiting in the
     // listening-history outbox (listens/ListenLog.kt).
     app.listens.flushSoon()
+    // And to take up this phone's own ask the house still holds (a "Someone
+    // new" one waits days; 1.5.1), collecting a yes that came meanwhile.
+    app.resumeOwnAsk(app.prefs.serverUrl.value)
     row
 }.getOrNull()
 

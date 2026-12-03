@@ -95,6 +95,16 @@ struct ClaimNoticesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(claims.cards) { row in card(row) }
+            // 1.5.1: someone waits for an admin, and nobody is signed in as
+            // admin here: how many, never who.
+            if let waiting = claims.waitingHint {
+                notice(text: ClaimStrings.waitingLine(waiting.count), detail: ClaimStrings.signInToSeeWho, tone: nil) {
+                    Button(ClaimStrings.signInLower) { Task { await claims.signInAsAdmin() } }
+                        .buttonStyle(BrandFillButtonStyle())
+                    Button(ClaimStrings.dismiss) { claims.dismissWaiting() }
+                        .buttonStyle(.bordered)
+                }
+            }
             if let note = claims.answerNote {
                 notice(text: note, detail: nil, tone: Color.warnInk) {
                     Button(ClaimStrings.ok) { claims.dismissAnswerNote() }.buttonStyle(.bordered)
@@ -159,7 +169,7 @@ struct ClaimNoticesView: View {
     }
 
     private var hasAny: Bool {
-        !claims.cards.isEmpty || claims.answerNote != nil || !claims.replaceAsks.isEmpty
+        !claims.cards.isEmpty || claims.waitingHint != nil || claims.answerNote != nil || !claims.replaceAsks.isEmpty
             || claims.keyPending != nil || claims.ask?.kind == .deviceKey
     }
 
@@ -173,7 +183,8 @@ struct ClaimNoticesView: View {
             : row.asksForCode ? ClaimStrings.typeTheCodeToSayYes
             : row.matchCode.map(ClaimStrings.shouldShowCode)
         let busy = claims.answering == row.id
-        return notice(text: ClaimStrings.approverCard(row, personName: claims.approverName), detail: detail, tone: nil) {
+        return notice(text: ClaimStrings.approverCard(row, personName: row.personName ?? claims.approverName),
+                      detail: detail, tone: nil) {
             if yesOffered {
                 Button(row.kind == "new_person" ? ClaimStrings.yesAddThem : ClaimStrings.yes) {
                     if row.asksForCode {
@@ -216,6 +227,57 @@ struct ClaimNoticesView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Settings, under its title (1.5.1, the web's SidebarFooter): whose this
+/// phone is and the admin state under it; "Shared screen" for a shared one;
+/// for a phone that is nobody's, today's words and "who’s using this?".
+struct WhoseDeviceView: View {
+
+    let model: ShellModel
+
+    var body: some View {
+        let lines = model.whoseDevice
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                PersonAvatarBubble(name: lines.title, size: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: lines.title)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let admin = lines.admin { adminLine(admin) }
+                    if lines.offersWhoIsUsing {
+                        Button(ClaimStrings.whoIsUsingThis) { model.whoIsUsingThis() }
+                            .font(.footnote)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func adminLine(_ admin: WhoseAdmin) -> some View {
+        switch admin {
+        case .notSignedIn(offersSignIn: true):
+            HStack(spacing: 0) {
+                Text(ClaimStrings.notSignedInAsAdmin + ClaimStrings.dotSeparator)
+                    .foregroundStyle(Color.fgMuted)
+                Button(ClaimStrings.signInLower) { Task { await model.claims.signInAsAdmin() } }
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .font(.footnote)
+        default:
+            Text(ClaimStrings.adminLine(admin))
+                .font(.footnote)
+                .foregroundStyle(Color.fgMuted)
+        }
     }
 }
 

@@ -108,6 +108,9 @@ public final class AdminSession: Sendable {
         var live: Live?
         var state: State = .signedOut
         var onChange: (@Sendable (State) -> Void)?
+        /// Told the server a sign-out was for (1.5.1: an admin phone stops
+        /// being one when it signs out, not when the hour lapses).
+        var onSignOut: (@Sendable (String) -> Void)?
         /// Whose the phone is changed since the last sign-in (core-0189):
         /// the house revoked every session bound to this phone, so an admin
         /// refusal now is "signed out", never an error to show.
@@ -172,6 +175,13 @@ public final class AdminSession: Sendable {
     /// one wins — the screen that draws it.
     public func onChange(_ sink: @Sendable @escaping (State) -> Void) {
         inner.withLock { $0.onChange = sink }
+    }
+
+    /// Call `sink` with the server (normalized) each time this phone signs
+    /// out of admin (``signOut()``, an owner change's included), outside the
+    /// lock. One sink, last one wins.
+    public func onSignOut(_ sink: @Sendable @escaping (String) -> Void) {
+        inner.withLock { $0.onSignOut = sink }
     }
 
     /// True while this phone holds an admin session for the active server.
@@ -506,11 +516,13 @@ public final class AdminSession: Sendable {
     /// screen that goes away mid-sign-out (its task cancelled) still ends the
     /// session at the server rather than cancelling the request.
     public func signOut() async {
-        let l: Live? = update { inner in
+        let active = activeServer()
+        let (l, said): (Live?, (@Sendable (String) -> Void)?) = update { inner in
             let was = inner.live
             inner.live = nil
-            return was
+            return (was, inner.onSignOut)
         }
+        said?(l?.server ?? active)
         dropGrant()
         guard let l else { return }
         if lock.roomModeActive { return }

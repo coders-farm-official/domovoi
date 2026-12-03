@@ -33,6 +33,7 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.net.AdminSession
+import com.domovoi.app.net.ADMIN_WAITING_DETAIL
 import com.domovoi.app.net.AnswerOutcome
 import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.ApprovalRequest
@@ -43,6 +44,9 @@ import com.domovoi.app.net.ElsewhereOffer
 import com.domovoi.app.net.KEY_REPLACE_DETAIL
 import com.domovoi.app.net.KEY_REPLACE_TITLE
 import com.domovoi.app.net.KeyPending
+import com.domovoi.app.net.adminApprovalRequests
+import com.domovoi.app.net.adminWaitingHintShown
+import com.domovoi.app.net.adminWaitingText
 import com.domovoi.app.net.answerBody
 import com.domovoi.app.net.answerOutcome
 import com.domovoi.app.net.approvalCardText
@@ -60,6 +64,7 @@ import com.domovoi.app.net.howLinked
 import com.domovoi.app.net.keyPendingAskLabel
 import com.domovoi.app.net.keyPendingDetail
 import com.domovoi.app.net.keyPendingTitle
+import com.domovoi.app.net.mergeApprovals
 import com.domovoi.app.net.offerText
 import com.domovoi.app.net.personDevices
 import com.domovoi.app.net.rememberApi
@@ -265,6 +270,11 @@ internal fun KeyPendingNotice(pending: KeyPending) {
  * at start and on every `claim_request` frame for that person; "Yes" /
  * "No", and a key replacement's code typed. Also "someone asked to
  * replace this phone's key", where this phone holds it.
+ *
+ * 1.5.1: signed in as admin here, every waiting request too
+ * (`GET /api/admin/claim-requests`, answered with the admin session), and,
+ * when not, "Someone is waiting for an admin to say yes" with "sign in"
+ * while some wait (alerts/ClaimWaitingAlerts.kt; no name, code or device).
  */
 @Composable
 fun ClaimApprovalHost(modifier: Modifier = Modifier) {
@@ -300,6 +310,39 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
     val liveAdmin = (adminState as? AdminSession.State.SignedIn)?.server
         ?.let { ServerCredentials.normalize(it) == ServerCredentials.normalize(server) } == true
 
+    // Every waiting request, for a phone signed in as admin here (1.5.1:
+    // where the "someone is waiting" notification leads), re-read on every
+    // `claim_request` frame for anyone.
+    var adminReads by remember { mutableStateOf(0) }
+    val adminRequests = rememberApi(liveAdmin && !shared, adminReads, server) { a ->
+        if (!liveAdmin || shared) return@rememberApi emptyList<ApprovalRequest>()
+        try {
+            a.admin.call { h, srv ->
+                adminApprovalRequests(
+                    a.api.raw("GET", "/api/admin/claim-requests", headers = h, onlyTo = srv)
+                        .let { if (it.isBlank()) null else com.domovoi.app.net.DomovoiJson.parseToJsonElement(it) },
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The sign-in lapsed, or the house is out of reach: no admin cards.
+            emptyList()
+        }
+    }
+    LaunchedEffect(liveAdmin, server) {
+        if (liveAdmin) {
+            app.claimRequestEvents.collect { ev ->
+                if (com.domovoi.app.net.sameServer(server, app.prefs.serverUrl.value)) adminReads++
+            }
+        }
+    }
+    // Not signed in as admin: how many wait for one, never who.
+    val waitingState by app.claimWaiting.state.collectAsState()
+    val dismissedAt by app.prefs.claimDismissed.collectAsState()
+    val waiting = waitingState?.takeIf { it.server == ServerCredentials.normalize(server) }?.waiting
+    val hint = adminWaitingHintShown(waiting, liveAdmin, shared, dismissedAt[ServerCredentials.normalize(server)])
+
     fun answer(q: ApprovalRequest, yes: Boolean, code: String? = null) {
         busy = q.id
         app.scope.launch {
@@ -308,6 +351,11 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
                 if (yes && com.domovoi.app.net.answerNeedsAdmin(q)) {
                     app.admin.call { h, srv ->
                         app.api.post("/api/claim-requests/${q.id}/answer", answerBody(true, code), headers = idHeader + h, onlyTo = srv)
+                    }
+                } else if (q.viaAdmin) {
+                    // From the admin list: the admin answers, yes or no.
+                    app.admin.call { h, srv ->
+                        app.api.post("/api/claim-requests/${q.id}/answer", answerBody(yes, code), headers = idHeader + h, onlyTo = srv)
                     }
                 } else {
                     app.api.post("/api/claim-requests/${q.id}/answer", answerBody(yes, code), headers = idHeader, onlyTo = server)
@@ -328,23 +376,35 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
                 is AnswerOutcome.Refused -> toast(out.text)
             }
             reads++
+            adminReads++
+            app.claimWaiting.refresh()
         }
     }
 
-    val cards = if (person == null) emptyList() else {
-        visibleApprovals(requests.data.orEmpty(), app.prefs.deviceId, gone, System.currentTimeMillis())
-    }
-    if (cards.isEmpty() && replaceAsks.isEmpty()) return
+    val mine = if (person == null) emptyList() else requests.data.orEmpty()
+    val cards = visibleApprovals(
+        mergeApprovals(mine, if (liveAdmin && !shared) adminRequests.data.orEmpty() else emptyList()),
+        app.prefs.deviceId, gone, System.currentTimeMillis(),
+    )
+    if (cards.isEmpty() && replaceAsks.isEmpty() && !hint) return
     Column(modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         cards.forEach { q ->
             NoticeCard(
-                text = approvalCardText(q, person?.name.orEmpty()),
+                text = approvalCardText(q, q.personName.ifBlank { person?.name.orEmpty() }),
                 detail = approvalDetail(q, liveAdmin),
             ) {
                 if (com.domovoi.app.net.approvalYesShown(q, liveAdmin)) {
                     Button(enabled = busy != q.id, onClick = { if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true) }) { Text("Yes") }
                 }
                 OutlinedButton(enabled = busy != q.id, onClick = { answer(q, false) }) { Text("No") }
+            }
+        }
+        if (hint && waiting != null) {
+            NoticeCard(text = adminWaitingText(waiting.count), detail = ADMIN_WAITING_DETAIL) {
+                Button(onClick = { app.pendingRoute.value = com.domovoi.app.alerts.CLAIM_APPROVALS_ROUTE }) { Text("sign in") }
+                TextButton(onClick = { app.claimWaiting.engine.dismissHint() }) {
+                    Text("dismiss", color = Domovoi.colors.fgMuted)
+                }
             }
         }
         replaceAsks.forEach { rid ->

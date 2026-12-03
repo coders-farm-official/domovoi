@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
     // a spell in the background.
     override fun onStart() {
         super.onStart()
+        (application as DomovoiApplication).container.onScreen = true
         Diagnostics.watchdog.start()
         (application as DomovoiApplication).container.identity.appForegrounded()
         // Covers drawn from now on are asked about again (CoverArt.kt).
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (!isChangingConfigurations) (application as DomovoiApplication).container.onScreen = false
         Diagnostics.watchdog.stop()
         if (!isChangingConfigurations) (application as DomovoiApplication).container.identity.appBackgrounded()
         if (!isChangingConfigurations) CoverArt.appBackgrounded()
@@ -121,6 +123,9 @@ class MainActivity : ComponentActivity() {
         (application as DomovoiApplication).container.helpAlerts.onAppResumed()
         (application as DomovoiApplication).container.batteryAlerts.onAppResumed()
         (application as DomovoiApplication).container.friendHouses.onAppResumed()
+        // Someone waiting for an admin (1.5.1), and this phone's own ask:
+        // read again, as anything may have changed off screen.
+        (application as DomovoiApplication).container.claimWaiting.onAppResumed()
         // Up next's picks still waiting, read again: the server may have
         // taken some back while the app was away (player/PhoneUpNext.kt).
         (application as DomovoiApplication).container.player.upNext?.reread()
@@ -157,9 +162,13 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         /** What a notification may ask for: Home (a timer alert), the
-         *  Containers screen (a container incident), Chat (help steps) and
-         *  Friend houses (a message from a friend house). Anything else is
-         *  ignored. */
-        val ROUTES_FROM_OUTSIDE = setOf("home", CONTAINERS_ROUTE, CHAT_ROUTE, FRIEND_HOUSES_ROUTE)
+         *  Containers screen (a container incident), Chat (help steps),
+         *  Friend houses (a message from a friend house) and the admin
+         *  sign-in, then the approvals (someone waiting for an admin).
+         *  Anything else is ignored. */
+        val ROUTES_FROM_OUTSIDE = setOf(
+            "home", CONTAINERS_ROUTE, CHAT_ROUTE, FRIEND_HOUSES_ROUTE,
+            com.domovoi.app.alerts.CLAIM_APPROVALS_ROUTE,
+        )
     }
 }

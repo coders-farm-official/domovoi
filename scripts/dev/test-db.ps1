@@ -1,0 +1,77 @@
+# A throwaway, low-write test Postgres in RAM, for running the tests
+# (dev disk load, 2026-12-03: design-notes DEV-DISK-LOAD.md item 2).
+# The Windows twin of scripts/dev/test-db.sh: read that file for why.
+#
+#   .\scripts\dev\test-db.ps1 start   # start it, create + migrate domovoi_test, print the URL
+#   .\scripts\dev\test-db.ps1 url     # print the TEST_DATABASE_URL to use
+#   .\scripts\dev\test-db.ps1 stop    # remove it (its data goes with it)
+#
+# Then:  $env:TEST_DATABASE_URL = '...' ; pytest -n 2 ...
+# Settings: the same DOMOVOI_TEST_DB_* environment variables as test-db.sh.
+param([ValidateSet('start', 'url', 'stop')][string]$Command = 'start')
+# Continue, not Stop: Windows PowerShell 5.1 turns a native command's stderr
+# (docker's "no such object") into an error even when redirected. Exit codes
+# are checked instead, and a real failure throws.
+$ErrorActionPreference = 'Continue'
+
+function Get-Setting([string]$Name, [string]$Default) {
+    $v = [Environment]::GetEnvironmentVariable($Name)
+    if ([string]::IsNullOrWhiteSpace($v)) { return $Default } else { return $v }
+}
+
+$name = Get-Setting 'DOMOVOI_TEST_DB_NAME' 'domovoi-test-ramdb'
+$port = Get-Setting 'DOMOVOI_TEST_DB_PORT' '6436'
+$memory = Get-Setting 'DOMOVOI_TEST_DB_MEMORY' '3g'
+$ramdisk = Get-Setting 'DOMOVOI_TEST_DB_RAMDISK' '2g'
+$conns = Get-Setting 'DOMOVOI_TEST_DB_MAX_CONNECTIONS' '300'
+$pgImage = 'postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d'
+$flywayImage = 'flyway/flyway:10.22.0@sha256:43592cc125eb0594d9b013e8dced2fa67d473c091abaa5dec03b22f49e682949'
+$migrations = (Resolve-Path (Join-Path $PSScriptRoot '..\..\domovoi\db\migrations')).Path
+$url = "postgresql+asyncpg://domovoi:domovoi@127.0.0.1:$port/domovoi_test"
+
+if (@('5432', '6369', '6370', '6432', '11434') -contains $port) {
+    throw "test-db: port $port belongs to a house or its database; pick another DOMOVOI_TEST_DB_PORT"
+}
+
+function Test-Running {
+    $state = (& docker inspect -f '{{.State.Running}}' $name 2>$null)
+    return ($LASTEXITCODE -eq 0 -and $state -eq 'true')
+}
+
+function Test-Ready {
+    & docker exec $name pg_isready -h 127.0.0.1 -U domovoi -d domovoi_test *> $null
+    return ($LASTEXITCODE -eq 0)
+}
+
+switch ($Command) {
+    'url' { Write-Output $url }
+    'stop' {
+        & docker rm -f $name *> $null
+        if ($LASTEXITCODE -eq 0) { Write-Output "test-db: $name removed" } else { Write-Output "test-db: no $name" }
+    }
+    'start' {
+        if (Test-Running) {
+            Write-Output "test-db: $name is already running"
+        } else {
+            & docker rm $name *> $null   # a stopped one of ours (only this name)
+            & docker run -d --name $name --memory $memory `
+                --tmpfs "/var/lib/postgresql/data:rw,size=$ramdisk" `
+                -p "127.0.0.1:${port}:5432" `
+                -e POSTGRES_USER=domovoi -e POSTGRES_PASSWORD=domovoi -e POSTGRES_DB=domovoi_test `
+                $pgImage `
+                -c fsync=off -c synchronous_commit=off -c full_page_writes=off `
+                -c wal_level=minimal -c max_wal_senders=0 -c "max_connections=$conns" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "test-db: docker run failed" }
+            for ($i = 0; $i -lt 60 -and -not (Test-Ready); $i++) { Start-Sleep -Seconds 1 }
+            if (-not (Test-Ready)) { throw "test-db: $name didn't come up (docker logs $name)" }
+        }
+        # Migrate (Flyway, as the compose file's flyway-test), inside the
+        # database container's network so no port mapping is involved.
+        & docker run --rm --network "container:$name" -v "${migrations}:/flyway/sql:ro" $flywayImage `
+            -url=jdbc:postgresql://127.0.0.1:5432/domovoi_test -user=domovoi -password=domovoi `
+            -connectRetries=20 -q migrate
+        if ($LASTEXITCODE -ne 0) { throw "test-db: the migration failed" }
+        Write-Output "test-db: ready (data in RAM; it goes when the container stops)"
+        Write-Output "`$env:TEST_DATABASE_URL = '$url'"
+    }
+}

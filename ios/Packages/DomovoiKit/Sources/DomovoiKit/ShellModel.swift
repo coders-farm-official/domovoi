@@ -414,7 +414,15 @@ public final class ShellModel {
         }
         // An admin grant starting or ending changes what a chat list may
         // hold (an admin may list every chat).
-        admin.stateChanged = { [weak self] in self?.personIdentityMayHaveMoved() }
+        admin.stateChanged = { [weak self] in
+            self?.personIdentityMayHaveMoved()
+            self?.adminStateMoved()
+        }
+        // An admin phone stops being one when it signs out (1.5.1; not when
+        // the hour lapses by itself).
+        container.admin.onSignOut { [weak self] server in
+            Task { @MainActor in self?.claimWaitingBook.setAdminPhone(false, server: server) }
+        }
         // A server forgotten, or a different machine at its address (a
         // replaced pin): whose phone this was there, its claim key, the
         // "listening as" pick and the songs waiting for it all go, at the
@@ -453,6 +461,8 @@ public final class ShellModel {
                 MainActor.assumeIsolated { shell?.personIdentityMayHaveMoved() }
             }
             Task { @MainActor in
+                // What claim approval kept of it (1.5.1): times and a flag.
+                shell?.claimWaitingBook.forget(server: url)
                 shell?.ownersChanged()
                 // Whatever else the app keeps per server (calendar sharing's
                 // entry and its key, 1.3.0) goes at the same signal.
@@ -1217,9 +1227,66 @@ public final class ShellModel {
 
     /// Claim approval's state for this phone (``ClaimModel``): its ask, the
     /// approval cards, the device-key notice, the "Who's using" card.
-    @ObservationIgnored public private(set) lazy var claims = ClaimModel(
-        shell: self, snoozes: WhoSnoozeBook(place: whoSnoozePlace)
-    )
+    @ObservationIgnored public private(set) lazy var claims: ClaimModel = {
+        self.claimsBuilt = true
+        return ClaimModel(shell: self, snoozes: WhoSnoozeBook(place: self.whoSnoozePlace))
+    }()
+
+    /// Whether ``claims`` was built: a hook that runs early (admin's state)
+    /// must not build it before the app has set its places.
+    @ObservationIgnored private var claimsBuilt = false
+
+    /// Where claim approval keeps, per server, the `latest_at` last notified
+    /// and dismissed and whether this phone signed in as admin there and
+    /// hasn't signed out (``ClaimWaitingBook``). The app's is `UserDefaults`;
+    /// read at each use.
+    @ObservationIgnored public var claimWaitingPlace: any SavedState = SavedStateBox()
+
+    /// The notification centre the admin phone's "Someone is waiting for an
+    /// admin to say yes." goes through. The app's system centre; nil in a
+    /// test that doesn't look (no notification at all).
+    @ObservationIgnored public var claimNotifications: (any AlertsNotificationCentre)?
+
+    var claimWaitingBook: ClaimWaitingBook { ClaimWaitingBook(place: claimWaitingPlace) }
+
+    /// Admin on this phone started, ended or moved (1.5.1): a sign-in here
+    /// marks this phone an admin phone for that house until it signs out,
+    /// and the approval cards and the waiting count are read again.
+    private func adminStateMoved() {
+        switch admin.state {
+        case .signedIn(let server, _, _), .kept(let server, _):
+            if !visibility.sharedScreen, !container.lock.roomModeActive {
+                claimWaitingBook.setAdminPhone(true, server: server)
+            }
+        case .signedOut:
+            break
+        }
+        guard claimsBuilt else { return }
+        let claims = claims
+        Task { await claims.adminChanged() }
+    }
+
+    /// The person and admin state Settings shows under its title (1.5.1,
+    /// the web's SidebarFooter): whose this phone is, and admin.
+    public var whoseDevice: WhoseDeviceLines {
+        _ = ownerRevision
+        let server = container.store.serverURL
+        let shared = visibility.sharedScreen
+        return WhoseDeviceLines.of(
+            ownerName: shared ? nil : owners.deviceOwner(for: server)?.name,
+            sharedScreen: shared,
+            state: admin.state,
+            roomMode: container.lock.roomModeActive,
+            canAsk: isPaired && deviceID != nil
+        )
+    }
+
+    /// "who’s using this?": Home's "Who's using this phone?" card again (its
+    /// "Not now" cleared), and Home.
+    public func whoIsUsingThis() {
+        claims.reopen()
+        navigate(.home)
+    }
 
     /// The house said this phone changed hands (`device_owner_changed`), or
     /// a registration answered with another owner, or the person started
@@ -1487,6 +1554,12 @@ public final class ShellModel {
                 // Friend Houses: coming back to the app re-reads the status
                 // (`MainActivity.onResume` → `friendHouses.onAppResumed()`).
                 friendHouses.refresh()
+                // How many wait for an admin (1.5.1): the iPhone has no
+                // background check, so coming back is when it catches up.
+                if claimsBuilt {
+                    let claims = claims
+                    Task { await claims.refreshWaiting() }
+                }
             }
         case .inactive, .background:
             // `.inactive` is a step on the way out and also a transient state
@@ -1810,6 +1883,20 @@ public final class ShellModel {
         // The server answered: a good moment to send the songs waiting in
         // the listening-history outbox (`registerDevice`, `DeviceRegistry.kt`).
         listens?.flushSoon()
+        // Claim approval (1.5.1): this phone's own ask from before is taken
+        // up again (a "Someone new" waits days; a yes that came while the
+        // app was closed is collected), and how many wait for an admin is
+        // read.
+        // In a task of its own: the registration's answer is applied, and
+        // its callers go on, without waiting for these reads.
+        guard ServerCredentials.normalize(asked) == ServerCredentials.normalize(container.store.serverURL) else {
+            return
+        }
+        let claims = claims
+        Task {
+            await claims.resumeOwnAsk()
+            await claims.refreshWaiting()
+        }
     }
 
     /// Whose the phone is at `server` as far as anything personal goes: the
@@ -2425,6 +2512,21 @@ public final class ShellModel {
         friendHouses.setForeground(phase == .active)
     }
 
+    /// Room mode begins (1.5.1): a room is never an admin phone, so the
+    /// mark goes (a sign-in after room mode sets it again), and "Someone is
+    /// waiting…" is taken back.
+    public func claimsQuietForRoomMode() {
+        let server = container.store.serverURL
+        guard !ServerCredentials.isBlank(server) else { return }
+        claimWaitingBook.setAdminPhone(false, server: server)
+        guard let centre = claimNotifications, let key = AppContainer.serverKey(server) else { return }
+        let id = ClaimWaitingNotice.identifier(serverKey: key)
+        Task {
+            await centre.removeDelivered([id])
+            await centre.removePending([id])
+        }
+    }
+
     /// Room mode begins: Friend Houses stops, hides, and takes back its
     /// notifications (``FriendHousesGate/pauseForRoomMode()``).
     public func pauseFriendHousesForRoomMode() {
@@ -2604,6 +2706,15 @@ public final class ShellModel {
         }
         switch screen {
         case .workspace:
+            // "Someone is waiting for an admin to say yes." tapped: the admin
+            // sign-in (Face ID for today's grant, or Settings for the
+            // password), then the approvals above every screen.
+            if asked == ClaimWaitingNotice.route {
+                _ = container.takePendingRoute()
+                let claims = claims
+                Task { await claims.signInAsAdmin() }
+                return
+            }
             // Friend Houses: a message's tap opens Friend houses only once
             // this server's verdict says it is on; a verdict that says hidden
             // drops the request, and none yet (a cold start from the

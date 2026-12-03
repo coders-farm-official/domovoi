@@ -1,6 +1,6 @@
 <p align="center">
   <img src="docs/assets/banner.jpg" width="100%"
-       alt="Domovoi, the home computer system that just works. Keeps it in the house. The amber cat saying &quot;Hello Domo&quot;, with music, movies, files, every room and your phone. Private AI at home, when you want it. Free, open source, no cloud, no subscription. github.com/coders-farm-official/domovoi">
+       alt="Domovoi, the home computer system that just works. Keeps it in the house. Friends only if you say so. The amber cat saying &quot;Hey Domovoi&quot;, with music, friends, files, every room and your phone. Houses talk directly. No company in the middle. Keep your friends. Skip the middleman. Free, open source, no cloud, no subscription. github.com/coders-farm-official/domovoi">
 </p>
 
 <h1 align="center">Domovoi</h1>
@@ -245,13 +245,16 @@ review.
 
 **Coming in the next release**
 
-Smaller follow-ups to this release: listening along from Home's room
-cards, a reminder offered when you say "remember to …", and fixes from
-testing this release in real houses. New changes are listed as "(unreleased)" in the
+Fixes and small follow-ups to this release, from testing it in real
+houses. New changes are listed as "(unreleased)" in the
 [release notes](docs/RELEASE_NOTES.md) as they reach `main`.
 
-What's planned is in the [roadmap](docs/ROADMAP.md), grouped Now / Next /
-Later: the iPhone app on the App Store (you can
+What's planned is in the [roadmap](docs/ROADMAP.md): the next feature
+release (listening along from Home's room cards, a reminder offered when
+you say "remember to …", photos and files shared over faster direct
+connections between friend houses, live calls from a room to your phone,
+routines and more), and on their
+own tracks the iPhone app on the App Store (you can
 [build and install it yourself](ios/README.md#install-it-on-your-own-iphone)
 now), the Android app on F-Droid, the Windows installer code-signed, and a
 few wishes beyond those.

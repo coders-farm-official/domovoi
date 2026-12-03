@@ -1038,11 +1038,52 @@ async def rename_device(device_id: str, payload: DeviceRename) -> Device:
     return _row_to_device(result)
 
 
+#: The device names itself but doesn't present the device key its row holds
+#: (owner, 2026-12-03: a phone on an older app read "only that phone or
+#: browser itself, or an admin, can change whose it is" about itself).
+DEVICE_KEY_MISSING = "device_key_missing"
+_KEY_MISSING_APP = (
+    "This app didn't send the key that proves it's this phone, so the house can't change whose it is. "
+    "Update the Domovoi app and try again. If it's up to date, an admin can confirm this phone."
+)
+_KEY_MISSING_BROWSER = (
+    "This browser didn't send the key that proves it's this browser (its site data may have been "
+    "cleared), so the house can't change whose it is. An admin can confirm it."
+)
+
+
+async def _own_key_missing(s: Any, ident: str, me: Any, request: Request) -> dict[str, Any] | None:
+    """The refusal for a device that names ITSELF without the device key its
+    row holds (``proof == "unproven"``), or None. claim_decision refuses it
+    anyway (it is not the caller: round 7 final R7F-CLAIMS-1) with "only
+    that phone or browser itself, or an admin", which read, on the phone
+    itself, as if it were someone else's. The same refusal, saying why:
+    an app too old to send its key (``update_app``: the app should say
+    "Update the Domovoi app"), or a browser whose key cookie is gone.
+    ``code`` is new; apps that don't know it show ``detail`` as it is.
+    An admin is never refused here."""
+    if me is None or me.device_id != ident or me.proof != "unproven":
+        return None
+    if await caller_is_admin(request):
+        return None
+    platform = (await s.execute(
+        text("SELECT platform FROM devices WHERE device_id = :d"), {"d": ident},
+    )).scalar_one_or_none()
+    app = str(platform or "").strip().lower() in ("android", "ios")
+    return {
+        "detail": _KEY_MISSING_APP if app else _KEY_MISSING_BROWSER,
+        "code": DEVICE_KEY_MISSING,
+        "update_app": app,
+    }
+
+
 @router.put(
     "/{device_id}/person", response_model=Device, dependencies=DEVICE,
     responses={403: {"description": (
         'refused; a person another device holds is {"detail", "code": "claimed_elsewhere", '
-        '"approval": {"available"}} (ask their devices: /api/devices/{device_id}/claim-requests)'
+        '"approval": {"available"}} (ask their devices: /api/devices/{device_id}/claim-requests); '
+        'a keyed device naming itself without its device key is {"detail", "code": "device_key_missing", '
+        '"update_app"} (an app too old to send it, or a browser whose key cookie is gone)'
     )}},
 )
 async def set_device_person(device_id: str, payload: DevicePerson, request: Request, response: Response) -> Any:
@@ -1064,6 +1105,9 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         # The caller's own device by its device key (an id only for a device
         # from before 1.5.0): caller_device_row.
         me = await caller_device_row(s, request)
+        missing = await _own_key_missing(s, ident, me, request)
+        if missing is not None:
+            return JSONResponse(status_code=403, content=missing)
         decision = await claim_decision(
             s, ident, payload.person_id,
             # A keyed device named by its id alone is NOT the caller (round 7

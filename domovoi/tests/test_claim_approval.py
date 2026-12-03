@@ -104,6 +104,31 @@ def test_the_who_cat_is_small_plain_and_named() -> None:
             assert all(sel.strip().startswith(".who-cat #") for sel in line.split("{")[0].split(",")), line
 
 
+@pytest.mark.asyncio
+async def test_the_sweeper_waits_before_its_first_sweep_and_stops_cleanly(monkeypatch) -> None:
+    """A test's app that stopped mid-sweep left the sweep's transaction
+    open, holding claim_requests' locks, and the next test's TRUNCATE hit
+    its lock timeout (main CI, 2026-12-03). The first sweep now waits, and
+    stopping waits for the task to end."""
+    import asyncio
+
+    calls: list[object] = []
+
+    async def fake_sweep(broadcaster=None) -> int:
+        calls.append(broadcaster)
+        return 0
+
+    monkeypatch.setattr(cr, "sweep_once", fake_sweep)
+    monkeypatch.setattr(cr, "_sweeper", None)
+    assert cr.SWEEP_FIRST_DELAY_SEC >= 30
+    cr.start_sweeper("b")
+    task = cr._sweeper
+    await asyncio.sleep(0.05)
+    assert calls == []                      # nothing at startup
+    await cr.stop_sweeper()
+    assert task.done() and cr._sweeper is None
+
+
 def test_person_names_are_cleaned() -> None:
     assert cr.clean_person_name("  Sam   Lee ") == "Sam Lee"
     for bad in ("", "   ", "a\x00b", "x" * 61):
@@ -760,6 +785,113 @@ async def test_someone_new_no_and_expiry_create_nobody(_db, clean) -> None:
         assert r.status_code == 429
 
 
+def test_someone_new_waits_for_an_admin_and_the_rest_five_minutes() -> None:
+    """Owner, 2026-12-02: with 5 minutes a "Someone new" ask usually ran out
+    before an admin got to it; it now waits until answered or cancelled,
+    capped at 7 days. A claim and a device key keep 5 minutes (a
+    device-key ask holds its id: nobody else can ask under it meanwhile)."""
+    assert cr.request_ttl("new_person") == cr.NEW_PERSON_TTL_SEC == 7 * 24 * 3600
+    assert cr.request_ttl("claim") == cr.request_ttl("device_key") == 5 * 60
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_anyone_paired_reads_how_many_wait_for_an_admin(_db, clean) -> None:
+    """The count-only read behind "Someone is waiting for an admin to say
+    yes · sign in": a count and a time, no name, code, person or device;
+    the asker's own asks don't count; a claim (asking the person's own
+    devices) doesn't either; nor does one that ran out or was answered."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    try:
+        async with _dev(token, "phone-new") as p, _dev(token, "kitchen") as k, \
+                web_client(headers={**RW, **bearer(admin)}) as adm, web_client(headers=RW) as anon:
+            await _reg(p, "phone-new", name="New Pixel")
+            await _reg(k, "kitchen", name="Kitchen tablet", platform="browser")
+            assert (await anon.get("/api/claim-requests/waiting")).status_code in (401, 403)
+            assert (await k.get("/api/claim-requests/waiting")).json() == {"admin_waiting": 0, "latest_at": None}
+            # A claim asks Sam's devices, not an admin.
+            assert (await _ask(two, "phone-two", person_id=sam)).status_code == 201
+            assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+            r = await _ask(p, "phone-new", kind="new_person", name="Robin")
+            assert r.status_code == 201, r.text
+            rid = r.json()["id"]
+            left = (await _sql(
+                "SELECT EXTRACT(EPOCH FROM expires_at - created_at) FROM claim_requests WHERE id = :i", i=rid,
+            )).scalar()
+            assert abs(float(left) - 7 * 24 * 3600) < 5, left
+            got = await k.get("/api/claim-requests/waiting")
+            assert got.status_code == 200 and set(got.json()) == {"admin_waiting", "latest_at"}
+            assert got.json()["admin_waiting"] == 1 and got.json()["latest_at"]
+            for n in ("Robin", "Pixel", "Sam", "phone-new", r.json()["match_code"]):
+                assert n not in got.text, n
+            # Sam's phone and an admin see it too; the asker never counts its own.
+            assert (await one.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
+            assert (await adm.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
+            assert (await p.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+            # Ran out: gone from the count even before anything marks it.
+            await _sql("UPDATE claim_requests SET expires_at = now() - interval '1 second' WHERE id = :i", i=rid)
+            assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+            await _sql("UPDATE claim_requests SET expires_at = now() + interval '1 hour' WHERE id = :i", i=rid)
+            assert (await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "no"})).status_code == 200
+            assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 0
+    finally:
+        await _close(one, two)
+
+
+def test_the_dashboard_says_someone_is_waiting_without_naming_them() -> None:
+    page = (REPO / "web" / "static" / "claim_approval.jsx").read_text(encoding="utf-8")
+    assert "'/api/claim-requests/waiting'" in page
+    assert "Someone is waiting for an admin to say yes." in page
+    assert "label: 'sign in'" in page and "Auth.ensureLoggedIn" in page
+    # A "Someone new" ask waits days: no deadline on the asker's line, a
+    # poll that slows down, and the ask taken up again after a reload.
+    assert "`Welcome, ${s.name}! Waiting for an admin to say yes.`" in page
+    assert "claimUntil" not in page and "setInterval(poll" not in page
+    assert "const claimPollDelay" in page and "return 60 * 1000;" in page
+    assert "ClaimAsk.resume()" in page
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_days_old_someone_new_is_taken_up_again_and_still_collected(_db, clean) -> None:
+    """A "Someone new" ask can wait days: the asker finds its own open ask
+    again (a reload, a restart), and a yes given while it was away is still
+    collected an hour later. A claim's yes still runs out after 10 minutes."""
+    admin, token = await _house()
+    async with _dev(token, "phone-new") as p, _dev(token, "kitchen") as k,             web_client(headers={**RW, **bearer(admin)}) as adm:
+        await _reg(p, "phone-new", name="New Pixel")
+        await _reg(k, "kitchen", name="Kitchen tablet", platform="browser")
+        assert (await p.get("/api/devices/phone-new/claim-requests")).json() == []
+        rid = (await _ask(p, "phone-new", kind="new_person", name="Robin")).json()["id"]
+        await _sql("UPDATE claim_requests SET created_at = now() - interval '3 days' WHERE id = :i", i=rid)
+        [mine] = (await p.get("/api/devices/phone-new/claim-requests")).json()
+        assert mine["id"] == rid and mine["status"] == "pending" and mine["proposed_name"] == "Robin"
+        # Only the device itself, by its key: anyone else naming its id gets nothing.
+        assert (await k.get("/api/devices/phone-new/claim-requests")).json() == []
+        async with _dev(token, "phone-new") as keyless:
+            assert (await keyless.get("/api/devices/phone-new/claim-requests")).json() == []
+        # Still counted for the admins after three days.
+        assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
+        assert (await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})).status_code == 200
+        await _sql("UPDATE claim_requests SET answered_at = now() - interval '1 hour' WHERE id = :i", i=rid)
+        [mine] = (await p.get("/api/devices/phone-new/claim-requests")).json()
+        assert mine["status"] == "approved"
+        got = (await p.get(f"/api/devices/phone-new/claim-requests/{rid}")).json()
+        assert got["claim_key"] and got["device"]["owner_person_name"] == "Robin"
+        assert (await p.get("/api/devices/phone-new/claim-requests")).json() == []
+    sam = (await _people("Sam"))["Sam"]
+    one, two = await _linked_pair(token, sam)
+    try:
+        rid = (await _ask(two, "phone-two", person_id=sam)).json()["id"]
+        assert (await one.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})).status_code == 200
+        await _sql("UPDATE claim_requests SET answered_at = now() - interval '11 minutes' WHERE id = :i", i=rid)
+        assert (await two.get(f"/api/devices/phone-two/claim-requests/{rid}")).json()["status"] == "expired"
+    finally:
+        await _close(one, two)
+
+
 @requires_db
 @pytest.mark.asyncio
 async def test_self_add_on_adds_at_once(_db, clean) -> None:
@@ -1277,7 +1409,9 @@ async def test_a_nobodys_keyed_device_cant_be_claimed_by_its_id_alone(_db, clean
                    "VALUES ('private', 'browser-v', false)")
         r = await attacker.put("/api/devices/browser-v/person", json={"person_id": sam})
         assert r.status_code == 403, r.text
-        assert "only that phone or browser itself, or an admin" in r.json()["detail"]
+        # Refused as before; the words say why (owner, 2026-12-03).
+        assert r.json()["code"] == "device_key_missing" and r.json()["update_app"] is False
+        assert "browser didn't send the key" in r.json()["detail"]
         r = await attacker.post("/api/devices/register", json={
             "device_id": "browser-v", "platform": "browser", "want_device_key": True, "owner_person_id": sam,
         })
@@ -1355,3 +1489,28 @@ async def test_a_nobodys_keyless_device_with_chats_cant_be_claimed_by_its_id(_db
         await _reg(plain, "plain-old", want=False)
         r = await plain.put("/api/devices/plain-old/person", json={"person_id": robin})
         assert r.status_code == 200 and r.json()["claim_key"], r.text
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_phone_without_its_key_is_told_to_update_the_app(_db, clean, rec) -> None:
+    """Owner, 2026-12-03: a phone on an older app said "this is me" about
+    itself and read "only that phone or browser itself, or an admin, can
+    change whose it is". A keyed phone that names itself without its device
+    key is still refused, and told to update the app (``update_app``), in
+    words an app that doesn't know the code shows as they are."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    async with _dev(token, "pixel-old") as p, web_client(headers={**RW, **bearer(admin)}) as adm:
+        assert (await _reg(p, "pixel-old", platform="android"))["device_key"]
+        _drop_key(p)
+        r = await p.put("/api/devices/pixel-old/person", json={"person_id": sam})
+        assert r.status_code == 403, r.text
+        body = r.json()
+        assert body["code"] == "device_key_missing" and body["update_app"] is True
+        assert "Update the Domovoi app" in body["detail"] and "only that phone" not in body["detail"]
+        assert (await _sql("SELECT owner_person_id FROM devices WHERE device_id = 'pixel-old'")).scalar() is None
+        assert rec.of("device_owner_changed") == []
+        # An admin is never refused this way.
+        r = await adm.put("/api/devices/pixel-old/person", json={"person_id": sam})
+        assert r.status_code == 200, r.text

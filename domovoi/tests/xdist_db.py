@@ -97,7 +97,32 @@ async def _lane_fingerprint(asyncpg, url: URL, lane: str) -> str:
         await conn.close()
 
 
+#: How long a statement in a worker's copy waits for a lock before it fails
+#: (ALTER DATABASE ... SET lock_timeout, on every run). A test that leaks a
+#: connection in the middle of a transaction used to hang the NEXT test's
+#: TRUNCATE (conftest db_session) for good: a CI shard sat at 99% until its
+#: 25-minute step timeout with no test named (2026-12-02 and -03). Now that
+#: test fails after this long, and db_session names who holds the lock.
+WORKER_LOCK_TIMEOUT = "120s"
+
+
 async def _ensure(url: URL, lane: str, target: str) -> str:
+    """Make ``target`` a current copy of ``lane`` with the workers' lock
+    timeout; return what was done."""
+    import asyncpg
+
+    what = await _ensure_copy(url, lane, target)
+    admin = await asyncpg.connect(**_connect_kwargs(url, "postgres"), timeout=10)
+    try:
+        await admin.execute(
+            f"ALTER DATABASE {_quote_ident(target)} SET lock_timeout = '{WORKER_LOCK_TIMEOUT}'"
+        )
+    finally:
+        await admin.close()
+    return what
+
+
+async def _ensure_copy(url: URL, lane: str, target: str) -> str:
     """Make ``target`` a current copy of ``lane``; return what was done."""
     import asyncpg
 

@@ -2,7 +2,7 @@
 
 | File | What it is | Where it goes |
 |---|---|---|
-| `banner.jpg` | The 1376×768 header art | Top of the repo `README.md` |
+| `banner.jpg` | The 2000×1116 header art | Top of the repo `README.md` |
 | `social-preview.jpg` | The banner cropped to 2:1, 1280×640 | GitHub → Settings → General → Social preview (uploaded by hand; GitHub doesn't read it from the repo) |
 | `domovoi-icon.png` | The amber cat head, transparent, 1024×1024 | The master every app icon below is cut from |
 

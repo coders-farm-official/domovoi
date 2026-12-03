@@ -115,6 +115,7 @@ class AppContainer(context: Context) {
         grants = prefs,
         locker = adminLocker,
         deviceId = { prefs.deviceId },
+        marks = prefs,
     )
     val bus = StateBus(api, prefs)
     val player = PlayerController(context, api, prefs)
@@ -251,7 +252,32 @@ class AppContainer(context: Context) {
      * every 3 s while it waits, outliving the screens.
      */
     val claimAsk: com.domovoi.app.net.ClaimAsker by lazy {
-        com.domovoi.app.net.ClaimAsker(ClaimAskHttp(), ClaimAskStore(), launch = { block -> scope.launch { block() } })
+        com.domovoi.app.net.ClaimAsker(
+            ClaimAskHttp(), ClaimAskStore(), launch = { block -> scope.launch { block() } },
+            onScreen = { onScreen },
+        )
+    }
+
+    /** The app is on screen (MainActivity's onStart/onStop): the asker's
+     *  loop and the "someone is waiting" minute's re-read run only then;
+     *  off screen, the background tick reads. */
+    @Volatile
+    var onScreen: Boolean = false
+
+    /** Someone waiting for an admin's yes (1.5.1, alerts/ClaimWaitingAlerts.kt):
+     *  the hint beside the approval cards and an admin phone's notification.
+     *  Started by DomovoiApplication. */
+    val claimWaiting: com.domovoi.app.alerts.ClaimWaitingAlerts by lazy {
+        com.domovoi.app.alerts.ClaimWaitingAlerts(context, api, bus, prefs, admin, { claimAsk }, { onScreen })
+    }
+
+    /** After a start or a registration at [server]: an ask the house still
+     *  holds for this phone (a "Someone new" one can wait days) is taken up
+     *  again, and a yes that came meanwhile collected (ClaimAsker.resumeOwn).
+     *  Only with a device key there: nothing else proves the asker. */
+    fun resumeOwnAsk(server: String) {
+        if (server.isBlank() || !prefs.holdsDeviceKey(server) || claimAsk.state.value != null) return
+        scope.launch { runCatching { claimAsk.resumeOwn(com.domovoi.app.data.ServerCredentials.normalize(server)) } }
     }
 
     /** A request for some person came, went or ran out (`claim_request`):
@@ -311,6 +337,12 @@ class AppContainer(context: Context) {
         override suspend fun cancel(server: String, requestId: String, pendingKey: String?) {
             require(com.domovoi.app.net.isRequestId(requestId))
             presenting(server, pendingKey) { api.delete(path(server, requestId), headers = headers(server), onlyTo = server) }
+        }
+
+        override suspend fun listOwn(server: String): List<kotlinx.serialization.json.JsonObject> {
+            val text = api.raw("GET", path(server), headers = headers(server), onlyTo = server)
+            return (com.domovoi.app.net.DomovoiJson.parseToJsonElement(text.ifBlank { "[]" }) as? kotlinx.serialization.json.JsonArray)
+                .orEmpty().mapNotNull { it as? kotlinx.serialization.json.JsonObject }
         }
     }
 

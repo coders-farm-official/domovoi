@@ -118,6 +118,11 @@ def _tcp_reachable(url: str) -> bool:
 # worker gw3 — made from it on demand and reused (domovoi/tests/xdist_db.py).
 # A serial run never gets here: it uses the lane itself, as it always has.
 from domovoi.tests import xdist_db as _xdist_db  # noqa: E402  (imports nothing of domovoi)
+from domovoi.tests import machine_slot as _machine_slot  # noqa: E402
+
+# Every git a test runs (throwaway repositories) skips fsync and background
+# housekeeping (dev disk load, DEV-DISK-LOAD.md item 3).
+_machine_slot.quiet_git_env()
 
 if _xdist_db.worker_id() is not None:
     os.environ["DATABASE_URL"] = _xdist_db.worker_database_url(
@@ -546,6 +551,30 @@ def _armed_loop_watchdog() -> bool:
     return True
 
 
+#: A test still running this long says so on the worker's stderr (it reaches
+#: the CI log, like faulthandler's dump at 300 s), so a hang names its test.
+SLOW_TEST_NOTE_SEC = 240
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    import threading
+
+    def note() -> None:
+        try:
+            os.write(2, f"\n[slow test] {item.nodeid} still running after {SLOW_TEST_NOTE_SEC} s\n".encode())
+        except OSError:
+            pass
+
+    timer = threading.Timer(SLOW_TEST_NOTE_SEC, note)
+    timer.daemon = True
+    timer.start()
+    try:
+        return (yield)
+    finally:
+        timer.cancel()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item, nextitem):
     """No test may arm the real loop watchdog (domovoi/loop_watchdog.py
@@ -563,11 +592,106 @@ def pytest_runtest_teardown(item, nextitem):
     return result
 
 
+async def _lock_holders() -> str:
+    """Every other session on this database, for a lock timeout's message:
+    which one holds what the TRUNCATE waited for."""
+    try:
+        async with engine.connect() as conn:
+            rows = (await conn.execute(text(
+                "SELECT pid, state, application_name, now() - xact_start, left(query, 300) "
+                "FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            ))).all()
+    except Exception as e:  # noqa: BLE001 — the timeout is the error; this is extra
+        return f"(sessions unreadable: {e})"
+    return "; ".join(f"pid {r[0]} {r[1]} {r[2]!r} in a transaction for {r[3]}: {r[4]!r}" for r in rows) or "none"
+
+
+# ─── db_session: empty only what a test wrote (dev disk load, 2026-12-03) ──
+#
+# A TRUNCATE gives every table it names (and their indexes) new files on
+# disk and writes WAL, even when the table was already empty: TRUNCATE of
+# all 58 tables before every test made the test Postgres write 130 GB in 5
+# days (design-notes DEV-DISK-LOAD.md, item 1). Most tests write to a few
+# tables, so one query asks which tables have rows and only those are
+# truncated. "The tables" is the list plus every table its CASCADE reaches
+# (one that references a listed table), so nothing a full TRUNCATE would
+# have emptied is left behind; a sequence whose table is already empty but
+# that was used (a row added, then deleted) is restarted, as RESTART
+# IDENTITY would have. If the plan can't be read, the full TRUNCATE runs.
+
+_TRUNCATE_PLAN: tuple[list[str], dict[str, list[str]]] | None = None
+
+
+async def _truncate_plan(conn) -> tuple[list[str], dict[str, list[str]]]:
+    """(every table the full TRUNCATE ... CASCADE reaches, {table: the
+    sequences it owns}), from the database's own catalog; once per
+    process (the schema doesn't change during a run)."""
+    global _TRUNCATE_PLAN
+    if _TRUNCATE_PLAN is None:
+        tables = [r[0] for r in (await conn.execute(text(
+            "WITH RECURSIVE reach(oid) AS ("
+            "  SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            "   WHERE n.nspname = 'public' AND c.relname = ANY(:names)"
+            "  UNION"
+            "  SELECT con.conrelid FROM pg_constraint con JOIN reach r ON con.confrelid = r.oid"
+            "   WHERE con.contype = 'f'"
+            ") SELECT oid::regclass::text FROM reach ORDER BY 1"
+        ), {"names": TABLES_TO_TRUNCATE})).all()]
+        seqs: dict[str, list[str]] = {}
+        for tbl, seq in (await conn.execute(text(
+            "SELECT d.refobjid::regclass::text, s.oid::regclass::text FROM pg_class s "
+            "JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass "
+            " AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') "
+            "WHERE s.relkind = 'S' AND d.refobjid::regclass::text = ANY(:tables)"
+        ), {"tables": tables})).all():
+            seqs.setdefault(tbl, []).append(seq)
+        _TRUNCATE_PLAN = (tables, seqs)
+    return _TRUNCATE_PLAN
+
+
+async def _empty_what_was_written(conn) -> None:
+    """TRUNCATE the tables that have rows (with RESTART IDENTITY CASCADE,
+    as before) and restart the used sequences of the rest."""
+    try:
+        tables, seqs = await _truncate_plan(conn)
+    except Exception:  # noqa: BLE001 — a catalog we can't read: the old way
+        await conn.execute(text(f"TRUNCATE {', '.join(TABLES_TO_TRUNCATE)} RESTART IDENTITY CASCADE"))
+        return
+    has_rows = (await conn.execute(text(
+        "SELECT ARRAY[" + ", ".join(f"EXISTS (SELECT 1 FROM {t})" for t in tables) + "]"
+    ))).scalar_one()
+    dirty = [t for t, rows in zip(tables, has_rows) if rows]
+    if dirty:
+        await conn.execute(text(f"TRUNCATE {', '.join(dirty)} RESTART IDENTITY CASCADE"))
+    all_seqs = [q for t in tables if t not in dirty for q in seqs.get(t, [])]
+    if all_seqs:
+        used = (await conn.execute(text(
+            "SELECT format('%I.%I', schemaname, sequencename)::regclass::text FROM pg_sequences "
+            "WHERE last_value IS NOT NULL "
+            "AND format('%I.%I', schemaname, sequencename)::regclass::text = ANY(:seqs)"
+        ), {"seqs": all_seqs})).scalars().all()
+        for q in used:
+            await conn.execute(text(f"ALTER SEQUENCE {q} RESTART"))
+
+
 @pytest_asyncio.fixture
 async def db_session():
-    """Fresh session per test, with all tables truncated first."""
+    """Fresh session per test: what an earlier test wrote is emptied first
+    (_empty_what_was_written)."""
+    try:
+        async with engine.begin() as conn:
+            await _empty_what_was_written(conn)
+    except Exception as e:
+        # A worker's copy has a lock timeout (xdist_db.WORKER_LOCK_TIMEOUT):
+        # an earlier test left a transaction open. Say whose, instead of
+        # the bare timeout.
+        if "lock timeout" not in str(e):
+            raise
+        raise RuntimeError(
+            "db_session: the TRUNCATE waited too long for a lock, so an earlier test in this worker "
+            f"left a transaction open. Other sessions: {await _lock_holders()}"
+        ) from e
     async with engine.begin() as conn:
-        await conn.execute(text(f"TRUNCATE {', '.join(TABLES_TO_TRUNCATE)} RESTART IDENTITY CASCADE"))
         # The Home location (domovoi/home_location.py) starts unset; the rest
         # of household_settings keeps the rows its migrations seeded.
         await conn.execute(text("DELETE FROM household_settings WHERE key = 'home_location'"))
@@ -650,6 +774,13 @@ def pytest_testnodedown(node, error):
 
 
 def pytest_configure(config):
+    # Every pytest process (the run and each -n worker) runs at low CPU and
+    # IO priority, unless DOMOVOI_TEST_FULL_PRIORITY=1 (machine_slot).
+    _machine_slot.lower_priority()
+    if _xdist_db.worker_id() is None and not config.option.collectonly:
+        # One pytest run at a time on this machine (machine_slot): waits,
+        # saying who holds the slot, unless DOMOVOI_TEST_SLOT=off or in CI.
+        _machine_slot.take_slot(say=lambda line: print(line, file=sys.stderr, flush=True))
     if _xdist_db.worker_id() is not None:
         # The controller chose loadgroup below; a worker reads --dist from the
         # command line, so it is told (it tags each grouped test's id with its
@@ -675,11 +806,17 @@ def pytest_configure(config):
 def pytest_sessionstart(session):
     # Before any worker starts: will N workers fit in the server's
     # connections? (Postgres is shared with every other run on the box.)
+    # And is N kind to one disk? (machine_slot.disk_line)
     workers = getattr(session.config.option, "numprocesses", None)
-    if _xdist_db.worker_id() is not None or not workers or workers < 2 or not _DB_OK:
+    if _xdist_db.worker_id() is not None or not workers or workers < 2:
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    disk = _machine_slot.disk_line(workers)
+    if disk and reporter is not None and not _machine_slot.in_ci():
+        reporter.write_line(disk, yellow=True)
+    if not _DB_OK:
         return
     warning = _xdist_db.connection_warning(os.environ["DATABASE_URL"], workers)
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if warning and reporter is not None:
         reporter.write_line(warning, yellow=True, bold=True)
 

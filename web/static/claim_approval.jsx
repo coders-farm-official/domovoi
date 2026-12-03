@@ -21,6 +21,18 @@
  * Realtime events carry ids only; every name is read with a proven GET. */
 
 const CLAIM_POLL_MS = 3000;
+/* A "Someone new" ask can wait days for an admin (owner, 2026-12-02): the
+ * poll slows down after the first minutes. A claim_request_answered event
+ * still reads it at once. */
+const claimPollDelay = (startedAt) => {
+  const waited = Date.now() - (startedAt || Date.now());
+  if (waited < 2 * 60 * 1000) return CLAIM_POLL_MS;
+  if (waited < 30 * 60 * 1000) return 30 * 1000;
+  return 60 * 1000;
+};
+/* The "someone is waiting" line re-reads on every claim_request event (the
+ * hourly sweep sends one when an ask runs out); this is only a backstop. */
+const CLAIM_WAITING_REREAD_MS = 10 * 60 * 1000;
 const WHO_SNOOZE_MS = 7 * 24 * 3600 * 1000;
 
 /* "phone" or "browser" for an asker kind (the server's kind label). */
@@ -40,7 +52,11 @@ const ClaimAsk = (() => {
   let timer = null;
   const set = (next) => { state = next; listeners.forEach((fn) => { try { fn(state); } catch {} }); };
   const path = (rid) => `/api/devices/${encodeURIComponent(claimDeviceId() || '')}/claim-requests${rid ? `/${rid}` : ''}`;
-  const stop = () => { if (timer) clearInterval(timer); timer = null; };
+  const stop = () => { if (timer) clearTimeout(timer); timer = null; };
+  const schedule = () => {
+    stop();
+    if (state && state.status === 'pending') timer = setTimeout(poll, claimPollDelay(state.startedAt));
+  };
   const apply = (r) => {
     if (!r || !state || r.id !== state.id) return;
     // The collecting read hands the device row (with its claim key, once):
@@ -60,17 +76,31 @@ const ClaimAsk = (() => {
   const poll = async () => {
     if (!state || state.status !== 'pending') { stop(); return; }
     try { apply(await apiGet(path(state.id), { quiet: true })); }
-    catch (e) { if (e && e.status === 404) { set({ ...state, status: 'expired' }); stop(); } }
+    catch (e) { if (e && e.status === 404) { set({ ...state, status: 'expired' }); stop(); return; } }
+    schedule();
   };
   const ask = async ({ kind = 'claim', personId = null, personName = '', name = null }) => {
     const body = kind === 'claim' ? { person_id: personId }
       : kind === 'new_person' ? { kind, name } : { kind };
     const r = await apiFetch(path(), { method: 'POST', body: JSON.stringify(body), noPrompt: true });
     set({ id: r.id, kind, personId: r.person_id, personName: personName || '', name: r.proposed_name || name,
-          status: 'pending', matchCode: r.match_code });
-    if (r.status === 'pending') { stop(); timer = setInterval(poll, CLAIM_POLL_MS); }
+          status: 'pending', matchCode: r.match_code, startedAt: Date.parse(r.created_at || '') || Date.now() });
+    if (r.status === 'pending') schedule();
     else apply(r);
     return r;
+  };
+  // This browser's own open ask from before a reload (a "Someone new" ask
+  // waits days): taken up again, and read at once (a yes meanwhile is
+  // collected by that read).
+  const resume = async () => {
+    if (state) return;
+    let rows = [];
+    try { rows = await apiGet(path(), { quiet: true }); } catch { return; }
+    const r = Array.isArray(rows) ? rows[0] : null;
+    if (!r || state) return;
+    set({ id: r.id, kind: r.kind, personId: r.person_id, personName: '', name: r.proposed_name,
+          status: 'pending', matchCode: r.match_code, startedAt: Date.parse(r.created_at || '') || Date.now() });
+    poll();
   };
   const cancel = async () => {
     const s = state;
@@ -84,7 +114,7 @@ const ClaimAsk = (() => {
   // A realtime "claim_request_answered" for this device: read it now.
   const nudge = (requestId) => { if (state && state.id === requestId) poll(); };
   return { get: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-           ask, cancel, clear, nudge };
+           ask, cancel, clear, nudge, resume };
 })();
 
 const useClaimAsk = () => {
@@ -252,6 +282,8 @@ const claimAskCode = async (q) => {
 const ClaimApprovalHost = () => {
   const [mine, setMine] = React.useState([]);     // requests for this browser's person
   const [admin, setAdmin] = React.useState([]);   // every waiting request, for an admin
+  const [waiting, setWaiting] = React.useState(null);   // {n, latest}: asks for an admin, when not one
+  const [waitingSeen, setWaitingSeen] = React.useState('');   // the latest_at "not now" was said to
   const [gone, setGone] = React.useState(() => new Set());
   const [busy, setBusy] = React.useState(null);
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
@@ -267,14 +299,37 @@ const ClaimApprovalHost = () => {
       } catch { setMine([]); }
     } else setMine([]);
     if (claimIsAdmin()) {
+      setWaiting(null);
       try {
         const r = await apiGet('/api/admin/claim-requests', { quiet: true });
         setAdmin((r && Array.isArray(r.requests)) ? r.requests : []);
       } catch { setAdmin([]); }
-    } else setAdmin([]);
+    } else {
+      setAdmin([]);
+      // Not signed in as admin (or the sign-in lapsed): only how many wait
+      // for an admin, never who (owner, 2026-12-02).
+      try {
+        const r = await apiGet('/api/claim-requests/waiting', { quiet: true });
+        setWaiting(r && r.admin_waiting > 0 ? { n: r.admin_waiting, latest: r.latest_at || '' } : null);
+      } catch { setWaiting(null); }
+    }
   }, []);
+  // A request runs out with no event on this socket: re-read now and then
+  // while some wait, so the line goes when they do.
+  React.useEffect(() => {
+    if (!waiting) return undefined;
+    const t = setInterval(() => refresh(), CLAIM_WAITING_REREAD_MS);
+    return () => clearInterval(t);
+  }, [waiting, refresh]);
 
   React.useEffect(() => { refresh(); }, [refresh]);
+  React.useEffect(() => {
+    try {
+      if (DeviceIdentity.canRegister && DeviceIdentity.canRegister()) {
+        Promise.resolve(DeviceIdentity.register()).then((row) => { if (row) ClaimAsk.resume(); }).catch(() => {});
+      }
+    } catch { /* no identity here */ }
+  }, []);
   React.useEffect(() => {
     let offOwner = null;
     let offKey = null;
@@ -388,6 +443,17 @@ const ClaimApprovalHost = () => {
         const no = { label: 'no', onClick: () => { if (busy !== q.id) answer(q, false); } };
         return <ToastNotice key={q.id} text={cardText(q)} detail={detail} actions={adminOnly ? [no] : [yes, no]}/>;
       })}
+      {waiting && waiting.latest !== waitingSeen && !claimIsAdmin() && (
+        <ToastNotice key="claim-waiting"
+                     text={waiting.n === 1 ? 'Someone is waiting for an admin to say yes.'
+                                           : `${waiting.n} asks are waiting for an admin to say yes.`}
+                     detail="Sign in as admin to see who."
+                     onDismiss={() => setWaitingSeen(waiting.latest)}
+                     actions={[{ label: 'sign in', onClick: async () => {
+                       try { if (Auth.ensureLoggedIn) await Auth.ensureLoggedIn(); } catch { /* still not signed in */ }
+                       refresh();
+                     } }]}/>
+      )}
       {replaceAsks.map((rid) => (
         <ToastNotice key={`replace-${rid}`} tone="warn"
                      text="Someone asked to replace this browser’s key."

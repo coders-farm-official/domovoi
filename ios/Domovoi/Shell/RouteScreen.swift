@@ -422,6 +422,11 @@ struct SettingsPlaceholder: View {
                 .font(.footnote)
                 .foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
+            // Whose this phone is, and admin (1.5.1, the web's sidebar
+            // footer): a paired phone, not a room.
+            if model.isPaired, !HouseholdLock.shared.roomModeActive {
+                WhoseDeviceView(model: model)
+            }
             // **Every label here wraps.** Apple's audit failed this screen on
             // "Text of this element may be clipped at larger Dynamic Type
             // sizes" and, once the element was legible in the log, named two

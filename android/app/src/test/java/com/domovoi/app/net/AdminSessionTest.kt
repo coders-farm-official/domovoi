@@ -669,6 +669,43 @@ class AdminSessionTest {
         assertTrue(shelf.g != null)
     }
 
+    /** 1.5.1: an admin phone is one that signed in as admin at the server
+     *  and hasn't signed out: the hour lapsing keeps it one, "sign out", an
+     *  owner change and room mode / a new pin end it. */
+    @Test fun anAdminPhoneIsOneThatSignedInAndHasntSignedOut() = runBlocking {
+        val marks = object : AdminPhoneMarks {
+            val on = mutableSetOf<String>()
+            override fun markAdminPhone(server: String, on: Boolean) { if (on) this.on += server else this.on -= server }
+            override fun clearAdminPhones() { on.clear() }
+        }
+        val s = AdminSession(api, { b -> IdentityAdmission.fingerprint(verdict, b) }, now = { clock }, marks = marks)
+        assertTrue(marks.on.isEmpty())
+        assertEquals(AdminSession.SignIn.Ok, s.signIn("right-password", "phone"))
+        assertEquals(setOf(base), marks.on)
+        // The server ended the hour: signed out here, still an admin phone.
+        sessionLive = false
+        try { restart(s); fail("ended") } catch (_: ApiException) {}
+        assertFalse(s.signedIn)
+        assertEquals(setOf(base), marks.on)
+        // A wrong password marks nothing new and ends nothing.
+        s.signIn("nope", "phone")
+        assertEquals(setOf(base), marks.on)
+        // "sign out" ends it, even with no live session.
+        s.signOut()
+        assertTrue(marks.on.isEmpty())
+        // An owner change, and room mode or a new pin, end it too.
+        sessionLive = true
+        s.signIn("right-password", "phone")
+        s.ownerChanged()
+        assertTrue(marks.on.isEmpty())
+        s.signIn("right-password", "phone")
+        AdminSessions.register(s)
+        AdminSessions.forgetAll()
+        assertEquals("a server switch forgets the session, not the mark", setOf(base), marks.on)
+        AdminSessions.forgetAll(dropGrants = true)
+        assertTrue(marks.on.isEmpty())
+    }
+
     private companion object {
         val GRANT = "0123456789abcdef".repeat(4)
         val DEVICE_KEY = "dk-1-" + "A".repeat(36)

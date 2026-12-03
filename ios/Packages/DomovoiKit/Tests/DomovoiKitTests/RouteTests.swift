@@ -319,7 +319,10 @@ final class RouteTests: XCTestCase {
         XCTAssertEqual(.containers, Route.fromOutside("containers"))
         // A message from a friend house (Android 394473e2's fourth).
         XCTAssertEqual(.friendHouses, Route.fromOutside("friend-houses"))
-        XCTAssertEqual(["home", "containers", "chat", "friend-houses"], AppContainer.routesFromOutside)
+        // "Someone is waiting for an admin to say yes." (1.5.1): the admin
+        // sign-in, taken by the shell itself, never a screen of its own.
+        XCTAssertEqual(["home", "containers", "chat", "friend-houses", "claim-approvals"], AppContainer.routesFromOutside)
+        XCTAssertNil(Route.fromOutside("claim-approvals"))
         for name in ["settings", "people", "files", "picker", "Home", "", "manual"] {
             XCTAssertNil(Route.fromOutside(name), name)
         }

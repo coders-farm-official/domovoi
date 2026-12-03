@@ -173,6 +173,9 @@ data class AskState(
     val deleteChats: Boolean = false,
     /** Why the house closed it ([AskStatus.Closed]), as sent. */
     val closedReason: String? = null,
+    /** When it was made (the house's `created_at`, epoch ms; else when this
+     *  phone took it up): the poll slows down from it ([askPollDelayMs]). */
+    val startedAtMs: Long? = null,
 )
 
 /** A request id as the server makes them (`cr_` and 24 hex digits): never
@@ -234,6 +237,11 @@ interface ClaimAskApi {
     suspend fun ask(server: String, body: JsonObject, pendingKey: String?): JsonObject
     suspend fun read(server: String, requestId: String, pendingKey: String?): JsonObject
     suspend fun cancel(server: String, requestId: String, pendingKey: String?)
+
+    /** `GET /api/devices/{id}/claim-requests` (1.5.1): this phone's own open
+     *  claim and "someone new" asks, newest first, proven by its device
+     *  key (anyone else reads `[]`). An older house has none. */
+    suspend fun listOwn(server: String): List<JsonObject> = emptyList()
 }
 
 /** What the asker does with the answers. */
@@ -258,9 +266,12 @@ interface ClaimAskHooks {
 }
 
 /**
- * This phone's own request: ask, read every 3 s while it waits ([POLL_MS],
- * run by [launch]), cancel, and react to the outcome. One at a time; it
- * outlives the screens (AppContainer holds it).
+ * This phone's own request: ask, read it while it waits (every 3 s, slower
+ * after the first minutes: [askPollDelayMs], run by [launch]; only while
+ * the app is on screen, [onScreen]: off it, the background tick reads it),
+ * cancel, and react to the outcome. One at a time; it outlives the screens
+ * (AppContainer holds it). After a start or a registration, [resumeOwn]
+ * takes up an ask the house still holds for this phone.
  */
 class ClaimAsker(
     private val api: ClaimAskApi,
@@ -268,6 +279,9 @@ class ClaimAsker(
     /** Starts the poll loop (the app's scope); the tests drive [poll]. */
     private val launch: (suspend () -> Unit) -> Unit = {},
     private val wait: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    private val now: () -> Long = System::currentTimeMillis,
+    /** The app is on screen: the loop reads only then. */
+    private val onScreen: () -> Boolean = { true },
 ) {
     private val _state = MutableStateFlow<AskState?>(null)
     val state: StateFlow<AskState?> = _state
@@ -327,6 +341,7 @@ class ClaimAsker(
             status = AskStatus.Pending,
             matchCode = answer.str("match_code"),
             deleteChats = deleteChats,
+            startedAtMs = answer.str("created_at")?.let(::parseIsoMs) ?: now(),
         )
         val gen = ++loop
         _state.value = s
@@ -353,14 +368,24 @@ class ClaimAsker(
     }
 
     private fun startLoop(gen: Int) {
+        val since = _state.value?.startedAtMs ?: now()
         launch {
             while (gen == loop && _state.value?.status == AskStatus.Pending) {
-                wait(POLL_MS)
+                wait(nextPollMs(since))
                 if (gen != loop) break
-                poll()
+                // Off screen: the background tick reads it instead.
+                if (onScreen()) poll()
             }
         }
     }
+
+    /** The wait before the loop's next read of an ask made at [sinceMs]. */
+    fun nextPollMs(sinceMs: Long): Long = askPollDelayMs((now() - sinceMs).coerceAtLeast(0))
+
+    /** Read the ask now if one waits (coming back to the app, the
+     *  background tick). */
+    suspend fun pollIfWaiting(): AskState? =
+        _state.value?.takeIf { it.status == AskStatus.Pending }?.let { poll() }
 
     /** Read the request once (the loop, a `claim_request_answered` event,
      *  coming back to the app) and act on what it says. */
@@ -450,15 +475,53 @@ class ClaimAsker(
     suspend fun resumeDeviceKey(server: String, personName: String) {
         if (_state.value != null) return
         val (_, id) = hooks.pendingKey(server) ?: return
-        val s = AskState(server, AskKind.DeviceKey, id, null, personName)
+        val s = AskState(server, AskKind.DeviceKey, id, null, personName, startedAtMs = now())
         val gen = ++loop
         _state.value = s
         poll()
         if (_state.value?.status == AskStatus.Pending) startLoop(gen)
     }
 
+    /**
+     * After the app starts or registers at [server]: the newest claim or
+     * "someone new" ask the house still holds for this phone (one can wait
+     * days) is taken up again and read at once, which collects a yes that
+     * came while the app was off. Nothing when an ask is already here.
+     */
+    suspend fun resumeOwn(server: String): AskState? {
+        if (_state.value != null) return _state.value
+        val rows = try {
+            api.listOwn(server)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        val r = rows.firstOrNull {
+            isRequestId(it.str("id")) && AskKind.of(it.str("kind")).let { k -> k == AskKind.Claim || k == AskKind.NewPerson }
+        } ?: return null
+        if (_state.value != null) return _state.value
+        val s = AskState(
+            server = server,
+            kind = AskKind.of(r.str("kind"))!!,
+            requestId = r.str("id")!!,
+            personId = r.long("person_id"),
+            personName = "",
+            name = r.str("proposed_name"),
+            status = AskStatus.Pending,
+            matchCode = r.str("match_code"),
+            startedAtMs = r.str("created_at")?.let(::parseIsoMs) ?: now(),
+        )
+        val gen = ++loop
+        _state.value = s
+        poll()
+        if (gen == loop && _state.value?.status == AskStatus.Pending) startLoop(gen)
+        return _state.value
+    }
+
     companion object {
-        /** How often a waiting request is read (CLAIM-APPROVAL.md §4). */
+        /** How often a waiting request is read at first (CLAIM-APPROVAL.md
+         *  §4); slower later ([askPollDelayMs]). */
         const val POLL_MS = 3_000L
     }
 }
@@ -563,6 +626,13 @@ data class ApprovalRequest(
     val replacesKey: Boolean,
     /** Only an admin may say yes: this phone offers "no" alone. */
     val adminOnly: Boolean,
+    /** "Someone new": the name they typed. */
+    val proposedName: String = "",
+    /** Whose it would be (the admin list's `person_name`), when the row says. */
+    val personName: String = "",
+    /** From the admin list (`GET /api/admin/claim-requests`): answered with
+     *  this phone's admin session, yes and no alike. */
+    val viaAdmin: Boolean = false,
 )
 
 /** Read `GET /api/people/{id}/claim-requests`. */
@@ -581,8 +651,23 @@ fun approvalRequests(json: JsonElement?): List<ApprovalRequest> =
             matchCode = o.str("match_code"),
             replacesKey = (o["replaces_key"] as? JsonPrimitive)?.booleanOrNull == true,
             adminOnly = (o["admin_only"] as? JsonPrimitive)?.booleanOrNull == true,
+            proposedName = o.str("proposed_name").orEmpty(),
+            personName = o.str("person_name").orEmpty(),
         )
     }
+
+/** Read `GET /api/admin/claim-requests` (`{requests, blocks}`): every
+ *  waiting request, for a phone signed in as admin (1.5.1: what an admin
+ *  phone's "someone is waiting" notification leads to). */
+fun adminApprovalRequests(json: JsonElement?): List<ApprovalRequest> =
+    approvalRequests((json as? JsonObject)?.get("requests")).map { it.copy(viaAdmin = true) }
+
+/** This person's cards and the admin's, one card per request (the
+ *  person's first, as the dashboard merges them). */
+fun mergeApprovals(mine: List<ApprovalRequest>, admin: List<ApprovalRequest>): List<ApprovalRequest> {
+    val ids = mine.mapTo(HashSet()) { it.id }
+    return mine + admin.filter { it.id !in ids }
+}
 
 /** The cards to show: not this phone's own, not answered here, not run out. */
 fun visibleApprovals(all: List<ApprovalRequest>, myDeviceId: String, gone: Set<String>, nowMs: Long): List<ApprovalRequest> =
@@ -601,7 +686,11 @@ fun claimNoun(kind: String): String = if (kind.trim().lowercase() == "browser") 
 fun approvalCardText(q: ApprovalRequest, personName: String): String {
     val who = personName.ifBlank { "someone" }
     return when {
-        q.kind == AskKind.NewPerson -> "A new ${claimNoun(q.askerKind)} says it belongs to someone new. Add them?"
+        q.kind == AskKind.NewPerson -> if (q.proposedName.isNotBlank()) {
+            "A new ${claimNoun(q.askerKind)} says it belongs to someone new: ${q.proposedName}. Add them?"
+        } else {
+            "A new ${claimNoun(q.askerKind)} says it belongs to someone new. Add them?"
+        }
         q.kind == AskKind.DeviceKey && q.replacesKey ->
             "${q.askerName} (${q.askerKind}) asks for a new key${if (q.personId != null) " as $who’s" else ""}. " +
                 "Yes signs out the device called ${q.askerName} that uses this key now."
