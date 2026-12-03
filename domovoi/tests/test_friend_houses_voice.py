@@ -501,3 +501,156 @@ async def test_send_my_friend_a_message_with_one_friend_reads_it_back(house) -> 
     assert r.text == "Your message to The Smiths says: dinner at six. Should I send it? Say yes or no."
     r = await h._send_to_a_friend(_m(fhv._TO_A_FRIEND_RE, "message a friend"), house.ctx, house.session)
     assert r.text == "What should I tell The Smiths?"
+
+
+# ─── owner's house, 2026-12-03: "Send a message to Bassett House." asked
+# "What should I tell Bassett House?" and the answer was lost; then "Send a
+# message to Basset House saying, …" (one t, as the speech engine wrote it)
+# went to the intercom, which knew no such room ─────────────────────────────
+
+SMITHS = SimpleNamespace(local_name="The Smiths", id="fs")
+
+
+@pytest.fixture
+def rooms_known(monkeypatch):
+    """The house's own names (handlers/shared/house_names.py): set by the
+    test, never read from the database."""
+    from domovoi.clients import mpd
+    from domovoi.handlers.shared import house_names
+
+    monkeypatch.setattr(house_names, "_NAMES", {"rooms": {}, "people": {}, "at": time.monotonic() + 1e9,
+                                                "task": None})
+    monkeypatch.setattr(mpd, "_room_ports", {})
+
+    async def no_refresh(session):
+        return None
+
+    monkeypatch.setattr(house_names, "refresh", no_refresh)
+    return house_names
+
+
+@pytest.mark.parametrize("rest,friend,body", [
+    ("Basset House saying, see you soon", BASSETT, "see you soon"),
+    ("basset house", BASSETT, ""),
+    ("the bassets, dinner's at six", BASSETT, "dinner's at six"),
+    ("Bassit House: running late", BASSETT, "running late"),      # one letter off
+    ("the smyths saying hi", SMITHS, "hi"),
+    ("smyth running late", SMITHS, "running late"),
+])
+def test_a_friend_house_name_as_the_speech_engine_spelled_it(rooms_known, rest, friend, body) -> None:
+    assert fhv.split_friend(rest, [BASSETT, SMITHS]) == (friend, body)
+
+
+def test_spelled_as_the_household_spells_it_still_wins_first(rooms_known) -> None:
+    basset = SimpleNamespace(local_name="Basset", id="fb2")
+    assert fhv.split_friend("basset house hi", [BASSETT, basset]) == (basset, "hi")
+
+
+def test_two_friend_houses_that_sound_alike_are_never_guessed(rooms_known) -> None:
+    bassit = SimpleNamespace(local_name="Bassot House", id="fb3")
+    assert fhv.split_friend("bassat house hi", [BASSETT, bassit]) is None
+
+
+@pytest.mark.parametrize("rest", ["jones house hi", "the kitchen dinner's ready", "bass hi", "smile please"])
+def test_a_name_that_sounds_like_no_friend_is_none(rooms_known, rest) -> None:
+    assert fhv.split_friend(rest, [BASSETT, SMITHS]) is None
+
+
+def test_a_room_that_sounds_like_a_friend_house_stays_a_room(rooms_known) -> None:
+    rooms_known.remember([("smyth", "Smyth"), ("bassit", "Bassit")], [])
+    assert fhv.split_friend("smyth dinner's ready", [SMITHS]) is None
+    assert fhv.split_friend("bassit, dinner's ready", [BASSETT]) is None
+    # A person the house knows, too.
+    rooms_known.remember([], [(1, "Smyth")])
+    assert fhv.split_friend("smyth hi", [SMITHS]) is None
+    # The household's own spelling of a friend house is unchanged.
+    rooms_known.remember([("smiths", "Smiths")], [])
+    assert fhv.split_friend("the smiths hi", [SMITHS]) == (SMITHS, "hi")
+
+
+def test_the_friend_led_patterns_hear_a_name_by_sound(bassett_known, rooms_known) -> None:
+    assert fhv._TEXT_ASK_RE.match(_said("Text Basset House running late."))
+    assert fhv._LET_KNOW_RE.match(_said("Let the Bassets know we're on our way."))
+    assert fhv._SEND_NAMED_RE.match(_said("Send Basset House a message saying hi."))
+    assert not fhv._TEXT_ASK_RE.match(_said("Ask Google what time it is."))
+    rooms_known.remember([("basset", "Basset")], [])
+    assert not fhv._TEXT_ASK_RE.match(_said("Text basset hi."))
+
+
+@requires_db
+async def test_what_should_i_tell_them_takes_the_next_turn_as_the_message(house) -> None:
+    h = fhv.FriendHousesHandler()
+    r = await h._send(_m(fhv._MESSAGE_RE, "send a message to the smiths"), house.ctx, house.session)
+    assert r.text == "What should I tell The Smiths?" and r.expect_followup
+    asked = house.parked[0]
+    assert asked["kind"] == fhv.BODY_KIND and fhv.BODY_KIND in h.choice_kinds
+    r = await h.handle_choice_reply(fhv.BODY_KIND, asked, "tell them dinner's at six", house.ctx, house.session)
+    assert r.text == "Your message to The Smiths says: dinner's at six. Should I send it? Say yes or no."
+    assert r.expect_followup
+    assert house.parked[1]["kind"] == fhv.SEND_KIND and house.parked[1]["text"] == "dinner's at six"
+    yes = await h.handle_confirmation(fhv.SEND_KIND, house.parked[1], True, house.ctx, house.session)
+    assert yes.text == "Queued for The Smiths. It'll go when their house is reachable."
+    assert (await fm.conversation(house.them.house_key))[0]["body"] == "dinner's at six"
+
+
+@requires_db
+@pytest.mark.parametrize("reply", ["never mind", "no", "nevermind", "cancel"])
+async def test_never_mind_to_what_should_i_tell_them_sends_nothing(house, reply) -> None:
+    h = fhv.FriendHousesHandler()
+    await h._send(_m(fhv._MESSAGE_RE, "message the smiths"), house.ctx, house.session)
+    r = await h.handle_choice_reply(fhv.BODY_KIND, house.parked[0], reply, house.ctx, house.session)
+    assert r.text == "OK, I won't send anything." and not r.expect_followup
+    assert len(house.parked) == 1 and await fm.conversations() == []
+
+
+@requires_db
+async def test_what_should_i_tell_them_asks_again_on_a_bare_yes_and_lapses(house) -> None:
+    h = fhv.FriendHousesHandler()
+    await h._send(_m(fhv._MESSAGE_RE, "message the smiths"), house.ctx, house.session)
+    r = await h.handle_choice_reply(fhv.BODY_KIND, house.parked[0], "yes", house.ctx, house.session)
+    assert r.text == "What should I tell The Smiths?" and house.parked[1]["kind"] == fhv.BODY_KIND
+    stale = {**house.parked[0], "expires_at": time.time() - 1}
+    assert await h.handle_choice_reply(fhv.BODY_KIND, stale, "hello", house.ctx, house.session) is None
+    no = await h.handle_confirmation(fhv.BODY_KIND, house.parked[0], False, house.ctx, house.session)
+    assert no.text == "OK, I won't send anything."
+
+
+@requires_db
+async def test_a_friend_house_spelled_as_heard_gets_the_read_back(house, rooms_known) -> None:
+    h = fhv.FriendHousesHandler()
+    r = await h._send(_m(fhv._MESSAGE_RE, "send a message to the smyths saying, see you soon"),
+                      house.ctx, house.session)
+    assert r.text == "Your message to The Smiths says: see you soon. Should I send it? Say yes or no."
+    rooms_known.remember([("smyth", "Smyth")], [])
+    assert await h._send(_m(fhv._MESSAGE_RE, "send a message to smyth saying hi"),
+                         house.ctx, house.session) is None
+    assert len(house.parked) == 1
+
+
+@requires_db
+async def test_intercom_hands_a_sound_alike_friend_house_over(house, rooms_known) -> None:
+    from domovoi.handlers import intercom
+
+    h = intercom.IntercomHandler()
+    r = await h._from_target(_m(intercom._TELL_THAT_RE, "tell the smyths that dinners at six"),
+                             house.ctx, house.session)
+    assert r.text == "Your message to The Smiths says: dinners at six. Should I send it? Say yes or no."
+
+
+def test_intercom_names_friend_houses_when_it_finds_no_room(monkeypatch, rooms_known) -> None:
+    from domovoi.clients import mpd
+    from domovoi.config import settings
+    from domovoi.handlers import intercom
+
+    ctx = SimpleNamespace(session_id=None, room_id="kitchen", app=None)
+    monkeypatch.setattr(intercom, "room_may_reach_other_rooms", lambda app, room: True)
+    monkeypatch.setattr(mpd, "_room_ports", {"kitchen": 6601})
+    monkeypatch.setattr(settings, "friend_houses_enabled", False, raising=False)
+    h = intercom.IntercomHandler()
+    assert h._build_response("Basset House", "hi", ctx).text == "I don't know which room you mean by 'Basset House'."
+    assert h._unknown_room("garage", ctx).text == "I don't know a room called garage, so I didn't announce anything."
+    monkeypatch.setattr(settings, "friend_houses_enabled", True, raising=False)
+    assert h._build_response("Basset House", "hi", ctx).text == (
+        "I don't know a room or friend house called basset house.")
+    assert h._unknown_room("garage", ctx).text == (
+        "I don't know a room or friend house called garage, so I didn't announce anything.")

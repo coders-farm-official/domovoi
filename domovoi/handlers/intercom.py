@@ -1137,7 +1137,8 @@ class IntercomHandler(Handler):
         """A room said that the house doesn't have: said so, and nothing is
         announced (never every room instead)."""
         name = house_names.fold(place or "")
-        where = f"a room called {name}" if name else "which room you mean"
+        kind = "a room or friend house" if _friend_houses_on() else "a room"
+        where = f"{kind} called {name}" if name else "which room you mean"
         return Response(
             text=f"I don't know {where}, so I didn't announce anything.",
             session_id=ctx.session_id, matched_handler=self.name,
@@ -1683,8 +1684,13 @@ class IntercomHandler(Handler):
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                 )
+            # Friend Houses on: the name may have been meant as one (a
+            # speech engine's spelling no friend house sounds like).
+            unknown = (f"I don't know a room or friend house called {house_names.fold(room_phrase or '')}."
+                       if _friend_houses_on() and house_names.fold(room_phrase or "")
+                       else f"I don't know which room you mean by {room_phrase!r}.")
             return Response(
-                text=f"I don't know which room you mean by {room_phrase!r}.",
+                text=unknown,
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
