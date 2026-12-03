@@ -1393,7 +1393,15 @@ async def sweep_once(broadcaster: Any = None) -> int:
     return len(events) // 2
 
 
+#: The first sweep waits this long after start. Every route expires lazily,
+#: so nothing needs a sweep at startup; and an app that stops in the
+#: middle of one (a test's app, 2026-12-03) left its transaction open,
+#: holding claim_requests' locks, so the next test's TRUNCATE waited on it.
+SWEEP_FIRST_DELAY_SEC = 60
+
+
 async def _sweep_forever(broadcaster: Any) -> None:
+    await asyncio.sleep(SWEEP_FIRST_DELAY_SEC)
     while True:
         try:
             await sweep_once(broadcaster)
@@ -1413,7 +1421,15 @@ def start_sweeper(broadcaster: Any) -> None:
 
 
 async def stop_sweeper() -> None:
+    """Stop the sweep and wait (up to 5 s) for it to end, so a sweep
+    stopped mid-transaction rolls back before the loop goes away."""
     global _sweeper
-    if _sweeper is not None:
-        _sweeper.cancel()
-        _sweeper = None
+    task, _sweeper = _sweeper, None
+    if task is None or task.done():
+        return
+    task.cancel()
+    try:
+        if task.get_loop() is asyncio.get_running_loop():
+            await asyncio.wait({task}, timeout=5)
+    except Exception:  # noqa: BLE001 — stopping never fails the shutdown
+        pass
