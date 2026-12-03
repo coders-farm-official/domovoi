@@ -128,9 +128,14 @@ public struct ClaimAsk: Equatable, Sendable {
     /// Why a `closed` ask closed: `"too_many_wrong_codes"` (the approver
     /// typed the code wrong five times). Nil otherwise.
     public let closedReason: String?
+    /// When it was asked, for the poll's slowing down (1.5.1): this phone's
+    /// clock when it asked here, the house's `created_at` for one taken up
+    /// again after a restart.
+    public let startedAt: Date?
 
     public init(id: String, kind: ClaimKind, personID: Int?, personName: String, name: String?,
-                status: String, matchCode: String?, server: String, closedReason: String? = nil) {
+                status: String, matchCode: String?, server: String, closedReason: String? = nil,
+                startedAt: Date? = nil) {
         self.id = id
         self.kind = kind
         self.personID = personID
@@ -140,12 +145,13 @@ public struct ClaimAsk: Equatable, Sendable {
         self.matchCode = matchCode
         self.server = server
         self.closedReason = closedReason
+        self.startedAt = startedAt
     }
 
     func with(status: String, matchCode: String? = nil, personID: Int? = nil, closedReason: String? = nil) -> ClaimAsk {
         ClaimAsk(id: id, kind: kind, personID: personID ?? self.personID, personName: personName, name: name,
                  status: status, matchCode: matchCode ?? self.matchCode, server: server,
-                 closedReason: closedReason ?? self.closedReason)
+                 closedReason: closedReason ?? self.closedReason, startedAt: startedAt)
     }
 
     public var pending: Bool { status == "pending" }
@@ -168,6 +174,8 @@ public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
     public let replacesKey: Bool
     /// That key was used in the last 24 hours: only an admin may say yes.
     public let adminOnly: Bool
+    /// The person's name, on an admin's list (`GET /api/admin/claim-requests`).
+    public let personName: String?
 
     /// Any device-key yes, a first key or a replacement, carries the code
     /// the asking device shows, typed (owner decision, core-0196). Its
@@ -182,7 +190,8 @@ public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
     public init(
         id: String, kind: String = "claim", personID: Int? = nil, proposedName: String? = nil,
         askerDeviceID: String? = nil, askerName: String = "", askerKind: String = "",
-        expiresAt: String? = nil, matchCode: String? = nil, replacesKey: Bool = false, adminOnly: Bool = false
+        expiresAt: String? = nil, matchCode: String? = nil, replacesKey: Bool = false, adminOnly: Bool = false,
+        personName: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -195,6 +204,7 @@ public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
         self.matchCode = matchCode
         self.replacesKey = replacesKey
         self.adminOnly = adminOnly
+        self.personName = personName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -208,6 +218,7 @@ public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
         case matchCode = "match_code"
         case replacesKey = "replaces_key"
         case adminOnly = "admin_only"
+        case personName = "person_name"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -223,6 +234,18 @@ public struct ClaimApproverRow: Equatable, Sendable, Decodable, Identifiable {
         matchCode = (try? c.decodeIfPresent(String.self, forKey: .matchCode)) ?? nil
         replacesKey = ((try? c.decodeIfPresent(Bool.self, forKey: .replacesKey)) ?? nil) ?? false
         adminOnly = ((try? c.decodeIfPresent(Bool.self, forKey: .adminOnly)) ?? nil) ?? false
+        personName = (try? c.decodeIfPresent(String.self, forKey: .personName)) ?? nil
+    }
+}
+
+extension ClaimApproverRow {
+    /// The same row, naming its person (a person's own list carries no name).
+    func named(_ name: String) -> ClaimApproverRow {
+        ClaimApproverRow(
+            id: id, kind: kind, personID: personID, proposedName: proposedName, askerDeviceID: askerDeviceID,
+            askerName: askerName, askerKind: askerKind, expiresAt: expiresAt, matchCode: matchCode,
+            replacesKey: replacesKey, adminOnly: adminOnly, personName: name
+        )
     }
 }
 
@@ -680,8 +703,15 @@ public final class ClaimModel {
 
     @ObservationIgnored public let snoozes: WhoSnoozeBook
 
-    /// How often a waiting ask is read (3 s). A test shortens it.
+    /// How often a waiting ask is read at first (3 s, for 2 minutes; then
+    /// 30 s, and 60 s after 30 minutes: ``ClaimWaitingRules/pollDelay(waited:first:slow:slowest:)``).
+    /// A test shortens it.
     @ObservationIgnored public var pollInterval: Duration = .seconds(3)
+    /// The slower steps of the poll (1.5.1: a "Someone new" ask waits days).
+    @ObservationIgnored public var slowPollInterval: Duration = .seconds(30)
+    @ObservationIgnored public var slowestPollInterval: Duration = .seconds(60)
+    /// How often a waiting count above 0 is read again (about once a minute).
+    @ObservationIgnored public var waitingRereadInterval: Duration = ClaimWaitingRules.reread
     @ObservationIgnored public var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     @ObservationIgnored public var now: @Sendable () -> Date = { Date() }
 
@@ -748,7 +778,8 @@ public final class ClaimModel {
             ask = ClaimAsk(
                 id: id, kind: kind, personID: ClaimEvents.int(object["person_id"]) ?? personID,
                 personName: personName, name: (object["proposed_name"] as? String) ?? name,
-                status: "pending", matchCode: object["match_code"] as? String, server: at
+                status: "pending", matchCode: object["match_code"] as? String, server: at,
+                startedAt: now()
             )
             if (object["status"] as? String) == "pending" {
                 startPolling()
@@ -919,11 +950,20 @@ public final class ClaimModel {
         }
     }
 
+    /// The wait before the next read of the ask: 3 s for its first 2
+    /// minutes, then 30 s, then 60 s after 30 minutes (the web's).
+    public var nextPollDelay: Duration {
+        let waited = ask?.startedAt.map { now().timeIntervalSince($0) } ?? 0
+        return ClaimWaitingRules.pollDelay(
+            waited: waited, first: pollInterval, slow: slowPollInterval, slowest: slowestPollInterval
+        )
+    }
+
     private func startPolling() {
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let interval = self?.pollInterval, let sleep = self?.sleep else { return }
+                guard let interval = self?.nextPollDelay, let sleep = self?.sleep else { return }
                 await sleep(interval)
                 guard !Task.isCancelled, let self, self.ask?.pending == true else { return }
                 await self.poll()
@@ -957,6 +997,44 @@ public final class ClaimModel {
         if current.kind == .deviceKey {
             shell?.container.deviceKeys.rememberPendingKey(nil, for: current.server)
         }
+    }
+
+    /// This phone's own open ask from before (1.5.1: a "Someone new" ask
+    /// waits days, and the app may have been closed or the phone off): `GET
+    /// /api/devices/{id}/claim-requests`, newest first, proven by the device
+    /// key (anyone else is answered `[]`). The newest is taken up again and
+    /// read at once, which collects a yes that came meanwhile. After every
+    /// registration that landed; nothing when an ask is already held.
+    public func resumeOwnAsk() async {
+        guard ask == nil, let shell, let deviceID, let path = asksPath(), !server.isEmpty else { return }
+        let at = server
+        guard shell.container.deviceKeys.holdsDeviceKey(for: at) else { return }
+        let data: Data
+        do throws(DomovoiError) {
+            data = try await shell.container.client.raw(
+                method: "GET", path: path, headers: claimHeaders(deviceID: deviceID, claimKey: nil), onlyTo: at
+            )
+        } catch {
+            return
+        }
+        guard ask == nil, server == at,
+              let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+        let open = rows.first { row in
+            guard let kind = (row["kind"] as? String).flatMap(ClaimKind.init(rawValue:)), kind != .deviceKey,
+                  let status = row["status"] as? String else { return false }
+            return status == "pending" || status == "approved"
+        }
+        guard let row = open, let id = row["id"] as? String,
+              let kind = (row["kind"] as? String).flatMap(ClaimKind.init(rawValue:)) else { return }
+        let personID = ClaimEvents.int(row["person_id"])
+        let known = personID.flatMap { id in roster?.first { $0.id == id }?.name } ?? ""
+        ask = ClaimAsk(
+            id: id, kind: kind, personID: personID, personName: known, name: row["proposed_name"] as? String,
+            status: "pending", matchCode: row["match_code"] as? String, server: at,
+            startedAt: (row["created_at"] as? String).flatMap(claimDate) ?? now()
+        )
+        startPolling()
+        await poll()
     }
 
     /// "OK" under an answered ask.
@@ -1010,27 +1088,60 @@ public final class ClaimModel {
         return shell.owners.deviceOwner(for: at)
     }
 
+    /// Ids of the cards that came from an admin's list only (1.5.1): they
+    /// are answered as the admin (a "Someone new" has nobody else to ask).
+    private var adminRowIDs: Set<String> = []
+
     /// Read this person's waiting requests again (`GET
     /// /api/people/{id}/claim-requests`); a 403 (not an approver) shows none.
+    /// With an admin signed in here now, every waiting request too (`GET
+    /// /api/admin/claim-requests`, 1.5.1), the web's admin cards: "Someone
+    /// new" asks reach an admin's phone, after the notification's sign-in.
     public func refreshApprovals() async {
-        guard let shell, let owner = approverPerson else {
+        guard let shell else {
             approvals = []
+            return
+        }
+        let owner = approverPerson
+        let live = adminLive
+        guard owner != nil || live else {
+            approvals = []
+            adminRowIDs = []
             return
         }
         approvalsAsked += 1
         let mine = approvalsAsked
         let at = shell.container.store.serverURL
-        do throws(DomovoiError) {
-            let data = try await shell.container.client.raw(
-                method: "GET", path: "/api/people/\(owner.id)/claim-requests", onlyTo: at
-            )
-            let rows = (try? DomovoiClient.decode(data, as: [ClaimApproverRow].self)) ?? []
-            guard mine == approvalsAsked, approverPerson?.id == owner.id else { return }
-            approvals = rows
-        } catch {
-            guard mine == approvalsAsked else { return }
-            approvals = []
+        var rows: [ClaimApproverRow] = []
+        if let owner {
+            do throws(DomovoiError) {
+                let data = try await shell.container.client.raw(
+                    method: "GET", path: "/api/people/\(owner.id)/claim-requests", onlyTo: at
+                )
+                rows = ((try? DomovoiClient.decode(data, as: [ClaimApproverRow].self)) ?? [])
+                    .map { $0.personName == nil ? $0.named(owner.name) : $0 }
+            } catch {
+                rows = []
+            }
         }
+        var adminRows: [ClaimApproverRow] = []
+        if live {
+            let client = shell.container.client
+            let data = try? await shell.container.admin.call { headers, server in
+                try await client.raw(method: "GET", path: "/api/admin/claim-requests", headers: headers, onlyTo: server)
+            }
+            adminRows = data.flatMap { try? DomovoiClient.decode($0, as: AdminClaimList.self) }?.requests ?? []
+        }
+        guard mine == approvalsAsked, approverPerson?.id == owner?.id else { return }
+        let personIDs = Set(rows.map(\.id))
+        let extra = adminRows.filter { !personIDs.contains($0.id) }
+        approvals = rows + extra
+        adminRowIDs = Set(extra.map(\.id))
+    }
+
+    /// `GET /api/admin/claim-requests`'s `requests`.
+    private struct AdminClaimList: Decodable {
+        let requests: [ClaimApproverRow]
     }
 
     /// The cards to draw now: not answered here, not run out, not this
@@ -1076,7 +1187,13 @@ public final class ClaimModel {
         let path = "/api/claim-requests/\(DeviceRegistry.pathEscaped(row.id))/answer"
         let client = shell.container.client
         do {
-            if yes, row.needsLiveAdmin {
+            if adminRowIDs.contains(row.id), !(yes && row.needsLiveAdmin) {
+                // From the admin's list: answered as the admin (today's
+                // grant may open it with Face ID first).
+                _ = try await shell.container.admin.act { headers, server in
+                    try await client.raw(method: "POST", path: path, body: body, headers: headers, onlyTo: server)
+                }
+            } else if yes, row.needsLiveAdmin {
                 // Only a live admin may say yes here (never the day's grant
                 // unasked): no session, no yes.
                 guard adminLive else {
@@ -1091,7 +1208,10 @@ public final class ClaimModel {
             }
             gone.insert(row.id)
         } catch is AdminSession.NotSignedIn {
-            answerNote = ClaimStrings.adminOnly
+            answerNote = adminRowIDs.contains(row.id) ? ClaimStrings.signInToSeeWho : ClaimStrings.adminOnly
+            return
+        } catch let unavailable as AdminSession.AdminUnavailable {
+            answerNote = unavailable.reason
             return
         } catch {
             let failed = error as? DomovoiError
@@ -1168,6 +1288,7 @@ public final class ClaimModel {
         peopleServer = nil
         Task { @MainActor [weak self] in
             await self?.refreshApprovals()
+            await self?.refreshWaiting()
             // The names are read again here, not only by the card's `.task`:
             // the card is usually already on screen when the owner moves
             // ("This is not me", a registration answer at start), so its
@@ -1189,9 +1310,13 @@ public final class ClaimModel {
         guard let object = ClaimEvents.object(frame.frame) else { return }
         switch frame.type {
         case ClaimEvents.request:
-            if let id = ClaimEvents.int(object["person_id"]), id == approverPerson?.id {
+            // An admin sees every ask; a person's phone its person's.
+            if adminLive || (ClaimEvents.int(object["person_id"]).map { $0 == approverPerson?.id } ?? false) {
                 Task { @MainActor [weak self] in await self?.refreshApprovals() }
             }
+            // How many wait for an admin, on every ask, answer, cancel and
+            // run-out (1.5.1).
+            Task { @MainActor [weak self] in await self?.refreshWaiting() }
         case ClaimEvents.answered:
             guard let device = object["device_id"] as? String, device == deviceID,
                   let request = object["request_id"] as? String else { return }
@@ -1210,6 +1335,150 @@ public final class ClaimModel {
         default:
             break
         }
+    }
+
+    // MARK: - someone waits for an admin (1.5.1)
+
+    /// What `GET /api/claim-requests/waiting` last said at the active house.
+    public private(set) var waiting: ClaimWaiting?
+    /// Bumped by "Dismiss", so a view drawing the line follows.
+    public private(set) var waitingRevision = 0
+    @ObservationIgnored private var waitingAsked = 0
+    @ObservationIgnored private var waitingTask: Task<Void, Never>?
+
+    /// Where the notified and dismissed `latest_at`s and the admin-phone
+    /// mark rest (``ShellModel/claimWaitingPlace``), read at each use.
+    var waitingBook: ClaimWaitingBook { ClaimWaitingBook(place: shell?.claimWaitingPlace ?? SavedStateBox()) }
+
+    /// Read how many wait for an admin's yes (a count and a time only), then
+    /// notify an admin phone once for a newer ask, withdraw the notification
+    /// when nobody waits, and read again in a minute while someone does.
+    /// Sends this phone's id, so its own asks never count.
+    public func refreshWaiting() async {
+        guard let shell, let deviceID, shell.isPaired, !server.isEmpty else {
+            waiting = nil
+            stopWaitingRereads()
+            return
+        }
+        waitingAsked += 1
+        let mine = waitingAsked
+        let at = server
+        let answer: ClaimWaiting?
+        do throws(DomovoiError) {
+            let data = try await shell.container.client.raw(
+                method: "GET", path: "/api/claim-requests/waiting",
+                headers: claimHeaders(deviceID: deviceID, claimKey: nil), onlyTo: at
+            )
+            answer = ClaimWaiting.decode(data, server: at)
+        } catch {
+            // An older house (404) or a refusal: nothing to say. A house out
+            // of reach keeps what was last read.
+            guard error.failure != nil else { return }
+            answer = nil
+        }
+        guard mine == waitingAsked, server == at else { return }
+        waiting = answer
+        if let answer { await noteWaiting(answer) }
+        scheduleWaitingReread()
+    }
+
+    /// Whether this phone is an admin phone for the active house
+    /// (``ClaimWaitingRules/isAdminPhone(state:server:signedInHereBefore:sharedScreen:roomMode:)``).
+    public var isAdminPhone: Bool {
+        guard let shell else { return false }
+        let at = server
+        return ClaimWaitingRules.isAdminPhone(
+            state: shell.admin.state, server: at, signedInHereBefore: waitingBook.isAdminPhone(server: at),
+            sharedScreen: shell.visibility.sharedScreen, roomMode: shell.container.lock.roomModeActive
+        )
+    }
+
+    /// The notification: posted once per newer `latest_at` (kept per
+    /// server across launches), on an admin phone only, and taken back when
+    /// nobody waits any more.
+    private func noteWaiting(_ now: ClaimWaiting) async {
+        guard let shell, let centre = shell.claimNotifications else { return }
+        let key = AppContainer.serverKey(now.server) ?? now.server
+        let id = ClaimWaitingNotice.identifier(serverKey: key)
+        if now.count == 0 {
+            await centre.removeDelivered([id])
+            await centre.removePending([id])
+            return
+        }
+        let book = waitingBook
+        guard ClaimWaitingRules.shouldNotify(
+            count: now.count, latestAt: now.latestAt, lastNotified: book.lastNotified(server: now.server),
+            adminPhone: isAdminPhone
+        ) else { return }
+        guard await centre.authorizationState().canPost else { return }
+        // Asked again after the await: a second read may have notified, or
+        // the house switched, meanwhile.
+        guard let latest = now.latestAt, waiting == now, server == now.server,
+              ClaimWaitingRules.shouldNotify(
+                  count: now.count, latestAt: latest, lastNotified: book.lastNotified(server: now.server),
+                  adminPhone: isAdminPhone
+              ) else { return }
+        book.setNotified(latest, server: now.server)
+        await centre.add(ClaimWaitingNotice.request(serverKey: key))
+    }
+
+    private func scheduleWaitingReread() {
+        stopWaitingRereads()
+        guard (waiting?.count ?? 0) > 0 else { return }
+        waitingTask = Task { @MainActor [weak self] in
+            guard let interval = self?.waitingRereadInterval, let sleep = self?.sleep else { return }
+            await sleep(interval)
+            guard !Task.isCancelled else { return }
+            await self?.refreshWaiting()
+        }
+    }
+
+    private func stopWaitingRereads() {
+        waitingTask?.cancel()
+        waitingTask = nil
+    }
+
+    /// The in-app line, when it shows: someone waits, no admin is signed in
+    /// here now, and "Dismiss" was not said to this `latest_at`.
+    public var waitingHint: ClaimWaiting? {
+        guard let shell, let waiting, waiting.server == server else { return nil }
+        _ = waitingRevision
+        let shows = ClaimWaitingRules.hintShows(
+            count: waiting.count, latestAt: waiting.latestAt, dismissed: waitingBook.dismissed(server: waiting.server),
+            adminLive: adminLive, sharedScreen: shell.visibility.sharedScreen,
+            roomMode: shell.container.lock.roomModeActive
+        )
+        return shows ? waiting : nil
+    }
+
+    /// "Dismiss": hidden until `latest_at` changes (kept on this phone).
+    public func dismissWaiting() {
+        guard let waiting else { return }
+        waitingBook.dismiss(waiting.latestAt ?? "", server: waiting.server)
+        waitingRevision += 1
+    }
+
+    /// "sign in" (the line's, the notification's tap, and whose-phone's):
+    /// today's grant opens with Face ID when this phone keeps one; otherwise
+    /// (or when that didn't work) Settings → Admin on this phone, for the
+    /// password. Once signed in, the approvals show above every screen.
+    public func signInAsAdmin() async {
+        guard let shell, offersAdminSignIn else { return }
+        if case .kept = shell.admin.state {
+            await shell.admin.resume()
+            if adminLive {
+                await adminChanged()
+                return
+            }
+        }
+        if !adminLive { shell.openSettingsTab("admin-on-phone") }
+    }
+
+    /// Admin on this phone started or ended: the cards and the count are
+    /// read again (the admin's list, or the line).
+    func adminChanged() async {
+        await refreshApprovals()
+        await refreshWaiting()
     }
 
     // MARK: - the device key that needs a yes

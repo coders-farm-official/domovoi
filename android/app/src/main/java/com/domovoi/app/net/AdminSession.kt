@@ -74,6 +74,11 @@ class AdminSession(
     private val locker: GrantLocker? = null,
     /** This phone's device id (Prefs.deviceId), which the grant is bound to. */
     private val deviceId: () -> String = { "" },
+    /** Which servers this phone is an admin phone for (1.5.1, the
+     *  "someone is waiting for an admin" notification): marked on every
+     *  sign-in, cleared by sign-out, an owner change, room mode and a new
+     *  pin. A session that lapsed keeps the mark. */
+    private val marks: AdminPhoneMarks? = null,
 ) {
     /** What the app shows. [idleUntilMs] is the phone's copy of the
      *  server's idle clock (null when the server gave none); [keptUntilMs]
@@ -176,6 +181,7 @@ class AdminSession(
         val idleSec = reply.long("idle_in_sec")
         live = Live(server, token, idleMin, fingerprint)
         ownerEndedAtMs = null
+        marks?.markAdminPhone(server, true)
         _state.value = State.SignedIn(server, idleSec?.let { now() + it * 1000 } ?: idleMin?.let { now() + it * 60_000 })
         SignIn.Ok
     }
@@ -195,6 +201,12 @@ class AdminSession(
         ownerEndedAtMs = now()
         forget()
         dropGrant()
+        marks?.clearAdminPhones()
+    }
+
+    /** No longer an admin phone anywhere (room mode, a new identity pin). */
+    fun clearAdminPhone() {
+        marks?.clearAdminPhones()
     }
 
     /** A refusal of an admin call now is the owner change's sign-out. */
@@ -338,6 +350,7 @@ class AdminSession(
             return@withContext SignIn.Refused("the server changed while signing in; try again")
         }
         live = Live(g.server, token, idleMin, fingerprint, grant, hardEnd, hardEnd)
+        marks?.markAdminPhone(g.server, true)
         val idleUntil = idleSec?.let { now() + it * 1000 } ?: idleMin?.let { now() + it * 60_000 }
         _state.value = State.SignedIn(g.server, idleUntil?.coerceAtMost(hardEnd) ?: hardEnd, hardEnd)
         SignIn.Ok
@@ -433,6 +446,8 @@ class AdminSession(
         val l = live
         live = null
         dropGrant()
+        // Signed out here: no longer an admin phone for that server.
+        marks?.markAdminPhone(l?.server ?: activeServer(), false)
         if (l == null) return
         if (HouseholdLock.roomModeActive) return
         if (l.server != activeServer()) return
@@ -598,7 +613,10 @@ object AdminSessions {
         for (ref in sessions) {
             val s = ref.get() ?: continue
             s.forget()
-            if (dropGrants) s.dropGrant()
+            if (dropGrants) {
+                s.dropGrant()
+                s.clearAdminPhone()
+            }
         }
         sessions.removeAll { it.get() == null }
     }
@@ -621,6 +639,13 @@ object AdminSessions {
     fun startedOver(server: String) {
         for (ref in sessions) ref.get()?.startedOver(server)
     }
+}
+
+/** Where "this phone signed in as admin at that server and hasn't signed
+ *  out" is kept, per server (normalised address): Prefs in the app. */
+interface AdminPhoneMarks {
+    fun markAdminPhone(server: String, on: Boolean)
+    fun clearAdminPhones()
 }
 
 /** The device id a sign-in names (core-0189): this phone's id at the active

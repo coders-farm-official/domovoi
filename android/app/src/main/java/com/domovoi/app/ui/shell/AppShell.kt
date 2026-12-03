@@ -460,6 +460,15 @@ private fun ShellContent(
 
     val pendingRoute by app.pendingRoute.collectAsState()
     LaunchedEffect(pendingRoute, fhStatus != null, fhGate.server) {
+        // Someone waiting for an admin (1.5.1: the notification's tap, the
+        // hint's "sign in"): the admin sign-in, unless this phone is signed
+        // in here already; the approval cards then show on any screen.
+        if (pendingRoute == com.domovoi.app.alerts.CLAIM_APPROVALS_ROUTE) {
+            app.pendingRoute.value = null
+            val here = com.domovoi.app.net.adminHere(app.admin.state.value, app.prefs.serverUrl.value)
+            if (here == com.domovoi.app.net.AdminHere.Admin) navigate(Route.Home) else openSettingsTab("admin-on-phone")
+            return@LaunchedEffect
+        }
         val target = when (pendingRoute) {
             "home" -> Route.Home
             CHAT_ROUTE -> Route.Chat
@@ -1236,6 +1245,9 @@ private fun DrawerShell(route: Route, navigate: (Route) -> Unit, counts: Sidebar
                 )
                 SidebarItem(Route.Settings, route == Route.Settings, counts) { navigate(Route.Settings) }
                 SidebarItem(Route.Manual, route == Route.Manual, counts) { navigate(Route.Manual) }
+                // Whose phone this is, and the admin state (the web
+                // sidebar's footer, 1.5.1).
+                ThisPhoneWho(navigate, Modifier.padding(top = 18.dp, start = 4.dp, end = 4.dp))
             }
         }
         Column(Modifier.weight(1f).windowInsetsPadding(shellContentInsets)) {
