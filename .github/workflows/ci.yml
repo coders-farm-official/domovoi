@@ -25,6 +25,10 @@
 #            deterministic property tests in the pytest shards are.
 #   web      any change beyond docs: the .jsx compile + duplicate globals,
 #            and web/openapi.json and the manual's content file up to date.
+#   fh-direct any change beyond docs: the fast-transfer helper
+#            (domovoi/fh_direct/): its lockfile checked (permissive licences,
+#            no DHT or relay packages), its Node tests, and its image built
+#            from the core's own context and run (domovoi/Dockerfile.fh-direct).
 #   harness  scripts/linux/ changed: the bash harnesses in their pinned
 #            Linux containers (scripts/dev/run-linux-harness.sh all).
 #   android  the app or a file its build reads changed: unit tests and a
@@ -517,6 +521,60 @@ jobs:
           python scripts/manual/build_manual.py
           git diff --stat --exit-code -- web/static/manual-content.json \
             || { echo "::error file=web/static/manual-content.json::out of date: run python scripts/manual/build_manual.py and commit it"; exit 1; }
+
+  fh-direct:
+    name: fast-transfer helper (lockfile, tests, image)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # TRANSPORT.md 1.2: only the connection and encryption layer ships;
+      # the packages carrying a public DHT, its bootstrap nodes or a relay
+      # never do, and every licence in the tree is permissive.
+      - name: The lockfile (permissive licences, no DHT, no relay, pinned)
+        run: python3 scripts/dev/fh_direct_lockcheck.py
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20" # the Node.js Debian trixie ships in the image
+      - name: Install from the lockfile (integrity hashes checked, no install scripts)
+        working-directory: domovoi/fh_direct
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Nothing banned was installed, at any depth
+        run: |
+          for p in hyperswarm hyperdht dht-rpc blind-relay; do
+            if find domovoi/fh_direct/node_modules -type d -name "$p" | grep -q .; then
+              echo "::error::$p is in node_modules"; exit 1
+            fi
+          done
+      - name: The helper's tests (real UDP sockets on loopback)
+        working-directory: domovoi/fh_direct
+        run: npm test
+      - name: Vendor node_modules.tar, as the release does
+        working-directory: domovoi/fh_direct
+        run: |
+          tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -cf node_modules.tar node_modules
+          sha256sum node_modules.tar
+      - name: Build the image from the core's own build context
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "."); from domovoi.friend_houses import direct_runtime as d; sys.stdout.buffer.write(d.context_tar())' \
+            | docker build --memory 2g -t domovoi-fh-direct:ci -
+      - name: The image has its tools, and the helper answers
+        run: |
+          docker run --rm --memory 256m --memory-swap 256m --entrypoint sh domovoi-fh-direct:ci -c 'command -v upnpc && command -v natpmpc && node --version'
+          out=$( (echo '{"id":1,"op":"hello"}'; sleep 3) | docker run -i --rm --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges --memory 256m --memory-swap 256m \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m domovoi-fh-direct:ci --port 6372)
+          echo "$out"
+          echo "$out" | grep -q '"ev":"hello"' || { echo "::error::the helper didn't answer hello"; exit 1; }
+      - name: The helper's tests inside the image (Debian's Node.js, the vendored modules)
+        run: |
+          docker run --rm --network none --memory 1g --memory-swap 1g \
+            -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
+            --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js
 
   harness:
     name: bash harnesses
@@ -1021,7 +1079,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

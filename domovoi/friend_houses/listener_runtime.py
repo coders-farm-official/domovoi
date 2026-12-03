@@ -68,6 +68,7 @@ SOURCES = (
     "crypto_backend.py",
     "friend_houses/__init__.py",
     "friend_houses/budget.py",
+    "friend_houses/direct_wire.py",
     "friend_houses/envelope.py",
     "friend_houses/friend_file.py",
     "friend_houses/identity.py",

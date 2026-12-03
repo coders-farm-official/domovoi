@@ -56,6 +56,8 @@ from web.backend.api import away as away_api
 from web.backend.api import offline_kit as offline_kit_api
 from web.backend.api import printers as printers_api
 from web.backend.api import guest_wifi as guest_wifi_api
+from web.backend.api import phone_backup as phone_backup_api
+from web.backend.api import house_backup as house_backup_api
 from web.backend.api import files_security
 from web.backend.api import greetings as greetings_api
 from web.backend.api import images as images_api
@@ -70,6 +72,7 @@ from web.backend.api import lists as lists_api
 from web.backend.api import recipes as recipes_api
 from web.backend.api import music_queue as music_queue_api
 from web.backend.api import music_groups as music_groups_api
+from web.backend.api import routines as routines_api
 from web.backend.api import library_tools as library_tools_api
 from web.backend.api import nav_layout as nav_layout_api
 from web.backend.api import news as news_api
@@ -507,6 +510,8 @@ app.include_router(music_groups_api.router)
 # Listen along (1.5.0): /api/music/listen — a paired phone plays a room's
 # music itself; proxied to the core like the groups.
 app.include_router(music_groups_api.listen_router)
+# Routines (1.6.0): /api/routines, proxied to the core, which runs them.
+app.include_router(routines_api.router)
 # Lyrics (V021): the household tier's synced-lyrics reads. Its own module,
 # like the names above, so /api/music/lyrics/* and the /lyrics leaves stay
 # clear of music_api's /library/{track_id} matchers.
@@ -571,6 +576,9 @@ app.include_router(fonts_api.router)
 # Printers, printing and scanning: proxies to the core's /v1/printers, /v1/print, /v1/scan.
 app.include_router(printers_api.router)
 app.include_router(guest_wifi_api.router)
+# Phone backup (1.6.0): paired phones copy folders to Pictures/Phone backups.
+app.include_router(phone_backup_api.router)
+app.include_router(house_backup_api.router)
 app.include_router(offline_kit_api.router)
 # Friend Houses: proxies to the core's /v1/admin/friend-houses (security tier at both hops).
 app.include_router(friend_houses_api.router)
@@ -603,6 +611,14 @@ async def _claim_refused(request, exc):  # noqa: ANN001 — FastAPI's handler si
 
 
 app.add_exception_handler(claim_requests_api.ClaimRefused, _claim_refused)
+
+
+# A phone-backup refusal: {"detail", "code", ...} (web/backend/api/phone_backup.py).
+async def _backup_refused(request, exc):  # noqa: ANN001 — FastAPI's handler signature
+    return phone_backup_api.refusal_response(exc)
+
+
+app.add_exception_handler(phone_backup_api.BackupRefused, _backup_refused)
 app.include_router(help_api.router)
 # Settings → System → Health → Recent problems: this process's and the
 # core's last warnings and errors, an admin read.

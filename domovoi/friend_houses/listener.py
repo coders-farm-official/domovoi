@@ -46,6 +46,19 @@ by its signature. In order, for a ``MESSAGE`` frame:
 6. a ``plugin_mail`` event for core (never ``message``), then the ACK or
    ``MESSAGE_NACK`` with core's reason (``refused <id> <reason> <secs>``).
 
+Fast transfer (1.6.0)
+---------------------
+A ``DIRECT`` frame (the signalling of a direct link between the two
+houses, :mod:`domovoi.friend_houses.direct_wire`) is taken only on a
+connection whose caller sent a CAPS with ``proto >= 3`` first (else the
+connection closes), spends only its own buckets
+(:class:`domovoi.friend_houses.budget.DirectBudgets`; over them the
+connection closes), and is parsed in full here: size, header, type, exact
+length. A frame of a version or type this house doesn't know becomes a
+``direct_unknown`` event (core answers ``CANCEL version``); a broken one
+closes the connection. What survives goes to core as a ``direct`` event,
+and core parses it again before acting on it. Nothing is answered here.
+
 Core waits at most :data:`PLUGIN_STORE_WAIT_SEC` (20 s, under the sender's
 30, L10); after :data:`NOT_ALLOWED_PER_CONNECTION` refusals of unlisted
 apps the connection is closed (L9). A CAPS is reported to core whenever it
@@ -90,6 +103,7 @@ from pathlib import Path
 from typing import Any
 
 from domovoi.friend_houses import budget as fb
+from domovoi.friend_houses import direct_wire as dw
 from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import pairing as fp
@@ -185,6 +199,8 @@ class State:
     _caps_reported: dict[bytes, tuple[int, tuple[str, ...]]] = field(default_factory=dict)
     # Plugin mail's own buckets, separate from people's (review D7).
     budgets: fb.PluginBudgets = field(default_factory=fb.PluginBudgets)
+    # Fast transfer's signalling: its own buckets (TRANSPORT.md 3.4).
+    direct_budgets: fb.DirectBudgets = field(default_factory=fb.DirectBudgets)
     # msg_id -> the future core's "stored"/"refused" line resolves
     _waiting: dict[bytes, asyncio.Future] = field(default_factory=dict)
 
@@ -476,6 +492,17 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 if state.caps_reportable(house_key, caps):  # a repeat over its budget: not reported
                     emit("caps", house=house, proto=str(caps.proto), apps=",".join(caps.slugs),
                          epoch=sess.peer.epoch.hex())
+            elif kind is fs.Kind.DIRECT:
+                if proto is None or proto < fs.PROTO_DIRECT:
+                    break  # DIRECT only after a CAPS saying proto 3 on this connection
+                if not state.direct_budgets.spend(house_key):
+                    break  # over its own budget: the friend tries again later
+                try:
+                    dw.parse(body)  # DirectBad closes the connection
+                except dw.UnknownDirect as e:
+                    emit("direct_unknown", house=house, attempt=e.attempt_id.hex())
+                    continue
+                emit("direct", house=house, body=body.hex())
             elif kind is fs.Kind.MESSAGE:
                 head = fe.peek(body)  # BadEnvelope closes the connection
                 if head.kind == fe.KIND_PLUGIN:
@@ -499,7 +526,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 idle += 1
                 if idle > IDLE_FRAMES_PER_CONNECTION:
                     break
-    except (fs.SessionRefused, fe.BadEnvelope, pw.BadCaps, asyncio.TimeoutError) as e:
+    except (fs.SessionRefused, fe.BadEnvelope, pw.BadCaps, dw.DirectBad, asyncio.TimeoutError) as e:
         log.info("connection closed: %s", e)
     except Exception:  # noqa: BLE001 — one bad connection never stops the listener
         log.exception("connection failed")

@@ -103,9 +103,14 @@ const SHELL_ASSETS = [
   // Settings → Household → Media folders.
   '/media_folders.jsx',
   '/music_mix.jsx',
+  // Settings → Household → People: a person's phone backup card.
+  '/phone_backup.jsx',
   '/media_understanding.jsx',
   '/queue_history.jsx',
+  // Settings → System → Backup & move.
+  '/backup.jsx',
   '/friend_apps.jsx',
+  '/friend_direct.jsx',
   '/friend_houses.jsx',
   // Settings → Documents → Fonts, and the editors' font picker.
   '/fonts.jsx',

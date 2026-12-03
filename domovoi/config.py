@@ -834,6 +834,12 @@ class Settings(BaseSettings):
 
     timer_watcher_interval_sec: float = 1.0
 
+    # How often the routine scheduler (1.6.0, domovoi/routines/) looks for
+    # a routine whose time has come. A routine due more than five minutes
+    # ago (the house was off or asleep) is skipped and noted, never run
+    # late (domovoi/routines/scheduler.py).
+    routine_scheduler_interval_sec: float = 10.0
+
     # ─── Timers & reminders: house-wide delivery (V018) ────────────────
     # Every online satellite announces every timer and reminder, unless
     # its room turned on "Only reminders for this device"

@@ -349,6 +349,16 @@ their house has it; when their house can't be reached, it says the message is qu
 it can. Ask "did my message send?" to hear where it is. Messages are read aloud only when you ask, and anyone in the
 room will hear them.
 
+**Faster direct connections between friend houses** *(admin, off by default)*: under **Friends and
+connections**, an admin can let photos and files go straight between two friend houses over the
+internet, encrypted, instead of slowly through Tor. Turning it on asks you to accept a data-use
+warning (a monthly data cap counts what's sent and received), and then, for each friend, whether
+their house may see this house's internet address: both houses have to agree. Press **Test this
+house** to check the router, and **Test with** a friend to try a real connection and see its speed.
+A port forward on your router is **not required**, only more reliable: come back to it only if
+direct connections stop working. **Instructions for a helper** gives you text to send to whoever
+helps with your router. On a Mac house, fast transfer isn't available yet.
+
 **App:** on a room's page, tap **drop in from this phone** to talk to that
 room.
 
@@ -1659,6 +1669,71 @@ Right after, ask about one of them: "tell me more about the second one",
 - "what's the news"
 - "read me the headlines"
 - "any news about the city council"
+
+---
+
+## Routines
+
+### What a routine is
+
+A routine does several things at once, in order. For example, a
+routine called **Goodnight** could stop the music in every room, stop
+phones listening along, and say "Sleep well." in the room you're in.
+Domovoi doesn't come with any routines: you make the ones your household
+wants.
+
+A step is something Domovoi already knows how to do: stop the music,
+set the volume, say something, read today's calendar and weather, play
+music, a playlist or a station, stop phones listening along, set a timer
+or a reminder. A plugin can add its own steps (Home Assistant's, for
+example) while it's installed. Each step happens in a room you pick,
+in every room, or in **the room I'm in**: the room you said it in. Set
+on a schedule, from the dashboard or from a phone, "the room I'm in" is
+the routine's own room.
+
+**How to** *(admin)*
+
+- [Routines](#routines) → **start from this example** (or **new
+  routine**), give it a name, add steps, and **save**.
+- Up to three more phrases can start it ("bedtime", "lights out"). Words
+  that already mean something to Domovoi can't: the page says which.
+- If a step doesn't work, the steps after it still run. Tick **if this
+  step fails, stop the routine** on a step the rest depend on.
+
+**Starting one**
+
+- Say its name or one of its phrases to any room ("Goodnight"), or
+  "run Goodnight", or "start the Goodnight routine". In a chat, type the
+  same words.
+- **run now** on the [Routines](#routines) page. Anyone in the
+  household can run a routine; only an admin can make or change one.
+
+**Try saying**
+
+- "start the goodnight routine"
+
+### Schedules and conditions
+
+A routine can run by itself at times you pick: every day, on some days
+of the week, or on some dates of the month. The times are the Domovoi
+server's clock.
+
+- A date a month doesn't have (the 31st in April) is skipped that
+  month. Pick **last day** for the end of every month.
+- When the clocks go forward, a time that doesn't happen that night
+  (2:30) runs an hour later on the new clock, once. When they go back,
+  a time that happens twice runs the first time only.
+- If the server is off or asleep at that time, the routine doesn't run
+  late: its log says it was missed.
+
+**Only run if** keeps a routine, or one step of it, for the right
+moment: between two times, on certain days, while music is (or isn't)
+playing in a room, or when someone has (or nobody has) talked to
+Domovoi in the last few hours. Domovoi can't tell who is home, so that
+last one is the closest it gets.
+
+Every run is in the routine's log on the [Routines](#routines) page:
+when, how it started, and anything that didn't work, in plain words.
 
 ---
 

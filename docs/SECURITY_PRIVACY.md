@@ -2884,6 +2884,23 @@ and migration V018.
 | **The dashboard's alert** | A card per fire in the corner of every open dashboard page, until dismissed (dismissals are per browser, kept in its own storage) or 30 minutes on. No browser notification and no sound: a plain-http LAN page is not a secure context, and Web Push would need a third-party push service. |
 | **What it sends anywhere** | Nothing new. No Web Push, no FCM: the phone learns of a fire over its existing socket to the Domovoi server while the app is open, from a background check it makes to that same server about every 15 minutes while it is not (two reads with the household token, from an alarm, not a service), or from its own alarm. **The background check goes only over Wi-Fi or Ethernet**: it sends the household token, usually as plain http to the server's private address, and off Wi-Fi it asks nothing (the timers already on the phone still ring). **On any network, the token goes out only after the server at the saved address has proved its identity** — a token-less `GET /api/health?challenge=` whose signed answer must match the key this phone pinned (see "Trusting a server before talking to it"): on a foreign Wi-Fi that reuses the home subnet, or a hotspot redirecting the port, whatever answers there gets that probe and, failing it, nothing — not from the background check, not from the open app's socket and reachability loop, not from a ringing alarm's confirm (which has no Wi-Fi gate and so used to send the token over mobile data too). Before 2026-10-08 the token went to whatever held the address, and the phone did not remember which network it was paired on. |
 
+## Routines (house-wide, admin-made)
+
+A routine (1.6.0, `domovoi/routines/`, migration V101) does several things
+the house already does, in order, when someone says its words, presses
+**run now**, or its time comes.
+
+| | |
+|---|---|
+| **Who makes and changes them** | An admin: creating, changing and deleting take `require_admin_mutation` (an admin Bearer; the dashboard cookie alone is `403`), with the pre-setup grace like the other daily-surface admin writes. A routine can act in every room on a schedule, so it is the house's setting, not one person's. |
+| **Who runs them** | The household: **run now** is device tier (the household token or an admin Bearer), and saying a routine's words works in any room, as any command does. A guest (no household credential) can't read or run one: a guest's typed chat turn naming a routine is answered "Only the household can run routines" and nothing runs (`Context.guest`, from `admin_auth.request_is_guest` on the chat's hop). A step does no more than the same words said in that room would; a routine grants nothing. |
+| **What the steps can do** | Only the fixed list the house offers (stop the music, set the volume, say something, read today's calendar and weather, play something, stop phones listening along, set a timer or a reminder) plus the steps an installed plugin registers. A core step runs as its spoken equivalent through the router's fast path, checked first to land on the handler it expects; no step ever asks a language model, and a step can't start another routine. Conditions are a fixed set of facts (the time, the day, whether music plays in a room, whether anyone has talked to Domovoi lately); there are no expressions and no code. |
+| **"Someone home"** | Domovoi can't tell who is home, and a routine doesn't pretend to: its nearest condition is "someone has (or nobody has) talked to Domovoi in the last N hours", read from the conversation log (a yes or no only; nothing about who or what). |
+| **What is stored** | Each routine's name, phrases, room, schedules, conditions and steps (the words of a "say something" step and a reminder's message included). The run log keeps the newest 20 runs per routine: when, how it was started (voice, chat, button, schedule), the room it was said in, and each step's outcome in plain words. No transcript and no person is kept in the log; each step's own command lands in `intents_log` and `conversation_log` as that command would (marked `utterance_trigger = 'routine'`). Deleting a routine deletes its log. |
+| **Who reads them** | The household tier (`require_device_read`): the household token, an admin Bearer or the dashboard cookie. Don't put anything private in a routine you wouldn't want every paired device to read. |
+| **What leaves the house** | Nothing new. A "today's calendar and weather" step reads the weather only when the internet answer allows it, through the same lookup as asking for the weather; a plugin's step does whatever that plugin does. |
+| **Schedules** | The Domovoi server's clock. Each scheduled time is claimed once in the database before it runs, so a restart, a suspend or a second core never runs it twice; a time more than five minutes old when the house sees it is logged as missed and never run late. |
+
 ## The web menu layout (house-wide, admin)
 
 Settings → System → App layout → **Menu** lets an admin rename the
@@ -4189,6 +4206,101 @@ both keep their copy.
 - Encryption is **between houses**, not end to end between people: the
   admins and the software of both houses can read what's stored there.
 
+### Faster direct connections between friend houses (1.6.0)
+
+"Fast transfer" lets two friend houses connect straight to each other over
+the internet for bulk data (photos and files, from later 1.6.0 releases),
+instead of through Tor, which is too slow for them
+(`domovoi/friend_houses/direct*.py`, the helper in `domovoi/fh_direct/`).
+It is **off** until an admin turns it on, and then off per friend until
+an admin turns it on for that friend.
+
+**What Tor still does, and what it doesn't.** Tor carries only the
+coordination: small `DIRECT` frames on the existing friend session
+(protocol 3), parsed in the listener's container (size, then header, then
+type, then exact length) and again in core. Bulk data never goes over
+Tor, and never falls back to it: when no direct link can be made, the page
+says why and waits. There is no relay or hole-punch service of any kind,
+no public directory, and nothing run by Coders Farm.
+
+**What the friend learns.** A direct link needs each house to know the
+other's internet address, which shows roughly where a house is and which
+internet provider it uses. So, besides turning fast transfer on:
+
+- an admin must accept a **data-use warning** first (a monthly data cap
+  counts what is sent and received);
+- for each friend, an admin must agree that **this friend's house may see
+  this house's internet address**. Addresses are sent only when both houses
+  have agreed, only inside the authenticated Tor session, and only for an
+  attempt one of the two houses started. Taking the consent back stops new
+  attempts at once and ends a live one.
+
+`STATUS` frames tell a friend whether fast transfer is on for them, whether
+consent is given, and what kind of router this house has (UPnP or not,
+"keeps the port", carrier NAT): never an address.
+
+**Who else learns the address.** To learn its own public address, the
+helper asks two servers from an editable list (by default only
+`stun.nextcloud.com` and `stun.freeswitch.org`, run by open-source projects;
+no big-company servers), only when a Test or an attempt needs it. They see
+this house's address and the time, nothing else. **Don't ask outside
+servers** (off by default) stops that; Domovoi then uses only UPnP, a port
+forward and a guess. Nobody else learns anything: no directory, no
+announcement, and the helper sends UDP only to the router (UPnP/NAT-PMP,
+SSDP on the home network), a STUN server during its lookup, and a friend's
+addresses during a live attempt. Anything else is refused inside the
+helper.
+
+**The router.** With UPnP on (the default), the helper asks the router to
+open one UDP port (6372 by default, changeable), only to this computer,
+**only while a Test or a transfer runs**, with a one-hour lease as a
+backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
+never a range. A port forward made by hand is never required.
+
+**The direct link.** For each attempt each house makes a fresh key pair
+and a random 32-byte token half, sent over Tor. The link is UDX (reliable
+streams over UDP) with secret-stream on top (a Noise handshake, then
+XChaCha20-Poly1305 on every byte). Each side refuses the link unless the
+other's key is exactly the one sent over Tor for this attempt, and the
+first message each side sends is an HMAC of both token halves over the
+handshake hash. Hole-punch probes carry only a MAC'd attempt id and a
+counter; a probe with a wrong MAC gets no answer at all, so to a scanner
+the port looks closed, and an answer is never larger than the probe. At
+most 16 address pairs and 4,000 probes per attempt; no "try harder" probe
+spray (owner decision, 2026-12-02). The keys and tokens are forgotten when
+the attempt ends.
+
+**What arrives is checked.** Data moves in 1 MiB chunks, each hashed with
+SHA-256 against a hash list whose own hash came over Tor; a damaged chunk
+is asked for again, and three bad copies of one chunk (or 64 in a share)
+end the share. Every chunk is compressed in transit, and decompression is
+capped at the chunk's declared size. Daily limits (defaults: 20 GB a day
+from each friend, 50 GB a day into the house, 50 GB a day out; an admin
+changes them) and at most one attempt per friend, four per house and 30 an
+hour per friend bound what a friend can make this house do.
+
+**The helper's box.** `domovoi-fh-direct` is the only Domovoi container
+with **host networking** (UPnP discovery is LAN multicast, and a Docker
+bridge would rewrite the port). That is its biggest exposure, so it
+otherwise has nothing: a non-root user, a read-only root, every capability
+dropped, no new privileges, Docker's default seccomp, a 256 MB memory cap
+with no swap, no database and no keys, and only its two staging folders
+(the outbox read-only). Its JavaScript dependencies are pinned in a
+lockfile with integrity hashes, every licence is permissive, and CI fails
+if a package that carries a public directory or a relay ever enters the
+tree. The house never runs npm: the release vendors the modules. The
+internet answer "No" stops the helper. A Mac house shows fast transfer as
+not available yet: there the helper would have to run on the Mac itself,
+outside the VM.
+
+**What is logged and stored.** Per attempt: the friend, the purpose, which
+step worked or the reason it failed, bytes, and NAT labels ("keeps port",
+"carrier NAT"), kept 90 days (`friend_houses_direct_attempts`), plus daily
+byte counts. **Never** an internet address, a key, a token or any data: log
+lines pass a redaction filter as a backstop. Addresses appear only live on
+the Test screen, and in the text for a helper only when the person ticks
+"include my addresses".
+
 ## The container guard (what it does and does not detect)
 
 Owner decision 2026-10-11: a container Domovoi expects that fails alerts
@@ -4666,8 +4778,8 @@ database (`guest_wifi.password_sealed`), under a key kept in its own file,
 `~/.domovoi/secret-box.key` (32 random bytes, mode 0600, made on first use;
 `domovoi/secret_box.py`). A database dump, a rolled-back copy or a backup of
 Postgres alone doesn't hold it. Restoring a house onto a new server needs
-`~/.domovoi` too: without the key file the card says the password can't be
-read, and an admin types it again.
+`~/.domovoi` too (a whole-house backup carries it); without the key file the
+card says the password can't be read, and an admin types it again.
 
 **Never spoken, never logged.** Asked "what's the Wi-Fi password?", by
 voice or in a typed chat, Domovoi says it doesn't give it out and offers
@@ -4719,6 +4831,137 @@ sizes can be read but its contents can't be checked until it is unpacked:
 the Files list marks it "locked, can't be checked", and the Extract dialog
 says so before asking for the password. An AES part's authentication code is
 checked as it is unpacked, so a changed or damaged part is refused.
+
+## Phone backup (1.6.0)
+
+A phone copies the folders its owner chose to the house, one way only
+(`web/backend/api/phone_backup.py`, V111; the contract is
+[API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
+
+**Visible to the household, on purpose** (owner decision). Backups land in
+Pictures › Phone backups › *person* › *phone* › *folder*, which everyone
+who can open Files can browse and download, and photos and videos there
+show up in Photos (an admin can leave the folder out of Photos with
+**Excluded folders**). It is not a private vault: the app says so before
+the first backup. Deleting a backup is the Files delete, admin only.
+
+**Who can back up.** Only a paired phone, at home:
+
+* the household token, without the pre-setup grace (so `--reset-admin`
+  never opens uploads to the LAN);
+* the phone's own device key, in the header the app sends. The browser's
+  key cookie is refused (the dashboard can't back up), and so is a device
+  marked a shared screen and a phone that doesn't belong to a person yet:
+  the backup is filed under the phone's owner, and its limit is theirs;
+* not over the away path. A request the away bridge built, or one carrying
+  the away hop's headers, is refused with "Phone backup works only at
+  home". The away bridge doesn't route these requests in the first place;
+  the refusal is the second wall, and no bulk data ever goes over Tor.
+
+A guest has no household token and gets nowhere. A phone can only address
+its own folders and its own uploads (another phone's ids are a 404).
+
+**What a phone can't do.** Delete or overwrite anything on the house: a
+changed file keeps its earlier version beside it, a file in the way is
+never replaced. Choose where a file lands: the person, phone and folder
+names are the house's own (made safe once and kept), and every segment of
+a file's path passes the Files upload rules, so `..`, absolute paths,
+drive letters, device names, secret-shaped names (`.ssh`, `.env`) and
+names the disk can't store are refused, not repaired. Every folder made is
+re-checked inside Pictures, so a link planted in the tree can't lead out.
+Learn about other people's files: `/check` answers `linked` only from the
+asking person's own backups; the household-wide one-copy-on-disk step runs
+after an upload is checked and is never reported to the phone.
+
+**Integrity.** Each file is checked against the SHA-256 the phone declared
+before it is put in place; a mismatch deletes the upload. A backed-up file
+is trusted to still be the one written only while its inode, size and
+modification time match what the house recorded, so a file someone
+replaced or edited in Files is never taken for the backup (or linked as a
+copy of it): it is backed up again instead.
+
+**Limits.** Each person has a limit (default: the smaller of 50 GB and a
+tenth of the free space when it is first needed, stored; an admin changes
+it per person, admin tier, server-side). Open uploads count toward it, so
+parallel uploads can't overshoot it. The house always keeps 5 GB (or 5% of
+the disk, if more) free and refuses a file, or a chunk, that would eat into
+it. One file is at most 20 GB, one chunk 16 MiB (the transport cap on the
+route refuses a bigger body before reading it), a phone has at most 4
+uploads open and 240 requests a minute; an upload left alone for a week is
+deleted.
+
+**Stored as sent.** Nothing is stripped (location data in a photo stays:
+these are the household's own files) and nothing is opened, run or
+converted by the backup. The upload waits in a hidden folder
+(`Phone backups/.domovoi-upload-staging`) until it is checked. Photos reads
+the pictures as it reads any other.
+
+**What is kept.** V111 keeps each person's limit, the phones and folders
+backed up (by the app's own folder key and the folder's name), and per
+file its path on the phone, size, time on the phone, SHA-256 and where it
+landed. Forgetting a person deletes these rows; the files stay in
+Pictures until an admin deletes them in Files.
+## Whole-house backup and move (1.6.0)
+
+Settings → System → **Backup & move** (`domovoi/house_backup/`). An admin
+saves the whole house to one file in a folder or on a drive they choose,
+and restores one, on this server or a new PC. Backups are made only when
+someone presses **Back up now**: nothing is scheduled.
+
+**What a backup holds: everything.** The database (every person, voice
+sample and voice-ID enrolment, chat, memory, the admin password's hash,
+the household token, the sealed guest Wi-Fi password), `~/.domovoi` with
+`secret-box.key` (without which the sealed values don't open),
+`server-identity.json` (the house identity's private key, which rooms and
+phones trust) and `device-token.txt`, the plugins and their data, the
+dashboard settings, and the media folders unless the admin leaves them
+out. Left out: the models and voices a new install downloads again, logs,
+run and update state, and the setup code. The folder the backup is written
+to is never read into it.
+
+**Who can make or restore one.** Admins only, enforced by the server: the
+security tier (no grace before setup) and a password sign-in within the
+last five minutes, as for the house identity backup. A phone's day-long
+admin grant never qualifies. The suggested places are removable drives and
+a folder in the server's home; any folder must be one Domovoi's account can
+write, not a system folder, and not inside `~/.domovoi`.
+
+**The password is optional, never forced.** With one, the file is sealed:
+scrypt (n = 2^17, r = 8, p = 1) derives the key, and AES-256-GCM seals it
+in 1 MiB chunks, each bound to its place, the file's header and whether it
+is the last; a wrong password, an edited, reordered or missing chunk, or a
+cut file are refused. **A lost password is a lost backup: nobody can open
+it, the Domovoi project included.** The page says so. The password is sent
+once in a POST body, used by the job and dropped: never logged, stored, put
+in a URL or in the job's state. Without a password the file is a plain tar
+that any archive tool opens, and it holds every secret above: the page
+says to keep it like a house key. Its list of SHA-256s catches damage, not
+a deliberate edit.
+
+**Never a half-written backup.** The file is written under a hidden
+`.partial` name and renamed only once its manifest (every part's size and
+SHA-256) is in and it is on disk. Stopping, a failure or a full disk
+delete it. Before starting, the size is estimated and the destination's
+free space checked. **Check this backup** reads a backup back in full.
+
+**Restoring replaces the house.** The whole file is checked before
+anything changes, and a backup from a newer Domovoi (a migration this one
+doesn't have, or a higher version) is refused. The database is restored
+into a new database and swapped in by rename; the replaced one is kept as
+`<db>_before_restore_<time>` (the newest one only) until an admin drops it.
+Each replaced file in `~/.domovoi` is copied to
+`~/.domovoi-before-restore-<time>/` first. Media files are copied only
+where nothing is: a file already there is never overwritten. Only regular
+files are restored, each path checked to stay inside its own place (no
+`..`, absolute paths, links or devices). Restoring runs whatever the
+backup holds, including its plugins: restore only a backup you made.
+After it, the admins and their passwords are the backed-up house's, and
+this sign-in ends.
+
+Logged: that a backup or restore started and finished, its size, whether it
+had a password and media. Kept: a row per backup in `house_backups` (when,
+whether it worked, its size, the folder, the file name, the reason it
+failed), the newest 50.
 
 ## Recipes and cooking (1.6.0)
 
@@ -6576,7 +6819,6 @@ itself is sent (and only its hash stored), so on a hostile LAN a passive
 sniffer could capture a token in transit. Pairing raises the bar from "walk
 up and impersonate any room" to "already-on-the-wire at pairing time or
 sniffing the token," but the LAN is still the trust boundary.
-
 
 ### The state socket
 

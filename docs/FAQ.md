@@ -39,6 +39,7 @@ Short answers to common questions. For a term you don't recognize, see the [Glos
 - [Can I send pictures in chat?](#can-i-send-pictures-in-chat)
 - [Can I ask a chat about a document?](#can-i-ask-a-chat-about-a-document)
 - [Can Domovoi print and scan?](#can-domovoi-print-and-scan)
+- [How do I back up the house, or move it to a new PC?](#how-do-i-back-up-the-house-or-move-it-to-a-new-pc)
 - [How do I ask Domovoi for help?](#how-do-i-ask-domovoi-for-help)
 
 **Plugins**
@@ -385,6 +386,32 @@ checked until it's unpacked, so Files marks it "locked, can't be checked";
 Extract asks for its password. Who may zip and unzip is who may upload in
 that library.
 
+## Can my phone back up its photos and files to Domovoi?
+
+Yes, since 1.6.0, from the Domovoi app: open **Files** on the phone and
+turn on **Phone backup**. Pick the folders to copy (the camera and
+screenshots are suggested first, and you can add others); before the first backup the app shows
+how much each folder holds, how much room your phone has and how much the
+house has.
+
+- It copies **one way**, from the phone to the house. Deleting a photo on
+  the phone never deletes it on the house, and a changed file keeps its
+  earlier version beside it.
+- It works **only at home**, on your home network, and only on a phone
+  that belongs to someone (Settings → Household → Phones & browsers, "This
+  phone belongs to"). Shared screens and guests can't back up.
+- The backups are **the household's**: they're in Files under Pictures ›
+  Phone backups › *person* › *phone*, where everyone at home can see them,
+  and the photos and videos appear in Photos.
+- Each person has a limit: the smaller of 50 GB and a tenth of the free
+  space on the house when it's first set. When it's full the app says
+  "You've reached your 50 GB phone backup limit. An admin can change it in
+  Settings → Household → People." That's also where everyone can see how
+  much each person's backups take.
+- On an iPhone: backed up when the phone lets the app run. iPhones decide
+  when an app may work in the background, so a backup can wait until you
+  open the app.
+
 ## Why do long lists load as I scroll?
 
 The Music library, Videos, Files, Audiobooks and Podcasts (shows and each
@@ -527,8 +554,35 @@ browser to keep it up there.
 Ask "what's the Wi-Fi password?" and Domovoi won't say it out loud: it asks
 "Should I print the guest Wi-Fi card, or show it on a screen?" ("show" puts it
 on the room's screen for two minutes, when the room has one). The password is
-stored encrypted, with its key in `~/.domovoi` on the server, so back that
-folder up with the database.
+stored encrypted, with its key in `~/.domovoi` on the server; a whole-house
+backup (Settings → System → Backup & move) carries both.
+
+## How do I back up the house, or move it to a new PC?
+
+Settings → System → **Backup & move** saves the whole house to one file:
+people and their voices, rooms, chats, settings, plugins, and your music,
+videos, pictures, documents, audiobooks and podcasts. Admins only.
+
+1. Plug in a drive, or choose a folder. The page shows how big the backup
+   will be and whether it fits.
+2. Leave **Include the media folders** ticked, or untick it for a small
+   backup of everything else.
+3. Optionally lock it with a password. If you lose that password, nobody
+   can open the backup. Without one, keep the file somewhere only you can
+   reach: it holds everything in the house.
+4. Press **Back up now**. You can stop it; a stopped backup leaves nothing
+   behind.
+
+Domovoi doesn't make backups by itself: make a new one now and then, and
+after big changes. "Is my house OK?" says when the last one was made.
+
+**Moving to a new PC:** install Domovoi there and set up its admin. On
+Home, follow **restore from a backup**, or open Settings → System → Backup
+& move. Plug in the drive, press **Find backups**, choose the backup, type
+its password if it has one, and press **Restore**. Domovoi restarts; sign
+in with the admin password of the house you backed up. Rooms and phones
+find the house again by themselves. A backup made by a newer Domovoi can't
+be restored on an older one: update first.
 
 ## How do I ask Domovoi for help?
 

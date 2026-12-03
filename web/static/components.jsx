@@ -2135,6 +2135,9 @@ const CORE_NAV_ITEMS = [
   { route: 'calendar',   icon: 'calendar',    label: 'Calendar',   order: 40 },
   // The household's lists (V048, lists.jsx): to-do, shopping, any list it names.
   { route: 'lists',      icon: 'list-checks', label: 'Lists',      order: 42 },
+  // Routines (1.6.0, routines.jsx): several things at once, from a phrase,
+  // a button or a schedule.
+  { route: 'routines',   icon: 'workflow',    label: 'Routines',   order: 43 },
   // The household's recipes (1.6.0, recipes.jsx): read aloud a step at a time.
   { route: 'recipes',    icon: 'chef-hat',    label: 'Recipes',    order: 44 },
   { route: 'files',      icon: 'folder',      label: 'Files',      order: 45 },
@@ -2153,7 +2156,7 @@ const NAV_GROUPS = [
   { id: 'media', label: 'Media', icon: 'circle-play', open: true,
     routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos', 'faces'] },
   { id: 'tools', label: 'Tools', icon: 'wrench', open: false,
-    routes: ['news', 'calendar', 'lists', 'recipes', 'files'] },
+    routes: ['news', 'calendar', 'lists', 'routines', 'recipes', 'files'] },
 ];
 
 /* The nav tree a launcher draws, from three inputs:
@@ -3416,7 +3419,7 @@ const _groupBy = (list) => {
 
 /* ---- Topbar ------------------------------------------------- */
 const Topbar = ({ route, setRoute, theme, setTheme }) => {
-  const labels = { home: 'Home', chat: 'Chat', music: 'Music', podcasts: 'Podcasts', audiobooks: 'Audiobooks', videos: 'Videos', news: 'News', people: 'People', calendar: 'Calendar', lists: 'Lists', recipes: 'Recipes', plugins: 'Plugins', settings: 'Settings', files: 'Files', manual: 'User Manual' };
+  const labels = { home: 'Home', chat: 'Chat', music: 'Music', podcasts: 'Podcasts', audiobooks: 'Audiobooks', videos: 'Videos', news: 'News', people: 'People', calendar: 'Calendar', lists: 'Lists', routines: 'Routines', recipes: 'Recipes', plugins: 'Plugins', settings: 'Settings', files: 'Files', manual: 'User Manual' };
   // Plugin routes take their crumb label from the manifest.
   if (!labels[route]) {
     const manifest = window.DomovoiPluginManifest || { plugins: [] };

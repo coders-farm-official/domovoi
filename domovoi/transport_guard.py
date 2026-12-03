@@ -286,6 +286,9 @@ UPLOAD_LIMITS: tuple[tuple[str, int], ...] = (
     # chunks of at most 16 MiB (CHUNK_MAX), on the core and the web door.
     ("/v1/admin/offline-kit/update", 65 * 1024 * 1024),
     ("/api/offline-kit/update", 65 * 1024 * 1024),
+    # Phone backup chunks: at most 16 MiB each
+    # (web/backend/api/phone_backup.py CHUNK_MAX).
+    ("/api/phone-backup/uploads", 16 * 1024 * 1024 + 64 * 1024),
 )
 
 

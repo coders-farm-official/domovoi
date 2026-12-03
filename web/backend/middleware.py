@@ -66,6 +66,9 @@ BODY_LIMITS: tuple[tuple[str, int], ...] = (
     # An update from an offline kit: kit.json (at most 64 MiB), then each
     # file in chunks of at most 16 MiB (domovoi/kit_update.py CHUNK_MAX).
     ("/api/offline-kit/update", 65 * MB),
+    # Phone backup: one chunk of a file is at most 16 MiB
+    # (api/phone_backup.py CHUNK_MAX); the other routes are small JSON.
+    ("/api/phone-backup/uploads", 16 * MB + 64 * 1024),
 )
 
 

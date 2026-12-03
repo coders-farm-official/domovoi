@@ -369,6 +369,13 @@ FRIEND_HOUSES_SECURITY = [
     ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/apps/{slug}"),
     ("POST", "/v1/admin/friend-houses/friends/{friend_id}/apps/{slug}/resume"),
     ("GET", "/v1/admin/friend-houses/apps/notices"),
+    # Faster direct connections between friend houses (1.6.0): settings,
+    # per friend, Test (a Test answer carries this house's addresses).
+    ("GET", "/v1/admin/friend-houses/direct"),
+    ("PUT", "/v1/admin/friend-houses/direct/settings"),
+    ("PUT", "/v1/admin/friend-houses/direct/friends/{friend_id}"),
+    ("POST", "/v1/admin/friend-houses/direct/test"),
+    ("POST", "/v1/admin/friend-houses/direct/friends/{friend_id}/test"),
 ]
 
 

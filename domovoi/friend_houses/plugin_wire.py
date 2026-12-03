@@ -82,7 +82,7 @@ class Caps:
     slugs: tuple[str, ...]
 
 
-def encode_caps(slugs: Iterable[str], *, proto: int = fs.PROTO) -> bytes:
+def encode_caps(slugs: Iterable[str], *, proto: int = fs.PROTO_SENT) -> bytes:
     """A CAPS body: sorted, de-duplicated, every slug checked."""
     wanted = sorted(set(slugs))
     if len(wanted) > MAX_SLUGS:

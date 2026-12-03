@@ -1248,12 +1248,23 @@ const HomeHintPhrase = (manual) => {
   return first ? first.text : HOME_HINT_FALLBACK;
 };
 
-const HomeFirstRun = ({ manual }) => (
-  <div className="home-firstrun">
-    <span className="lab">try saying</span>
-    <span className="mono">“{HomeHintPhrase(manual)}”</span>
-    <a href="#manual" className="home-link">start here</a>
-  </div>
+// An admin on a house with nothing in it yet is also offered the way in
+// for a move: restore a whole-house backup (Settings → System → Backup &
+// move, backup.jsx; 1.6.0).
+const HomeFirstRun = ({ manual, admin }) => (
+  <>
+    <div className="home-firstrun">
+      <span className="lab">try saying</span>
+      <span className="mono">“{HomeHintPhrase(manual)}”</span>
+      <a href="#manual" className="home-link">start here</a>
+    </div>
+    {admin && (
+      <div className="home-firstrun" data-home-restore="1">
+        <span className="lab">moving from another Domovoi?</span>
+        <a href="#settings/backup" className="home-link">restore from a backup</a>
+      </div>
+    )}
+  </>
 );
 
 /* ---- everything (phones) -------------------------------------------- */
@@ -1799,7 +1810,7 @@ const HomePage = ({ counts, badges }) => {
     <div className="page home">
       <HomeHeader name={name} nowMs={now} line={line} lineReady={HomeAnswered(sats)} live={live}
                   viewer={viewer} onPair={onPair}/>
-      {firstRun && HomeAnswered(manual) && <HomeFirstRun manual={manual.data}/>}
+      {firstRun && HomeAnswered(manual) && <HomeFirstRun manual={manual.data} admin={admin && !shared}/>}
       {/* "Who's using this browser?" (claim_approval.jsx): a paired device
           that is nobody's, not a shared screen and not a guest. */}
       {!guest && !shared && window.WhoIsUsingCard && <window.WhoIsUsingCard/>}

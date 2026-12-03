@@ -579,6 +579,11 @@ posture; the specifically dangerous ones carry the Bearer gate.
 | `GET /v1/admin/friend-houses/apps/notices` | **Admin, security tier** (read) | — | Every notice about apps with friends, for the Friend Houses page's admin zone and an admin's Home (1.5.0): `{notices: [{kind, friend_id, friend, slug, app, text, cause?, paused_for_sec?}]}`. `kind`: `paused` (one friend's mail to one plugin; `cause` `faults`, `handler`, `restart` or `versions`, and `text` says which in plain words), `confirm` (a plugin installed or upgraded with the permission waits for an admin to allow it with that friend), `plugin` (two or more friends paused for one plugin: "it may need an update") or `docker` (the decoder containers' host had a problem; no friend was charged). Logged, never spoken. |
 | `GET /v1/admin/friend-houses/blocked` | **Admin, security tier** (read) | — | `{blocked: [{house, name, fingerprint, blocked_at}]}`: the blocked houses. |
 | `DELETE /v1/admin/friend-houses/blocked/{house}` | **Admin, security tier** | — | Unblock a house (house key in hex): `{unblocked: true}`. It isn't a friend again; it can ask with a new friend file. `404` when it isn't blocked. |
+| `GET /v1/admin/friend-houses/direct` | **Admin, security tier** (read) | — | Faster direct connections between friend houses ("fast transfer", 1.6.0): `{available, unavailable, internet_off, settings: {enabled, data_use_accepted, monthly_cap_gb, port, upnp, forward, punch, no_outside_lookups, stun: [{host, port}], stun_is_builtin, limits: {file_gb, share_gb, share_items, friend_in_day_gb, house_in_day_gb, house_out_day_gb, mbit}}, builtin_stun, limit_defaults, helper: {running, problem}, this_house: {router, mapping_ok, nat, carrier_nat, two_routers, ipv6, stun: [{name, ok}], at} \| null, usage_today: {in, out}, friends: [{id, name, enabled, consent, peer \| null, needs_update, last: {outcome, text, at} \| null, live}]}`. `available` false with `unavailable` a sentence on a Mac house ("Fast transfer isn't available on a Mac house yet."), when the helper isn't installed, or while Friend Houses is off. `peer` is what the friend's house said in its last `STATUS`: `{on, consent, router, mapping_works, forward, ipv6, helper_up, not_available, carrier_nat, two_routers, at}`. **No internet address appears here.** |
+| `PUT /v1/admin/friend-houses/direct/settings` | **Admin, security tier** | Any of `{"enabled", "accept_data_use", "monthly_cap_gb", "port", "upnp", "forward", "punch", "no_outside_lookups", "stun", "limits"}` | Change the house's fast-transfer settings; answers the view above. `enabled: true` needs `accept_data_use: true` now or before (`400` in plain words otherwise); `accept_data_use: false` turns it off. `port` 1024-65535, not 6369 or 6370. `stun`: a list of at most 8 `{host, port}` (names, not addresses), or `null` for the built-in list. `limits`: whole numbers in range (`mbit` may be `null`). Anything else is `400 That request wasn't understood.` |
+| `PUT /v1/admin/friend-houses/direct/friends/{id}` | **Admin, security tier** | `{"enabled"?: bool, "consent"?: bool}` | Fast transfer with one friend, and whether that friend's house may see this house's internet address (both houses must agree before any address is sent). Turning either off ends a live attempt at once. `404` for no such friend. Answers the view above. |
+| `POST /v1/admin/friend-houses/direct/test` | **Admin, security tier** | — | Test this house alone: `{ok, checks: [{id, ok: true\|false\|null, text}], addresses: {lan, ipv6, router_external, outside_saw, port} \| null}`. Checks the helper, the port, the router (UPnP or NAT-PMP; the port is opened only while the test runs), outside lookups, the router's behaviour, IPv6. `addresses` is for the screen only: never stored or logged. |
+| `POST /v1/admin/friend-houses/direct/friends/{id}/test` | **Admin, security tier** | — | Test with a friend's house (both online over Tor): a full attempt, each step in order (dial back, dial, the direct punch) until one works, then 4 MB each way. `{ok, text, steps: [{step, ok, text}], speed?: {bytes_each_way, ms, mbit, rtt_ms, tor_rtt_ms}, reason?, hint?}`; `text` is a plain sentence, `reason` a code (`off_here`, `no_consent`, `version`, `no_packets`, ...). Takes up to a few minutes. |
 | `PUT /v1/admin/friend-houses/friends/{id}/alert` | **Admin, security tier** | `{"alert": "inbox"|"sender"|"read"}` | What a new message from this friend does, least intrusive first: `inbox` (only the inbox: the default after accepting), `sender` (the rooms hear "A message from <name>."), `read` (the rooms hear the name and the message, with wake words taken out and long texts cut at 400 characters). Rooms in quiet hours stay quiet; one friend's announcements are at least a minute apart. |
 | `GET /v1/admin/friend-houses/conversations` | **Device tier** (the household token or an admin Bearer; header only: no cookie, no query token; no pre-setup grace: `501` until an admin exists). Every household phone may use it with existing friends | — | The house inbox (one for the whole house): `{conversations: [{house, name, friend_id, unread, last_id, not_delivered}], unread}`. `friend_id` is `null` for a house that is no longer a friend; its messages are kept until deleted. |
 | `GET /v1/admin/friend-houses/unread` | **Device tier** (as the inbox above) | — | `{unread}`: how many inbox messages are unread, nothing else. The dashboard's Home reads it (as `GET /api/friend-houses/unread`) for its "needs attention" row. |
@@ -704,6 +709,18 @@ None of them creates a room. The routes that name a room (`play-track`, `play-tr
 | `POST /v1/admin/library/tag-changes/undo` (**Admin, security tier**) | `{"batch_id": "<uuid>"}` | Undo one batch of `library_tag_changes` (an enricher sweep, a repair, a re-match or an undo), newest change first, in one transaction: each track gets the change's `old` values back (names, album, MusicBrainz ids, year and genre with their sources, enrichment stamp and outcome) only while its title, artist and recording id still equal the change's `new` (the album isn't compared: the year and cover-art lookups fill an empty album afterwards, and the old one comes back with the rest), and never when a person edited it (outcome `manual` or `reviewed`). Where `old` would leave the track waiting for song recognition (an undone sweep match), the next sweep would only match it again, so it is stamped `disagreed` instead (`stamped`), and the undone answer waits in "Needs review" as its candidate. The undo is logged as a batch of its own (cause `undo`), which can be undone the same way; undoing a batch again changes nothing. `{"batch_id", "changes", "restored", "stamped", "changed_since", "hand_edited", "undo_batch_id", "job_id"}`. Runs as a re-match job (inline, or `202` and the status route). `409` while a sweep, repair or other job runs; `422` for a `batch_id` that isn't a UUID; `501` before setup. |
 | `GET /v1/admin/library/tag-changes` (**Admin, security read**) | `?limit=` (1-500, default 50) | The most recent batches of song-recognition name changes, newest first: `{"batches": [{"batch_id", "cause", "changes", "undone", "first_at", "last_at"}]}`. A sweep's batch id is also in the core log's "library enricher: scanned=…" line, a repair's in each "library enricher repair" line. |
 
+### 2.8a Admin: routines (1.6.0)
+
+`GET/POST /v1/admin/routines`, `GET/PUT/DELETE /v1/admin/routines/{id}` and
+`POST /v1/admin/routines/{id}/run`: the routines the web's `/api/routines`
+proxies (§3.8b), at the same tiers (reads **Device read**, changes **Admin
+(Bearer)**, the run **Device**). A routine's steps run as their spoken
+equivalents through the router's fast paths, in the step's room, exactly as
+the dashboard's room buttons do, so each lands in `intents_log` and
+`conversation_log` (with `utterance_trigger` `routine`). The scheduler
+(`routine_scheduler_interval_sec`, 10 s) claims each scheduled time once and
+logs a time more than five minutes old as `missed` instead of running it.
+
 ### 2.9 Printers, printing and scanning
 
 Network printers only (IPP Everywhere, AirPrint, Mopria) and eSCL
@@ -770,11 +787,40 @@ true` (password, qr_text and qr null) when the key file is missing.
 | `GET /v1/guest-wifi/screen` (open, with `X-Guest-Wifi-Screen: <key>`) | — | `{configured, card}` for a chosen screen; `403` any other key; 30 a minute per address (`429`). |
 | `GET /v1/guest-wifi/room/{room}` (**Device**) | — | `{shown, card, expires_in_ms}`: the card while voice put it on that room's screen (two minutes after "show"). A room phone gets the same in its `room_display` frame's `guest_wifi` part. |
 
+### 2.9b Whole-house backup and move (1.6.0)
 
-### 2.9b Recipes and cooking (1.6.0)
+`domovoi/house_backup/` (V107 `house_backups`). One file holds the whole
+house: the database (`pg_dump -Fc`), `~/.domovoi` (the secret-box key, the
+house identity, the device token, voice, plugin data and installed plugins;
+not the downloadable models, logs or run state), the dashboard settings set
+in `.env` (common ones only), and the media folders unless left out. A
+plain tar (`domovoi-backup-<UTC time>.tar`), or sealed with a password
+(`.tar.enc`: scrypt, AES-256-GCM in 1 MiB chunks). One job at a time; its
+state is in memory (`job`: `{id, kind: backup|verify|restore, state:
+running|done|failed|stopped, stage, done, total, message, result, started,
+finished, can_stop, stopping}`). A password is only ever in a POST body;
+never logged, stored or echoed. See
+[SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#whole-house-backup-and-move-160).
+
+| Method & path | Tier | Request | Response / purpose |
+|---|---|---|---|
+| `GET /v1/admin/backup` | **Security read** (Bearer only) | — | `{job, history: [{at, ok, size, location_label, file, encrypted, include_media, error}] (newest 10), places: [{path, label, kind: drive\|server, free}], last_restore: {at, message, result} \| null}`. |
+| `GET /v1/admin/backup/estimate` | **Security read** | `?folder=&media=true\|false` | `{database, settings, media: {kind: bytes}, media_total, include_media, total, free, needed, fits}`; `409` with a sentence for a folder that can't be used. Walks the media folders. |
+| `GET /v1/admin/backup/archives` | **Security read** | `?folder=` | `{archives: [{path, name, size, encrypted, modified}]}`: the backups in that folder, newest first. |
+| `POST /v1/admin/backup` | **Security** + a password sign-in within 5 minutes | `{folder, include_media, password?}` | **Back up now**. `{job}`; `403` sign in again; `409` with one sentence (no such folder, a system folder, inside `~/.domovoi`, can't write, another job running, Domovoi restarting). Not enough free space fails the job before anything is written. |
+| `POST /v1/admin/backup/verify` | **Security** | `{path, password?}` | Read the whole backup back and check every SHA-256: `{job}`; the result says when it was made, by which version, what it holds. |
+| `POST /v1/admin/backup/restore` | **Security** + a password sign-in within 5 minutes | `{path, password?}` | **Restore** (move to a new PC). Checks the whole file first; refuses a backup from a newer Domovoi; then replaces the database (the old one kept as `<db>_before_restore_<time>`), puts `~/.domovoi` files back (replaced ones copied to `~/.domovoi-before-restore-<time>/`), copies in media files that aren't there (never overwrites), runs the migrations for an older backup and restarts Domovoi when it can. The admin's session ends with the old database. |
+| `POST /v1/admin/backup/cancel` | **Security** | — | `{stopping, job}`. A backup or check stops and leaves nothing; a restore can be stopped until it starts replacing the database. |
+
+`domovoi.house_backup.last_backup()` → `{at, ok, size, location_label}` or
+`None` is the "last backup" line of "Is my house OK?" (`house_check`,
+registered with `set_backup_source`): no backup yet (info), the last one
+didn't finish or is over 30 days old (attention), else when.
+
+### 2.9c Recipes and cooking (1.6.0)
 
 `domovoi/recipes/` (V109). The household's recipe library is read and
-written by the web (§3.8b); the core does the two things that need it:
+written by the web (§3.8c); the core does the two things that need it:
 fetching a recipe page, and knowing what each room is cooking.
 
 | Method & path | Request | Response / purpose |
@@ -2010,7 +2056,73 @@ for a voice add (the recognised person, the room it was said in).
 A list or item that isn't there is `404`; an empty or too-long name or
 text, or one holding control characters, is `422`.
 
-### 3.8b Recipes (1.6.0)
+### 3.8b Routines (1.6.0)
+
+Routines (V101, `domovoi/routines/`): a name, the words that start it, a
+button, optional schedules, optional if-conditions, and an ordered list of
+steps the house already knows how to do. The core owns them (it runs them,
+keeps their voice words and their schedule); `web/backend/api/routines.py`
+proxies `/api/routines…` to the core's `/v1/admin/routines…` at the same
+tiers. No routine ships: an empty house lists none.
+
+Tiers: reading is **Device read**; making, changing and deleting are
+**Admin (Bearer)** (`require_admin_mutation`, with the pre-setup grace);
+**Run now** is **Device** (a household action, like saying its name in a
+room).
+
+`Routine`: `{id, name, enabled, definition, next_run_at, last_run_at,
+last_result, last_detail, created_at, updated_at, schedule_text,
+condition_text, say, name_note}`. `last_result` / a run's `result`: `ok`,
+`partial` (some steps didn't work), `failed`, `skipped` (a condition wasn't
+met, or it was already running), `missed` (its time passed while the house
+was off: never run late). `say`: the words that start it ("Goodnight",
+its phrases, "run Goodnight"); `name_note`: set when the bare name is
+already a command (it still works after "run").
+
+`definition`:
+
+```json
+{"phrases": ["bedtime"],                       // 0-3, each 1-60 characters
+ "room": "bedroom",                            // or null: "the room I'm in" off a room
+ "schedules": [{"time": "22:30", "repeat": "weekly", "days": [0, 1, 2, 3, 4]}],
+ "conditions": [{"kind": "time_between", "start": "20:00", "end": "02:00"}],
+ "actions": [{"type": "stop_music", "room": "all", "args": {}, "when": [], "stop_on_fail": false}]}
+```
+
+- `schedules` (at most 6): `repeat` `daily`, `weekly` (`days` 0 = Monday …
+  6 = Sunday) or `monthly` (`days` 1-31, `-1` the last day). The Domovoi
+  server's clock. A date the month lacks is skipped; a time the clocks skip
+  runs at the same instant read on the new clock (2:30 → 3:30); a time the
+  clocks repeat runs the first time only.
+- `conditions` (at most 4, all must hold) and a step's `when` (at most 2):
+  `time_between {start, end}` (an end before the start runs past midnight),
+  `days {days}`, `music_playing {room}`, `music_not_playing {room}`,
+  `talked_recently {hours}`, `quiet_recently {hours}` (1-48: someone has, or
+  nobody has, talked to Domovoi; a routine's own steps don't count). Nothing
+  else: no expressions.
+- `actions` (1-20): `type` is one of the list's `actions[].type`. Core:
+  `stop_music`, `set_volume {percent}`, `announce {text}`,
+  `calendar_weather {calendar, weather}`, `play {query}`,
+  `stop_listen_along`, `timer {minutes}`, `reminder {minutes, message}`.
+  A plugin's are `<slug>.<id>` (the `routine-actions` capability,
+  [Plugin development](PLUGIN_DEVELOPMENT.md)); one whose plugin is off is
+  kept and fails plainly when run. `room`: a room id, `here` or `all` (the
+  steps whose `allows_all` is true). A failing step doesn't stop the
+  later ones unless `stop_on_fail`.
+
+| Method & path | Request | Purpose |
+|---|---|---|
+| `GET /api/routines` | **Device read** | `{routines: [Routine], actions: [{type, label, hint, uses_room, allows_all, fields: [{name, label, kind, required, min, max, default, placeholder}], plugin}], conditions: [{kind, label}], example, timezone_note}`. `example` is the empty page's starting point, never saved by itself. |
+| `POST /api/routines` | **Admin**, `{name, enabled, definition}` | Make one → `201 Routine`. `400 {detail}`, one plain sentence: a phrase that is already a command ("“stop the music” already does something else (Music)"), a name or phrase another routine has, a step the house can't take, a bad time or day, past 100 routines. |
+| `GET /api/routines/{id}` | **Device read** | `Routine` plus `runs` (the newest 20, newest first): `{id, trigger ("voice", "typed", "button", "schedule"), room_id, scheduled_for, started_at, finished_at, result, detail, steps: [{n, type, label, room, status ("ok", "failed", "skipped", "not_run"), detail}]}`. |
+| `PUT /api/routines/{id}` | **Admin**, as POST | Change one → `Routine`; its next time is worked out again from now. |
+| `DELETE /api/routines/{id}` | **Admin** | Delete it and its log → `{deleted}`. Clients ask first. |
+| `POST /api/routines/{id}/run` | **Device**, `{room_id?}` | Run it now (even when turned off; its conditions still apply) → `{result, detail, steps, said}`. `room_id` is "the room I'm in" for this run (default: the routine's room). `said`: words it had for no room. |
+
+The core's routes are the same paths under `/v1/admin/routines` on `:6370`
+(§2.8a).
+
+### 3.8c Recipes (1.6.0)
 
 The household's recipes (V109, `web/backend/api/recipes.py`, Tools →
 Recipes), through the same code voice cooks from (`domovoi/recipes/store.py`).
@@ -2032,14 +2144,14 @@ updated_at}`. Text is plain (tags and control characters dropped); at most
 |---|---|---|
 | `GET /api/recipes` | `?q=&limit=&offset=` | `{recipes: [summary], total}`, newest change first; `q` searches titles, ingredients, descriptions and site names. |
 | `POST /api/recipes` | `Recipe` fields (`title` and at least one ingredient or step) | `201 Recipe`. `422 {detail: {code: recipe_invalid \| recipe_too_long \| recipe_empty, message}}`; `409 too_many_recipes`. |
-| `POST /api/recipes/import` | `{url}` · `X-Requested-With` | §2.9b's import, with the caller's credentials. |
+| `POST /api/recipes/import` | `{url}` · `X-Requested-With` | §2.9c's import, with the caller's credentials. |
 | `POST /api/recipes/parse-cooklang` | `{text, title?}` | Cooklang text as recipe fields, for the editor (`{recipe}`); nothing saved. `422 no_recipe` when it has no steps. |
 | `GET /api/recipes/{id}` | — | `Recipe`; `404`. |
 | `PATCH /api/recipes/{id}` | any `Recipe` fields | The changed `Recipe`; refusals as `POST`. |
 | `DELETE /api/recipes/{id}` | — | `204`; `404`. |
 | `GET /api/recipes/{id}/image` | — | The picture, as the type its first bytes showed, with `X-Content-Type-Options: nosniff` and a sandboxing CSP; `404` none. |
 | `DELETE /api/recipes/{id}/image` | — | `204`: drop the picture. |
-| `GET /api/satellites/{room}/cooking` (**Device**) | — | §2.9b's room step (the video satellite's kiosk shows it in large text). |
+| `GET /api/satellites/{room}/cooking` (**Device**) | — | §2.9c's room step (the video satellite's kiosk shows it in large text). |
 
 ### 3.9 Config and version
 
@@ -2082,6 +2194,13 @@ updated_at}`. Text is plain (tags and control characters dropped); at most
 | `PUT /api/offline-kit/update/{sid}/file` | **Security** | `?path=&offset=`; raw body ≤ 16 MiB | Proxy → core `PUT /v1/admin/offline-kit/update/{sid}/file`: one piece of a kit file. |
 | `POST /api/offline-kit/update/{sid}/apply` | **Security** | — | Proxy → core `POST /v1/admin/offline-kit/update/{sid}/apply` (**update now**). |
 | `DELETE /api/offline-kit/update` | **Security** | — | Proxy → core `DELETE /v1/admin/offline-kit/update` (**cancel**). |
+| `GET /api/backup` | **Security read** | — | Proxy → core `GET /v1/admin/backup` (Settings → System → Backup & move). |
+| `GET /api/backup/estimate` | **Security read** | `?folder=&media=` | Proxy → core `GET /v1/admin/backup/estimate`. |
+| `GET /api/backup/archives` | **Security read** | `?folder=` | Proxy → core `GET /v1/admin/backup/archives`. |
+| `POST /api/backup` | **Security** | `{folder, include_media, password}` | Proxy → core `POST /v1/admin/backup` (**Back up now**); refusals verbatim. |
+| `POST /api/backup/verify` | **Security** | `{path, password}` | Proxy → core `POST /v1/admin/backup/verify` (**Check this backup**). |
+| `POST /api/backup/restore` | **Security** | `{path, password}` | Proxy → core `POST /v1/admin/backup/restore` (**Restore**). |
+| `POST /api/backup/cancel` | **Security** | — | Proxy → core `POST /v1/admin/backup/cancel` (**stop**). |
 | `GET /api/satellites/windows-runtime` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-windows`. |
 | `POST /api/satellites/windows-runtime/fetch` | **Admin** | — | Proxy → core `POST /v1/admin/satellite-windows/fetch` (the card's **get the Windows files**). |
 | `GET /api/satellites/windows-setup` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-setup`. |
@@ -2364,6 +2483,190 @@ After a successful write to an indexed library (`reindex_kind == "music"`) the
 web process proxies the core `POST /v1/admin/library/reindex` with the caller's
 credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 `documents` / removable are no-ops.
+
+### 3.13b Phone backup (1.6.0)
+
+`web/backend/api/phone_backup.py`, V111. A paired phone copies the folders
+it chose to the house, **one way only**: phone → house. Files land in the
+Pictures library under `Phone backups/<person>/<phone>/<folder>/<path on
+the phone>`, so the household sees them in Files (Pictures › Phone backups)
+and photos and videos appear in Photos with the rest of Pictures. Deleting
+on the phone never deletes on the house.
+
+**Who may call.** Every phone route needs all of:
+
+* the household token (`X-Device-Token`) — the device tier **without** the
+  pre-setup grace (`501` before an admin password exists); `401` without it
+  (a guest);
+* the phone's own device key in the `X-Domovoi-Device-Key` **header** (the
+  key `POST /api/devices/register` minted). Refusals, each `{"detail",
+  "code"}` with `detail` written to be shown as is:
+
+  | Status | `code` | When |
+  |---|---|---|
+  | 403 | `not_paired` | no key, or a key the house doesn't know |
+  | 403 | `phones_only` | only the browser's key cookie (the dashboard can't back up) |
+  | 403 | `shared_screen` | the device is marked a shared screen |
+  | 409 | `no_owner` | the phone doesn't belong to a person yet ("This phone belongs to") |
+  | 403 | `away` | the request came over the away path (Tor); "Phone backup works only at home. It starts again when this phone is back on your home Wi-Fi." |
+  | 429 | `slow_down` | more than 240 requests a minute from one phone (`Retry-After`) |
+  | 503 | `no_pictures_folder` | the house has no Pictures folder |
+
+* `X-Requested-With` on every write (as on every app call).
+
+The person is the phone's owner at the time of the request; a phone claimed
+by someone else later backs up into that person's place.
+
+**Sizes and times.** Sizes are bytes. `mtime_ms` is the file's modification
+time on the phone in milliseconds since 1970 (optional); the house sets the
+stored file's time to it. `sha256` is the file's SHA-256, 64 lowercase hex
+characters. `path` is the file's place inside its folder, `/`-separated
+(`2024/IMG_0001.HEIC`): at most 1024 characters and 24 levels; every
+segment must pass the Files upload rules (no `.`/`..`, no `\`, no control
+characters, no leading/trailing space or trailing dot, at most 255 bytes,
+no Windows device names such as `con`, no secret-shaped names such as
+`.ssh` or `.env`, and on a Windows house none of `< > : " | ? *`). A path
+that breaks a rule is `refused` with the reason, never renamed.
+
+**`GET /api/phone-backup/status`** — what the backup screen shows before it
+starts:
+
+```json
+{
+  "allowed": true,
+  "person": {"id": 3, "name": "Sam"},
+  "device_name": "Pixel 8",
+  "house_path": "Pictures › Phone backups › Sam › Pixel 8",
+  "limit_bytes": 53687091200, "limit_set_by": "default",
+  "used_bytes": 1234, "left_bytes": 53687089966,
+  "limit_reached": false, "limit_message": null,
+  "house_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
+  "last_backup_at": "2026-12-02T20:15:00+00:00",
+  "folders": [{"id": 7, "key": "camera", "label": "Camera",
+               "house_path": "Pictures › Phone backups › Sam › Pixel 8 › Camera",
+               "files": 812, "bytes": 2900000000, "last_backup_at": "…"}],
+  "rules": {"chunk_max_bytes": 16777216, "max_file_bytes": 21474836480,
+            "max_check_files": 500, "max_folders": 50, "max_open_uploads": 4}
+}
+```
+
+`house_disk.available_bytes` is what the house can still take (free space
+minus the reserve it always keeps: 5 GB, or 5% of the disk if more). Show
+it beside the phone's own free space. `limit_message` is set once
+`used_bytes >= limit_bytes`.
+
+**`POST /api/phone-backup/folders`** `{"key", "label"}` — add a folder (the
+same `key` again answers the same folder). `key` (1-200 characters) is the
+phone's own stable id for the folder: on Android the folder pick's id, on
+the iPhone `ios-photos` for the Photos library; it is never a path on the
+house. `label` (1-120) names the folder on the house; the house makes it a
+safe folder name (unsafe characters become spaces, at most 60 characters,
+`Camera (2)` when the phone already has a `Camera`). Answers `{"id", "key",
+"label", "house_path", "created"}`. At most 50 folders a phone (`409
+too_many_folders`). There is no route to remove a folder: a phone that
+stops backing a folder up just stops sending it; what was backed up stays.
+
+**`POST /api/phone-backup/check`** `{"folder_id", "files": [{"path",
+"size", "mtime_ms", "sha256"}]}` (1-500 files) — what the house still
+needs. Answers `{"files": [{"path", "status", "code"?, "detail"?}],
+"used_bytes", "limit_bytes", "house_disk"}`, one entry per file in order,
+`status` one of:
+
+* `have` — this exact file (same path, same sha256) is on the house,
+  unchanged;
+* `linked` — the person already backed up the same bytes somewhere else
+  (another folder, another phone, an old name): the house put a copy at
+  this path itself (a hard link, no extra space). Nothing to upload;
+* `upload` — upload it (below);
+* `refused` with `code` `bad_name` (the path breaks a rule; `detail` says
+  which), `bad_hash` or `too_big` (over 20 GB). Skip it and show `detail`.
+
+A folder id that isn't this phone's (for this person) is `404 no_folder`.
+Only the person's own backups are looked at for `linked`; whether anyone
+else in the house has the same file is never said.
+
+**`POST /api/phone-backup/uploads`** `{"folder_id", "path", "size",
+"mtime_ms", "sha256"}` — start one file, or resume it: the same folder,
+path and sha256 again answers the same upload. Answers `{"upload_id",
+"received", "size", "chunk_max_bytes", "resumed"}`; send from `received`.
+Refusals:
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_name` / `bad_hash` | as in `/check` |
+| 413 | `too_big` | over 20 GB (`max_file_bytes`) |
+| 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. |
+| 507 | `house_full` | the file would eat into the house's reserve; `available_bytes` |
+| 429 | `too_many_uploads` | the phone already has 4 unfinished uploads (finish or cancel one) |
+
+An upload nobody touched for 7 days is dropped with its bytes.
+
+**`PUT /api/phone-backup/uploads/{upload_id}?offset=N`** — one chunk; the
+body is the raw bytes (`Content-Type: application/octet-stream`), at most
+`chunk_max_bytes` (16 MiB) and never past `size`. `offset` must equal what
+the house has: otherwise `409 wrong_offset` with `received` (go on from
+there). Answers `{"received", "size"}`. `413 chunk_too_big` (a body over 16
+MiB is refused before it is read), `507 house_full`, `404 no_upload` (it was
+cancelled or dropped: start the file again).
+
+**`GET /api/phone-backup/uploads/{upload_id}`** — `{"upload_id", "received",
+"size", "chunk_max_bytes"}`: where to resume after the app was stopped.
+
+**`POST /api/phone-backup/uploads/{upload_id}/finish`** — once `received ==
+size`: the house checks the whole file's SHA-256 and puts it in place.
+Answers `{"status": "saved", "stored", "house_path", "kept_earlier",
+"used_bytes", "limit_bytes"}` (`stored` is the path inside Pictures). `409
+not_complete` with `received`; `422 hash_mismatch` (the bytes don't match:
+the upload is deleted, start the file again). Finishing twice is harmless.
+
+**`DELETE /api/phone-backup/uploads/{upload_id}`** — give up on one; its
+bytes are deleted.
+
+**What the house does with files.**
+
+* Never overwrites. A file whose bytes changed on the phone (same path,
+  new sha256) takes the name, and the earlier version stays beside it as
+  `<name> (earlier).<ext>` (`kept_earlier: true`); both count toward the
+  limit. A folder or link where a file should go makes the file land as
+  `<name> (1).<ext>`.
+* A renamed or moved file on the phone is a new path with known bytes:
+  `/check` answers `linked`, and the house shows it under both names
+  without using more space.
+* The same bytes from two people are stored once on disk (a hard link
+  made after the upload is checked; each person's use still counts them).
+* A backed-up file that was deleted, moved or changed on the house (in
+  Files) stops counting toward the limit and is backed up again at the
+  next `/check` (the house compares each file with what it wrote).
+* Files are stored exactly as sent: nothing is stripped, converted, opened
+  or run. Photos makes thumbnails as it does for any picture.
+
+**Phone behaviour the house expects** (so both apps match): back up only on
+the home network (the house refuses the away path anyway), hash each file
+before `/check`, batch `/check` in at most 500 files, keep at most 4 uploads
+open, resume from `received` after any failure, stop on `limit_reached` and
+`house_full` and show `detail`, and retry `slow_down` / `too_many_uploads`
+after `Retry-After`. On the iPhone, say plainly: "Backed up when the phone
+lets the app run."
+
+**The household view and limits.**
+
+* `GET /api/phone-backup/people` (device-tier read: any paired phone or
+  browser, or an admin) — every person: `{"person_id", "name",
+  "used_bytes", "limit_bytes", "limit_set_by", "limit_stored", "phones":
+  [{"name", "last_backup_at", "house_path", "files_path", "folders":
+  [{"label", "files", "bytes", "house_path"}]}]}`, plus `can_change_limits`
+  (the caller is an admin), `house_disk`, `files_library` (`core:pictures`)
+  and `files_path` (`Phone backups`). The dashboard draws it on each
+  person's Profile tab (Settings → Household → People); `#files/phone-backups`
+  opens Pictures › Phone backups in Files.
+* `PUT /api/phone-backup/people/{person_id}/limit` `{"limit_bytes": n |
+  null}` — admin only. `null` puts the default back, computed now. Lowering
+  a limit below what is used deletes nothing; new files wait.
+
+The default limit is the smaller of 50 GB and a tenth of the house's free
+space, computed the first time the person's limit is needed (the phone's
+first `/status`) and **stored**, so it never changes by itself as the disk
+fills.
 
 ### 3.14 Documents (homegrown editors)
 

@@ -1,0 +1,181 @@
+'use strict'
+// The transfer engine over an in-memory pair of transports: hashes,
+// resume, a damaged chunk asked for again, the damaged-data limit, and the
+// capped decompression.
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const crypto = require('node:crypto')
+const zlib = require('node:zlib')
+const os = require('node:os')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const tr = require('../src/transfer')
+
+const SMALL = 64 * 1024
+
+// Two muxes wired together; `tamper(buf)` may change what A sends to B.
+function pair ({ tamper } = {}) {
+  const a = { mux: null }
+  const b = { mux: null }
+  a.t = { send: buf => setImmediate(() => b.mux.onMessage(tamper ? tamper(Buffer.from(buf)) : Buffer.from(buf))) }
+  b.t = { send: buf => setImmediate(() => a.mux.onMessage(Buffer.from(buf))) }
+  a.mux = new tr.Mux(a.t)
+  b.mux = new tr.Mux(b.t)
+  return { a, b }
+}
+
+function memSink () {
+  const parts = new Map()
+  return {
+    parts,
+    write: async (i, o, buf) => { parts.set(i, Buffer.from(buf)) },
+    finish: async () => {},
+    joined: () => Buffer.concat([...parts.keys()].sort((x, y) => x - y).map(i => parts.get(i)))
+  }
+}
+
+async function send (data, { have = [], tamper, maxBytes, receiverFirst = true } = {}) {
+  const { a, b } = pair({ tamper })
+  const id = crypto.randomBytes(16)
+  const source = tr.bufferSource(data)
+  const expected = tr.sha256(await tr.hashList(source, SMALL))
+  const sink = memSink()
+  for (const i of have) sink.parts.set(i, data.subarray(i * SMALL, (i + 1) * SMALL))
+  const sender = new tr.Sender(a.t, id, source, { chunkSize: SMALL })
+  const receiver = new tr.Receiver(b.t, id, expected, sink, { maxBytes, have })
+  if (receiverFirst) b.mux.add(id, receiver)
+  a.mux.add(id, sender)
+  await sender.start()
+  if (!receiverFirst) b.mux.add(id, receiver)
+  const [s, r] = await Promise.allSettled([sender.done, receiver.done])
+  return { s, r, sink, sender }
+}
+
+test('a share arrives whole, chunk by chunk, compressed in transit', async () => {
+  const data = Buffer.concat([crypto.randomBytes(3 * SMALL), Buffer.alloc(2 * SMALL + 123, 7)])
+  const { s, r, sink, sender } = await send(data)
+  assert.equal(s.status, 'fulfilled')
+  assert.equal(r.status, 'fulfilled')
+  assert.ok(sink.joined().equals(data))
+  // the zeros compressed: fewer bytes on the wire than the data
+  assert.ok(sender.bytes < data.length)
+})
+
+test('a message for a share not added yet waits for it', async () => {
+  const data = crypto.randomBytes(2 * SMALL)
+  const { r, sink } = await send(data, { receiverFirst: false })
+  assert.equal(r.status, 'fulfilled')
+  assert.ok(sink.joined().equals(data))
+})
+
+test('resume: only the missing chunks move', async () => {
+  const data = crypto.randomBytes(6 * SMALL)
+  const { r, sink, sender } = await send(data, { have: [0, 1, 2, 4] })
+  assert.equal(r.status, 'fulfilled')
+  assert.equal(sender.sent, 2)
+  assert.ok(sink.joined().equals(data))
+})
+
+test('a damaged chunk is thrown away and asked for again', async () => {
+  const data = crypto.randomBytes(3 * SMALL)
+  let hits = 0
+  const tamper = buf => {
+    if (buf[0] === tr.T.CHUNK && buf.readUInt32BE(17) === 1 && hits++ < 2) buf[buf.length - 1] ^= 0xff
+    return buf
+  }
+  const { r, sink } = await send(data, { tamper })
+  assert.equal(r.status, 'fulfilled')
+  assert.equal(hits, 3)
+  assert.ok(sink.joined().equals(data))
+})
+
+test('three bad copies of one chunk end the share as damaged', async () => {
+  const data = crypto.randomBytes(3 * SMALL)
+  const tamper = buf => {
+    if (buf[0] === tr.T.CHUNK && buf.readUInt32BE(17) === 2) buf[buf.length - 1] ^= 0xff
+    return buf
+  }
+  const { s, r } = await send(data, { tamper })
+  assert.equal(r.status, 'rejected')
+  assert.equal(r.reason.code, 'damaged')
+  assert.equal(s.status, 'rejected') // the sender was told
+})
+
+test('a hash list that is not the one offered is refused', async () => {
+  const data = crypto.randomBytes(2 * SMALL)
+  const tamper = buf => {
+    if (buf[0] === tr.T.MANIFEST) buf[buf.length - 1] ^= 1
+    return buf
+  }
+  const { r } = await send(data, { tamper })
+  assert.equal(r.status, 'rejected')
+  assert.equal(r.reason.code, 'damaged')
+})
+
+test('a share bigger than the limit is refused before any chunk', async () => {
+  const data = crypto.randomBytes(2 * SMALL)
+  const { r, sender } = await send(data, { maxBytes: SMALL })
+  assert.equal(r.status, 'rejected')
+  assert.equal(r.reason.code, 'too_big')
+  assert.equal(sender.sent, 0)
+})
+
+test('decompression is capped at the declared size', () => {
+  const bomb = zlib.deflateRawSync(Buffer.alloc(8 * 1024 * 1024))
+  assert.equal(tr.unpack(1, bomb, 1024), null) // more output than declared
+  const ok = tr.pack(Buffer.alloc(1000, 1))
+  assert.equal(ok.flags, 1)
+  assert.equal(tr.unpack(1, ok.data, 1000).length, 1000)
+  assert.equal(tr.unpack(1, ok.data, 999), null)
+  const rnd = crypto.randomBytes(1000)
+  const stored = tr.pack(rnd)
+  assert.equal(stored.flags, 0)
+  assert.equal(tr.unpack(0, stored.data, 999), null)
+  assert.equal(tr.unpack(7, stored.data, 1000), null)
+  assert.equal(tr.unpack(1, Buffer.from('not deflate'), 10), null)
+})
+
+test('a want out of range, or a chunk nobody asked for, is damage', async () => {
+  const id = crypto.randomBytes(16)
+  const sent = []
+  const sender = new tr.Sender({ send: b => sent.push(b) }, id, tr.bufferSource(Buffer.alloc(10)), { chunkSize: SMALL })
+  await sender.start()
+  const want = Buffer.alloc(6)
+  want.writeUInt16BE(1, 0)
+  want.writeUInt32BE(5, 2)
+  await assert.rejects(sender.onMessage(tr.T.WANT, want), /out of range/)
+  const big = Buffer.alloc(2 + 4 * 17)
+  big.writeUInt16BE(17, 0)
+  await assert.rejects(sender.onMessage(tr.T.WANT, big), /bad want/)
+
+  const receiver = new tr.Receiver({ send: () => {} }, id, tr.sha256(sender.hashes), tr.nullSink())
+  const m = sent[0].subarray(17)
+  await receiver.onMessage(tr.T.MANIFEST, m)
+  const stray = Buffer.alloc(9 + 10)
+  stray.writeUInt32BE(3, 0)
+  await assert.rejects(receiver.onMessage(tr.T.CHUNK, stray), /nobody asked/)
+})
+
+test('the file sink writes chunks at their offsets in a .part file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fhd-'))
+  try {
+    const p = path.join(dir, 'share.part')
+    const sink = tr.fileSink(p)
+    await sink.write(1, 4, Buffer.from('5678'))
+    await sink.write(0, 0, Buffer.from('1234'))
+    await sink.finish()
+    assert.equal(fs.readFileSync(p, 'utf8'), '12345678')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the Test payload is the same on both houses', async () => {
+  const seed = Buffer.from('00112233445566778899aabbccddeeff01', 'hex')
+  const a = await tr.hashList(tr.testSource(seed, 3 * tr.CHUNK_SIZE + 5))
+  const b = await tr.hashList(tr.testSource(seed, 3 * tr.CHUNK_SIZE + 5))
+  assert.ok(a.equals(b))
+  assert.equal(a.length, 4 * 32)
+})

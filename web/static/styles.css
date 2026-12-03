@@ -3165,3 +3165,29 @@ span.photos-moment { cursor: default; }
   .sm .btn, .lt-edit-acts .btn, .lt-review-acts .btn { min-height: 44px; }
   .lt-edit .sn-search { flex-basis: auto; }
 }
+
+/* ---- Routines (1.6.0, routines.jsx) ---------------------------------- */
+.routines-list { display: flex; flex-direction: column; gap: 12px; }
+.routines-card .card-head { gap: 12px; flex-wrap: wrap; }
+.routines-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.routines-hint { font-size: 12px; color: var(--fg-muted); margin-top: 4px; }
+.routines-problem { margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: var(--err-soft); color: var(--err-ink); font-size: 13px; }
+.routines-editor { display: flex; flex-direction: column; gap: 8px; max-width: 760px; }
+.routines-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.routines-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.routines-h { margin: 16px 0 0; font-size: 14px; }
+.routines-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.routines-step { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.routines-step-foot { justify-content: space-between; }
+.routines-n { font-weight: 600; min-width: 1.5em; }
+.routines-num { width: 6em; }
+.routines-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.routines-days { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.routines-day { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
+.routines-schedule { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.routines-actions { justify-content: flex-end; margin-top: 12px; }
+.routines-log { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.routines-link { background: none; border: 0; padding: 0; margin-top: 8px; color: var(--brand-ink); cursor: pointer; font-size: 12px; }
+@media (max-width: 640px) {
+  .routines-editor .inp { max-width: 100%; }
+}

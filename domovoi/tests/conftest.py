@@ -169,6 +169,8 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
+    # Whole-house backups made (V107).
+    "house_backups",
     # The household's recipes (V109).
     "recipes",
     # The guest Wi-Fi card and the screens that show it (V099).
@@ -189,6 +191,11 @@ TABLES_TO_TRUNCATE = [
     "friend_houses_plugin_outbox",
     "friend_houses_plugin_inbox",
     "friend_houses_plugin_sender",
+    # Fast transfer (V104): the per-friend rows cascade from the friend;
+    # the attempt log and the daily counts don't.
+    "friend_houses_direct_friends",
+    "friend_houses_direct_attempts",
+    "friend_houses_direct_usage",
     "timers",
     # The owner's "say it like" changes (V027); the defaults are a data file.
     "pronunciations",
@@ -301,6 +308,15 @@ TABLES_TO_TRUNCATE = [
     "shared_queues",
     # Listen along (V089): the phones listening to a room's music.
     "music_listeners",
+    # Routines (V101) and their run log.
+    "routine_runs",
+    "routines",
+    # Phone backup (V111): limits, phones, folders, the manifest, uploads.
+    "phone_backup_uploads",
+    "phone_backup_files",
+    "phone_backup_folders",
+    "phone_backup_devices",
+    "phone_backup_limits",
 ]
 
 
@@ -489,6 +505,18 @@ def _no_groups():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_routine_words():
+    """No test starts with another test's routine names in the routines
+    handler's fast paths (domovoi/routines/triggers.py keeps them in
+    memory, as the core does)."""
+    from domovoi.routines import triggers
+
+    triggers.clear()
+    yield
+    triggers.clear()
 
 
 @pytest.fixture(autouse=True)

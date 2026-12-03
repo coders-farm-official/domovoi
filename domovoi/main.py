@@ -570,6 +570,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # leaves its half-made image and maybe its package container, removed
     # here (domovoi/kit_builder/jobs.py). In the background, off the loop.
     if not settings.use_stubs:
+        # A restore cut short by a restart leaves its staging folder
+        # (domovoi/house_backup/jobs.py); removed off the loop.
+        from domovoi.house_backup import jobs as house_backup_jobs
+
+        app.state.house_backup_tidy_task = asyncio.create_task(
+            asyncio.to_thread(house_backup_jobs.tidy_at_start), name="house-backup-tidy")
         from domovoi.kit_builder import jobs as kit_jobs
 
         app.state.offline_kit_tidy_task = asyncio.create_task(
@@ -903,6 +909,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.timer_delivery = TimerDelivery(app)
     WORKERS.add_worker(TimerWatcher(app=app), owner="core")
+    # Scheduled routines (1.6.0, domovoi/routines/scheduler.py), on the same
+    # runner as the timers: a DB poll that claims each time once.
+    from domovoi.workers.routine_scheduler import RoutineScheduler
+
+    WORKERS.add_worker(RoutineScheduler(app=app), owner="core")
     WORKERS.add_worker(PlaybackStateSweeper(app), owner="core")
     WORKERS.add_worker(MediaPlaysPruner(), owner="core")
     # The listening history (V051, Up next P1): each room's songs as they
@@ -1320,6 +1331,11 @@ from domovoi.music_groups_routes import router as music_groups_router  # noqa: E
 
 app.include_router(music_groups_router)
 
+# Routines (1.6.0, domovoi/routines/): make, change and run them.
+from domovoi.routines.routes import router as routines_router  # noqa: E402
+
+app.include_router(routines_router)
+
 # A room's player fetching a remote stream or file through the core (SDK
 # 1.17, domovoi/player_relay.py): open, the one-use token is the credential.
 from domovoi.player_relay import router as player_relay_router  # noqa: E402
@@ -1338,11 +1354,25 @@ from domovoi.identity_backup_routes import router as identity_backup_router  # n
 
 app.include_router(identity_backup_router)
 
+# Whole-house backup and move (1.6.0, domovoi/house_backup/): admin-only
+# routes, and the "last backup" line of "Is my house OK?".
+from domovoi import house_backup  # noqa: E402
+from domovoi.house_backup.routes import router as house_backup_router  # noqa: E402
+
+app.include_router(house_backup_router)
+house_backup.register()
+
 # Away chat (1.5.0, domovoi/away/routes.py): the web says the phones
 # changed, and asks whether the away onion is up.
 from domovoi.away.routes import router as away_router  # noqa: E402
 
 app.include_router(away_router)
+
+# Faster direct connections between friend houses (1.6.0,
+# domovoi/friend_houses/direct_routes.py): settings, per friend, Test.
+from domovoi.friend_houses.direct_routes import router as fh_direct_router  # noqa: E402
+
+app.include_router(fh_direct_router)
 
 # Recent problems (Settings → System → Health): this process's last
 # warnings and errors, an admin read (domovoi/recent_problems_routes.py).
@@ -1530,6 +1560,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             # The web forwards the client's address (X-Forwarded-For): a
             # keyless caller's announcements count against it.
             caller_addr=admin_auth_mod.request_source(request),
+            # The chat path's guest rule (no household credential at all):
+            # a guest's typed turn never runs a routine (handlers/routines.py).
+            guest=await admin_auth_mod.request_is_guest(request),
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})
