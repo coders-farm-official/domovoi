@@ -80,7 +80,7 @@ SQL_ALLOWED: dict[str, tuple[str, str]] = {
     "domovoi/drafts/store.py::get": (VOICE, "the draft that same turn's confirmation named"),
     # "Let them know" (1.6.0): the same checked phone chat's own recent user
     # turns, to find who "them" is; nothing leaves the turn.
-    "domovoi/handlers/shared/person_referent.py::_recent_user_turns": (VOICE, "the checked phone chat's recent user turns"),
+    "domovoi/phone_voice.py::recent_thread_questions": (VOICE, "the checked phone chat's recent user turns"),
     # Photos to a phone (voice): the core makes the chat and its delivery.
     "domovoi/help_desk/delivery.py::deliver": (VOICE, "creates the Photos chat through chat_access.create_columns"),
     "domovoi/help_desk/delivery.py::has_title_generated": (AGGREGATE, "a schema check"),

@@ -463,8 +463,12 @@ def test_the_tiers() -> None:
         ("DELETE", "/v1/admin/routines/{routine_id}"): admin_auth.require_admin_mutation,
         ("POST", "/v1/admin/routines/{routine_id}/run"): admin_auth.require_device,
     }
+    from domovoi.tests.route_walk import iter_route_contexts
+
     seen = {}
-    for route in core_app.routes:
+    # FastAPI >= 0.139 keeps an included router as one entry: walk it the
+    # way every route-table test does (route_walk.py).
+    for route in iter_route_contexts(core_app.routes):
         for method in getattr(route, "methods", None) or ():
             key = (method, getattr(route, "path", ""))
             if key in want:

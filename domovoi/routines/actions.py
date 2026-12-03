@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from domovoi.capabilities import CAPABILITIES
+from domovoi.log_privacy import said
 
 log = logging.getLogger(__name__)
 
@@ -125,7 +126,7 @@ async def route_command(
 
     plan = router_mod.plan_route(transcript)
     if plan is None or plan.path != "fast" or not expect(plan.handler):
-        log.warning("routine step %r: no matching fast path (%s)", transcript,
+        log.warning("routine step %r: no matching fast path (%s)", said(transcript),
                     getattr(getattr(plan, "handler", None), "name", None))
         raise StepFailed("The house didn't recognise this step, so it was skipped.")
     probe = getattr(getattr(app, "state", None), "probe", None)

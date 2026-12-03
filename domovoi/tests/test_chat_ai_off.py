@@ -429,7 +429,8 @@ async def test_away_list_and_history_say_ai_is_off(away_house, web, ai_off) -> N
     for body in (on_listed, on_history):
         assert body["ai_off"] is False and body["ai_off_notice"] is None
     assert set(listed) == {"threads", "next", "ai_off", "ai_off_notice"}
-    assert set(history) == {"thread", "messages", "more", "ai_off", "ai_off_notice"}
+    # lookup_cards (1.6.0): this house answers a lookup card's buttons from away.
+    assert set(history) == {"thread", "messages", "more", "ai_off", "ai_off_notice", "lookup_cards"}
 
 
 async def test_away_a_picture_is_refused_before_it_is_stored(away_house, web, ai_off, tmp_path, monkeypatch) -> None:

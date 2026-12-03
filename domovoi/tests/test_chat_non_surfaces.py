@@ -169,6 +169,9 @@ VOICE_CHAT_HANDLERS = {
     "domovoi/handlers/documents.py": "a letter taken by voice: makes its own shared chat (voice_docs.letters)",
     "domovoi/handlers/intercom.py": "announce that: the person's own recent requests in the checked phone chat "
                                     "(phone_voice.recent_requests), never a reply",
+    "domovoi/handlers/shared/person_referent.py": "let them know (1.6.0): who 'them' is, from the checked phone "
+                                                  "chat's recent questions (phone_voice.recent_thread_questions); "
+                                                  "nothing read is said",
 }
 
 
@@ -181,6 +184,7 @@ def test_no_voice_handler_reads_a_chat() -> None:
             f"{rel} reads a chat table: a voice handler never reads a chat (no 'read my last chat')"
         )
         if re.search(r"drafts\.store|drafts import store|help_desk import delivery|help_desk\.delivery|"
-                     r"voice_docs import letters|voice_docs\.letters|phone_voice import recent_requests", src):
+                     r"voice_docs import letters|voice_docs\.letters|phone_voice import recent_requests|"
+                     r"phone_voice import recent_thread_questions", src):
             touching[rel] = True
     assert set(touching) <= set(VOICE_CHAT_HANDLERS), sorted(set(touching) - set(VOICE_CHAT_HANDLERS))
