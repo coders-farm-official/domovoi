@@ -29,8 +29,9 @@ Planned for the next feature release, not started or only begun.
 
 - **Listen along from Home's room cards,** not only from Music.
 - **"Remember to …" offers a reminder,** instead of only remembering it.
-- **Photos and files shared between friend houses,** sent straight from
-  one house to the other, with the friend link only arranging it.
+- **Photos and files shared between friend houses,** over faster direct
+  connections between friend houses, turned on from the Friend Houses
+  page.
 - **Live calls from a room to your phone app,** house to app, with
   voice messages when a live call can't connect.
 - **Routines,** such as "Goodnight" and "Good morning": one phrase that

@@ -251,8 +251,9 @@ houses. New changes are listed as "(unreleased)" in the
 
 What's planned is in the [roadmap](docs/ROADMAP.md): the next feature
 release (listening along from Home's room cards, a reminder offered when
-you say "remember to …", photos and files shared between friend houses,
-live calls from a room to your phone, routines and more), and on their
+you say "remember to …", photos and files shared over faster direct
+connections between friend houses, live calls from a room to your phone,
+routines and more), and on their
 own tracks the iPhone app on the App Store (you can
 [build and install it yourself](ios/README.md#install-it-on-your-own-iphone)
 now), the Android app on F-Droid, the Windows installer code-signed, and a
