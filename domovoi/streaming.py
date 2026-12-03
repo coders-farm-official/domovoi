@@ -2428,6 +2428,9 @@ class StreamSession:
             log.warning("ws %s receive loop ended with %s: %s",
                         self.room_id, type(e).__name__, e)
         finally:
+            # A turn cut off from here on lost its room, not a talk-over:
+            # its history row says so (TURN-28).
+            self._socket_closed = True
             if self.room_display is not None:
                 feed, self.room_display = self.room_display, None
                 await feed.stop()
@@ -5688,6 +5691,54 @@ class StreamSession:
             return
         self._track_history_write(turn_history.close_entry(entry, reason, room_id=self.room_id))
 
+    #: Set once the receive loop has ended: every turn cancelled after
+    #: that lost its room's connection (TURN-28).
+    _socket_closed: bool = False
+
+    def _record_cut_off_turn(
+        self,
+        history: turn_history.HistoryEntry | None,
+        *,
+        transcript: str,
+        trigger: str | None,
+        audio_ms: int,
+        turn_at: datetime,
+        wake_score: float | None = None,
+        wake_word: str | None = None,
+        mic_satellite_id: str | None = None,
+    ) -> None:
+        """A turn cancelled before its answer was recorded: why, in its
+        history row. Before TURN-28 (1.6.0) a turn cancelled before its
+        transcript's row was written left no row at all, so a turn lost to
+        a server paused mid-turn (the satellite gave up, reconnected or
+        spoke again) vanished from the history. Now it leaves one: "no
+        answer" with what was said when it is known, else "unheard"; the
+        reason ``disconnected`` when the room's connection had closed,
+        ``interrupted`` otherwise. A barge-in capture cut off before its
+        transcript leaves none, as a stalled one doesn't (the turn it
+        talked over has its row)."""
+        reason = turn_history.DISCONNECTED if self._socket_closed else turn_history.INTERRUPTED
+        if history is not None:
+            self._close_history_later(history, reason)
+            return
+        if trigger == "barge_in":
+            return
+        if transcript:
+            entry = turn_history.start_entry(
+                room_id=self.room_id, session_id=self.session_id,
+                user_text=transcript, trigger=trigger,
+                audio_ms=audio_ms, at=turn_at, wake_score=wake_score, wake_word=wake_word,
+                satellite_id=self.satellite_id,
+                mic_satellite_id=mic_satellite_id or self.satellite_id,
+            )
+            self._close_history_later(entry, reason)
+            return
+        self._track_history_write(turn_history.record_unheard(
+            room_id=self.room_id, session_id=self.session_id, trigger=trigger,
+            audio_ms=audio_ms, reason=reason, at=turn_at,
+            wake_score=wake_score, wake_word=wake_word,
+        ))
+
     def _settle_history_later(
         self,
         entry: turn_history.HistoryEntry | None,
@@ -6367,10 +6418,16 @@ class StreamSession:
                     )
         except asyncio.CancelledError:
             interrupted = True
-            # Talked over before an answer was recorded: the history says
-            # so (an answer recorded meanwhile wins — a streamed one is
-            # recorded even when cut short).
-            self._close_history_later(history, turn_history.INTERRUPTED)
+            # Talked over, or the room's connection closed, before an
+            # answer was recorded: the history says so (an answer recorded
+            # meanwhile wins — a streamed one is recorded even when cut
+            # short). A turn cut off before its row existed still leaves
+            # one (TURN-28).
+            self._record_cut_off_turn(
+                history, transcript=transcript, trigger=trigger, audio_ms=audio_ms,
+                turn_at=turn_at, wake_score=wake_score, wake_word=wake_word,
+                mic_satellite_id=mic_satellite_id,
+            )
         except (TurnStalled, TimeoutError) as e:
             if isinstance(e, TurnStalled):
                 await self._end_stalled_turn(
