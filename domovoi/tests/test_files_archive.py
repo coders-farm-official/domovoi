@@ -15,7 +15,6 @@ fresh install (pre-setup grace), as test_files_api.py does.
 
 from __future__ import annotations
 
-import io
 import os
 import shutil
 import struct

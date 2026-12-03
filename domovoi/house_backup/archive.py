@@ -59,6 +59,30 @@ class _HashingReader:
         return data
 
 
+class _MemberReader:
+    """Reads one tar member for :func:`read_archive`, hashing what passes
+    through; a member that ends before its stated size is a cut-short
+    backup."""
+
+    def __init__(self, f: BinaryIO | None, size: int, tick: Callable[[int], None],
+                 cancelled: Callable[[], bool]) -> None:
+        self.f, self.left, self.tick, self.cancelled = f, size, tick, cancelled
+        self.h = hashlib.sha256()
+
+    def read(self, n: int = READ_CHUNK) -> bytes:
+        if self.left <= 0:
+            return b""
+        if self.cancelled():
+            raise Cancelled()
+        data = self.f.read(min(n if n and n > 0 else READ_CHUNK, self.left))  # type: ignore[union-attr]
+        if not data:
+            raise ArchiveError("the backup is cut short")
+        self.left -= len(data)
+        self.h.update(data)
+        self.tick(len(data))
+        return data
+
+
 class Writer:
     def __init__(self, final: Path, password: str | None, tick: Callable[[int], None]) -> None:
         self.final = final
@@ -198,37 +222,18 @@ def read_archive(path: Path, password: str | None, *,
                 if first and name != c.HEADER:
                     raise ArchiveError("this file isn't a Domovoi backup")
                 first = False
-                f = tar.extractfile(ti)
-                h = hashlib.sha256()
-                left = ti.size
-
-                class _R:
-                    def read(self, n: int = READ_CHUNK) -> bytes:
-                        nonlocal left
-                        if left <= 0:
-                            return b""
-                        if cancelled():
-                            raise Cancelled()
-                        data = f.read(min(n if n and n > 0 else READ_CHUNK, left))  # type: ignore[union-attr]
-                        if not data:
-                            raise ArchiveError("the backup is cut short")
-                        left -= len(data)
-                        h.update(data)
-                        tick(len(data))
-                        return data
-
-                reader = _R()
+                reader = _MemberReader(tar.extractfile(ti), ti.size, tick, cancelled)
                 small = name in (c.HEADER, c.MANIFEST, c.ENV)
                 if small:
                     if ti.size > 64 * 1024 * 1024:
                         raise ArchiveError("the backup's description is too large")
-                    blob = b"".join(iter(lambda: reader.read(), b""))
+                    blob = b"".join(iter(reader.read, b""))
                     after = None
                 else:
                     after = on_member(name, ti.size, reader) if on_member else None
                     while reader.read():
                         pass
-                digest = h.hexdigest()
+                digest = reader.h.hexdigest()
                 if name == c.MANIFEST:
                     manifest = _json(blob)
                     continue
