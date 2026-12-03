@@ -232,6 +232,17 @@ def local_migrations() -> set[int]:
 
 
 def domovoi_version() -> str:
+    """This checkout's version (pyproject.toml, as About & updates reads
+    it; the installed package's metadata can lag behind an editable
+    install)."""
+    try:
+        from domovoi import git_version
+
+        v = git_version._pyproject_version()
+        if v:
+            return v
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from importlib.metadata import version
 

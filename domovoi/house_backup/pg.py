@@ -138,8 +138,9 @@ class Pg:
         if proc.returncode != 0:
             # The tool's own last line helps an admin; it never holds the
             # password (passed in the environment, or not at all).
-            tail = (err or b"").decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
-            raise PgError(f"{what} failed: {tail[0][:200]}".rstrip(": "))
+            lines = (err or b"").decode("utf-8", "replace").strip().splitlines()
+            said = [ln for ln in lines if "error:" in ln.lower() or ln.startswith("ERROR")] or lines[-1:] or [""]
+            raise PgError(f"{what} failed: {said[0].strip()[:200]}".rstrip(": "))
 
     # ─── dump ─────────────────────────────────────────────────────────────
 

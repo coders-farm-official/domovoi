@@ -759,3 +759,27 @@ def test_record_writes_a_row(monkeypatch):
         assert [tuple(r) for r in rows] == [(True, 5, "/media/alex/SAM", True)]
     finally:
         asyncio.run(_sql(t.dsn(), "DELETE FROM house_backups"))
+
+
+@requires_db
+def test_the_fully_migrated_database_survives_a_dump_and_restore(monkeypatch):
+    """Every core migration, dumped and restored by the server's own tools
+    into a fresh database (V108: a function that named another without its
+    schema made every house dump unrestorable)."""
+    url = _lane_url()
+    if ":6433/" not in url or "_test" not in url:
+        pytest.skip("lane only")
+    container = os.environ.get("DOMOVOI_TEST_PG_CONTAINER", "domovoi-test-pg")
+    if not pgmod._container_running(container):
+        pytest.skip(f"no running {container} container")
+    pg = pgmod.Pg(pgmod.Target.from_url(url), container=container)
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        dump = Path(d) / "lane.dump"
+        assert pg.dump(dump) > 0
+        name = pg.restore_into_new(dump)
+        try:
+            assert name.startswith(pg.t.db[:40]) and name != pg.t.db
+        finally:
+            pg.drop(name)
