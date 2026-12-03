@@ -1358,6 +1358,14 @@ Podcasts, Audiobooks, and plugged-in drives.
 - **Import** copies from a plugged-in drive.
 - Deleting needs the admin password *(admin)*.
 - Something changed on disk and isn't showing? Press **Rescan**.
+- **Dashboard:** **Compress to .zip** in a row's **⋮** menu, or select
+  several rows and press **Compress**. Tick **Lock it with a password** for
+  a zip that Windows, macOS and 7-Zip open only with it. Domovoi doesn't
+  keep the password.
+- **Dashboard:** **Extract here** in a zip's **⋮** menu unpacks it into a
+  new folder beside it. Domovoi checks the zip first and refuses one that's
+  too big or would put files outside that folder. A zip marked **locked,
+  can't be checked** has a password: Extract asks for it.
 
 **Also**
 
@@ -2361,6 +2369,22 @@ turning it off deletes every face.
 - Turn guest music control off: same group, **Guests can change the
   music in a playing room**.
 - The app never signs in as admin; it opens the dashboard for that.
+
+**Guest Wi-Fi**
+
+- Set it once: [Settings → Household → Guest Wi-Fi](#settings/guest-wifi)
+  *(admin)*: the network's name, security and password. Domovoi makes a
+  card with them and a code a phone's camera joins from.
+- The household sees the card on [Home](#home): press **Show the card**,
+  or **Print the card**. On a hallway tablet or a guest's browser, an admin
+  presses **Show on this screen** there.
+- Domovoi never says the password out loud. Asked for it, it offers to
+  print the card or show it on the room's screen for two minutes.
+
+**Try saying**
+
+- "what's the Wi-Fi password"
+- "print the Wi-Fi card"
 
 **If something's wrong:** forgot the admin password? It can only be reset
 on the server itself. Ask whoever set up Domovoi.

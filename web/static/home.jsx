@@ -28,7 +28,9 @@
  * replays, as it does everywhere.
  *
  * Never on Home: transcripts, voice notes, memories, people's names, chat
- * titles, Wi-Fi names. A shared screen (an admin marks the device in
+ * titles, Wi-Fi names (the satellites' own networks). The one exception is
+ * the guest Wi-Fi card (guest_wifi.jsx, 1.6.0): a household read, folded
+ * behind "Show the card", or open on a screen an admin chose for it. A shared screen (an admin marks the device in
  * Settings → Phones & browsers) also hides calendar titles, reminder text and the
  * problem rows (one neutral line at most), and the personal pages drop off
  * every launcher (components.jsx SHARED_SCREEN_HIDDEN). That is
@@ -1789,6 +1791,7 @@ const HomePage = ({ counts, badges }) => {
             </div>
           )}
           {mediaHousehold && <HomeMediaChip data={mediaUnderstanding.data}/>}
+          {window.GuestWifiHomeCard && <window.GuestWifiHomeCard guest={guest} shared={shared}/>}
           <HomePluginCards guest={guest}/>
           {isPhone !== false && <HomeEverything counts={counts} badges={badges} shared={shared}/>}
         </div>

@@ -169,6 +169,9 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
+    # The guest Wi-Fi card and the screens that show it (V099).
+    "guest_wifi",
+    "guest_wifi_screens",
     # Friend Houses (V066, V067): friends, friend files, requests, the epoch.
     "friend_houses_friends",
     "friend_houses_invites",

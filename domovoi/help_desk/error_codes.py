@@ -56,6 +56,19 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "that would go online is refused. An admin can change the answer to Yes or Sometimes.",
         "internet",
     ),
+    # ── Files → Extract here (1.6.0) ────────────────────────────────────
+    "password_needed": _e(
+        "That zip is locked with a password",
+        "It was made with a password, so Domovoi asks for it before unpacking. Type the password "
+        "whoever made the zip gave you; Domovoi doesn't know it.",
+        "files",
+    ),
+    "wrong_password": _e(
+        "That password doesn't open the zip",
+        "Check the password with whoever made the zip (capitals count) and type it again. "
+        "Nothing was unpacked.",
+        "files",
+    ),
     # ── "this is me": a device acting as its person ─────────────────────
     "claim_key_required": _e(
         "This phone or browser can't prove whose it is",

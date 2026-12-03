@@ -15,6 +15,8 @@ Condensed band map — core handlers occupy exactly the design §4.2 table:
                          "can you X?" for the capability table, from real state
     110 voice_profile    "i'm Sarah" before any greedy capture
     120 wifi             "fix the wifi" wins over any future "fix"
+    121 guest_wifi       "what's the wifi password", "print the wifi card": never
+                         says it, offers the card; before printing's "print …"
     130 voice            device-control cluster near top
     140 reminder         before timer ("remind" collision)
     150 calculator       digit-anchored, well before media
@@ -76,6 +78,7 @@ from domovoi.handlers.documents import DocumentsHandler
 from domovoi.handlers.double_check import DoubleCheckHandler
 from domovoi.handlers.dropin import DropInHandler
 from domovoi.handlers.friend_houses import FriendHousesHandler
+from domovoi.handlers.guest_wifi import GuestWifiHandler
 from domovoi.handlers.help import HelpHandler
 from domovoi.handlers.help_desk import HelpDeskHandler
 from domovoi.handlers.homelab import HomelabHandler
@@ -113,6 +116,7 @@ _CORE_HANDLERS: list[Handler] = [
     DoubleCheckHandler(),
     DropInHandler(),
     FriendHousesHandler(),
+    GuestWifiHandler(),
     HelpHandler(),
     HelpDeskHandler(),
     HomelabHandler(),
@@ -179,6 +183,7 @@ __all__ = [
     "DoubleCheckHandler",
     "DropInHandler",
     "FastPath",
+    "GuestWifiHandler",
     "Handler",
     "HandlerDisplay",
     "HANDLERS",

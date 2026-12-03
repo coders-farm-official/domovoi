@@ -48,6 +48,7 @@ CORE_HANDLER_DISPLAY: list[dict[str, str]] = [
     {"name": "house_facts",   "label": "House facts",    "tone": "info"},
     {"name": "voice_profile", "label": "Voice Profile",  "tone": "info"},
     {"name": "wifi",          "label": "Wi-Fi",          "tone": "device"},
+    {"name": "guest_wifi",    "label": "Guest Wi-Fi",    "tone": "device"},
     {"name": "voice",         "label": "Voice",          "tone": "device"},
     {"name": "reminder",      "label": "Reminders",      "tone": "info"},
     {"name": "calculator",    "label": "Calculator",     "tone": "info"},

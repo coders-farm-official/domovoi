@@ -292,6 +292,7 @@ map (from `domovoi/handlers/__init__.py`):
 | 106 | `help_desk` | "How do I …" about Domovoi itself, answered from its own manual (§6, "The help desk"); no earlier band has a "how do I" pattern |
 | 110 | `voice_profile` | "I'm Sarah" before any greedy capture |
 | 120 | `wifi` | "Fix the wifi" wins over any future "fix" |
+| 121 | `guest_wifi` | "What's the Wi-Fi password?": never says it, offers to print or show the guest Wi-Fi card; before printing's "print …" |
 | 130 | `voice` | Device-control cluster near the top |
 | 140 | `reminder` | Before timer ("remind" collision) |
 | 150 | `calculator` | Digit-anchored, well before media |

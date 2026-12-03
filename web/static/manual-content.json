@@ -228,6 +228,12 @@
     "tab": "printers"
    }
   },
+  "settings/guest-wifi": {
+   "dashboard": "#settings/guest-wifi",
+   "app": {
+    "dashboard": true
+   }
+  },
   "settings/calendars": {
    "dashboard": "#settings/calendars",
    "app": {
@@ -3482,7 +3488,11 @@
     "from chat",
     "scans",
     "photo search",
-    "might show"
+    "might show",
+    "zip",
+    "unzip",
+    "compress",
+    "extract"
    ],
    "blocks": [
     {
@@ -3517,6 +3527,14 @@
       },
       {
        "text": "Something changed on disk and isn't showing? Press **Rescan**."
+      },
+      {
+       "text": "**Compress to .zip** in a row's **⋮** menu, or select several rows and press **Compress**. Tick **Lock it with a password** for a zip that Windows, macOS and 7-Zip open only with it. Domovoi doesn't keep the password.",
+       "only": "dashboard"
+      },
+      {
+       "text": "**Extract here** in a zip's **⋮** menu unpacks it into a new folder beside it. Domovoi checks the zip first and refuses one that's too big or would put files outside that folder. A zip marked **locked, can't be checked** has a password: Extract asks for it.",
+       "only": "dashboard"
       }
      ]
     },
@@ -5442,7 +5460,11 @@
     "sign in",
     "setup code",
     "household token",
-    "paired"
+    "paired",
+    "wifi",
+    "wi-fi",
+    "guest wifi",
+    "wifi password"
    ],
    "blocks": [
     {
@@ -5481,6 +5503,45 @@
       },
       {
        "text": "The app never signs in as admin; it opens the dashboard for that."
+      }
+     ]
+    },
+    {
+     "type": "p",
+     "text": "**Guest Wi-Fi**"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "Set it once: [Settings → Household → Guest Wi-Fi](route:settings/guest-wifi) {admin}: the network's name, security and password. Domovoi makes a card with them and a code a phone's camera joins from."
+      },
+      {
+       "text": "The household sees the card on [Home](route:home): press **Show the card**, or **Print the card**. On a hallway tablet or a guest's browser, an admin presses **Show on this screen** there."
+      },
+      {
+       "text": "Domovoi never says the password out loud. Asked for it, it offers to print the card or show it on the room's screen for two minutes."
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "what's the Wi-Fi password",
+       "handler": "guest_wifi",
+       "path": "fast"
+      },
+      {
+       "text": "print the Wi-Fi card",
+       "handler": "guest_wifi",
+       "path": "fast"
       }
      ]
     },

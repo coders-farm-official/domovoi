@@ -19777,6 +19777,139 @@
         }
       }
     },
+    "/api/files/archive-info": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Archive Info",
+        "operationId": "archive_info_api_files_archive_info_get",
+        "parameters": [
+          {
+            "name": "library_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Library Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/extract": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Extract",
+        "operationId": "extract_api_files_extract_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/compress": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Compress",
+        "operationId": "compress_api_files_compress_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompressResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/fonts": {
       "get": {
         "tags": [
@@ -21057,6 +21190,280 @@
             "schema": {
               "type": "string",
               "title": "Read Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Read Card",
+        "operationId": "read_card_api_guest_wifi_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Save",
+        "operationId": "save_api_guest_wifi_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestWifiSaveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Remove",
+        "operationId": "remove_api_guest_wifi_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/print": {
+      "post": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Print Card",
+        "operationId": "print_card_api_guest_wifi_print_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GuestWifiPrintBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/screens": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Screens",
+        "operationId": "screens_api_guest_wifi_screens_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Add Screen",
+        "operationId": "add_screen_api_guest_wifi_screens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestWifiScreenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/screens/{screen_id}": {
+      "delete": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Remove Screen",
+        "operationId": "remove_screen_api_guest_wifi_screens__screen_id__delete",
+        "parameters": [
+          {
+            "name": "screen_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Screen Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest-wifi/screen": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Screen Card",
+        "operationId": "screen_card_api_guest_wifi_screen_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/satellites/{room_id}/guest-wifi": {
+      "get": {
+        "tags": [
+          "guest-wifi"
+        ],
+        "summary": "Room Card",
+        "operationId": "room_card_api_satellites__room_id__guest_wifi_get",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
             }
           }
         ],
@@ -29129,6 +29536,38 @@
         ],
         "title": "ApplyBody"
       },
+      "ArchiveInfo": {
+        "properties": {
+          "files": {
+            "type": "integer",
+            "title": "Files",
+            "default": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes",
+            "default": 0
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked",
+            "default": false
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "title": "ArchiveInfo"
+      },
       "ArtistAlbum": {
         "properties": {
           "name": {
@@ -29552,6 +29991,17 @@
               }
             ],
             "title": "Locked By"
+          },
+          "locked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked"
           }
         },
         "type": "object",
@@ -30701,6 +31151,93 @@
         ],
         "title": "ClipSelectionBody",
         "description": "Bulk selection. Applies ``selected`` to the clips matched by the\noptional filters (both may be combined): ``names`` = an explicit subset,\n``only_verdict`` = only clips with that verdict. With neither filter it\napplies to ALL clips (select-all / deselect-all)."
+      },
+      "CompressRequest": {
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Paths"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "paths",
+          "device_id"
+        ],
+        "title": "CompressRequest"
+      },
+      "CompressResponse": {
+        "properties": {
+          "saved": {
+            "type": "string",
+            "title": "Saved"
+          },
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "reindex_triggered": {
+            "type": "boolean",
+            "title": "Reindex Triggered",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "files",
+          "bytes",
+          "locked"
+        ],
+        "title": "CompressResponse"
       },
       "ConfigResponse": {
         "properties": {
@@ -31912,6 +32449,81 @@
         "type": "object",
         "title": "EnrollBody"
       },
+      "ExtractRequest": {
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "title": "Library Id"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "path",
+          "device_id"
+        ],
+        "title": "ExtractRequest"
+      },
+      "ExtractResponse": {
+        "properties": {
+          "saved": {
+            "type": "string",
+            "title": "Saved"
+          },
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped",
+            "default": []
+          },
+          "reindex_triggered": {
+            "type": "boolean",
+            "title": "Reindex Triggered",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "files",
+          "bytes"
+        ],
+        "title": "ExtractResponse"
+      },
       "Favorite": {
         "properties": {
           "id": {
@@ -32707,6 +33319,72 @@
           "source"
         ],
         "title": "GuestSeen"
+      },
+      "GuestWifiPrintBody": {
+        "properties": {
+          "printer_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printer Id"
+          }
+        },
+        "type": "object",
+        "title": "GuestWifiPrintBody"
+      },
+      "GuestWifiSaveBody": {
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Ssid"
+          },
+          "security": {
+            "type": "string",
+            "maxLength": 10,
+            "title": "Security"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "ssid",
+          "security"
+        ],
+        "title": "GuestWifiSaveBody"
+      },
+      "GuestWifiScreenBody": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Label",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "GuestWifiScreenBody"
       },
       "HTTPValidationError": {
         "properties": {

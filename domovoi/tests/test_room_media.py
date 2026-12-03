@@ -144,7 +144,7 @@ async def test_build_frame_carries_media(monkeypatch):
     monkeypatch.setattr(rd, "timers", no_timers)
     monkeypatch.setattr(rd, "ringing", nothing)
     frame = await rd.build_frame("kitchen", mono_ms=lambda: 5)
-    assert frame["media"] is None and list(frame) == FRAMES["client_keys_1_4_0"] + ["media"]
+    assert frame["media"] is None and list(frame) == FRAMES["client_keys_1_4_0"] + ["media", "guest_wifi"]
     room_media.show(_house(_sess("kitchen", "kitchen", screen=True)), "kitchen", _answer([_card(1)]), "x",
                     people_ok=True)
     frame = await rd.build_frame("kitchen", mono_ms=lambda: 6)
