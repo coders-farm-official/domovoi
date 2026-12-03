@@ -1034,6 +1034,10 @@ public enum ClaimRefusal: Equatable, Sendable {
     case needsAdmin
     /// The id in the path isn't this phone: a bug.
     case notThisDevice
+    /// This phone named itself without the device key its row holds
+    /// (`device_key_missing`, 1.5.1): no key went (an app too old to send
+    /// it, or a Keychain that didn't answer), or one the house doesn't know.
+    case keyMissing
     /// No claim key, or the wrong one: drop it, offer "this is me".
     case cantProve
     /// An admin marked this phone a shared screen.
@@ -1060,6 +1064,7 @@ public func claimRefusal(status: Int, detail: String?, code: String? = nil) -> C
     case "shared_screen": return .sharedScreen
     case "claim_key_required": return .cantProve
     case "claim_needs_admin": return .needsAdmin
+    case ClaimCodes.deviceKeyMissing: return .keyMissing
     case nil: break
     default: return status == 404 ? .gone : .other
     }
@@ -1070,6 +1075,22 @@ public func claimRefusal(status: Int, detail: String?, code: String? = nil) -> C
     if d.contains("only that phone or browser itself") { return .notThisDevice }
     if d.contains("can't prove it is") || d.contains("say \"this is me\" again") { return .cantProve }
     return .other
+}
+
+/// The refusal codes the claim route sends that this app branches on.
+public enum ClaimCodes {
+    public static let claimedElsewhere = "claimed_elsewhere"
+    public static let needsApproval = "claim_needs_approval"
+    public static let needsAdmin = "claim_needs_admin"
+    /// A keyed device naming itself without its device key (1.5.1, server
+    /// `devices.py` `_own_key_missing`), with `update_app`: true for a
+    /// phone row ("Update the Domovoi app"), false for a browser.
+    public static let deviceKeyMissing = "device_key_missing"
+}
+
+/// `update_app` of a `device_key_missing` refusal, false when absent.
+public func claimUpdateApp(_ error: DomovoiError) -> Bool {
+    (claimBody(error)?["update_app"] as? Bool) ?? false
 }
 
 /// The `code` of a refusal (`{detail, code}`, claim approval 1.5.0), or nil.
