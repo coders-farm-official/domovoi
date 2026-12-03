@@ -73,7 +73,7 @@ LIVE_PER_HOUSE = 4
 TEST_BYTES = 4 * 1024 * 1024
 HELPER_VERSION = 1
 
-_HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_HOST = re.compile(r"^(?=.{1,253}\Z)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\Z")
 
 
 class DirectError(Exception):

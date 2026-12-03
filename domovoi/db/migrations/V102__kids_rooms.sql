@@ -1,4 +1,4 @@
--- V112 — kids' room listen-in (1.6.0, plan item 2).
+-- V102 — kids' room listen-in (1.6.0, plan item 2).
 --
 -- An admin marks a room as a kids' room and picks its parents. A parent,
 -- or any admin, may then listen in from the phone app: the room's sound to

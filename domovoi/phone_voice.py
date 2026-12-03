@@ -801,6 +801,26 @@ async def recent_requests(session: Any, ctx: Context, window_sec: float) -> list
     return [(str(r[0] or ""), float(r[1] or 0)) for r in rows]
 
 
+async def recent_thread_questions(session: Any, ctx: Context, window_sec: float, limit: int) -> list[str]:
+    """The latest ``limit`` user messages of the chat a phone turn was said
+    in (``ctx.chat_thread_id``, set only here after the thread was checked),
+    newest first, within ``window_sec``; never a reply. Only to find who
+    "them" is in "let them know …" (handlers/shared/person_referent.py);
+    nothing read here is said or stored."""
+    if ctx.chat_thread_id is None:
+        return []
+    rows = (
+        await session.execute(
+            text(
+                "SELECT content FROM chat_messages WHERE thread_id = :t AND role = 'user' "
+                "AND created_at >= now() - make_interval(secs => :w) ORDER BY id DESC LIMIT :n"
+            ),
+            {"t": int(ctx.chat_thread_id), "w": float(window_sec), "n": int(limit)},
+        )
+    ).all()
+    return [str(r[0] or "") for r in rows]
+
+
 # ─── The turn ─────────────────────────────────────────────────────────────
 
 #: The phone id the web's typed chat names a keyless caller's session with

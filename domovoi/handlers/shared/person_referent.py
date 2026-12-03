@@ -7,9 +7,10 @@ intercom's person path: the room Sam was last heard in), not to every room.
 The referent is read back from the conversation's own recent turns, never
 kept anywhere new:
 
-* a phone chat (typed, the chat mic, away chat): the thread's last user
-  messages (``chat_messages``), so a question the chat's own model
-  answered counts too;
+* a phone chat (typed, the chat mic, away chat): the checked thread's
+  last user messages (``phone_voice.recent_thread_questions``, the same
+  door the intercom's "announce that" reads through), so a question the
+  chat's own model answered counts too;
 * a room: the room's last turns (``conversation_log`` by room, whatever
   wake started each one).
 
@@ -80,13 +81,10 @@ async def _recent_user_turns(ctx: Any, session: Any) -> list[str]:
     """This conversation's latest user turns, newest first, within the TTL."""
     from sqlalchemy import text
 
-    thread_id = getattr(ctx, "chat_thread_id", None)
-    if thread_id is not None:
-        rows = (await session.execute(text(
-            "SELECT content FROM chat_messages WHERE thread_id = :t AND role = 'user' "
-            "AND created_at >= now() - make_interval(secs => :w) ORDER BY id DESC LIMIT :n"
-        ), {"t": int(thread_id), "w": REFERENT_TTL_SEC, "n": LOOKBACK_TURNS})).all()
-        return [str(r[0] or "") for r in rows]
+    if getattr(ctx, "chat_thread_id", None) is not None:
+        from domovoi.phone_voice import recent_thread_questions
+
+        return await recent_thread_questions(session, ctx, REFERENT_TTL_SEC, LOOKBACK_TURNS)
     room = getattr(ctx, "room_id", None)
     if not room:
         return []

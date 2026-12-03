@@ -202,7 +202,7 @@ async def test_path_safety_still_holds(plugin_dir) -> None:
         assert r.status_code in (400, 404)
         r = await client.get(_url("Build/missing.js.gz"))
         assert r.status_code == 404
-        r = await client.get(f"/plugins/not-a-plugin/static/Build/game.wasm.gz")
+        r = await client.get("/plugins/not-a-plugin/static/Build/game.wasm.gz")
         assert r.status_code == 404
 
 

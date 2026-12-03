@@ -873,7 +873,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # implementation, tested once (dossier §7 inv. 5).
     #
     # Registration order is the canonical start order (shutdown reverses it):
-    #   timer_watcher → playback_state_sweeper → media_plays_pruner →
+    #   timer_watcher → routine_scheduler → playback_state_sweeper → media_plays_pruner →
     #   up_next_extender → music_listens_pruner →
     #   memory_extractor → lyrics_index → news_fetcher → wake_word_trainer →
     #   podcast_feed_poller → calendar_feed_refresher → plugin_update_check →

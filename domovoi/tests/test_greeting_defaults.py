@@ -1,6 +1,6 @@
 """The default wake greetings the house voice can say (issue #105).
 
-"Mm-hmm?" came out garbled, so V094 deletes it from every house. These tests
+"Mm-hmm?" came out garbled, so V095 deletes it from every house. These tests
 read the migrations as text and need no database.
 """
 
@@ -16,8 +16,8 @@ def _sql(name: str) -> str:
     return (MIGRATIONS / name).read_text(encoding="utf-8")
 
 
-def test_v094_deletes_mmhmm_everywhere():
-    body = _sql("V094__drop_mmhmm_greeting.sql")
+def test_v095_deletes_mmhmm_everywhere():
+    body = _sql("V095__drop_mmhmm_greeting.sql")
     statements = [s.strip() for s in re.sub(r"--[^\n]*", "", body).split(";") if s.strip()]
     assert statements == ["DELETE FROM client_greetings WHERE text = 'Mm-hmm?'"]
 

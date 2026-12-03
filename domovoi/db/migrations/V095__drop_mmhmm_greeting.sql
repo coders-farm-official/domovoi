@@ -1,4 +1,4 @@
--- V094 — drop the "Mm-hmm?" wake greeting from every house (1.6.0,
+-- V095 — drop the "Mm-hmm?" wake greeting from every house (1.6.0,
 -- issue #105).
 --
 -- The house voice can't say it: Piper garbles "Mm-hmm?" into a noise that

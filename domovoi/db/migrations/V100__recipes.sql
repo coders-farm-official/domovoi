@@ -1,4 +1,4 @@
--- V109 — the household's recipes (1.6.0, plan item 6: cooking mode).
+-- V100 — the household's recipes (1.6.0, plan item 6: cooking mode).
 --
 -- recipes: one row per saved recipe, kept by Tools → Recipes (the web
 -- reads and writes it through domovoi/recipes/store.py) and read by voice

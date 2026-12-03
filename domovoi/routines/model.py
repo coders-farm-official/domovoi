@@ -1,6 +1,6 @@
 """What a routine is, and the checks every saved routine has passed.
 
-A routine (stored as ``routines.definition``, V101, beside its name)::
+A routine (stored as ``routines.definition``, V097, beside its name)::
 
     {
       "phrases":    ["bedtime"],              # more ways to say it (0-3)

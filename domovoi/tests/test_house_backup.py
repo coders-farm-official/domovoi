@@ -686,7 +686,7 @@ def test_round_trip_through_the_real_database(house, monkeypatch):
     pg = pgmod.Pg(target, container=container)
     monkeypatch.setattr(jobs, "PG_FACTORY", lambda: pg)
     blob = secret_box.seal("guest password", "guest_wifi.password")
-    v107 = (Path(c.__file__).resolve().parents[1] / "db" / "migrations" / "V107__house_backups.sql").read_text()
+    v099 = (Path(c.__file__).resolve().parents[1] / "db" / "migrations" / "V099__house_backups.sql").read_text()
     versions = sorted(c.local_migrations())[:5]
 
     async def setup():
@@ -695,7 +695,7 @@ def test_round_trip_through_the_real_database(house, monkeypatch):
                    "CREATE EXTENSION IF NOT EXISTS pg_trgm",
                    "CREATE TABLE flyway_schema_history (installed_rank INT PRIMARY KEY, version TEXT, success BOOLEAN)",
                    *[f"INSERT INTO flyway_schema_history VALUES ({i}, '{v}', true)" for i, v in enumerate(versions)],
-                   v107,
+                   v099,
                    "CREATE TABLE people (id BIGSERIAL PRIMARY KEY, name TEXT, voice BYTEA, prefs JSONB)",
                    "CREATE SCHEMA plugin_radio",
                    "CREATE TABLE plugin_radio.stations (id INT PRIMARY KEY, name TEXT)",
@@ -766,7 +766,7 @@ def test_record_writes_a_row(monkeypatch):
 @requires_db
 def test_the_fully_migrated_database_survives_a_dump_and_restore(monkeypatch):
     """Every core migration, dumped and restored by the server's own tools
-    into a fresh database (V108: a function that named another without its
+    into a fresh database (V094: a function that named another without its
     schema made every house dump unrestorable)."""
     url = _lane_url()
     if ":6433/" not in url or "_test" not in url:

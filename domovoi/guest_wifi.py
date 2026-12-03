@@ -1,7 +1,7 @@
 """The guest Wi-Fi card (1.6.0, plan item 7).
 
 An admin sets the guest network's name, its security and its password in
-Settings → Household → Guest Wi-Fi (V099 ``guest_wifi``, one row). The
+Settings → Household → Guest Wi-Fi (V096 ``guest_wifi``, one row). The
 house shows the card on a screen and prints it: the network name and the
 password in words, and a standard ``WIFI:`` QR code a phone camera joins
 from.
@@ -67,7 +67,7 @@ class Invalid(ValueError):
 
 
 _ESCAPE = re.compile(r'([\\;,:"])')
-_HEX = re.compile(r"^[0-9A-Fa-f]+$")
+_HEX = re.compile(r"^[0-9A-Fa-f]+\Z")
 
 
 def escape(value: str) -> str:
@@ -235,7 +235,7 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
+_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}\Z")
 
 
 async def add_screen(label: str) -> dict[str, Any]:

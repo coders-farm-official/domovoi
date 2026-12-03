@@ -26,7 +26,7 @@ itself:
 **Who may read the log** (:func:`log_reader`): an admin (Bearer, or the
 admin cookie on a read), or a household member: a keyed, non-shared device
 claimed by a person who isn't marked a child. Only an admin clears it, and
-clearing leaves a line of its own that clearing never removes (V112's
+clearing leaves a line of its own that clearing never removes (V102's
 rules enforce that at the database too).
 
 Nothing here touches audio. The log holds who, which room and when; never
@@ -87,7 +87,7 @@ _HAS_TABLES = False
 
 
 async def has_tables(s: Any) -> bool:
-    """Whether V112 is in (cached once true)."""
+    """Whether V102 is in (cached once true)."""
     global _HAS_TABLES
     if not _HAS_TABLES:
         row = (await s.execute(text("SELECT to_regclass('kids_listen_log') IS NOT NULL"))).scalar_one()

@@ -1,4 +1,4 @@
--- V101 — Routines (1.6.0): a named list of things the house already knows
+-- V097 — Routines (1.6.0): a named list of things the house already knows
 -- how to do ("Goodnight": stop the music everywhere, set the bedroom to 20
 -- percent, say "Sleep well"), started by voice or typed chat, a button, or
 -- a schedule (domovoi/routines/).

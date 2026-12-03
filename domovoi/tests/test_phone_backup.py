@@ -1,4 +1,4 @@
-"""Phone backup (1.6.0, V111, web/backend/api/phone_backup.py).
+"""Phone backup (1.6.0, V101, web/backend/api/phone_backup.py).
 
 Pins: who may back up (a paired phone's own key, at home: not a guest, a
 browser, a shared screen, an ownerless phone or the away path); the

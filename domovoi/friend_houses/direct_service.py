@@ -13,7 +13,7 @@ so in the running core:
 * the router mapping, opened only while an attempt or a Test needs it and
   removed when the last one ends (owner, 2026-12-02);
 * Test, alone and with a friend, and the responder's side of an attempt;
-* the log of attempts and the daily byte counts (V104). **No internet
+* the log of attempts and the daily byte counts (V098). **No internet
   address, key or token is ever stored or logged**: addresses live in
   memory for one attempt and on the Test screen.
 """

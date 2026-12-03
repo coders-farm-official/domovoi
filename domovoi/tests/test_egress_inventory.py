@@ -112,6 +112,7 @@ NEVER_CONTACTED = frozenset({
     "codersfarm.org",          # an unused report destination, in a comment (ReplyReport.kt)
     "www.kexp.org",            # a sample station in a docstring (radio_browser.py)
     "kexp-mp3-128.streamguys1.com",  # the same sample
+    "cooklang.org",            # the recipe format's home, in a docstring (recipes/parse.py)
 })
 
 RFC2606_NAMES = frozenset({"example.com", "example.org", "example.net"})

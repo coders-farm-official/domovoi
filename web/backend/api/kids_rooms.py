@@ -56,7 +56,7 @@ def _refused(status: int, code: str, detail: str) -> JSONResponse:
 
 async def _need_tables(s: Any) -> None:
     if not await kids_room.has_tables(s):
-        raise HTTPException(status_code=503, detail="this database needs the migrations (V112)")
+        raise HTTPException(status_code=503, detail="this database needs the migrations (V102)")
 
 
 @router.get("", dependencies=ADMIN_READ)

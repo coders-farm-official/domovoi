@@ -1,4 +1,4 @@
--- V111 — phone backup (1.6.0, plan item 10).
+-- V101 — phone backup (1.6.0, plan item 10).
 --
 -- A paired phone copies chosen folders to the house, one way only. The
 -- files land in the Pictures folder under "Phone backups/<person>/<device>/
