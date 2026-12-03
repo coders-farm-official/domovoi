@@ -180,6 +180,14 @@ struct PersonDetailView: View {
                     .font(.caption)
                     .foregroundStyle(Color.fgMuted)
                     .fixedSize(horizontal: false, vertical: true)
+                // The line says this phone can do it once signed in as admin
+                // (1.5.1, core-0204): the sign-in, right here. Rename and
+                // forget then show in its place.
+                if let shell, line == PeopleAdminWords.editOrPhone, shell.claims.offersAdminSignIn {
+                    Button(ClaimStrings.signInAsAdmin) { Task { await shell.claims.signInAsAdmin() } }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                }
             }
             // Rooms that have learned this voice (1.3.0), after the stats and before
             // the notes (`PersonDetail.kt:289`). Hidden when there are none,

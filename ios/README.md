@@ -258,6 +258,22 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   signed in as admin · sign in"; "Shared screen";
   or, for a phone that is nobody's, "Not signed in" / "Admin" and "who’s
   using this?" (Home's card again, its "Not now" cleared).
+- **An admin prompt in place of a dead end** (1.5.1, `ClaimAdminPrompt.swift`).
+  A claim the house refuses for want of an admin ("only that phone or
+  browser itself, or an admin, can change whose it is", `claim_needs_admin`)
+  offers "Sign in as admin" in place: Face ID for today's grant, else
+  Settings → Admin on this phone, and the claim goes again, as the admin,
+  once that sign-in lands at the same house (within ten minutes). So does
+  clearing someone's listening history, then its usual confirm; an
+  `admin_only` approval card offers the sign-in beside No, and the profile's
+  "or sign in as admin on this phone" line carries the button. A shared
+  screen or a room shows the refusal only. The keyed-device refusal
+  (`device_key_missing`) names its cause where the phone knows it: a
+  Keychain that didn't answer ("Try again"), or a key the house said it
+  doesn't know ("Ask an admin"). Otherwise, with the house's `update_app`
+  (or `app_update_required`), it says "Update the Domovoi app to do this.",
+  with no link (this app has no store page yet), and offers the admin
+  sign-in.
 - **Caches keyed by who asks are cleared at once** (``PersonScope``): the
   chat lists, the open conversation and away chat's state when the asking
   device moves (server, pinned key, household token, device id or key,
