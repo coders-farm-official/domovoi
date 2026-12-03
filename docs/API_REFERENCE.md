@@ -767,7 +767,7 @@ scanners").
 
 ### 2.9a The guest Wi-Fi card (1.6.0)
 
-`domovoi/guest_wifi.py`, `domovoi/guest_wifi_routes.py` (V099). The guest
+`domovoi/guest_wifi.py`, `domovoi/guest_wifi_routes.py` (V096). The guest
 network's name, security and password, set by an admin; the password is
 sealed at rest (AES-256-GCM, the key in `~/.domovoi/secret-box.key`,
 `domovoi/secret_box.py`) and never logged. A Card is `{ssid, security
@@ -790,7 +790,7 @@ true` (password, qr_text and qr null) when the key file is missing.
 
 ### 2.9b Whole-house backup and move (1.6.0)
 
-`domovoi/house_backup/` (V107 `house_backups`). One file holds the whole
+`domovoi/house_backup/` (V099 `house_backups`). One file holds the whole
 house: the database (`pg_dump -Fc`), `~/.domovoi` (the secret-box key, the
 house identity, the device token, voice, plugin data and installed plugins;
 not the downloadable models, logs or run state), the dashboard settings set
@@ -820,7 +820,7 @@ didn't finish or is over 30 days old (attention), else when.
 
 ### 2.9c Recipes and cooking (1.6.0)
 
-`domovoi/recipes/` (V109). The household's recipe library is read and
+`domovoi/recipes/` (V100). The household's recipe library is read and
 written by the web (§3.8c); the core does the two things that need it:
 fetching a recipe page, and knowing what each room is cooking.
 
@@ -2059,7 +2059,7 @@ text, or one holding control characters, is `422`.
 
 ### 3.8b Routines (1.6.0)
 
-Routines (V101, `domovoi/routines/`): a name, the words that start it, a
+Routines (V097, `domovoi/routines/`): a name, the words that start it, a
 button, optional schedules, optional if-conditions, and an ordered list of
 steps the house already knows how to do. The core owns them (it runs them,
 keeps their voice words and their schedule); `web/backend/api/routines.py`
@@ -2125,7 +2125,7 @@ The core's routes are the same paths under `/v1/admin/routines` on `:6370`
 
 ### 3.8c Recipes (1.6.0)
 
-The household's recipes (V109, `web/backend/api/recipes.py`, Tools →
+The household's recipes (V100, `web/backend/api/recipes.py`, Tools →
 Recipes), through the same code voice cooks from (`domovoi/recipes/store.py`).
 Like the lists, reads are **Device read** (the picture also takes
 `?device_token=`, for an `<img>`) and every write is **Device** tier:
@@ -2487,7 +2487,7 @@ credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 
 ### 3.13b Phone backup (1.6.0)
 
-`web/backend/api/phone_backup.py`, V111. A paired phone copies the folders
+`web/backend/api/phone_backup.py`, V101. A paired phone copies the folders
 it chose to the house, **one way only**: phone → house. Files land in the
 Pictures library under `Phone backups/<person>/<phone>/<folder>/<path on
 the phone>`, so the household sees them in Files (Pictures › Phone backups)
@@ -2672,7 +2672,7 @@ fills.
 ### 3.13c Kids' room listen-in (1.6.0)
 
 `domovoi/kids_room.py` (the rules), `domovoi/kids_listen.py` (the session),
-`web/backend/api/kids_rooms.py` (settings and log), V112. An admin marks a
+`web/backend/api/kids_rooms.py` (settings and log), V102. An admin marks a
 room as a kids' room and picks its parents; a parent, or any admin, listens
 in **from the phone app**: the room's sound to the phone, and the phone's
 microphone to the room (talk-back). It rides the drop-in bridge

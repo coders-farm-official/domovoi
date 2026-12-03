@@ -1,4 +1,4 @@
-"""Recipes API — the household's recipe library (V109), Tools → Recipes.
+"""Recipes API — the household's recipe library (V100), Tools → Recipes.
 
 The same recipes voice cooks ("let's cook banana bread",
 ``domovoi/handlers/cooking.py``): every read and write goes through

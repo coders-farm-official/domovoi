@@ -8,7 +8,7 @@ backups there, and the Photos catalogue already walks Pictures, so
 backed-up photos and videos show up in Photos with no extra setting. On a
 Windows or Mac house Pictures is the host's own Pictures folder, so the
 backups sit on the host disk, not inside the house's private Linux disk.
-The folder names are chosen once (V111 ``phone_backup_devices`` /
+The folder names are chosen once (V101 ``phone_backup_devices`` /
 ``phone_backup_folders``), so renaming a person or a phone later doesn't
 split a backup in two.
 

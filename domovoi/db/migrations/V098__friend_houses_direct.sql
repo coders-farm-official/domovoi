@@ -1,4 +1,4 @@
--- V104 — Faster direct connections between friend houses (1.6.0, P1).
+-- V098 — Faster direct connections between friend houses (1.6.0, P1).
 --
 -- Fast transfer: photos and files go straight between two friend houses
 -- over UDP (design note 1.6.0/TRANSPORT.md); Tor carries only the

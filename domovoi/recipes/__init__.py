@@ -7,7 +7,7 @@
   fetched through the house's outbound-fetch gate (``domovoi/net_safety.py``,
   ``domovoi/egress.py``) only when someone asks, and parsed in a child
   process that is killed if it runs over.
-* :mod:`domovoi.recipes.store` — the ``recipes`` table (V109), shared by
+* :mod:`domovoi.recipes.store` — the ``recipes`` table (V100), shared by
   the web's Recipes page and voice.
 * :mod:`domovoi.recipes.cooking` — the cooking sessions ("let's cook …",
   "next", "repeat"): one per room, or per chat for typed turns, in memory.

@@ -1,4 +1,4 @@
--- V099 — the guest Wi-Fi card (1.6.0, plan item 7).
+-- V096 — the guest Wi-Fi card (1.6.0, plan item 7).
 --
 -- guest_wifi: one row at most (id = 1). An admin sets the network's name,
 -- its security (WPA covers WPA/WPA2/WPA3 personal, as the WIFI: QR code

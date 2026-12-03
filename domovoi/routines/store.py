@@ -1,4 +1,4 @@
-"""Routines in the database (V101): the rows, the run log and the
+"""Routines in the database (V097): the rows, the run log and the
 scheduler's claim. Every write here has passed domovoi/routines/model.py.
 
 The claim (:func:`claim`) is the one rule that keeps a scheduled time from

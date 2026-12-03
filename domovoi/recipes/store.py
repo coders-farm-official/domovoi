@@ -1,4 +1,4 @@
-"""The household's recipes (V109): one module for every read and write.
+"""The household's recipes (V100): one module for every read and write.
 
 The web's Recipes page (``web/backend/api/recipes.py``), the core's import
 route (``domovoi/recipes/routes.py``) and voice ("let's cook banana bread",

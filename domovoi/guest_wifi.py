@@ -1,7 +1,7 @@
 """The guest Wi-Fi card (1.6.0, plan item 7).
 
 An admin sets the guest network's name, its security and its password in
-Settings → Household → Guest Wi-Fi (V099 ``guest_wifi``, one row). The
+Settings → Household → Guest Wi-Fi (V096 ``guest_wifi``, one row). The
 house shows the card on a screen and prints it: the network name and the
 password in words, and a standard ``WIFI:`` QR code a phone camera joins
 from.

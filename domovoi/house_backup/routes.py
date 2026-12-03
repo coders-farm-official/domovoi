@@ -63,7 +63,7 @@ async def backup_status() -> dict:
 
     try:
         hist = await jobs.history(10)
-    except Exception:  # noqa: BLE001 - before V107 is applied
+    except Exception:  # noqa: BLE001 - before V099 is applied
         hist = []
     return {"job": jobs.current(), "history": hist,
             "places": await asyncio.to_thread(places), "last_restore": jobs.last_restore()}

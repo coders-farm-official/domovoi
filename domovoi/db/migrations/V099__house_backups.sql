@@ -1,4 +1,4 @@
--- V107 — whole-house backups (1.6.0, plan item 5; domovoi/house_backup/).
+-- V099 — whole-house backups (1.6.0, plan item 5; domovoi/house_backup/).
 --
 -- house_backups: one row per "Back up now" that finished, well or not, so
 -- Settings → System → Backup & move and "Is my house OK?" can say when the

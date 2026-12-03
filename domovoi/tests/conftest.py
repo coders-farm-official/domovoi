@@ -169,11 +169,11 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
-    # Whole-house backups made (V107).
+    # Whole-house backups made (V099).
     "house_backups",
-    # The household's recipes (V109).
+    # The household's recipes (V100).
     "recipes",
-    # The guest Wi-Fi card and the screens that show it (V099).
+    # The guest Wi-Fi card and the screens that show it (V096).
     "guest_wifi",
     "guest_wifi_screens",
     # Friend Houses (V066, V067): friends, friend files, requests, the epoch.
@@ -191,7 +191,7 @@ TABLES_TO_TRUNCATE = [
     "friend_houses_plugin_outbox",
     "friend_houses_plugin_inbox",
     "friend_houses_plugin_sender",
-    # Fast transfer (V104): the per-friend rows cascade from the friend;
+    # Fast transfer (V098): the per-friend rows cascade from the friend;
     # the attempt log and the daily counts don't.
     "friend_houses_direct_friends",
     "friend_houses_direct_attempts",
@@ -308,16 +308,16 @@ TABLES_TO_TRUNCATE = [
     "shared_queues",
     # Listen along (V089): the phones listening to a room's music.
     "music_listeners",
-    # Routines (V101) and their run log.
+    # Routines (V097) and their run log.
     "routine_runs",
     "routines",
-    # Phone backup (V111): limits, phones, folders, the manifest, uploads.
+    # Phone backup (V101): limits, phones, folders, the manifest, uploads.
     "phone_backup_uploads",
     "phone_backup_files",
     "phone_backup_folders",
     "phone_backup_devices",
     "phone_backup_limits",
-    # Kids' room listen-in (V112): the listen log, parents, kids' rooms.
+    # Kids' room listen-in (V102): the listen log, parents, kids' rooms.
     "kids_listen_log",
     "kids_room_parents",
     "kids_rooms",
