@@ -349,6 +349,16 @@ their house has it; when their house can't be reached, it says the message is qu
 it can. Ask "did my message send?" to hear where it is. Messages are read aloud only when you ask, and anyone in the
 room will hear them.
 
+**Faster direct connections between friend houses** *(admin, off by default)*: under **Friends and
+connections**, an admin can let photos and files go straight between two friend houses over the
+internet, encrypted, instead of slowly through Tor. Turning it on asks you to accept a data-use
+warning (a monthly data cap counts what's sent and received), and then, for each friend, whether
+their house may see this house's internet address: both houses have to agree. Press **Test this
+house** to check the router, and **Test with** a friend to try a real connection and see its speed.
+A port forward on your router is **not required**, only more reliable: come back to it only if
+direct connections stop working. **Instructions for a helper** gives you text to send to whoever
+helps with your router. On a Mac house, fast transfer isn't available yet.
+
 **App:** on a room's page, tap **drop in from this phone** to talk to that
 room.
 

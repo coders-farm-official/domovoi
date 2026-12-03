@@ -22779,6 +22779,148 @@
         }
       }
     },
+    "/api/friend-houses/direct": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct",
+        "description": "Fast transfer: whether it can run here, the settings, this house's\nrouter as last checked, today's use, and each friend.",
+        "operationId": "friend_houses_direct_api_friend_houses_direct_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/settings": {
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Settings",
+        "description": "Turn fast transfer on or off (on needs the data-use warning\naccepted), and its connection settings and limits.",
+        "operationId": "friend_houses_direct_settings_api_friend_houses_direct_settings_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/friends/{friend_id}": {
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Friend",
+        "description": "Fast transfer with one friend, and whether that friend's house may\nsee this house's internet address.",
+        "operationId": "friend_houses_direct_friend_api_friend_houses_direct_friends__friend_id__put",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/test": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Test",
+        "description": "Test this house alone (the router's port is opened only while it runs).",
+        "operationId": "friend_houses_direct_test_api_friend_houses_direct_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/friends/{friend_id}/test": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Direct Friend Test",
+        "description": "Test with a friend's house: every step in order, then 4 MB each way.",
+        "operationId": "friend_houses_direct_friend_test_api_friend_houses_direct_friends__friend_id__test_post",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/away/enroll": {
       "post": {
         "tags": [

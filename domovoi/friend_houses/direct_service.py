@@ -28,7 +28,6 @@ import secrets
 import statistics
 import time
 from dataclasses import dataclass, field
-from datetime import date
 from typing import Any
 
 from sqlalchemy import text
@@ -88,6 +87,12 @@ def is_mac() -> bool:
         return False
 
 
+def _native_windows() -> bool:
+    """A core started natively on Windows (a developer's box): the helper
+    runs on the server's Linux side only."""
+    return os.name == "nt"
+
+
 def _policy() -> str:
     from domovoi import egress
 
@@ -107,7 +112,9 @@ async def load_settings() -> dr.Settings:
     async with _db() as s:
         row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
                                {"k": dr.SETTINGS_KEY})).first()
-    return dr.from_stored(row[0] if row else None)
+    house = dr.from_stored(row[0] if row else None)
+    _STATE["house_on"] = house.enabled
+    return house
 
 
 async def save_settings(patch: dict[str, Any], *, by: str) -> dr.Settings:
@@ -119,6 +126,7 @@ async def save_settings(patch: dict[str, Any], *, by: str) -> dr.Settings:
             "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
             "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
             {"k": dr.SETTINGS_KEY, "v": json.dumps(dr.to_stored(new))})
+    _STATE["house_on"] = new.enabled
     log.info("fast transfer settings changed (on: %s)", new.enabled)
     schedule_reconcile()
     _spawn(broadcast_status(), "fh-direct-status")
@@ -253,9 +261,9 @@ async def _record_end(a: dr.Attempt, *, outcome: str, step: str | None, reason: 
             if n > 0:
                 await s.execute(text(
                     "INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) "
-                    "VALUES (:d, :f, :dir, :n) ON CONFLICT (day, friend_id, direction) "
+                    "VALUES (current_date, :f, :dir, :n) ON CONFLICT (day, friend_id, direction) "
                     "DO UPDATE SET bytes = friend_houses_direct_usage.bytes + EXCLUDED.bytes"),
-                    {"d": date.today(), "f": a.friend_id, "dir": direction, "n": n})
+                    {"f": a.friend_id, "dir": direction, "n": n})
     log.info("fast transfer attempt with a friend ended: %s (%s)", outcome, reason or step or "-")
 
 
@@ -263,8 +271,8 @@ async def usage_today(friend_id: str | None = None) -> dict[str, int]:
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT direction, coalesce(sum(bytes), 0), coalesce(sum(bytes) FILTER (WHERE friend_id = :f), 0) "
-            "FROM friend_houses_direct_usage WHERE day = :d GROUP BY direction"),
-            {"d": date.today(), "f": friend_id or ""})).all()
+            "FROM friend_houses_direct_usage WHERE day = current_date GROUP BY direction"),
+            {"f": friend_id or ""})).all()
     out = {"house_in": 0, "house_out": 0, "friend_in": 0, "friend_out": 0}
     for direction, total, mine in rows:
         out[f"house_{direction}"] = int(total)
@@ -390,7 +398,7 @@ def helper() -> Any:
 def wanted(house: dr.Settings) -> bool:
     """Whether the helper should run: every gate that isn't per friend."""
     return (house.enabled and _fh_enabled() and _policy() != "never" and not is_mac()
-            and os.name != "nt")
+            and not _native_windows())
 
 
 _RECONCILE: dict[str, Any] = {"task": None, "again": False}
@@ -425,7 +433,7 @@ async def reconcile() -> None:
     from domovoi.friend_houses.tor_runtime import DockerFailed
 
     h = _STATE["helper"]
-    if h is None and (not _fh_enabled() or _policy() == "never" or is_mac() or os.name == "nt"):
+    if h is None and (not _fh_enabled() or _policy() == "never" or is_mac() or _native_windows()):
         return  # nothing runs and nothing should: no database read needed
     house = await load_settings()
     want = wanted(house)
@@ -660,7 +668,8 @@ async def send_status(friend_id: str, *, force: bool = False) -> None:
         body = dw.status(my_status(house, f))
         last = _STATUS_SENT.get(friend_id)
         now = time.monotonic()
-        if last is not None and last[0] == body and                 now - last[1] < (STATUS_EVERY_SEC if force else STATUS_REFRESH_SEC):
+        wait = STATUS_EVERY_SEC if force else STATUS_REFRESH_SEC
+        if last is not None and last[0] == body and now - last[1] < wait:
             return
         sig = _Signal(f)
         try:
@@ -700,7 +709,9 @@ def on_peer_caps(house: bytes, proto: int) -> None:
     """A friend's CAPS said protocol 3 or later: if fast transfer is on
     here, answer with this house's CAPS and STATUS (at most every ten
     minutes per friend), so each learns what the other speaks."""
-    if proto < 3 or time.monotonic() - _CAPS_ANSWERED.get(house, -1e9) < 600:
+    if proto < 3 or not _STATE.get("house_on"):
+        return  # fast transfer off here (as last read): nothing to say
+    if time.monotonic() - _CAPS_ANSWERED.get(house, -1e9) < 600:
         return
     _CAPS_ANSWERED[house] = time.monotonic()
 
@@ -1219,7 +1230,7 @@ def availability(house: dr.Settings) -> tuple[bool, str | None]:
 
     if is_mac():
         return False, dw.sentence(dw.Reason.NOT_AVAILABLE)
-    if os.name == "nt":
+    if _native_windows():
         return False, "Fast transfer runs on the server's Linux side."
     if not drt.installed():
         return False, "Fast transfer isn't installed on this server. It comes with a Domovoi release."

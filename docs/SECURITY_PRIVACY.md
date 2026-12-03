@@ -4171,6 +4171,101 @@ both keep their copy.
 - Encryption is **between houses**, not end to end between people: the
   admins and the software of both houses can read what's stored there.
 
+### Faster direct connections between friend houses (1.6.0)
+
+"Fast transfer" lets two friend houses connect straight to each other over
+the internet for bulk data (photos and files, from later 1.6.0 releases),
+instead of through Tor, which is too slow for them
+(`domovoi/friend_houses/direct*.py`, the helper in `domovoi/fh_direct/`).
+It is **off** until an admin turns it on, and then off per friend until
+an admin turns it on for that friend.
+
+**What Tor still does, and what it doesn't.** Tor carries only the
+coordination: small `DIRECT` frames on the existing friend session
+(protocol 3), parsed in the listener's container (size, then header, then
+type, then exact length) and again in core. Bulk data never goes over
+Tor, and never falls back to it: when no direct link can be made, the page
+says why and waits. There is no relay or hole-punch service of any kind,
+no public directory, and nothing run by Coders Farm.
+
+**What the friend learns.** A direct link needs each house to know the
+other's internet address, which shows roughly where a house is and which
+internet provider it uses. So, besides turning fast transfer on:
+
+- an admin must accept a **data-use warning** first (a monthly data cap
+  counts what is sent and received);
+- for each friend, an admin must agree that **this friend's house may see
+  this house's internet address**. Addresses are sent only when both houses
+  have agreed, only inside the authenticated Tor session, and only for an
+  attempt one of the two houses started. Taking the consent back stops new
+  attempts at once and ends a live one.
+
+`STATUS` frames tell a friend whether fast transfer is on for them, whether
+consent is given, and what kind of router this house has (UPnP or not,
+"keeps the port", carrier NAT): never an address.
+
+**Who else learns the address.** To learn its own public address, the
+helper asks two servers from an editable list (by default only
+`stun.nextcloud.com` and `stun.freeswitch.org`, run by open-source projects;
+no big-company servers), only when a Test or an attempt needs it. They see
+this house's address and the time, nothing else. **Don't ask outside
+servers** (off by default) stops that; Domovoi then uses only UPnP, a port
+forward and a guess. Nobody else learns anything: no directory, no
+announcement, and the helper sends UDP only to the router (UPnP/NAT-PMP,
+SSDP on the home network), a STUN server during its lookup, and a friend's
+addresses during a live attempt. Anything else is refused inside the
+helper.
+
+**The router.** With UPnP on (the default), the helper asks the router to
+open one UDP port (6372 by default, changeable), only to this computer,
+**only while a Test or a transfer runs**, with a one-hour lease as a
+backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
+never a range. A port forward made by hand is never required.
+
+**The direct link.** For each attempt each house makes a fresh key pair
+and a random 32-byte token half, sent over Tor. The link is UDX (reliable
+streams over UDP) with secret-stream on top (a Noise handshake, then
+XChaCha20-Poly1305 on every byte). Each side refuses the link unless the
+other's key is exactly the one sent over Tor for this attempt, and the
+first message each side sends is an HMAC of both token halves over the
+handshake hash. Hole-punch probes carry only a MAC'd attempt id and a
+counter; a probe with a wrong MAC gets no answer at all, so to a scanner
+the port looks closed, and an answer is never larger than the probe. At
+most 16 address pairs and 4,000 probes per attempt; no "try harder" probe
+spray (owner decision, 2026-12-02). The keys and tokens are forgotten when
+the attempt ends.
+
+**What arrives is checked.** Data moves in 1 MiB chunks, each hashed with
+SHA-256 against a hash list whose own hash came over Tor; a damaged chunk
+is asked for again, and three bad copies of one chunk (or 64 in a share)
+end the share. Every chunk is compressed in transit, and decompression is
+capped at the chunk's declared size. Daily limits (defaults: 20 GB a day
+from each friend, 50 GB a day into the house, 50 GB a day out; an admin
+changes them) and at most one attempt per friend, four per house and 30 an
+hour per friend bound what a friend can make this house do.
+
+**The helper's box.** `domovoi-fh-direct` is the only Domovoi container
+with **host networking** (UPnP discovery is LAN multicast, and a Docker
+bridge would rewrite the port). That is its biggest exposure, so it
+otherwise has nothing: a non-root user, a read-only root, every capability
+dropped, no new privileges, Docker's default seccomp, a 256 MB memory cap
+with no swap, no database and no keys, and only its two staging folders
+(the outbox read-only). Its JavaScript dependencies are pinned in a
+lockfile with integrity hashes, every licence is permissive, and CI fails
+if a package that carries a public directory or a relay ever enters the
+tree. The house never runs npm: the release vendors the modules. The
+internet answer "No" stops the helper. A Mac house shows fast transfer as
+not available yet: there the helper would have to run on the Mac itself,
+outside the VM.
+
+**What is logged and stored.** Per attempt: the friend, the purpose, which
+step worked or the reason it failed, bytes, and NAT labels ("keeps port",
+"carrier NAT"), kept 90 days (`friend_houses_direct_attempts`), plus daily
+byte counts. **Never** an internet address, a key, a token or any data: log
+lines pass a redaction filter as a backstop. Addresses appear only live on
+the Test screen, and in the text for a helper only when the person ticks
+"include my addresses".
+
 ## The container guard (what it does and does not detect)
 
 Owner decision 2026-10-11: a container Domovoi expects that fails alerts

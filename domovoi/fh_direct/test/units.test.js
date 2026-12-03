@@ -74,7 +74,7 @@ test('NAT labels from two STUN answers', () => {
   assert.equal(nat.classify([a('203.0.113.7', 41000), a('203.0.113.7', 41001)], 6372), 'changes_port')
   assert.equal(nat.classify([a('192.168.1.20', 6372)], 6372, ['192.168.1.20']), 'open')
   assert.deepEqual(nat.routerSituation('100.70.0.1', '203.0.113.7'), { carrierNat: true, twoRouters: false })
-  assert.deepEqual(nat.routerSituation('192.168.0.2', '203.0.113.7'), { carrierNat: false, twoRouters: true })
+  assert.deepEqual(nat.routerSituation('10.0.0.2', '203.0.113.7'), { carrierNat: false, twoRouters: true })
   assert.deepEqual(nat.routerSituation('203.0.113.7', '203.0.113.7'), { carrierNat: false, twoRouters: false })
 })
 

@@ -147,6 +147,7 @@ inside `DomovoiSetup.exe` under the
 
 | What | What it's for | Where it comes from | Licence |
 |---|---|---|---|
+| The fast-transfer helper (`domovoi-fh-direct`) | Faster direct connections between friend houses (1.6.0): built from `domovoi/Dockerfile.fh-direct` only while an admin has fast transfer on | Domovoi's own code (MIT) on Node.js, `upnpc` (miniupnpc) and `natpmpc` (libnatpmp) from the Linux distribution, and the JavaScript modules pinned in `domovoi/fh_direct/package-lock.json`, which the release vendors: `udx-native` (Apache-2.0, carrying libudx), `secret-stream` (Apache-2.0), the libsodium bindings (MIT, carrying libsodium under ISC) and about twenty small support modules, each MIT, ISC or Apache-2.0 | Node.js [MIT](https://github.com/nodejs/node/blob/main/LICENSE); miniupnpc and libnatpmp BSD-3-Clause; the modules as listed. CI checks every licence in the lockfile |
 | MPD (Music Player Daemon) | Each room's music player: one container per room, built from `domovoi/Dockerfile.mpd`. Rooms in a group hear one room's player | The Linux distribution's own `mpd` package, installed when the server builds the image | [GPL-2.0-or-later](https://github.com/MusicPlayerDaemon/MPD/blob/master/COPYING). It runs as a separate program in its own container; Domovoi talks to it over its network protocol and doesn't include or link it |
 
 ## Plugins

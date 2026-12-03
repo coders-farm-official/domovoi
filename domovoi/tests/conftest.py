@@ -184,6 +184,11 @@ TABLES_TO_TRUNCATE = [
     "friend_houses_plugin_outbox",
     "friend_houses_plugin_inbox",
     "friend_houses_plugin_sender",
+    # Fast transfer (V104): the per-friend rows cascade from the friend;
+    # the attempt log and the daily counts don't.
+    "friend_houses_direct_friends",
+    "friend_houses_direct_attempts",
+    "friend_houses_direct_usage",
     "timers",
     # The owner's "say it like" changes (V027); the defaults are a data file.
     "pronunciations",

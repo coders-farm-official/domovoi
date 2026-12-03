@@ -142,7 +142,7 @@ ROUTES: dict[str, tuple[str, str, dict | None]] = {
     # Faster direct connections between friend houses (1.6.0): admin only
     "direct": ("GET", "/api/friend-houses/direct", None),
     "direct-settings": ("PUT", "/api/friend-houses/direct/settings",
-                        {"enabled": True, "accept_data_use": True, "stun_reset": True}),
+                        {"enabled": True, "accept_data_use": True}),
     "direct-friend": ("PUT", "/api/friend-houses/direct/friends/fr0123abcd", {"consent": True}),
     "direct-test": ("POST", "/api/friend-houses/direct/test", None),
     "direct-friend-test": ("POST", "/api/friend-houses/direct/friends/fr0123abcd/test", None),

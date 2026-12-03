@@ -293,6 +293,16 @@ but whenever it runs it must run the core's image. The image is rebuilt
 when the listener's code or its Dockerfile changes (an update of
 Domovoi) and when it is 30 days old.
 
+`domovoi-fh-direct` is the fast-transfer helper (faster direct connections
+between friend houses, 1.6.0): the program that owns one UDP port and
+carries photos and files straight to a friend's house. The core builds its
+image from `domovoi/Dockerfile.fh-direct`, the helper's sources and the
+modules the release vendored, and the guard pins it under
+`friend_houses_direct_image_id` (`engine.note_direct_image`). Like the
+listener, the core starts and stops it (only while fast transfer is on),
+so the guard expects it **stopped**: no failure when it is gone, but
+whenever it runs it must run the core's image.
+
 `domovoi-plugin-dec-<slug>-<n>` (`n` 0 to 3) are a plugin's decode-only
 containers (core 1.5.0, the manifest's `[isolated]` table;
 docs/PLUGIN_DEVELOPMENT.md): one per friend whose items are being

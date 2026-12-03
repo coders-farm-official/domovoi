@@ -83,7 +83,9 @@ class DirectError(Exception):
 # ─── logging ──────────────────────────────────────────────────────────────
 
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-_IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}(?![\w:])|(?<![\w:])[0-9a-fA-F]{0,4}::[0-9a-fA-F:]*")
+# Any run of hex digits, colons and dots with at least two colons: every
+# IPv6 form (compressed, scoped, v4-mapped). A time like 12:30:45 goes too.
+_IPV6 = re.compile(r"(?<![\w:.])(?=[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:)[0-9A-Fa-f:.]+(?:%\w+)?(?![\w:])")
 _LONGHEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")
 
 
@@ -92,8 +94,8 @@ def redact(text: str) -> str:
     become placeholders. The code never formats them into a log line in
     the first place; this catches a mistake."""
     text = _LONGHEX.sub("[hex]", text)
-    text = _IPV4.sub("[address]", text)
-    return _IPV6.sub("[address]", text)
+    text = _IPV6.sub("[address]", text)
+    return _IPV4.sub("[address]", text)
 
 
 class Redact(logging.Filter):
@@ -192,7 +194,8 @@ def from_stored(raw: Any) -> Settings:
             s = replace(s, **{name: raw[name]})
     accepted = raw.get("cap_accepted_at")
     if isinstance(accepted, (int, float)) and accepted > 0:
-        s = replace(s, cap_accepted_at=float(accepted), cap_accepted_by=str(raw.get("cap_accepted_by") or "")[:64])
+        by = raw.get("cap_accepted_by")
+        s = replace(s, cap_accepted_at=float(accepted), cap_accepted_by=str(by)[:64] if by else None)
     cap = raw.get("monthly_cap_gb")
     if isinstance(cap, int) and 1 <= cap <= 1_000_000:
         s = replace(s, monthly_cap_gb=cap)
