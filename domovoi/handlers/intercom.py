@@ -1157,6 +1157,11 @@ class IntercomHandler(Handler):
         message = _match_message(m)
         if _taken_back(message):
             return self._nothing_announced(ctx)
+        if room is None and m.re in (_LET_THEM_KNOW_RE, _TELL_THEM_RE):
+            # "Is Sam home?" … "let them know dinner's ready": Sam (1.6.0).
+            told = await self._to_referent(message, False, ctx, session)
+            if told is not None:
+                return told
         # Words for the listeners ("tell everyone that they should come
         # down"), unless only an announcement was asked for.
         addressed = m.re is not _MAKE_ANNOUNCEMENT_RE
@@ -1192,6 +1197,11 @@ class IntercomHandler(Handler):
         …")."""
         if _taken_back(m.group("message")):
             return self._nothing_announced(ctx)
+        if room is None and m.string.startswith("tell them "):
+            # "Is Sam home?" … "tell them to come down": "Sam, come down".
+            told = await self._to_referent(m.group("message"), True, ctx, session)
+            if told is not None:
+                return told
         line = _instruction(m.group("message"), getattr(ctx, "said", None), await _speaker_name(ctx, session))
         if line is None:
             return await self._ask_what(room, ctx, session)
@@ -1202,6 +1212,33 @@ class IntercomHandler(Handler):
         response = self._build_response(None, line, ctx)
         await _remember_announcement(response, None, ctx, session)
         return response
+
+    async def _to_referent(
+        self, message: str | None, is_to: bool, ctx: Context, session: AsyncSession | None,
+    ) -> Response | None:
+        """"Let them know …" / "tell them …" / "tell them to …" right after
+        a question about someone ("is Sam home?"): the message for that
+        person, as "let Sam know …" sends it (:meth:`_to_person`). None
+        when no recent question named a person of the household
+        (handlers/shared/person_referent.py), when there is nothing to
+        say yet, or when the words name a room ("let them know in the
+        kitchen …"): then "them" is everyone, as before."""
+        if session is None or not message or _pointer(message) is not None:
+            return None
+        if _room_said(message) is not None:
+            return None
+        from domovoi.handlers.shared.person_referent import recent_person
+
+        who = await recent_person(ctx, session)
+        if who is None:
+            return None
+        said = getattr(ctx, "said", None)
+        cleaned = _clean_message(message, said, addressed=True)
+        if not cleaned:
+            return None
+        # Said back as the household stores the name ("Sam", for "is sam home").
+        person = _person_as_said(who.said, who.stored)
+        return await self._to_person(who.person_id, person, _addressed(person, cleaned, is_to), ctx, session)
 
     async def _from_target(
         self, m: re.Match[str], ctx: Context, session: AsyncSession | None, *, room: str | None = None,

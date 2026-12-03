@@ -147,7 +147,8 @@ class Device:
 
     def charge(self, request: wire.Request, now: float) -> int:
         """0 and spent, or the seconds to wait (nothing spent)."""
-        names = ["send_minute", "send_hour"] if request.op == "chat.send" else ["other_minute"]
+        # A lookup card's answer starts a reply as a send does (1.6.0).
+        names = ["send_minute", "send_hour"] if request.op in ("chat.send", wire.LOOKUP) else ["other_minute"]
         if request.op == wire.LEAVE:
             names.append("leave_minute")
         if request.picture is not None:

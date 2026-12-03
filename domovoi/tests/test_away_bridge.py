@@ -572,3 +572,88 @@ async def test_only_the_wires_events_reach_the_phone(house, monkeypatch) -> None
     assert out[-1]["b"]["message"]["content"] == "Fixed."
     run = away_bridge._RUNS[h["phone"]["id"]]
     assert run.text == "Fixed."
+
+
+# ─── chat.lookup: a lookup card answered from away (1.6.0) ───────────────
+
+
+async def _card(chat_id: int, query: str = "tides today") -> int:
+    """A pending web-lookup permission card, as a send writes one."""
+    card = {"kind": "search", "query": query, "destination": "Wikipedia", "state": "pending"}
+    async with session_scope() as s:
+        mid = (await s.execute(text(
+            "INSERT INTO chat_messages (thread_id, role, content, stats) "
+            "VALUES (:t, 'assistant', 'May I look this up online?', CAST(:st AS JSONB)) RETURNING id"),
+            {"t": chat_id, "st": json.dumps({"model_role": "lookup", "lookup_card": card})})).scalar_one()
+        await s.commit()
+    return int(mid)
+
+
+def _lookup(chat_id: int, message_id: int, decision: str = "no") -> dict[str, Any]:
+    return {"op": "chat.lookup", "chat_id": chat_id, "message_id": message_id, "decision": decision}
+
+
+async def test_a_lookup_card_is_answered_from_away(house) -> None:
+    async with web_client() as c:
+        h = await _setup(c)
+        chat_id = (await _away(c, h, _send("what are the tides today")))[0]["b"]["chat_id"]
+        mid = await _card(chat_id)
+        hist = _final(await _away(c, h, {"op": "chat.history", "chat_id": chat_id}))
+        assert hist["lookup_cards"] is True    # this house takes chat.lookup
+        assert hist["messages"][-1]["stats"]["lookup_card"]["state"] == "pending"
+        out = await _away(c, h, _lookup(chat_id, mid, "no"))
+        assert out[0]["k"] == "resp" and out[0]["b"] == {"chat_id": chat_id, "message_id": mid}
+        done = _final(out)
+        assert done["type"] == "done"
+        # "Not now": the home route's answer, without looking.
+        assert done["message"]["content"].startswith("you said:")
+        assert done["message"]["stats"]["lookup"]["declined"] is True
+        async with session_scope() as s:
+            stats = (await s.execute(text("SELECT stats FROM chat_messages WHERE id = :m"), {"m": mid})).scalar_one()
+        assert stats["lookup_card"]["state"] == "declined"
+        # A card is answered once, from any device.
+        again = await _away(c, h, _lookup(chat_id, mid, "once"))
+        assert again[0]["k"] == "err" and again[0]["b"]["code"] == "already_answered"
+        # No card there: not_found.
+        none = await _away(c, h, _lookup(chat_id, mid + 1000))
+        assert none[0]["k"] == "err" and none[0]["b"]["code"] == "not_found"
+        # The answer is a run like a send's: nothing still running now.
+        assert _final(await _away(c, h, {"op": "chat.stream", "chat_id": chat_id})) == {"streaming": False}
+
+
+async def test_a_lookup_card_in_another_devices_chat_is_not_found(house) -> None:
+    async with web_client() as c:
+        h = await _setup(c)
+        other = await phone(c, h["base"], "browser")
+        t = (await c.post("/api/chat/threads", json={"title": "Diary"}, headers=other["headers"])).json()
+        mid = await _card(int(t["id"]))
+        out = await _away(c, h, _lookup(int(t["id"]), mid))
+    assert out[0]["k"] == "err" and out[0]["b"]["code"] == "not_found"
+
+
+async def test_a_lookup_card_with_ai_off_is_refused(house) -> None:
+    from domovoi import ai_features
+
+    async with web_client() as c:
+        h = await _setup(c)
+        chat_id = (await _away(c, h, _send("what are the tides today")))[0]["b"]["chat_id"]
+        mid = await _card(chat_id)
+        with ai_features.override(False):
+            out = await _away(c, h, _lookup(chat_id, mid))
+    assert out[0]["k"] == "err" and out[0]["b"]["code"] == "ai_off"
+    async with session_scope() as s:
+        stats = (await s.execute(text("SELECT stats FROM chat_messages WHERE id = :m"), {"m": mid})).scalar_one()
+    assert stats["lookup_card"]["state"] == "pending"
+
+
+async def test_a_lookup_answer_counts_as_a_send_at_the_listener() -> None:
+    from domovoi.away import listener as al
+    from domovoi.away import wire
+
+    device = al.Device()
+    lookup = wire.parse_request(_lookup(1, 2))
+    for _ in range(10):
+        assert device.charge(lookup, 0.0) == 0
+    assert device.charge(lookup, 0.0) > 0                                     # the 10 sends a minute
+    assert device.charge(wire.parse_request(_send("hi")), 0.0) > 0             # shared with chat.send
+    assert device.charge(wire.parse_request({"op": "chat.list"}), 0.0) == 0     # not the other budget

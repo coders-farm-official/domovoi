@@ -93,6 +93,78 @@ _YESTERDAY_RE = re.compile(
     r")$"
 )
 
+# "What time is it in the kitchen?" (1.6.0): a room of the house in a time
+# question is the house's own time, never a place to look up. Online, it
+# reached the volatile-question gate ("I'd need the internet to get you
+# that. Should I check kitchen?"). Taken only when the words after "in"
+# are a room this house has (house_names, as far as this process last read
+# them), an everyday room word, or "here": "what time is it in Tokyo"
+# stays a question for the model.
+_TIME_IN_RE = re.compile(
+    r"^(?:what time is it|what(?:'s| is) the time|tell me the time|time check|"
+    r"do you (?:have|know) the time|do you know what time it is)"
+    r",? (?:in|up in|down in|out in|over in) (?P<place>.+?)(?: right now| now)?$"
+)
+_TIME_HERE_RE = re.compile(
+    r"^(?:what time is it|what(?:'s| is) the time)(?: in)? (?:here|in here|at home|in the house)(?: right now| now)?$"
+)
+#: Rooms most houses have, whether or not this one named them.
+_ROOM_WORDS = frozenset((
+    "kitchen", "living room", "lounge", "family room", "dining room", "bedroom", "master bedroom",
+    "main bedroom", "guest room", "guest bedroom", "spare room", "kids room", "kids' room", "nursery",
+    "playroom", "bathroom", "office", "home office", "study", "den", "garage", "basement", "attic",
+    "loft", "hallway", "hall", "laundry room", "utility room", "sunroom", "porch", "patio", "garden",
+    "backyard", "yard", "workshop", "gym", "library", "pantry", "cellar", "upstairs", "downstairs",
+    "house", "this room", "my room", "our room",
+))
+_ROOM_LEAD_RE = re.compile(r"^(?:the|this|that|our|my|your) ")
+
+
+def _a_room_of_the_house(place: str) -> bool:
+    """``place`` (after "in") names a room: one this house has, or an
+    everyday room word ("the kitchen", "Sam's room", "my bedroom")."""
+    from domovoi.handlers.shared import house_names
+
+    words = place.strip()
+    if not words:
+        return False
+    house_names.refresh_soon()
+    found = house_names.split_known(words)
+    if found is not None and found.kind == "room" and not found.rest:
+        return True
+    bare = _ROOM_LEAD_RE.sub("", words)
+    if bare in _ROOM_WORDS or words in _ROOM_WORDS:
+        return True
+    # "Sam's room", "the kids' bedroom", "the upstairs bathroom".
+    return bool(re.fullmatch(r"(?:[a-z]+(?:'s|s')? )?(?:[a-z]+ )?(?:room|bedroom|bathroom)", bare))
+
+
+class _TimeInARoom:
+    """:data:`_TIME_IN_RE`, taken only for a room (:func:`_a_room_of_the_house`).
+    Quacks like the ``re.Pattern`` a FastPath holds (intercom._KnownTarget)."""
+
+    pattern = _TIME_IN_RE.pattern
+    flags = _TIME_IN_RE.flags
+    groupindex = _TIME_IN_RE.groupindex
+
+    def _room(self, m: re.Match[str] | None) -> re.Match[str] | None:
+        return m if m is not None and _a_room_of_the_house(m.group("place")) else None
+
+    def match(self, string: str, *args) -> re.Match[str] | None:
+        return self._room(_TIME_IN_RE.match(string, *args))
+
+    def fullmatch(self, string: str, *args) -> re.Match[str] | None:
+        return self._room(_TIME_IN_RE.fullmatch(string, *args))
+
+    def search(self, string: str, *args) -> re.Match[str] | None:
+        return self._room(_TIME_IN_RE.search(string, *args))
+
+    def __repr__(self) -> str:
+        return f"_TimeInARoom({self.pattern!r})"
+
+
+_TIME_IN_A_ROOM = _TimeInARoom()
+
 
 # ─── Formatting helpers ───────────────────────────────────────────────────
 
@@ -190,6 +262,9 @@ class ClockHandler(Handler):
             # closed here, but "what time is it … in Tokyo" is a question for
             # the language model that begins with one of them.
             FastPath(_TIME_RE, ClockHandler._time_from_match, early_commit="B"),
+            # "what time is it in the kitchen" / "… in here": the house's time.
+            FastPath(_TIME_IN_A_ROOM, ClockHandler._time_from_match),
+            FastPath(_TIME_HERE_RE, ClockHandler._time_from_match),
             FastPath(_FULL_DATE_RE, ClockHandler._date_from_match, early_commit="B"),
             FastPath(_DAY_OF_WEEK_RE, ClockHandler._day_of_week_from_match, early_commit="B"),
             FastPath(_YEAR_RE, ClockHandler._year_from_match, early_commit="B"),

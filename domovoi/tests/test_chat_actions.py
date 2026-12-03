@@ -2274,8 +2274,12 @@ async def test_remember_to_is_a_memory_typed_and_by_voice(db_session, open_gate,
         viewer=Viewer(device_id=owned),
     )
     voice = await _say("remember to water the plants", person_id=alex)
-    assert typed["reply"] == "I'll remember: call Mom." and typed["matched_handler"] == "memory"
-    assert voice.text == "I'll remember: water the plants." and voice.matched_handler == "memory"
+    # Then the reminder offer (1.6.0, domovoi/tests/test_voice_chat_160.py).
+    assert typed["reply"] == "I'll remember: call Mom. Should I remind you at a time?"
+    assert typed["matched_handler"] == "memory"
+    assert voice.text == ("I'll remember: water the plants. Should I remind you at a time? "
+                          "Say a time, or no.")
+    assert voice.matched_handler == "memory"
     async with SessionLocal() as s:
         bodies = (await s.execute(text("SELECT body FROM memories WHERE person_id = :p ORDER BY id"),
                                   {"p": alex})).scalars().all()

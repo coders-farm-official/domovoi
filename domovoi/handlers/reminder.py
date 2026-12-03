@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 
 from sqlalchemy import text
@@ -385,6 +386,61 @@ ASK_REMINDER_KIND = "core.reminder_what_when"
 ASK_ALARM_TEXT = "Sure. What time should it go off?"
 ASK_REMINDER_TEXT = "Sure. What should I remind you about, and when?"
 
+# ─── "Remember to call mom": should I remind you at a time? (1.6.0) ─────
+#
+# "remember to call mom" with no time is kept as a memory (handlers/
+# memory.py), and the house then offers a reminder: "I'll remember: call
+# mom. Should I remind you at a time?" (a voice turn adds REMIND_AT_CUE).
+# The question is this handler's, parked as a CHOICE: the reply is the
+# time, completed into "remind me to call mom <reply>" and run through
+# this handler's own fast paths (handlers/shared/ask_detail.py), so "at
+# 5", "5 pm", "in 20 minutes" and "tomorrow at 9" set exactly the reminder
+# the whole sentence would have. A "no" ends it politely; a "yes" asks for
+# the time; anything else (or nothing within ask_detail.TTL_SEC) is not
+# an answer and the turn is routed as usual. Never the model.
+REMIND_AT_KIND = "core.remind_at_offer"
+REMIND_AT_QUESTION = "Should I remind you at a time?"
+#: The cue after the offer on a voice turn (domovoi/asking.py).
+REMIND_AT_CUE = "Say a time, or no."
+#: A "no" to the offer: the memory stays.
+REMIND_AT_NO_TEXT = "Okay. I'll just remember it."
+#: A bare "yes" to the offer: the time is still missing.
+REMIND_AT_WHEN_TEXT = "Sure. When should I remind you?"
+# More ways to say no than the house's one list (asking.COMPLETE_NO_RE).
+_REMIND_AT_NO_RE = re.compile(
+    r"^(?:no,? )?(?:never ?mind|nvm|no need|no thanks?|no time|not now|nope)(?:,? (?:thanks|thank you))?\Z"
+)
+
+
+def remind_at_prefixes(task: str) -> tuple[str, ...]:
+    """The commands a reply to the offer completes ("remind me to call mom
+    " + "at 5"), in the order tried: as said ("in 20 minutes", "tomorrow
+    at 9"), then a bare clock time ("5 pm", "five") as "at …", then a bare
+    duration ("20 minutes") as "in …"."""
+    base = f"remind me to {task.strip()} "
+    return (base, base + "at ", base + "in ")
+
+
+async def offer_remind_at(ctx: Context, session: AsyncSession, task: str) -> str | None:
+    """Park the offer for ``task`` and return the words to ask it with, or
+    None when nothing could hear the answer (no session, a turn nobody can
+    reply to, a long capture)."""
+    if ctx.session_id is None or not ctx.answerable or ctx.long_capture or not task.strip():
+        return None
+    from domovoi.confirmations import request_confirmation
+
+    try:
+        await request_confirmation(
+            session, ctx.session_id, kind=REMIND_AT_KIND, handler=ReminderHandler.name,
+            prompt=REMIND_AT_WHEN_TEXT,
+            data={"prefixes": list(remind_at_prefixes(task)), "cue": asking.A_TIME,
+                  "expires_at": time.time() + ask_detail.TTL_SEC},
+        )
+    except Exception as e:  # noqa: BLE001 — the memory is saved either way
+        log.warning("couldn't park the reminder offer: %s", type(e).__name__)
+        return None
+    return asking.ask(ctx, REMIND_AT_QUESTION, REMIND_AT_CUE)
+
 #: "What alarms do I have" reads this many aloud, then says how many more.
 _ALARMS_SAID = 4
 
@@ -661,8 +717,10 @@ class ReminderHandler(Handler):
     requires_network = "no"
     # "Sure. What time should it go off?" / "What should I remind you about, and when?":
     # the reply finishes the command (ask_detail).
-    confirmation_kinds = (ASK_ALARM_KIND, ASK_REMINDER_KIND)
-    choice_kinds = (ASK_ALARM_KIND, ASK_REMINDER_KIND)
+    # "…Should I remind you at a time?" after "remember to call mom": the
+    # reply is the time (REMIND_AT_KIND, offer_remind_at).
+    confirmation_kinds = (ASK_ALARM_KIND, ASK_REMINDER_KIND, REMIND_AT_KIND)
+    choice_kinds = (ASK_ALARM_KIND, ASK_REMINDER_KIND, REMIND_AT_KIND)
 
     tool_schema = {
         "name": "reminder",
@@ -753,13 +811,36 @@ class ReminderHandler(Handler):
         about, and when?"."""
         if kind not in self.choice_kinds:
             return None
+        if kind == REMIND_AT_KIND:
+            return await self._remind_at_reply(data, transcript, ctx, session)
         return await ask_detail.answer(self, kind, data, transcript, ctx, session)
+
+    async def _remind_at_reply(
+        self, data: dict, transcript: str, ctx: Context, session: AsyncSession,
+    ) -> Response | None:
+        """The reply to "Should I remind you at a time?" (offer_remind_at):
+        a no keeps only the memory, a yes asks when, a time sets the
+        reminder (ask_detail completes it into "remind me to <task> …")."""
+        try:
+            expired = time.time() > float(data.get("expires_at"))
+        except (TypeError, ValueError):
+            expired = True
+        if expired:
+            return None
+        said = (transcript or "").strip().rstrip(".,!?")
+        if asking.COMPLETE_NO_RE.match(said) or _REMIND_AT_NO_RE.match(said):
+            return Response(text=REMIND_AT_NO_TEXT, session_id=ctx.session_id, matched_handler=self.name)
+        return await ask_detail.answer(self, REMIND_AT_KIND, data, transcript, ctx, session)
 
     async def handle_confirmation(
         self, kind: str, data: dict, affirmative: bool, ctx: Context, session: AsyncSession,
     ) -> Response:
         # Choices: the router hands their replies to handle_choice_reply. A
         # bare yes/no reaching here still gets an answer.
+        if kind == REMIND_AT_KIND:
+            reply = await self._remind_at_reply(data, "yes" if affirmative else "no", ctx, session)
+            if reply is not None:
+                return reply
         return await ask_detail.answer(
             self, kind, data, "yes" if affirmative else "no", ctx, session,
         ) or Response(text="Okay.", session_id=ctx.session_id, matched_handler=self.name)
