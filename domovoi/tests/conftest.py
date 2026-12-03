@@ -296,6 +296,9 @@ TABLES_TO_TRUNCATE = [
     "shared_queues",
     # Listen along (V089): the phones listening to a room's music.
     "music_listeners",
+    # Routines (V101) and their run log.
+    "routine_runs",
+    "routines",
 ]
 
 
@@ -484,6 +487,18 @@ def _no_groups():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_routine_words():
+    """No test starts with another test's routine names in the routines
+    handler's fast paths (domovoi/routines/triggers.py keeps them in
+    memory, as the core does)."""
+    from domovoi.routines import triggers
+
+    triggers.clear()
+    yield
+    triggers.clear()
 
 
 def _armed_loop_watchdog() -> bool:

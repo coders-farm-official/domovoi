@@ -903,6 +903,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.timer_delivery = TimerDelivery(app)
     WORKERS.add_worker(TimerWatcher(app=app), owner="core")
+    # Scheduled routines (1.6.0, domovoi/routines/scheduler.py), on the same
+    # runner as the timers: a DB poll that claims each time once.
+    from domovoi.workers.routine_scheduler import RoutineScheduler
+
+    WORKERS.add_worker(RoutineScheduler(app=app), owner="core")
     WORKERS.add_worker(PlaybackStateSweeper(app), owner="core")
     WORKERS.add_worker(MediaPlaysPruner(), owner="core")
     # The listening history (V051, Up next P1): each room's songs as they
@@ -1307,6 +1312,11 @@ app.include_router(scan_reader_router)
 from domovoi.music_groups_routes import router as music_groups_router  # noqa: E402
 
 app.include_router(music_groups_router)
+
+# Routines (1.6.0, domovoi/routines/): make, change and run them.
+from domovoi.routines.routes import router as routines_router  # noqa: E402
+
+app.include_router(routines_router)
 
 # A room's player fetching a remote stream or file through the core (SDK
 # 1.17, domovoi/player_relay.py): open, the one-use token is the credential.

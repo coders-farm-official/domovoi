@@ -58,6 +58,8 @@ CORE_BANDS = {
     "media_search": 305,
     "library": 310,
     # 900 reserved: a media-provider plugin's greedy `^find (.+)$` catch-all.
+    # Routines (1.6.0): a routine's exact words, after everything else.
+    "routines": 905,
 }
 
 VALID_TONES = {"neutral", "media", "device", "info", "comms"}

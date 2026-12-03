@@ -73,6 +73,7 @@ CORE_HANDLER_DISPLAY: list[dict[str, str]] = [
     {"name": "music",         "label": "Music",          "tone": "media"},
     {"name": "media_search",  "label": "Photos & videos", "tone": "media"},
     {"name": "library",       "label": "Library",        "tone": "media"},
+    {"name": "routines",      "label": "Routines",       "tone": "device"},
 ]
 
 # Extra now-playing/history *source* tones the dashboard needs beyond
