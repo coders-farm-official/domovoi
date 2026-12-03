@@ -147,8 +147,8 @@ public struct ManualDoc: Equatable, Sendable, Decodable {
     public func topic(_ id: String?) -> ManualTopic? { topics.first { $0.id == id } }
 
     /// The topics around the centre — the centre's own opens from it
-    /// (`ManualContent.kt:56`). Ten topics in the shipped file, so a ring of
-    /// nine.
+    /// (`ManualContent.kt:56`). Twelve topics in the 1.6.0 file, so a ring
+    /// of eleven.
     public var ringTopics: [ManualTopic] { topics.filter { $0.id != centre.opens } }
 
     /// `ManualDoc.parse` (`ManualContent.kt:58`): a document only when it
