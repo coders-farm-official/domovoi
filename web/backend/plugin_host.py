@@ -962,7 +962,7 @@ async def plugins_manifest() -> dict[str, Any]:
 
 
 @router.get("/plugins/{slug}/static/{path:path}")
-async def plugin_static(slug: str, path: str) -> FileResponse:
+async def plugin_static(slug: str, path: str, request: Request) -> FileResponse:
     """Serve a plugin's ``web/static`` assets. Containment-checked so a
     crafted path can't escape the plugin's static dir.
 
@@ -977,6 +977,9 @@ async def plugin_static(slug: str, path: str) -> FileResponse:
     script per page load, answered 304 with no body until the operator
     actually upgrades the plugin. That is the whole cost of a plugin
     upgrade being visible on the next reload rather than next week.
+
+    A pre-compressed file (``.gz``, ``.br``, ``.unityweb``) goes out
+    labelled with its ``Content-Encoding`` — see the section below.
     """
     root = HOST.static_root(slug)
     if root is None or not HOST.enabled(slug):
@@ -989,6 +992,152 @@ async def plugin_static(slug: str, path: str) -> FileResponse:
         raise HTTPException(status_code=400, detail="path escapes plugin static dir")
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"no such asset: {path}")
+    encoding = _precompressed_encoding(target)
+    if encoding is None:
+        return FileResponse(
+            str(target), headers={"Cache-Control": PLUGIN_ASSET_CACHE_CONTROL}
+        )
+    return _precompressed_response(request, root, target, encoding)
+
+
+# ─── Pre-compressed plugin assets (1.6.0) ─────────────────────────────────
+#
+# A Unity WebGL build ships its framework, code and data compressed
+# (Build/X.framework.js.gz, X.wasm.br, X.data.unityweb, ...). Served as
+# plain bytes, the browser can't run them, and Unity's own answer to that —
+# its JavaScript "decompression fallback" — starts the framework from a
+# blob: URL, which the dashboard's CSP (script-src without blob:) refuses
+# on purpose. So this route labels them: the stored bytes go out unchanged
+# with ``Content-Encoding`` naming how they are compressed and
+# ``Content-Type`` naming what they are underneath, and the browser
+# decompresses them itself, as it does any compressed response.
+#
+# Nothing re-compresses them on the way out: this process has no gzip
+# middleware (domovoi/tests/test_web_plugin_static_encoding.py holds that).
+
+#: Content-Type of the file underneath the compression, by its own suffix.
+#: Deliberately a fixed table rather than ``mimetypes`` (which reads the
+#: Windows registry): ``X-Content-Type-Options: nosniff`` is on every
+#: response, so a script labelled anything but a JavaScript type is
+#: refused, and wasm streaming compilation wants exactly application/wasm.
+_UNDERLYING_TYPES: dict[str, str] = {
+    ".js": "application/javascript",
+    ".mjs": "application/javascript",
+    ".wasm": "application/wasm",
+    ".json": "application/json",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".html": "text/html; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+_GZIP_MAGIC = b"\x1f\x8b"
+#: Unity writes this comment into the first metadata block of a brotli
+#: stream it calls .unityweb (brotli itself has no magic number).
+_UNITY_BROTLI_MARKER = b"UnityWeb Compressed Content (brotli)"
+
+
+def _precompressed_encoding(target: Path) -> str | None:
+    """``"gzip"``, ``"br"`` or None (serve the file as it is).
+
+    ``.gz`` is gzip and ``.br`` brotli by name. ``.unityweb`` is Unity's
+    name for EITHER, so it is sniffed: the gzip magic (1f 8b) makes it
+    gzip, Unity's brotli marker makes it brotli, and anything else (an
+    uncompressed .unityweb) is served unlabelled. A ``.tar.gz`` stays a
+    plain download (``application/gzip``, no encoding) so a browser saves
+    the archive rather than unpacking it into a .tar.
+    """
+    name = target.name.lower()
+    if name.endswith(".gz"):
+        return None if name.endswith(".tar.gz") else "gzip"
+    if name.endswith(".br"):
+        return "br"
+    if name.endswith(".unityweb"):
+        try:
+            with target.open("rb") as fh:
+                head = fh.read(64)
+        except OSError:
+            return None
+        if head.startswith(_GZIP_MAGIC):
+            return "gzip"
+        if _UNITY_BROTLI_MARKER in head:
+            return "br"
+    return None
+
+
+def _underlying_type(target: Path) -> str:
+    """``X.js.gz`` → application/javascript, ``X.wasm.br`` → application/
+    wasm; ``X.data.gz``, a bare ``X.unityweb`` or anything unknown →
+    application/octet-stream."""
+    inner = Path(target.name.rsplit(".", 1)[0])
+    return _UNDERLYING_TYPES.get(inner.suffix.lower(), "application/octet-stream")
+
+
+def _accepts_br(request: Request) -> bool:
+    """True when the request's Accept-Encoding allows brotli (``br`` or
+    ``*``, with a q-value above zero)."""
+    header = request.headers.get("accept-encoding", "")
+    for part in header.split(","):
+        token, _, params = part.strip().partition(";")
+        if token.strip().lower() not in ("br", "*"):
+            continue
+        q = 1.0
+        for p in params.split(";"):
+            key, _, value = p.strip().partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    q = float(value)
+                except ValueError:
+                    q = 0.0
+        if q > 0:
+            return True
+    return False
+
+
+def _precompressed_response(
+    request: Request, root: Path, target: Path, encoding: str
+) -> FileResponse:
+    """The labelled response for a pre-compressed asset.
+
+    gzip goes out unconditionally — every browser accepts it. Brotli only
+    when the request's Accept-Encoding allows it; otherwise the plain file
+    beside it (``X.js`` for ``X.js.br``) when the plugin ships one, else
+    406. That matters on an ordinary LAN install: browsers advertise br
+    only over HTTPS, so a dashboard on plain http:// never gets brotli —
+    the plugin guide says to ship gzip for that reason. Every brotli
+    answer, including the fallback and the 406, carries ``Vary:
+    Accept-Encoding``, because what comes back for that URL depends on it.
+    ``FileResponse`` keeps its ETag, Last-Modified and byte ranges (a range
+    counts bytes of the compressed file, which is what HTTP means by it).
+    """
+    headers = {"Cache-Control": PLUGIN_ASSET_CACHE_CONTROL}
+    if encoding == "br":
+        headers["Vary"] = "Accept-Encoding"
+        if not _accepts_br(request):
+            plain = _plain_sibling(root, target)
+            if plain is not None:
+                return FileResponse(str(plain), headers=headers)
+            raise HTTPException(
+                status_code=406,
+                detail="this asset is brotli-compressed and the request does "
+                "not accept br",
+                headers=headers,
+            )
+    headers["Content-Encoding"] = encoding
     return FileResponse(
-        str(target), headers={"Cache-Control": PLUGIN_ASSET_CACHE_CONTROL}
+        str(target), media_type=_underlying_type(target), headers=headers
     )
+
+
+def _plain_sibling(root: Path, target: Path) -> Path | None:
+    """The uncompressed file next to ``target`` (its name minus the last
+    suffix), held to the same containment check as the request path."""
+    stem = target.name.rsplit(".", 1)[0]
+    if not stem:
+        return None
+    plain = (target.parent / stem).resolve(strict=False)
+    try:
+        plain.relative_to(root)
+    except ValueError:
+        return None
+    return plain if plain.is_file() else None

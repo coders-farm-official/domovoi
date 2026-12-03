@@ -789,6 +789,33 @@ and gets the shell's amber, so render dialogs inside your page.
 Static assets under `web/static/` are served at
 `/plugins/<slug>/static/...` (containment-checked).
 
+**Compressed files, and Unity WebGL builds.** A file in `web/static/`
+whose name ends in `.gz` or `.br` is sent as it is stored, with
+`Content-Encoding: gzip` or `br` and the type of the file inside:
+`X.js.gz` goes out as `application/javascript`, `X.wasm.gz` as
+`application/wasm`, anything else (`X.data.gz`) as
+`application/octet-stream`. The browser unpacks it. A `.unityweb` file is
+checked: gzip inside gets the gzip label, Unity's brotli the brotli label,
+and an uncompressed one goes out unlabelled. A `.tar.gz` stays a plain
+download.
+
+To ship a compressed Unity WebGL build:
+
+* In Player Settings → Publishing Settings, pick **Gzip** compression and
+  turn **Decompression Fallback off**. Unity's fallback unpacks the build
+  in JavaScript and starts it from a `blob:` URL, and the dashboard's
+  security policy doesn't run scripts from `blob:` (it won't be added), so
+  a build with the fallback on never starts.
+* Choose gzip over brotli. Browsers accept brotli only over HTTPS, and
+  most households open the dashboard over plain `http://` on their own
+  network, where a `.br` file can't be used. A `.br` file is sent only to
+  a browser that asks for brotli; any other browser gets the uncompressed
+  file of the same name without `.br` if you ship one beside it, and
+  otherwise a 406 error. Brotli responses carry `Vary: Accept-Encoding`.
+* Put the `Build/` folder under `web/static/` and point Unity's loader at
+  `/plugins/<slug>/static/Build/...`. Byte ranges, ETags and the no-cache
+  revalidation work on these files like on any other.
+
 **Colours: use the dashboard's tokens.** The dashboard has a light and a
 dark theme (`<html data-theme="dark">`), and a page that hard-codes its
 colours is unreadable in one of them. Style your page with the CSS
