@@ -4,6 +4,72 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## 1.6.0 (unreleased)
+
+Built on the integration branch `wf/160`; it lands on main after 1.5.1.
+Entries are gathered by area; migration numbers are renumbered when it
+lands.
+
+### In short
+
+* **Is my house OK?** One sentence on Home, in Settings → System → Health
+  and by voice or typed chat ("is my house OK?"), from what the house
+  already tracks: database, freezes, speech, disk, rooms online, container
+  incidents, updates, Friend Houses and the last backup. Household members
+  see what "Who sees problems" allows; admins see the details.
+* **Routines** (Tools → Routines): a name, phrases, schedules (time of day,
+  days of the week, days of the month), simple if-conditions and up to 20
+  steps the house already does. None ship by default. Admins edit; the
+  household runs them by voice, typed chat or "Run now". Missed times are
+  logged, never run late.
+* **Recipes and cooking** (Tools → Recipes): add a recipe from a link (the
+  house fetches the page only when asked) or Cooklang text; "let's cook …"
+  reads one step at a time in a room, offers timers, and shows the step in
+  large text on screens.
+* **Guest Wi-Fi card:** an admin sets the guest network; the house shows or
+  prints a card with a QR code. The password is stored encrypted and is
+  never spoken.
+* **Files: compress and extract**, with an optional AES password. Extracting
+  goes through the safe-zip checks and new size and count limits; a locked
+  zip is marked "can't be checked".
+* **Whole-house backup and move** (Settings → System → Backup & move): one
+  archive with the database, settings, voices, plugins and, by default,
+  media; optional password; checked before any restore. No schedule.
+* **Phone backup (server side):** a paired phone at home copies chosen
+  folders to Pictures › Phone backups, visible to the household, never
+  deleted by the phone, with a per-person limit an admin can change. The
+  phone apps follow.
+* **Kids' room listen-in:** an admin marks a kids' room and picks its
+  parents; they and admins can listen in from a phone at home, with talk
+  back, a chime by default, the satellite light on, 30-minute sessions and a
+  log every adult can read. Nothing is recorded. Satellites need "Upgrade
+  satellite".
+* **Faster direct connections between friend houses** (first part): the
+  Friend Houses page turns it on, checks the router, explains what a helper
+  may need to do, and has a Test button. Tor still carries every
+  coordination message; bulk data never falls back to Tor. Sending photos
+  and files comes later.
+* **Voice and chat:** "remember to …" without a time offers a reminder;
+  "let them know …" goes to the person just asked about; "what time is it
+  in the kitchen" answers locally; away chat can answer the web-lookup
+  card; "Mm-hmm?" is gone from every house's greetings.
+* **Rooms:** a turn cut off before its answer leaves a history row.
+* **Plugins:** static files ending .gz, .br or .unityweb are served with
+  their Content-Encoding, so compressed Unity builds load without the
+  decompression fallback.
+* **Windows:** Setup shows how much memory Domovoi may use, with a slider;
+  the tray shows "Memory: using A of B GB · change". The default is
+  unchanged.
+* **Releases** carry an iPhone parts list (SBOM) beside Android's.
+
+### Operator notes
+
+* New containers/helpers: the fast-transfer helper (`fh-direct`) needs its
+  pinned `node_modules` vendored by the release before it can run.
+* The guest Wi-Fi password is sealed with `~/.domovoi/secret-box.key`; the
+  whole-house backup includes it.
+* Satellites need "Upgrade satellite" for the kids' room light.
+
 ## 2026-11-30 — 1.5.0
 
 Version 1.5.0: the server, the Windows Setup (1.5.0, with the Windows
