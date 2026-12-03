@@ -1528,6 +1528,9 @@ async def phone_text_turn(body: _PhoneTextBody, request: Request, viewer: Any = 
             # The web forwards the client's address (X-Forwarded-For): a
             # keyless caller's announcements count against it.
             caller_addr=admin_auth_mod.request_source(request),
+            # The chat path's guest rule (no household credential at all):
+            # a guest's typed turn never runs a routine (handlers/routines.py).
+            guest=await admin_auth_mod.request_is_guest(request),
         )
     except phone_voice.PhoneTurnRefused as e:
         return JSONResponse(status_code=e.status, content={"detail": e.detail, "code": e.code})

@@ -12,8 +12,10 @@ Band 905, the last band: every command the house already has (and every
 plugin's, band 900 included) is tried first, so a routine can never shadow
 one. The Routines page also refuses a phrase that is already a command.
 
-Who may run one: anyone the room or the chat answers (the household); the
-same as pressing its button. Making and changing routines is an admin's
+Who may run one: the household, the same as pressing its button: anyone
+in a room, and a typed chat from a household device. A guest's typed turn
+(``Context.guest``, the chat hop's ``admin_auth.request_is_guest``) is
+refused with a plain line. Making and changing routines is an admin's
 (domovoi/routines/routes.py).
 
 The routine runs inside the turn (domovoi/routines/runner.py); the reply
@@ -37,6 +39,8 @@ _NAMED_RE = re.compile(r"^(?:run|start)\s+(?:the\s+|my\s+|our\s+)?(?P<name>.+?)\
 
 NO_SUCH = "I don't have a routine called {name}. An admin can make one on the Routines page."
 NOT_HERE = "Routines aren't available here."
+#: A guest's typed "goodnight": the household runs routines.
+GUEST_REFUSED = "Only the household can run routines, so I didn't run {name}."
 
 
 class RoutinesHandler(Handler):
@@ -113,6 +117,11 @@ class RoutinesHandler(Handler):
         routine = await store.get(routine_id)
         if routine is None or not routine.get("enabled"):
             return self._reply(ctx, NO_SUCH.format(name=name))
+        if ctx.guest and ctx.trigger == "typed":
+            # The chat's guest (no household credential): routines are the
+            # household's to run, as Run now's device tier says. Voice in a
+            # room is never a guest's (house_facts.voice_turn_is_guest).
+            return self._reply(ctx, GUEST_REFUSED.format(name=routine["name"]))
         trigger = "typed" if ctx.trigger == "typed" else "voice"
         outcome = await runner.run(
             routine, app=ctx.app, trigger=trigger,

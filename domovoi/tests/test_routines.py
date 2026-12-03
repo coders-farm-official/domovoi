@@ -311,6 +311,56 @@ async def test_saying_its_name_runs_it(clean, plug) -> None:
     assert runs[0]["trigger"] == "typed"
 
 
+async def test_a_guests_typed_turn_never_runs_a_routine(clean, plug) -> None:
+    """The household runs routines; the chat's guest (no household
+    credential: ``Context.guest``) is told so plainly and nothing runs."""
+    from domovoi.router import route
+
+    await _make("Goodnight", [_step("houseonly")], phrases=["bedtime"], room=None)
+    await triggers.refresh()
+    for said in ("Bedtime.", "run goodnight", "start the goodnight routine"):
+        async with session_scope() as s:
+            response = await route(Intent(transcript=said), Context(trigger="typed", guest=True), s)
+        assert response.matched_handler == "routines", said
+        assert response.text == "Only the household can run routines, so I didn't run Goodnight."
+    assert plug.calls == []
+    assert await store.runs(1) == []
+    # The household's typed turn still runs it.
+    async with session_scope() as s:
+        await route(Intent(transcript="bedtime"), Context(trigger="typed"), s)
+    assert plug.calls == [("houseonly", None, {})]
+
+
+async def test_the_chat_hop_says_whether_the_caller_is_a_guest(monkeypatch) -> None:
+    """``POST /v1/phone/text`` hands the chat path's guest rule
+    (``admin_auth.request_is_guest``) to the typed turn."""
+    from domovoi import phone_voice
+    from domovoi.main import app as core_app
+
+    seen: dict[str, Any] = {}
+
+    async def fake_turn(app, **kwargs):
+        seen.update(kwargs)
+        return {"handled": False}
+
+    for guest in (True, False):
+        async def is_guest(request, _g=guest):
+            return _g
+
+        monkeypatch.setattr(admin_auth, "request_is_guest", is_guest)
+        monkeypatch.setattr(phone_voice, "run_phone_text_turn", fake_turn)
+        core_app.dependency_overrides[admin_auth.require_device_after_setup] = lambda: None
+        try:
+            async with AsyncClient(transport=ASGITransport(app=core_app), base_url="http://test") as c:
+                r = await c.post("/v1/phone/text", json={"text": "goodnight", "phone_id": "chat-1",
+                                                          "thread_id": 1},
+                                 headers={"X-Requested-With": "test"})
+        finally:
+            core_app.dependency_overrides.clear()
+        assert r.status_code == 200, r.text
+        assert seen["guest"] is guest
+
+
 # ─── The routes ────────────────────────────────────────────────────────
 
 
