@@ -233,8 +233,11 @@ public final class HealthPanelModel {
         HealthPanelState.from(
             health: health.data,
             // Nullable, deliberately — trap 1. No `?? []` anywhere on this
-            // path.
-            rooms: rooms.data,
+            // path. Stamped with when Home last saw each room online, so the
+            // offline row's time is when the room was last heard from.
+            rooms: rooms.data.map {
+                container.roomsSeenOnline.applied(to: $0, server: container.store.serverURL)
+            },
             plugins: plugins.data,
             acq: acquisitions.data,
             guard: guardRead.data,

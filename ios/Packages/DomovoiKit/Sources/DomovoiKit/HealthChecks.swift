@@ -451,7 +451,9 @@ public func healthChecks(
                 ? offlineBase.with(
                     tone: .warn,
                     text: "\(off[0].roomID)\(HealthStrings.isOfflineSuffix)",
-                    at: off[0].lastConnectedAt
+                    // When it was last heard from, not when its MPD row was
+                    // allocated (the web's `585afef71`, health.jsx).
+                    at: off[0].lastHeardAt
                 )
                 : offlineBase.with(tone: .warn, text: "\(off.count)\(HealthStrings.roomsOfflineSuffix)")
         },

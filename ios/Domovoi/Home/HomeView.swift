@@ -365,7 +365,7 @@ struct HomeView: View {
             answered: home.rooms.answered,
             hasData: home.rooms.data != nil,
             dbDown: home.dbDown,
-            stale: home.coreDown,
+            stale: home.roomsLastKnown,
             sinceReadSec: home.sinceRoomsReadSec,
             nowMs: home.nowMs,
             // On the **server's** clock, because a room's chip shows a timer.
@@ -544,7 +544,7 @@ struct HomeView: View {
     /// ``StopAllArm/tap(nowMs:)`` is pure and says which tap this is. The
     /// disarm task is what makes the *label* honest — see ``arm``.
     private func stopAll(in home: HomeModel) {
-        let rooms = stopAllCandidates(home.roomsForDisplay, stale: home.coreDown)
+        let rooms = stopAllCandidates(home.roomsForDisplay, stale: home.roomsLastKnown)
         let (next, fire) = arm.tap(nowMs: home.nowMs)
         arm = next
         disarm?.cancel()

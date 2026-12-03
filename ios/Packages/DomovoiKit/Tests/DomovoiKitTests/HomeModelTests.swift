@@ -975,3 +975,100 @@ protocol Answerable {
 }
 
 extension ApiRead: Answerable {}
+
+// MARK: - last heard, while the core is down (1.5.1)
+
+extension HomeModelTests {
+
+    /// A server whose core can be taken down: with it down, health says so
+    /// and the rooms read calls every room offline, its `last_connected_at`
+    /// weeks old — the owner's 2026-12-02 screen.
+    private func answerWithCore(down: Shared<Bool>, roomsFail: Shared<Bool> = Shared(false)) {
+        StubURLProtocol.dispatch { request in
+            switch request.url?.path ?? "" {
+            case "/api/health":
+                return .json(#"{"db_reachable":true,"domovoi_reachable":\#(down.current ? "false" : "true"),"stt":"ok"}"#)
+            case "/api/satellites":
+                if roomsFail.current { return .json(#"{"detail":"busy"}"#, status: 500) }
+                return .json(#"[{"room_id":"kitchen","status":"\#(down.current ? "offline" : "online")","last_connected_at":"2025-09-25T12:00:00Z"}]"#)
+            default:
+                return .json("{}")
+            }
+        }
+    }
+
+    /// The owner's bug: a room heard moments before the core stalled read
+    /// "last seen 37d ago" and the line "0 online · 1 offline". Now its last
+    /// seen is when this phone last saw it online, kept across a new Home
+    /// (leaving the screen and coming back), and the line has no counts.
+    func testWhileTheCoreIsDownARoomIsLastSeenWhenThisPhoneLastSawItOnline() async {
+        let down = Shared(false)
+        answerWithCore(down: down)
+        let wall = Shared<Int64>(1_762_000_000_000)
+        let (model, container, _, _) = rig(wall: wall)
+        model.start()
+        await settleUntil { model.rooms.data != nil && model.health.data != nil }
+        let sawOnline = wall.current
+        XCTAssertEqual(["1 online"], model.counts(active: []))
+        model.stop()
+
+        // The core stalls; a new Home (the screen left and came back) reads
+        // every room as offline, two minutes later.
+        down.mutate { $0 = true }
+        wall.mutate { $0 += 120_000 }
+        let again = HomeModel(
+            in: container, timeZone: TimeZone(secondsFromGMT: 0)!,
+            clock: { 0 }, wallClock: { wall.current },
+            wait: { _ in try await Task.sleep(for: .seconds(3_600)) }, liveNow: { false }
+        )
+        again.start()
+        defer { again.stop() }
+        await settleUntil { again.coreDown && again.rooms.data?.first?.online == false }
+
+        XCTAssertEqual(["last known", "1 room", "last seen 2m ago"], again.counts(active: []))
+        let kitchen = again.roomsForDisplay.first
+        XCTAssertEqual(isoStamp(ms: sawOnline), kitchen?.lastHeardAt, "not 2025-09-25, the MPD row's time")
+        XCTAssertTrue(again.roomsLastKnown)
+        XCTAssertEqual(.lastSeen(isoStamp(ms: sawOnline)), roomSecondLine(kitchen!, stale: again.roomsLastKnown))
+    }
+
+    /// A read made while the core is down says nothing about which rooms are
+    /// online, and another server's rooms are not this one's.
+    func testOnlyAReadTheCoreAnsweredSaysARoomIsOnline() {
+        let seen = RoomsSeenOnline()
+        seen.record([HomeRoom(roomID: "kitchen", status: "online"), HomeRoom(roomID: "shed", status: "offline")],
+                    server: "http://192.168.1.20:6369", atMs: 2_000)
+        seen.record([HomeRoom(roomID: "kitchen", status: "online")], server: "http://192.168.1.20:6369", atMs: 1_000)
+        XCTAssertEqual(2_000, seen.lastOnlineMs(server: "http://192.168.1.20:6369", roomID: "kitchen"),
+                       "a later time never goes back")
+        XCTAssertNil(seen.lastOnlineMs(server: "http://192.168.1.20:6369", roomID: "shed"))
+        XCTAssertNil(seen.lastOnlineMs(server: "http://192.168.1.30:6369", roomID: "kitchen"))
+        XCTAssertEqual(
+            isoStamp(ms: 2_000),
+            seen.applied(to: [HomeRoom(roomID: "kitchen")], server: "http://192.168.1.20:6369").first?.seenOnlineAt
+        )
+    }
+
+    /// A rooms read kept after a newer one failed says when it is from.
+    func testAHeldRoomsReadSaysLastKnownAsOfItsTime() async {
+        let down = Shared(false)
+        let fail = Shared(false)
+        answerWithCore(down: down, roomsFail: fail)
+        let wall = Shared<Int64>(1_762_000_000_000)   // 12:26pm UTC
+        let clock = Shared<Int64>(0)
+        let (model, _, _, _) = rig(clock: clock, wall: wall)
+        model.start()
+        defer { model.stop() }
+        await settleUntil { model.rooms.data != nil && model.health.data != nil }
+        XCTAssertFalse(model.roomsHeld)
+
+        fail.mutate { $0 = true }
+        wall.mutate { $0 += 3_600_000 }
+        clock.mutate { $0 += 3_600_000 }
+        model.rooms.refresh()
+        await settleUntil { model.rooms.isStale }
+
+        XCTAssertTrue(model.roomsLastKnown)
+        XCTAssertEqual(["last known as of 12:26pm", "1 room"], model.counts(active: []))
+    }
+}

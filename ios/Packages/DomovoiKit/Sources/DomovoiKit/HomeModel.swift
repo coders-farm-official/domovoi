@@ -240,7 +240,11 @@ public final class HomeModel {
         // called it, so `serverNowMs` was `nowMs` for ever. One mechanism,
         // wired by having been built.
         timers.onValue = { [weak self] in self?.refreshServerOffset() }
-        rooms.onValue = { [weak self] in self?.houseRooms.refresh() }
+        rooms.onValue = { [weak self] in
+            self?.noteRoomsSeenOnline()
+            self?.houseRooms.refresh()
+        }
+        health.onValue = { [weak self] in self?.noteRoomsSeenOnline() }
     }
 
     /// `Date().timeIntervalSince1970` in milliseconds —
@@ -510,6 +514,16 @@ public final class HomeModel {
     /// not say it was up".
     public var coreDown: Bool { health.data?.domovoiReachable == false }
 
+    /// The rooms on screen are an older read, kept after a newer one failed
+    /// (``ApiRead/isStale``): on iPhone, for one, while the phone holds its
+    /// token because the core can't prove the server. The status line then
+    /// says `last known as of <time>` and the cards are last known.
+    public var roomsHeld: Bool { rooms.isStale }
+
+    /// What the rooms say is what the server said last, not what is true
+    /// now: the core is down, or the read is held. The cards' `stale`.
+    public var roomsLastKnown: Bool { coreDown || roomsHeld }
+
     /// `dbDown` (`:225`).
     public var dbDown: Bool { health.data?.dbReachable == false }
 
@@ -547,7 +561,7 @@ public final class HomeModel {
     public func checks(guard guardState: ContainerGuardState? = nil) -> [HealthCheck] {
         healthChecks(
             health: health.data,
-            rooms: rooms.data,
+            rooms: rooms.data.map(withSeenOnline),
             plugins: plugins.data,
             acq: acquisitions.data,
             guard: guardState
@@ -593,8 +607,26 @@ public final class HomeModel {
     /// Android's behaviour rather than a shortcut — its `satsAt` on the first
     /// composition is the mount instant, so a push that arrives after the
     /// mount applies there too.
+    ///
+    /// Each room carries when this phone last saw it online
+    /// (``HomeRoom/seenOnlineAt``), so its last-heard time is the newest of
+    /// that and the server's two (``HomeRoom/lastHeardAt``).
     public var roomsForDisplay: [HomeRoom] {
-        homeRooms(read: rooms.data, readAtMs: roomsReadAtMs ?? 0, push: wifiPush)
+        withSeenOnline(homeRooms(read: rooms.data, readAtMs: roomsReadAtMs ?? 0, push: wifiPush))
+    }
+
+    /// ``AppContainer/roomsSeenOnline`` stamped onto `list`, for this server.
+    private func withSeenOnline(_ list: [HomeRoom]) -> [HomeRoom] {
+        container.roomsSeenOnline.applied(to: list, server: container.store.serverURL)
+    }
+
+    /// Note the rooms the read says are online, at the read's time — only
+    /// when the core answered (the web's `HOME_SEEN_ONLINE`): with it down
+    /// the server reads every room as offline. Run when the rooms read or
+    /// the health read lands.
+    private func noteRoomsSeenOnline() {
+        guard !coreDown, let list = rooms.data, let at = roomsReadAtMs else { return }
+        container.roomsSeenOnline.record(list, server: container.store.serverURL, atMs: at)
     }
 
     /// Rooms online, for the announce pill and
@@ -617,10 +649,13 @@ public final class HomeModel {
     ///   its ``TimerBook`` — a house with a running timer still says so when
     ///   the rooms read has failed.
     public func counts(active: [HomeTimer]) -> [String] {
-        statusLine(
+        let now = nowMs
+        return statusLine(
             rooms: rooms.data == nil ? nil : roomsForDisplay,
             coreDown: coreDown,
-            active: active
+            active: active,
+            nowMs: now,
+            heldAsOf: roomsHeld ? roomsReadAtMs.map { homeAsOf(ms: $0, nowMs: now, timeZone: timeZone) } : nil
         )
     }
 
@@ -671,7 +706,7 @@ public final class HomeModel {
     ) -> HomeAttentionState {
         HomeAttentionState.from(
             health: health.data,
-            rooms: rooms.data,
+            rooms: rooms.data.map(withSeenOnline),
             plugins: plugins.data,
             acq: acquisitions.data,
             guard: guardState,
