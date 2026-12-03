@@ -782,6 +782,36 @@ true` (password, qr_text and qr null) when the key file is missing.
 | `GET /v1/guest-wifi/screen` (open, with `X-Guest-Wifi-Screen: <key>`) | — | `{configured, card}` for a chosen screen; `403` any other key; 30 a minute per address (`429`). |
 | `GET /v1/guest-wifi/room/{room}` (**Device**) | — | `{shown, card, expires_in_ms}`: the card while voice put it on that room's screen (two minutes after "show"). A room phone gets the same in its `room_display` frame's `guest_wifi` part. |
 
+### 2.9b Whole-house backup and move (1.6.0)
+
+`domovoi/house_backup/` (V107 `house_backups`). One file holds the whole
+house: the database (`pg_dump -Fc`), `~/.domovoi` (the secret-box key, the
+house identity, the device token, voice, plugin data and installed plugins;
+not the downloadable models, logs or run state), the dashboard settings set
+in `.env` (common ones only), and the media folders unless left out. A
+plain tar (`domovoi-backup-<UTC time>.tar`), or sealed with a password
+(`.tar.enc`: scrypt, AES-256-GCM in 1 MiB chunks). One job at a time; its
+state is in memory (`job`: `{id, kind: backup|verify|restore, state:
+running|done|failed|stopped, stage, done, total, message, result, started,
+finished, can_stop, stopping}`). A password is only ever in a POST body;
+never logged, stored or echoed. See
+[SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#whole-house-backup-and-move-160).
+
+| Method & path | Tier | Request | Response / purpose |
+|---|---|---|---|
+| `GET /v1/admin/backup` | **Security read** (Bearer only) | — | `{job, history: [{at, ok, size, location_label, file, encrypted, include_media, error}] (newest 10), places: [{path, label, kind: drive\|server, free}], last_restore: {at, message, result} \| null}`. |
+| `GET /v1/admin/backup/estimate` | **Security read** | `?folder=&media=true\|false` | `{database, settings, media: {kind: bytes}, media_total, include_media, total, free, needed, fits}`; `409` with a sentence for a folder that can't be used. Walks the media folders. |
+| `GET /v1/admin/backup/archives` | **Security read** | `?folder=` | `{archives: [{path, name, size, encrypted, modified}]}`: the backups in that folder, newest first. |
+| `POST /v1/admin/backup` | **Security** + a password sign-in within 5 minutes | `{folder, include_media, password?}` | **Back up now**. `{job}`; `403` sign in again; `409` with one sentence (no such folder, a system folder, inside `~/.domovoi`, can't write, another job running, Domovoi restarting). Not enough free space fails the job before anything is written. |
+| `POST /v1/admin/backup/verify` | **Security** | `{path, password?}` | Read the whole backup back and check every SHA-256: `{job}`; the result says when it was made, by which version, what it holds. |
+| `POST /v1/admin/backup/restore` | **Security** + a password sign-in within 5 minutes | `{path, password?}` | **Restore** (move to a new PC). Checks the whole file first; refuses a backup from a newer Domovoi; then replaces the database (the old one kept as `<db>_before_restore_<time>`), puts `~/.domovoi` files back (replaced ones copied to `~/.domovoi-before-restore-<time>/`), copies in media files that aren't there (never overwrites), runs the migrations for an older backup and restarts Domovoi when it can. The admin's session ends with the old database. |
+| `POST /v1/admin/backup/cancel` | **Security** | — | `{stopping, job}`. A backup or check stops and leaves nothing; a restore can be stopped until it starts replacing the database. |
+
+`domovoi.house_backup.last_backup()` → `{at, ok, size, location_label}` or
+`None` is the "last backup" line of "Is my house OK?" (`house_check`,
+registered with `set_backup_source`): no backup yet (info), the last one
+didn't finish or is over 30 days old (attention), else when.
+
 ---
 
 ## 3. Web API (`:6369`)
@@ -2110,6 +2140,13 @@ The core's routes are the same paths under `/v1/admin/routines` on `:6370`
 | `PUT /api/offline-kit/update/{sid}/file` | **Security** | `?path=&offset=`; raw body ≤ 16 MiB | Proxy → core `PUT /v1/admin/offline-kit/update/{sid}/file`: one piece of a kit file. |
 | `POST /api/offline-kit/update/{sid}/apply` | **Security** | — | Proxy → core `POST /v1/admin/offline-kit/update/{sid}/apply` (**update now**). |
 | `DELETE /api/offline-kit/update` | **Security** | — | Proxy → core `DELETE /v1/admin/offline-kit/update` (**cancel**). |
+| `GET /api/backup` | **Security read** | — | Proxy → core `GET /v1/admin/backup` (Settings → System → Backup & move). |
+| `GET /api/backup/estimate` | **Security read** | `?folder=&media=` | Proxy → core `GET /v1/admin/backup/estimate`. |
+| `GET /api/backup/archives` | **Security read** | `?folder=` | Proxy → core `GET /v1/admin/backup/archives`. |
+| `POST /api/backup` | **Security** | `{folder, include_media, password}` | Proxy → core `POST /v1/admin/backup` (**Back up now**); refusals verbatim. |
+| `POST /api/backup/verify` | **Security** | `{path, password}` | Proxy → core `POST /v1/admin/backup/verify` (**Check this backup**). |
+| `POST /api/backup/restore` | **Security** | `{path, password}` | Proxy → core `POST /v1/admin/backup/restore` (**Restore**). |
+| `POST /api/backup/cancel` | **Security** | — | Proxy → core `POST /v1/admin/backup/cancel` (**stop**). |
 | `GET /api/satellites/windows-runtime` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-windows`. |
 | `POST /api/satellites/windows-runtime/fetch` | **Admin** | — | Proxy → core `POST /v1/admin/satellite-windows/fetch` (the card's **get the Windows files**). |
 | `GET /api/satellites/windows-setup` | **Admin read** | — | Proxy → core `GET /v1/admin/satellite-setup`. |

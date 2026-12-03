@@ -4682,8 +4682,8 @@ database (`guest_wifi.password_sealed`), under a key kept in its own file,
 `~/.domovoi/secret-box.key` (32 random bytes, mode 0600, made on first use;
 `domovoi/secret_box.py`). A database dump, a rolled-back copy or a backup of
 Postgres alone doesn't hold it. Restoring a house onto a new server needs
-`~/.domovoi` too: without the key file the card says the password can't be
-read, and an admin types it again.
+`~/.domovoi` too (a whole-house backup carries it); without the key file the
+card says the password can't be read, and an admin types it again.
 
 **Never spoken, never logged.** Asked "what's the Wi-Fi password?", by
 voice or in a typed chat, Domovoi says it doesn't give it out and offers
@@ -4805,6 +4805,67 @@ backed up (by the app's own folder key and the folder's name), and per
 file its path on the phone, size, time on the phone, SHA-256 and where it
 landed. Forgetting a person deletes these rows; the files stay in
 Pictures until an admin deletes them in Files.
+## Whole-house backup and move (1.6.0)
+
+Settings → System → **Backup & move** (`domovoi/house_backup/`). An admin
+saves the whole house to one file in a folder or on a drive they choose,
+and restores one, on this server or a new PC. Backups are made only when
+someone presses **Back up now**: nothing is scheduled.
+
+**What a backup holds: everything.** The database (every person, voice
+sample and voice-ID enrolment, chat, memory, the admin password's hash,
+the household token, the sealed guest Wi-Fi password), `~/.domovoi` with
+`secret-box.key` (without which the sealed values don't open),
+`server-identity.json` (the house identity's private key, which rooms and
+phones trust) and `device-token.txt`, the plugins and their data, the
+dashboard settings, and the media folders unless the admin leaves them
+out. Left out: the models and voices a new install downloads again, logs,
+run and update state, and the setup code. The folder the backup is written
+to is never read into it.
+
+**Who can make or restore one.** Admins only, enforced by the server: the
+security tier (no grace before setup) and a password sign-in within the
+last five minutes, as for the house identity backup. A phone's day-long
+admin grant never qualifies. The suggested places are removable drives and
+a folder in the server's home; any folder must be one Domovoi's account can
+write, not a system folder, and not inside `~/.domovoi`.
+
+**The password is optional, never forced.** With one, the file is sealed:
+scrypt (n = 2^17, r = 8, p = 1) derives the key, and AES-256-GCM seals it
+in 1 MiB chunks, each bound to its place, the file's header and whether it
+is the last; a wrong password, an edited, reordered or missing chunk, or a
+cut file are refused. **A lost password is a lost backup: nobody can open
+it, the Domovoi project included.** The page says so. The password is sent
+once in a POST body, used by the job and dropped: never logged, stored, put
+in a URL or in the job's state. Without a password the file is a plain tar
+that any archive tool opens, and it holds every secret above: the page
+says to keep it like a house key. Its list of SHA-256s catches damage, not
+a deliberate edit.
+
+**Never a half-written backup.** The file is written under a hidden
+`.partial` name and renamed only once its manifest (every part's size and
+SHA-256) is in and it is on disk. Stopping, a failure or a full disk
+delete it. Before starting, the size is estimated and the destination's
+free space checked. **Check this backup** reads a backup back in full.
+
+**Restoring replaces the house.** The whole file is checked before
+anything changes, and a backup from a newer Domovoi (a migration this one
+doesn't have, or a higher version) is refused. The database is restored
+into a new database and swapped in by rename; the replaced one is kept as
+`<db>_before_restore_<time>` (the newest one only) until an admin drops it.
+Each replaced file in `~/.domovoi` is copied to
+`~/.domovoi-before-restore-<time>/` first. Media files are copied only
+where nothing is: a file already there is never overwritten. Only regular
+files are restored, each path checked to stay inside its own place (no
+`..`, absolute paths, links or devices). Restoring runs whatever the
+backup holds, including its plugins: restore only a backup you made.
+After it, the admins and their passwords are the backed-up house's, and
+this sign-in ends.
+
+Logged: that a backup or restore started and finished, its size, whether it
+had a password and media. Kept: a row per backup in `house_backups` (when,
+whether it worked, its size, the folder, the file name, the reason it
+failed), the newest 50.
 
 ## What leaves your network — and how to turn each thing off
 
