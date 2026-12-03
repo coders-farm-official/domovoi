@@ -4421,7 +4421,7 @@
        "text": "\"what are the ingredients\" reads them all; \"how much flour\" or \"how many eggs\" reads just those lines."
       },
       {
-       "text": "A step with a time in it, like \"bake for 25 minutes\", ends with \"Should I set a 25 minute timer?\" Say yes and it's an ordinary timer in that room."
+       "text": "A step with a time in it, like \"simmer for 25 minutes\", ends with \"Should I set a 25 minute timer?\" Say yes and it's an ordinary timer in that room."
       },
       {
        "text": "While a room is cooking, \"next\" and \"repeat\" are the recipe's. Say \"next song\" for the music. After \"stop cooking\", or six hours with nobody asking, they're back to normal."
@@ -4443,12 +4443,12 @@
      "type": "say",
      "phrases": [
       {
-       "text": "let's cook banana bread",
+       "text": "let's cook chili",
        "handler": "cooking",
        "path": "fast"
       },
       {
-       "text": "start cooking pancakes",
+       "text": "start cooking lasagna",
        "handler": "cooking",
        "path": "fast"
       },

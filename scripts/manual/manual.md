@@ -1793,7 +1793,7 @@ works the same way.
   "start over" jump.
 - "what are the ingredients" reads them all; "how much flour" or "how
   many eggs" reads just those lines.
-- A step with a time in it, like "bake for 25 minutes", ends with "Should
+- A step with a time in it, like "simmer for 25 minutes", ends with "Should
   I set a 25 minute timer?" Say yes and it's an ordinary timer in that
   room.
 - While a room is cooking, "next" and "repeat" are the recipe's. Say "next
@@ -1805,8 +1805,8 @@ works the same way.
 
 **Try saying**
 
-- "let's cook banana bread"
-- "start cooking pancakes"
+- "let's cook chili"
+- "start cooking lasagna"
 - "stop cooking"
 
 ---
