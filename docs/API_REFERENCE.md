@@ -2393,6 +2393,190 @@ web process proxies the core `POST /v1/admin/library/reindex` with the caller's
 credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 `documents` / removable are no-ops.
 
+### 3.13b Phone backup (1.6.0)
+
+`web/backend/api/phone_backup.py`, V111. A paired phone copies the folders
+it chose to the house, **one way only**: phone → house. Files land in the
+Pictures library under `Phone backups/<person>/<phone>/<folder>/<path on
+the phone>`, so the household sees them in Files (Pictures › Phone backups)
+and photos and videos appear in Photos with the rest of Pictures. Deleting
+on the phone never deletes on the house.
+
+**Who may call.** Every phone route needs all of:
+
+* the household token (`X-Device-Token`) — the device tier **without** the
+  pre-setup grace (`501` before an admin password exists); `401` without it
+  (a guest);
+* the phone's own device key in the `X-Domovoi-Device-Key` **header** (the
+  key `POST /api/devices/register` minted). Refusals, each `{"detail",
+  "code"}` with `detail` written to be shown as is:
+
+  | Status | `code` | When |
+  |---|---|---|
+  | 403 | `not_paired` | no key, or a key the house doesn't know |
+  | 403 | `phones_only` | only the browser's key cookie (the dashboard can't back up) |
+  | 403 | `shared_screen` | the device is marked a shared screen |
+  | 409 | `no_owner` | the phone doesn't belong to a person yet ("This phone belongs to") |
+  | 403 | `away` | the request came over the away path (Tor); "Phone backup works only at home. It starts again when this phone is back on your home Wi-Fi." |
+  | 429 | `slow_down` | more than 240 requests a minute from one phone (`Retry-After`) |
+  | 503 | `no_pictures_folder` | the house has no Pictures folder |
+
+* `X-Requested-With` on every write (as on every app call).
+
+The person is the phone's owner at the time of the request; a phone claimed
+by someone else later backs up into that person's place.
+
+**Sizes and times.** Sizes are bytes. `mtime_ms` is the file's modification
+time on the phone in milliseconds since 1970 (optional); the house sets the
+stored file's time to it. `sha256` is the file's SHA-256, 64 lowercase hex
+characters. `path` is the file's place inside its folder, `/`-separated
+(`2024/IMG_0001.HEIC`): at most 1024 characters and 24 levels; every
+segment must pass the Files upload rules (no `.`/`..`, no `\`, no control
+characters, no leading/trailing space or trailing dot, at most 255 bytes,
+no Windows device names such as `con`, no secret-shaped names such as
+`.ssh` or `.env`, and on a Windows house none of `< > : " | ? *`). A path
+that breaks a rule is `refused` with the reason, never renamed.
+
+**`GET /api/phone-backup/status`** — what the backup screen shows before it
+starts:
+
+```json
+{
+  "allowed": true,
+  "person": {"id": 3, "name": "Sam"},
+  "device_name": "Pixel 8",
+  "house_path": "Pictures › Phone backups › Sam › Pixel 8",
+  "limit_bytes": 53687091200, "limit_set_by": "default",
+  "used_bytes": 1234, "left_bytes": 53687089966,
+  "limit_reached": false, "limit_message": null,
+  "house_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
+  "last_backup_at": "2026-12-02T20:15:00+00:00",
+  "folders": [{"id": 7, "key": "camera", "label": "Camera",
+               "house_path": "Pictures › Phone backups › Sam › Pixel 8 › Camera",
+               "files": 812, "bytes": 2900000000, "last_backup_at": "…"}],
+  "rules": {"chunk_max_bytes": 16777216, "max_file_bytes": 21474836480,
+            "max_check_files": 500, "max_folders": 50, "max_open_uploads": 4}
+}
+```
+
+`house_disk.available_bytes` is what the house can still take (free space
+minus the reserve it always keeps: 5 GB, or 5% of the disk if more). Show
+it beside the phone's own free space. `limit_message` is set once
+`used_bytes >= limit_bytes`.
+
+**`POST /api/phone-backup/folders`** `{"key", "label"}` — add a folder (the
+same `key` again answers the same folder). `key` (1-200 characters) is the
+phone's own stable id for the folder: on Android the folder pick's id, on
+the iPhone `ios-photos` for the Photos library; it is never a path on the
+house. `label` (1-120) names the folder on the house; the house makes it a
+safe folder name (unsafe characters become spaces, at most 60 characters,
+`Camera (2)` when the phone already has a `Camera`). Answers `{"id", "key",
+"label", "house_path", "created"}`. At most 50 folders a phone (`409
+too_many_folders`). There is no route to remove a folder: a phone that
+stops backing a folder up just stops sending it; what was backed up stays.
+
+**`POST /api/phone-backup/check`** `{"folder_id", "files": [{"path",
+"size", "mtime_ms", "sha256"}]}` (1-500 files) — what the house still
+needs. Answers `{"files": [{"path", "status", "code"?, "detail"?}],
+"used_bytes", "limit_bytes", "house_disk"}`, one entry per file in order,
+`status` one of:
+
+* `have` — this exact file (same path, same sha256) is on the house,
+  unchanged;
+* `linked` — the person already backed up the same bytes somewhere else
+  (another folder, another phone, an old name): the house put a copy at
+  this path itself (a hard link, no extra space). Nothing to upload;
+* `upload` — upload it (below);
+* `refused` with `code` `bad_name` (the path breaks a rule; `detail` says
+  which), `bad_hash` or `too_big` (over 20 GB). Skip it and show `detail`.
+
+A folder id that isn't this phone's (for this person) is `404 no_folder`.
+Only the person's own backups are looked at for `linked`; whether anyone
+else in the house has the same file is never said.
+
+**`POST /api/phone-backup/uploads`** `{"folder_id", "path", "size",
+"mtime_ms", "sha256"}` — start one file, or resume it: the same folder,
+path and sha256 again answers the same upload. Answers `{"upload_id",
+"received", "size", "chunk_max_bytes", "resumed"}`; send from `received`.
+Refusals:
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_name` / `bad_hash` | as in `/check` |
+| 413 | `too_big` | over 20 GB (`max_file_bytes`) |
+| 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. |
+| 507 | `house_full` | the file would eat into the house's reserve; `available_bytes` |
+| 429 | `too_many_uploads` | the phone already has 4 unfinished uploads (finish or cancel one) |
+
+An upload nobody touched for 7 days is dropped with its bytes.
+
+**`PUT /api/phone-backup/uploads/{upload_id}?offset=N`** — one chunk; the
+body is the raw bytes (`Content-Type: application/octet-stream`), at most
+`chunk_max_bytes` (16 MiB) and never past `size`. `offset` must equal what
+the house has: otherwise `409 wrong_offset` with `received` (go on from
+there). Answers `{"received", "size"}`. `413 chunk_too_big` (a body over 16
+MiB is refused before it is read), `507 house_full`, `404 no_upload` (it was
+cancelled or dropped: start the file again).
+
+**`GET /api/phone-backup/uploads/{upload_id}`** — `{"upload_id", "received",
+"size", "chunk_max_bytes"}`: where to resume after the app was stopped.
+
+**`POST /api/phone-backup/uploads/{upload_id}/finish`** — once `received ==
+size`: the house checks the whole file's SHA-256 and puts it in place.
+Answers `{"status": "saved", "stored", "house_path", "kept_earlier",
+"used_bytes", "limit_bytes"}` (`stored` is the path inside Pictures). `409
+not_complete` with `received`; `422 hash_mismatch` (the bytes don't match:
+the upload is deleted, start the file again). Finishing twice is harmless.
+
+**`DELETE /api/phone-backup/uploads/{upload_id}`** — give up on one; its
+bytes are deleted.
+
+**What the house does with files.**
+
+* Never overwrites. A file whose bytes changed on the phone (same path,
+  new sha256) takes the name, and the earlier version stays beside it as
+  `<name> (earlier).<ext>` (`kept_earlier: true`); both count toward the
+  limit. A folder or link where a file should go makes the file land as
+  `<name> (1).<ext>`.
+* A renamed or moved file on the phone is a new path with known bytes:
+  `/check` answers `linked`, and the house shows it under both names
+  without using more space.
+* The same bytes from two people are stored once on disk (a hard link
+  made after the upload is checked; each person's use still counts them).
+* A backed-up file that was deleted, moved or changed on the house (in
+  Files) stops counting toward the limit and is backed up again at the
+  next `/check` (the house compares each file with what it wrote).
+* Files are stored exactly as sent: nothing is stripped, converted, opened
+  or run. Photos makes thumbnails as it does for any picture.
+
+**Phone behaviour the house expects** (so both apps match): back up only on
+the home network (the house refuses the away path anyway), hash each file
+before `/check`, batch `/check` in at most 500 files, keep at most 4 uploads
+open, resume from `received` after any failure, stop on `limit_reached` and
+`house_full` and show `detail`, and retry `slow_down` / `too_many_uploads`
+after `Retry-After`. On the iPhone, say plainly: "Backed up when the phone
+lets the app run."
+
+**The household view and limits.**
+
+* `GET /api/phone-backup/people` (device-tier read: any paired phone or
+  browser, or an admin) — every person: `{"person_id", "name",
+  "used_bytes", "limit_bytes", "limit_set_by", "limit_stored", "phones":
+  [{"name", "last_backup_at", "house_path", "files_path", "folders":
+  [{"label", "files", "bytes", "house_path"}]}]}`, plus `can_change_limits`
+  (the caller is an admin), `house_disk`, `files_library` (`core:pictures`)
+  and `files_path` (`Phone backups`). The dashboard draws it on each
+  person's Profile tab (Settings → Household → People); `#files/phone-backups`
+  opens Pictures › Phone backups in Files.
+* `PUT /api/phone-backup/people/{person_id}/limit` `{"limit_bytes": n |
+  null}` — admin only. `null` puts the default back, computed now. Lowering
+  a limit below what is used deletes nothing; new files wait.
+
+The default limit is the smaller of 50 GB and a tenth of the house's free
+space, computed the first time the person's limit is needed (the phone's
+first `/status`) and **stored**, so it never changes by itself as the disk
+fills.
+
 ### 3.14 Documents (homegrown editors)
 
 **Saving is a household action; deleting is an admin action.** **Reads are

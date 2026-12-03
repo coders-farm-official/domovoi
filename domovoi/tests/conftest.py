@@ -302,6 +302,12 @@ TABLES_TO_TRUNCATE = [
     # Routines (V101) and their run log.
     "routine_runs",
     "routines",
+    # Phone backup (V111): limits, phones, folders, the manifest, uploads.
+    "phone_backup_uploads",
+    "phone_backup_files",
+    "phone_backup_folders",
+    "phone_backup_devices",
+    "phone_backup_limits",
 ]
 
 
