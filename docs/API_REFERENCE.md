@@ -266,6 +266,7 @@ Credentialed cross-origin requests are allowed only from a LAN host on
 | `WS /v1/stream/{room_id}` | core :6370 | The satellite voice stream: bidirectional audio + control frames (hello, wake, audio chunks, transcripts, TTS, music start/stop handshake, drop-in, config/volume/voice status, wake-word recording). The full frame contract is documented in [uml/satellite-protocol.md](uml/satellite-protocol.md); the implementation is `domovoi/streaming.py`. The client's first frame must be `hello`; the server provisions nothing, lists nothing, and sends no `ready` until that `hello` has passed the pairing check (a socket that stays silent for `SATELLITE_HELLO_TIMEOUT_SEC`, default 5 s, or sends any other frame first is closed with nothing created). One session per `room_id` — a second connect with the same id evicts the first for broadcasts (and closes the socket it replaced), but only once its own `hello` is accepted. `Origin`, when present, must be a LAN origin; satellites send none, which passes. `ready.features` lists the message types this core understands beyond protocol 0.1 (`speech_pause`, `end_capture`, `music_failed`, `health` — the satellite's minute-by-minute health sample — and `log_push` — its log lines for the retained per-room log; these two are listed only to a session whose `hello` proved its room with the pairing token, and are ignored from any other); a satellite sends a new type only when it is listed, because an older core answers an unknown type with `error` and the satellite takes that as the end of the turn — see [Adding to the protocol](uml/satellite-protocol.md#adding-to-the-protocol). The core sends `end_capture {utt}` (stop listening, it is answering — [Early commit](uml/satellite-protocol.md#early-commit)) only to a satellite whose `hello` declared `capture_control`. Since 1.4.0 a paired device whose `hello` lists `room_display` in `supports` (a phone in room mode) also gets `room_display` in `ready.features`, then `room_display` frames (the room's music, its timers and alarms, one going off: once after `ready`, then on change, at most one a second) and may send `room_control` (pause, resume, skip, previous, stop a ringing timer or alarm; no reply) — [The room display](uml/satellite-protocol.md#the-room-display-room_display). Since 1.5.0 the frame also carries `media`: null, or the photo and video results asked for by voice in that room (`{id, said, count, more, expires_in_ms, items: [{kind, thumb, caption, date, at_s}]}`, at most 6 items, for 90 s; `thumb` is `/v1/room-media/{token}`; `caption` is what a picture MIGHT show, untrusted text to draw as text). They go with the next frame sent for any other reason, newer results, or `expires_in_ms`; a guest's voice never puts person-filtered results there. A client from before 1.5.0 ignores the key (`docs/uml/satellite-fixtures.json`, `room_display_frames`). |
 | `WS /api/support-sessions/{id}/terminal` | web :6369 | 1.5.0. A satellite support session's terminal. The browser offers the subprotocols `domovoi-support`, `ticket.<hex>` (the single-use, 30-second ticket from `POST /api/satellites/{id}/support/open`, never in the URL) and `bearer.<token>` (the admin's own Bearer); `Origin` must be present and a dashboard's. The dashboard relays it to the core's `WS /v1/admin/support-sessions/{id}/terminal` (loopback, ticket in `X-Support-Ticket` and the Bearer as `Authorization`; the ticket is burned there and refused unless the Bearer is the opener's). Frames are JSON text: browser → `{t:"in", d:<base64, at most 4 KB>, k:<true for a key press or paste>}`, `{t:"resize", cols, rows}`; → browser `{t:"opened", max_sec, idle_sec, ends_in_sec}`, `{t:"out", d:<base64>}`, `{t:"warn", text}` (5 and 1 minutes left, 9 minutes idle), `{t:"end", reason, text}`. [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#support-sessions-an-admins-shell-on-one-satellite). |
 | `WS /v1/dropin/{room_id}` | core :6370 | Phone drop-in only: joins the intercom bridge as a call peer *without* registering as a satellite. Query param `phone_id` identifies the caller (auto-prefixed `phone-` so it can never collide with a room): a device id, 3 to 64 of `A-Z a-z 0-9 . _ : -` starting with a letter or digit; one of another shape, or one that names a connected room, is closed 1008 with `bad_phone_id` (1.4.1). The open `GET /v1/admin/snapshot` lists a phone in a call as `phone`. **Device tier, checked on the upgrade:** send the household token as the `X-Device-Token` header, or as `?token=` when the client is a browser and cannot set headers, or an admin `Authorization: Bearer`. Anything else gets `{"type":"error","code":"unauthorized"}` and a `1008` close before any session exists, so the target room is never disturbed and `active_dropins` gains no entry. **No pre-setup grace:** until first-run admin setup completes (and again after `--reset-admin`) every upgrade gets `{"type":"error","code":"setup_required"}` and a `1008` close, whatever it presents — the socket form of the security tier's `501`. With `DROPIN_ACCEPT_MODE=ring` the call does not open on connect: the server sends `{"type":"dropin_ringing"}`, rings the room, and only bridges when someone there says yes (`dropin_end` with `reason: "no_answer"` after `DROPIN_RING_TIMEOUT_SEC`). `Origin`, when present, must be a LAN origin. See `domovoi/phone_dropin.py`. |
+| `WS /v1/kids-listen/{room_id}` | core :6370 | 1.6.0. Kids' room listen-in from a parent's or an admin's phone: the room's sound to the phone with talk-back, 30 minutes at a time (`listen_renew`), the chime by default and the satellite's light on. Household credential AND the phone's `X-Domovoi-Device-Key` (and an admin's Bearer); home network only. `/v1/dropin` to a kids' room is refused with `kids_room`. Frames and refusal codes: [§3.13c](#313c-kids-room-listen-in-160). |
 
 ### 1.6 The internet answer and its refusals
 
@@ -2618,6 +2619,114 @@ The default limit is the smaller of 50 GB and a tenth of the house's free
 space, computed the first time the person's limit is needed (the phone's
 first `/status`) and **stored**, so it never changes by itself as the disk
 fills.
+
+### 3.13c Kids' room listen-in (1.6.0)
+
+`domovoi/kids_room.py` (the rules), `domovoi/kids_listen.py` (the session),
+`web/backend/api/kids_rooms.py` (settings and log), V112. An admin marks a
+room as a kids' room and picks its parents; a parent, or any admin, listens
+in **from the phone app**: the room's sound to the phone, and the phone's
+microphone to the room (talk-back). It rides the drop-in bridge
+(`/v1/dropin`'s audio format) on its own socket with its own rules. Plain
+words: [SECURITY_PRIVACY.md, "Kids' room listen-in"](SECURITY_PRIVACY.md#kids-room-listen-in).
+
+**Who is the caller.** Every route below and the socket read the caller
+from the request alone:
+
+* the **device**: the device key in the `X-Domovoi-Device-Key` header (the
+  key `POST /api/devices/register` minted). `phone_id`, `X-Device-Id` and
+  every other self-asserted id are ignored;
+* the **person**: that device's claim ("This phone belongs to");
+* an **admin**: a live admin `Authorization: Bearer` (the phone's day grant
+  counts). An admin must also present a device key.
+
+A parent's phone counts when its claim was set by an admin, approved
+through a claim request, or made at or before the moment an admin picked
+that parent or pressed "Allow <name>'s devices". A phone that claimed the
+parent later, without an approval, is refused with
+`parent_device_unconfirmed` until an admin allows it.
+
+#### The socket: `WS /v1/kids-listen/{room_id}` (core :6370)
+
+Query: `phone_id` (the same device-id shape `/v1/dropin` takes, prefixed
+`phone-`). Headers: the household token (`X-Device-Token`) or an admin
+Bearer, AND `X-Domovoi-Device-Key`; an admin adds its Bearer. Nothing before
+first-run setup. Refusals are one `{"type":"error","code":…}` frame and a
+`1008` close, before anything opens in the room:
+
+| `code` | When | What the app says |
+|---|---|---|
+| `unauthorized` / `setup_required` | no household credential / before setup | as for `/v1/dropin` |
+| `not_home_network` | the caller's address is on the public internet | "Listening in works only on your home Wi-Fi." |
+| `not_kids_room` | the room isn't a kids' room | hide the room |
+| `device_key_missing` | no device key, or one the house doesn't know | "Register this phone with the house again." |
+| `shared_screen` | the device is a shared screen | "A shared screen can't listen in." |
+| `not_allowed` | not a parent of this room and not an admin (a child, another adult, an unclaimed phone) | "Only this room's parents and admins can listen in." |
+| `parent_device_unconfirmed` | a parent's phone linked after the admin picked them, not approved | "Ask an admin to allow this phone (Settings › Household › Rooms › the room › Settings › Kids' room)." |
+| `target_offline`, `target_no_aec`, `target_busy`, `initiator_busy`, `disabled` | as for `/v1/dropin` | as for drop-in |
+| `target_no_light` | the room's satellite didn't declare `listen_light` (an older satellite, LEDs off, or a laptop or phone in room mode) | "This room's speaker needs an update before you can listen in (Upgrade satellite)." |
+| `log_unavailable`, `unavailable` | the house couldn't write the log or run the check | "Try again in a moment." |
+
+A refusal from a phone with a valid device key is written to the listen log
+(at most once a minute per phone and room).
+
+**Frames, server → phone** (text, JSON):
+
+| Frame | Meaning |
+|---|---|
+| `{"type":"dropin_start","peer_room":…,"audio_sample_rate":16000,"full_duplex":true}` | the call is open (as `/v1/dropin`) |
+| `{"type":"listen_start","room_id":…,"room_name":…,"chime":true,"expires_at":"<ISO 8601 UTC>","limit_sec":1800}` | the listen-in started: show **Listening to <room_name>** with the time left until `expires_at`, an **End** button and a **Renew** button |
+| `{"type":"listen_expiring","expires_at":…,"seconds_left":60}` | one minute left: offer **Renew** prominently |
+| `{"type":"listen_renewed","expires_at":…,"limit_sec":1800}` | renewed: 30 minutes from now (never added on top) |
+| `{"type":"listen_renew_refused","code":…}` | not renewed; with `not_allowed` / `parent_device_unconfirmed` the session ends next |
+| `{"type":"listen_time_up"}` | 30 minutes passed without a renew; `dropin_end` follows |
+| `{"type":"dropin_end","reason":…}` | over (either side, the time limit, or the listener lost the right to listen) |
+
+Binary frames both ways: 16 kHz mono int16 PCM, as `/v1/dropin` (the
+phone hears the connected/disconnected chimes and the room; the room hears
+the phone's talk-back).
+
+**Frames, phone → server**: binary talk-back audio; `{"type":"listen_renew"}`
+(an explicit renew, checked like a start: never send it on a timer);
+`{"type":"listen_end"}` or `{"type":"dropin_end"}` to hang up.
+
+Every 30 s while it runs, the household credential (or admin session) and
+the listener's right to this room are read again; either failing ends it.
+It never rings, whatever `DROPIN_ACCEPT_MODE` says. The room's satellite
+gets `dropin_start` with `"listen_in": true` and holds its solid red call
+light for the whole session; the room hears the connected and disconnected
+chimes unless an admin turned the chime off for that room.
+
+`/v1/dropin/{room_id}` to a kids' room is refused with `kids_room`, as are
+the voice "drop in on the …" (spoken: "The nursery is a kids' room. Only
+its parents or an admin can listen in, from the phone app.") and
+`POST /v1/admin/dropin/start` (`409 kids_room`).
+
+#### Routes (web :6369)
+
+| Method + path | Who | What |
+|---|---|---|
+| `GET /api/kids-rooms/mine` | household device (`X-Device-Token`) + `X-Domovoi-Device-Key` | `{"rooms":[{"room_id","name","chime","allowed","code"}],"reason","limit_sec"}`: the kids' rooms THIS phone may listen to (`allowed: true`), and ones it would once an admin allows it (`code: "parent_device_unconfirmed"`). `reason` is `device_key_missing` or `shared_screen` when the list is empty for that reason. The phone shows a **Listen in** entry only for these rooms. |
+| `GET /api/kids-rooms/log?limit=&before_id=` | an admin, or a household member not marked as a child (a keyed, non-shared device claimed by a person); else `403 not_a_household_adult` | `{"entries":[…],"can_clear"}`, newest first. Entry: `id`, `kind` (`listen`, `refused`, `cleared`), `room_id`, `room_name`, `person_name`, `device_name`, `as_admin`, `chime`, `started_at`, `expires_at`, `ended_at`, `end_reason` (`ended`, `time_limit`, `not_allowed`, `room_ended`, `did_not_start`, `failed`; for `refused` the refusal code), `renewals`, `cleared_count` (a `cleared` line), `live` (a session still running). |
+| `DELETE /api/kids-rooms/log` | admin (Bearer) | `{"cleared": n}`: every finished `listen` and `refused` line goes; a running session stays; a `cleared` line records who and how many, and is never cleared. |
+| `GET /api/kids-rooms` | admin (Bearer or the dashboard cookie) | `{"rooms":[{"room_id","name","chime","parents":[{"person_id","name","added_at","devices_confirmed_at","devices":[{"device_id","name","platform","can_listen","why_not"}]}]}],"people":[{"id","name","is_child"}],"limit_minutes"}`. `why_not`: `no_device_key`, `shared_screen`, `parent_device_unconfirmed`. |
+| `PUT /api/kids-rooms/{room_id}` | admin (Bearer) | Body `{"enabled", "chime", "parents": [person ids]}`. `enabled: false` unmarks the room (and drops its parents). `404 room_not_found` / `person_not_found`; `409 child_as_parent`. Returns the settings. |
+| `POST /api/kids-rooms/{room_id}/parents/{person_id}/allow-devices` | admin (Bearer) | Every phone linked to that parent up to now may listen. `404 not_a_parent`. |
+| `PUT /api/kids-rooms/people/{person_id}/child` | admin (Bearer) | Body `{"is_child"}`. Marking a child takes them off every kids' room's parents and out of the log's readers. |
+
+#### Phone app work (Android and iPhone)
+
+* A **Listen in** entry per room from `GET /api/kids-rooms/mine` (Rooms,
+  and the room's screen), behind the phone's lock-screen or biometric check
+  before every start (the device key proves the phone, not the hand).
+* The listening screen: **Listening to <room>**, the time left, **End**,
+  **Renew** (one tap, never automatic), a mute for talk-back (hold to talk
+  is fine), and a persistent "listening" notification while it runs, so the
+  phone always shows it is listening, also from the lock screen.
+* Each refusal code's words (table above).
+* The listen log (`GET /api/kids-rooms/log`) for adults: People or the
+  room's screen; hide it on `403`.
+* Home network only: no **Listen in** over the away path.
 
 ### 3.14 Documents (homegrown editors)
 
