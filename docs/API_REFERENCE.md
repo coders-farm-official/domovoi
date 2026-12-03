@@ -770,6 +770,25 @@ true` (password, qr_text and qr null) when the key file is missing.
 | `GET /v1/guest-wifi/screen` (open, with `X-Guest-Wifi-Screen: <key>`) | — | `{configured, card}` for a chosen screen; `403` any other key; 30 a minute per address (`429`). |
 | `GET /v1/guest-wifi/room/{room}` (**Device**) | — | `{shown, card, expires_in_ms}`: the card while voice put it on that room's screen (two minutes after "show"). A room phone gets the same in its `room_display` frame's `guest_wifi` part. |
 
+
+### 2.9b Recipes and cooking (1.6.0)
+
+`domovoi/recipes/` (V109). The household's recipe library is read and
+written by the web (§3.8b); the core does the two things that need it:
+fetching a recipe page, and knowing what each room is cooking.
+
+| Method & path | Request | Response / purpose |
+|---|---|---|
+| `POST /v1/recipes/import` (**Device**) | `{url}` (http or https, no name or password in it) | Add the recipe on that page: `{recipe: Recipe, outcome: "added" \| "already"}`; `already` when that link is saved (nothing fetched). The page is fetched only now, through the outbound gate (`domovoi/net_safety.py`: public addresses only, each of at most 5 redirects checked, at most 3 MB, no cookies), parsed in a child process killed after 8 s (schema.org `Recipe` as JSON-LD, then microdata), and its picture fetched the same way (at most 1 MB, kept only if its first bytes are JPEG, PNG, WebP or GIF). Refusals `{detail: {code, message}}`: `422` `no_recipe` ("I couldn't find a recipe on that page."), `recipe_link_bad`, `recipe_link_not_public`, `recipe_page_too_large`; `502` `recipe_page_unreachable`, `recipe_page_error`; `504` `recipe_page_too_slow`; `409` `too_many_recipes`; `409` with `X-Domovoi-Refusal: internet-off` under "No internet"; `429` past 10 a minute from one address. |
+| `GET /v1/recipes/cooking/room/{room}` (**Device**) | — | `{cooking: bool, step: {recipe_id, title, step, of, text, section, ingredients} \| null}`: the step that room is cooking by voice, from the core's memory. A room phone gets the same (without `ingredients`) as its `room_display` frame's `cooking` part. |
+
+Voice and typed chat (`domovoi/handlers/cooking.py`, band 177): "let's
+cook <a saved recipe>", "start cooking …", "stop cooking"; while a room (or
+a chat) cooks, "next", "repeat", "go back", "step 3", "start over", "what
+are the ingredients", "how much flour", "how many does it serve", "how many
+steps are left". A step that names a time offers a timer (confirmation kind
+`core.cooking_timer`); yes sets an ordinary timer in that room.
+
 ---
 
 ## 3. Web API (`:6369`)
@@ -1990,6 +2009,37 @@ for a voice add (the recognised person, the room it was said in).
 
 A list or item that isn't there is `404`; an empty or too-long name or
 text, or one holding control characters, is `422`.
+
+### 3.8b Recipes (1.6.0)
+
+The household's recipes (V109, `web/backend/api/recipes.py`, Tools →
+Recipes), through the same code voice cooks from (`domovoi/recipes/store.py`).
+Like the lists, reads are **Device read** (the picture also takes
+`?device_token=`, for an `<img>`) and every write is **Device** tier:
+anyone in the household may add, change or delete a recipe.
+
+`Recipe`: `{id, title, description, ingredients: [string], steps: [{text,
+section}], servings, prep_s, cook_s, total_s, source_url, site_name,
+author, notes, has_image, created_at, updated_at}`. `section` is the heading
+a step sits under, or null; the times are seconds or null; `source_url` and
+`site_name` say where it came from (always kept for an imported one). A
+summary row (the list) is `{id, title, site_name, servings, total_s, prep_s,
+cook_s, ingredient_count, step_count, has_image, source_url, created_at,
+updated_at}`. Text is plain (tags and control characters dropped); at most
+200 ingredients and 200 steps, 2,000 recipes a household.
+
+| Method & path | Request | Purpose |
+|---|---|---|
+| `GET /api/recipes` | `?q=&limit=&offset=` | `{recipes: [summary], total}`, newest change first; `q` searches titles, ingredients, descriptions and site names. |
+| `POST /api/recipes` | `Recipe` fields (`title` and at least one ingredient or step) | `201 Recipe`. `422 {detail: {code: recipe_invalid \| recipe_too_long \| recipe_empty, message}}`; `409 too_many_recipes`. |
+| `POST /api/recipes/import` | `{url}` · `X-Requested-With` | §2.9b's import, with the caller's credentials. |
+| `POST /api/recipes/parse-cooklang` | `{text, title?}` | Cooklang text as recipe fields, for the editor (`{recipe}`); nothing saved. `422 no_recipe` when it has no steps. |
+| `GET /api/recipes/{id}` | — | `Recipe`; `404`. |
+| `PATCH /api/recipes/{id}` | any `Recipe` fields | The changed `Recipe`; refusals as `POST`. |
+| `DELETE /api/recipes/{id}` | — | `204`; `404`. |
+| `GET /api/recipes/{id}/image` | — | The picture, as the type its first bytes showed, with `X-Content-Type-Options: nosniff` and a sandboxing CSP; `404` none. |
+| `DELETE /api/recipes/{id}/image` | — | `204`: drop the picture. |
+| `GET /api/satellites/{room}/cooking` (**Device**) | — | §2.9b's room step (the video satellite's kiosk shows it in large text). |
 
 ### 3.9 Config and version
 

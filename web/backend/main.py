@@ -67,6 +67,7 @@ from web.backend.api import music_artists as music_artists_api
 from web.backend.api import music_genres as music_genres_api
 from web.backend.api import lyrics as lyrics_api
 from web.backend.api import lists as lists_api
+from web.backend.api import recipes as recipes_api
 from web.backend.api import music_queue as music_queue_api
 from web.backend.api import music_groups as music_groups_api
 from web.backend.api import library_tools as library_tools_api
@@ -547,6 +548,8 @@ app.include_router(satellites_api.router)
 app.include_router(satellites_api.timers_router)
 app.include_router(calendar_api.router)
 app.include_router(lists_api.router)
+# Tools → Recipes (1.6.0): the recipe library; imports go through the core.
+app.include_router(recipes_api.router)
 app.include_router(config_api.router)
 app.include_router(short_address_api.router)
 app.include_router(playlists_api.router)

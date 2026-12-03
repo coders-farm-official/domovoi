@@ -91,6 +91,8 @@ CORE_NAV: dict[str, int] = {
     "calendar": 40,
     # The household's lists (V048), in Tools beside Calendar.
     "lists": 42,
+    # Recipes (1.6.0), in Tools after Lists (and Routines).
+    "recipes": 44,
     "files": 45,
     "plugins": 95,
     "settings": 100,
