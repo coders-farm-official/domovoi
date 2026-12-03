@@ -528,7 +528,7 @@ def test_ci_builds_the_mac_package_with_the_same_xcode():
     assert ci["jobs"]["changes"]["outputs"]["mac"] == "${{ steps.filter.outputs.mac }}"
     (flt,) = [s for s in ci["jobs"]["changes"]["steps"] if s.get("id") == "filter"]
     assert "mac=$(has '^(mac/|" in flt["run"] and "/workflows/)')" in flt["run"]
-    assert "windows ios mac; do" in flt["run"], "a run started by hand runs it too"
+    assert re.search(r"for k in [^;]*\bmac\b[^;]*; do", flt["run"]), "a run started by hand runs it too"
 
 
 def test_every_artifact_action_is_pinned_by_sha():
