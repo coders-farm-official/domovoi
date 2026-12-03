@@ -100,9 +100,12 @@ GATED = {
     # house_facts never: its fast paths are whole questions answered from
     # the house's state; its tool would be bait for every other question.
     "house_facts",
+    # cooking never: a session starts on "let's cook <a saved recipe>" and
+    # its follow-ups ("next") never reach the model (handlers/cooking.py).
+    "cooking",
 }
 # Never offered to the routing model.
-NEVER_OFFERED = {"help", "help_desk", "friend_houses", "house_facts"}
+NEVER_OFFERED = {"help", "help_desk", "friend_houses", "house_facts", "cooking"}
 
 
 def _normalize(utterance: str) -> str:

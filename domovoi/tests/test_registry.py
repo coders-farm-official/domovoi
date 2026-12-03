@@ -37,6 +37,8 @@ CORE_BANDS = {
     "timer": 160,
     "clock": 170,
     "calendar": 175,
+    # 1.6.0: "let's cook banana bread", "stop cooking".
+    "cooking": 177,
     "lists": 178,
     "repeat": 180,
     "double_check": 190,
@@ -281,6 +283,8 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         "timer": {"core.timer_how_long"},
         # 1.6.0: "remember to call mom" … "Should I remind you at a time?"
         "reminder": {"core.alarm_what_time", "core.reminder_what_when", "core.remind_at_offer"},
+        # 1.6.0: a cooking step's "Should I set a 25 minute timer?"
+        "cooking": {"core.cooking_timer"},
     }
     for name, kinds in expected.items():
         assert set(HANDLER_BY_NAME[name].confirmation_kinds) == kinds

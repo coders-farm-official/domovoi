@@ -377,6 +377,20 @@ def _play_request(transcript: str) -> str:
     return _PLAY_COMMA_RE.sub(r"\1 ", transcript, count=1)
 
 
+def _cooking_session_hit(
+    transcript: str, ctx: Context
+) -> tuple[Handler, FastPath, re.Match[str]] | None:
+    """The cooking session's path for this turn, or None (no session here,
+    or not one of its words). Never raises: routing goes on without it."""
+    try:
+        from domovoi.handlers.cooking import session_fast_path
+
+        return session_fast_path(transcript, ctx)
+    except Exception:  # noqa: BLE001 — never break routing over cooking mode
+        log.exception("cooking: the session check failed")
+        return None
+
+
 def first_fast_path(
     transcript: str, handlers: Iterable[Handler] | None = None
 ) -> tuple[Handler, FastPath, re.Match[str]] | None:
@@ -1592,7 +1606,12 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # only an `offline_ok=False` path auto-falls-back (unset defaults to
     # True), so a degraded handler's offline-capable paths keep running
     # and its `fallback_offline` is genuinely reachable for the rest.
-    hit = first_fast_path(transcript)
+    #
+    # A cooking session's own words ("next", "repeat", "how much flour")
+    # come first, and only while this room (or this chat) is cooking
+    # (handlers/cooking.py session_fast_path, a dict lookup otherwise):
+    # outside a session they are music's and the repeat handler's as before.
+    hit = _cooking_session_hit(transcript, ctx) or first_fast_path(transcript)
     if hit is not None and hit[0].name in ctx.skip_handlers:
         hit = None  # not this turn's to take (a typed turn: Context.skip_handlers)
     if hit is not None and ctx.trigger == "typed" and typed_chat.chat_own(hit[0].name, hit[1]):

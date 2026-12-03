@@ -1303,6 +1303,12 @@ from domovoi.guest_wifi_routes import router as guest_wifi_router  # noqa: E402
 
 app.include_router(guest_wifi_router)
 
+# Recipes and cooking mode (domovoi/recipes/routes.py): add a recipe from a
+# link (the one outbound fetch, on request), and a room's cooking step.
+from domovoi.recipes.routes import router as recipes_router  # noqa: E402
+
+app.include_router(recipes_router)
+
 # Reading scans (domovoi/scan_reader/routes.py): "What does it say?".
 from domovoi.scan_reader.routes import router as scan_reader_router  # noqa: E402
 

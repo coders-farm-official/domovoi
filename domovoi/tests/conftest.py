@@ -169,6 +169,8 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
+    # The household's recipes (V109).
+    "recipes",
     # The guest Wi-Fi card and the screens that show it (V099).
     "guest_wifi",
     "guest_wifi_screens",
@@ -487,6 +489,17 @@ def _no_groups():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_cooking_sessions():
+    """No test starts in another test's cooking session (domovoi/recipes/
+    cooking.py keeps them in memory, as the core does)."""
+    from domovoi.recipes import cooking
+
+    cooking.clear()
+    yield
+    cooking.clear()
 
 
 def _armed_loop_watchdog() -> bool:

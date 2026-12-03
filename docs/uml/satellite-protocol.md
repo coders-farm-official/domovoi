@@ -466,7 +466,8 @@ then lists `"room_display"`. A Pi never does; nothing else changes for it.
             {"id": 9, "kind": "alarm", "label": "7 AM alarm", "remaining_ms": 32400000, "total_ms": 36000000}],
  "ringing": null,
  "media": null,
- "guest_wifi": null}
+ "guest_wifi": null,
+ "cooking": null}
 ```
 
 * `sent_at_ms`: this server's monotonic clock in ms: for ordering frames
@@ -503,6 +504,16 @@ then lists `"room_display"`. A Pi never does; nothing else changes for it.
   `WIFI:` text and `qr` its QR code as rows (one string per row, `#` dark,
   no quiet zone: leave four modules of white around it). Hide it after
   `expires_in_ms` even if no frame comes. A client from before 1.6.0
+  ignores the key.
+
+* `cooking` (1.6.0, `domovoi/recipes/cooking.py`): while this room cooks a
+  saved recipe ("let's cook banana bread"), the step it is on, else null:
+  `{recipe_id, title, step, of, text, section}` (`step` counts from 1,
+  `of` is how many steps, `section` the heading the step sits under or
+  null). Show `text` large, with "Step 3 of 7" and the title. It changes
+  with "next", "go back" and the rest, and goes after "stop cooking" or
+  six idle hours. The strings are a saved recipe's (maybe from a web
+  page): draw them as text, never markup. A client from before 1.6.0
   ignores the key.
 
 * `media` (1.5.0, `domovoi/room_media.py`): photo and video results asked
