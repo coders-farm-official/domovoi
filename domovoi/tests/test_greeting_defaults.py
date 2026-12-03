@@ -25,7 +25,7 @@ def test_v095_deletes_mmhmm_everywhere():
 def test_no_later_migration_adds_it_back():
     for path in sorted(MIGRATIONS.glob("V*.sql")):
         version = int(path.name[1:].split("__", 1)[0])
-        if version <= 94:
+        if version <= 95:
             continue
         text = path.read_text(encoding="utf-8").lower()
         assert "mm-hmm" not in text, f"{path.name} mentions the retired greeting"
