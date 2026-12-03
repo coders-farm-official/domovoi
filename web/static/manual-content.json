@@ -180,6 +180,12 @@
     "screen": "Files"
    }
   },
+  "routines": {
+   "dashboard": "#routines",
+   "app": {
+    "dashboard": true
+   }
+  },
   "plugins": {
    "dashboard": "#plugins",
    "app": {
@@ -658,6 +664,24 @@
     "calendar",
     "lists",
     "news"
+   ]
+  },
+  {
+   "id": "routines",
+   "title": "Routines",
+   "subtitle": "several things at once",
+   "keywords": [
+    "routine",
+    "routines",
+    "goodnight",
+    "good morning",
+    "schedule",
+    "automation",
+    "scene"
+   ],
+   "pieces": [
+    "routines",
+    "routine-schedules"
    ]
   },
   {
@@ -4123,6 +4147,130 @@
        "path": "fast"
       }
      ]
+    }
+   ]
+  },
+  {
+   "id": "routines",
+   "topic": "routines",
+   "title": "What a routine is",
+   "subtitle": "several things, one phrase",
+   "keywords": [
+    "routine",
+    "routines",
+    "goodnight",
+    "good morning",
+    "run",
+    "steps",
+    "run now",
+    "the room I'm in"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "A routine does several things at once, in order. For example, a routine called **Goodnight** could stop the music in every room, stop phones listening along, and say \"Sleep well.\" in the room you're in. Domovoi doesn't come with any routines: you make the ones your household wants."
+    },
+    {
+     "type": "p",
+     "text": "A step is something Domovoi already knows how to do: stop the music, set the volume, say something, read today's calendar and weather, play music, a playlist or a station, stop phones listening along, set a timer or a reminder. A plugin can add its own steps (Home Assistant's, for example) while it's installed. Each step happens in a room you pick, in every room, or in **the room I'm in**: the room you said it in. Set on a schedule, from the dashboard or from a phone, \"the room I'm in\" is the routine's own room."
+    },
+    {
+     "type": "label",
+     "role": "how",
+     "text": "How to",
+     "admin": true
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "[Routines](route:routines) → **start from this example** (or **new routine**), give it a name, add steps, and **save**."
+      },
+      {
+       "text": "Up to three more phrases can start it (\"bedtime\", \"lights out\"). Words that already mean something to Domovoi can't: the page says which."
+      },
+      {
+       "text": "If a step doesn't work, the steps after it still run. Tick **if this step fails, stop the routine** on a step the rest depend on."
+      }
+     ]
+    },
+    {
+     "type": "p",
+     "text": "**Starting one**"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "Say its name or one of its phrases to any room (\"Goodnight\"), or \"run Goodnight\", or \"start the Goodnight routine\". In a chat, type the same words."
+      },
+      {
+       "text": "**run now** on the [Routines](route:routines) page. Anyone in the household can run a routine; only an admin can make or change one."
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "start the goodnight routine",
+       "handler": "routines",
+       "path": "fast"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "routine-schedules",
+   "topic": "routines",
+   "title": "Schedules and conditions",
+   "subtitle": "at set times, only if",
+   "keywords": [
+    "schedule",
+    "every day",
+    "weekdays",
+    "time of day",
+    "day of the month",
+    "only if",
+    "condition",
+    "missed",
+    "daylight saving"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "A routine can run by itself at times you pick: every day, on some days of the week, or on some dates of the month. The times are the Domovoi server's clock."
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "A date a month doesn't have (the 31st in April) is skipped that month. Pick **last day** for the end of every month."
+      },
+      {
+       "text": "When the clocks go forward, a time that doesn't happen that night (2:30) runs an hour later on the new clock, once. When they go back, a time that happens twice runs the first time only."
+      },
+      {
+       "text": "If the server is off or asleep at that time, the routine doesn't run late: its log says it was missed."
+      }
+     ]
+    },
+    {
+     "type": "p",
+     "text": "**Only run if** keeps a routine, or one step of it, for the right moment: between two times, on certain days, while music is (or isn't) playing in a room, or when someone has (or nobody has) talked to Domovoi in the last few hours. Domovoi can't tell who is home, so that last one is the closest it gets."
+    },
+    {
+     "type": "p",
+     "text": "Every run is in the routine's log on the [Routines](route:routines) page: when, how it started, and anything that didn't work, in plain words."
     }
    ]
   },

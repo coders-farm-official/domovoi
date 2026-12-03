@@ -67,6 +67,7 @@ from web.backend.api import lyrics as lyrics_api
 from web.backend.api import lists as lists_api
 from web.backend.api import music_queue as music_queue_api
 from web.backend.api import music_groups as music_groups_api
+from web.backend.api import routines as routines_api
 from web.backend.api import library_tools as library_tools_api
 from web.backend.api import nav_layout as nav_layout_api
 from web.backend.api import news as news_api
@@ -504,6 +505,8 @@ app.include_router(music_groups_api.router)
 # Listen along (1.5.0): /api/music/listen — a paired phone plays a room's
 # music itself; proxied to the core like the groups.
 app.include_router(music_groups_api.listen_router)
+# Routines (1.6.0): /api/routines, proxied to the core, which runs them.
+app.include_router(routines_api.router)
 # Lyrics (V021): the household tier's synced-lyrics reads. Its own module,
 # like the names above, so /api/music/lyrics/* and the /lyrics leaves stay
 # clear of music_api's /library/{track_id} matchers.

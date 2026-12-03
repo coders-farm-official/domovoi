@@ -703,6 +703,18 @@ None of them creates a room. The routes that name a room (`play-track`, `play-tr
 | `POST /v1/admin/library/tag-changes/undo` (**Admin, security tier**) | `{"batch_id": "<uuid>"}` | Undo one batch of `library_tag_changes` (an enricher sweep, a repair, a re-match or an undo), newest change first, in one transaction: each track gets the change's `old` values back (names, album, MusicBrainz ids, year and genre with their sources, enrichment stamp and outcome) only while its title, artist and recording id still equal the change's `new` (the album isn't compared: the year and cover-art lookups fill an empty album afterwards, and the old one comes back with the rest), and never when a person edited it (outcome `manual` or `reviewed`). Where `old` would leave the track waiting for song recognition (an undone sweep match), the next sweep would only match it again, so it is stamped `disagreed` instead (`stamped`), and the undone answer waits in "Needs review" as its candidate. The undo is logged as a batch of its own (cause `undo`), which can be undone the same way; undoing a batch again changes nothing. `{"batch_id", "changes", "restored", "stamped", "changed_since", "hand_edited", "undo_batch_id", "job_id"}`. Runs as a re-match job (inline, or `202` and the status route). `409` while a sweep, repair or other job runs; `422` for a `batch_id` that isn't a UUID; `501` before setup. |
 | `GET /v1/admin/library/tag-changes` (**Admin, security read**) | `?limit=` (1-500, default 50) | The most recent batches of song-recognition name changes, newest first: `{"batches": [{"batch_id", "cause", "changes", "undone", "first_at", "last_at"}]}`. A sweep's batch id is also in the core log's "library enricher: scanned=…" line, a repair's in each "library enricher repair" line. |
 
+### 2.8a Admin: routines (1.6.0)
+
+`GET/POST /v1/admin/routines`, `GET/PUT/DELETE /v1/admin/routines/{id}` and
+`POST /v1/admin/routines/{id}/run`: the routines the web's `/api/routines`
+proxies (§3.8b), at the same tiers (reads **Device read**, changes **Admin
+(Bearer)**, the run **Device**). A routine's steps run as their spoken
+equivalents through the router's fast paths, in the step's room, exactly as
+the dashboard's room buttons do, so each lands in `intents_log` and
+`conversation_log` (with `utterance_trigger` `routine`). The scheduler
+(`routine_scheduler_interval_sec`, 10 s) claims each scheduled time once and
+logs a time more than five minutes old as `missed` instead of running it.
+
 ### 2.9 Printers, printing and scanning
 
 Network printers only (IPP Everywhere, AirPrint, Mopria) and eSCL
@@ -1966,6 +1978,72 @@ for a voice add (the recognised person, the room it was said in).
 
 A list or item that isn't there is `404`; an empty or too-long name or
 text, or one holding control characters, is `422`.
+
+### 3.8b Routines (1.6.0)
+
+Routines (V101, `domovoi/routines/`): a name, the words that start it, a
+button, optional schedules, optional if-conditions, and an ordered list of
+steps the house already knows how to do. The core owns them (it runs them,
+keeps their voice words and their schedule); `web/backend/api/routines.py`
+proxies `/api/routines…` to the core's `/v1/admin/routines…` at the same
+tiers. No routine ships: an empty house lists none.
+
+Tiers: reading is **Device read**; making, changing and deleting are
+**Admin (Bearer)** (`require_admin_mutation`, with the pre-setup grace);
+**Run now** is **Device** (a household action, like saying its name in a
+room).
+
+`Routine`: `{id, name, enabled, definition, next_run_at, last_run_at,
+last_result, last_detail, created_at, updated_at, schedule_text,
+condition_text, say, name_note}`. `last_result` / a run's `result`: `ok`,
+`partial` (some steps didn't work), `failed`, `skipped` (a condition wasn't
+met, or it was already running), `missed` (its time passed while the house
+was off: never run late). `say`: the words that start it ("Goodnight",
+its phrases, "run Goodnight"); `name_note`: set when the bare name is
+already a command (it still works after "run").
+
+`definition`:
+
+```json
+{"phrases": ["bedtime"],                       // 0-3, each 1-60 characters
+ "room": "bedroom",                            // or null: "the room I'm in" off a room
+ "schedules": [{"time": "22:30", "repeat": "weekly", "days": [0, 1, 2, 3, 4]}],
+ "conditions": [{"kind": "time_between", "start": "20:00", "end": "02:00"}],
+ "actions": [{"type": "stop_music", "room": "all", "args": {}, "when": [], "stop_on_fail": false}]}
+```
+
+- `schedules` (at most 6): `repeat` `daily`, `weekly` (`days` 0 = Monday …
+  6 = Sunday) or `monthly` (`days` 1-31, `-1` the last day). The Domovoi
+  server's clock. A date the month lacks is skipped; a time the clocks skip
+  runs at the same instant read on the new clock (2:30 → 3:30); a time the
+  clocks repeat runs the first time only.
+- `conditions` (at most 4, all must hold) and a step's `when` (at most 2):
+  `time_between {start, end}` (an end before the start runs past midnight),
+  `days {days}`, `music_playing {room}`, `music_not_playing {room}`,
+  `talked_recently {hours}`, `quiet_recently {hours}` (1-48: someone has, or
+  nobody has, talked to Domovoi; a routine's own steps don't count). Nothing
+  else: no expressions.
+- `actions` (1-20): `type` is one of the list's `actions[].type`. Core:
+  `stop_music`, `set_volume {percent}`, `announce {text}`,
+  `calendar_weather {calendar, weather}`, `play {query}`,
+  `stop_listen_along`, `timer {minutes}`, `reminder {minutes, message}`.
+  A plugin's are `<slug>.<id>` (the `routine-actions` capability,
+  [Plugin development](PLUGIN_DEVELOPMENT.md)); one whose plugin is off is
+  kept and fails plainly when run. `room`: a room id, `here` or `all` (the
+  steps whose `allows_all` is true). A failing step doesn't stop the
+  later ones unless `stop_on_fail`.
+
+| Method & path | Request | Purpose |
+|---|---|---|
+| `GET /api/routines` | **Device read** | `{routines: [Routine], actions: [{type, label, hint, uses_room, allows_all, fields: [{name, label, kind, required, min, max, default, placeholder}], plugin}], conditions: [{kind, label}], example, timezone_note}`. `example` is the empty page's starting point, never saved by itself. |
+| `POST /api/routines` | **Admin**, `{name, enabled, definition}` | Make one → `201 Routine`. `400 {detail}`, one plain sentence: a phrase that is already a command ("“stop the music” already does something else (Music)"), a name or phrase another routine has, a step the house can't take, a bad time or day, past 100 routines. |
+| `GET /api/routines/{id}` | **Device read** | `Routine` plus `runs` (the newest 20, newest first): `{id, trigger ("voice", "typed", "button", "schedule"), room_id, scheduled_for, started_at, finished_at, result, detail, steps: [{n, type, label, room, status ("ok", "failed", "skipped", "not_run"), detail}]}`. |
+| `PUT /api/routines/{id}` | **Admin**, as POST | Change one → `Routine`; its next time is worked out again from now. |
+| `DELETE /api/routines/{id}` | **Admin** | Delete it and its log → `{deleted}`. Clients ask first. |
+| `POST /api/routines/{id}/run` | **Device**, `{room_id?}` | Run it now (even when turned off; its conditions still apply) → `{result, detail, steps, said}`. `room_id` is "the room I'm in" for this run (default: the routine's room). `said`: words it had for no room. |
+
+The core's routes are the same paths under `/v1/admin/routines` on `:6370`
+(§2.8a).
 
 ### 3.9 Config and version
 
