@@ -32,6 +32,10 @@
  *     * POST /api/files/delete      — delete files / (recursive) folders.
  *     * POST /api/files/move        — move files/folders (drag and drop).
  *     * POST /api/files/import      — copy from a removable drive into a library.
+ *     * POST /api/files/compress    — files and folders into a .zip (optional
+ *                                     password: AES-256), the row's ⋮ menu and
+ *                                     the selection bar (files_archive.jsx).
+ *     * POST /api/files/extract     — a .zip into a new folder beside it.
  *   Documents-library editing:
  *     * /api/documents/{text,sheet,raw,create,export} — homegrown editors.
  */
@@ -374,7 +378,7 @@ const NEW_KINDS = [
  * the same way a click does. */
 let filesMenuSeq = 0;
 const FilesActionMenu = ({ label, icon, variant = 'secondary', disabled, title, items, onPick,
-                           align = 'right' }) => {
+                           align = 'right', caret = true }) => {
   const [open, setOpen] = React.useState(false);
   const wrapRef = React.useRef(null);
   const btnRef = React.useRef(null);
@@ -437,7 +441,7 @@ const FilesActionMenu = ({ label, icon, variant = 'secondary', disabled, title, 
               onClick={() => setOpen((o) => !o)}>
         {icon && <Icon name={icon} size={14}/>}
         {label}
-        <Icon name="chevron-down" size={13}/>
+        {caret && <Icon name="chevron-down" size={13}/>}
       </button>
       {open && (
         <div id={menuId} ref={menuRef} role="menu"
@@ -769,9 +773,21 @@ const ImportMenu = ({ importables, disabled, onPick }) => {
 /* One generic browser row: folder (navigates) or file. Handles selection,
  * Download, Delete (editable), and Import (removable source). Documents-
  * library FILE rows use DocRow instead (editing affordance). */
+/* The row's ⋮ menu (1.6.0): Compress to .zip, and Extract here on a .zip
+ * (files_archive.jsx). Only where this device may write here. */
+const filesRowMenuItems = (entry) => {
+  const items = [{ key: 'compress', label: 'Compress to .zip', icon: 'archive',
+                   hint: 'Optional password' }];
+  if (!entry.is_dir && extOf(entry.name) === '.zip') {
+    items.push({ key: 'extract', label: 'Extract here', icon: 'folder-open',
+                 hint: entry.locked ? 'Locked: asks for the password' : 'Into a new folder beside it' });
+  }
+  return items;
+};
+
 const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, removable,
                       importables, onOpen, onDownload, onDelete, onImport,
-                      onDragStartEntry, onDropMove, downloadOnly }) => {
+                      onDragStartEntry, onDropMove, downloadOnly, onRowMenu }) => {
   const isDir = entry.is_dir;
   // A folder accepts a drop; a file doesn't (there's nothing to drop it into).
   const drop = useDropTarget(isDir && !!onDropMove, () => onDropMove(entry));
@@ -802,6 +818,10 @@ const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, remo
         </div>
         <div style={{ fontSize: 11, color: 'var(--fg-faint)' }} className="mono">
           {isDir ? 'folder' : `${FILES_FORMATTED_EXTS.has(extOf(entry.name)) ? 'Document · ' : ''}${fmtBytes(entry.size)}`}{iso ? ` · ${liveRelTime(iso)}` : ''}
+          {entry.locked && (
+            <span title="Locked with a password: what’s inside can’t be checked until it’s unpacked"
+                  data-testid="files-zip-locked"> · locked, can’t be checked</span>
+          )}
         </div>
       </div>
       <div className="files-row-acts">
@@ -825,6 +845,10 @@ const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, remo
         )}
         {!isDir && libraryId === 'core:documents' && window.ChatDocs && (
           <window.ChatDocs.AskButton relPath={entry.rel} name={entry.name}/>
+        )}
+        {onRowMenu && window.FilesArchive && (
+          <FilesActionMenu label="" icon="more-vertical" caret={false} title="more"
+                           items={filesRowMenuItems(entry)} onPick={(key) => onRowMenu(entry, key)}/>
         )}
       </div>
     </div>
@@ -1426,6 +1450,8 @@ const FilesPage = () => {
   const [drawing, setDrawing] = React.useState(null);   // excalidraw: {rel_path}
   const [busy, setBusy] = React.useState(null);         // 'deleting'|'downloading'|'importing'|null
   const [confirmState, setConfirmState] = React.useState(null);   // {entries}
+  // Compress / Extract (files_archive.jsx): {kind: 'compress', entries} | {kind: 'extract', entry}.
+  const [zipAsk, setZipAsk] = React.useState(null);
   const fileInputRef = React.useRef(null);
   const folderInputRef = React.useRef(null);
   // What's currently being dragged: {libraryId, paths, label}. A ref, not
@@ -1849,6 +1875,10 @@ const FilesPage = () => {
               <Button icon="download" disabled={busy != null} onClick={downloadSelected}>
                 {busy === 'downloading' ? 'Preparing…' : 'Download'}
               </Button>
+              {canWrite && window.FilesArchive && (
+                <Button icon="archive" disabled={busy != null}
+                        onClick={() => setZipAsk({ kind: 'compress', entries: entriesFor(selected) })}>Compress</Button>
+              )}
               {canUpload && (
                 <Button icon="trash-2" disabled={busy != null}
                         onClick={() => requestDelete(entriesFor(selected))}>Delete</Button>
@@ -1934,7 +1964,9 @@ const FilesPage = () => {
                           onImport={doImport}
                           onDragStartEntry={canWrite ? onDragStartEntry : null}
                           onDropMove={canWrite ? onDropIntoEntry : null}
-                          downloadOnly={isOther}/>
+                          downloadOnly={isOther}
+                          onRowMenu={canWrite ? ((e, key) => setZipAsk(key === 'extract'
+                            ? { kind: 'extract', entry: e } : { kind: 'compress', entries: [e] })) : null}/>
             );
           })
         )}
@@ -1961,6 +1993,16 @@ const FilesPage = () => {
                            onClose={() => setDrawing(null)}
                            blockedReason={blockedReason}
                            onSaved={() => refresh()} fire={fire}/>
+      )}
+      {zipAsk && zipAsk.kind === 'compress' && window.FilesArchive && (
+        <window.FilesArchive.CompressDialog libraryId={activeId} entries={zipAsk.entries} fire={fire}
+                                            onClose={() => setZipAsk(null)}
+                                            onDone={() => { setZipAsk(null); clearSelection(); refresh(); }}/>
+      )}
+      {zipAsk && zipAsk.kind === 'extract' && window.FilesArchive && (
+        <window.FilesArchive.ExtractDialog libraryId={activeId} entry={zipAsk.entry} fire={fire}
+                                           onClose={() => setZipAsk(null)}
+                                           onDone={() => { setZipAsk(null); refresh(); }}/>
       )}
       <FilesDeleteConfirm state={confirmState} busy={busy === 'deleting'}
                            onCancel={() => setConfirmState(null)}

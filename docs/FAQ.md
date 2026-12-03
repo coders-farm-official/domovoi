@@ -369,6 +369,22 @@ The same honesty note as queue access applies: a device tells the server who it
 is, so this settles a household argument rather than stopping someone
 determined.
 
+## Can Domovoi zip and unzip files?
+
+Yes. In **Files**, a row's **⋮** menu has **Compress to .zip** (select several
+rows to zip them together) and, on a .zip, **Extract here**. A zip can be
+locked with a password: it's AES-256, which Windows, macOS and 7-Zip open
+with that password. Domovoi doesn't keep the password, so keep it somewhere
+yourself.
+
+Extract unpacks into a new folder beside the zip, and checks the zip first:
+too big, too many files, a "zip bomb", or a file that would land outside
+that folder, and it refuses with a sentence saying why. Links and hidden
+secret files (keys, `.env`) inside a zip are left out. A locked zip can't be
+checked until it's unpacked, so Files marks it "locked, can't be checked";
+Extract asks for its password. Who may zip and unzip is who may upload in
+that library.
+
 ## Why do long lists load as I scroll?
 
 The Music library, Videos, Files, Audiobooks and Podcasts (shows and each
@@ -498,6 +514,21 @@ To keep it all in the house, answer **No** in Settings → Privacy → Internet:
 Yes, on network printers and scanners, with no drivers: any printer that works with AirPrint, IPP Everywhere or Mopria, and any scanner that works over eSCL ("AirScan"). USB printers and printers that need a maker's driver are not supported. **Settings → Household → Printers & scanners** finds them on your network, adds one by name or address, and prints a test page. **Print** is on PDFs, pictures, text and markdown files and spreadsheets in Files and Documents (a Word or OpenDocument file says "save it as PDF first"); **Scan** puts several pages into one PDF in Documents → Scans. By voice: "print two copies of the lease" (it says the pages and asks first), "how much ink is left", "scan this to Documents".
 
 Everything stays on your network, and printing and scanning keep working when the internet answer is **No**. Domovoi keeps a log of print jobs (which device or room, the document's title, pages, when, which printer) for 90 days; paired devices can read it and an admin can clear it. Limits an admin can change: 100 pages and 20 copies a job, 500 sheets a day for the house.
+
+## How do I give guests the Wi-Fi password?
+
+Set the guest network once in **Settings → Household → Guest Wi-Fi** (an
+admin): its name, security and password. Domovoi makes a card with the name,
+the password and a code a phone's camera joins from. It's on **Home** for
+everyone in the household (press **Show the card**), it prints from there, and
+an admin can press **Show on this screen** on a hallway tablet or a guest's
+browser to keep it up there.
+
+Ask "what's the Wi-Fi password?" and Domovoi won't say it out loud: it asks
+"Should I print the guest Wi-Fi card, or show it on a screen?" ("show" puts it
+on the room's screen for two minutes, when the room has one). The password is
+stored encrypted, with its key in `~/.domovoi` on the server, so back that
+folder up with the database.
 
 ## How do I ask Domovoi for help?
 

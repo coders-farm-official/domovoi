@@ -465,7 +465,8 @@ then lists `"room_display"`. A Pi never does; nothing else changes for it.
  "timers": [{"id": 7, "kind": "timer", "label": "pasta", "remaining_ms": 299000, "total_ms": 600000},
             {"id": 9, "kind": "alarm", "label": "7 AM alarm", "remaining_ms": 32400000, "total_ms": 36000000}],
  "ringing": null,
- "media": null}
+ "media": null,
+ "guest_wifi": null}
 ```
 
 * `sent_at_ms`: this server's monotonic clock in ms: for ordering frames
@@ -493,6 +494,16 @@ then lists `"room_display"`. A Pi never does; nothing else changes for it.
   this room that nobody has acknowledged, within the window "stop the
   timer" takes (announced here in the last 30 s, set here and fired in the
   last 30 s, or still waiting its turn here); else null.
+
+* `guest_wifi` (1.6.0, `domovoi/guest_wifi.py`): the guest Wi-Fi card, for
+  two minutes after someone in this room answered "show" to the house's
+  offer ("Should I print the guest Wi-Fi card, or show it on a screen?"),
+  else null: `{ssid, password, security, security_label, qr_text, qr,
+  expires_in_ms}`. `password` is null for an open network; `qr_text` is the
+  `WIFI:` text and `qr` its QR code as rows (one string per row, `#` dark,
+  no quiet zone: leave four modules of white around it). Hide it after
+  `expires_in_ms` even if no frame comes. A client from before 1.6.0
+  ignores the key.
 
 * `media` (1.5.0, `domovoi/room_media.py`): photo and video results asked
   for by voice in this room ("show me photos of the beach"), else null:

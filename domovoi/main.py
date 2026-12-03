@@ -1297,6 +1297,12 @@ from domovoi.printing.routes import router as printing_router  # noqa: E402
 
 app.include_router(printing_router)
 
+# The guest Wi-Fi card (domovoi/guest_wifi_routes.py): household read and
+# print, admin set-up and chosen screens.
+from domovoi.guest_wifi_routes import router as guest_wifi_router  # noqa: E402
+
+app.include_router(guest_wifi_router)
+
 # Reading scans (domovoi/scan_reader/routes.py): "What does it say?".
 from domovoi.scan_reader.routes import router as scan_reader_router  # noqa: E402
 

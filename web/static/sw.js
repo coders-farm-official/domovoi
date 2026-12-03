@@ -97,6 +97,8 @@ const SHELL_ASSETS = [
   '/settings.jsx',
   // Settings → Household → Home location.
   '/home_location.jsx',
+  // Settings → Household → Guest Wi-Fi, and its card on Home.
+  '/guest_wifi.jsx',
   // Settings → Household → Media folders.
   '/media_folders.jsx',
   '/music_mix.jsx',

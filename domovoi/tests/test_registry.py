@@ -30,6 +30,7 @@ CORE_BANDS = {
     "house_facts": 107,
     "voice_profile": 110,
     "wifi": 120,
+    "guest_wifi": 121,
     "voice": 130,
     "reminder": 140,
     "calculator": 150,
@@ -232,6 +233,8 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
             "core.letter_author", "core.letter_dictation",
         },
         "memory": {"core.forget_what"},
+        # 1.6.0: "Should I print the guest Wi-Fi card, or show it on a screen?"
+        "guest_wifi": {"core.guest_wifi_offer"},
         # N20: "announce that" with nothing to point at: "What should I announce?"
         "intercom": {"core.intercom_what"},
         # M2: "How long should it be?" / "What time should it go off?" (ask_detail).
@@ -271,6 +274,7 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
             "core.letter_author", "core.letter_dictation",
         },
         "media_search": {"core.media_send"},
+        "guest_wifi": {"core.guest_wifi_offer", "core.guest_wifi_print", "core.guest_wifi_show"},
         # N20: "What should I announce?", and typed chat's read-back of the reply.
         "intercom": {"core.intercom_what", "core.intercom_confirm", "core.intercom_tale"},
         "timer": {"core.timer_how_long"},

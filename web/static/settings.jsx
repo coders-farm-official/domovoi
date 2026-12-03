@@ -6684,7 +6684,7 @@ const CapturesPanel = () => {
 const SETTINGS_GROUPS = [
   // "Rooms & devices" until 2026-11-09: its old address still opens it.
   { id: 'household', label: 'Household', icon: 'house', aliases: ['rooms-and-devices'],
-    sections: ['rooms', 'people', 'phones-and-browsers', 'home-location', 'calendars', 'media-folders', 'music-mix', 'queue-history', 'printers', 'friend-houses'] },
+    sections: ['rooms', 'people', 'phones-and-browsers', 'home-location', 'guest-wifi', 'calendars', 'media-folders', 'music-mix', 'queue-history', 'printers', 'friend-houses'] },
   { id: 'voice', label: 'Voice', icon: 'audio-lines', sections: ['wake-words', 'voices', 'greetings'] },
   { id: 'chat-and-ai', label: 'Chat & AI', icon: 'sparkles', sections: ['models', 'search', 'chat', 'photos-and-videos'] },
   { id: 'privacy', label: 'Privacy', icon: 'shield', sections: ['internet', 'keep-voice-history', 'command-recordings', 'listening-history'] },
@@ -6711,6 +6711,11 @@ const SETTINGS_SECTIONS = [
   { id: 'home-location', label: 'Home location', optional: true,
     sub: 'The town weather answers and local news are for.',
     words: 'news location town city weather home place local' },
+  // guest_wifi.jsx registers it (1.6.0): the guest network's card, its
+  // QR code, printing it and the screens that show it.
+  { id: 'guest-wifi', label: 'Guest Wi-Fi', optional: true,
+    sub: 'Your guest network’s name and password as a card with a code phones join from: on Home, on a screen, printed.',
+    words: 'wifi wi-fi guest guests network password ssid qr code join card print visitors wlan wireless' },
   // calendar.jsx registers it (1.3.0): calendars by link and phones' shared
   // calendars, read-only.
   { id: 'calendars', label: 'Calendars', optional: true,

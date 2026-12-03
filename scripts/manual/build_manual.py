@@ -74,6 +74,8 @@ ROUTES: dict[str, dict] = {
     "settings/people": {"dashboard": "#settings/people", "app": {"screen": "Settings", "tab": "people"}},
     "settings/greetings": {"dashboard": "#settings/greetings", "app": {"screen": "Settings", "tab": "greetings"}},
     "settings/printers": {"dashboard": "#settings/printers", "app": {"screen": "Settings", "tab": "printers"}},
+    # 1.6.0: the app opens the dashboard's until it has a Guest Wi-Fi screen of its own.
+    "settings/guest-wifi": {"dashboard": "#settings/guest-wifi", "app": {"dashboard": True}},
     # Calendars from elsewhere (1.3.0): links are added on the dashboard; a
     # phone shares its own calendars from the app's Phone calendars section.
     "settings/calendars": {"dashboard": "#settings/calendars", "app": {"dashboard": True}},
@@ -177,7 +179,7 @@ PIECES: dict[str, tuple] = {
     "Letters": ("letters", "explain one, or take one by voice", ["letter", "bill", "what does this letter say", "photo of a letter", "take a letter", "dictate", "landlord", "end of letter"], {}),
     "Read it to me": ("read-aloud", "a document read out in a room", ["read me", "read aloud", "read it back", "continue reading", "stop reading", "lease"], {}),
     # Files, printing and calendar
-    "Files and photos": ("files", "every library, one place", ["files", "upload", "photos", "pictures", "move", "delete", "usb drive", "from chat", "scans", "photo search", "might show"], {}),
+    "Files and photos": ("files", "every library, one place", ["files", "upload", "photos", "pictures", "move", "delete", "usb drive", "from chat", "scans", "photo search", "might show", "zip", "unzip", "compress", "extract"], {}),
     "Documents and spreadsheets": ("documents", "write, edit and share, together", ["document", "spreadsheet", "sheet", "drawing", "text file", "markdown", "xlsx", "editor", "word", "docx", "pdf", "fonts", "photo", "picture", "caption", "crop", "co-editing", "together", "version history", "restore", "read-only"], {}),
     "What does this scan say?": ("scan-reader", "a short summary of a scanned letter", ["scan", "scanned letter", "what does it say", "read my mail", "ocr", "letter", "handwriting", "might say", "read the scan"], {}),
     "Printers and scanners": ("printers", "print and scan, by voice too", ["print", "printer", "scan", "scanner", "ink", "toner", "paper", "airprint", "mopria", "test page", "print a draft", "print it"], {}),
@@ -203,7 +205,7 @@ PIECES: dict[str, tuple] = {
     # People and privacy
     "People and voices": ("people", "Domovoi learns who's talking", ["people", "voice id", "who am i", "my name is", "forget me", "profile"], {}),
     "Faces in photos": ("faces", "name the people in your photos", ["faces", "face", "recognize faces", "people in photos", "forget my face", "name a face"], {}),
-    "Guests, household and admin": ("guests", "who can change what", ["admin", "password", "guest", "sign in", "setup code", "household token", "paired"], {}),
+    "Guests, household and admin": ("guests", "who can change what", ["admin", "password", "guest", "sign in", "setup code", "household token", "paired", "wifi", "wi-fi", "guest wifi", "wifi password"], {}),
     "Devices and house rules": ("devices", "names, queue and file access", ["devices", "ban", "queue access", "files access", "shared screen", "kitchen tablet"], {}),
     "What's kept, and forgetting": ("kept", "how long, and \"forget me\"", ["privacy", "data", "history", "delete", "forget", "retention", "recordings", "transcripts", "voice history"], {}),
     "Internet: yes, sometimes, no": ("internet", "your choice, any time", ["internet", "offline", "no internet", "online", "go dark"], {}),
@@ -375,6 +377,8 @@ PHRASES: dict[str, tuple] = {
     "scan this to Documents": ("printing", "fast", {}),
     "scan this letter": ("printing", "fast", {}),
     "stop printing": ("printing", "fast", {}),
+    "what's the Wi-Fi password": ("guest_wifi", "fast", {}),
+    "print the Wi-Fi card": ("guest_wifi", "fast", {}),
     "read me the lease": ("documents", "fast", {}),
     "read it back": ("documents", "fast", {}),
     "continue reading": ("documents", "fast", {}),

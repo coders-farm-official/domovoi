@@ -30,7 +30,11 @@ the pairing token, gets any of it; ``ready.features`` then lists
                     "thumb": "/v1/room-media/{token}",   # short-lived, no credential
                     "caption": <string or null: what it MIGHT show>,
                     "date": <"YYYY-MM-DD" or null>,
-                    "at_s": <number or null: a video's best moment>}]}}
+                    "at_s": <number or null: a video's best moment>}]},
+     "guest_wifi": null | {                   # 1.6.0: the guest Wi-Fi card
+         "ssid", "password", "security", "security_label",  # password null when open
+         "qr_text": <the WIFI: text>, "qr": [<one string per row, "#" dark>],
+         "expires_in_ms": <int: hide it by then even with no new frame>}}
 
 * Sent once after ``ready``, then whenever it CHANGES: this room's music
   (its group host's, in a group: every member shows the same), its timers
@@ -56,6 +60,11 @@ the pairing token, gets any of it; ``ready.features`` then lists
   text, never markup, as "Might show: …". ``thumb`` is a path on this
   server, good for 10 minutes, and needs no credential. A client from
   before 1.5.0 ignores the key.
+* ``guest_wifi`` (1.6.0, domovoi/guest_wifi.py): the guest Wi-Fi card,
+  for two minutes after someone in this room said "show" to the house's
+  offer ("Should I print the guest Wi-Fi card, or show it on a screen?");
+  null otherwise. Draw the QR from ``qr`` (no quiet zone: leave four
+  modules of white around it). A client from before 1.6.0 ignores the key.
 * ``art``: a library song's cover on this server's open cover route
   (``GET /v1/music/cover/{track_id}``); null for anything else (a stream,
   a plugin's item): never guessed.
@@ -372,12 +381,13 @@ async def build_frame(room_id: str, *, mono_ms: Callable[[], int] = _mono_ms) ->
     the feed sends nothing rather than a frame that says "nothing"."""
     from domovoi.db.session import session_scope
 
-    from domovoi import room_media
+    from domovoi import guest_wifi, room_media
 
     async with session_scope() as s:
         np = await now_playing(s, room_id)
         rows = await timers(s, room_id)
         ring = await ringing(s, room_id)
+    wifi = await guest_wifi.frame_part(room_id) if guest_wifi.shown_in_room(room_id) else None
     return {
         "type": "room_display",
         "sent_at_ms": mono_ms(),
@@ -385,6 +395,7 @@ async def build_frame(room_id: str, *, mono_ms: Callable[[], int] = _mono_ms) ->
         "timers": rows,
         "ringing": ring,
         "media": room_media.frame_media(room_id),
+        "guest_wifi": wifi,
     }
 
 
@@ -423,9 +434,16 @@ def differs(old: dict[str, Any] | None, new: dict[str, Any]) -> bool:
     return differs_besides_media(old, new)
 
 
+def _wifi_shape(frame: dict[str, Any]) -> Any:
+    w = frame.get("guest_wifi")
+    return None if not isinstance(w, dict) else (w.get("ssid"), w.get("password"), w.get("qr_text"))
+
+
 def differs_besides_media(old: dict[str, Any], new: dict[str, Any]) -> bool:
     """:func:`differs`, the photo results left out."""
     if old.get("ringing") != new.get("ringing"):
+        return True
+    if _wifi_shape(old) != _wifi_shape(new):
         return True
     if _np_shape(old.get("now_playing")) != _np_shape(new.get("now_playing")):
         return True

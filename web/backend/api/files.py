@@ -265,6 +265,9 @@ class BrowseEntry(BaseModel):
     mtime: Optional[float]
     kind: str
     locked_by: Optional[str] = None  # only meaningful for core:documents
+    #: A .zip with a password: its contents can't be checked until it is
+    #: unpacked (files_archive.py). None: not a zip, or not told cheaply.
+    locked: Optional[bool] = None
 
 
 class BrowseResponse(BaseModel):
@@ -754,6 +757,9 @@ async def browse(
             page = rows if matches is None else [rows[i] for i in matches]
             fields = paging.page_fields(total=len(page), limit=None, has_more=False,
                                         next_cursor=None)
+        from web.backend.api.files_archive import annotate_page
+
+        page = annotate_page(target, page)
         if shown:
             in_folder = snap.memo(("in-view", shown), lambda: sum(
                 1 for r in rows if in_view(shown, r["name"], r["is_dir"])))

@@ -49,11 +49,13 @@ from web.backend.api import device_moves as device_moves_api
 from web.backend.api import audiobooks as audiobooks_api
 from web.backend.api import documents as documents_api
 from web.backend.api import files as files_api
+from web.backend.api import files_archive as files_archive_api
 from web.backend.api import fonts as fonts_api
 from web.backend.api import friend_houses as friend_houses_api
 from web.backend.api import away as away_api
 from web.backend.api import offline_kit as offline_kit_api
 from web.backend.api import printers as printers_api
+from web.backend.api import guest_wifi as guest_wifi_api
 from web.backend.api import files_security
 from web.backend.api import greetings as greetings_api
 from web.backend.api import images as images_api
@@ -558,12 +560,14 @@ app.include_router(documents_api.router)
 app.include_router(collab_api.router)
 app.include_router(files_api.router)
 app.include_router(files_api.blocks_router)
+app.include_router(files_archive_api.router)
 # The editors' fonts: /api/fonts* and the /fonts/<family>/<file> files
 # (bundled under web/static/fonts, added ones under FONTS_DIR), before the
 # static mount so an added family is found too.
 app.include_router(fonts_api.router)
 # Printers, printing and scanning: proxies to the core's /v1/printers, /v1/print, /v1/scan.
 app.include_router(printers_api.router)
+app.include_router(guest_wifi_api.router)
 app.include_router(offline_kit_api.router)
 # Friend Houses: proxies to the core's /v1/admin/friend-houses (security tier at both hops).
 app.include_router(friend_houses_api.router)

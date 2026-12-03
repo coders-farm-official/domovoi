@@ -2542,6 +2542,7 @@ All of it on hardware you own. Locations, verified against the code:
 | **Postgres: chat** (`chat_threads`, `chat_messages`, V034–V039; `help_deliveries`, V035) | The home-server chats of the dashboard and the app: each thread's title, whether you or the chat model named it, whether it is archived, and every message (what was typed or, for a chat-mic turn, transcribed; the dictation of a letter taken by voice; the reply; the model; the device it came from; who the voice was recognized as). A reply that looked something up keeps the search words or page address, the sources shown under it and whether the internet was used, and the thread keeps whether "Allow in this chat" is on. A message that carried documents keeps a one-line summary of each (name, kind, pages, word count, notes); a reply answered from documents keeps the passages the model was given, with their text; a reply about a letter photo keeps the text read from the photo beside it. A long summary's per-part notes (`chat_doc_jobs`, V038) are kept only until the summary is finished, or while a stopped one waits to carry on. Drafts (`chat_drafts`, `chat_draft_versions`, V039) keep every version of a letter or other document the chat wrote: the text, the instruction that produced it, whether the model or a person wrote it, the model, the files saved from it, and the device (and person, when known) that made it. A voice photo search sent to a phone ("Do you want them on your phone?") leaves a `help_deliveries` row: the person, the chat and its title, no text (voice help wrote these too before 1.5.0; it no longer sends anything). **Kept until the thread is deleted** (any paired device can delete one): there is no age limit, and "Keep voice history" does not touch chat. Deleting a thread removes its messages, document jobs, drafts and delivery rows; copies in the pre-update database dumps and in a rolled-back database (the rows above) stay until those are replaced. |
 | **`~/.domovoi/chat_uploads/` on the server** | Pictures sent into a home-server chat, letter photos included (the upload and the smaller copy the vision model was sent; up to 20 MB each and 4 a message) and, under `documents/`, the documents attached to a chat or copied in by "Ask about this document" (PDF, Word, OpenDocument, Excel, CSV, text or markdown; up to 100 MB each and 4 a message): the original as `<token><ext>` and the text read from it as `<token>-parts.json`, under random names. They go with the thread they belong to; a document picked in the composer and never sent is cleared out after an hour. Readable by a paired device only. See [Documents in chat](#documents-in-chat). |
 | **Postgres: photos and videos** (V078 `media_items`, `media_frames`, `media_segments`, `media_summaries`, `media_faces`, `face_groups`, `face_denylist`, 1.5.0) | What Domovoi works out about the photos and videos in Pictures and Videos, once an admin turns it on: per file its path, size, a fingerprint, the date taken, a caption, tags, text found, a video's transcript with times and summary; with faces on, each face's box and 128-number embedding and the groups and names; with places on, a photo's GPS position and town. `face_denylist` holds anonymous patterns of people who asked to be forgotten and is kept when faces are turned off. See [Photos and videos](#photos-and-videos-understanding-the-library). |
+| **Postgres: the guest Wi-Fi card** (V099 `guest_wifi`, `guest_wifi_screens`, 1.6.0) and **`~/.domovoi/secret-box.key`** | The guest network's name, security and whether it is hidden; its password sealed with AES-256-GCM under the key in `secret-box.key` (0600), never as text. The screens an admin chose to show it on: a label, when it was chosen and last read the card, and the sha256 of that browser's key. Kept until an admin removes it. See [The guest Wi-Fi card](#the-guest-wi-fi-card-160). |
 | **`domovoi/.env` in the repo checkout** | Settings changed from the dashboard's Settings page, persisted as plain text — **including secrets** (e.g. `ACOUSTID_API_KEY`, which the dashboard writes and never reads back: Settings → Advanced shows an admin only whether one is set). Protect it like `~/.domovoi/plugins/`. No value written there may hold a newline or another control character (the configuration page refuses it, and the writer refuses it for every key): the core reads a quoted newline as part of the value, but a line-based reader would see a second setting, which a value could smuggle past the core. The update unit (root) reads it through the checkout's own reader, as the core does. |
 | **Postgres: guests** (V023 `guests_seen`, `guest_bans`, `room_queue_items.guest_*`, 2026-10-10) | `guests_seen`: one row per (self-asserted browser id, source address) that a GUEST (no household credential) changed the music from — the id, the address, the user agent, the room, the last action, first and last seen. Written by the core each time it lets a guest act; at most 10 rows per address (newest kept), and a row not seen for 30 days is deleted by the core's hourly `guests_seen_pruner` worker. `guest_bans`: the admin's bans (an id and/or an address, an optional note), kept until lifted. `room_queue_items.guest_device_id` / `guest_source`: which guest queued an entry, gone with the entry's provenance row. All three are read only by an admin (`GET /api/music/guests`, `/api/music/guest-bans`, the admin's queue read); a guest never sees them. No transcript, no recording. |
 | **Postgres: satellite health** (V022 `satellite_health`, `satellite_outages`, 2026-10-09) | One row per health sample a satellite sends (about one a minute: its memory, fds, CPU, temperature and throttle flags, uptime, mic frames/s, queue depths, link rate and SSID, NetworkManager state, whether its gateway and this core answered; a spare laptop or phone may add its battery level and charging state and whether its mic is blocked), pruned to 24 h per room; and the last 20 outage reports per room (what the satellite's previous process life wrote down before it died: its last sample, the failed connects it saw, the self-check actions it took, why it exited). Numbers and short strings — never a transcript, a recording or a person. Household data on the device-read tier (`GET /v1/admin/satellite/{room}/health`): a paired device learns the room's SSID, uptime, whether a turn or call is open right now, and whether anyone has been reconnecting it, nothing more. The `/v1/admin/snapshot` (device read since security review round 7) carries only when the latest sample and report arrived, never their content. Written only from a session whose `hello` matched the room's pairing token. |
@@ -4635,6 +4636,72 @@ sheets per job, 20 jobs an hour per device (counted per address, since a
 device's self-asserted id could change per job), 500 sheets a day for the
 household, 50 pages per scan, one scan at a time per scanner. Every voice
 print is confirmed first.
+
+## The guest Wi-Fi card (1.6.0)
+
+An admin sets the guest network's name, security and password in Settings
+→ Household → Guest Wi-Fi (`domovoi/guest_wifi.py`, V099). The house shows
+it as a card (the name and password in words, and a standard `WIFI:` QR
+code) and prints it.
+
+**The password at rest.** Sealed with AES-256-GCM before it reaches the
+database (`guest_wifi.password_sealed`), under a key kept in its own file,
+`~/.domovoi/secret-box.key` (32 random bytes, mode 0600, made on first use;
+`domovoi/secret_box.py`). A database dump, a rolled-back copy or a backup of
+Postgres alone doesn't hold it. Restoring a house onto a new server needs
+`~/.domovoi` too: without the key file the card says the password can't be
+read, and an admin types it again.
+
+**Never spoken, never logged.** Asked "what's the Wi-Fi password?", by
+voice or in a typed chat, Domovoi says it doesn't give it out and offers
+the card instead, with only what works there: "Should I print the guest
+Wi-Fi card, or show it on a screen?" (`domovoi/handlers/guest_wifi.py`). No
+log line, error or job title holds it (the print job is "Guest Wi-Fi
+card"). Printing puts it, as the page itself, in the job's work folder
+(`domovoi-print-*` in the temp directory, the request and the PDF) until
+the job ends, like any printed document.
+
+**Who sees the card.**
+
+| Where | When |
+|---|---|
+| A household browser or phone (the household token, or an admin) | On Home, folded behind "Show the card"; in Settings → Household → Guest Wi-Fi. `GET /api/guest-wifi` takes the token in its header only: never the dashboard cookie alone nor `?device_token=`. |
+| A shared screen or a guest's browser | Only where an admin pressed "Show on this screen" in that browser: it keeps a random key (`X-Guest-Wifi-Screen`); only the key's sha256 is stored (`guest_wifi_screens`), with the label and when it last read the card. "Stop showing" deletes the row. The open read is budgeted per address (30 a minute). |
+| A room's screen (a phone in room mode, a video satellite's kiosk) | For two minutes after someone in that room answered "show" to the offer: anyone in the room asked for it out loud, as they could ask for it to be printed. |
+| Guests, anyone else | Nothing. |
+
+Setting, changing and removing it, and choosing screens, are the admin's
+(`require_admin_mutation`); printing it is the household's
+(`require_device`), with printing's own limits.
+
+## Files: compress and extract (1.6.0)
+
+Files → ⋮ → **Compress to .zip** and **Extract here**
+(`web/backend/api/files_archive.py`). Both follow the Files write rules of an
+upload: the household device tier, the per-device block, the admin for a
+removable drive, an editable library.
+
+**Extracting is somebody else's file.** It goes through SafeZip
+(`domovoi/doc_extract/safe.py`), the same checks a document the chat reads
+gets, with the Files limits: at most 5,000 parts and 20 GB unpacked, no part
+that inflates 1,000 times its packed size past 1 MB, and every part read
+through a bounded stream, so a size the zip lies about is caught as it
+inflates. A part whose name climbs out of the folder (`..`, an absolute
+path, a drive letter) refuses the whole zip; links, devices and pipes are
+never created; secret-shaped names (`.ssh`, `.env`, keys) and names the
+server can't store are left out and listed. The unpacked size plus 512 MB
+must be free first. Everything is unpacked into a hidden folder beside the
+zip and moved into place only once every part checked out, so a refusal, a
+wrong password or a damaged part leaves nothing behind.
+
+**Passwords.** A password zip is written as WinZip AES-256 (AE-2; Windows,
+macOS and 7-Zip open it; `domovoi/zip_aes.py`, on `cryptography`), and
+ZipCrypto and WinZip AES zips are read. A password is used for that one
+request: never logged, stored or put in an answer. A locked zip's names and
+sizes can be read but its contents can't be checked until it is unpacked:
+the Files list marks it "locked, can't be checked", and the Extract dialog
+says so before asking for the password. An AES part's authentication code is
+checked as it is unpacked, so a changed or damaged part is refused.
 
 ## What leaves your network — and how to turn each thing off
 

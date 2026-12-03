@@ -1672,7 +1672,30 @@
       "more",
       "expires_in_ms",
       "items"
-    ]
+    ],
+    "guest_wifi_about": "1.6.0 adds `guest_wifi` after `media`: the guest Wi-Fi card for two minutes after \"show\" by voice in the room (domovoi/guest_wifi.py), null otherwise. `qr` is the QR code's rows, '#' dark, no quiet zone. A client from before 1.6.0 ignores it.",
+    "guest_wifi_keys": [
+      "ssid",
+      "password",
+      "security",
+      "security_label",
+      "qr_text",
+      "qr",
+      "expires_in_ms"
+    ],
+    "guest_wifi_sample": {
+      "ssid": "Guests",
+      "password": "hunter2hunter",
+      "security": "WPA2",
+      "security_label": "WPA2",
+      "qr_text": "WIFI:T:WPA;S:Guests;P:hunter2hunter;;",
+      "qr": [
+        "#######.",
+        "#.....#.",
+        "#######."
+      ],
+      "expires_in_ms": 120000
+    }
   },
   "rooms": {
     "about": [
