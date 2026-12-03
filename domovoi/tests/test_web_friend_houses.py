@@ -146,6 +146,11 @@ ROUTES: dict[str, tuple[str, str, dict | None]] = {
     "direct-friend": ("PUT", "/api/friend-houses/direct/friends/fr0123abcd", {"consent": True}),
     "direct-test": ("POST", "/api/friend-houses/direct/test", None),
     "direct-friend-test": ("POST", "/api/friend-houses/direct/friends/fr0123abcd/test", None),
+    # Future-proof connections (1.6.0, PQ-HYBRID 5.4, 3): admin only
+    "allow-classical": ("POST", "/api/friend-houses/friends/fr0123abcd/allow-classical", None),
+    "end-classical": ("DELETE", "/api/friend-houses/friends/fr0123abcd/allow-classical", None),
+    "protection-log": ("GET", "/api/friend-houses/friends/fr0123abcd/protection-log", None),
+    "new-pq-key": ("POST", "/api/friend-houses/protection/new-key", None),
 }
 _IDS = sorted(ROUTES)
 
@@ -181,6 +186,13 @@ DIRECT_ROUTES = {
     ("POST", "/api/friend-houses/direct/test"),
     ("POST", "/api/friend-houses/direct/friends/{friend_id}/test"),
 }
+#: Future-proof connections (1.6.0): the 7-day allowance, its log, a new key.
+PROTECTION_ROUTES = {
+    ("POST", "/api/friend-houses/friends/{friend_id}/allow-classical"),
+    ("DELETE", "/api/friend-houses/friends/{friend_id}/allow-classical"),
+    ("GET", "/api/friend-houses/friends/{friend_id}/protection-log"),
+    ("POST", "/api/friend-houses/protection/new-key"),
+}
 # What stays admin, named so a move is a decision, not a slip.
 ADMIN_ROUTES = {
     ("DELETE", "/api/friend-houses/notice"), ("PUT", "/api/friend-houses/settings"),
@@ -198,6 +210,7 @@ ADMIN_ROUTES = {
     ("DELETE", "/api/friend-houses/blocked/{house}"),
     *FRIEND_APPS_ROUTES,
     *DIRECT_ROUTES,
+    *PROTECTION_ROUTES,
 }
 
 

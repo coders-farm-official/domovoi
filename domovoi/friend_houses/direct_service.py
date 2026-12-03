@@ -742,7 +742,7 @@ class _Live:
     # PQ-HYBRID.md 4: this attempt's two pq_halfs (the initiator's is the one
     # in OFFER) and whether BOTH travelled over DFH2 sessions. In memory only,
     # never stored or logged; dropped with the attempt. Filled by the DFH2
-    # side of OFFER/ANSWER (not yet: until then every attempt is classical).
+    # side of OFFER/ANSWER (_on_frame, _respond, friend_test; pq_settle).
     pq_half_initiator: bytes | None = field(default=None, repr=False)
     pq_half_responder: bytes | None = field(default=None, repr=False)
     pq_halves_over_dfh2: bool = False
