@@ -1,0 +1,13 @@
+-- V094 — drop the "Mm-hmm?" wake greeting from every house (1.6.0,
+-- issue #105).
+--
+-- The house voice can't say it: Piper garbles "Mm-hmm?" into a noise that
+-- doesn't sound like an answer. V001 seeded it as a default greeting. The
+-- owner's decision (2026-11-30): remove it from EVERY house, existing ones
+-- included, silently, even where someone kept it or switched it back on.
+--
+-- A greeting row has no references (the satellites read the enabled list
+-- each time), so a plain delete is safe. Houses that never had the row are
+-- unaffected. The other V001 defaults were checked for sounds the voice
+-- can't say; none needed removing.
+DELETE FROM client_greetings WHERE text = 'Mm-hmm?';
