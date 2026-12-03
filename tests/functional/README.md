@@ -191,6 +191,45 @@ python at.py stop
 FT_LANE=mobile python ft.py down
 ```
 
+## inventory.py and board_sync.py: keeping a test board exhaustive
+
+A test board has one card per thing to test. These two tools say what the
+board is missing and what it still tests that the code no longer has.
+Neither one talks to a board or the network: the session dumps the board,
+runs them, and applies the actions it gets back.
+
+1. `python inventory.py -o inventory.json` lists every testable surface of
+   the checkout, each with a stable key, its board and its `file:line`:
+   pages and their tabs (`page:#music/queue`, board `web`), Settings
+   sections (`setting:rooms`, `web`), dashboard and core HTTP routes with
+   their auth tier (`api:GET /api/rooms`, `api:core:POST /v1/...`, board
+   `api`), websockets (`ws:...`, `api`), voice intents
+   (`intent:timer.create`, `voice`), plugin pages, handlers, settings and
+   home cards (`plugin:<slug>:...`, `plugin`), and the phone apps' screens
+   (`app:android:<route>`, `app:ios:<route>`, boards `android` / `ios`).
+   `--plugin-dir DIR` (repeatable) adds plugins kept outside the repo;
+   `--kinds` limits it. Routes come from the two FastAPI apps, built in a
+   child process with a throwaway home and dead database and Ollama
+   addresses; `--static-routes` reads the route decorators instead. A
+   source that moved is a warning on stderr, not a failure.
+2. Dump the board to `board.json`:
+   `{"cards": [{"id", "name", "desc", "list", "closed"}], "lists": [{"id", "name"}]}`.
+3. `python board_sync.py --inventory inventory.json --board board.json --board-name web -o actions.json`.
+4. Apply `actions.json`:
+   - `add`: a drafted card per uncovered key (`PAGE-`, `SETG-`, `API-`,
+     `WS-`, `INT-`, `PLG-`, `AND-`, `IOS-` numbers continue the board's),
+     with its list. `TODO(session):` marks what the session fills in from
+     the code.
+   - `obsolete`: prepend the given `Pile: OBSOLETE ...` line. Never delete.
+   - `reword`: the card's quoted title, search words or auth tier no
+     longer match the code; rewrite it.
+   - `suggest_covers`: keys a hand card seems to test. Low confidence:
+     check before adding a Covers line.
+   - `summary.card`: post it as the run's "Sync <date> @ <sha>" card.
+
+A card covers the keys on its `**Covers:**` line (comma or `·`
+separated). A card without one is a hand card and is never obsoleted.
+
 ## _safety.py
 
 `check_port`, `check_url`, `check_text` and `check_env` raise
