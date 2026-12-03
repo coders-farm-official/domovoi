@@ -229,6 +229,35 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   days on this phone, and goes when the phone stops being someone's. The
   cat on it moves now and then, never in a loop, and is still under Reduce
   Motion.
+- **Someone waiting for an admin** (1.5.1, `ClaimWaiting.swift`). A
+  "Someone new" ask waits days (up to 7), and the asker's line has no
+  deadline; it is read every 3 s for 2 minutes, then every 30 s, then every
+  60 s after 30 minutes, and at once on `claim_request_answered`. After every
+  registration the phone reads its own open ask back (`GET
+  /api/devices/{id}/claim-requests`, with its device key) and reads it at
+  once, which collects a yes that came while the app was closed. `GET
+  /api/claim-requests/waiting` (a count and a time, never who) is read after
+  registering, on every `claim_request`, on coming back to the app and once
+  a minute while someone waits. With no admin signed in here, the notices
+  above every screen say "Someone is waiting for an admin to say yes. Sign
+  in as admin to see who." with "sign in" (Face ID for today's grant, else
+  Settings for the password) and "Dismiss" (hidden until a newer ask). An
+  **admin phone** (signed in as admin, today's grant kept, or signed in at
+  that house since without signing out: the mark outlives the hour, and goes
+  with a sign-out, a change of owner, room mode, a new pin or forgetting the
+  server; never a shared screen or a room) gets
+  one notification per newest ask, "Someone is waiting for an admin to say
+  yes.", remembered per server across launches and taken back when nobody
+  waits (with notifications off nothing is recorded, so it posts once they
+  are on); its tap opens the admin sign-in, then the approvals: an admin
+  signed in here sees every waiting ask (`GET /api/admin/claim-requests`)
+  and answers it as the admin. Only while the app runs, as every
+  notification here: there is no background check. Settings says under its
+  title whose phone this is, as the dashboard's sidebar does: the person's
+  name over "admin", "admin (view only)" (kept today, not open) or "not
+  signed in as admin · sign in"; "Shared screen";
+  or, for a phone that is nobody's, "Not signed in" / "Admin" and "who’s
+  using this?" (Home's card again, its "Not now" cleared).
 - **Caches keyed by who asks are cleared at once** (``PersonScope``): the
   chat lists, the open conversation and away chat's state when the asking
   device moves (server, pinned key, household token, device id or key,

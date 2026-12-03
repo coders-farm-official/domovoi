@@ -1076,7 +1076,7 @@ public final class AppContainer: Sendable {
     /// (`MainActivity.kt:151`), and the map asks for it by name: "a deep
     /// link should not be able to name an arbitrary screen". The route names
     /// are the Kotlin's — `"home"`, `CONTAINERS_ROUTE`, `CHAT_ROUTE`.
-    public static let routesFromOutside: Set<String> = ["home", "containers", "chat", "friend-houses"]
+    public static let routesFromOutside: Set<String> = ["home", "containers", "chat", "friend-houses", "claim-approvals"]
 
     /// Ask for a route from outside the UI — a notification tap, a deep link.
     /// Returns whether it was accepted; a name not in

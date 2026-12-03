@@ -89,6 +89,11 @@ final class HouseholdRoot {
         model.phoneChats = AssistantConversationStore()
         // "Who's using this phone?"'s "Not now", kept on this phone.
         model.whoSnoozePlace = UserDefaultsSavedState(key: WhoSnoozeBook.key)
+        // 1.5.1: the admin phone's "Someone is waiting…" notified once per
+        // ask (kept across launches), the line's "Dismiss", and whether this
+        // phone signed in as admin and hasn't signed out, per server.
+        model.claimWaitingPlace = UserDefaultsSavedState(key: ClaimWaitingBook.key)
+        model.claimNotifications = AlertsSystemNotificationCentre()
         // **Subscribed before the socket is opened**, in this order and not
         // in a view's `.task`, which runs later: a connect that landed in
         // between would be a connect whose capability refresh and device
@@ -162,6 +167,8 @@ final class HouseholdRoot {
         // Friend Houses stops and takes back its notifications: at the
         // `read` level they carry another house's words.
         model.pauseFriendHousesForRoomMode()
+        // A room is no admin phone: its mark and "Someone is waiting…" go.
+        model.claimsQuietForRoomMode()
         container.socket.stop()
         if model.playerIsBuilt, let player = model.player, player.target.roomID == nil {
             player.stop()
