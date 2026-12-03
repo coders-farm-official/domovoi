@@ -29,6 +29,13 @@
 #            (domovoi/fh_direct/): its lockfile checked (permissive licences,
 #            no DHT or relay packages), its Node tests, and its image built
 #            from the core's own context and run (domovoi/Dockerfile.fh-direct).
+#   native-tor  native/ (or the shared vectors, or a workflow) changed:
+#            the phones' Rust library (native/domovoi-tor): cargo test
+#            (ML-KEM-768 known answers, the hybrid combiner, the Tor
+#            pipe's races), libcrux's `kyber` feature proven off, and a
+#            cargo check for Android (the JNI code compiles only there).
+#            The apps still ship the published binaries; this job builds
+#            nothing that ships.
 #   harness  scripts/linux/ changed: the bash harnesses in their pinned
 #            Linux containers (scripts/dev/run-linux-harness.sh all).
 #   android  the app or a file its build reads changed: unit tests and a
@@ -111,6 +118,8 @@ jobs:
       ios: ${{ steps.filter.outputs.ios }}
       # For the mac job: mac/ or a workflow changed.
       mac: ${{ steps.filter.outputs.mac }}
+      # For the native-tor job: native/, the shared vectors or a workflow changed.
+      native: ${{ steps.filter.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,7 +132,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { for k in code harness android android_apk windows ios mac; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
+          all() { for k in code harness android android_apk windows ios mac native; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) all "no previous commit to compare with"; exit 0 ;; esac
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
@@ -155,6 +164,7 @@ jobs:
             echo "windows=$(has '^(windows/|domovoi/lan_name/|\.github/workflows/)')"
             echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
+            echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
@@ -575,6 +585,48 @@ jobs:
           docker run --rm --network none --memory 1g --memory-swap 1g \
             -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
             --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js
+
+  native-tor:
+    name: phones' Rust library (cargo test)
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native/domovoi-tor
+    env:
+      # native/domovoi-tor/README.md, "Pins".
+      RUST_VERSION: "1.100.1"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned Rust (rustup is on the runner)
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          rustup override set "$RUST_VERSION"
+          rustc --version && cargo --version
+      - name: cargo test (Cargo.lock as committed)
+        run: cargo test --locked
+      # PQ-HYBRID.md 6.2: FIPS 203 ML-KEM only, never round-3 Kyber, whatever
+      # another crate in the tree asks for (features unify across the graph).
+      - name: libcrux-ml-kem is the pinned one, with kyber off, on every target
+        run: |
+          tree=$(cargo tree --locked --target all -e features -i libcrux-ml-kem)
+          echo "$tree"
+          echo "$tree" | grep -q '^libcrux-ml-kem v0\.0\.12' || { echo "::error::libcrux-ml-kem isn't 0.0.12"; exit 1; }
+          if echo "$tree" | grep -q 'feature "kyber"'; then echo "::error::libcrux-ml-kem's kyber feature is on"; exit 1; fi
+      - name: The Android build type-checks (its JNI code compiles only for Android)
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          [ -n "$ndk" ] && [ -d "$ndk" ] || { echo "::error::no Android NDK on the runner"; exit 1; }
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo check --locked --lib --target aarch64-linux-android
 
   harness:
     name: bash harnesses
@@ -1079,7 +1131,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, native-tor, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

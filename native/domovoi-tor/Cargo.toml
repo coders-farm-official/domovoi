@@ -33,9 +33,35 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util"
 # setsockopt(SO_NOSIGPIPE) and send(MSG_NOSIGNAL) on the socket pair
 # (src/lib.rs, "The socket pair, and SIGPIPE"). Already in the tree (tokio's).
 libc = "0.2"
+# Away chat's hybrid handshake (DAC2, design note PQ-HYBRID.md 6.2): FIPS 203
+# ML-KEM-768 from Cryspen's libcrux (Apache-2.0), pinned exactly. Only the
+# mlkem768 feature: never `kyber` (round-3 Kyber, not FIPS 203; src/pq_tests.rs's
+# tests and CI's `cargo tree` check fail if it is ever enabled), and not
+# `std`/`rand`, which would only pull in the `rand` crate (the key-generation
+# seed comes from getrandom below).
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem768"] }
+# The hybrid combiner (HKDF-SHA256) and wiping the ML-KEM private key. All
+# three are already in the tree (Arti's), at these versions.
+hkdf = "=0.13.0"
+sha2 = "=0.11.2"
+zeroize = "1.9"
+getrandom = "=0.3.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "=0.21.1", default-features = false }
+
+[dev-dependencies]
+# Reads the ML-KEM and combiner vectors (testdata/, and the shared
+# domovoi/tests/vectors/pq_hybrid.json). Already in the tree (Arti's).
+serde_json = "1"
+
+# ML-KEM is slow unoptimised and the tests run it often: optimise it there too.
+[profile.dev.package.libcrux-ml-kem]
+opt-level = 3
+[profile.dev.package.libcrux-sha3]
+opt-level = 3
+[profile.dev.package.libcrux-intrinsics]
+opt-level = 3
 
 [profile.release]
 opt-level = "z"
