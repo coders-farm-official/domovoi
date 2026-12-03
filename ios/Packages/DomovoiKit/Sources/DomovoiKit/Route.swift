@@ -21,6 +21,11 @@ public enum Route: String, CaseIterable, Sendable {
     case podcasts = "Podcasts"
     case audiobooks = "Audiobooks"
     case videos = "Videos"
+    /// The household's photos and videos (1.6.0, the web's `#photos` and
+    /// `#faces`, Android 1ff2f0d7 `Route.Photos`): the timeline, albums (the
+    /// folders in Pictures) and, while faces are on and not on a shared
+    /// screen, the people in them (`Domovoi/Photos/`). Core, so ungated.
+    case photos = "Photos"
     case images = "Images"
     case news = "News"
     /// Not on the sidebar or Home's grid since the nav regroup: navigating
@@ -90,6 +95,8 @@ public enum Route: String, CaseIterable, Sendable {
         case .podcasts: return "mic.fill"
         case .audiobooks: return "book.fill"
         case .videos: return "film.fill"
+        // Android's `PhotoLibrary`.
+        case .photos: return "photo.on.rectangle"
         case .images: return "wand.and.stars"
         case .news: return "newspaper.fill"
         case .people: return "person.2.fill"
@@ -137,13 +144,13 @@ public let sharedScreenHidden: Set<Route> = [.people, .chat, .files, .news]
 
 /// The web sidebar's "workspace" section, in its default order: Chat, then
 /// Media's members (the radio plugin's Stations and the image plugin's Images
-/// after the core four), then Tools' (`Routes.kt:160`, the nav regroup). This
+/// after the core five), then Tools' (`Routes.kt:160`, the nav regroup). This
 /// order is each route's sort position in ``navTree(_:override:defaults:pluginGroups:)``.
 /// Home, Settings and the manual are deliberately out of it, and so is People:
 /// it is a Settings section.
 public let workspaceRoutes: [Route] = [
     .chat,
-    .music, .podcasts, .audiobooks, .videos, .stations, .images,
+    .music, .podcasts, .audiobooks, .videos, .photos, .stations, .images,
     .news, .calendar, .lists, .friendHouses, .files,
 ]
 

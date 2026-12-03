@@ -1,0 +1,562 @@
+import Foundation
+import Observation
+
+// ---------------------------------------------------------------------------
+// Photos' inner pages (1.6.0, Android 1ff2f0d7): an album
+// (`PhotoAlbums.kt`), the people overview, a person and a group
+// (`PhotoFaces.kt`), and one photo's details (`PhotoDetails.kt`).
+// ---------------------------------------------------------------------------
+
+// MARK: - Albums: the folders in Pictures
+
+/// One album: a folder in the Pictures library, as Files lists it
+/// (`GET /api/files/browse`, newest first, a page at a time). The dashboard
+/// has no albums of its own; a folder is how a house already groups its
+/// pictures (a trip, a year, phone backups). Its folders first, then its
+/// photos and videos.
+@MainActor
+@Observable
+public final class PhotoAlbumModel {
+    public let path: String
+    public let entries: Pager<AlbumEntry, String>
+
+    /// Files' own push: a file moved, came or went.
+    public static let events: Set<String> = ["files.changed"]
+
+    public init(path: String, deviceID: String?, in container: AppContainer) {
+        self.path = path
+        let client = container.client
+        let base = PhotosRules.albumPath(path, deviceID: deviceID)
+        entries = Pager(in: container, eventTypes: Self.events, pageSize: PhotosConfig.pageSize, keyOf: { $0.rel }) { request in
+            let body = try await client.raw(method: "GET", path: Paging.path(base, request))
+            return try DomovoiClient.decode(body, as: Page<AlbumEntry>.self)
+        }
+    }
+
+    public var shown: [AlbumEntry] { entries.state.items.filter(\.inAlbum) }
+    public var folders: [AlbumEntry] { shown.filter(\.isDir) }
+    public var files: [PhotoItem] { shown.filter { !$0.isDir }.map { $0.item(libraryID: PhotosConfig.picturesLibrary) } }
+
+    public var title: String { PhotosRules.albumTitle(path) }
+
+    public var empty: (title: String, line: String)? {
+        let s = entries.state
+        guard s.loaded, shown.isEmpty, !s.hasMore, s.error == nil else { return nil }
+        return (path.isEmpty ? "no albums yet" : "nothing in this album",
+                "Folders in the Pictures library are albums here. Files moves pictures into them.")
+    }
+
+    public func start() {
+        entries.resume()
+        if !entries.state.loaded { entries.reset() }
+    }
+
+    public func stop() { entries.stop() }
+    public func received(_ event: StateEvent) { entries.received(event) }
+}
+
+// MARK: - faces: one call, said and refused in the server's words
+
+/// Who a faces change goes as.
+public enum PhotoFacesAs: Sendable {
+    /// This phone, as any household device.
+    case phone
+    /// An admin: with the admin session, only to its server.
+    case admin
+    /// The person's own phone: with its claim key.
+    case owner(deviceID: String, claimKey: String?)
+}
+
+/// One faces change (`facesCall`): its answer, or why not ("not done: …").
+public struct PhotoFacesCaller: Sendable {
+    let client: DomovoiClient
+    let admin: AdminSession
+    let server: @Sendable () -> String
+
+    public init(container: AppContainer) {
+        client = container.client
+        admin = container.admin
+        let store = container.store
+        server = { store.serverURL }
+    }
+
+    public func post(_ path: String, body: Data?, as who: PhotoFacesAs) async -> Result<Data, PhotoFacesRefusal> {
+        let client = client
+        let sent = body ?? DomovoiClient.emptyObject
+        do {
+            switch who {
+            case .admin:
+                return .success(try await admin.act { h, srv in
+                    try await client.raw(method: "POST", path: path, body: sent, headers: h, onlyTo: srv)
+                })
+            case .owner(let deviceID, let key):
+                let srv = server()
+                return .success(try await client.raw(
+                    method: "POST", path: path, body: sent,
+                    headers: claimHeaders(deviceID: deviceID, claimKey: key), onlyTo: srv
+                ))
+            case .phone:
+                return .success(try await client.raw(method: "POST", path: path, body: sent, onlyTo: server()))
+            }
+        } catch {
+            return .failure(PhotoFacesRefusal(said: "not done: " + Self.why(error)))
+        }
+    }
+
+    static func why(_ error: any Error) -> String {
+        if let e = error as? DomovoiError {
+            if let detail = PhotosRules.refusalDetail(e.failure?.body) { return detail }
+            return failureText("change it", e)
+        }
+        if let why = (error as? AdminSession.AdminUnavailable)?.reason { return why }
+        if error is AdminSession.NotSignedIn { return adminOnly }
+        return "change it failed"
+    }
+}
+
+public struct PhotoFacesRefusal: Error, Sendable, Equatable {
+    public let said: String
+}
+
+// MARK: - People: named people and unnamed groups
+
+/// The People tab's first page (`FacesOverview`): named people, unnamed
+/// groups, "show more" for the small ones.
+@MainActor
+@Observable
+public final class PhotoPeopleModel {
+    public private(set) var more = false
+    public private(set) var overview: ApiRead<FacesOverview>
+    private let container: AppContainer
+
+    public init(in container: AppContainer) {
+        self.container = container
+        overview = Self.read(more: false, in: container)
+    }
+
+    private static func read(more: Bool, in container: AppContainer) -> ApiRead<FacesOverview> {
+        let client = container.client
+        return ApiRead(in: container, eventTypes: PhotosConfig.understandingEvents) {
+            try await client.get(PhotosRules.peoplePath(more: more), as: FacesOverview.self)
+        }
+    }
+
+    public func toggleMore() {
+        more.toggle()
+        overview.stop()
+        overview = Self.read(more: more, in: container)
+        overview.refresh()
+    }
+
+    public var moreLine: String {
+        more ? "Every group, the small ones too."
+            : "Groups of fewer than \(overview.data?.shownMinFaces ?? 3) faces are folded away: mostly people in the background."
+    }
+
+    public var noGroupsLine: String { more ? "no unnamed groups" : "no unnamed groups yet" }
+
+    /// "getting the face models ready…" while they aren't here.
+    public static func modelsLine(_ status: FacesStatus?) -> String? {
+        guard let status, !status.modelsReady else { return nil }
+        if let e = status.fetchError { return "the face models aren’t here yet: \(e)" }
+        return "getting the face models ready…"
+    }
+
+    public func start() { overview.refresh() }
+    public func stop() { overview.stop() }
+    public func received(_ event: StateEvent) { overview.received(event) }
+}
+
+/// A person's or group's best face (the server lists confirmed first, then
+/// by quality): one read per card, held while it is on screen.
+@MainActor
+@Observable
+public final class PhotoGroupFaceModel {
+    public let read: ApiRead<FaceRow?>
+
+    public init(groupID: Int64?, in container: AppContainer) {
+        let client = container.client
+        read = ApiRead(in: container) {
+            guard let groupID else { return nil }
+            return try await client.get(PhotosRules.groupPath(groupID, limit: 1), as: FaceGroup.self).faces.first
+        }
+    }
+}
+
+// MARK: - a person
+
+/// A named person (`FacesPerson`): their photos and videos, the faces to
+/// check ("yes, Sam" / "not this person"), and "Forget my face" for an admin
+/// or the person's own phone.
+@MainActor
+@Observable
+public final class PhotoPersonModel {
+    public let personID: Int64
+    public let overview: ApiRead<FacesOverview>
+    public private(set) var group: ApiRead<FaceGroup?>
+    public let items: Pager<PersonItem, Int64>
+    public private(set) var busy = false
+    public private(set) var said: String?
+    /// The person is gone (forgotten): the page closes.
+    public private(set) var gone = false
+
+    private let container: AppContainer
+    private let caller: PhotoFacesCaller
+    private var groupFor: Int64?
+
+    public init(personID: Int64, in container: AppContainer) {
+        self.personID = personID
+        self.container = container
+        caller = PhotoFacesCaller(container: container)
+        let client = container.client
+        overview = ApiRead(in: container) {
+            try await client.get(PhotosRules.peoplePath(more: true), as: FacesOverview.self)
+        }
+        group = ApiRead(in: container) { nil }
+        items = Pager(in: container, pageSize: PhotosConfig.pageSize, keyOf: { $0.itemID }) { request in
+            let body = try await client.raw(method: "GET", path: Paging.path(PhotosRules.personItemsPath(personID), request))
+            return try DomovoiClient.decode(body, as: Page<PersonItem>.self)
+        }
+        overview.onValue = { [weak self] in self?.overviewLanded() }
+    }
+
+    public var person: FacePerson? { overview.data?.people.first { $0.id == personID } }
+
+    public var toCheck: [FaceRow] { (group.data ?? nil)?.faces.filter(\.suggested) ?? [] }
+
+    public var headLine: String? {
+        person.map { "\(PhotosRules.faces($0.faces)) · \(PhotosRules.count($0.confirmed)) confirmed" }
+    }
+
+    private func overviewLanded() {
+        let gid = person?.groupID
+        guard gid != groupFor || group.data == nil else {
+            group.refresh()
+            return
+        }
+        groupFor = gid
+        group.stop()
+        let client = container.client
+        group = ApiRead(in: container) {
+            guard let gid else { return nil }
+            return try await client.get(PhotosRules.groupPath(gid), as: FaceGroup.self)
+        }
+        group.refresh()
+    }
+
+    public func start() {
+        overview.refresh()
+        items.resume()
+        if !items.state.loaded { items.reset() }
+    }
+
+    public func stop() {
+        overview.stop()
+        group.stop()
+        items.stop()
+    }
+
+    public func takeSaid() -> String? { defer { said = nil }; return said }
+
+    private func act(_ path: String, body: Data?, as who: PhotoFacesAs, done: String, after: @escaping @MainActor () -> Void) {
+        guard !busy else { return }
+        busy = true
+        let caller = caller
+        Task { @MainActor [weak self] in
+            let out = await caller.post(path, body: body, as: who)
+            guard let self else { return }
+            self.busy = false
+            switch out {
+            case .success:
+                self.said = done
+                after()
+            case .failure(let f):
+                self.said = f.said
+            }
+        }
+    }
+
+    private func refreshAll() {
+        overview.refresh()
+        items.reload()
+    }
+
+    /// "yes, Sam".
+    public func confirm(_ face: FaceRow, name: String) {
+        let body = try? JSONSerialization.data(withJSONObject: ["person_id": personID])
+        act("/api/faces/face/\(face.faceID)/confirm", body: body, as: .phone, done: "confirmed: \(name)") { [weak self] in
+            self?.refreshAll()
+        }
+    }
+
+    /// "not this person".
+    public func notThisPerson(_ face: FaceRow) {
+        act("/api/faces/face/\(face.faceID)/not-this-person", body: nil, as: .phone, done: "taken off") { [weak self] in
+            self?.refreshAll()
+        }
+    }
+
+    /// "Forget my face", after the confirmation.
+    public func forget(as who: PhotoFacesAs) {
+        act("/api/faces/people/\(personID)/forget", body: nil, as: who, done: "face forgotten") { [weak self] in
+            self?.gone = true
+        }
+    }
+}
+
+// MARK: - an unnamed group
+
+/// An unnamed group (`FacesGroup`): add a name (someone the house knows, or a
+/// new name), hide it, or take a face out ("not the same person"). A group
+/// that has a person now opens their page.
+@MainActor
+@Observable
+public final class PhotoGroupModel {
+    public let groupID: Int64
+    public let group: ApiRead<FaceGroup>
+    public let people: ApiRead<[HouseholdPerson]>
+    public private(set) var busy = false
+    public private(set) var said: String?
+    /// Named: whose page opens now.
+    public private(set) var namedAs: Int64?
+    /// Named with no person in the answer, or hidden: the page closes.
+    public private(set) var gone = false
+
+    private let caller: PhotoFacesCaller
+
+    public init(groupID: Int64, in container: AppContainer) {
+        self.groupID = groupID
+        caller = PhotoFacesCaller(container: container)
+        let client = container.client
+        group = ApiRead(in: container) {
+            try await client.get(PhotosRules.groupPath(groupID), as: FaceGroup.self)
+        }
+        people = ApiRead(in: container) {
+            (try? await client.get(PhotosRules.people, as: [Lenient<HouseholdPerson>].self))?.compactMap(\.value) ?? []
+        }
+    }
+
+    /// The people the house already knows, matching what is typed (the
+    /// dashboard's datalist).
+    public func known(_ typed: String) -> [HouseholdPerson] {
+        let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Array((people.data ?? []).filter { t.isEmpty || $0.name.localizedCaseInsensitiveContains(t) }.prefix(8))
+    }
+
+    public func start() {
+        group.refresh()
+        people.refresh()
+    }
+
+    public func stop() {
+        group.stop()
+        people.stop()
+    }
+
+    public func takeSaid() -> String? { defer { said = nil }; return said }
+
+    private func act(_ path: String, body: Data?, done: String, after: @escaping @MainActor (Data) -> Void) {
+        guard !busy else { return }
+        busy = true
+        let caller = caller
+        Task { @MainActor [weak self] in
+            let out = await caller.post(path, body: body, as: .phone)
+            guard let self else { return }
+            self.busy = false
+            switch out {
+            case .success(let data):
+                self.said = done
+                after(data)
+            case .failure(let f):
+                self.said = f.said
+            }
+        }
+    }
+
+    public func name(_ typed: String) {
+        guard let body = PhotosRules.nameBody(typed, people: people.data ?? []) else { return }
+        act("/api/faces/groups/\(groupID)/name", body: body, done: "named") { [weak self] data in
+            let person = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["person_id"] as? NSNumber
+            if let person { self?.namedAs = person.int64Value } else { self?.gone = true }
+        }
+    }
+
+    public func hide() {
+        let body = try? JSONSerialization.data(withJSONObject: ["hidden": true])
+        act("/api/faces/groups/\(groupID)/hide", body: body, done: "hidden") { [weak self] _ in self?.gone = true }
+    }
+
+    /// "not the same person": the face into a group of its own.
+    public func split(_ face: FaceRow) {
+        let body = try? JSONSerialization.data(withJSONObject: ["face_ids": [face.faceID]])
+        act("/api/faces/split", body: body, done: "taken out of this group") { [weak self] _ in self?.group.refresh() }
+    }
+}
+
+// MARK: - one photo's details
+
+/// The full details of one photo or video (`PhotosDetails`): read from the
+/// details route; until it answers (or when it can't), what the list already
+/// knows. A video's frames and what is said page with "show more".
+@MainActor
+@Observable
+public final class PhotoDetailsModel {
+    public let item: PhotoItem
+    /// The details, or nil: an album's file the catalogue hasn't got (404
+    /// "not catalogued yet").
+    public let read: ApiRead<MediaDetails?>
+    public private(set) var extraFrames: [DetailsFrame] = []
+    public private(set) var extraLines: [DetailsLine] = []
+    public private(set) var framesPage: DetailsPage?
+    public private(set) var linesPage: DetailsPage?
+    public private(set) var busy = false
+
+    private let base: String
+    private let client: DomovoiClient
+    private let admin: AdminSession
+
+    public init(item: PhotoItem, in container: AppContainer) {
+        self.item = item
+        let client = container.client
+        self.client = client
+        admin = container.admin
+        let base = PhotosRules.detailsPath(item)
+        self.base = base
+        let byFile = item.id == nil
+        read = ApiRead(in: container) {
+            do throws(DomovoiError) {
+                return try await client.get(base, as: MediaDetails.self)
+            } catch let trouble {
+                if byFile, trouble.failure?.status == 404 { return nil }
+                throw trouble
+            }
+        }
+    }
+
+    public var details: MediaDetails? { read.data ?? nil }
+
+    /// An album's file the catalogue hasn't got (404 "not catalogued yet").
+    public var notCatalogued: Bool {
+        if case .some(.none) = read.data { return true }
+        return false
+    }
+
+    public var frames: [DetailsFrame] { (details?.frames ?? []) + extraFrames }
+    public var lines: [DetailsLine] { (details?.transcript ?? []) + extraLines }
+    public var framesMore: Bool { (framesPage ?? details?.framesPage)?.more == true }
+    public var linesMore: Bool { (linesPage ?? details?.transcriptPage)?.more == true }
+
+    /// Whether the house has looked at it, or has anything to say about it.
+    public var analysed: Bool {
+        guard let d = details else { return false }
+        let anything = d.mightShow != nil || !d.tags.isEmpty || d.text != nil || !frames.isEmpty
+            || !lines.isEmpty || d.summaryText != nil || d.suggestedTitle != nil
+        return d.state == "done" || anything
+    }
+
+    /// The note when there is nothing worked out yet, as the dashboard says it.
+    public var note: (title: String, line: String)? {
+        guard let d = details else { return nil }
+        if !d.understandingOn {
+            return ("Understanding is off", "Domovoi looks at photos and videos only while it is on.")
+        }
+        if !analysed && (d.state == "failed" || d.state == "skipped") {
+            return (d.state == "failed" ? "Couldn’t be analysed" : "Skipped", "Domovoi tries again if the file changes.")
+        }
+        if !analysed { return ("Not analysed yet", "Domovoi looks at photos and videos at night and when the house is quiet.") }
+        return nil
+    }
+
+    public static func notLookedAt(video: Bool) -> (title: String, line: String) {
+        ("Not looked at yet",
+         "Domovoi hasn’t looked at this \(video ? "video" : "photo") yet. With Understand photos "
+            + "and videos on, it finds new ones within the hour and looks at them at night and when the house is quiet.")
+    }
+
+    /// The facts, label and value, in the dashboard's order.
+    public var facts: [(label: String, value: String)] {
+        guard let d = details else { return [] }
+        var out: [(String, String)] = []
+        let library = d.library ?? ""
+        let folder = (d.folder?.isEmpty == false) ? "\(library) › \(d.folder!)" : library
+        out.append(("File", d.name ?? ""))
+        out.append(("Folder", folder))
+        out.append(("Size", fmtBytes(d.sizeBytes)))
+        if item.video, let len = d.durationS { out.append(("Length", fmtDur(len))) }
+        if let taken = d.takenAt {
+            out.append((d.dateFrom == "photo" ? "Taken" : "Date",
+                        PhotosRules.whenLabel(taken) + (d.dateFrom == "file" ? " (the file’s date)" : "")))
+        }
+        if d.placesShown, let place = d.place, !place.isEmpty { out.append(("Place", place)) }
+        out.append(("State", PhotosRules.stateWords(d.state)
+            + (d.state == "running" && d.stage != nil ? " (\(d.stage!))" : "")
+            + (d.errorCode.map { " · \($0)" } ?? "")))
+        if let at = d.analysedAt { out.append(("Analysed", PhotosRules.whenLabel(at))) }
+        if let model = d.visionModel { out.append(("Vision model", model)) }
+        return out
+    }
+
+    /// The people in it, shown while faces are shown, once looked at (or
+    /// when it has faces anyway).
+    public var showsPeople: Bool {
+        guard let d = details, d.facesShown, let faces = d.faces else { return false }
+        return analysed || !faces.isEmpty
+    }
+
+    /// The "a computer's guess" line, under anything a model wrote.
+    public var showsGuessLine: Bool {
+        guard let d = details else { return false }
+        return d.mightShow != nil || frames.contains { $0.mightShow != nil } || d.summaryText != nil
+    }
+
+    public func start() { read.refresh() }
+    public func stop() { read.stop() }
+
+    /// Delete it: the Files delete, with the Files rule (admin on the server,
+    /// through ``AdminSession/act(_:)``, so a tap after the hour asks for
+    /// Face ID). Offered only while this phone holds admin and never on a
+    /// shared screen, asked first in the dashboard's words.
+    public func delete() async -> (ok: Bool, said: String) {
+        let api = AdminDeletesApi(client: client)
+        let library = item.libraryID
+        let path = item.path
+        do {
+            let r = try await admin.act { h, srv in
+                try await api.deleteFiles(libraryID: library, paths: [path], recursive: false, headers: h, onlyTo: srv)
+            }
+            return (r.deleted > 0, AdminDeleteWords.filesDeleted(ok: r.deleted, failed: r.failed))
+        } catch {
+            return (false, AdminDeletesModel.problem("delete", error))
+        }
+    }
+
+    /// The original picture's bytes, for "open full size": fetched through
+    /// the app, never handed to another app as an address.
+    public func fullSize() async -> Data? {
+        let path = FilePath.imageRaw(libraryID: item.libraryID, rel: item.path)
+        return try? await client.raw(method: "GET", path: path, trackPairing: false)
+    }
+
+    /// "show more frames" / "show more of what is said".
+    public func more(frames: Bool) {
+        let page = frames ? (framesPage ?? details?.framesPage) : (linesPage ?? details?.transcriptPage)
+        guard let page, page.more, let next = page.next, !busy else { return }
+        busy = true
+        let client = client
+        let path = PhotosRules.morePath(base, frames: frames, from: next)
+        Task { @MainActor [weak self] in
+            let got = try? await client.get(path, as: MediaDetails.self)
+            guard let self else { return }
+            self.busy = false
+            // A failure leaves the button: a later tap tries again.
+            guard let got else { return }
+            if frames {
+                self.extraFrames += got.frames
+                self.framesPage = got.framesPage
+            } else {
+                self.extraLines += got.transcript
+                self.linesPage = got.transcriptPage
+            }
+        }
+    }
+}

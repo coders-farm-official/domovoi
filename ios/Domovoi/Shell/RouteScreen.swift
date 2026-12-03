@@ -88,6 +88,13 @@ struct RouteScreen: View {
                 server: { VideosView(model: model) },
                 device: { PhoneDeviceVideosView(model: model) }
             )
+        case .photos:
+            // slot: photos
+            // ``PhotosView``: the timeline, albums and people (1.6.0,
+            // Android 1ff2f0d7 `Route.Photos -> PhotosScreen()`). Core, so
+            // no capability gate; the people tab hides itself on a shared
+            // screen and while faces are off.
+            PhotosView(model: model)
         case .files:
             // ``FilesView`` says what is left out and why there is no control
             // for any of it — including the delete Android draws and cannot

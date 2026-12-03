@@ -32,6 +32,12 @@ struct VideoFeedView: View {
     let posters: VideoPosterStore
     let model: ShellModel
 
+    /// Photos (1.6.0) opens one video here, at the moment a search matched:
+    /// no position is saved for it (as Android's Photos), and the close is
+    /// Photos' own rather than the Videos screen's.
+    private let savesPositions: Bool
+    private let onClose: (() -> Void)?
+
     @State private var feed: VideoFeedModel?
     @State private var engine = FeedEngine()
 
@@ -70,11 +76,20 @@ struct VideoFeedView: View {
     /// Opening on the first video hid this completely, which is every feed
     /// opened from the recently-played strip and the first tile in the grid —
     /// the two things a person tries first.
-    init(open: OpenVideoFeed, videos: VideosModel, posters: VideoPosterStore, model: ShellModel) {
+    init(
+        open: OpenVideoFeed,
+        videos: VideosModel,
+        posters: VideoPosterStore,
+        model: ShellModel,
+        savesPositions: Bool = true,
+        onClose: (() -> Void)? = nil
+    ) {
         self.open = open
         self.videos = videos
         self.posters = posters
         self.model = model
+        self.savesPositions = savesPositions
+        self.onClose = onClose
         let start = open.videos.indices.contains(open.start)
             ? open.videos[open.start].id
             : nil
@@ -129,7 +144,7 @@ struct VideoFeedView: View {
         // on, so the close carries no key and the grid stays where it is.
         .onChange(of: feed?.isEmpty) { _, empty in
             guard empty == true else { return }
-            videos.feedClosed(on: nil)
+            if let onClose { onClose() } else { videos.feedClosed(on: nil) }
         }
         // The list behind the feed loaded another page.
         //
@@ -305,8 +320,10 @@ struct VideoFeedView: View {
         let order = open.videos
         let byKey = Dictionary(order.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let screen = videos
+        let keeps = savesPositions
         let save: @MainActor (FeedVideo, Int64, Int64?, Bool) -> Void = {
             entry, positionSec, durationSec, ended in
+            guard keeps else { return }
             // The row, not the feed entry: the save needs the library id and
             // the path, and the feed entry carries neither.
             guard let row = byKey[entry.key] else { return }
@@ -480,7 +497,7 @@ struct VideoFeedView: View {
             HStack {
                 Spacer()
                 Button {
-                    videos.feedClosed(on: feed.closingKey)
+                    if let onClose { onClose() } else { videos.feedClosed(on: feed.closingKey) }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
