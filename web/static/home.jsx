@@ -1562,8 +1562,7 @@ const HomePage = ({ counts, badges }) => {
   // The problem-rows setting rides the health tick: a wall tablet that
   // never loses focus still picks up an admin's change within a minute.
   // (Whether this device is a shared screen, DeviceIdentity.boot re-asks.)
-  HomeHooks.useInterval(() => { health.refresh(); cfg.refresh(); fhInbox.refresh(); houseCheck.refresh(); },
-                        HOME_HEALTH_MS);
+  HomeHooks.useInterval(() => { health.refresh(); cfg.refresh(); houseCheck.refresh(); fhInbox.refresh(); }, HOME_HEALTH_MS);
   HomeHooks.useInterval(() => approvals.refresh(), HOME_APPROVALS_MS, admin);
   HomeHooks.useInterval(() => hardware.refresh(), HOME_HARDWARE_MS, admin);
   const versionAt = React.useRef(0);

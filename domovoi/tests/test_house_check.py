@@ -191,9 +191,16 @@ async def test_rooms_online_by_room_not_by_device(monkeypatch, rows, online, ton
 
 @pytest.mark.asyncio
 async def test_the_backup_slot_says_not_set_up_until_a_backup_module_plugs_in() -> None:
+    # The house backup module registers itself on import (domovoi.main):
+    # put back whatever was there, so a later test in this worker still
+    # sees the real source (test_house_backup).
+    previous = house_check._BACKUP_SOURCE
     house_check.set_backup_source(None)
-    c = await house_check.check_backup()
-    assert (c.tone, c.text, c.say) == (IDLE, "not set up", None)
+    try:
+        c = await house_check.check_backup()
+        assert (c.tone, c.text, c.say) == (IDLE, "not set up", None)
+    finally:
+        house_check.set_backup_source(previous)
 
     async def source():
         return {"tone": WARN, "text": "last backup 12 days ago", "say": "The last backup was 12 days ago.",
@@ -205,7 +212,7 @@ async def test_the_backup_slot_says_not_set_up_until_a_backup_module_plugs_in() 
         assert (c.tone, c.problem) == (WARN, "the last backup is 12 days old")
         assert house_check.summary([c])[0] == "One thing needs attention: the last backup is 12 days old."
     finally:
-        house_check.set_backup_source(None)
+        house_check.set_backup_source(previous)
 
 
 @pytest.mark.asyncio

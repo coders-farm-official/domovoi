@@ -923,6 +923,11 @@ FIXTURE_READS: list[tuple[str, re.Pattern[str], Any]] = [
     # never a reply, newest first.
     ("chat's recent requests", re.compile(r"SELECT content, EXTRACT\(EPOCH FROM created_at\) FROM chat_messages", re.I),
      _recent_requests),
+    # Who "them" is (handlers/shared/person_referent.py, 1.6.0): the
+    # thread's latest user messages, newest first, the same rows.
+    ("chat's recent turns", re.compile(r"SELECT content FROM chat_messages WHERE thread_id = :t AND role = 'user' "
+                                       r"AND created_at >= now\(\)", re.I),
+     lambda h, p: [{"content": r["content"]} for r in _recent_requests(h, p)][:int(p.get("n") or 4)]),
     # The typed send's hop: did the house's last reply ask something back?
     ("chat's last reply", re.compile(r"SELECT stats FROM chat_messages WHERE thread_id = :t AND role = 'assistant' AND id < :u", re.I),
      _last_reply_stats),

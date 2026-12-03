@@ -151,7 +151,9 @@ def _seal(data: bytes, pw: str = PW) -> bytes:
 def test_sealed_stream_round_trips_at_every_chunk_edge(size):
     data = os.urandom(size)
     sealed = _seal(data)
-    assert data[:64] not in sealed or size == 0
+    # The plaintext never shows through (a run of 16+ bytes: a byte or two
+    # turns up in random ciphertext by chance).
+    assert size < 16 or data[:64] not in sealed
     r = crypto.DecryptingReader(io.BytesIO(sealed), PW)
     got = b"".join(iter(lambda: r.read(7777), b""))
     assert got == data

@@ -185,14 +185,16 @@ class HouseFactsHandler(Handler):
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response | None:
         # A spoken turn is never an admin: the household's words. A typed
-        # turn with a live admin sign-in gets an admin's (N1).
-        admin = bool(ctx.proven_admin)
-        who = house_check.audience(admin=admin)
+        # turn with a live admin sign-in gets an admin's (N1). The flag is
+        # only ever handed on as ``admin=`` to a wording helper
+        # (test_proven_admin): it picks how much the answer says, never
+        # what the turn may do.
+        who = house_check.audience(admin=ctx.proven_admin)
         if who == "none":
             # "Who sees problems" is admins only: nothing is gathered.
             return Response(text=house_check.ADMINS_ONLY_TEXT, session_id=ctx.session_id,
                             matched_handler=self.name)
-        checks = await house_check.gather_checks(ctx.app, admin=admin)
+        checks = await house_check.gather_checks(ctx.app, admin=ctx.proven_admin)
         lead, problems, _notes = house_check.summary_for(checks, who)
         details = house_check.spoken_details(checks) if who in ("all", "open") else []
         if not details or ctx.session_id is None:
