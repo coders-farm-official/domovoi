@@ -359,3 +359,90 @@ def test_the_command_writes_each_kind(tmp_path, capsys):
         assert doc["metadata"]["component"]["version"] == "9.9.9"
     assert sbom.main(["android", "--out", str(tmp_path / "a.json")]) == 1
     assert "needs --gradle-deps" in capsys.readouterr().err
+
+
+# ─── ios (1.6.0) ─────────────────────────────────────────────────────────
+
+def test_the_iphone_sbom_is_its_swift_packages_onnx_runtime_and_tor():
+    doc = sbom.ios_bom(REPO, "v9.9.9")
+    _well_formed(doc)
+    marketing, build = sbom.ios_version(REPO)
+    root = doc["metadata"]["component"]
+    assert root["version"] == marketing and {"name": "ios:CURRENT_PROJECT_VERSION", "value": build} in root["properties"]
+    graph = {d["ref"]: d["dependsOn"] for d in doc["dependencies"]}
+    assert graph[root["bom-ref"]] == ["domovoi-ios/DomovoiKit", "domovoi-ios/DomovoiPhonemizer"]
+    comps = {c["bom-ref"]: c for c in doc["components"]}
+    (ort_ref,) = [r for r in comps if r.startswith("pkg:swift/github.com/microsoft/onnxruntime-swift-package-manager@")]
+    assert sorted(graph["domovoi-ios/DomovoiKit"]) == sorted([ort_ref, "domovoi-tor-ios"])
+    assert graph["domovoi-ios/DomovoiPhonemizer"] == []
+    # ONNX Runtime: the archive SwiftPM fetches, by the checksum the vendored manifest holds it to.
+    swift = (REPO / sbom.IOS_ORT / "Package.swift").read_text(encoding="utf-8")
+    (archive,) = comps[ort_ref]["components"]
+    assert archive["hashes"][0]["content"] in swift and archive["externalReferences"][0]["url"] in swift
+    assert archive["name"] == "onnxruntime-c" and "extensions" not in archive["externalReferences"][0]["url"]
+    # Tor: the zip SwiftPM fetches (the package's checksum), the device library, every crate.
+    tor = comps["domovoi-tor-ios"]
+    sums = sbom._sums(REPO / sbom.IOS_TOR / "SHA256SUMS")
+    files = {f["name"]: f["hashes"][0]["content"] for f in tor["components"] if f["type"] == "file"}
+    assert files == {f"{sbom.IOS_TOR}/{n}": sums[n] for n in sbom.IOS_TOR_FILES}
+    assert sums["DomovoiTor.xcframework.zip"] in (REPO / sbom.IOS_TOR / "Package.swift").read_text(encoding="utf-8")
+    crates = {(c["name"], c["version"]): c for c in tor["components"] if c["type"] == "library"}
+    notice = sbom.tor_crates((REPO / sbom.IOS_TOR_NOTICE).read_text(encoding="utf-8"), sbom.IOS_TOR_NOTICE)
+    assert set(crates) == {(c["name"], c["version"]) for c in notice}
+    assert ("arti-client", sbom.ios_tor_component(REPO)["description"].split("arti-client ")[1].split(")")[0]) in crates
+    for c in crates.values():
+        for lic in c["licenses"]:
+            text = lic["license"]["id"] if "license" in lic else lic["expression"]
+            terms = {t for t in re.split(r"[\s()]+", text) if t and t not in ("AND", "OR", "WITH")}
+            assert terms <= TOR_SPDX, (c["name"], text)
+
+
+def test_swift_comments_never_cut_a_url():
+    text = ('// a comment with "quotes"\nlet u = "https://example.org/x.zip" // trailing\n'
+            '/* block\n .package(url: "https://no.example") */\n')
+    code = sbom._strip_swift_comments(text)
+    assert '"https://example.org/x.zip"' in code and "trailing" not in code and "no.example" not in code
+
+
+def test_an_iphone_package_from_a_url_stops_the_sbom():
+    with pytest.raises(sbom.Refused, match="from a URL"):
+        sbom.swift_package_deps('dependencies: [.package(url: "https://github.com/a/b", from: "1.0.0")]', "x")
+    assert sbom.swift_package_deps('.package(path: "../../Vendor/x"), // .package(url: "https://y")', "x") == [
+        "../../Vendor/x"]
+
+
+def test_an_iphone_dependency_the_sbom_doesnt_know_stops_it(tmp_path):
+    """A new local package (or a new vendored one) has to be added to the
+    script before a release says what the iPhone links."""
+    import shutil
+
+    for rel in ("ios/project.yml", "ios/Vendor/domovoi-tor", "ios/Vendor/onnxruntime-swift-package-manager/Package.swift",
+                "ios/licences/notices/domovoi-tor", "native/domovoi-tor/Cargo.toml", *sbom.IOS_PACKAGES.values()):
+        src, dst = REPO / rel, tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("Tests", "Sources"))
+        else:
+            shutil.copy2(src, dst)
+    (tmp_path / "pyproject.toml").write_text((REPO / "pyproject.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    _well_formed(sbom.ios_bom(tmp_path, "v9.9.9"))
+    kit = tmp_path / sbom.IOS_PACKAGES["DomovoiKit"] / "Package.swift"
+    kit.write_text(kit.read_text(encoding="utf-8").replace(
+        '.package(path: "../../Vendor/domovoi-tor"),',
+        '.package(path: "../../Vendor/domovoi-tor"),\n        .package(path: "../../Vendor/something-new"),'),
+        encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="something-new"):
+        sbom.ios_bom(tmp_path, "v9.9.9")
+    proj = tmp_path / "ios" / "project.yml"
+    proj.write_text(proj.read_text(encoding="utf-8").replace(
+        "  DomovoiPhonemizer:\n", "  Other:\n    path: Packages/Other\n  DomovoiPhonemizer:\n"), encoding="utf-8")
+    with pytest.raises(sbom.Refused, match="update scripts/release/sbom.py"):
+        sbom.ios_bom(tmp_path, "v9.9.9")
+
+
+def test_the_iphone_sbom_from_the_command_line(tmp_path):
+    out = tmp_path / sbom.ASSET_NAMES["ios"]
+    assert sbom.main(["ios", "--tag", "v9.9.9", "--out", str(out)]) == 0
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["metadata"]["component"]["version"] == sbom.ios_version(REPO)[0]
+    assert "v9.9.9" in doc["metadata"]["component"]["description"]
