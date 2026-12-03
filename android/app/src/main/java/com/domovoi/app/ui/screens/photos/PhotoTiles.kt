@@ -1,0 +1,216 @@
+package com.domovoi.app.ui.screens.photos
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.domovoi.app.AppContainer
+import com.domovoi.app.LocalApp
+import com.domovoi.app.ui.components.fmtDur
+import com.domovoi.app.ui.theme.Domovoi
+import kotlinx.coroutines.flow.filter
+import kotlin.math.roundToInt
+
+/*
+ * Tiles and thumbnails. Every picture comes through Coil's one image loader
+ * (DomovoiApplication), so it is kept in its memory cache while the app runs
+ * and on disk between runs, both bounded there; the server's thumbnail
+ * carries an ETag, so a picture kept on disk is asked about, not fetched
+ * again. A grid asks only for the tiles on screen (a lazy grid), at the
+ * tile's size, and loads a page of the list at a time as it scrolls.
+ *
+ * A thumbnail the server hasn't made yet answers 204: the tile shows its
+ * quiet placeholder and asks again when `media_thumbs.ready` names it, as
+ * the dashboard's useMediaThumb does.
+ */
+
+/** How many times each thumbnail was named by `media_thumbs.ready`. */
+internal val LocalThumbReady = compositionLocalOf<SnapshotStateMap<String, Int>> { mutableStateMapOf() }
+
+/** The book [LocalThumbReady] reads, filled from the live socket while the screen is up. */
+@Composable
+internal fun rememberThumbReady(app: AppContainer): SnapshotStateMap<String, Int> {
+    val ready = remember { mutableStateMapOf<String, Int>() }
+    LaunchedEffect(app) {
+        app.bus.events.filter { it.type == "media_thumbs.ready" }.collect { ev ->
+            // A long session's names, bounded: a tile only cares about a
+            // push that comes after it was refused.
+            if (ready.size > 2_000) ready.clear()
+            readyIdents(ev.payload).forEach { ready[it] = (ready[it] ?: 0) + 1 }
+        }
+    }
+    return ready
+}
+
+/** One thumbnail (a photo's at [size], a video's poster), cropped to fill. */
+@Composable
+internal fun Thumb(
+    libraryId: String,
+    path: String,
+    video: Boolean,
+    modifier: Modifier = Modifier,
+    size: String = "m",
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    val app = LocalApp.current
+    val context = LocalContext.current
+    val ident = thumbIdent(libraryId, path, video, size)
+    val readyCount = LocalThumbReady.current[ident] ?: 0
+    var waiting by remember(ident) { mutableStateOf(false) }
+    var attempt by remember(ident) { mutableIntStateOf(0) }
+    LaunchedEffect(readyCount) {
+        if (waiting && readyCount > 0) {
+            waiting = false
+            attempt++
+        }
+    }
+    val request = remember(ident, attempt) {
+        ImageRequest.Builder(context)
+            .data(app.api.absolute(thumbPath(libraryId, path, video, size)))
+            .setParameter("attempt", attempt)
+            .crossfade(true)
+            .build()
+    }
+    Box(modifier.background(Domovoi.colors.sunken)) {
+        if (waiting) {
+            Icon(
+                Icons.Outlined.Image, contentDescription = null, tint = Domovoi.colors.fgFaint,
+                modifier = Modifier.align(Alignment.Center).size(22.dp),
+            )
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = contentScale,
+            onError = { waiting = true },
+            onSuccess = { waiting = false },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/**
+ * One tile of a grid: the picture, a video's play badge (and the moment a
+ * search matched), and the line for a photo Domovoi hasn't looked at yet.
+ * A tap opens it (a photo's details, a video plays); a video's Info opens
+ * its details, as on the dashboard.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun PhotoTile(item: PhotoItem, onOpen: (PhotoItem) -> Unit, onInfo: (PhotoItem) -> Unit) {
+    val state = tileState(item)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .combinedClickable(onClick = { onOpen(item) }, onLongClick = { onInfo(item) })
+            .semantics { contentDescription = "${if (item.video) "play" else "open"} ${item.name}" },
+    ) {
+        Thumb(item.libraryId, item.path, item.video, Modifier.fillMaxSize())
+        if (item.video) {
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(4.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                item.atS?.let { Text(fmtDur(it), style = MaterialTheme.typography.labelSmall, color = Color.White) }
+            }
+            IconButton(
+                onClick = { onInfo(item) },
+                modifier = Modifier.align(Alignment.TopEnd).size(32.dp)
+                    .semantics { contentDescription = "info about ${item.name}" },
+            ) {
+                Icon(
+                    Icons.Outlined.Info, contentDescription = null, tint = Color.White,
+                    modifier = Modifier.size(18.dp).background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(9.dp)),
+                )
+            }
+        }
+        state?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomEnd).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+/**
+ * One face, cut from its photo's thumbnail by its box with a margin round it
+ * (FacesCrop); a face in a video shows the video's poster (no frame to cut
+ * from). [face] null: an empty square while the face is read.
+ */
+@Composable
+internal fun FaceCropImage(face: FaceRow?, size: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(size).clip(RoundedCornerShape(size / 2)).background(Domovoi.colors.sunken)
+            .semantics { contentDescription = "a face" },
+    ) {
+        if (face == null) return@Box
+        if (face.kind == "video") {
+            Thumb(face.library_id, face.rel_path, video = true, modifier = Modifier.fillMaxSize())
+            return@Box
+        }
+        val crop = faceCrop(face.box)
+        Thumb(
+            face.library_id, face.rel_path, video = false, size = "l", contentScale = ContentScale.FillBounds,
+            modifier = Modifier.layout { m, c ->
+                val w = c.maxWidth
+                val h = c.maxHeight
+                val p = m.measure(Constraints.fixed((w * crop.scaleX).roundToInt(), (h * crop.scaleY).roundToInt()))
+                layout(w, h) { p.place(-(crop.offsetX * w).roundToInt(), -(crop.offsetY * h).roundToInt()) }
+            },
+        )
+    }
+}
