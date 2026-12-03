@@ -782,6 +782,9 @@ const ProfileTab = ({ person, lastTurn, samples, voiceRooms, voiceMatches, voice
 
       {typeof window.PersonMusicMix === 'function' && <window.PersonMusicMix person={person} fire={fire}/>}
 
+      {/* Phone backup (1.6.0): use, limit, phones and folders (phone_backup.jsx). */}
+      {typeof window.PersonPhoneBackup === 'function' && <window.PersonPhoneBackup person={person} fire={fire}/>}
+
       <div style={{ padding: 16, borderBottom: '1px solid var(--border-soft)' }}>
         <div className="label" style={{ marginBottom: 6 }}>notes</div>
         <div style={{ fontSize: 13, color: person.notes ? 'var(--fg)' : 'var(--fg-faint)' }}>

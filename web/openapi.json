@@ -21752,6 +21752,426 @@
         }
       }
     },
+    "/api/phone-backup/status": {
+      "get": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Status",
+        "description": "Everything the phone's backup screen shows before it starts.",
+        "operationId": "status_api_phone_backup_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Status Api Phone Backup Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/folders": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Add Folder",
+        "description": "Add a folder to back up (the same key again: the same folder).",
+        "operationId": "add_folder_api_phone_backup_folders_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Folder Api Phone Backup Folders Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/check": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Check",
+        "description": "Which of these files the house still needs. ``linked`` files were\ncopied on the house from this person's own backup of the same bytes.",
+        "operationId": "check_api_phone_backup_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Check Api Phone Backup Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/uploads": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Begin Upload",
+        "description": "Start (or resume) one file. The same folder, path and sha256 again\nanswers the same upload with how much of it already arrived.",
+        "operationId": "begin_upload_api_phone_backup_uploads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Begin Upload Api Phone Backup Uploads Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/uploads/{upload_id}": {
+      "get": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Upload State",
+        "description": "How much of an upload arrived: where to resume.",
+        "operationId": "upload_state_api_phone_backup_uploads__upload_id__get",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Upload State Api Phone Backup Uploads  Upload Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Put Chunk",
+        "description": "One chunk; the body is the bytes. ``offset`` must be what the house\nhas (``received``), else 409 with ``received``.",
+        "operationId": "put_chunk_api_phone_backup_uploads__upload_id__put",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Put Chunk Api Phone Backup Uploads  Upload Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Cancel Upload",
+        "operationId": "cancel_upload_api_phone_backup_uploads__upload_id__delete",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Upload Api Phone Backup Uploads  Upload Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/uploads/{upload_id}/finish": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Finish Upload",
+        "description": "Check the whole file against its sha256 and put it in place.",
+        "operationId": "finish_upload_api_phone_backup_uploads__upload_id__finish_post",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Finish Upload Api Phone Backup Uploads  Upload Id  Finish Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/people": {
+      "get": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "People",
+        "description": "Every person's phone backups: use, limit, phones and folders. The\nhousehold's to read (backups are visible to everyone in the house);\n``can_change_limits`` says whether the caller is an admin.",
+        "operationId": "people_api_phone_backup_people_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response People Api Phone Backup People Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/people/{person_id}/limit": {
+      "put": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Set Limit",
+        "description": "An admin sets a person's limit. Lowering it below what they already\nuse deletes nothing: new files just wait until there is room.",
+        "operationId": "set_limit_api_phone_backup_people__person_id__limit_put",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Limit Api Phone Backup People  Person Id  Limit Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/offline-kit": {
       "get": {
         "tags": [
@@ -31203,6 +31623,29 @@
         "title": "CastTracksRequest",
         "description": "Cast an arbitrary ordered queue of library tracks into a room.\n\nThe browser music player owns the queue order (it's whatever the user\nbuilt locally), so unlike ``PlayPlaylistRequest`` this ships the exact\n``track_id`` list rather than a playlist id. Proxied to the\nDomovoi server's ``/v1/admin/music/play-tracks``.\n\nThe room starts on the first id: a client sends its CURRENT track first\n(not the top of its queue), with ``start_sec`` = how far into it the\nlistener is, so the hand-off carries on where the listener was.\n``start_paused``: the listener had it paused, so the room waits there,\npaused, until someone presses play."
       },
+      "CheckIn": {
+        "properties": {
+          "folder_id": {
+            "type": "integer",
+            "title": "Folder Id"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileIn"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folder_id",
+          "files"
+        ],
+        "title": "CheckIn"
+      },
       "ClaimAnswer": {
         "properties": {
           "answer": {
@@ -33004,6 +33447,47 @@
         ],
         "title": "FetchBody"
       },
+      "FileIn": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "mtime_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 32503680000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtime Ms"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "title": "FileIn"
+      },
       "FilesBlock": {
         "properties": {
           "id": {
@@ -33094,6 +33578,28 @@
         },
         "type": "object",
         "title": "FilesBlockCreate"
+      },
+      "FolderIn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "FolderIn"
       },
       "FromDocument": {
         "properties": {
@@ -34581,6 +35087,25 @@
           "reindex_triggered"
         ],
         "title": "LibraryUploadResult"
+      },
+      "LimitIn": {
+        "properties": {
+          "limit_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1125899906842624.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Bytes"
+          }
+        },
+        "type": "object",
+        "title": "LimitIn"
       },
       "LimitsBody": {
         "properties": {
@@ -41938,6 +42463,52 @@
           "reindex_triggered"
         ],
         "title": "UploadDoneResponse"
+      },
+      "UploadIn": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "mtime_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 32503680000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtime Ms"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          },
+          "folder_id": {
+            "type": "integer",
+            "title": "Folder Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "sha256",
+          "folder_id"
+        ],
+        "title": "UploadIn"
       },
       "UploadResponse": {
         "properties": {

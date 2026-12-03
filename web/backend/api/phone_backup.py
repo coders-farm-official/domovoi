@@ -1,0 +1,1189 @@
+"""Phone backup (1.6.0, plan item 10): a paired phone copies the folders
+it chose to the house, one way only. ``/api/phone-backup``.
+
+**Where files land.** In the Pictures folder, under
+``Phone backups/<person>/<phone>/<folder>/…`` (:data:`BACKUP_DIR`). That
+is one of the Files tab's libraries, so the whole household sees the
+backups there, and the Photos catalogue already walks Pictures, so
+backed-up photos and videos show up in Photos with no extra setting. On a
+Windows or Mac house Pictures is the host's own Pictures folder, so the
+backups sit on the host disk, not inside the house's private Linux disk.
+The folder names are chosen once (V111 ``phone_backup_devices`` /
+``phone_backup_folders``), so renaming a person or a phone later doesn't
+split a backup in two.
+
+**Who may back up** (:func:`backup_caller`): a paired phone, and only at
+home. The household token (``require_device_after_setup``: no pre-setup
+grace) AND the phone's own device key in the ``X-Domovoi-Device-Key``
+header, for a device that is not a shared screen and that belongs to a
+person ("This phone belongs to"). A browser's key cookie is not enough
+(phones only); a guest has no household token; a request the away bridge
+built (Tor) is refused plainly. Reads of the household view
+(``GET /people``) are the device tier's read; changing a limit is an
+admin's.
+
+**The protocol** (docs/API_REFERENCE.md has it exactly):
+
+1. ``GET /status`` — who the phone is backing up as, the limit and use,
+   the house's free space, the folders it already has.
+2. ``POST /folders`` — add (or find) a folder by the phone's key for it.
+3. ``POST /check`` — up to :data:`MAX_CHECK_FILES` files with their size,
+   time and sha256: each is ``have`` (already backed up), ``linked`` (this
+   person already backed up the same bytes elsewhere: the house made the
+   copy itself, no upload), ``upload`` or ``refused``.
+4. ``POST /uploads`` → an upload id (the same id again for the same file:
+   resume), ``PUT /uploads/{id}?offset=N`` chunks of at most
+   :data:`CHUNK_MAX` bytes, ``GET /uploads/{id}`` for how much arrived,
+   ``POST /uploads/{id}/finish`` checks the sha256 and puts the file in
+   place, ``DELETE /uploads/{id}`` gives up.
+
+**Nothing is ever deleted on the house by a phone.** A file changed on
+the phone keeps its earlier version beside it ("IMG_1 (earlier).jpg"); a
+renamed one appears under its new name too (a hard link: no extra
+space). Identical bytes are stored once across the household (hard links
+made after an upload is checked, never told to the phone, so a phone
+learns nothing about another person's files it couldn't see in Files).
+
+**Limits.** Each person has one (:func:`ensure_limit`): by default the
+smaller of 50 GB and a tenth of the free space when it is first needed,
+stored so it never changes silently; an admin changes it. The house
+always keeps :func:`reserve_bytes` free. One file is at most
+:data:`MAX_FILE_BYTES`; a phone has at most :data:`MAX_OPEN_UPLOADS`
+uploads open and makes at most :data:`RATE_PER_MINUTE` requests a minute.
+
+Files are stored exactly as the phone sent them and never opened, run or
+converted here (Photos makes its thumbnails as it does for any picture).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import hashlib
+import logging
+import os
+import re
+import secrets
+import shutil
+import time
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Optional
+
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+
+from domovoi import chat_access
+from domovoi.admin_auth import (
+    check_admin_request,
+    require_admin_mutation,
+    require_device_after_setup,
+    require_device_read,
+)
+from web.backend.api import listing_cache
+from web.backend.api.csrf_guard import require_requested_with
+from web.backend.api.files_security import core_library, safe_join
+from web.backend.db import session_scope
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/phone-backup", tags=["phone-backup"])
+
+GiB = 1024 ** 3
+MiB = 1024 ** 2
+
+#: The folder inside Pictures that holds every phone's backup.
+BACKUP_DIR = "Phone backups"
+#: Where uploads wait until they are finished (hidden: a leading dot, and
+#: the Files listing's part-file prefix).
+STAGING_DIR = ".domovoi-upload-staging"
+PICTURES_LIBRARY = "core:pictures"
+
+#: The largest chunk one PUT may carry (web/backend/middleware.py and
+#: domovoi/transport_guard.py allow this plus a little on the route).
+CHUNK_MAX = 16 * MiB
+#: The largest file a phone may back up.
+MAX_FILE_BYTES = 20 * GiB
+#: Files in one /check.
+MAX_CHECK_FILES = 500
+#: Folders one phone may back up.
+MAX_FOLDERS = 50
+#: Unfinished uploads one phone may have open at once.
+MAX_OPEN_UPLOADS = 4
+#: An upload nobody touched for this long is dropped (its bytes deleted).
+STALE_UPLOAD_SEC = 7 * 24 * 3600
+#: Requests one phone may make a minute (all routes but the chunk PUT,
+#: whose size already paces it).
+RATE_PER_MINUTE = 240
+#: Folder depth and path length inside one backed-up folder.
+MAX_DEPTH = 24
+MAX_PATH_CHARS = 1024
+
+#: The default limit: the smaller of this and a tenth of the free space.
+DEFAULT_LIMIT_CAP = 50 * GiB
+DEFAULT_LIMIT_SHARE = 0.10
+#: The house always keeps the larger of these free.
+RESERVE_MIN = 5 * GiB
+RESERVE_SHARE = 0.05
+
+#: How often a person's manifest is checked against the disk (a file
+#: deleted or moved in Files stops counting, and is backed up again).
+RECONCILE_EVERY_SEC = 600.0
+
+LIMIT_PLACE = "Settings → Household → People"
+
+#: Patched by tests.
+_disk_usage = shutil.disk_usage
+
+
+# ─── Refusals ────────────────────────────────────────────────────────────
+
+
+class BackupRefused(HTTPException):
+    """``{"detail", "code", ...extra}``: the phone branches on ``code`` and
+    shows ``detail`` as written."""
+
+    def __init__(self, status: int, code: str, detail: str, **extra: Any) -> None:
+        super().__init__(status_code=status, detail=detail)
+        self.code = code
+        self.extra = extra
+
+
+def refusal_response(exc: BackupRefused) -> JSONResponse:
+    headers = None
+    if exc.code == "slow_down":
+        headers = {"Retry-After": str(exc.extra.get("retry_after", 30))}
+    return JSONResponse(status_code=exc.status_code,
+                        content={"detail": exc.detail, "code": exc.code, **exc.extra}, headers=headers)
+
+
+def fmt_size(n: int) -> str:
+    """"50 GB", "1.5 GB", "300 MB": the size words people read."""
+    if n >= GiB:
+        v = n / GiB
+        return f"{v:.0f} GB" if v >= 10 or abs(v - round(v)) < 0.05 else f"{v:.1f} GB"
+    return f"{max(1, round(n / MiB))} MB"
+
+
+def limit_message(limit_bytes: int) -> str:
+    return (f"You've reached your {fmt_size(limit_bytes)} phone backup limit. "
+            f"An admin can change it in {LIMIT_PLACE}.")
+
+
+# ─── Who is asking ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Caller:
+    device_id: str
+    device_name: str
+    person_id: int
+    person_name: str
+
+
+def came_from_away(request: Request) -> bool:
+    """A request the away bridge built (the phone is away, over Tor), or one
+    carrying the away hop's headers."""
+    if chat_access.proven_device(request) is not None:
+        return True
+    return bool(request.headers.get(chat_access.AWAY_DEVICE_HEADER)
+                or request.headers.get(chat_access.AWAY_BRIDGE_HEADER))
+
+
+async def backup_caller(request: Request) -> Caller:
+    """The paired phone this request is, or a plain refusal. The household
+    tier has already let it in (the route's dependencies)."""
+    if came_from_away(request):
+        raise BackupRefused(403, "away", "Phone backup works only at home. It starts again when this "
+                                         "phone is back on your home Wi-Fi.")
+    key = (request.headers.get(chat_access.DEVICE_KEY_HEADER) or "").strip()
+    if not key:
+        if request.cookies.get(chat_access.DEVICE_KEY_COOKIE):
+            raise BackupRefused(403, "phones_only", "Phone backup is for the Domovoi phone app, not a browser.")
+        raise BackupRefused(403, "not_paired", "Only a paired phone can back up. Pair this phone with the "
+                                               "house in the Domovoi app first.")
+    async with session_scope() as s:
+        found = await chat_access.device_for_key(s, key[:200])
+        if found is None:
+            raise BackupRefused(403, "not_paired", "Only a paired phone can back up. Pair this phone with "
+                                                   "the house in the Domovoi app first.")
+        device_id, shared_screen = found
+        if shared_screen:
+            raise BackupRefused(403, "shared_screen", "This device is a shared screen, so it can't back up. "
+                                                      "Only a person's own phone can.")
+        row = (await s.execute(text(
+            "SELECT d.name, p.id, p.name FROM devices d LEFT JOIN people p ON p.id = d.owner_person_id "
+            "WHERE d.device_id = :d"), {"d": device_id})).first()
+    if row is None or row[1] is None:
+        raise BackupRefused(409, "no_owner", "Choose who this phone belongs to first, then back up. "
+                                             "It's in Settings → Household → Phones & browsers.")
+    return Caller(device_id=device_id, device_name=str(row[0] or "Phone"),
+                  person_id=int(row[1]), person_name=str(row[2] or "Someone"))
+
+
+_RATE: dict[str, list[float]] = {}
+
+
+def _rate(device_id: str) -> None:
+    now = time.monotonic()
+    hits = [t for t in _RATE.get(device_id, []) if now - t < 60.0]
+    if len(hits) >= RATE_PER_MINUTE:
+        raise BackupRefused(429, "slow_down", "Too many requests from this phone. It tries again shortly.",
+                            retry_after=int(60 - (now - hits[0])) + 1)
+    hits.append(now)
+    _RATE[device_id] = hits
+    if len(_RATE) > 10_000:
+        _RATE.clear()
+
+
+async def paced_caller(request: Request) -> Caller:
+    caller = await backup_caller(request)
+    _rate(caller.device_id)
+    return caller
+
+
+# The tiers. Writes also need X-Requested-With (WEB-6), as every app call has.
+PHONE = [Depends(require_device_after_setup)]
+PHONE_WRITE = [Depends(require_device_after_setup), Depends(require_requested_with)]
+
+
+# ─── Where it goes, and how much room there is ───────────────────────────
+
+
+def pictures_root() -> Path:
+    lib = core_library(PICTURES_LIBRARY)
+    if lib is None:
+        raise BackupRefused(503, "no_pictures_folder",
+                            "The house has no Pictures folder right now, so it can't take backups. "
+                            "An admin can set one in Settings → Household → Media folders.")
+    return lib.root_path
+
+
+def reserve_bytes(total: int) -> int:
+    """What the house always keeps free: 5 GB, or 5% of the disk if more."""
+    return max(RESERVE_MIN, int(total * RESERVE_SHARE))
+
+
+def disk(root: Path) -> dict[str, int]:
+    try:
+        u = _disk_usage(str(root))
+    except OSError:
+        return {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": RESERVE_MIN, "available_bytes": 0}
+    reserve = reserve_bytes(int(u.total))
+    return {"total_bytes": int(u.total), "free_bytes": int(u.free), "reserve_bytes": reserve,
+            "available_bytes": max(0, int(u.free) - reserve)}
+
+
+def _assert_room(root: Path, need: int) -> None:
+    d = disk(root)
+    if d["free_bytes"] - need < d["reserve_bytes"]:
+        raise BackupRefused(507, "house_full",
+                            "The house is nearly out of space, so this wasn't backed up. An admin can make "
+                            "room on the house.", available_bytes=d["available_bytes"])
+
+
+# ─── Names ───────────────────────────────────────────────────────────────
+
+_BAD_NAME_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
+
+
+def clean_dir_name(raw: str, fallback: str) -> str:
+    """A person's, phone's or folder's name as one folder name on any host:
+    no separators or characters Windows can't store, no leading or trailing
+    space or dot, at most 60 characters, and never a reserved name."""
+    from web.backend.api.files import upload_segment_problem
+
+    name = _BAD_NAME_CHARS.sub(" ", raw or "")
+    name = re.sub(r"\s+", " ", name).strip(" .")[:60].strip(" .")
+    if not name or upload_segment_problem(name) is not None:
+        name = fallback
+    return name
+
+
+def _unique(name: str, taken: set[str]) -> str:
+    lowered = {t.casefold() for t in taken}
+    if name.casefold() not in lowered:
+        return name
+    i = 2
+    while f"{name} ({i})".casefold() in lowered:
+        i += 1
+    return f"{name} ({i})"
+
+
+def check_rel_path(rel: str) -> list[str]:
+    """A file's path inside its backed-up folder, as segments, or a 400.
+    Every segment passes the Files upload rules (no '..', no separators in
+    a name, no device or secret-shaped names, nothing Windows can't store)."""
+    from web.backend.api.files import upload_segment_problem
+
+    if not rel or len(rel) > MAX_PATH_CHARS or rel.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", rel):
+        raise BackupRefused(400, "bad_name", f"{rel[:200]!r} can't be used as a file name on the house.")
+    segs = rel.split("/")
+    if len(segs) > MAX_DEPTH:
+        raise BackupRefused(400, "bad_name", f"{rel[:200]!r} is too many folders deep.")
+    for seg in segs:
+        problem = upload_segment_problem(seg)
+        if problem is not None:
+            raise BackupRefused(400, "bad_name", f"{rel[:200]!r} can't be stored on the house: {problem}.")
+    return segs
+
+
+def rel_problem(rel: str) -> str | None:
+    try:
+        check_rel_path(rel)
+    except BackupRefused as e:
+        return str(e.detail)
+    return None
+
+
+def stamp_of(p: Path) -> str | None:
+    """``inode:size:mtime_ns`` of a regular file (not a link), else None."""
+    try:
+        st = p.lstat()
+    except OSError:
+        return None
+    import stat as stat_mod
+
+    if not stat_mod.S_ISREG(st.st_mode):
+        return None
+    return f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _stored_path(pictures: Path, stored_rel: str) -> Path | None:
+    try:
+        p = (pictures / stored_rel).resolve(strict=False)
+        p.relative_to(pictures)
+    except (ValueError, OSError):
+        return None
+    return p
+
+
+def _intact(pictures: Path, stored_rel: str, stamp: str) -> Path | None:
+    """The stored file, when it is still exactly the one written."""
+    p = _stored_path(pictures, stored_rel)
+    if p is None or stamp_of(p) != stamp:
+        return None
+    return p
+
+
+# ─── Limits and use ──────────────────────────────────────────────────────
+
+
+async def ensure_limit(s: Any, person_id: int, root: Path) -> tuple[int, str]:
+    """``(limit_bytes, set_by)``. The first time, the default is computed
+    from the free space NOW and stored, so it never moves by itself."""
+    row = (await s.execute(text("SELECT limit_bytes, set_by FROM phone_backup_limits WHERE person_id = :p"),
+                           {"p": person_id})).first()
+    if row is not None:
+        return int(row[0]), str(row[1])
+    default = default_limit(root)
+    await s.execute(text("INSERT INTO phone_backup_limits (person_id, limit_bytes, set_by) "
+                         "VALUES (:p, :b, 'default') ON CONFLICT (person_id) DO NOTHING"),
+                    {"p": person_id, "b": default})
+    row = (await s.execute(text("SELECT limit_bytes, set_by FROM phone_backup_limits WHERE person_id = :p"),
+                           {"p": person_id})).first()
+    return int(row[0]), str(row[1])
+
+
+def default_limit(root: Path) -> int:
+    free = disk(root)["free_bytes"]
+    return int(min(DEFAULT_LIMIT_CAP, free * DEFAULT_LIMIT_SHARE))
+
+
+_USED_SQL = (
+    "SELECT COALESCE(SUM(size_bytes), 0) FROM ("
+    " SELECT DISTINCT ON (f.sha256) f.size_bytes FROM phone_backup_files f"
+    " JOIN phone_backup_folders fo ON fo.id = f.folder_id"
+    " JOIN phone_backup_devices d ON d.id = fo.backup_device_id"
+    " WHERE d.person_id = :p ORDER BY f.sha256) x"
+)
+
+
+async def used_bytes(s: Any, person_id: int) -> int:
+    """What a person's backups take: each distinct content once (the same
+    photo in two folders counts once)."""
+    return int((await s.execute(text(_USED_SQL), {"p": person_id})).scalar_one())
+
+
+async def pending_bytes(s: Any, person_id: int) -> int:
+    """Open uploads of content the person hasn't backed up yet."""
+    return int((await s.execute(text(
+        "SELECT COALESCE(SUM(size_bytes), 0) FROM ("
+        " SELECT DISTINCT ON (u.sha256) u.size_bytes FROM phone_backup_uploads u"
+        " JOIN phone_backup_folders fo ON fo.id = u.folder_id"
+        " JOIN phone_backup_devices d ON d.id = fo.backup_device_id"
+        " WHERE d.person_id = :p AND NOT EXISTS ("
+        "  SELECT 1 FROM phone_backup_files f JOIN phone_backup_folders fo2 ON fo2.id = f.folder_id"
+        "  JOIN phone_backup_devices d2 ON d2.id = fo2.backup_device_id"
+        "  WHERE d2.person_id = :p AND f.sha256 = u.sha256)"
+        " ORDER BY u.sha256) x"), {"p": person_id})).scalar_one())
+
+
+async def person_has_sha(s: Any, person_id: int, sha: str) -> bool:
+    return (await s.execute(text(
+        "SELECT 1 FROM phone_backup_files f JOIN phone_backup_folders fo ON fo.id = f.folder_id "
+        "JOIN phone_backup_devices d ON d.id = fo.backup_device_id "
+        "WHERE d.person_id = :p AND f.sha256 = :h LIMIT 1"), {"p": person_id, "h": sha})).first() is not None
+
+
+_RECONCILED: dict[int, float] = {}
+
+
+async def reconcile(person_id: int, *, force: bool = False) -> int:
+    """Drop manifest rows whose file is gone or changed (deleted or moved in
+    Files): they stop counting toward the limit, and the phone backs them
+    up again. At most every :data:`RECONCILE_EVERY_SEC` per person."""
+    now = time.monotonic()
+    if not force and now - _RECONCILED.get(person_id, -RECONCILE_EVERY_SEC) < RECONCILE_EVERY_SEC:
+        return 0
+    _RECONCILED[person_id] = now
+    try:
+        pictures = pictures_root()
+    except BackupRefused:
+        return 0
+    async with session_scope() as s:
+        rows = (await s.execute(text(
+            "SELECT f.id, f.stored_rel, f.stored_stamp FROM phone_backup_files f "
+            "JOIN phone_backup_folders fo ON fo.id = f.folder_id "
+            "JOIN phone_backup_devices d ON d.id = fo.backup_device_id WHERE d.person_id = :p"),
+            {"p": person_id})).all()
+
+    def _gone() -> list[int]:
+        return [int(r[0]) for r in rows if _intact(pictures, r[1], r[2]) is None]
+
+    gone = await anyio.to_thread.run_sync(_gone)
+    if gone:
+        async with session_scope() as s:
+            await s.execute(text("DELETE FROM phone_backup_files WHERE id = ANY(:ids)"), {"ids": gone})
+        log.info("phone backup: %d backed-up file(s) of person %d are gone from the house", len(gone), person_id)
+    return len(gone)
+
+
+# ─── The phone's place on the house ──────────────────────────────────────
+
+
+async def backup_device(s: Any, caller: Caller) -> tuple[int, str, str]:
+    """``(id, person_dir, device_dir)`` for this phone and person, made the
+    first time (names chosen once, unique on disk)."""
+    q = "SELECT id, person_dir, device_dir FROM phone_backup_devices WHERE device_id = :d AND person_id = :p"
+    row = (await s.execute(text(q), {"d": caller.device_id, "p": caller.person_id})).first()
+    if row is not None:
+        return int(row[0]), str(row[1]), str(row[2])
+    await s.execute(text("SELECT pg_advisory_xact_lock(hashtext('phone_backup_devices'))"))
+    row = (await s.execute(text(q), {"d": caller.device_id, "p": caller.person_id})).first()
+    if row is not None:
+        return int(row[0]), str(row[1]), str(row[2])
+    mine = (await s.execute(text("SELECT person_dir FROM phone_backup_devices WHERE person_id = :p LIMIT 1"),
+                            {"p": caller.person_id})).scalar_one_or_none()
+    if mine is not None:
+        person_dir = str(mine)
+    else:
+        others = {str(r[0]) for r in (await s.execute(text(
+            "SELECT DISTINCT person_dir FROM phone_backup_devices WHERE person_id <> :p"),
+            {"p": caller.person_id})).all()}
+        person_dir = _unique(clean_dir_name(caller.person_name, f"Person {caller.person_id}"), others)
+    siblings = {str(r[0]) for r in (await s.execute(text(
+        "SELECT device_dir FROM phone_backup_devices WHERE person_id = :p"), {"p": caller.person_id})).all()}
+    device_dir = _unique(clean_dir_name(caller.device_name, "Phone"), siblings)
+    new_id = (await s.execute(text(
+        "INSERT INTO phone_backup_devices (device_id, person_id, person_dir, device_dir) "
+        "VALUES (:d, :p, :pd, :dd) RETURNING id"),
+        {"d": caller.device_id, "p": caller.person_id, "pd": person_dir, "dd": device_dir})).scalar_one()
+    return int(new_id), person_dir, device_dir
+
+
+@dataclass(frozen=True)
+class Folder:
+    id: int
+    phone_key: str
+    label: str
+    parts: tuple[str, ...]      # BACKUP_DIR, person, device, folder
+
+    @property
+    def rel(self) -> str:
+        return "/".join(self.parts)
+
+
+async def folder_for(s: Any, caller: Caller, folder_id: int) -> Folder:
+    """The caller's own folder, or 404 (another phone's or person's folder
+    is not addressable)."""
+    row = (await s.execute(text(
+        "SELECT fo.id, fo.phone_key, fo.label, fo.dir_name, d.person_dir, d.device_dir "
+        "FROM phone_backup_folders fo JOIN phone_backup_devices d ON d.id = fo.backup_device_id "
+        "WHERE fo.id = :f AND d.device_id = :d AND d.person_id = :p"),
+        {"f": int(folder_id), "d": caller.device_id, "p": caller.person_id})).first()
+    if row is None:
+        raise BackupRefused(404, "no_folder", "That backup folder isn't this phone's. Choose the folders again.")
+    return Folder(int(row[0]), str(row[1]), str(row[2]), (BACKUP_DIR, str(row[4]), str(row[5]), str(row[3])))
+
+
+def house_path(parts: tuple[str, ...] | list[str]) -> str:
+    return " › ".join(["Pictures", *parts])
+
+
+# ─── Placing a file (sync: a worker thread) ──────────────────────────────
+
+
+def _make_dirs(pictures: Path, parts: list[str]) -> Path:
+    from web.backend.api.files import make_upload_parents
+
+    safe_join(pictures, "/".join(parts))        # containment, private folders
+    return make_upload_parents(pictures, pictures, parts)
+
+
+def staging_dir(pictures: Path) -> Path:
+    d = _make_dirs(pictures, [BACKUP_DIR]) / STAGING_DIR
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _reserve(dirpath: Path, name: str) -> Path:
+    from web.backend.api.files import _reserve_unique
+
+    return _reserve_unique(dirpath, name)
+
+
+@dataclass
+class Placed:
+    stored_rel: str
+    stamp: str
+    earlier_rel: str | None = None
+    earlier_stamp: str | None = None
+
+
+def place(pictures: Path, folder: Folder, segs: list[str], *, part: Path | None = None,
+          link_from: Path | None = None, mtime: float | None = None) -> Placed:
+    """Put ``part`` (moved) or a hard link to ``link_from`` at the file's
+    place. A file already there is never overwritten: it is kept beside as
+    "<name> (earlier).<ext>"; a folder or a link in the way makes the file
+    land beside it as "<name> (1).<ext>". Raises OSError when a link can't
+    be made (the caller falls back)."""
+    dest_dir = _make_dirs(pictures, [*folder.parts, *segs[:-1]])
+    dest = dest_dir / segs[-1]
+    earlier: Path | None = None
+    if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+        dest = _reserve(dest_dir, segs[-1])
+    elif dest.exists():
+        stem, suffix = PurePosixPath(segs[-1]).stem, PurePosixPath(segs[-1]).suffix
+        earlier = _reserve(dest_dir, f"{stem} (earlier){suffix}")
+        os.replace(dest, earlier)
+    try:
+        if link_from is not None:
+            tmp = staging_dir(pictures) / f".link-{secrets.token_hex(8)}"
+            os.link(link_from, tmp)
+            os.replace(tmp, dest)
+        else:
+            assert part is not None
+            os.replace(part, dest)
+            if mtime is not None:
+                try:
+                    os.utime(dest, (mtime, mtime))
+                except OSError:
+                    pass
+    except OSError:
+        if earlier is not None:          # put things back as they were
+            try:
+                os.replace(earlier, dest)
+            except OSError:
+                pass
+        raise
+    stamp = stamp_of(dest)
+    if stamp is None:
+        raise OSError("the file was not stored as a regular file")
+    out = Placed(dest.relative_to(pictures).as_posix(), stamp)
+    if earlier is not None:
+        out.earlier_rel = earlier.relative_to(pictures).as_posix()
+        out.earlier_stamp = stamp_of(earlier)
+    return out
+
+
+async def record(s: Any, folder: Folder, rel: str, sha: str, size: int, mtime_ms: int | None,
+                 placed: Placed, previous: Any = None) -> None:
+    """The manifest row for ``rel``. The row of its earlier version (other
+    bytes) is kept under a '/'-prefixed key, pointing where that file now
+    is: it still counts toward the limit, and the reconcile drops it once
+    the file is gone. Its stamp is the one it was written with, so a file
+    that is not that version is never taken for it."""
+    if previous is not None and previous.sha256 != sha:
+        if placed.earlier_rel and placed.earlier_stamp == previous.stored_stamp:
+            where = placed.earlier_rel          # it was in the way, and moved aside
+        else:
+            where = previous.stored_rel
+        if where != placed.stored_rel:
+            await s.execute(text(
+                "INSERT INTO phone_backup_files (folder_id, rel_path, sha256, size_bytes, phone_mtime, "
+                "stored_rel, stored_stamp, backed_up_at) VALUES (:f, :r, :h, :n, :m, :sr, :st, :at)"),
+                {"f": folder.id, "r": "/earlier/" + secrets.token_hex(8), "h": previous.sha256,
+                 "n": previous.size_bytes, "m": previous.phone_mtime, "sr": where,
+                 "st": previous.stored_stamp, "at": previous.backed_up_at})
+    await s.execute(text(
+        "INSERT INTO phone_backup_files (folder_id, rel_path, sha256, size_bytes, phone_mtime, stored_rel, "
+        "stored_stamp) VALUES (:f, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) IS NULL THEN NULL "
+        "ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :sr, :st) "
+        "ON CONFLICT (folder_id, rel_path) DO UPDATE SET sha256 = EXCLUDED.sha256, "
+        "size_bytes = EXCLUDED.size_bytes, phone_mtime = EXCLUDED.phone_mtime, "
+        "stored_rel = EXCLUDED.stored_rel, stored_stamp = EXCLUDED.stored_stamp, backed_up_at = now()"),
+        {"f": folder.id, "r": rel, "h": sha, "n": size, "m": mtime_ms, "sr": placed.stored_rel,
+         "st": placed.stamp})
+    await s.execute(text(
+        "UPDATE phone_backup_devices SET last_backup_at = now() WHERE id = "
+        "(SELECT backup_device_id FROM phone_backup_folders WHERE id = :f)"), {"f": folder.id})
+
+
+async def _manifest_row(s: Any, folder_id: int, rel: str) -> Any:
+    return (await s.execute(text(
+        "SELECT sha256, size_bytes, phone_mtime, stored_rel, stored_stamp, backed_up_at "
+        "FROM phone_backup_files WHERE folder_id = :f AND rel_path = :r"), {"f": folder_id, "r": rel})).first()
+
+
+# ─── Routes: status and folders ──────────────────────────────────────────
+
+
+@router.get("/status", dependencies=PHONE)
+async def status(request: Request) -> dict[str, Any]:
+    """Everything the phone's backup screen shows before it starts."""
+    caller = await paced_caller(request)
+    pictures = pictures_root()
+    await reconcile(caller.person_id)
+    async with session_scope() as s:
+        bid, person_dir, device_dir = await backup_device(s, caller)
+        limit, set_by = await ensure_limit(s, caller.person_id, pictures)
+        used = await used_bytes(s, caller.person_id)
+        folders = (await s.execute(text(
+            "SELECT fo.id, fo.phone_key, fo.label, fo.dir_name, COUNT(f.id), COALESCE(SUM(f.size_bytes), 0), "
+            "MAX(f.backed_up_at) FROM phone_backup_folders fo LEFT JOIN phone_backup_files f "
+            "ON f.folder_id = fo.id AND f.rel_path NOT LIKE '/%' WHERE fo.backup_device_id = :b "
+            "GROUP BY fo.id ORDER BY fo.id"), {"b": bid})).all()
+        last = (await s.execute(text("SELECT last_backup_at FROM phone_backup_devices WHERE id = :b"),
+                                {"b": bid})).scalar_one_or_none()
+    d = disk(pictures)
+    return {
+        "allowed": True,
+        "person": {"id": caller.person_id, "name": caller.person_name},
+        "device_name": caller.device_name,
+        "house_path": house_path([BACKUP_DIR, person_dir, device_dir]),
+        "limit_bytes": limit,
+        "limit_set_by": set_by,
+        "used_bytes": used,
+        "left_bytes": max(0, limit - used),
+        "limit_reached": used >= limit,
+        "limit_message": limit_message(limit) if used >= limit else None,
+        "house_disk": d,
+        "last_backup_at": last.isoformat() if last else None,
+        "folders": [{"id": int(r[0]), "key": r[1], "label": r[2],
+                     "house_path": house_path([BACKUP_DIR, person_dir, device_dir, r[3]]),
+                     "files": int(r[4]), "bytes": int(r[5]),
+                     "last_backup_at": r[6].isoformat() if r[6] else None} for r in folders],
+        "rules": {"chunk_max_bytes": CHUNK_MAX, "max_file_bytes": MAX_FILE_BYTES,
+                  "max_check_files": MAX_CHECK_FILES, "max_folders": MAX_FOLDERS,
+                  "max_open_uploads": MAX_OPEN_UPLOADS},
+    }
+
+
+class FolderIn(BaseModel):
+    #: The phone's own stable key for the folder (an Android folder pick's
+    #: id, "ios-photos" for the iPhone's Photos library). Never a path on
+    #: the house.
+    key: str = Field(..., min_length=1, max_length=200)
+    #: What the folder is called on the house ("Camera").
+    label: str = Field(..., min_length=1, max_length=120)
+
+
+@router.post("/folders", dependencies=PHONE_WRITE)
+async def add_folder(request: Request, body: FolderIn) -> dict[str, Any]:
+    """Add a folder to back up (the same key again: the same folder)."""
+    caller = await paced_caller(request)
+    pictures = pictures_root()
+    async with session_scope() as s:
+        bid, person_dir, device_dir = await backup_device(s, caller)
+        row = (await s.execute(text(
+            "SELECT id, label, dir_name FROM phone_backup_folders WHERE backup_device_id = :b AND phone_key = :k"),
+            {"b": bid, "k": body.key})).first()
+        if row is None:
+            await s.execute(text("SELECT pg_advisory_xact_lock(hashtext('phone_backup_folders'), :b)"), {"b": bid})
+            taken = {str(r[0]) for r in (await s.execute(text(
+                "SELECT dir_name FROM phone_backup_folders WHERE backup_device_id = :b"), {"b": bid})).all()}
+            if len(taken) >= MAX_FOLDERS:
+                raise BackupRefused(409, "too_many_folders",
+                                    f"A phone can back up at most {MAX_FOLDERS} folders.")
+            dir_name = _unique(clean_dir_name(body.label, "Folder"), taken)
+            label = re.sub(r"\s+", " ", _BAD_NAME_CHARS.sub(" ", body.label)).strip()[:120] or dir_name
+            new = (await s.execute(text(
+                "INSERT INTO phone_backup_folders (backup_device_id, phone_key, label, dir_name) "
+                "VALUES (:b, :k, :l, :d) ON CONFLICT (backup_device_id, phone_key) DO NOTHING RETURNING id"),
+                {"b": bid, "k": body.key, "l": label, "d": dir_name})).scalar_one_or_none()
+            row = (await s.execute(text(
+                "SELECT id, label, dir_name FROM phone_backup_folders WHERE backup_device_id = :b "
+                "AND phone_key = :k"), {"b": bid, "k": body.key})).first()
+            created = new is not None
+        else:
+            created = False
+    parts = [BACKUP_DIR, person_dir, device_dir, str(row[2])]
+    await anyio.to_thread.run_sync(_make_dirs, pictures, parts)
+    listing_cache.invalidate(PICTURES_LIBRARY)
+    return {"id": int(row[0]), "key": body.key, "label": row[1], "house_path": house_path(parts),
+            "created": created}
+
+
+# ─── Routes: check ───────────────────────────────────────────────────────
+
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+class FileIn(BaseModel):
+    #: The file's path inside the folder, "/"-separated ("2024/IMG_1.jpg").
+    path: str = Field(..., min_length=1, max_length=MAX_PATH_CHARS)
+    size: int = Field(..., ge=0)
+    #: Its modification time on the phone, in milliseconds since 1970.
+    mtime_ms: Optional[int] = Field(None, ge=0, le=32503680000000)
+    sha256: str = Field(..., min_length=64, max_length=64)
+
+
+class CheckIn(BaseModel):
+    folder_id: int
+    files: list[FileIn] = Field(..., min_length=1, max_length=MAX_CHECK_FILES)
+
+
+def _sha_or_400(sha: str) -> str:
+    sha = sha.lower()
+    if not _SHA.match(sha):
+        raise BackupRefused(400, "bad_hash", "sha256 must be 64 hex characters.")
+    return sha
+
+
+@router.post("/check", dependencies=PHONE_WRITE)
+async def check(request: Request, body: CheckIn) -> dict[str, Any]:
+    """Which of these files the house still needs. ``linked`` files were
+    copied on the house from this person's own backup of the same bytes."""
+    caller = await paced_caller(request)
+    pictures = pictures_root()
+    await reconcile(caller.person_id)
+    results: list[dict[str, Any]] = []
+    linked_any = False
+    async with session_scope() as s:
+        folder = await folder_for(s, caller, body.folder_id)
+        for f in body.files:
+            sha = f.sha256.lower()
+            out: dict[str, Any] = {"path": f.path}
+            problem = rel_problem(f.path)
+            if not _SHA.match(sha):
+                out.update(status="refused", code="bad_hash", detail="sha256 must be 64 hex characters.")
+            elif problem:
+                out.update(status="refused", code="bad_name", detail=problem)
+            elif f.size > MAX_FILE_BYTES:
+                out.update(status="refused", code="too_big",
+                           detail=f"Files over {fmt_size(MAX_FILE_BYTES)} aren't backed up.")
+            else:
+                mine = await _manifest_row(s, folder.id, f.path)
+                if (mine is not None and mine.sha256 == sha
+                        and await anyio.to_thread.run_sync(_intact, pictures, mine.stored_rel, mine.stored_stamp)):
+                    out["status"] = "have"
+                else:
+                    source = await _person_copy(s, caller.person_id, sha, f.size, pictures)
+                    placed = None
+                    if source is not None:
+                        try:
+                            placed = await anyio.to_thread.run_sync(functools.partial(
+                                place, pictures, folder, check_rel_path(f.path), link_from=source))
+                        except OSError:
+                            placed = None
+                    if placed is not None:
+                        await record(s, folder, f.path, sha, f.size, f.mtime_ms, placed, previous=mine)
+                        out["status"] = "linked"
+                        linked_any = True
+                    else:
+                        out["status"] = "upload"
+            results.append(out)
+        limit, _ = await ensure_limit(s, caller.person_id, pictures)
+        used = await used_bytes(s, caller.person_id)
+    if linked_any:
+        listing_cache.invalidate(PICTURES_LIBRARY)
+    return {"files": results, "used_bytes": used, "limit_bytes": limit, "house_disk": disk(pictures)}
+
+
+async def _person_copy(s: Any, person_id: int, sha: str, size: int, pictures: Path) -> Path | None:
+    rows = (await s.execute(text(
+        "SELECT f.stored_rel, f.stored_stamp FROM phone_backup_files f "
+        "JOIN phone_backup_folders fo ON fo.id = f.folder_id "
+        "JOIN phone_backup_devices d ON d.id = fo.backup_device_id "
+        "WHERE d.person_id = :p AND f.sha256 = :h AND f.size_bytes = :n LIMIT 5"),
+        {"p": person_id, "h": sha, "n": size})).all()
+    for r in rows:
+        p = await anyio.to_thread.run_sync(_intact, pictures, r[0], r[1])
+        if p is not None:
+            return p
+    return None
+
+
+async def _household_copy(s: Any, sha: str, size: int, pictures: Path) -> Path | None:
+    rows = (await s.execute(text(
+        "SELECT stored_rel, stored_stamp FROM phone_backup_files WHERE sha256 = :h AND size_bytes = :n LIMIT 5"),
+        {"h": sha, "n": size})).all()
+    for r in rows:
+        p = await anyio.to_thread.run_sync(_intact, pictures, r[0], r[1])
+        if p is not None:
+            return p
+    return None
+
+
+# ─── Routes: uploads ─────────────────────────────────────────────────────
+
+
+class UploadIn(FileIn):
+    folder_id: int
+
+
+_LOCKS: dict[str, asyncio.Lock] = {}
+#: upload id → (sha256 so far, bytes it has seen): the running hash, so a
+#: finish doesn't read the file again. Lost on a restart (finish then reads
+#: the file once).
+_HASHERS: dict[str, tuple[Any, int]] = {}
+
+
+def _lock(upload_id: str) -> asyncio.Lock:
+    lock = _LOCKS.get(upload_id)
+    if lock is None:
+        if len(_LOCKS) > 10_000:
+            _LOCKS.clear()
+        lock = _LOCKS[upload_id] = asyncio.Lock()
+    return lock
+
+
+def _upload_json(row: Any) -> dict[str, Any]:
+    return {"upload_id": row.id, "received": int(row.received), "size": int(row.size_bytes),
+            "chunk_max_bytes": CHUNK_MAX}
+
+
+async def _drop_stale(s: Any, device_id: str, staging: Path) -> None:
+    stale = (await s.execute(text(
+        "DELETE FROM phone_backup_uploads WHERE device_id = :d AND updated_at < now() - make_interval(secs => :w) "
+        "RETURNING id, part_name"), {"d": device_id, "w": STALE_UPLOAD_SEC})).all()
+    for r in stale:
+        _HASHERS.pop(str(r[0]), None)
+        (staging / str(r[1])).unlink(missing_ok=True)
+    # Bytes whose upload row went another way (its person was forgotten,
+    # a crash between the two): at most once an hour, anything older than
+    # the stale age that no upload names.
+    global _SWEPT
+    now = time.monotonic()
+    if _SWEPT is not None and now - _SWEPT < 3600:
+        return
+    _SWEPT = now
+    named = {str(r[0]) for r in (await s.execute(text("SELECT part_name FROM phone_backup_uploads"))).all()}
+
+    def _sweep() -> None:
+        cutoff = time.time() - STALE_UPLOAD_SEC
+        for p in staging.iterdir():
+            try:
+                if p.name not in named and p.is_file() and p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except OSError:
+                continue
+
+    await anyio.to_thread.run_sync(_sweep)
+
+
+_SWEPT: float | None = None
+
+
+@router.post("/uploads", dependencies=PHONE_WRITE)
+async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
+    """Start (or resume) one file. The same folder, path and sha256 again
+    answers the same upload with how much of it already arrived."""
+    caller = await paced_caller(request)
+    sha = _sha_or_400(body.sha256)
+    check_rel_path(body.path)
+    if body.size > MAX_FILE_BYTES:
+        raise BackupRefused(413, "too_big", f"Files over {fmt_size(MAX_FILE_BYTES)} aren't backed up.",
+                            max_file_bytes=MAX_FILE_BYTES)
+    pictures = pictures_root()
+    staging = await anyio.to_thread.run_sync(staging_dir, pictures)
+    async with session_scope() as s:
+        folder = await folder_for(s, caller, body.folder_id)
+        await _drop_stale(s, caller.device_id, staging)
+        row = (await s.execute(text(
+            "SELECT id, received, size_bytes, part_name FROM phone_backup_uploads "
+            "WHERE folder_id = :f AND rel_path = :r AND sha256 = :h"),
+            {"f": folder.id, "r": body.path, "h": sha})).first()
+        if row is not None and int(row.size_bytes) == body.size and row.part_name:
+            part = staging / row.part_name
+            if not part.is_file():
+                await anyio.to_thread.run_sync(lambda: open(part, "wb").close())
+                await s.execute(text("UPDATE phone_backup_uploads SET received = 0, updated_at = now() "
+                                     "WHERE id = :i"), {"i": row.id})
+                _HASHERS.pop(row.id, None)
+                row = (await s.execute(text("SELECT id, received, size_bytes FROM phone_backup_uploads "
+                                            "WHERE id = :i"), {"i": row.id})).first()
+            return {**_upload_json(row), "resumed": int(row.received) > 0}
+        if row is not None:      # same content, a different size: a broken client; start again
+            await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})
+            (staging / row.part_name).unlink(missing_ok=True)
+        open_count = int((await s.execute(text(
+            "SELECT COUNT(*) FROM phone_backup_uploads WHERE device_id = :d"), {"d": caller.device_id})).scalar_one())
+        if open_count >= MAX_OPEN_UPLOADS:
+            raise BackupRefused(429, "too_many_uploads",
+                                f"This phone already has {MAX_OPEN_UPLOADS} files on their way. Finish or "
+                                "cancel one first.", retry_after=5)
+        limit, _ = await ensure_limit(s, caller.person_id, pictures)
+        if not await person_has_sha(s, caller.person_id, sha):
+            used = await used_bytes(s, caller.person_id)
+            pending = await pending_bytes(s, caller.person_id)
+            if used + pending + body.size > limit:
+                raise BackupRefused(403, "limit_reached", limit_message(limit), limit_bytes=limit,
+                                    used_bytes=used, changed_by="admin")
+        _assert_room(pictures, body.size)
+        upload_id = secrets.token_urlsafe(18)
+        part_name = f"{upload_id}.part"
+        await anyio.to_thread.run_sync(lambda: open(staging / part_name, "xb").close())
+        await s.execute(text(
+            "INSERT INTO phone_backup_uploads (id, folder_id, device_id, rel_path, sha256, size_bytes, "
+            "phone_mtime, part_name) VALUES (:i, :f, :d, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) IS NULL "
+            "THEN NULL ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :p)"),
+            {"i": upload_id, "f": folder.id, "d": caller.device_id, "r": body.path, "h": sha,
+             "n": body.size, "m": body.mtime_ms, "p": part_name})
+    _HASHERS[upload_id] = (hashlib.sha256(), 0)
+    return {"upload_id": upload_id, "received": 0, "size": body.size, "chunk_max_bytes": CHUNK_MAX,
+            "resumed": False}
+
+
+async def _own_upload(s: Any, caller: Caller, upload_id: str) -> Any:
+    row = (await s.execute(text(
+        "SELECT id, folder_id, rel_path, sha256, size_bytes, received, part_name, "
+        "CAST(EXTRACT(EPOCH FROM phone_mtime) * 1000 AS BIGINT) AS mtime_ms "
+        "FROM phone_backup_uploads WHERE id = :i AND device_id = :d"),
+        {"i": upload_id[:64], "d": caller.device_id})).first()
+    if row is None:
+        raise BackupRefused(404, "no_upload", "That upload isn't on the house any more. Start the file again.")
+    return row
+
+
+@router.get("/uploads/{upload_id}", dependencies=PHONE)
+async def upload_state(request: Request, upload_id: str) -> dict[str, Any]:
+    """How much of an upload arrived: where to resume."""
+    caller = await paced_caller(request)
+    async with session_scope() as s:
+        row = await _own_upload(s, caller, upload_id)
+    return _upload_json(row)
+
+
+@router.put("/uploads/{upload_id}", dependencies=PHONE_WRITE)
+async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., ge=0)) -> dict[str, Any]:
+    """One chunk; the body is the bytes. ``offset`` must be what the house
+    has (``received``), else 409 with ``received``."""
+    caller = await backup_caller(request)
+    pictures = pictures_root()
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > CHUNK_MAX:
+        raise BackupRefused(413, "chunk_too_big", f"A chunk can be at most {CHUNK_MAX} bytes.",
+                            chunk_max_bytes=CHUNK_MAX)
+    async with _lock(upload_id):
+        async with session_scope() as s:
+            row = await _own_upload(s, caller, upload_id)
+        received, size = int(row.received), int(row.size_bytes)
+        if offset != received:
+            raise BackupRefused(409, "wrong_offset", "The house has a different amount of this file. "
+                                                     "Go on from `received`.", received=received)
+        room = min(CHUNK_MAX, size - received)
+        data = bytearray()
+        async for piece in request.stream():
+            data += piece
+            if len(data) > room:
+                raise BackupRefused(413, "chunk_too_big", "This chunk goes past the end of the file, or is "
+                                                          "bigger than a chunk may be.", received=received)
+        if not data:
+            return {"received": received, "size": size}
+        _assert_room(pictures, len(data))
+        part = staging_dir(pictures) / row.part_name
+
+        def _write() -> None:
+            with open(part, "r+b") as f:
+                f.seek(offset)
+                f.write(data)
+                f.truncate(offset + len(data))
+
+        try:
+            await anyio.to_thread.run_sync(_write)
+        except FileNotFoundError:
+            raise BackupRefused(404, "no_upload", "That upload isn't on the house any more. Start the file again.")
+        except OSError as e:
+            if getattr(e, "errno", None) == 28:
+                raise BackupRefused(507, "house_full", "The house ran out of space, so this wasn't backed up.")
+            raise BackupRefused(500, "write_failed", "The house couldn't write this file.")
+        new = received + len(data)
+        hasher = _HASHERS.get(upload_id)
+        if hasher is not None and hasher[1] == offset:
+            hasher[0].update(data)
+            _HASHERS[upload_id] = (hasher[0], new)
+        else:
+            _HASHERS.pop(upload_id, None)
+        async with session_scope() as s:
+            await s.execute(text("UPDATE phone_backup_uploads SET received = :n, updated_at = now() "
+                                 "WHERE id = :i AND received = :o"), {"n": new, "i": upload_id, "o": received})
+    return {"received": new, "size": size}
+
+
+def _hash_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for block in iter(lambda: f.read(4 * MiB), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+@router.post("/uploads/{upload_id}/finish", dependencies=PHONE_WRITE)
+async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
+    """Check the whole file against its sha256 and put it in place."""
+    caller = await paced_caller(request)
+    pictures = pictures_root()
+    staging = await anyio.to_thread.run_sync(staging_dir, pictures)
+    async with _lock(upload_id):
+        async with session_scope() as s:
+            row = await _own_upload(s, caller, upload_id)
+            folder = await folder_for(s, caller, int(row.folder_id))
+        size, received = int(row.size_bytes), int(row.received)
+        if received != size:
+            raise BackupRefused(409, "not_complete", "Not all of this file has arrived yet.", received=received)
+        part = staging / row.part_name
+        hasher = _HASHERS.pop(upload_id, None)
+        if hasher is not None and hasher[1] == size:
+            got = hasher[0].hexdigest()
+        else:
+            try:
+                got = await anyio.to_thread.run_sync(_hash_file, part)
+            except FileNotFoundError:
+                got = ""
+        if got != row.sha256:
+            async with session_scope() as s:
+                await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
+            part.unlink(missing_ok=True)
+            raise BackupRefused(422, "hash_mismatch", "The file changed or was damaged on the way. "
+                                                      "Start it again.")
+        segs = check_rel_path(row.rel_path)
+        mtime = (int(row.mtime_ms) / 1000.0) if row.mtime_ms is not None else None
+        async with session_scope() as s:
+            previous = await _manifest_row(s, folder.id, row.rel_path)
+            if previous is not None and previous.sha256 == row.sha256 and await anyio.to_thread.run_sync(
+                    _intact, pictures, previous.stored_rel, previous.stored_stamp):
+                placed = None                      # already there (a retried finish)
+            else:
+                # The same bytes anywhere in the household's backups: a hard
+                # link instead of a second copy. Never told to the phone.
+                source = await _household_copy(s, row.sha256, size, pictures)
+                placed = None
+                if source is not None:
+                    try:
+                        placed = await anyio.to_thread.run_sync(
+                            lambda: place(pictures, folder, segs, link_from=source))
+                    except OSError:
+                        placed = None
+                if placed is None:
+                    try:
+                        placed = await anyio.to_thread.run_sync(
+                            lambda: place(pictures, folder, segs, part=part, mtime=mtime))
+                    except HTTPException:
+                        raise
+                    except OSError as e:
+                        if getattr(e, "errno", None) == 28:
+                            raise BackupRefused(507, "house_full", "The house ran out of space, so this "
+                                                                   "wasn't backed up.")
+                        raise BackupRefused(500, "write_failed", "The house couldn't store this file.")
+                await record(s, folder, row.rel_path, row.sha256, size,
+                             int(row.mtime_ms) if row.mtime_ms is not None else None, placed, previous=previous)
+            await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
+            stored = placed.stored_rel if placed else previous.stored_rel
+            limit, _ = await ensure_limit(s, caller.person_id, pictures)
+            used = await used_bytes(s, caller.person_id)
+        part.unlink(missing_ok=True)
+    listing_cache.invalidate(PICTURES_LIBRARY)
+    return {"status": "saved", "stored": stored, "house_path": house_path(stored.split("/")),
+            "kept_earlier": bool(placed and placed.earlier_rel), "used_bytes": used, "limit_bytes": limit}
+
+
+@router.delete("/uploads/{upload_id}", dependencies=PHONE_WRITE)
+async def cancel_upload(request: Request, upload_id: str) -> dict[str, Any]:
+    caller = await paced_caller(request)
+    pictures = pictures_root()
+    async with _lock(upload_id):
+        async with session_scope() as s:
+            row = await _own_upload(s, caller, upload_id)
+            await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
+        _HASHERS.pop(upload_id, None)
+        (staging_dir(pictures) / row.part_name).unlink(missing_ok=True)
+    return {"cancelled": True}
+
+
+# ─── The household view and the limits ───────────────────────────────────
+
+
+@router.get("/people", dependencies=[Depends(require_device_read)])
+async def people(request: Request) -> dict[str, Any]:
+    """Every person's phone backups: use, limit, phones and folders. The
+    household's to read (backups are visible to everyone in the house);
+    ``can_change_limits`` says whether the caller is an admin."""
+    try:
+        pictures: Path | None = pictures_root()
+    except BackupRefused:
+        pictures = None
+    async with session_scope() as s:
+        admin = await check_admin_request(request, s) == "ok"
+        persons = (await s.execute(text(
+            "SELECT p.id, p.name, l.limit_bytes, l.set_by FROM people p "
+            "LEFT JOIN phone_backup_limits l ON l.person_id = p.id ORDER BY lower(p.name), p.id"))).all()
+    for p in persons:
+        await reconcile(int(p[0]))
+    out = []
+    async with session_scope() as s:
+        for p in persons:
+            pid = int(p[0])
+            devices = (await s.execute(text(
+                "SELECT d.id, d.device_dir, d.person_dir, d.last_backup_at, COALESCE(dv.name, d.device_dir) "
+                "FROM phone_backup_devices d LEFT JOIN devices dv ON dv.device_id = d.device_id "
+                "WHERE d.person_id = :p ORDER BY d.id"), {"p": pid})).all()
+            phones = []
+            for d in devices:
+                folders = (await s.execute(text(
+                    "SELECT fo.label, fo.dir_name, COUNT(f.id), COALESCE(SUM(f.size_bytes), 0) "
+                    "FROM phone_backup_folders fo LEFT JOIN phone_backup_files f ON f.folder_id = fo.id "
+                    "AND f.rel_path NOT LIKE '/%' WHERE fo.backup_device_id = :b GROUP BY fo.id ORDER BY fo.id"),
+                    {"b": d[0]})).all()
+                phones.append({
+                    "name": d[4], "last_backup_at": d[3].isoformat() if d[3] else None,
+                    "house_path": house_path([BACKUP_DIR, d[2], d[1]]),
+                    "files_path": "/".join([BACKUP_DIR, d[2], d[1]]),
+                    "folders": [{"label": f[0], "files": int(f[2]), "bytes": int(f[3]),
+                                 "house_path": house_path([BACKUP_DIR, d[2], d[1], f[1]])} for f in folders],
+                })
+            limit = int(p[2]) if p[2] is not None else (default_limit(pictures) if pictures else 0)
+            out.append({"person_id": pid, "name": p[1], "used_bytes": await used_bytes(s, pid),
+                        "limit_bytes": limit, "limit_set_by": p[3] or "default",
+                        "limit_stored": p[2] is not None, "phones": phones})
+    return {"people": out, "can_change_limits": admin, "house_disk": disk(pictures) if pictures else None,
+            "files_library": PICTURES_LIBRARY, "files_path": BACKUP_DIR,
+            "default_rule": "the smaller of 50 GB and a tenth of the house's free space when it's first set"}
+
+
+class LimitIn(BaseModel):
+    #: The new limit in bytes; null puts the default back (computed now).
+    limit_bytes: Optional[int] = Field(None, ge=0, le=1024 ** 5)
+
+
+@router.put("/people/{person_id}/limit", dependencies=[Depends(require_admin_mutation)])
+async def set_limit(person_id: int, body: LimitIn) -> dict[str, Any]:
+    """An admin sets a person's limit. Lowering it below what they already
+    use deletes nothing: new files just wait until there is room."""
+    async with session_scope() as s:
+        if (await s.execute(text("SELECT 1 FROM people WHERE id = :p"), {"p": person_id})).first() is None:
+            raise HTTPException(status_code=404, detail="person not found")
+        if body.limit_bytes is None:
+            value, set_by = default_limit(pictures_root()), "default"
+        else:
+            value, set_by = int(body.limit_bytes), "admin"
+        await s.execute(text(
+            "INSERT INTO phone_backup_limits (person_id, limit_bytes, set_by, set_at) VALUES (:p, :b, :w, now()) "
+            "ON CONFLICT (person_id) DO UPDATE SET limit_bytes = EXCLUDED.limit_bytes, set_by = EXCLUDED.set_by, "
+            "set_at = now()"), {"p": person_id, "b": value, "w": set_by})
+        used = await used_bytes(s, person_id)
+    return {"person_id": person_id, "limit_bytes": value, "limit_set_by": set_by, "used_bytes": used}

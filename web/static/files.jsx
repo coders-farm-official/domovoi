@@ -1493,6 +1493,21 @@ const FilesPage = () => {
   }, []);
 
   React.useEffect(() => { loadLibraries(); }, [loadLibraries]);
+
+  // #files/phone-backups (the phone backup card on a person's People page)
+  // opens Pictures › Phone backups, where every phone's backup is.
+  React.useEffect(() => {
+    const go = () => {
+      const parts = routeParts(currentRoute());
+      if (parts[0] !== 'files' || parts[1] !== 'phone-backups') return;
+      if (!libraries.some((l) => l.id === 'core:pictures')) return;
+      setActiveId('core:pictures');
+      setLoc({ libId: 'core:pictures', path: 'Phone backups' });
+    };
+    go();
+    window.addEventListener('hashchange', go);
+    return () => window.removeEventListener('hashchange', go);
+  }, [libraries]);
   useRetryAfterCredential(libsRefusal, loadLibraries);
 
   // One folder, a page at a time (data.js usePagedList). device_id only

@@ -4736,6 +4736,76 @@ the Files list marks it "locked, can't be checked", and the Extract dialog
 says so before asking for the password. An AES part's authentication code is
 checked as it is unpacked, so a changed or damaged part is refused.
 
+## Phone backup (1.6.0)
+
+A phone copies the folders its owner chose to the house, one way only
+(`web/backend/api/phone_backup.py`, V111; the contract is
+[API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
+
+**Visible to the household, on purpose** (owner decision). Backups land in
+Pictures › Phone backups › *person* › *phone* › *folder*, which everyone
+who can open Files can browse and download, and photos and videos there
+show up in Photos (an admin can leave the folder out of Photos with
+**Excluded folders**). It is not a private vault: the app says so before
+the first backup. Deleting a backup is the Files delete, admin only.
+
+**Who can back up.** Only a paired phone, at home:
+
+* the household token, without the pre-setup grace (so `--reset-admin`
+  never opens uploads to the LAN);
+* the phone's own device key, in the header the app sends. The browser's
+  key cookie is refused (the dashboard can't back up), and so is a device
+  marked a shared screen and a phone that doesn't belong to a person yet:
+  the backup is filed under the phone's owner, and its limit is theirs;
+* not over the away path. A request the away bridge built, or one carrying
+  the away hop's headers, is refused with "Phone backup works only at
+  home". The away bridge doesn't route these requests in the first place;
+  the refusal is the second wall, and no bulk data ever goes over Tor.
+
+A guest has no household token and gets nowhere. A phone can only address
+its own folders and its own uploads (another phone's ids are a 404).
+
+**What a phone can't do.** Delete or overwrite anything on the house: a
+changed file keeps its earlier version beside it, a file in the way is
+never replaced. Choose where a file lands: the person, phone and folder
+names are the house's own (made safe once and kept), and every segment of
+a file's path passes the Files upload rules, so `..`, absolute paths,
+drive letters, device names, secret-shaped names (`.ssh`, `.env`) and
+names the disk can't store are refused, not repaired. Every folder made is
+re-checked inside Pictures, so a link planted in the tree can't lead out.
+Learn about other people's files: `/check` answers `linked` only from the
+asking person's own backups; the household-wide one-copy-on-disk step runs
+after an upload is checked and is never reported to the phone.
+
+**Integrity.** Each file is checked against the SHA-256 the phone declared
+before it is put in place; a mismatch deletes the upload. A backed-up file
+is trusted to still be the one written only while its inode, size and
+modification time match what the house recorded, so a file someone
+replaced or edited in Files is never taken for the backup (or linked as a
+copy of it): it is backed up again instead.
+
+**Limits.** Each person has a limit (default: the smaller of 50 GB and a
+tenth of the free space when it is first needed, stored; an admin changes
+it per person, admin tier, server-side). Open uploads count toward it, so
+parallel uploads can't overshoot it. The house always keeps 5 GB (or 5% of
+the disk, if more) free and refuses a file, or a chunk, that would eat into
+it. One file is at most 20 GB, one chunk 16 MiB (the transport cap on the
+route refuses a bigger body before reading it), a phone has at most 4
+uploads open and 240 requests a minute; an upload left alone for a week is
+deleted.
+
+**Stored as sent.** Nothing is stripped (location data in a photo stays:
+these are the household's own files) and nothing is opened, run or
+converted by the backup. The upload waits in a hidden folder
+(`Phone backups/.domovoi-upload-staging`) until it is checked. Photos reads
+the pictures as it reads any other.
+
+**What is kept.** V111 keeps each person's limit, the phones and folders
+backed up (by the app's own folder key and the folder's name), and per
+file its path on the phone, size, time on the phone, SHA-256 and where it
+landed. Forgetting a person deletes these rows; the files stay in
+Pictures until an admin deletes them in Files.
+
 ## What leaves your network — and how to turn each thing off
 
 Local-first is the default posture: **Whisper (STT), Ollama (both LLMs),

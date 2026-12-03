@@ -385,6 +385,32 @@ checked until it's unpacked, so Files marks it "locked, can't be checked";
 Extract asks for its password. Who may zip and unzip is who may upload in
 that library.
 
+## Can my phone back up its photos and files to Domovoi?
+
+Yes, since 1.6.0, from the Domovoi app: open **Files** on the phone and
+turn on **Phone backup**. Pick the folders to copy (the camera and
+screenshots are suggested first, and you can add others); before the first backup the app shows
+how much each folder holds, how much room your phone has and how much the
+house has.
+
+- It copies **one way**, from the phone to the house. Deleting a photo on
+  the phone never deletes it on the house, and a changed file keeps its
+  earlier version beside it.
+- It works **only at home**, on your home network, and only on a phone
+  that belongs to someone (Settings → Household → Phones & browsers, "This
+  phone belongs to"). Shared screens and guests can't back up.
+- The backups are **the household's**: they're in Files under Pictures ›
+  Phone backups › *person* › *phone*, where everyone at home can see them,
+  and the photos and videos appear in Photos.
+- Each person has a limit: the smaller of 50 GB and a tenth of the free
+  space on the house when it's first set. When it's full the app says
+  "You've reached your 50 GB phone backup limit. An admin can change it in
+  Settings → Household → People." That's also where everyone can see how
+  much each person's backups take.
+- On an iPhone: backed up when the phone lets the app run. iPhones decide
+  when an app may work in the background, so a backup can wait until you
+  open the app.
+
 ## Why do long lists load as I scroll?
 
 The Music library, Videos, Files, Audiobooks and Podcasts (shows and each

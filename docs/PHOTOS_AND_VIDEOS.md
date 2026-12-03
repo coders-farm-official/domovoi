@@ -51,7 +51,10 @@ of 20,000", that opens the same card.
 **Which folders.** Pictures (photos and videos), Videos, the other media
 folders (only their videos: album covers and scanned pages aren't photos),
 a plugin's media folders and a USB drive while it is plugged in (photos
-and videos). An admin can leave out a whole library or any folder in one
+and videos). Phone backups (1.6.0) land in Pictures › Phone backups,
+so photos and videos backed up from the household's phones are part of
+Photos too; leave that folder out under **Excluded folders** if you'd
+rather they weren't. An admin can leave out a whole library or any folder in one
 under **Excluded folders**; Domovoi asks first when that deletes what it
 already worked out there.
 
