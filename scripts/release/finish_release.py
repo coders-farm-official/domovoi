@@ -9,7 +9,10 @@ and is released only when it changes. So there are two paths:
     first: it builds and signs the APKs, commits ``android/release.json``
     (whose ``tag`` is this release's, ``v`` + pyproject's version) on top of
     the commit they were built from, tags that commit and publishes the
-    GitHub release with the APKs. Then this script finishes it.
+    GitHub release with the APKs. Then this script finishes it. The
+    release workflow makes that commit on the branch ``release/<tag>``
+    (never main, which takes pull requests only) and opens its pull request
+    into main; ``stable`` and the tag are there before main has it.
 (b) **Server and Windows only.** This script alone: the release commit is
     pushed to main with ``android/release.json`` unchanged, still naming
     the earlier release that holds the app's APKs. This script tags the
@@ -269,6 +272,22 @@ SERVER_SBOM_ASSET = "domovoi-server.cdx.json"
 WEB_SBOM_ASSET = "domovoi-web.cdx.json"
 ANDROID_SBOM_ASSET = "domovoi-android.cdx.json"
 SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, ANDROID_SBOM_ASSET)
+#: The build provenance's Sigstore bundle (in-toto statement, JSON Lines),
+#: which the release workflow's attest job makes AFTER this script and its
+#: publish-provenance job attaches to the release and, when the app
+#: changed, to app-<versionName> too. Never in SHA256SUMS (it signs that
+#: file); a run of this script that finds it leaves it there.
+def provenance_asset(tag: str) -> str:
+    return f"domovoi-{tag}.intoto.jsonl"
+
+
+#: The branch the release workflow commits an app release's
+#: android/release.json on (never main: the main rule wants a pull request);
+#: its pull request into main is merged with a merge commit.
+def release_branch(tag: str) -> str:
+    return f"release/{tag}"
+
+
 #: The public half of Domovoi's release key, at the tag (build.ps1 embeds it).
 RELEASE_KEY = "windows/installer/release-signing.pub"
 SETUP_NAMESPACE = "domovoi-windows-setup"
@@ -797,7 +816,9 @@ def body(rel: Release) -> str:
                       f"`gh attestation verify <file> -R {REPO_SLUG} "
                       f"--signer-workflow {REPO_SLUG}/.github/workflows/release.yml "
                       f"--source-ref refs/heads/main` "
-                      f"([SECURITY.md, Verifying a release]({REPO_URL}/blob/{rel.tag}/SECURITY.md#verifying-a-release))."]
+                      f"([SECURITY.md, Verifying a release]({REPO_URL}/blob/{rel.tag}/SECURITY.md#verifying-a-release)). "
+                      f"The workflow attaches the attestation itself here too, as `{provenance_asset(rel.tag)}` "
+                      f"(add `--bundle {provenance_asset(rel.tag)}` to check against that file)."]
     where = ["<details>", "<summary>Where these files come from</summary>", "", *facts, "", "</details>"]
     # The Highlights right after Download, before What's new (1.5.0 on).
     highlights = ([f"## {HIGHLIGHTS}", "", *(f"- {h}" for h in rel.highlights), ""] if rel.highlights else [])
@@ -1066,11 +1087,12 @@ def _digest(asset: dict[str, Any]) -> str | None:
     return d[len("sha256:"):] if d.startswith("sha256:") else None
 
 
-def _check_published_apks(release: dict[str, Any], apks: list[dict[str, Any]]) -> None:
+def _check_published_apks(release: dict[str, Any], apks: list[dict[str, Any]], tag: str | None = None) -> None:
     assets = {a["name"]: a for a in release.get("assets") or []}
     allowed = ({e["file"] for e in apks} | {SETUP_ASSET, TRAY_ASSET, SATELLITE_SETUP_ASSET, SUMS_ASSET, *SIGNATURE_ASSETS}
                | {MAC_SETUP_ASSET, *MAC_SIGNATURE_ASSETS}
-               | {SERVER_SBOM_ASSET, WEB_SBOM_ASSET} | ({ANDROID_SBOM_ASSET} if apks else set()))
+               | {SERVER_SBOM_ASSET, WEB_SBOM_ASSET} | ({ANDROID_SBOM_ASSET} if apks else set())
+               | ({provenance_asset(tag)} if tag else set()))
     unknown = sorted(set(assets) - allowed)
     if unknown:
         die(f"the release has files finish-release doesn't know: {', '.join(unknown)} "
@@ -1108,11 +1130,12 @@ def _check_app_release(release: dict[str, Any] | None, app_tag: str, apks: list[
 def _verify_published(t: Tools, tag: str, sums: str) -> None:
     """Every asset on GitHub against SHA256SUMS (GitHub's own digest; a
     download where it gives none), SHA256SUMS itself included, and no
-    other files."""
+    other files (but the build provenance a run of the workflow attached:
+    a second run here leaves it, and attest replaces it)."""
     release = _release_json(t, tag)
     if release is None:
         die(f"can't read the release {tag} back")
-    assets = {a["name"]: a for a in release.get("assets") or []}
+    assets = {a["name"]: a for a in release.get("assets") or [] if a["name"] != provenance_asset(tag)}
     want = {}
     for line in sums.splitlines():
         sha, name = line.split("  ", 1)
@@ -1168,11 +1191,13 @@ def app_release_notes(whats_new: str, *, tag: str) -> str:
 
 
 def _check_app_tag_release(release: dict[str, Any] | None, app_tag: str,
-                           apks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                           apks: list[dict[str, Any]], tag: str | None = None) -> list[dict[str, Any]]:
     """The app release as it is now (None: not made yet): never a draft or a
-    pre-release, nothing but the manifest's APKs, and each one there the
-    file the manifest pins (size and GitHub's digest). Returns the APKs it
-    still lacks. Nothing is ever replaced: a different file stops the run."""
+    pre-release, nothing but the manifest's APKs (and the build provenance
+    of the release ``tag``, which the workflow attaches after this script),
+    and each one there the file the manifest pins (size and GitHub's
+    digest). Returns the APKs it still lacks. Nothing is ever replaced: a
+    different file stops the run."""
     if release is None:
         return list(apks)
     if release.get("tagName") not in (None, app_tag):
@@ -1183,7 +1208,7 @@ def _check_app_tag_release(release: dict[str, Any] | None, app_tag: str,
         die(f"the GitHub release {app_tag} is marked a pre-release: the app's release is a full one "
             "(untick it on GitHub, never Latest), then run again")
     assets = {a["name"]: a for a in release.get("assets") or []}
-    unknown = sorted(set(assets) - {e["file"] for e in apks})
+    unknown = sorted(set(assets) - {e["file"] for e in apks} - ({provenance_asset(tag)} if tag else set()))
     if unknown:
         die(f"the release {app_tag} has files that are not the app's APKs: {', '.join(unknown)} "
             "(remove them on GitHub first)")
@@ -1227,7 +1252,7 @@ def publish_app_release(t: Tools, stage: Path, *, tag: str, app_tag: str, apks: 
     URL F-Droid uses and checked again. Never Latest, never a pre-release;
     when ``tag`` is Latest (``server_latest``) it must still be afterwards."""
     release = _release_json(t, app_tag)
-    missing = _check_app_tag_release(release, app_tag, apks)
+    missing = _check_app_tag_release(release, app_tag, apks, tag)
     if missing:
         fetch = stage / "app"
         if fetch.exists():
@@ -1260,7 +1285,7 @@ def publish_app_release(t: Tools, stage: Path, *, tag: str, app_tag: str, apks: 
     back = _release_json(t, app_tag)
     if back is None:
         die(f"can't read the release {app_tag} back")
-    if _check_app_tag_release(back, app_tag, apks):
+    if _check_app_tag_release(back, app_tag, apks, tag):
         die(f"the release {app_tag} still lacks an APK after the upload")
     for e in apks:
         got = t.download_sha256(_asset_url(app_tag, e["file"]))
@@ -1499,11 +1524,16 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
       ``android/release.json`` names: ``sign_app`` (release.ps1 first, then
       finish-release); otherwise finish-release alone (it tags HEAD). Its
       ``docs/release/v<version>.md``, if it has one, must be in the house
-      style (:func:`release_doc_problems`).
+      style (:func:`release_doc_problems`). Every earlier release tag must
+      be on HEAD's history: an app release's ``android/release.json``
+      commit sits on ``release/<tag>`` until its pull request is merged
+      into main (:func:`release_branch`).
     - **A run to finish** (the tag is on GitHub already, from a run that
       stopped): the tag is HEAD (path b's tag, or path a's release commit
       dispatched again), or HEAD plus ``android/release.json`` alone (path
-      a's release commit, made by an earlier attempt of this same run):
+      a's release commit on ``release/<tag>``, made by an earlier attempt
+      of this same run, which is dispatched on the same commit: Re-run
+      failed jobs, or a new run while main's tip is still that commit):
       finish-release at the tag; nothing is signed or tagged again.
 
     Anything else is refused. The finish-release run itself checks the rest
@@ -1529,7 +1559,21 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
                 "or it was started elsewhere. Release main's tip: run the workflow again")
         if t.git_ok("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"):
             die(f"a tag {tag} here that GitHub doesn't have")
-        parent = t.git("rev-parse", "--verify", "--quiet", f"{head}^", check=False).strip()
+        # An app release's android/release.json commit is made on
+        # release/<tag>, not main, and reaches main when its pull request
+        # merges (a merge commit). Until then main's android/release.json
+        # names the release before it, so a new release would take the app
+        # for changed and sign it again, and stable, at that commit, could
+        # not fast-forward to main's tip: refused here, before anything.
+        for other in t.git("for-each-ref", "--format=%(refname:strip=2)", "refs/tags/").split():
+            if not TAG_RE.fullmatch(other):
+                continue
+            at = t.git("rev-parse", "--verify", f"refs/tags/{other}^{{commit}}").strip()
+            if not t.git_ok("merge-base", "--is-ancestor", at, head):
+                die(f"the release {other} ({at[:12]}) is not on main's history yet: merge its pull request from "
+                    f"{release_branch(other)} into main with a merge commit (not squash or rebase), then start "
+                    "this release again from main's new tip")
+        parent =t.git("rev-parse", "--verify", "--quiet", f"{head}^", check=False).strip()
         if not parent or _pyproject_version_at(t, parent) == _pyproject_version_at(t, head):
             die(f"HEAD {head[:12]} is not a release commit: it doesn't raise pyproject.toml's version "
                 f"(main's tip must be the release commit, docs/CONTRIBUTING.md, Releasing)")
@@ -1749,7 +1793,7 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
         own_app_notes = app_release_notes(whats_new.decode("utf-8"), tag=tag)
         _app_tag_on_github(t, own_app_tag, parent, fetched=fetched, publish=publish)
         if publish or t.gh_cmd:
-            _check_app_tag_release(_release_json(t, own_app_tag), own_app_tag, apks)
+            _check_app_tag_release(_release_json(t, own_app_tag), own_app_tag, apks, tag)
     else:
         # Path b: the app is the one an earlier release holds, unchanged.
         app_tag = rel.get("tag")
@@ -1800,7 +1844,7 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
     else:
         if release.get("isDraft"):
             die(f"the GitHub release {tag} is a draft: publish it first")
-        _check_published_apks(release, apks)
+        _check_published_apks(release, apks, tag)
     # Every release is a full one unless GitHub already marks it a pre-release
     # (release.ps1 -Prerelease, or --prerelease here when this script creates
     # it); only a version without a suffix that is not one moves stable.

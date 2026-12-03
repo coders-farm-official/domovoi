@@ -89,12 +89,16 @@ pushes. Fix the secret and run the workflow again.
 
 ## 3. What else the workflow needs from the repository
 
-- **Settings → Actions → General → Workflow permissions**: nothing to
-  change. The default *Read repository contents* is fine: the workflow asks
-  for `contents: write` itself, in the one job that tags, publishes and
-  pushes, and for `id-token: write` and `attestations: write` in the
-  `attest` job alone (the build provenance; it has no secret), and nothing
-  else. Artifact attestations need no other setup on a public repository.
+- **Settings → Actions → General → Workflow permissions**: the default
+  *Read repository contents* is fine: the workflow asks for each
+  permission itself, per job: `contents: write` in the job that tags,
+  publishes and pushes, `id-token: write` and `attestations: write` in the
+  `attest` job alone (the build provenance; it has no secret), and the
+  two secret-free jobs after the release (below). Tick **Allow GitHub
+  Actions to create and approve pull requests**, or the `release-pr` job
+  can't open the app release's pull request (it then says so, and gives
+  the link to open it by hand). Artifact attestations need no other setup
+  on a public repository.
 - **Actions permissions**: if you ever restrict which actions may run,
   allow the ones the workflow uses, each pinned by commit SHA:
   `actions/checkout`, `actions/upload-artifact` and
@@ -103,11 +107,20 @@ pushes. Fix the secret and run the workflow again.
 - **Pushes by the workflow.** It pushes with the run's own `GITHUB_TOKEN`
   (the `github-actions[bot]` account): the tag `v<version>`, `stable`
   (fast-forward only, never forced) and, when the Android app changed, the
-  `android: release <v>` commit on `main` with its tag. Since 2026-11-17
-  `main` takes changes only through pull requests (the rule *Main through
-  pull requests*, no bypass), so the owner switches that rule off while a
-  release run pushes and on again afterwards
-  ([CONTRIBUTING.md, "Releasing", step 0](../CONTRIBUTING.md)). `stable`
+  branch `release/v<version>` with the `android: release <v>` commit on it
+  and its tags. It never pushes `main`, which takes changes only through
+  pull requests (the rule *Main through pull requests*, no bypass): its
+  `release-pr` job opens the pull request `release/v<version>` → `main`,
+  starts CI on the branch and turns on auto-merge (merge commit), and the
+  owner approves it. So the rule stays **Active** during a release
+  ([CONTRIBUTING.md, "Releasing"](../CONTRIBUTING.md)). For that job,
+  **Settings → Actions → General → Workflow permissions → Allow GitHub
+  Actions to create and approve pull requests** must be ticked; if it
+  isn't, the job says so and the owner opens the pull request from the
+  link in its summary. Its permissions are `pull-requests: write`,
+  `actions: write` (the CI dispatch) and `contents: write` (auto-merge);
+  `publish-provenance` has `contents: write` alone, to attach the
+  attestation bundle. Neither has a secret or a checkout. `stable`
   has no rule of its own. The deletion and force-push rules are harmless to
   a release (the workflow never does either), so keep them on for `main`
   and `stable` at all times, separately from the pull-request rule. A tag

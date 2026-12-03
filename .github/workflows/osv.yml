@@ -11,7 +11,12 @@
 # requirements-linux-py314-no-deps.lock, the satellite's satellite/locks/*.txt,
 # the three build-tool requirement files (installer art, g2p training,
 # wake-word trainer) and the wake trainer image's two locks
-# (scripts/wake_word/docker/requirements.lock and torch-cpu.lock). Not
+# (scripts/wake_word/docker/requirements.lock and torch-cpu.lock), and
+# away chat's Tor, native/domovoi-tor/Cargo.lock (the Rust library built
+# into both phone apps), scanned in its own step with the
+# osv-scanner.toml beside it: --config names that file, since --config
+# replaces the scanner's own per-folder lookup, and that per-folder file is
+# the one OpenSSF Scorecard's run reads. Not
 # blocking, printed in the job summary: the Android app's Gradle
 # verification metadata (it also lists build-tool jars such as lint's, and
 # there are no Gradle lock files to tell them apart).
@@ -38,6 +43,8 @@ on:
       - "scripts/wake_word/docker/**"
       - "windows/installer/art/requirements.txt"
       - "android/gradle/verification-metadata.xml"
+      - "native/domovoi-tor/Cargo.lock"
+      - "native/domovoi-tor/osv-scanner.toml"
   schedule:
     - cron: "23 6 * * *" # daily, 06:23 UTC
   workflow_dispatch:
@@ -80,6 +87,18 @@ jobs:
             args+=(-L "requirements.txt:$f")
           done
           ./osv-scanner scan source --config osv-scanner.toml --no-resolve "${args[@]}"
+
+      # Its own step (it runs when the one above failed too, so both say
+      # what they found), with its own accepted advisories: the
+      # osv-scanner.toml beside the lock, never the root one.
+      - name: Scan away chat's Tor, native/domovoi-tor/Cargo.lock (fails on any vulnerability)
+        if: ${{ !cancelled() }}
+        run: |
+          dir=native/domovoi-tor
+          for f in "$dir/Cargo.lock" "$dir/osv-scanner.toml"; do
+            [ -f "$f" ] || { echo "missing: $f" >&2; exit 2; }
+          done
+          ./osv-scanner scan source --config "$dir/osv-scanner.toml" --no-resolve -L "Cargo.lock:$dir/Cargo.lock"
 
       # Everything above passed or failed on its own: this step only reports.
       - name: Report the Android app (does not fail)

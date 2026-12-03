@@ -1701,9 +1701,12 @@ GitHub setting):
    maintainer's approval; these would wait for the owner's. The cheapest
    real fix for the first two limits.
 2. Keep the "no force push" and "no deletion" rules on `main` and `stable`
-   switched on always, including while a release runs (only the
-   pull-request rule needs switching off for the release's own push). The
-   release never force-pushes or deletes, so these never get in its way.
+   switched on always, including while a release runs. The pull-request
+   rule stays on too: the release workflow commits the app's
+   `android/release.json` on `release/v<version>` and opens a pull request
+   into `main` for it (docs/CONTRIBUTING.md, "Releasing"); only the local
+   fallback's app path pushes `main` itself. The release never
+   force-pushes or deletes, so these never get in its way.
 3. Make the required check come from `main`, not the pull request: a
    ruleset "required workflow" (an organization feature, once the
    repository moves to Coders Farm) runs `ci.yml` as `main` has it.
