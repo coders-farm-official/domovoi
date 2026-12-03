@@ -2667,7 +2667,8 @@ waiting per person. An **approver** is a device linked to that person and
 proven by ITS device key (never the asker, never a shared screen), or an
 admin; the first answer wins (one conditional update), a "no" blocks the
 pair for an hour, a request lives 5 minutes (a "Someone new" one, which
-only an admin answers, an hour) and an approved one is
+only an admin answers, until an admin answers or the asker cancels, at
+most 7 days, and its yes is collected within as long) and an approved one is
 collected within 10. The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every

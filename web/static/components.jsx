@@ -3185,16 +3185,66 @@ const SidebarFooter = () => {
   // in" beside a card that says signed in.
   const { signedIn, viewOnly } = useAdminReloadState();
 
+  // Whose this browser is (owner, 2026-12-02: a claimed browser read "Not
+  // signed in", as if it were nobody's). The admin state goes under it.
+  const [owner, setOwner] = React.useState(() => {
+    try { return typeof DeviceIdentity !== 'undefined' && DeviceIdentity.owner ? DeviceIdentity.owner() : null; }
+    catch { return null; }
+  });
+  React.useEffect(() => {
+    try {
+      if (typeof DeviceIdentity === 'undefined' || !DeviceIdentity.subscribeOwner) return undefined;
+      return DeviceIdentity.subscribeOwner((o) => setOwner(o || null));
+    } catch { return undefined; }
+  }, []);
+  const [, reShared] = React.useReducer((n) => n + 1, 0);
+  React.useEffect(() => {
+    try {
+      if (typeof DeviceIdentity === 'undefined' || !DeviceIdentity.subscribeShared) return undefined;
+      return DeviceIdentity.subscribeShared(() => reShared());
+    } catch { return undefined; }
+  }, []);
+  const shared = (() => {
+    try { return typeof DeviceIdentity !== 'undefined' && DeviceIdentity.sharedScreen && DeviceIdentity.sharedScreen() === true; }
+    catch { return false; }
+  })();
+  const canAsk = (() => {
+    try { return typeof DeviceIdentity !== 'undefined' && DeviceIdentity.canRegister && DeviceIdentity.canRegister(); }
+    catch { return false; }
+  })();
+  const adminText = signedIn ? 'Admin' : (viewOnly ? 'Admin (view only)' : 'Not signed in');
+  const ownerName = owner && owner.name ? owner.name : null;
+  const signIn = async () => {
+    try { if (Auth.ensureLoggedIn) await Auth.ensureLoggedIn(); } catch { /* still not signed in */ }
+  };
+  const whoIsUsing = () => {
+    try { if (window.WhoIsUsing) window.WhoIsUsing.reopen(); } catch {}
+    try { window.location.hash = 'home'; } catch { /* no location */ }
+  };
+
   const host = (() => {
     try { return ServerStore.currentLabel(); } catch { return window.location.host; }
   })();
 
+  const label = shared ? 'Shared screen' : (ownerName || adminText);
   return (
     <div className="footer">
       <div className="who">
-        <Avatar name={signedIn || viewOnly ? 'Admin' : 'Guest'}/>
-        <div>
-          <div className="name">{signedIn ? 'Admin' : (viewOnly ? 'Admin (view only)' : 'Not signed in')}</div>
+        <Avatar name={shared ? 'Shared' : (ownerName || (signedIn || viewOnly ? 'Admin' : 'Guest'))}/>
+        <div style={{ minWidth: 0 }}>
+          <div className="name" title={shared || ownerName ? `this browser: ${label}` : undefined}>{label}</div>
+          {(shared || ownerName) && (
+            <div className="who-admin">
+              {signedIn ? 'admin' : viewOnly ? 'admin (view only)' : (
+                <span>not signed in as admin · <button type="button" className="who-link" onClick={signIn}>sign in</button></span>
+              )}
+            </div>
+          )}
+          {!shared && !ownerName && canAsk && (
+            <div className="who-admin">
+              <button type="button" className="who-link" onClick={whoIsUsing}>who’s using this?</button>
+            </div>
+          )}
           <ShareAddressButton className="host" fallback={host}/>
         </div>
       </div>

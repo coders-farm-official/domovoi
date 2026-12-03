@@ -299,6 +299,28 @@ SCENARIOS["sign_in_stores_its_resume_key"] = scenario(
     """,
     cookie=None,
 )
+# Owner, 2026-12-02: the sidebar says whose browser it is, the admin state
+# under it; a shared screen says so.
+_WHO_LINES = r"""
+const whoAdmin = () => h.findAll((e) => w.__cls(e).includes('who-admin')).map((line) =>
+  [line, ...h.findAll((e) => h.ancestors(e).includes(line))].map((e) => e.text).join(''));
+"""
+SCENARIOS["footer_names_the_browsers_person"] = scenario(
+    _WHO_LINES + r"""
+    const before = { who: who(), admin: whoAdmin() };
+    await A.login('the-admin-password'); await step();
+    return { before, after: { who: who(), admin: whoAdmin() } };
+    """,
+    cookie=None,
+    pre="h.global('localStorage').setItem('domovoi-device-owner', JSON.stringify({ id: 5, name: 'Sam' }));",
+)
+SCENARIOS["footer_says_shared_screen"] = scenario(
+    _WHO_LINES + r"""
+    return { who: who(), admin: whoAdmin() };
+    """,
+    cookie=None,
+    pre="h.global('localStorage').setItem('domovoi-shared-screen', '1');",
+)
 # M21: a 2xx resume that carries no token is a refusal, and is not asked again.
 SCENARIOS["resume_without_a_token_is_a_refusal"] = scenario(
     r"""
@@ -519,3 +541,18 @@ def test_a_password_sign_in_clears_an_earlier_refusal(driven) -> None:
     assert o["refused"]["token"] is None and o["refused"]["canResume"] is False
     assert o["after"]["token"] == "tab-2-session"
     assert o["posts"][-1] == "/api/auth/resume cookie"
+
+
+def test_the_footer_names_whose_browser_it_is_with_admin_under_it(driven) -> None:
+    """Owner, 2026-12-02: a claimed browser read "Not signed in", as if it
+    were nobody's."""
+    o = driven["footer_names_the_browsers_person"]
+    assert o["before"]["who"] == ["Sam"]
+    assert o["before"]["admin"] == ["not signed in as admin · sign in"]
+    assert o["after"]["who"] == ["Sam"] and o["after"]["admin"] == ["admin"]
+
+
+def test_the_footer_says_a_shared_screen_is_one(driven) -> None:
+    o = driven["footer_says_shared_screen"]
+    assert o["who"] == ["Shared screen"]
+    assert o["admin"] == ["not signed in as admin · sign in"]

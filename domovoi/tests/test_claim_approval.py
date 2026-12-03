@@ -760,11 +760,12 @@ async def test_someone_new_no_and_expiry_create_nobody(_db, clean) -> None:
         assert r.status_code == 429
 
 
-def test_someone_new_waits_an_hour_and_the_rest_five_minutes() -> None:
+def test_someone_new_waits_for_an_admin_and_the_rest_five_minutes() -> None:
     """Owner, 2026-12-02: with 5 minutes a "Someone new" ask usually ran out
-    before an admin got to it. A claim and a device key keep 5 minutes (a
+    before an admin got to it; it now waits until answered or cancelled,
+    capped at 7 days. A claim and a device key keep 5 minutes (a
     device-key ask holds its id: nobody else can ask under it meanwhile)."""
-    assert cr.request_ttl("new_person") == 60 * 60
+    assert cr.request_ttl("new_person") == cr.NEW_PERSON_TTL_SEC == 7 * 24 * 3600
     assert cr.request_ttl("claim") == cr.request_ttl("device_key") == 5 * 60
 
 
@@ -794,7 +795,7 @@ async def test_anyone_paired_reads_how_many_wait_for_an_admin(_db, clean) -> Non
             left = (await _sql(
                 "SELECT EXTRACT(EPOCH FROM expires_at - created_at) FROM claim_requests WHERE id = :i", i=rid,
             )).scalar()
-            assert abs(float(left) - 3600) < 5, left
+            assert abs(float(left) - 7 * 24 * 3600) < 5, left
             got = await k.get("/api/claim-requests/waiting")
             assert got.status_code == 200 and set(got.json()) == {"admin_waiting", "latest_at"}
             assert got.json()["admin_waiting"] == 1 and got.json()["latest_at"]
@@ -819,8 +820,51 @@ def test_the_dashboard_says_someone_is_waiting_without_naming_them() -> None:
     assert "'/api/claim-requests/waiting'" in page
     assert "Someone is waiting for an admin to say yes." in page
     assert "label: 'sign in'" in page and "Auth.ensureLoggedIn" in page
-    # The asker's line says how long it waits, from the request itself.
-    assert "Waiting for an admin to say yes${claimUntil(s.expiresAt)}" in page
+    # A "Someone new" ask waits days: no deadline on the asker's line, a
+    # poll that slows down, and the ask taken up again after a reload.
+    assert "`Welcome, ${s.name}! Waiting for an admin to say yes.`" in page
+    assert "claimUntil" not in page and "setInterval(poll" not in page
+    assert "const claimPollDelay" in page and "return 60 * 1000;" in page
+    assert "ClaimAsk.resume()" in page
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_days_old_someone_new_is_taken_up_again_and_still_collected(_db, clean) -> None:
+    """A "Someone new" ask can wait days: the asker finds its own open ask
+    again (a reload, a restart), and a yes given while it was away is still
+    collected an hour later. A claim's yes still runs out after 10 minutes."""
+    admin, token = await _house()
+    async with _dev(token, "phone-new") as p, _dev(token, "kitchen") as k,             web_client(headers={**RW, **bearer(admin)}) as adm:
+        await _reg(p, "phone-new", name="New Pixel")
+        await _reg(k, "kitchen", name="Kitchen tablet", platform="browser")
+        assert (await p.get("/api/devices/phone-new/claim-requests")).json() == []
+        rid = (await _ask(p, "phone-new", kind="new_person", name="Robin")).json()["id"]
+        await _sql("UPDATE claim_requests SET created_at = now() - interval '3 days' WHERE id = :i", i=rid)
+        [mine] = (await p.get("/api/devices/phone-new/claim-requests")).json()
+        assert mine["id"] == rid and mine["status"] == "pending" and mine["proposed_name"] == "Robin"
+        # Only the device itself, by its key: anyone else naming its id gets nothing.
+        assert (await k.get("/api/devices/phone-new/claim-requests")).json() == []
+        async with _dev(token, "phone-new") as keyless:
+            assert (await keyless.get("/api/devices/phone-new/claim-requests")).json() == []
+        # Still counted for the admins after three days.
+        assert (await k.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
+        assert (await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})).status_code == 200
+        await _sql("UPDATE claim_requests SET answered_at = now() - interval '1 hour' WHERE id = :i", i=rid)
+        [mine] = (await p.get("/api/devices/phone-new/claim-requests")).json()
+        assert mine["status"] == "approved"
+        got = (await p.get(f"/api/devices/phone-new/claim-requests/{rid}")).json()
+        assert got["claim_key"] and got["device"]["owner_person_name"] == "Robin"
+        assert (await p.get("/api/devices/phone-new/claim-requests")).json() == []
+    sam = (await _people("Sam"))["Sam"]
+    one, two = await _linked_pair(token, sam)
+    try:
+        rid = (await _ask(two, "phone-two", person_id=sam)).json()["id"]
+        assert (await one.post(f"/api/claim-requests/{rid}/answer", json={"answer": "yes"})).status_code == 200
+        await _sql("UPDATE claim_requests SET answered_at = now() - interval '11 minutes' WHERE id = :i", i=rid)
+        assert (await two.get(f"/api/devices/phone-two/claim-requests/{rid}")).json()["status"] == "expired"
+    finally:
+        await _close(one, two)
 
 
 @requires_db
