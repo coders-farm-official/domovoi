@@ -265,6 +265,40 @@ async def friend_houses_verified(friend_id: str, request: Request):
     )
 
 
+@router.post("/friends/{friend_id}/allow-classical", dependencies=WRITE)
+async def friend_houses_allow_classical(friend_id: str, request: Request):
+    """An admin's "Allow without future-proof protection" (7 days at most,
+    logged; PQ-HYBRID 5.4)."""
+    fid = _id(friend_id, "friend house")
+    return bridge_response(
+        *await post_admin(f"{CORE}/friends/{fid}/allow-classical", {}, headers=auth_forward_headers(request))
+    )
+
+
+@router.delete("/friends/{friend_id}/allow-classical", dependencies=WRITE)
+async def friend_houses_end_classical(friend_id: str, request: Request):
+    fid = _id(friend_id, "friend house")
+    return bridge_response(
+        *await delete_admin(f"{CORE}/friends/{fid}/allow-classical", headers=auth_forward_headers(request))
+    )
+
+
+@router.get("/friends/{friend_id}/protection-log", dependencies=READ)
+async def friend_houses_protection_log(friend_id: str, request: Request):
+    fid = _id(friend_id, "friend house")
+    return bridge_response(
+        *await get_admin(f"{CORE}/friends/{fid}/protection-log", headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/protection/new-key", dependencies=WRITE)
+async def friend_houses_new_pq_key(request: Request):
+    """"Make a new key" after this house's future-proof key went missing."""
+    return bridge_response(
+        *await post_admin(f"{CORE}/protection/new-key", {}, headers=auth_forward_headers(request))
+    )
+
+
 @router.patch("/friends/{friend_id}", dependencies=WRITE)
 async def friend_houses_rename(friend_id: str, request: Request):
     fid = _id(friend_id, "friend house")

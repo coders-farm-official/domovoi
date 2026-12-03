@@ -29,6 +29,11 @@
 #            (domovoi/fh_direct/): its lockfile checked (permissive licences,
 #            no DHT or relay packages), its Node tests, and its image built
 #            from the core's own context and run (domovoi/Dockerfile.fh-direct).
+#   fh-listener any change beyond docs: the Friend Houses listener's image
+#            built from the core's own context (domovoi/Dockerfile.fh-listener,
+#            the pinned hash-locked cryptography), its ML-KEM self-check run
+#            inside it, and the shared vector file's invalid keys refused there
+#            (design note PQ-HYBRID 6.1).
 #   harness  scripts/linux/ changed: the bash harnesses in their pinned
 #            Linux containers (scripts/dev/run-linux-harness.sh all).
 #   android  the app or a file its build reads changed: unit tests and a
@@ -576,6 +581,42 @@ jobs:
             -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
             --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js
 
+  fh-listener:
+    name: Friend Houses listener image (pinned cryptography, ML-KEM)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The listener's pins match the lock
+        run: python3 scripts/dev/fh_listener_requirements.py --check
+      - name: Build the image from the core's own build context
+        run: |
+          python3 -c 'import sys; sys.path.insert(0, "."); from domovoi.friend_houses import listener_runtime as l; sys.stdout.buffer.write(l.context_tar())' \
+            | docker build --memory 2g -t domovoi-fh-listener:ci -
+      - name: The ML-KEM self-check passes inside it, and invalid keys are refused
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 256m --memory-swap 256m --entrypoint /opt/fh-venv/bin/python3 domovoi-fh-listener:ci \
+            -I -m domovoi.friend_houses.pq --selfcheck
+          docker run --rm --network none --read-only --cap-drop ALL --memory 256m --memory-swap 256m \
+            -v "$PWD/domovoi/tests/vectors:/vectors:ro" --entrypoint /opt/fh-venv/bin/python3 domovoi-fh-listener:ci \
+            -I -c 'import json; from domovoi.friend_houses import pq
+          d = json.load(open("/vectors/pq_hybrid.json"))
+          for v in d["invalid_ek"]:
+              try:
+                  pq.encapsulate(bytes.fromhex(v["ek"]))
+              except pq.PQRefused:
+                  continue
+              raise SystemExit("accepted an invalid key: " + v["why"])
+          for v in d["mlkem768"]:
+              priv, ek = pq.from_seed(bytes.fromhex(v["d"] + v["z"]))
+              assert ek.hex() == v["ek"] and pq.decapsulate(priv, bytes.fromhex(v["ct"])).hex() == v["ss"]
+          print("vectors ok")'
+
   harness:
     name: bash harnesses
     needs: changes
@@ -1079,7 +1120,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-listener, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

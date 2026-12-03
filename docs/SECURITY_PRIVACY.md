@@ -4301,6 +4301,58 @@ lines pass a redaction filter as a backstop. Addresses appear only live on
 the Test screen, and in the text for a helper only when the person ticks
 "include my addresses".
 
+### Future-proof connections (1.6.0, post-quantum hybrid)
+
+Someone could record encrypted traffic today and keep it until a large
+quantum computer can break X25519, the key exchange Friend Houses and away
+chat rest on ("record now, decrypt later"). Since 1.6.0, every connection
+between two upgraded houses (and between an upgraded house and an upgraded
+phone app) also runs a post-quantum key exchange, **ML-KEM-768** (FIPS 203),
+and mixes both secrets into the session keys, so breaking X25519 alone is
+not enough. People see it as a **"Future-proof"** badge on a friend's card,
+with "What does this mean?" one tap away; nothing is shown for a friend that
+hasn't updated yet. It is always on, with no switch. The byte layouts are in
+[FRIEND_HOUSES_WIRE.md](FRIEND_HOUSES_WIRE.md).
+
+- **What it protects:** what houses say to each other after the handshake
+  (messages, shared lists, plugin mail, fast-transfer signalling), the
+  friending exchange (pairing v3, including the reach key it carries), and
+  away chat. A fresh ML-KEM key per connection; every sending direction
+  rekeys at least every 10 minutes; connections are redialled after 24 hours.
+- **No downgrade between upgraded houses:** a friend once seen to speak the
+  new handshake is called with it only, and its old-style calls are refused.
+  A failed new-style call falls back only if the stream closed before the
+  answer, and even then the fallback says "I speak the new one" first and
+  sends nothing else until the other house answers: an upgraded house closes
+  instead, so interference makes a call fail, never makes it classical.
+- **Long-term identity, prepared:** each house makes an ML-DSA-65 key (kept
+  with its other keys in `house-keys.json`, and beside the server identity
+  for away chat; both in the whole-house backup). Only a hash of it is sent,
+  inside the signed address statement, and friends pin it from first sight.
+  Nothing signs with it yet; it lets a later Domovoi switch signatures
+  without anyone re-friending. A house restored without that key says so
+  instead of quietly making a new one.
+- **The admin's allowance:** if a pinned friend went back to an older
+  Domovoi, connections stop and its card says "Can't connect safely". An
+  admin may allow that one friend without the extra protection for at most
+  7 days (it ends sooner once they update); it is logged and shown on the
+  card, and never resets the pinned key.
+- **Only when it works:** a house uses it only when both its core and its
+  Friend Houses listener passed an ML-KEM self-check at start; otherwise it
+  stays classical and says "This house can't make future-proof connections
+  right now". The listener container now uses the same pinned, hash-locked
+  `cryptography` release as the core (its OpenSSL has ML-KEM) instead of
+  Debian's older package.
+- **What it does NOT cover:** Tor itself (onion addresses, Tor's own
+  handshakes and client authorization stay classical until Tor ships
+  post-quantum handshakes); the handshake payloads, which say which houses
+  or phones talked (not what they said); metadata such as timing and sizes;
+  anything sent before both sides updated; data stored on the house or the
+  phones; and fast transfer's bulk data until that transfer itself says it
+  is protected. Signatures (house keys, the server identity) stay classical
+  for now: forging one needs a quantum computer at the moment of the
+  handshake, not years later.
+
 ## The container guard (what it does and does not detect)
 
 Owner decision 2026-10-11: a container Domovoi expects that fails alerts

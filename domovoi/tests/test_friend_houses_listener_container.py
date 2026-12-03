@@ -39,7 +39,7 @@ from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F4
 
 def test_the_build_context_is_the_dockerfile_and_the_listeners_modules_only(tmp_path) -> None:
     names = tarfile.open(fileobj=io.BytesIO(lrt.context_tar())).getnames()
-    assert names == ["Dockerfile"] + [f"app/domovoi/{rel}" for rel in lrt.SOURCES]
+    assert names == ["Dockerfile", "requirements.txt"] + [f"app/domovoi/{rel}" for rel in lrt.SOURCES]
     # Nothing that holds settings, the database or the rest of the core.
     assert not any(n.endswith(("config.py", "admin_auth.py", "service.py")) for n in names)
 

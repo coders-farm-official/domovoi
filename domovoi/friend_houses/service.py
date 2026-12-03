@@ -37,6 +37,15 @@ their Noise keys in the listener's ``phones.json`` (written first, so a
 phone removed is refused from its next handshake), and the listener's
 ``away.sock`` hands each request to :mod:`domovoi.away.bridge`.
 
+Hybrid connections (1.6.0, PQ-HYBRID): the core runs the ML-KEM start-up
+check once (:mod:`domovoi.friend_houses.hybrid`), the listener runs its own
+and reports it (``pqcheck``). Only when both passed (and the house has its
+ML-DSA key) does :func:`write_listener_files` write ``hello2.bin`` (the v2
+hello the listener answers DFH2 with) and does this house say CAPS 4, send
+v2 statements, call with DFH2 and hand out v3 friend files (M2). The
+friend list carries each friend's pins (``pq``, ``classical_until``,
+``commit``, ``v2``) and the open friend files their versions.
+
 Windows: the server runs Friend Houses on its Linux side (the WSL distro);
 a core started natively on Windows (a developer's box) reports it as
 unavailable rather than half-running it.
@@ -76,6 +85,7 @@ _STATE: dict[str, Any] = {
     "onion": None,
     "pairing": None,
     "hello": None,
+    "hello2": None,  # the DFH2 hello (v2 statement), while this house speaks DFH2
 }
 _LISTENER: dict[str, Any] = {"proc": None, "task": None, "stopping": False, "image": None,
                              # (Friend Houses' sockets, away chat's socket) it serves
@@ -181,7 +191,84 @@ def status() -> dict[str, Any]:
         "pairing_ready": _STATE.get("pairing") is not None,
         "listener_running": _LISTENER["proc"] is not None and _LISTENER["proc"].returncode is None,
         "firewall": firewall_state(),
+        "protection": _protection_status(),
     }
+
+
+def _protection_status() -> dict[str, Any]:
+    """This house's future-proof (hybrid) state for the page: whether it
+    speaks it, the one line to show when it can't, and the explainer."""
+    from domovoi.friend_houses import hybrid, pq_labels
+
+    return {**hybrid.house_state(), "explainer": pq_labels.explainer()}
+
+
+def pq_ready() -> bool:
+    """Whether this house speaks DFH2/DFP3/DAC2 now (core and listener both
+    passed the ML-KEM check, the house has its ML-DSA key, M2)."""
+    from domovoi.friend_houses import hybrid
+
+    return hybrid.house_ready()
+
+
+_AWAY_PQ: dict[str, Any] = {"commitment": None, "missing": False, "done": False}
+
+
+def away_pq_ready() -> bool:
+    """Whether away chat speaks DAC2 now: core and listener passed the
+    ML-KEM check and the server identity's ML-DSA commitment exists."""
+    from domovoi.friend_houses import hybrid
+
+    return bool(hybrid._HOUSE["core"]) and hybrid._HOUSE["listener"] is True \
+        and _AWAY_PQ["commitment"] is not None
+
+
+async def _away_pq_start() -> None:
+    """Once per process while away chat runs: the core's ML-KEM check and
+    the ML-DSA key beside the server identity (made if missing, unless a
+    phone already pinned DAC2 with the old one: then it is said, not
+    quietly replaced; PQ-HYBRID 3)."""
+    if _AWAY_PQ["done"]:
+        return
+    from sqlalchemy import text
+
+    from domovoi import server_identity
+    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import hybrid
+
+    hybrid.core_check()
+    try:
+        async with session_scope() as s:
+            pinned = bool((await s.execute(text(
+                "SELECT 1 FROM away_phones WHERE pq_since IS NOT NULL LIMIT 1"))).first())
+        commit = await asyncio.to_thread(server_identity.ensure_pq_identity, allowed=not pinned)
+    except Exception:  # noqa: BLE001 — classical until the next start
+        log.exception("away chat: the hybrid identity key couldn't be set up")
+        return
+    _AWAY_PQ.update(commitment=commit, missing=commit is None, done=True)
+    if commit is None:
+        log.warning("away chat: the house's future-proof key is missing (restored from an older backup?); "
+                    "phones that saw the old one must be set up again at home")
+
+
+def _pq_changed() -> None:
+    """Readiness changed: CAPS says 3 or 4 from now on, and the listener's
+    files (hello2.bin, the invites' versions) are written again."""
+    fs.HOUSE["pq"] = pq_ready()
+    listener_files_soon(onion=True)
+
+
+def listener_files_soon(*, onion: bool = False) -> None:
+    """Rewrite the listener's files soon (a friend was pinned, an allowance
+    began or ended). With ``onion``, the hellos too."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return  # no loop (a test or a shutdown): the next reconcile writes them
+    if onion and _STATE.get("onion") is not None:
+        spawn(write_listener_files(onion=_STATE["onion"]), "friend-houses-hellos")
+    else:
+        spawn(write_listener_files(), "friend-houses-files")
 
 
 def schedule_reconcile() -> None:
@@ -415,6 +502,8 @@ async def _reconcile() -> None:
 
     if fh_wanted and fid.load() is None:
         fid.create()
+    if fh_wanted:
+        await _hybrid_start()
     if not fh_wanted:
         _stop_retries()  # Tor runs for away chat alone: no friends' work
     folder = _folder()
@@ -424,6 +513,7 @@ async def _reconcile() -> None:
     folder.ensure()
     if w.away_onion:
         _ensure_away_keys(folder)
+        await _away_pq_start()
     if before is not None and before.pairing_onion and not w.pairing_onion:
         folder.forget_onion("hs-pairing")
     # A block asked for a new address (blocking.py): delete this house's
@@ -631,11 +721,40 @@ async def _away_watch() -> None:
             schedule_reconcile()
 
 
-def _write_invites(invites: dict[str, float]) -> None:
+def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = None) -> None:
+    """The open friend files: each one's expiry and the friend file version
+    it hands out (2 or 3: which pairing the listener answers it on)."""
     folder = _listener_folder()
     folder.mkdir(parents=True, exist_ok=True)
     tc._chmod(folder, 0o700)
-    tc._write_private(folder / fl.INVITES_FILE, json.dumps(invites))
+    versions = versions or {}
+    doc = {k: {"expires": v, "version": int(versions.get(k, 2))} for k, v in invites.items()}
+    tc._write_private(folder / fl.INVITES_FILE, json.dumps(doc))
+
+
+_HYBRID_STARTED = {"done": False}
+_LAST_PINS: dict[str, Any] = {"pins": {}}
+
+
+async def _hybrid_start() -> None:
+    """Once per core process, on a house with Friend Houses keys: the core's
+    ML-KEM check and this house's ML-DSA key (hybrid.ensure_own_key)."""
+    if _HYBRID_STARTED["done"]:
+        return
+    from domovoi.friend_houses import hybrid
+
+    hybrid.core_check()
+    keys = fid.load()
+    if keys is None:
+        return
+    try:
+        await current_epoch()  # the state row exists before the key is remembered
+        await hybrid.ensure_own_key(keys)
+    except Exception:  # noqa: BLE001 — classical until the next start
+        log.exception("Friend Houses: setting up the hybrid key failed; staying classical")
+        return
+    _HYBRID_STARTED["done"] = True
+    fs.HOUSE["pq"] = pq_ready()
 
 
 async def _wait_for_onion(folder: tc.TorFolder, service: str = "hs-main") -> bytes:
@@ -717,17 +836,31 @@ async def refresh_marker() -> None:
         log.exception("Friend Houses: writing the restore marker failed")
 
 
-def _write_friend_list(peers: list[_Peer]) -> Path:
+def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None) -> Path:
     """The listener's friend list. Friends are written over houses this
     one only asked, so an asked house can never take a friend's entry
-    (audit R6 FH-11). Called only by :func:`write_listener_files`."""
+    (audit R6 FH-11). Called only by :func:`write_listener_files`.
+
+    ``pins`` (session key -> hybrid.FriendPQ): each friend's hybrid pins,
+    which the listener checks at the handshake (PQ-HYBRID 5.2, 3)."""
     folder = _listener_folder()
     folder.mkdir(parents=True, exist_ok=True)
     tc._chmod(folder, 0o700)
     doc: dict[str, dict] = {}
+    pins = pins or {}
     for p in sorted(peers, key=lambda p: not p.pending):  # pending first, friends last
-        doc[p.session_key.hex()] = {"house": p.house_key.hex(), "pending": p.pending,
-                                    "apps": [] if p.pending else sorted(set(p.apps))}
+        entry: dict[str, Any] = {"house": p.house_key.hex(), "pending": p.pending,
+                                 "apps": [] if p.pending else sorted(set(p.apps))}
+        f = pins.get(p.session_key) if not p.pending else None
+        if f is not None:
+            entry["pq"] = f.pinned
+            entry["v2"] = f.statement_version >= fid.STATEMENT_V2
+            if f.pq_commit is not None:
+                entry["commit"] = f.pq_commit.hex()
+            if f.classical_ok():
+                assert f.classical_until is not None
+                entry["classical_until"] = f.classical_until.timestamp()
+        doc[p.session_key.hex()] = entry
     tc._write_private(folder / fl.FRIENDS_FILE, json.dumps(doc))
     return folder
 
@@ -744,28 +877,61 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
     from domovoi.db.session import session_scope
     from domovoi.friend_houses import plugin_mail
 
+    from sqlalchemy import text
+
+    from domovoi.friend_houses import hybrid
+
     async with _FILES_LOCK:
         peers, invites = await _inputs()
+        try:
+            await hybrid.expire_allowances()  # 7 days at most, logged
+        except Exception:  # noqa: BLE001 — a lapsed one still reads as lapsed below
+            log.exception("Friend Houses: ending lapsed allowances failed")
         async with session_scope() as s:
             apps = await plugin_mail.listener_apps(s)
+        try:
+            async with session_scope() as s:
+                pins = await hybrid.all_friends_pq(s)
+                versions = {str(r[0]): int(r[1]) for r in await s.execute(text(
+                    "SELECT id, version FROM friend_houses_invites WHERE id = ANY(:ids)"),
+                    {"ids": list(invites)})} if invites else {}
+            _LAST_PINS["pins"] = pins
+        except Exception as e:  # noqa: BLE001 — the last pins read stay: never fewer pins than before
+            log.warning("Friend Houses: the hybrid pins couldn't be read (%s); keeping the last ones",
+                        type(e).__name__)
+            pins, versions = _LAST_PINS["pins"], {}
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else ()) for p in peers]
-        folder = _write_friend_list(peers)
-        _write_invites(invites)
+        folder = _write_friend_list(peers, pins)
+        _write_invites(invites, versions)
         await _write_phones(folder)
         if onion is _KEEP:
             return
         path = folder / fl.HELLO_FILE
+        path2 = folder / fl.HELLO2_FILE
         if onion is None:
             path.unlink(missing_ok=True)
-            _STATE["hello"] = None
+            path2.unlink(missing_ok=True)
+            _STATE["hello"] = _STATE["hello2"] = None
             return
         keys = fid.load()
         if keys is None:
             return
-        hello = fs.Hello(keys.address_statement(onion, int(time.time())), await _current_epoch_locked())
+        now = int(time.time())
+        epoch = await _current_epoch_locked()
+        hello = fs.Hello(keys.address_statement(onion, now), epoch)
         _STATE["hello"] = hello
         tc._write_private(path, hello.to_bytes())
+        # The v2 hello only while this house speaks DFH2 (M2): without the
+        # file the listener answers DFH1 only and pins nothing.
+        hello2 = None
+        if pq_ready() and keys.mldsa_seed is not None:
+            hello2 = fs.Hello(keys.address_statement_v2(onion, now), epoch)
+            tc._write_private(path2, hello2.to_bytes())
+        else:
+            path2.unlink(missing_ok=True)
+        _STATE["hello2"] = hello2
+        fs.HOUSE["pq"] = hello2 is not None
 
 
 async def _write_phones(folder: Path) -> None:
@@ -784,6 +950,12 @@ async def _write_phones(folder: Path) -> None:
                         type(e).__name__)
             on, phones = False, []
         doc = {"on": on, "phones": {p.noise_pub.hex(): p.device_id for p in phones}}
+        # 1.6.0: DAC2 is answered only while the house speaks it (M2); a
+        # pinned phone's DAC1 is refused (PQ-HYBRID 5.3). Left out when
+        # neither applies (the listener reads a missing key as false/none).
+        pinned = sorted(p.noise_pub.hex() for p in phones if p.pq)
+        if away_pq_ready() or pinned:
+            doc.update(pq_house=away_pq_ready(), pq=pinned)
     from domovoi.away import listener as al
 
     tc._write_private(folder / al.PHONES_FILE, json.dumps(doc))
@@ -793,6 +965,12 @@ async def my_hello() -> fs.Hello | None:
     """This house's hello for outgoing connections (the same one its
     listener answers with), or None while it has no onion."""
     return _STATE.get("hello")
+
+
+async def my_hello_pq() -> fs.Hello | None:
+    """This house's DFH2 hello (a v2 statement), or None while it doesn't
+    speak DFH2."""
+    return _STATE.get("hello2") if pq_ready() else None
 
 
 def pairing_onion() -> bytes | None:
@@ -904,6 +1082,10 @@ async def _run_listener(folder: tc.TorFolder) -> None:
             backoff = min(backoff * 2, 60.0)
             continue
         _LISTENER["proc"] = proc
+        from domovoi.friend_houses import hybrid
+
+        if hybrid.listener_checked(None):  # a new listener: it reports its check again
+            _pq_changed()
         started = time.monotonic()
         await asyncio.gather(_read_events(proc), _read_log(proc))
         await proc.wait()
@@ -954,6 +1136,12 @@ def handle_event(event: dict) -> None:
     :mod:`domovoi.friend_houses.friending`, which checks them again before
     acting; messages (F3) and the outbox flush on "I'm back" hook in here."""
     kind = event.get("event")
+    if kind in ("pqcheck", "pq_pin", "pq_refused"):
+        _on_pq_event(event)
+        return
+    if kind == "away_pq_pin":
+        _event(_away_pin(event), "away-pq-pin")
+        return
     if kind in ("listening", "connected", "im_back"):
         house = str(event.get("house", ""))[:16]
         log.info("Friend Houses: %s%s", kind, f" ({house}…)" if house else "")
@@ -1070,6 +1258,53 @@ async def _answer_listener(line: str) -> None:
         await asyncio.wait_for(proc.stdin.drain(), PIPE_WRITE_SEC)
     except (ConnectionError, RuntimeError, asyncio.TimeoutError):
         pass
+
+
+async def _away_pin(event: dict) -> None:
+    """A phone completed DAC2, or said a DAC2 app version on DAC1: pin it
+    (only for the Noise key it is enrolled with now) and tell the listener."""
+    import re
+
+    from domovoi.away import store as away_store
+    from domovoi.db.session import session_scope
+
+    device, noise = str(event.get("device", "")), str(event.get("noise", ""))
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", device) or not re.fullmatch(r"[0-9a-f]{64}", noise):
+        return
+    async with session_scope() as s:
+        changed = await away_store.pin_phone(s, device, bytes.fromhex(noise))
+    if changed:
+        how = event.get("how")
+        log.info("away chat: a phone now uses the hybrid protocol (%s)", how if how in ("dac2", "version") else "?")
+        listener_files_soon()
+
+
+def _on_pq_event(event: dict) -> None:
+    """The listener's hybrid events: its start-up check, a friend to pin
+    (a DFH2 handshake, or CAPS 4 inside DFH1), and a pinned friend refused
+    on DFH1 (it went back). Checked again here."""
+    from domovoi.friend_houses import hybrid
+
+    kind = event.get("event")
+    if kind == "pqcheck":
+        ok = event.get("ok") == "1"
+        if not ok:
+            log.warning("Friend Houses: the listener can't do ML-KEM; this house stays classical")
+        if hybrid.listener_checked(ok):
+            _pq_changed()
+        return
+    try:
+        house = bytes.fromhex(str(event.get("house", "")))
+    except ValueError:
+        return
+    if len(house) != 32:
+        return
+    if kind == "pq_pin":
+        how = event.get("how")
+        if how in ("dfh2", "caps"):
+            _event(hybrid.pin(house, str(how)), "friend-houses-pq-pin")
+    elif kind == "pq_refused":
+        _event(hybrid.went_back(house), "friend-houses-pq-refused")
 
 
 def _on_caps(event: dict) -> None:

@@ -63,4 +63,7 @@ async def away_state(device: str | None = Query(None, max_length=64)) -> dict[st
     (an int, never negative); null otherwise."""
     from domovoi.friend_houses import service
 
-    return {"state": service.away_status(device), "seconds_left": service.away_seconds_left(device)}
+    # ``pq``: the house speaks DAC2 (core and listener passed the ML-KEM
+    # check, PQ-HYBRID M2), so the web signs v2 documents.
+    return {"state": service.away_status(device), "seconds_left": service.away_seconds_left(device),
+            "pq": service.away_pq_ready()}

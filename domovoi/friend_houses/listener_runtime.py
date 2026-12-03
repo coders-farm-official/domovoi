@@ -9,7 +9,8 @@ built for that one job:
 * the image is ``domovoi/Dockerfile.fh-listener``, built by the core from a
   context it makes itself (:func:`context_tar`): that Dockerfile and a copy
   of only the modules the listener runs, on the same digest-pinned Debian
-  base as the Tor image, with Python and cryptography from Debian. The
+  base as the Tor image, with Python from Debian and the core's own pinned
+  ``cryptography`` (hash-locked, ``fh-listener-requirements.txt``). The
   container guard trusts exactly the image ID the core built
   (:func:`domovoi.container_guard.engine.note_listener_image`);
 * the container has **no network** (``--network none``), a read-only root,
@@ -52,6 +53,9 @@ CONTAINER = "domovoi-fh-listener"
 IMAGE_TAG = "domovoi-fh-listener:latest"
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent  # .../domovoi
 DOCKERFILE = _PACKAGE_ROOT / "Dockerfile.fh-listener"
+# The hash-locked pins of cryptography (and cffi, pycparser) the image
+# installs instead of Debian's (PQ-HYBRID 6.1).
+REQUIREMENTS = _PACKAGE_ROOT / "fh-listener-requirements.txt"
 BUILD_LABEL = "org.domovoi.build-sha256"
 MAX_AGE_DAYS = 30
 BUILD_TIMEOUT_SEC = 900.0
@@ -76,6 +80,7 @@ SOURCES = (
     "friend_houses/noise.py",
     "friend_houses/pairing.py",
     "friend_houses/plugin_wire.py",
+    "friend_houses/pq.py",
     "friend_houses/session.py",
 )
 
@@ -100,6 +105,7 @@ def context_tar() -> bytes:
             tar.addfile(info, io.BytesIO(data))
 
         add("Dockerfile", DOCKERFILE.read_bytes())
+        add("requirements.txt", REQUIREMENTS.read_bytes())
         for rel in SOURCES:
             add(f"app/domovoi/{rel}", (_PACKAGE_ROOT / rel).read_bytes())
     return buf.getvalue()

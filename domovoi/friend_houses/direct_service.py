@@ -739,6 +739,25 @@ class _Live:
     inbox: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=INBOX_FRAMES))
     signal: _Signal | None = None
     cancelled: dw.Reason | None = None
+    # PQ-HYBRID.md 4: this attempt's two pq_halfs (the initiator's is the one
+    # in OFFER) and whether BOTH travelled over DFH2 sessions. In memory only,
+    # never stored or logged; dropped with the attempt. Filled by the DFH2
+    # side of OFFER/ANSWER (not yet: until then every attempt is classical).
+    pq_half_initiator: bytes | None = field(default=None, repr=False)
+    pq_half_responder: bytes | None = field(default=None, repr=False)
+    pq_halves_over_dfh2: bool = False
+    # Set once a step connected: the helper mixed the psk in AND both halves
+    # came over DFH2. What a transfer's label follows (not the friend's badge).
+    pq_protected: bool = False
+    # Which of the two frames went over DFH2 (filled as they go).
+    pq_offer_dfh2: bool = field(default=False, repr=False)
+    pq_answer_dfh2: bool = field(default=False, repr=False)
+
+    def pq_settle(self) -> None:
+        """Both halves known: protected-capable only if both frames went
+        over DFH2 (PQ-HYBRID 4, step 5)."""
+        self.pq_halves_over_dfh2 = (self.pq_half_initiator is not None and self.pq_half_responder is not None
+                                    and self.pq_offer_dfh2 and self.pq_answer_dfh2)
 
     def cancel(self, reason: dw.Reason) -> None:
         if self.cancelled is None:
@@ -788,7 +807,7 @@ def on_event(event: dict) -> None:
     except (ValueError, dw.DirectBad):
         log.warning("fast transfer: a frame failed its second check and was dropped")
         return
-    _spawn(_on_frame(house, frame), "fh-direct-frame")
+    _spawn(_on_frame(house, frame, over_dfh2=event.get("hybrid") == "1"), "fh-direct-frame")
 
 
 async def _answer_version(house: bytes, attempt_id: bytes) -> None:
@@ -805,7 +824,7 @@ async def _answer_version(house: bytes, attempt_id: bytes) -> None:
         await sig.close()
 
 
-async def _on_frame(house: bytes, frame: dw.Frame) -> None:
+async def _on_frame(house: bytes, frame: dw.Frame, *, over_dfh2: bool = False) -> None:
     f = await friend(house=house)
     if f is None:
         return  # not a current friend (any more): nothing
@@ -816,11 +835,17 @@ async def _on_frame(house: bytes, frame: dw.Frame) -> None:
     if frame.type is dw.Type.OFFER:
         if frame.attempt_id in _LIVE:
             return  # the same attempt twice: the first one stands
-        await _respond(f, frame)
+        await _respond(f, frame, over_dfh2=over_dfh2)
         return
     live = _LIVE.get(frame.attempt_id)
     if live is None or live.friend.id != f.id:
         return  # not ours, or another friend's attempt id: ignored
+    if frame.type is dw.Type.ANSWER and live.attempt.initiator and live.pq_half_responder is None:
+        ans = frame.msg
+        if isinstance(ans, dw.Answer) and ans.accept and ans.pq_half is not None:
+            live.pq_half_responder = ans.pq_half
+            live.pq_answer_dfh2 = over_dfh2
+            live.pq_settle()
     try:
         live.inbox.put_nowait(frame)
     except asyncio.QueueFull:
@@ -842,7 +867,7 @@ async def _refuse(f: FriendInfo, attempt_id: bytes, reason: dw.Reason, retry: in
         await sig.close()
 
 
-async def _respond(f: FriendInfo, frame: dw.Frame) -> None:
+async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -> None:
     offer = frame.msg
     assert isinstance(offer, dw.Offer)
     house = await load_settings()
@@ -867,6 +892,10 @@ async def _respond(f: FriendInfo, frame: dw.Frame) -> None:
         return
     live = _Live(a, f)
     _LIVE[a.attempt_id] = live
+    # PQ-HYBRID 4: the initiator's half from its OFFER, ours for the ANSWER.
+    live.pq_half_initiator = offer.pq_half
+    live.pq_offer_dfh2 = over_dfh2
+    live.pq_half_responder = secrets.token_bytes(dw.PQ_HALF_SIZE)
     await _record_start(a, f)
     report: dict[str, Any] = {}
     result = {"outcome": "failed", "step": None, "reason": None, "kind": None, "in": 0, "out": 0}
@@ -881,7 +910,10 @@ async def _respond(f: FriendInfo, frame: dw.Frame) -> None:
         await live.signal.open()
         steps = (dw.STEPS_PUNCH if house.punch else 0) | dw.STEPS_DIAL
         await live.signal.send(dw.answer(a.attempt_id, dw.Answer(
-            True, None, 0, bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]), steps, tuple(mine))))
+            True, None, 0, bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]), steps, tuple(mine),
+            live.pq_half_responder)))
+        live.pq_answer_dfh2 = bool(getattr(live.signal.sess, "hybrid", False))
+        live.pq_settle()
         a.move("send_answer_ok")
         while not a.done:
             got = await live.next(GO_WAIT_SEC, dw.Type.GO, dw.Type.RESULT)
@@ -1112,9 +1144,11 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
         live.signal = _Signal(f)
         await live.signal.open()
         steps = (dw.STEPS_PUNCH if house.punch else 0) | dw.STEPS_DIAL
+        live.pq_half_initiator = secrets.token_bytes(dw.PQ_HALF_SIZE)  # PQ-HYBRID 4
+        live.pq_offer_dfh2 = bool(getattr(live.signal.sess, "hybrid", False))
         await live.signal.send(dw.offer(a.attempt_id, dw.Offer(
             dw.Purpose.TEST, dr.TEST_BYTES, bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]),
-            steps, tuple(mine))))
+            steps, tuple(mine), live.pq_half_initiator)))
         a.move("send_offer")
         got = await live.next(ANSWER_WAIT_SEC, dw.Type.ANSWER)
         if got.type is dw.Type.CANCEL:

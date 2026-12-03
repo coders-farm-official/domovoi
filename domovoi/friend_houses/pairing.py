@@ -57,6 +57,7 @@ from dataclasses import dataclass
 
 from domovoi.friend_houses import friend_file as ff
 from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import pq
 from domovoi.friend_houses import session as fs
 from domovoi.friend_houses.noise import TAGLEN, Handshake, NoiseError, Transport
 
@@ -73,6 +74,19 @@ _MSG1_SIZE = 32 + 32 + TAGLEN + _MSG1_PAYLOAD + TAGLEN
 _MSG2_SIZE = 32 + 32 + TAGLEN
 _REQUEST_FIXED = struct.Struct(f">32s{fid.STATEMENT_SIZE}s32sB")  # nB, statement, reach key, name length
 _REQUEST_MAX = _REQUEST_FIXED.size + ff.NAME_MAX_BYTES + TAGLEN
+# Pairing v3 (1.6.0, PQ-HYBRID 2.4): DFP3, hybrid. Message 1 adds the ML-KEM
+# version byte and the asker's encapsulation key, message 2 the ciphertext;
+# the transport runs on the combined keys (label "fh-pairing") and the code
+# is computed over h_pq with its own context. The request carries a v2
+# statement. The psk (the invite secret) is unchanged.
+PREFACE_V3 = b"DFP3"
+PROLOGUE_V3 = b"domovoi-fh-pairing-v3-pq"
+CODE_CONTEXT_V4 = b"domovoi-fh-code-v4"
+_MSG1_PAYLOAD_V3 = _MSG1_PAYLOAD + 1 + pq.EK_SIZE
+_MSG1_SIZE_V3 = 32 + 32 + TAGLEN + _MSG1_PAYLOAD_V3 + TAGLEN
+_MSG2_SIZE_V3 = 32 + 32 + pq.CT_SIZE + TAGLEN
+_REQUEST_FIXED_V3 = struct.Struct(f">32s{fid.STATEMENT_V2_SIZE}s32sB")
+_REQUEST_MAX_V3 = _REQUEST_FIXED_V3.size + ff.NAME_MAX_BYTES + TAGLEN
 _RECEIVED = b"\x01"
 
 
@@ -101,8 +115,10 @@ def commitment(nonce: bytes, house_key: bytes) -> bytes:
 
 
 def code(handshake_hash: bytes, inviter_house: bytes, asker_house: bytes, n_inviter: bytes,
-         n_asker: bytes) -> str:
-    digest = hashlib.sha256(CODE_CONTEXT + handshake_hash + inviter_house + asker_house
+         n_asker: bytes, *, v3: bool = False) -> str:
+    """The 6-digit code. Pairing v3 passes ``h_pq`` as the handshake hash
+    and uses its own context, so v2 and v3 codes are kept apart."""
+    digest = hashlib.sha256((CODE_CONTEXT_V4 if v3 else CODE_CONTEXT) + handshake_hash + inviter_house + asker_house
                             + n_inviter + n_asker).digest()
     return f"{int.from_bytes(digest, 'big') % 10 ** CODE_DIGITS:0{CODE_DIGITS}d}"
 
@@ -121,6 +137,7 @@ class Request:
     reach_private: bytes
     name: str
     code: str
+    version: int = 2  # the pairing it came over: 2 (DFP2) or 3 (DFP3, hybrid)
 
     @property
     def house_key(self) -> bytes:
@@ -143,24 +160,49 @@ async def ask(
     name: str,
 ) -> str:
     """House B's side, over a stream already connected to A's pairing onion.
-    Returns the 6-digit code. Raises :class:`PairingRefused`."""
-    hs = Handshake("IKpsk2", initiator=True, prologue=PROLOGUE, static=keys.session,
-                   remote_static=file.session_key, psk=file.invite_secret)
+    Returns the 6-digit code. Raises :class:`PairingRefused`.
+
+    The friend file's signed version decides the pairing: a v3 file is
+    asked with DFP3 only (hybrid, ``statement`` must be v2), a v2 file with
+    DFP2. Nothing falls back."""
+    v3 = file.version >= ff.VERSION_PQ
+    if v3 and statement.version != fid.STATEMENT_V2:
+        raise PairingRefused("this house can't ask with a v3 friend file now")
+    hs = Handshake("IKpsk2", initiator=True, prologue=PROLOGUE_V3 if v3 else PROLOGUE,
+                   static=keys.session, remote_static=file.session_key, psk=file.invite_secret)
     n_asker = secrets.token_bytes(32)
     after_nonces = False
     try:
-        writer.write(PREFACE + fs.frame(hs.write_message(
-            file.invite_id + commitment(n_asker, keys.house_key))))
+        first = file.invite_id + commitment(n_asker, keys.house_key)
+        private = ek = None
+        if v3:
+            try:
+                private, ek = pq.generate()
+            except pq.PQUnavailable as exc:
+                raise PairingRefused("this house can't do ML-KEM now") from exc
+            first += bytes([pq.PQ_VERSION]) + ek
+        writer.write((PREFACE_V3 if v3 else PREFACE) + fs.frame(hs.write_message(first)))
         await writer.drain()
-        msg2 = await fs.read_frame(reader, max_size=_MSG2_SIZE, timeout=TIMEOUT_SEC)
-        n_inviter = hs.read_message(msg2)
-        if len(n_inviter) != 32:
+        msg2 = await fs.read_frame(reader, max_size=_MSG2_SIZE_V3 if v3 else _MSG2_SIZE,
+                                   timeout=TIMEOUT_SEC)
+        second = hs.read_message(msg2)
+        if len(second) != (32 + pq.CT_SIZE if v3 else 32):
             raise PairingRefused("bad answer")
+        n_inviter = second[:32]
         after_nonces = True
-        transport = hs.transport()
+        if v3:
+            ct = second[32:]
+            try:
+                ss = pq.decapsulate(private, ct)
+            except pq.PQRefused as exc:
+                raise PairingRefused("bad answer", after_nonces=True) from exc
+            transport = hs.hybrid_transport(ss, ek, ct, pq.LABEL_PAIRING)
+            fixed = _REQUEST_FIXED_V3
+        else:
+            transport = hs.transport()
+            fixed = _REQUEST_FIXED
         name_bytes = ff.clean_name(name).encode("utf-8")
-        request = _REQUEST_FIXED.pack(n_asker, statement.to_bytes(), reach_private,
-                                      len(name_bytes)) + name_bytes
+        request = fixed.pack(n_asker, statement.to_bytes(), reach_private, len(name_bytes)) + name_bytes
         await _send(writer, transport.encrypt(request))
         reply = await fs.read_frame(reader, max_size=1 + TAGLEN, timeout=TIMEOUT_SEC)
         if transport.decrypt(reply) != _RECEIVED:
@@ -169,7 +211,8 @@ async def ask(
         writer.close()  # don't leave the other end waiting for a request
         raise PairingRefused("the other house didn't take the request",
                              after_nonces=after_nonces) from exc
-    return code(transport.handshake_hash, file.house_key, keys.house_key, n_inviter, n_asker)
+    return code(transport.handshake_hash, file.house_key, keys.house_key, n_inviter, n_asker,
+                v3=v3)
 
 
 async def answer(
@@ -179,42 +222,67 @@ async def answer(
     keys: fid.HouseKeys,
     invite_open: Callable[[bytes], Awaitable[bool]],
     nonce_sent: Callable[[bytes], None] | None = None,
+    hybrid: bool = False,
+    invite_version: Callable[[bytes], int] | None = None,
 ) -> Request:
     """House A's side, on its pairing listener. ``invite_open(id)`` says
     whether that invite is unused and unexpired. ``nonce_sent(id)`` is
     called once this side's nonce has gone out: from then on a run that
     doesn't finish counts against the invite. Raises
-    :class:`PairingRefused` for anything else, without a word to the caller."""
+    :class:`PairingRefused` for anything else, without a word to the caller.
+
+    ``hybrid``: this house passed the ML-KEM start-up check (core and
+    listener), so DFP3 is answered. ``invite_version(id)`` is the friend
+    file version that invite handed out (2 when not given): a v3 invite is
+    answered only on DFP3, a v2 one only on DFP2."""
     try:
         preface = await asyncio.wait_for(reader.readexactly(len(PREFACE)), TIMEOUT_SEC)
     except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError) as exc:
         raise PairingRefused("no preface") from exc
-    if preface != PREFACE:
+    v3 = hybrid and preface == PREFACE_V3
+    if preface != PREFACE and not v3:
         raise PairingRefused("unknown protocol")  # v1 (DFP1) included: never answered
     try:
-        msg1 = await fs.read_frame(reader, max_size=_MSG1_SIZE, timeout=TIMEOUT_SEC)
-        hs = Handshake("IKpsk2", initiator=False, prologue=PROLOGUE, static=keys.session)
+        msg1 = await fs.read_frame(reader, max_size=_MSG1_SIZE_V3 if v3 else _MSG1_SIZE,
+                                   timeout=TIMEOUT_SEC)
+        hs = Handshake("IKpsk2", initiator=False, prologue=PROLOGUE_V3 if v3 else PROLOGUE,
+                       static=keys.session)
         first = hs.read_message(msg1)
-        if len(first) != _MSG1_PAYLOAD:
+        if len(first) != (_MSG1_PAYLOAD_V3 if v3 else _MSG1_PAYLOAD):
             raise PairingRefused("bad first message")
-        invite_id, commit = first[:16], first[16:]
+        invite_id, commit = first[:16], first[16:48]
+        wanted = invite_version(invite_id) if invite_version is not None else ff.VERSION
+        if wanted != (ff.VERSION_PQ if v3 else ff.VERSION):
+            raise PairingRefused("no such invite")  # the file's version picks the pairing
         if not await invite_open(invite_id):
             raise PairingRefused("no such invite")
         hs.provide_psk(keys.invite_secret(invite_id))
         n_inviter = secrets.token_bytes(32)
-        await _send(writer, hs.write_message(n_inviter))
+        second = n_inviter
+        if v3:
+            if first[48] != pq.PQ_VERSION:
+                raise PairingRefused("bad first message")
+            ek = first[49:]
+            try:
+                ss, ct = pq.encapsulate(ek)  # FIPS 203's key check first (L2)
+            except pq.PQRefused as exc:
+                raise PairingRefused("handshake failed") from exc
+            second += ct
+        await _send(writer, hs.write_message(second))
         if nonce_sent is not None:
             nonce_sent(invite_id)
-        transport: Transport = hs.transport()
-        sealed = await fs.read_frame(reader, max_size=_REQUEST_MAX, timeout=TIMEOUT_SEC)
+        transport: Transport = (hs.hybrid_transport(ss, ek, ct, pq.LABEL_PAIRING) if v3
+                                else hs.transport())
+        sealed = await fs.read_frame(reader, max_size=_REQUEST_MAX_V3 if v3 else _REQUEST_MAX,
+                                     timeout=TIMEOUT_SEC)
         request = transport.decrypt(sealed)  # fails unless the caller held the file
     except (NoiseError, fs.SessionRefused, ConnectionError) as exc:
         raise PairingRefused("handshake failed") from exc
-    if len(request) < _REQUEST_FIXED.size:
+    fixed = _REQUEST_FIXED_V3 if v3 else _REQUEST_FIXED
+    if len(request) < fixed.size:
         raise PairingRefused("request too short")
-    n_asker, raw_statement, reach_private, name_len = _REQUEST_FIXED.unpack(
-        request[: _REQUEST_FIXED.size])
-    if len(request) != _REQUEST_FIXED.size + name_len or name_len > ff.NAME_MAX_BYTES:
+    n_asker, raw_statement, reach_private, name_len = fixed.unpack(request[: fixed.size])
+    if len(request) != fixed.size + name_len or name_len > ff.NAME_MAX_BYTES:
         raise PairingRefused("request has the wrong size")
     statement = fid.AddressStatement.parse(raw_statement)
     if statement is None or not secrets.compare_digest(statement.session_key, hs.remote_static or b""):
@@ -224,7 +292,7 @@ async def answer(
     if secrets.compare_digest(statement.house_key, keys.house_key):
         raise PairingRefused("a house can't befriend itself")
     try:
-        name = ff.clean_name(request[_REQUEST_FIXED.size:].decode("utf-8"))
+        name = ff.clean_name(request[fixed.size:].decode("utf-8"))
     except UnicodeDecodeError as exc:
         raise PairingRefused("bad name") from exc
     try:
@@ -233,4 +301,4 @@ async def answer(
         raise PairingRefused("stream ended") from exc
     return Request(invite_id, statement, reach_private, name,
                    code(transport.handshake_hash, keys.house_key, statement.house_key,
-                        n_inviter, n_asker))
+                        n_inviter, n_asker, v3=v3), 3 if v3 else 2)

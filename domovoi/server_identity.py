@@ -92,6 +92,16 @@ AWAY_ENROLL_CONTEXT = b"domovoi-away-enroll-v1"
 AWAY_STATUS_CONTEXT = b"domovoi-away-status-v1"
 AWAY_ENROLL_KIND = "away_enroll"
 AWAY_STATUS_KIND = "away_status"
+# 1.6.0 (design note PQ-HYBRID 5.3): a document that says the house speaks
+# DAC2 (``"pq": 1``) and carries ``pq_id_commitment`` is signed under its
+# own -v2 context, so stripping those fields from a v2 document breaks the
+# signature, and a v1 document (which can't carry them) can't be replayed
+# as one.
+AWAY_ENROLL_CONTEXT_V2 = b"domovoi-away-enroll-v2"
+AWAY_STATUS_CONTEXT_V2 = b"domovoi-away-status-v2"
+#: Beside the server identity: the house's ML-DSA-65 key bound to it
+#: ("commit now, sign later"); only its SHA-256 is ever sent.
+PQ_IDENTITY_NAME = "server-identity-pq.json"
 
 CODE_CHANNEL = "satellite-code"
 PLUGIN_CHANNEL = "satellite-plugins"
@@ -251,10 +261,11 @@ def away_message(doc: Any) -> bytes:
     canonical document. Both phone apps build the identical bytes
     (``domovoi/tests/data/away_enroll_vector.json`` pins them)."""
     kind = doc.get("kind") if isinstance(doc, dict) else None
+    v2 = isinstance(doc, dict) and ("pq" in doc or "pq_id_commitment" in doc)
     if kind == AWAY_ENROLL_KIND:
-        context = AWAY_ENROLL_CONTEXT
+        context = AWAY_ENROLL_CONTEXT_V2 if v2 else AWAY_ENROLL_CONTEXT
     elif kind == AWAY_STATUS_KIND:
-        context = AWAY_STATUS_CONTEXT
+        context = AWAY_STATUS_CONTEXT_V2 if v2 else AWAY_STATUS_CONTEXT
     else:
         raise ValueError("an away document's kind is away_enroll or away_status")
     return context + b"\n" + canonical_json(doc)
@@ -262,7 +273,7 @@ def away_message(doc: Any) -> bytes:
 
 def away_doc(kind: str, *, device_id: str, noise_pub: str, tor_auth_pub: str, onion: str,
              port: int, house_noise_pub: str, proto: int, issued_at: int,
-             challenge: str | None = None) -> dict[str, Any]:
+             challenge: str | None = None, pq_id_commitment: str | None = None) -> dict[str, Any]:
     """An away chat document (design note AWAY-ENROLL-SIGNING §3/§4): the
     phone's two keys as the house stored them (``noise_pub`` unpadded
     base64url, ``tor_auth_pub`` upper-case base32 without padding), the
@@ -285,7 +296,59 @@ def away_doc(kind: str, *, device_id: str, noise_pub: str, tor_auth_pub: str, on
     }
     if challenge is not None:
         doc["challenge"] = challenge
+    if pq_id_commitment is not None:
+        # The house speaks DAC2 (v2 document, -v2 context): the phone pins
+        # that, and the commitment (sticky from first sight, H2).
+        doc["pq"] = 1
+        doc["pq_id_commitment"] = pq_id_commitment
     return doc
+
+
+def pq_identity_path(identity_file: Path | None = None) -> Path:
+    base = identity_file if identity_file is not None else identity_path()
+    return base.parent / PQ_IDENTITY_NAME
+
+
+def pq_id_commitment(identity_file: Path | None = None) -> str | None:
+    """``base64(SHA-256(mldsa65_pub))`` of the key beside the server
+    identity, or None when there is none (never made here: see
+    :func:`ensure_pq_identity`)."""
+    try:
+        doc = json.loads(pq_identity_path(identity_file).read_text(encoding="utf-8"))
+        raw = base64.b64decode(doc["pq_id_commitment"], validate=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return b64(raw) if len(raw) == 32 else None
+
+
+def ensure_pq_identity(*, allowed: bool, identity_file: Path | None = None) -> str | None:
+    """The house's ML-DSA-65 key bound to its server identity (PQ-HYBRID
+    3): made once, 0600, never replaced. With ``allowed`` False (phones
+    already pinned a commitment) a missing key is NOT made again: the
+    caller warns instead. Returns the commitment, or None."""
+    import os
+    import secrets as _secrets
+
+    have = pq_id_commitment(identity_file)
+    if have is not None or not allowed:
+        return have
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+    seed = _secrets.token_bytes(32)
+    pub = MLDSA65PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
+    commit = b64(hashlib.sha256(pub).digest())
+    body = json.dumps({"schema": 1, "algorithm": "ml-dsa-65", "seed": b64(seed),
+                       "pq_id_commitment": commit}, indent=2) + "\n"
+    path = pq_identity_path(identity_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, body.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    log.info("made the house's ML-DSA-65 key bound to its server identity")
+    return commit
 
 
 def manifest_digest(manifest: Any) -> str:

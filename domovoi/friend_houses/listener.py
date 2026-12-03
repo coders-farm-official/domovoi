@@ -86,6 +86,26 @@ Three sockets:
 The files are re-read whenever they change, before each handshake, so
 removing a friend or cancelling a friend file takes effect on the next
 connection, whatever Tor still has cached.
+
+Hybrid connections (1.6.0, PQ-HYBRID)
+-------------------------------------
+At start the listener runs the ML-KEM-768 self-check
+(:func:`domovoi.friend_houses.pq.self_check`) and tells core
+(``pqcheck``). It answers ``DFH2`` and ``DFP3`` only while that passed AND
+core wrote ``hello2.bin`` (this house's v2 hello), which core does only when
+its own check passed too (M2). Then:
+
+* a ``DFH2`` handshake that completes is reported (``pq_pin``, ``dfh2``);
+* a ``DFH1`` call from a friend ``friends.json`` marks ``pq`` (pinned) is
+  refused before message 2, unless its ``classical_until`` (an admin's
+  allowance) is still ahead; core hears ``pq_refused``;
+* a ``CAPS`` saying ``proto >= 4`` inside a ``DFH1`` call means the caller
+  should have used DFH2 (someone cut that call): the friend is pinned
+  (``pq_pin``, ``caps``) and the connection closes before its PING is
+  answered, so the caller sends nothing classically (H1);
+* a ``DFH2`` key that fails FIPS 203's check closes silently (L2).
+
+A house whose check failed answers DFH1 as before and pins nothing.
 """
 
 from __future__ import annotations
@@ -98,7 +118,7 @@ import os
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +128,7 @@ from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import pairing as fp
 from domovoi.friend_houses import plugin_wire as pw
+from domovoi.friend_houses import pq
 from domovoi.friend_houses import session as fs
 
 log = logging.getLogger("domovoi.friend_houses.listener")
@@ -143,7 +164,12 @@ UNANSWERED_RETRY_SEC = 10
 # friend" and each app allowed); missing or unreadable means none.
 FRIENDS_FILE = "friends.json"
 HELLO_FILE = "hello.bin"          # this house's Hello (statement + epoch)
-INVITES_FILE = "invites.json"     # {"<invite id hex>": <expires, unix seconds>}
+# This house's DFH2 hello (a v2 statement + epoch): written by core only
+# while core's own ML-KEM check passed and this listener said it passed.
+HELLO2_FILE = "hello2.bin"
+# {"<invite id hex>": <expires, unix seconds>}, or since 1.6.0
+# {"<invite id hex>": {"expires": <unix seconds>, "version": 2 | 3}}
+INVITES_FILE = "invites.json"
 
 # core's answer words for a refused plugin mail -> the NACK reason
 _REASONS = {"full": fs.Nack.FULL, "not_allowed": fs.Nack.NOT_ALLOWED, "rate": fs.Nack.RATE,
@@ -157,6 +183,15 @@ class Peer:
     # The apps this friend may mail. Part of the equality the per-frame
     # check uses, so any change closes the friend's connection (§6.8).
     apps: frozenset[str] = frozenset()
+    # Its hybrid pins (1.6.0): (pinned, classical_until, pq_commit, v2_seen).
+    # NOT part of the equality: a friend pinned during a connection keeps it.
+    pq: tuple = field(default=(False, 0.0, None, False), compare=False)
+
+    def view(self, now: float) -> fs.Friend:
+        """The friend with its pins, for the handshake's checks."""
+        pinned, until, commit, v2 = self.pq
+        return replace(self.friend, pq_pinned=pinned, classical_ok=until > now, pq_commit=commit,
+                       v2_seen=v2)
 
 
 @dataclass(frozen=True)
@@ -180,6 +215,8 @@ class State:
 
     folder: Path
     keys: fid.HouseKeys | None  # None: away chat only (Friend Houses is off)
+    # This listener's own ML-KEM start-up check (set by main, M2).
+    pq_ok: bool = False
     _friends: _Cached = field(default_factory=_Cached)
     _invites: _Cached = field(default_factory=_Cached)
     _open: int = 0
@@ -292,12 +329,26 @@ class State:
     def invite_open(self, invite_id: bytes) -> bool:
         if self._abandoned.get(invite_id, 0) >= fp.ABANDONED_MAX:
             return False  # closed here; core closes it for good
-        expires = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
-        return expires is not None and expires > time.time()
+        entry = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
+        return entry is not None and entry[0] > time.time()
+
+    def invite_version(self, invite_id: bytes) -> int:
+        entry = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
+        return entry[1] if entry is not None else 0
 
     def hello(self) -> fs.Hello | None:
         try:
             return fs.Hello.parse((self.folder / HELLO_FILE).read_bytes())
+        except (OSError, fs.SessionRefused):
+            return None
+
+    def hello2(self) -> fs.Hello | None:
+        """This house's DFH2 hello, only while it speaks DFH2: this
+        listener's check passed and core wrote the file (its own passed)."""
+        if not self.pq_ok:
+            return None
+        try:
+            return fs.Hello.parse((self.folder / HELLO2_FILE).read_bytes(), v2=True)
         except (OSError, fs.SessionRefused):
             return None
 
@@ -375,12 +426,35 @@ def _read_friends(path: Path) -> dict[bytes, Peer]:
             if len(session_key) == 32 and len(house_key) == 32:
                 pending = bool(entry.get("pending"))
                 apps = frozenset() if pending else _read_apps(entry.get("apps"))
-                out[session_key] = Peer(fs.Friend(house_key, session_key), pending, apps)
+                out[session_key] = Peer(fs.Friend(house_key, session_key), pending, apps,
+                                        _read_pq(entry))
         return out
     except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError) as e:
         # An unreadable list means nobody gets in, never everybody.
         log.error("the friend list can't be read (%s); refusing every caller", e)
         return {}
+
+
+def _read_pq(entry: dict) -> tuple:
+    """A friend entry's pins: ``pq`` (bool), ``classical_until`` (unix
+    seconds), ``commit`` (64 hex) and ``v2`` (bool). Anything malformed in
+    them reads as pinned with no allowance: a bad entry never lets a
+    classical call through."""
+    try:
+        pinned = entry.get("pq", False)
+        until = entry.get("classical_until", 0)
+        commit = entry.get("commit")
+        v2 = entry.get("v2", False)
+        if not isinstance(pinned, bool) or not isinstance(v2, bool) \
+                or isinstance(until, bool) or not isinstance(until, (int, float)):
+            raise ValueError("bad pins")
+        raw = bytes.fromhex(commit) if commit is not None else None
+        if raw is not None and len(raw) != 32:
+            raise ValueError("bad commitment")
+        return (pinned, float(until), raw, v2)
+    except (ValueError, TypeError, AttributeError):
+        log.error("a friend's hybrid pins can't be read; treating it as pinned")
+        return (True, 0.0, None, True)
 
 
 def _read_apps(raw: object) -> frozenset[str]:
@@ -396,11 +470,23 @@ def _read_apps(raw: object) -> frozenset[str]:
     return frozenset(raw)
 
 
-def _read_invites(path: Path) -> dict[bytes, float]:
+def _read_invites(path: Path) -> dict[bytes, tuple[float, int]]:
+    """``{invite id: (expires, friend file version)}``."""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        return {bytes.fromhex(k): float(v) for k, v in doc.items() if len(k) == 32}
-    except (OSError, ValueError, AttributeError, TypeError) as e:
+        out: dict[bytes, tuple[float, int]] = {}
+        for k, v in doc.items():
+            if len(k) != 32:
+                continue
+            if isinstance(v, dict):
+                version = int(v["version"])
+                if version not in (2, 3):
+                    continue
+                out[bytes.fromhex(k)] = (float(v["expires"]), version)
+            else:
+                out[bytes.fromhex(k)] = (float(v), 2)
+        return out
+    except (OSError, ValueError, AttributeError, TypeError, KeyError) as e:
         log.error("the open friend files can't be read (%s); refusing every request", e)
         return {}
 
@@ -435,19 +521,28 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             peer = state.peers().get(session_key)
             if peer is None or state._per_friend.get(session_key, 0) >= MAX_PER_FRIEND:
                 return None
-            return peer.friend
+            return peer.view(time.time())
 
+        hello2 = state.hello2()
         # One deadline for the preface and the whole handshake: a caller
         # that connects and says nothing gives its slot back soon (R6 FH-9).
-        sess = await asyncio.wait_for(
-            fs.respond(reader, writer, keys=state.keys, me=hello, friend_for=friend_for),
-            HANDSHAKE_DEADLINE_SEC)
+        try:
+            sess = await asyncio.wait_for(
+                fs.respond(reader, writer, keys=state.keys, me=hello, friend_for=friend_for,
+                           me_v2=hello2),
+                HANDSHAKE_DEADLINE_SEC)
+        except fs.PinnedRefused as e:
+            if state.event_allowed(e.house_key):
+                emit("pq_refused", house=e.house_key.hex())
+            raise
         _done_waiting(state._handshaking, writer)
         assert peer is not None
         caller = sess.peer.statement.session_key
         state._per_friend[caller] = state._per_friend.get(caller, 0) + 1
         house = sess.peer_house_key.hex()
         house_key = sess.peer_house_key
+        if sess.hybrid and not peer.pending and state.event_allowed(house_key):
+            emit("pq_pin", house=house, how="dfh2")
         if not peer.pending and state.event_allowed(house_key):
             emit("connected", house=house, statement=sess.peer.statement.to_bytes().hex(),
                  epoch=sess.peer.epoch.hex())
@@ -489,6 +584,12 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 caps_seen = True
                 caps = pw.parse_caps(body)  # BadCaps closes the connection
                 proto = caps.proto
+                if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is not None:
+                    # It speaks DFH2 and called with DFH1: someone cut its
+                    # DFH2 call. Pin it and close before its PING (H1).
+                    if state.event_allowed(house_key):
+                        emit("pq_pin", house=house, how="caps")
+                    break
                 if state.caps_reportable(house_key, caps):  # a repeat over its budget: not reported
                     emit("caps", house=house, proto=str(caps.proto), apps=",".join(caps.slugs),
                          epoch=sess.peer.epoch.hex())
@@ -502,7 +603,9 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 except dw.UnknownDirect as e:
                     emit("direct_unknown", house=house, attempt=e.attempt_id.hex())
                     continue
-                emit("direct", house=house, body=body.hex())
+                # Whether it came over DFH2: fast transfer counts an
+                # attempt as protected only if both halves did (PQ-HYBRID 4).
+                emit("direct", house=house, body=body.hex(), hybrid="1" if sess.hybrid else "0")
             elif kind is fs.Kind.MESSAGE:
                 head = fe.peek(body)  # BadEnvelope closes the connection
                 if head.kind == fe.KIND_PLUGIN:
@@ -604,11 +707,13 @@ async def handle_pairing(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
         req = await asyncio.wait_for(
             fp.answer(reader, writer, keys=state.keys, invite_open=invite_open,
-                      nonce_sent=nonce_sent),
+                      nonce_sent=nonce_sent, hybrid=state.hello2() is not None,
+                      invite_version=state.invite_version),
             PAIRING_DEADLINE_SEC)
         done = True
         emit("request", invite=req.invite_id.hex(), statement=req.statement.to_bytes().hex(),
-             reach_private=req.reach_private.hex(), name=req.name, code=req.code)
+             reach_private=req.reach_private.hex(), name=req.name, code=req.code,
+             pairing=str(req.version))
     except fp.PairingRefused as e:
         log.info("friend request refused: %s", e)
     except asyncio.TimeoutError:
@@ -671,6 +776,8 @@ async def serve(main_socket: Path | None, pairing_socket: Path | None, state: St
     loop = asyncio.get_running_loop()
     stdin = asyncio.StreamReader(limit=CORE_LINE_MAX)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(stdin), sys.stdin)
+    # M2: core advertises the hybrid protocols only once this says passed.
+    emit("pqcheck", ok="1" if state.pq_ok else "0")
     emit("listening")
     watch = loop.create_task(away.watch()) if away is not None else None
     try:
@@ -719,7 +826,10 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover — run by c
     if keys is None and away is None:
         log.error("nothing to serve")
         return 2
-    asyncio.run(serve(args.socket, args.pairing_socket, State(args.folder, keys),
+    pq_ok = pq.self_check()
+    if away is not None:
+        away.pq_ok = pq_ok
+    asyncio.run(serve(args.socket, args.pairing_socket, State(args.folder, keys, pq_ok=pq_ok),
                       args.away_socket, away))
     return 0
 

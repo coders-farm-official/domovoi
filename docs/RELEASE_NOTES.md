@@ -17,6 +17,12 @@ lands.
   already tracks: database, freezes, speech, disk, rooms online, container
   incidents, updates, Friend Houses and the last backup. Household members
   see what "Who sees problems" allows; admins see the details.
+* **Future-proof Friend Houses and chat from away:** connections between
+  updated houses and apps now add a post-quantum key exchange (ML-KEM-768)
+  to the existing encryption, inside Tor, so recordings stay private even
+  against computers that don't exist yet. Friends whose house has it show a
+  small "Future-proof" badge. Always on; connections from before both sides
+  updated stay as they were.
 * **Routines** (Tools → Routines): a name, phrases, schedules (time of day,
   days of the week, days of the month), simple if-conditions and up to 20
   steps the house already does. None ship by default. Admins edit; the

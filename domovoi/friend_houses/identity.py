@@ -60,12 +60,16 @@ KEYS_SCHEMA = 1
 # ─── signing contexts ─────────────────────────────────────────────────────
 # One per use. Never reuse one for a second purpose; add a new string.
 CTX_ADDRESS = b"domovoi-fh-address-v1"
+# Address statement v2 (1.6.0, PQ-HYBRID 3): adds flags and the commitment
+# to this house's ML-DSA-65 key. Its own context, so a v1 signature can
+# never pass as a v2 statement (or the other way round).
+CTX_ADDRESS_V2 = b"domovoi-fh-address-v2"
 CTX_RETIRE = b"domovoi-fh-retire-v1"
 CTX_FRIEND_FILE = b"domovoi-fh-friend-file-v1"
 CTX_MESSAGE = b"domovoi-fh-message-v1"
 # Not a signing context: the derivation label for invite secrets.
 CTX_INVITE_SECRET = b"domovoi-fh-invite-secret-v1"
-_CONTEXTS = frozenset({CTX_ADDRESS, CTX_RETIRE, CTX_FRIEND_FILE, CTX_MESSAGE})
+_CONTEXTS = frozenset({CTX_ADDRESS, CTX_ADDRESS_V2, CTX_RETIRE, CTX_FRIEND_FILE, CTX_MESSAGE})
 
 
 def signed_bytes(context: bytes, body: bytes) -> bytes:
@@ -131,21 +135,44 @@ def parse_onion(address: str) -> bytes | None:
 _STATEMENT = struct.Struct(">B32s32s32sQ")  # version, house, session, onion, issued_at
 STATEMENT_VERSION = 1
 STATEMENT_SIZE = _STATEMENT.size + 64
+# v2 (1.6.0): ... issued_at, flags u8, pq_commit[32]. 202 bytes signed.
+_STATEMENT_V2 = struct.Struct(">B32s32s32sQB32s")
+STATEMENT_V2 = 2
+STATEMENT_V2_SIZE = _STATEMENT_V2.size + 64
+#: v2 flags bit 0: this house speaks DFH2 (the hybrid session handshake).
+FLAG_HYBRID = 0x01
+_KNOWN_FLAGS = FLAG_HYBRID
 
 
 @dataclass(frozen=True)
 class AddressStatement:
+    """A signed address statement: v1 (169 bytes) or v2 (202 bytes, with
+    ``flags`` and ``pq_commit``, the SHA-256 of the house's ML-DSA-65
+    public key). Which one is decided by the size, then the version byte,
+    then the signature under that version's own context."""
+
     house_key: bytes
     session_key: bytes
     onion_key: bytes
     issued_at: int
     signature: bytes
+    version: int = STATEMENT_VERSION
+    flags: int = 0
+    pq_commit: bytes = b""
 
     @property
     def onion(self) -> str:
         return onion_address(self.onion_key)
 
+    @property
+    def hybrid(self) -> bool:
+        """A v2 statement that says this house speaks DFH2."""
+        return self.version >= STATEMENT_V2 and bool(self.flags & FLAG_HYBRID)
+
     def body(self) -> bytes:
+        if self.version == STATEMENT_V2:
+            return _STATEMENT_V2.pack(STATEMENT_V2, self.house_key, self.session_key, self.onion_key,
+                                      self.issued_at, self.flags, self.pq_commit)
         return _STATEMENT.pack(
             STATEMENT_VERSION, self.house_key, self.session_key, self.onion_key, self.issued_at
         )
@@ -157,7 +184,17 @@ class AddressStatement:
     def parse(cls, data: bytes) -> AddressStatement | None:
         """A verified statement, or None. Checks size, version and signature
         before anything is trusted."""
-        if not isinstance(data, (bytes, bytearray)) or len(data) != STATEMENT_SIZE:
+        if not isinstance(data, (bytes, bytearray)):
+            return None
+        if len(data) == STATEMENT_V2_SIZE:
+            body, signature = bytes(data[: _STATEMENT_V2.size]), bytes(data[_STATEMENT_V2.size:])
+            version, house, session, onion, issued_at, flags, commit = _STATEMENT_V2.unpack(body)
+            if version != STATEMENT_V2 or flags & ~_KNOWN_FLAGS:
+                return None
+            if not verify(house, CTX_ADDRESS_V2, body, signature):
+                return None
+            return cls(house, session, onion, issued_at, signature, STATEMENT_V2, flags, commit)
+        if len(data) != STATEMENT_SIZE:
             return None
         body, signature = bytes(data[: _STATEMENT.size]), bytes(data[_STATEMENT.size:])
         version, house, session, onion, issued_at = _STATEMENT.unpack(body)
@@ -177,11 +214,35 @@ class AddressStatement:
 # ─── the key file ─────────────────────────────────────────────────────────
 
 
+MLDSA_SEED_SIZE = 32
+
+
+def mldsa_public(seed: bytes) -> bytes:
+    """The ML-DSA-65 public key (1,952 bytes) for a 32-byte seed."""
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+    return MLDSA65PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
+
+
+def pq_commitment(mldsa_public_key: bytes) -> bytes:
+    """What address statement v2 carries: ``SHA-256(mldsa_pub)``."""
+    return hashlib.sha256(mldsa_public_key).digest()
+
+
 @dataclass(frozen=True)
 class HouseKeys:
     house_seed: bytes
     session_private: bytes
     path: Path | None = None
+    # The house's ML-DSA-65 seed (1.6.0, PQ-HYBRID 3 "commit now, sign
+    # later"): only its commitment is ever sent; nothing signs with it yet.
+    mldsa_seed: bytes | None = None
+
+    @property
+    def pq_commit(self) -> bytes | None:
+        if self.mldsa_seed is None:
+            return None
+        return pq_commitment(mldsa_public(self.mldsa_seed))
 
     @property
     def house_key(self) -> bytes:
@@ -230,6 +291,18 @@ class HouseKeys:
             draft.house_key, draft.session_key, onion_key, issued_at,
             self.sign(CTX_ADDRESS, draft.body()),
         )
+
+    def address_statement_v2(self, onion_key: bytes, issued_at: int, *,
+                             flags: int = FLAG_HYBRID) -> AddressStatement:
+        """Statement v2 with this house's ML-DSA commitment. Raises
+        ValueError when the house has no ML-DSA key (it then sends v1 only)."""
+        commit = self.pq_commit
+        if commit is None:
+            raise ValueError("this house has no ML-DSA key")
+        draft = AddressStatement(self.house_key, self.session_key, onion_key, issued_at, b"",
+                                 STATEMENT_V2, flags, commit)
+        return AddressStatement(draft.house_key, draft.session_key, onion_key, issued_at,
+                                self.sign(CTX_ADDRESS_V2, draft.body()), STATEMENT_V2, flags, commit)
 
 
 _PLUGIN_HOUSE_ID = b"fh-plugin-house-id"
@@ -308,7 +381,42 @@ def load(path: Path | None = None) -> HouseKeys | None:
     if seed is None or session is None:
         log.error("Friend Houses keys at %s are damaged", target)
         return None
-    return HouseKeys(seed, session, target)
+    mldsa = None
+    if doc.get("mldsa65_seed") is not None:
+        mldsa = _unb64(doc.get("mldsa65_seed"), MLDSA_SEED_SIZE)
+        if mldsa is None:
+            log.error("Friend Houses keys at %s have a damaged ML-DSA key; ignoring it", target)
+    return HouseKeys(seed, session, target, mldsa)
+
+
+def add_mldsa(keys: HouseKeys) -> HouseKeys:
+    """Give a house that has none its ML-DSA-65 key (PQ-HYBRID 3): the key
+    file is rewritten with the new entry beside the others (atomically, 0600
+    from the first byte, the old entries unchanged). Never replaces one that
+    is there. The caller decides whether a new key is allowed at all
+    (a house that lost the key its friends pinned must not quietly make one)."""
+    if keys.mldsa_seed is not None:
+        return keys
+    target = keys.path if keys.path is not None else keys_path()
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("schema") != KEYS_SCHEMA:
+        raise ValueError("not a schema-1 key file")
+    if doc.get("mldsa65_seed") is not None:
+        raise ValueError("the key file already has an ML-DSA key")
+    seed = secrets.token_bytes(MLDSA_SEED_SIZE)
+    doc["mldsa65_seed"] = _b64(seed)
+    doc["pq_commit"] = _b64(pq_commitment(mldsa_public(seed)))
+    body = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+    tmp = target.with_name(target.name + f".new-{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, body)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, target)
+    log.info("made this house's ML-DSA-65 key (its commitment goes in address statement v2)")
+    return HouseKeys(keys.house_seed, keys.session_private, target, seed)
 
 
 def create(path: Path | None = None) -> HouseKeys:
@@ -320,17 +428,23 @@ def create(path: Path | None = None) -> HouseKeys:
         os.chmod(target.parent, 0o700)
     except OSError:  # pragma: no cover — Windows dev boxes
         pass
-    keys = HouseKeys(secrets.token_bytes(32), X25519PrivateKey.generate().private_bytes_raw(), target)
-    body = json.dumps(
-        {
-            "schema": KEYS_SCHEMA,
-            "house_seed": _b64(keys.house_seed),
-            "session_private": _b64(keys.session_private),
-            "house_key": _b64(keys.house_key),
-            "fingerprint": keys.fingerprint,
-        },
-        indent=2,
-    ) + "\n"
+    keys = HouseKeys(secrets.token_bytes(32), X25519PrivateKey.generate().private_bytes_raw(), target,
+                     secrets.token_bytes(MLDSA_SEED_SIZE))
+    doc = {
+        "schema": KEYS_SCHEMA,
+        "house_seed": _b64(keys.house_seed),
+        "session_private": _b64(keys.session_private),
+        "house_key": _b64(keys.house_key),
+        "fingerprint": keys.fingerprint,
+    }
+    try:  # 1.6.0: the ML-DSA-65 key from the start (PQ-HYBRID 3)
+        assert keys.mldsa_seed is not None
+        doc["mldsa65_seed"] = _b64(keys.mldsa_seed)
+        doc["pq_commit"] = _b64(pq_commitment(mldsa_public(keys.mldsa_seed)))
+    except Exception as e:  # noqa: BLE001 — an install without ML-DSA stays classical
+        log.warning("no ML-DSA key could be made (%s); this house stays classical", type(e).__name__)
+        keys = HouseKeys(keys.house_seed, keys.session_private, target)
+    body = json.dumps(doc, indent=2) + "\n"
     # O_EXCL: never overwrite. 0600 from the first byte.
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:

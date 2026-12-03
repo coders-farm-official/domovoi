@@ -66,6 +66,21 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             return
         await s.execute(text(
             "UPDATE friend_houses_friends SET last_seen_at = now() WHERE id = :i"), {"i": row[0]})
+        if parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1]):
+            # 1.6.0 (PQ-HYBRID 3, H2): the version only goes up, and the
+            # ML-DSA commitment is sticky from first sight, whatever the
+            # issue time says.
+            from domovoi.friend_houses import hybrid
+
+            f = await hybrid.friend_pq(s, house_key)
+            rule = hybrid.statement_rule(f, parsed) if f is not None else "take"
+            if rule == "key_changed" and f is not None:
+                await hybrid.key_changed(s, f)
+            if rule != "take":
+                log.warning("Friend Houses: a friend house's newer statement was refused (%s)", rule)
+                parsed = None
+            elif f is not None:
+                await hybrid.took_statement(s, f, parsed)
         if (parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1])
                 and await store.address_clash(s, house_key, parsed.onion_key, parsed.session_key)):
             log.warning("Friend Houses: a friend house named an address another friend uses; ignored")
