@@ -7530,7 +7530,7 @@
             }
           },
           "403": {
-            "description": "refused; a person another device holds is {\"detail\", \"code\": \"claimed_elsewhere\", \"approval\": {\"available\"}} (ask their devices: /api/devices/{device_id}/claim-requests)"
+            "description": "refused; a person another device holds is {\"detail\", \"code\": \"claimed_elsewhere\", \"approval\": {\"available\"}} (ask their devices: /api/devices/{device_id}/claim-requests); a keyed device naming itself without its device key is {\"detail\", \"code\": \"device_key_missing\", \"update_app\"} (an app too old to send it, or a browser whose key cookie is gone)"
           },
           "422": {
             "description": "Validation Error",
