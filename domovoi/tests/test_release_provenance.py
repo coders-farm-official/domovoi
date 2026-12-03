@@ -419,7 +419,8 @@ def test_the_sbom_job_is_read_only_and_secret_free():
     assert "environment" not in job and "secrets." not in _job_text("sbom")
     assert job["needs"] == "plan"
     text = _job_text("sbom")
-    for kind, name in (("server", fr.SERVER_SBOM_ASSET), ("web", fr.WEB_SBOM_ASSET), ("android", fr.ANDROID_SBOM_ASSET)):
+    for kind, name in (("server", fr.SERVER_SBOM_ASSET), ("web", fr.WEB_SBOM_ASSET), ("android", fr.ANDROID_SBOM_ASSET),
+                       ("ios", fr.IOS_SBOM_ASSET)):
         assert f"sbom.py {kind} " in text and f"/sboms/{name}" in text, kind
     (app,) = [s for s in job["steps"] if str(s.get("name", "")).startswith("The app's SBOM")]
     assert app["if"] == "needs.plan.outputs.path == 'app'", "the app's SBOM only with the APKs"

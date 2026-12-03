@@ -58,7 +58,9 @@
 #   sbom     no secrets, read-only, beside the wait for approval: the
 #            software bills of materials (scripts/release/sbom.py, CycloneDX):
 #            the server's Python packages, the dashboard's vendored browser
-#            libraries and, when the release carries the APKs, the app's
+#            libraries, what the iPhone app links (its Swift packages and
+#            away chat's Tor with Arti's crates, read from the manifests: no
+#            Xcode) and, when the release carries the APKs, the app's
 #            libraries (Gradle's resolved release classpath). An artifact
 #            for the release job, whose finish-release attaches them beside
 #            the other files and lists them in SHA256SUMS.
@@ -681,11 +683,14 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: The server's and the web's SBOMs
+      - name: The server's, the web's and the iPhone's SBOMs
         run: |
           mkdir -p "$RUNNER_TEMP/sboms"
           python3 scripts/release/sbom.py server --tag "$TAG" --out "$RUNNER_TEMP/sboms/domovoi-server.cdx.json"
           python3 scripts/release/sbom.py web --tag "$TAG" --out "$RUNNER_TEMP/sboms/domovoi-web.cdx.json"
+          # What the iPhone app links, from its manifests (no Xcode, no
+          # network): it ships on the App Store, so every release says.
+          python3 scripts/release/sbom.py ios --tag "$TAG" --out "$RUNNER_TEMP/sboms/domovoi-ios.cdx.json"
 
       - name: The app's SBOM (a release that carries the APKs)
         if: needs.plan.outputs.path == 'app'
@@ -787,7 +792,7 @@ jobs:
               if not m:
                   sys.exit(f"::error::a SHA256SUMS line this job doesn't take: {line!r}")
               want[m.group(2)] = m.group(1)
-          for name in ("DomovoiSetup.exe", "domovoi-server.cdx.json", "domovoi-web.cdx.json"):
+          for name in ("DomovoiSetup.exe", "domovoi-server.cdx.json", "domovoi-web.cdx.json", "domovoi-ios.cdx.json"):
               if name not in want:
                   sys.exit(f"::error::SHA256SUMS names no {name}")
           want["SHA256SUMS"] = hashlib.sha256(sums).hexdigest()

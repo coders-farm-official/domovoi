@@ -5948,6 +5948,30 @@
     },
     {
      "type": "p",
+     "text": "**Is my house OK?** Home's card and the top of Health say it in one sentence: \"Everything looks fine\", or \"Two things need attention: …\". It covers the server (and whether it froze and restarted itself lately), speech recognition, disk space, the rooms, the containers, an update waiting, Friend Houses when it's on, and the last backup. Ask out loud or in the chat too: Domovoi answers with that sentence, then offers to go through the details. Who sees the problems follows the same setting as Home's rows."
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "is my house OK",
+       "handler": "house_facts",
+       "path": "fast"
+      },
+      {
+       "text": "does anything need attention",
+       "handler": "house_facts",
+       "path": "fast"
+      }
+     ]
+    },
+    {
+     "type": "p",
      "text": "**What it checks**"
     },
     {

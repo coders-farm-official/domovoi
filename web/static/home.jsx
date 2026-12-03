@@ -468,6 +468,43 @@ const HomeHeader = ({ name, nowMs, line, lineReady, live, viewer, onPair }) => {
 
 /* ---- needs attention ----------------------------------------------- */
 
+/* "Is my house OK?" (1.6.0): the server's one sentence from what the
+ * house already knows (GET /api/house-check, domovoi/house_check.py):
+ * "Everything looks fine" or "Two things need attention: …". The device
+ * tier's read, so only a paired browser or an admin asks. The server
+ * follows "Who sees problems" itself (a count only, or nothing at all, for
+ * a household member); a shared screen shows the count at most, as Health
+ * does. Details: Settings → System → Health. */
+const HOME_HOUSE_CHECK = '/api/house-check';
+const HomeHouseCheckLine = (doc, { shared = false } = {}) => {
+  if (!doc || typeof doc.summary !== 'string' || doc.audience === 'none' || doc.ok == null) return null;
+  const n = Number(doc.attention) || 0;
+  const checks = Array.isArray(doc.checks) ? doc.checks : [];
+  const tone = doc.ok ? 'ok' : (checks.some((c) => c && c.tone === 'err') ? 'err' : 'warn');
+  let text = doc.summary;
+  if (shared) text = doc.ok ? 'Everything looks fine.' : `${HomePlural(n, 'thing needs', 'things need')} attention.`;
+  return { tone, text };
+};
+const HomeHouseCheck = ({ doc, shared }) => {
+  const line = HomeHouseCheckLine(doc, { shared });
+  if (!line) return null;
+  return (
+    <div className="home-sec home-sec-house-check" data-ok={line.tone === 'ok' ? '1' : '0'}>
+      <Card title="is my house OK?">
+        <div className="home-att-row">
+          <StatusDot tone={line.tone}/>
+          <span className="txt">{line.text}</span>
+        </div>
+        {!shared && (
+          <div className="home-att-foot">
+            <a href="#settings/health" className="home-link">details</a>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+};
+
 const HomeAttention = ({ view, viewer, shared, checking, failed, refused, checkedAt, onClaim, onSignIn }) => {
   const [expanded, setExpanded] = React.useState(false);
   // An admin read refused (401/403): the in-memory sign-in is gone or
@@ -1439,6 +1476,9 @@ const HomePage = ({ counts, badges }) => {
   // paired browser or an admin asks, never an unpaired guest.
   const updateNotice = useApiObject(viewer.paired || admin ? HOME_UPDATE_NOTICE : null,
                                     { quiet: true, refetchOnAuth: true });
+  // "Is my house OK?" (1.6.0): the device tier's read, like the notice.
+  const houseCheck = useApiObject(viewer.paired || admin ? HOME_HOUSE_CHECK : null,
+                                  { quiet: true, refetchOnAuth: true });
   const dayStart = HomeDayStart(Date.now());
   const calPath = React.useMemo(() => {
     const start = new Date(dayStart).toISOString();
@@ -1511,7 +1551,8 @@ const HomePage = ({ counts, badges }) => {
   // The problem-rows setting rides the health tick: a wall tablet that
   // never loses focus still picks up an admin's change within a minute.
   // (Whether this device is a shared screen, DeviceIdentity.boot re-asks.)
-  HomeHooks.useInterval(() => { health.refresh(); cfg.refresh(); fhInbox.refresh(); }, HOME_HEALTH_MS);
+  HomeHooks.useInterval(() => { health.refresh(); cfg.refresh(); fhInbox.refresh(); houseCheck.refresh(); },
+                        HOME_HEALTH_MS);
   HomeHooks.useInterval(() => approvals.refresh(), HOME_APPROVALS_MS, admin);
   HomeHooks.useInterval(() => hardware.refresh(), HOME_HARDWARE_MS, admin);
   const versionAt = React.useRef(0);
@@ -1782,6 +1823,7 @@ const HomePage = ({ counts, badges }) => {
           </div>
         </div>
         <div className="home-col">
+          {!guest && <HomeHouseCheck doc={houseCheck.data} shared={shared}/>}
           <HomeAttention view={view} viewer={viewer} shared={shared} checking={checking}
                          failed={failed} refused={refused} checkedAt={checkedAt}
                          onClaim={onClaim} onSignIn={onSignIn}/>

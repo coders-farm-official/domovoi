@@ -14743,6 +14743,26 @@
         }
       }
     },
+    "/api/house-check": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "House Check",
+        "description": "The house check, \"is my house OK?\" (1.6.0): Home's card and Health's summary. Proxy\nof the core's ``GET /v1/house-check`` (``{ok, summary, problems,\nnotes, checks, admin, checked_at}``); the core decides, from the\nforwarded credential, whether the answer carries an admin's numbers.",
+        "operationId": "house_check_api_house_check_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config/version/check": {
       "post": {
         "tags": [

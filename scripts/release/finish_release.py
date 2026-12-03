@@ -109,10 +109,12 @@ every check has passed):
    the two ``.sig`` files.
    Then, with ``--sbom-dir DIR`` (the release workflow's ``sbom`` job makes
    them with scripts/release/sbom.py), the software bills of materials,
-   CycloneDX JSON: ``domovoi-server.cdx.json`` and ``domovoi-web.cdx.json``
+   CycloneDX JSON: ``domovoi-server.cdx.json``, ``domovoi-web.cdx.json``
+   and ``domovoi-ios.cdx.json`` (what the iPhone app links, 1.6.0)
    always, ``domovoi-android.cdx.json`` exactly when the release carries
    the APKs (path a). Each must name this release (the app's: the
-   versionName android/release.json names). Without ``--sbom-dir`` (a
+   versionName android/release.json names; the iPhone's: the tag's
+   ``ios/project.yml`` MARKETING_VERSION, its own version). Without ``--sbom-dir`` (a
    local run) the release has none.
 3. One ``SHA256SUMS`` (LF line endings) for every asset: the APKs (from
    the manifest; path a only), the Setup and its signatures and manifest, the tray,
@@ -268,10 +270,15 @@ MAC_BUILD_RECORD = "DomovoiSetup-mac.build.json"
 MAC_BUILD_KIND = "domovoi-mac-setup-build"
 #: The software bills of materials (scripts/release/sbom.py ASSET_NAMES),
 #: CycloneDX JSON, attached by --sbom-dir; the app's only with its APKs.
+#: The iPhone's (1.6.0) always: the iPhone ships on the App Store, so its
+#: SBOM says what the iPhone app at the release's commit links.
 SERVER_SBOM_ASSET = "domovoi-server.cdx.json"
 WEB_SBOM_ASSET = "domovoi-web.cdx.json"
 ANDROID_SBOM_ASSET = "domovoi-android.cdx.json"
-SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, ANDROID_SBOM_ASSET)
+IOS_SBOM_ASSET = "domovoi-ios.cdx.json"
+SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, ANDROID_SBOM_ASSET, IOS_SBOM_ASSET)
+#: The SBOMs every release carries (the app's joins them with the APKs).
+ALWAYS_SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, IOS_SBOM_ASSET)
 #: The build provenance's Sigstore bundle (in-toto statement, JSON Lines),
 #: which the release workflow's attest job makes AFTER this script and its
 #: publish-provenance job attaches to the release and, when the app
@@ -765,7 +772,9 @@ def body(rel: Release) -> str:
                 files.append(f"| {name} | {what} | `{rel.mac_signatures[name]}` |")
     for name, what in ((SERVER_SBOM_ASSET, "the Python packages a server installs (SBOM, CycloneDX)"),
                        (WEB_SBOM_ASSET, "the dashboard's bundled browser libraries (SBOM, CycloneDX)"),
-                       (ANDROID_SBOM_ASSET, "the libraries inside the Android app (SBOM, CycloneDX)")):
+                       (ANDROID_SBOM_ASSET, "the libraries inside the Android app (SBOM, CycloneDX)"),
+                       (IOS_SBOM_ASSET, "the libraries the iPhone app links, at this release's commit "
+                                        "(SBOM, CycloneDX)")):
         if rel.sboms and name in rel.sboms:
             files.append(f"| {name} | {what} | `{rel.sboms[name]}` |")
     if rel.setup_built:
@@ -1091,7 +1100,7 @@ def _check_published_apks(release: dict[str, Any], apks: list[dict[str, Any]], t
     assets = {a["name"]: a for a in release.get("assets") or []}
     allowed = ({e["file"] for e in apks} | {SETUP_ASSET, TRAY_ASSET, SATELLITE_SETUP_ASSET, SUMS_ASSET, *SIGNATURE_ASSETS}
                | {MAC_SETUP_ASSET, *MAC_SIGNATURE_ASSETS}
-               | {SERVER_SBOM_ASSET, WEB_SBOM_ASSET} | ({ANDROID_SBOM_ASSET} if apks else set())
+               | set(ALWAYS_SBOM_ASSETS) | ({ANDROID_SBOM_ASSET} if apks else set())
                | ({provenance_asset(tag)} if tag else set()))
     unknown = sorted(set(assets) - allowed)
     if unknown:
@@ -1301,14 +1310,16 @@ def publish_app_release(t: Tools, stage: Path, *, tag: str, app_tag: str, apks: 
           + (f"; {tag} is still Latest" if server_latest else ""))
 
 
-def _stage_sboms(src: Path, stage: Path, *, version: str, app: dict[str, Any], with_apks: bool) -> dict[str, str]:
-    """--sbom-dir: the server's and the web's SBOM always, the app's exactly
-    when the release carries the APKs, each CycloneDX JSON naming this
-    release (the app's: the versionName android/release.json names),
+def _stage_sboms(src: Path, stage: Path, *, version: str, app: dict[str, Any], with_apks: bool,
+                 ios_version: str | None = None) -> dict[str, str]:
+    """--sbom-dir: the server's, the web's and the iPhone's SBOM always, the
+    app's exactly when the release carries the APKs, each CycloneDX JSON
+    naming this release (the app's: the versionName android/release.json
+    names; the iPhone's: ``ios_version``, the tag's MARKETING_VERSION),
     copied into the stage. Name -> SHA-256."""
     if not src.is_dir():
         die(f"no folder {src} (--sbom-dir)")
-    want = sorted([SERVER_SBOM_ASSET, WEB_SBOM_ASSET, *([ANDROID_SBOM_ASSET] if with_apks else [])])
+    want = sorted([*ALWAYS_SBOM_ASSETS, *([ANDROID_SBOM_ASSET] if with_apks else [])])
     there = sorted(p.name for p in src.iterdir() if p.is_file())
     if want != there:
         die(f"--sbom-dir holds {', '.join(there) or 'nothing'}; this release takes exactly {', '.join(want)}"
@@ -1323,7 +1334,8 @@ def _stage_sboms(src: Path, stage: Path, *, version: str, app: dict[str, Any], w
         if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
             die(f"{name} is not a CycloneDX SBOM")
         named = ((doc.get("metadata") or {}).get("component") or {}).get("version")
-        expect = str(app.get("version_name")) if name == ANDROID_SBOM_ASSET else version
+        expect = (str(app.get("version_name")) if name == ANDROID_SBOM_ASSET
+                  else ios_version if name == IOS_SBOM_ASSET else version)
         if named != expect:
             die(f"{name} describes version {named!r}, not {expect!r}: an SBOM from another release?")
         (stage / name).write_bytes(data)
@@ -1503,6 +1515,16 @@ def sign_setup(stage: Path, setup: Path, *, tag: str, version: str, tag_commit: 
     return {name: sha256_file(stage / name) for name in sig_assets}
 
 
+def ios_version_at(t: Tools, rev: str) -> str | None:
+    """The iPhone app's MARKETING_VERSION in ``rev``'s ios/project.yml (its
+    own version, which the iPhone SBOM names), or None."""
+    raw = t.git_bytes("show", f"{rev}:ios/project.yml")
+    if raw is None:
+        return None
+    found = re.findall(r'^\s*MARKETING_VERSION:\s*"?([0-9][0-9.]*)"?\s*$', raw.decode("utf-8", "replace"), re.M)
+    return found[0] if len(found) == 1 else None
+
+
 def _pyproject_version_at(t: Tools, rev: str) -> str | None:
     raw = t.git_bytes("show", f"{rev}:pyproject.toml")
     try:
@@ -1675,8 +1697,8 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                     help="sign with the release key an ssh-agent holds (SSH_AUTH_SOCK) instead of a key file: "
                     "the release workflow's way, which never prompts")
     ap.add_argument("--sbom-dir", metavar="DIR",
-                    help="attach the SBOMs in DIR (scripts/release/sbom.py): the server's and the web's, and the "
-                    "app's exactly when this release carries the APKs")
+                    help="attach the SBOMs in DIR (scripts/release/sbom.py): the server's, the web's and the "
+                    "iPhone's, and the app's exactly when this release carries the APKs")
     ap.add_argument("--provenance", action="store_true",
                     help="the release workflow attests every file after this run: say how to check it in the notes")
     ap.add_argument("--plan", metavar="FILE",
@@ -1989,8 +2011,13 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
             "(--signing-key or --signing-agent). Nothing was published.")
 
     # The SBOMs the release workflow made (--sbom-dir), checked to be this release's.
-    sboms = (_stage_sboms(Path(args.sbom_dir), stage, version=version, app=rel, with_apks=bool(apks))
-             if args.sbom_dir else None)
+    sboms = None
+    if args.sbom_dir:
+        ios_version = ios_version_at(t, tag_commit)
+        if ios_version is None:
+            die("the tag's ios/project.yml names no MARKETING_VERSION: the iPhone SBOM can't be checked")
+        sboms = _stage_sboms(Path(args.sbom_dir), stage, version=version, app=rel, with_apks=bool(apks),
+                             ios_version=ios_version)
     if sboms:
         say(f"the SBOMs: {', '.join(sboms)}")
 

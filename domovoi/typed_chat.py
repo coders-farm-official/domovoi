@@ -34,8 +34,13 @@ CHAT_OWN_HANDLERS = frozenset({
 
 #: The chat's own handlers' fast paths typed chat DOES take, as
 #: ``(handler, fast path method)``: "remember to call mom" (no time) is
-#: stored by the memory handler, as by voice, never left to a model.
-TYPED_OWN_FAST_PATHS = frozenset({("memory", "_remember_to_from_match")})
+#: stored by the memory handler, as by voice, never left to a model; "is
+#: my house OK?" (1.6.0, domovoi/house_check.py) gets the same answer and
+#: offer typed as spoken.
+TYPED_OWN_FAST_PATHS = frozenset({
+    ("memory", "_remember_to_from_match"),
+    ("house_facts", "_house_check"),
+})
 
 #: Handlers whose fast paths also take ordinary prose, so a message to them
 #: that ends in "?" (a question about saying it, not a command) stays the

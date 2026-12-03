@@ -19,13 +19,16 @@ Now:
    second write in one turn inserts as it always did; a row that is gone
    (deleted by "forget what I said" mid-turn) is inserted again.
 3. **No reply** — :func:`close_entry` marks a still-pending row
-   ``no_answer`` with the reason (timed out, error, interrupted). An
+   ``no_answer`` with the reason (timed out, error, interrupted, the
+   room disconnected). An
    answer always wins: the router's update ignores the status, the
    failure mark touches only a pending row, so a barge-in racing the
    streamed answer's record can't leave "no answer" over an answer.
-4. **Nothing heard** — speech recognition failed or timed out:
-   :func:`record_unheard` writes a row of its own, ``unheard``, no text,
-   the recording's length and the time of the request.
+4. **Nothing heard** — speech recognition failed or timed out, or the
+   turn was cut off before it had a transcript (talked over, or the room's
+   connection closed: TURN-28, 1.6.0): :func:`record_unheard` writes a row
+   of its own, ``unheard``, no text, the recording's length and the time
+   of the request.
 5. **Restart** — :func:`sweep_pending` closes rows a stopped core left
    pending (``no_answer`` / ``restarted``), once at start-up.
 6. **Voice match** (V049) — once voice identification has run (or given
@@ -59,6 +62,9 @@ UNHEARD = "unheard"
 TIMED_OUT = "timed_out"
 ERROR = "error"
 INTERRUPTED = "interrupted"
+# The room's connection closed while the turn was under way (TURN-28: a
+# server paused long enough for the satellite to give up and reconnect).
+DISCONNECTED = "disconnected"
 RESTARTED = "restarted"
 SPEECH_OFF = "speech_off"
 # Left unanswered on purpose: a long capture that sounded like background
@@ -66,7 +72,7 @@ SPEECH_OFF = "speech_off"
 # it as "ignored", not as a failure.
 OVERHEARD = "overheard"
 
-REASONS = frozenset({TIMED_OUT, ERROR, INTERRUPTED, RESTARTED, SPEECH_OFF, OVERHEARD})
+REASONS = frozenset({TIMED_OUT, ERROR, INTERRUPTED, DISCONNECTED, RESTARTED, SPEECH_OFF, OVERHEARD})
 
 # A history write never holds a turn longer than this.
 WRITE_TIMEOUT_SEC = 5.0

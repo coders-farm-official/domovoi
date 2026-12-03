@@ -530,6 +530,8 @@ const SAT_NO_ANSWER_WHY = {
   timed_out: 'timed out',
   error: 'something went wrong',
   interrupted: 'interrupted',
+  // TURN-28 (1.6.0): the room's connection closed mid-turn.
+  disconnected: 'the room lost its connection',
   restarted: 'Domovoi restarted',
   speech_off: 'speech recognition is off',
 };
@@ -552,9 +554,11 @@ const satSeconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 // What was said: the transcript, or that speech recognition never made it out.
 const SatTurnSaid = ({ c }) => {
   if (satTurnStatus(c) === 'unheard') {
+    // Cut off before speech recognition finished (TURN-28): not a mishearing.
+    const cut = c.no_answer_reason === 'interrupted' || c.no_answer_reason === 'disconnected';
     return (
       <div style={{ fontSize: 13, marginBottom: 4, fontStyle: 'italic', color: 'var(--fg-muted)' }}>
-        couldn’t make out what was said{typeof c.audio_ms === 'number' ? ` · ${satSeconds(c.audio_ms)} recording` : ''}
+        {cut ? 'cut off before it was heard' : 'couldn’t make out what was said'}{typeof c.audio_ms === 'number' ? ` · ${satSeconds(c.audio_ms)} recording` : ''}
       </div>
     );
   }

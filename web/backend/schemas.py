@@ -566,6 +566,7 @@ class ConversationTurn(BaseModel):
     # "no_answer" with no reason: its turn never finished.
     status: str = "answered"
     # For no_answer / unheard: "timed_out" | "error" | "interrupted" |
+    # "disconnected" (the room's connection closed mid-turn, 1.6.0) |
     # "restarted" | "speech_off" | "overheard" (a long capture left
     # unanswered on purpose as background talk); None otherwise.
     no_answer_reason: str | None = None

@@ -885,6 +885,43 @@ const HealthRecentProblems = () => {
   );
 };
 
+/* "Is my house OK?" (1.6.0, GET /api/house-check): the server's one
+ * sentence (the one Home's card and the voice lead with), then the checks
+ * only the server can make that the parts below don't already show:
+ * recent freezes, an update waiting, Friend Houses and the last backup.
+ * The server follows "Who sees problems" itself; this card only shows on
+ * the page's full view (an admin, or "everyone"). */
+const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup'];
+const healthHouseRows = (doc) => {
+  const checks = doc && Array.isArray(doc.checks) ? doc.checks : [];
+  return checks.filter((c) => c && HEALTH_HOUSE_ONLY.includes(c.key)).map((c) => ({
+    key: `house-${c.key}`, label: c.label, text: c.text, at: c.at || null,
+    tone: c.tone === 'info' ? 'brand' : c.tone, fix: c.fix || null, fixLabel: c.fix_label || null,
+  }));
+};
+const HealthHouseCheck = () => {
+  const r = useApiObject('/api/house-check', { quiet: true, refetchOnAuth: true });
+  const doc = r.data;
+  if (!doc || typeof doc.summary !== 'string' || doc.ok == null) return null;
+  const rows = healthHouseRows(doc);
+  const tone = doc.ok ? 'ok' : ((doc.checks || []).some((c) => c && c.tone === 'err') ? 'err' : 'warn');
+  return (
+    <div data-health-part="house" data-settings-mark="house">
+      <Card title="is my house OK?">
+        <div className="health-summary-line" data-house-ok={doc.ok ? '1' : '0'}>
+          <StatusDot tone={tone}/>
+          <span>{doc.summary}</span>
+        </div>
+        {rows.length > 0 && (
+          <div className="health-rows">
+            {rows.map((c) => <HealthRow key={c.key} c={c}/>)}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+};
+
 const HealthRow = ({ c }) => {
   const problem = c.tone === 'err' || c.tone === 'warn';
   const [open, setOpen] = React.useState(false);
@@ -1051,6 +1088,7 @@ const HealthPanel = ({ marks = [] }) => {
                   onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>
         </div>
       )}
+      {(viewer.paired || admin) && <HealthHouseCheck/>}
       {HEALTH_PARTS.map((part) => {
         const rows = own.filter((c) => c.part === part.id);
         if (!rows.length && part.id !== 'containers') return null;
@@ -1079,5 +1117,5 @@ const HealthPanel = ({ marks = [] }) => {
 window.DomovoiSettingsSections = window.DomovoiSettingsSections || {};
 window.DomovoiSettingsSections.health = { Panel: HealthPanel };
 
-Object.assign(window, { healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
+Object.assign(window, { healthHouseRows, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
   healthLimitsWords, healthProblemsText, HealthRecentProblems, HealthPanel });

@@ -50,7 +50,7 @@
 #            installer the way release.yml's build-mac job does (mac/build.sh,
 #            a development build, nothing published), so the release's
 #            build is proven before release day.
-#   sbom     any change beyond docs: the release's three SBOMs
+#   sbom     any change beyond docs: the release's four SBOMs
 #            (scripts/release/sbom.py, the app's through Gradle), made the
 #            way release.yml makes them, so a release never finds them
 #            broken. An artifact (`domovoi-sboms`), never published.
@@ -977,11 +977,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The server's and the web's SBOMs
+      - name: The server's, the web's and the iPhone's SBOMs
         run: |
           mkdir -p "$RUNNER_TEMP/sboms"
           python3 scripts/release/sbom.py server --out "$RUNNER_TEMP/sboms/domovoi-server.cdx.json"
           python3 scripts/release/sbom.py web --out "$RUNNER_TEMP/sboms/domovoi-web.cdx.json"
+          python3 scripts/release/sbom.py ios --out "$RUNNER_TEMP/sboms/domovoi-ios.cdx.json"
       - name: The app's SBOM
         working-directory: android
         run: |
