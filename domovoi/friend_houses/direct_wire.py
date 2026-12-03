@@ -588,3 +588,32 @@ def stream_auth(token_a: bytes, token_b: bytes, initiator: bool, handshake_hash:
     ``fh_direct/src/probe.js`` (``streamAuth``)."""
     return hmac.new(token_a + token_b, (b"I" if initiator else b"R") + handshake_hash,
                     hashlib.sha256).digest()
+
+
+# ─── fast transfer's post-quantum secret (PQ-HYBRID.md section 4) ─────────
+
+PQ_HALF_BYTES = 32
+DIRECT_PQ_INFO = b"domovoi-fh-direct-pq-v1"
+
+
+def _hkdf_sha256(salt: bytes, ikm: bytes, info: bytes, length: int = 32) -> bytes:
+    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
+    out, block, counter = b"", b"", 1
+    while len(out) < length:
+        block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
+        out += block
+        counter += 1
+    return out[:length]
+
+
+def direct_pq_psk(attempt_id: bytes, pq_half_initiator: bytes, pq_half_responder: bytes) -> bytes:
+    """The per-attempt secret the helper mixes into the direct stream's keys:
+    ``HKDF-SHA256(salt=attempt_id, ikm=pq_half_I || pq_half_R,
+    info="domovoi-fh-direct-pq-v1", 32)``, the initiator's (OFFER's) half
+    first. Mirrors ``fh_direct/src/pq.js`` (``psk``); the shared vectors pin
+    both. Never stored: it lives as long as the attempt."""
+    if len(attempt_id) != ATTEMPT_ID_BYTES:
+        raise ValueError("the attempt id is 16 bytes")
+    if len(pq_half_initiator) != PQ_HALF_BYTES or len(pq_half_responder) != PQ_HALF_BYTES:
+        raise ValueError("each pq_half is 32 bytes")
+    return _hkdf_sha256(attempt_id, pq_half_initiator + pq_half_responder, DIRECT_PQ_INFO)

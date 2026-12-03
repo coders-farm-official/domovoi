@@ -63,6 +63,7 @@ SOURCES = (
     "src/link.js",
     "src/main.js",
     "src/nat.js",
+    "src/pq.js",
     "src/probe.js",
     "src/stun.js",
     "src/transfer.js",

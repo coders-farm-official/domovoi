@@ -80,6 +80,9 @@ function parse (line, opts = {}) {
       out.initiator = o.initiator
       out.remoteKey = hex(o.remote_key, 32, 'remote key')
       out.remoteToken = hex(o.remote_token, 32, 'remote token')
+      // PQ-HYBRID.md 4: core's per-attempt secret from the two pq_halfs.
+      // Optional: without it the stream is classical (and says so).
+      out.psk = o.psk === undefined || o.psk === null ? null : hex(o.psk, 32, 'psk')
       out.remote = candidates(o.remote, opts)
       if (!STEPS.has(o.step)) throw new BadOrder('step')
       out.step = o.step
@@ -96,10 +99,17 @@ function parse (line, opts = {}) {
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g
 const IPV6 = /\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b/gi
 const LONGHEX = /\b[0-9a-f]{32,}\b/gi
+// A named secret, in any encoding: `pq_half` / `psk` (any case, `_`, `-` or
+// nothing between the words), then `:` or `=`, quoted or not; the value goes
+// up to its closing quote or the next separator, so base64 or a short value
+// can't slip past LONGHEX.
+const SECRET_FIELD = /((?:pq[_-]?halfs?|psk)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\[[^\]]*\]|[^\s,;}\]]+)/gi
 
-// The backstop for log lines: addresses, keys and tokens never reach a log.
+// The backstop for log lines: addresses, keys, tokens and the post-quantum
+// secrets never reach a log.
 function redact (text) {
-  return String(text).replace(LONGHEX, '[hex]').replace(IPV4, '[address]').replace(IPV6, '[address]')
+  return String(text).replace(SECRET_FIELD, '$1[secret]').replace(LONGHEX, '[hex]')
+    .replace(IPV4, '[address]').replace(IPV6, '[address]')
 }
 
 module.exports = { parse, candidates, stunList, redact, BadOrder, LINE_MAX }

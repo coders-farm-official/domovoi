@@ -138,7 +138,8 @@ class Helper {
         localToken: p.token,
         remoteToken: o.remoteToken,
         remoteKey: o.remoteKey,
-        remote: o.remote
+        remote: o.remote,
+        psk: o.psk
       })
       live = { attempt }
       this.live.set(k, live)
@@ -158,8 +159,11 @@ class Helper {
     })
     live.stream.on('close', () => this._end(k))
     live.stream.resume()
-    this.log(`connected (${o.step}, ${res.pair.kind})`)
-    return { ev: 'step', ok: true, step: o.step, remote_kind: res.pair.kind, family: res.pair.family }
+    this.log(`connected (${o.step}, ${res.pair.kind}${live.attempt.pq ? ', psk mixed in' : ''})`)
+    // pq: whether this stream's keys had core's psk mixed in. Core marks the
+    // transfer protected only if this is true AND both pq_halfs came over
+    // DFH2 sessions (PQ-HYBRID.md 4, step 5).
+    return { ev: 'step', ok: true, step: o.step, remote_kind: res.pair.kind, family: res.pair.family, pq: live.attempt.pq }
   }
 
   // The Test's 4 MB each way: a deterministic payload both sides can

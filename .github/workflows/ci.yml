@@ -584,7 +584,7 @@ jobs:
         run: |
           docker run --rm --network none --memory 1g --memory-swap 1g \
             -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
-            --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js
+            --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js /opt/fh-direct/test/pq.test.js
 
   native-tor:
     name: phones' Rust library (cargo test)
