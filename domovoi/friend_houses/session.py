@@ -20,6 +20,16 @@ On the wire
 A frame is a 2-byte big-endian length followed by that many bytes; the
 length can never exceed a Noise message (65,535 bytes).
 
+Since 1.6.0 an upgraded house speaks ``DFH2`` too (design note PQ-HYBRID,
+docs/FRIEND_HOUSES_WIRE.md): the same IK handshake with prologue
+``domovoi-fh-session-v2-pq``, a v2 hello, the caller's ML-KEM-768
+encapsulation key in message 1 and the answerer's ciphertext in message 2;
+the transport keys come from :func:`domovoi.friend_houses.pq.combine`, and
+each side rekeys its sending direction with a ``REKEY`` frame. Who calls
+with which, and when a call may fall back, is in
+:mod:`domovoi.friend_houses.connect` (:func:`dial`) and
+:mod:`domovoi.friend_houses.hybrid`.
+
 The HELLO in each handshake message is the sender's signed address
 statement plus its current sending epoch. The answering house checks the
 caller's Noise static key against its **current** friend list before it

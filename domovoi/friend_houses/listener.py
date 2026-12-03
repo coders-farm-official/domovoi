@@ -603,7 +603,9 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 except dw.UnknownDirect as e:
                     emit("direct_unknown", house=house, attempt=e.attempt_id.hex())
                     continue
-                emit("direct", house=house, body=body.hex())
+                # Whether it came over DFH2: fast transfer counts an
+                # attempt as protected only if both halves did (PQ-HYBRID 4).
+                emit("direct", house=house, body=body.hex(), hybrid="1" if sess.hybrid else "0")
             elif kind is fs.Kind.MESSAGE:
                 head = fe.peek(body)  # BadEnvelope closes the connection
                 if head.kind == fe.KIND_PLUGIN:

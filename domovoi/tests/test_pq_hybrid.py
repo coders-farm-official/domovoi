@@ -614,11 +614,12 @@ async def test_dial_pinned_friend_never_falls_back(tmp_path, monkeypatch, seams)
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     cutter = await _cutter()
     _plan(monkeypatch, hybrid.DialPlan(True, False, False, us.friend), them.h2)
-    connect, calls = _connector(_port(cutter))
+    port = _port(cutter)
+    connect, calls = _connector(port)
     async with cutter:
         with pytest.raises(fs.ClosedBeforeAnswer):
             await fc.dial(connect, keys=them.keys, me=them.h1, friend=us.friend)
-    assert calls == [_port(cutter)] and not seams
+    assert calls == [port] and not seams
 
 
 async def test_dial_pinned_friend_with_an_allowance_falls_back_to_an_older_house(tmp_path, monkeypatch, seams) -> None:
@@ -720,23 +721,27 @@ def _fpq(**over) -> hybrid.FriendPQ:
 NOW = datetime(2026, 12, 3, tzinfo=timezone.utc)
 
 
+def _r(p):
+    return (p.hybrid_first, p.fallback, p.gate)
+
+
 def test_dial_plans() -> None:
     plan = hybrid.plan_for
     assert plan(None, ready=True) is None
-    assert plan(_fpq(), ready=False, now=NOW)[:3] == (False, False, False)
-    assert plan(_fpq(), ready=True, now=NOW)[:3] == (True, True, True)
+    assert _r(plan(_fpq(), ready=False, now=NOW)) == (False, False, False)
+    assert _r(plan(_fpq(), ready=True, now=NOW)) == (True, True, True)
     pinned = _fpq(pq_since=NOW)
-    assert plan(pinned, ready=True, now=NOW)[:3] == (True, False, False)
+    assert _r(plan(pinned, ready=True, now=NOW)) == (True, False, False)
     allowed = _fpq(pq_since=NOW, classical_from=NOW, classical_until=NOW + timedelta(days=7))
-    assert plan(allowed, ready=True, now=NOW)[:3] == (True, True, True)
+    assert _r(plan(allowed, ready=True, now=NOW)) == (True, True, True)
     lapsed = _fpq(pq_since=NOW, classical_from=NOW, classical_until=NOW - timedelta(seconds=1))
-    assert plan(lapsed, ready=True, now=NOW)[:3] == (True, False, False)
+    assert _r(plan(lapsed, ready=True, now=NOW)) == (True, False, False)
     recent = _fpq(dfh1_at=NOW - timedelta(hours=1))
-    assert plan(recent, ready=True, now=NOW)[:3] == (False, True, True)
+    assert _r(plan(recent, ready=True, now=NOW)) == (False, True, True)
     day_old = _fpq(dfh1_at=NOW - timedelta(hours=25))
-    assert plan(day_old, ready=True, now=NOW)[:3] == (True, True, True)
+    assert _r(plan(day_old, ready=True, now=NOW)) == (True, True, True)
     legacy = _fpq(peer_proto=1)
-    assert plan(legacy, ready=True, now=NOW)[:3] == (True, True, False)
+    assert _r(plan(legacy, ready=True, now=NOW)) == (True, True, False)
     assert plan(pinned, ready=True, now=NOW).friend.pq_pinned
 
 
@@ -1069,3 +1074,44 @@ def test_the_listener_image_uses_the_pinned_cryptography() -> None:
 
 def test_mlkem_is_available_here() -> None:
     assert mlkem.MLKEM768PrivateKey  # the core's own check would say so otherwise
+
+
+# ─── fast transfer: the pq halves ride OFFER and ANSWER ──────────────────
+
+
+def test_offer_and_answer_carry_an_optional_pq_half() -> None:
+    from domovoi.friend_houses import direct_wire as dw
+
+    aid = os.urandom(16)
+    offer = dw.Offer(dw.Purpose.TEST, 10, b"k" * 32, b"t" * 32, 3, (), b"p" * 32)
+    assert dw.parse(dw.offer(aid, offer)).msg.pq_half == b"p" * 32
+    plain = dw.Offer(dw.Purpose.TEST, 10, b"k" * 32, b"t" * 32, 3, ())
+    assert dw.parse(dw.offer(aid, plain)).msg.pq_half is None
+    answer = dw.Answer(True, None, 0, b"k" * 32, b"t" * 32, 3, (), b"q" * 32)
+    assert dw.parse(dw.answer(aid, answer)).msg.pq_half == b"q" * 32
+    with pytest.raises(dw.DirectBad):
+        dw.parse(dw.offer(aid, plain) + b"x" * 31)
+    with pytest.raises(ValueError):
+        dw.offer(aid, dw.Offer(dw.Purpose.TEST, 10, b"k" * 32, b"t" * 32, 3, (), b"p" * 31))
+
+
+def test_an_attempt_counts_as_protected_only_if_both_halves_went_over_dfh2() -> None:
+    from domovoi.friend_houses import direct_service as ds
+
+    for offer_dfh2, answer_dfh2, both in ((True, True, True), (True, False, False), (False, True, False)):
+        live = ds._Live(SimpleNamespace(), SimpleNamespace())
+        live.pq_half_initiator, live.pq_half_responder = b"i" * 32, b"r" * 32
+        live.pq_offer_dfh2, live.pq_answer_dfh2 = offer_dfh2, answer_dfh2
+        live.pq_settle()
+        assert live.pq_halves_over_dfh2 is both
+    live = ds._Live(SimpleNamespace(), SimpleNamespace())
+    live.pq_half_initiator, live.pq_offer_dfh2, live.pq_answer_dfh2 = b"i" * 32, True, True
+    live.pq_settle()
+    assert live.pq_halves_over_dfh2 is False  # a half missing
+    assert "pq_half" not in repr(dw_offer_repr())
+
+
+def dw_offer_repr():
+    from domovoi.friend_houses import direct_wire as dw
+
+    return dw.Offer(dw.Purpose.TEST, 1, b"k" * 32, b"t" * 32, 3, (), b"s" * 32)

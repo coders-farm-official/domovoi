@@ -28,12 +28,14 @@ Types (``dver`` 1)
     is all zeros.
 ``OFFER`` (2)
     ``purpose u8``, ``size u64``, ``key[32]``, ``token[32]``, ``steps u8``,
-    ``count u8`` (at most 16) and each candidate (:class:`Candidate`).
+    ``count u8`` (at most 16) and each candidate (:class:`Candidate`), then
+    (1.6.0, PQ-HYBRID 4) the sender's ``pq_half[32]``, which may be absent.
     Sent only when both houses have agreed to show their internet address
     to each other.
 ``ANSWER`` (3)
     ``accept u8``, ``reason u8``, ``retry_after u32``; when it accepts, its
-    ``key[32]``, ``token[32]``, ``steps u8``, ``count u8`` and candidates.
+    ``key[32]``, ``token[32]``, ``steps u8``, ``count u8``, candidates and
+    (1.6.0) its ``pq_half[32]``, which may be absent.
 ``GO`` (4)
     ``step u8`` (dial, punch or dial back), ``delay_ms u32`` (at most 10 s).
 ``RESULT`` (5)
@@ -50,7 +52,7 @@ import hashlib
 import hmac
 import ipaddress
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DVER = 1
 BODY_MIN = 20
@@ -340,6 +342,9 @@ class Offer:
     token: bytes
     steps: int
     candidates: tuple[Candidate, ...]
+    # PQ-HYBRID 4: this side's random half of the attempt's post-quantum
+    # secret (32 bytes), or None from a house that sends none.
+    pq_half: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -351,6 +356,7 @@ class Answer:
     token: bytes = b""
     steps: int = 0
     candidates: tuple[Candidate, ...] = ()
+    pq_half: bytes | None = field(default=None, repr=False)  # PQ-HYBRID 4, accepted answers only
 
 
 @dataclass(frozen=True)
@@ -413,7 +419,7 @@ def offer(attempt_id: bytes, o: Offer) -> bytes:
     _check_key_token(o.key, o.token)
     return _sized(_head(Type.OFFER, attempt_id)
                   + _OFFER_HEAD.pack(int(o.purpose), o.size, o.key, o.token, o.steps & 0x03)
-                  + _encode_candidates(list(o.candidates)))
+                  + _encode_candidates(list(o.candidates)) + _pq_half(o.pq_half))
 
 
 def answer(attempt_id: bytes, a: Answer) -> bytes:
@@ -421,7 +427,7 @@ def answer(attempt_id: bytes, a: Answer) -> bytes:
         _check_key_token(a.key, a.token)
         return _sized(_head(Type.ANSWER, attempt_id) + _ANSWER_HEAD.pack(1, 0, 0)
                       + _ANSWER_KEYS.pack(a.key, a.token, a.steps & 0x03)
-                      + _encode_candidates(list(a.candidates)))
+                      + _encode_candidates(list(a.candidates)) + _pq_half(a.pq_half))
     if a.reason is None:
         raise ValueError("a refusal needs a reason")
     return _sized(_head(Type.ANSWER, attempt_id)
@@ -453,6 +459,25 @@ def cancel(attempt_id: bytes, c: Cancel) -> bytes:
 
 def _retry(secs: int) -> int:
     return max(0, min(int(secs), 24 * 3600))
+
+
+PQ_HALF_SIZE = 32
+
+
+def _pq_half(half: bytes | None) -> bytes:
+    if half is None:
+        return b""
+    if len(half) != PQ_HALF_SIZE:
+        raise ValueError("a pq_half is 32 bytes")
+    return half
+
+
+def _tail_pq_half(b: bytes, at: int) -> tuple[bytes | None, int]:
+    """The optional ``pq_half`` after the candidates: exactly 32 bytes or
+    none (anything else is trailing bytes, refused by :func:`parse`)."""
+    if len(b) - at == PQ_HALF_SIZE:
+        return b[at:at + PQ_HALF_SIZE], at + PQ_HALF_SIZE
+    return None, at
 
 
 def _check_key_token(key: bytes, token: bytes) -> None:
@@ -515,7 +540,8 @@ def _p_offer(b: bytes) -> tuple[Offer, int]:
     if steps & ~0x03 or not steps:
         raise DirectBad("steps")
     cands, at = _parse_candidates(b, _OFFER_HEAD.size)
-    return Offer(Purpose(purpose), size, key, token, steps, tuple(cands)), at
+    half, at = _tail_pq_half(b, at)
+    return Offer(Purpose(purpose), size, key, token, steps, tuple(cands), half), at
 
 
 def _p_answer(b: bytes) -> tuple[Answer, int]:
@@ -528,7 +554,8 @@ def _p_answer(b: bytes) -> tuple[Answer, int]:
     if steps & ~0x03 or not steps:
         raise DirectBad("steps")
     cands, at = _parse_candidates(b, _ANSWER_HEAD.size + _ANSWER_KEYS.size)
-    return Answer(True, None, 0, key, token, steps, tuple(cands)), at
+    half, at = _tail_pq_half(b, at)
+    return Answer(True, None, 0, key, token, steps, tuple(cands), half), at
 
 
 def _p_go(b: bytes) -> tuple[Go, int]:

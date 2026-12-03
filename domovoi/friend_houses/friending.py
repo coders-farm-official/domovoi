@@ -77,6 +77,18 @@ def _service():
     return service
 
 
+def _pq_ready() -> bool:
+    """Whether this house speaks the hybrid protocols now (the service's
+    word; a service without one, as in a test, is classical)."""
+    ready = getattr(_service(), "pq_ready", None)
+    return bool(ready()) if callable(ready) else False
+
+
+async def _hello_pq():
+    hello = getattr(_service(), "my_hello_pq", None)
+    return await hello() if callable(hello) else None
+
+
 def _new_id(prefix: str) -> str:
     return prefix + secrets.token_hex(6)
 
@@ -156,7 +168,7 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
         # (PQ-HYBRID 2.4); the version is the invite's, signed in its file.
         await store.insert_invite(s, invite_id=invite_id, label=label, days=days,
                                   created_by=created_by,
-                                  version=ff.VERSION_PQ if _service().pq_ready() else ff.VERSION)
+                                  version=ff.VERSION_PQ if _pq_ready() else ff.VERSION)
         await _set_notice(s, None)  # a new file answers a "file closed" notice
     await _service().reconcile_within(60.0)
     log.info("Friend Houses: made a friend file (%d days)", days)
@@ -299,7 +311,7 @@ async def deliver_request(row: dict[str, Any]) -> bool:
     if f.version >= ff.VERSION_PQ:
         # A v3 file is asked with the hybrid pairing only: this house must
         # speak it too (its v2 statement goes in the request).
-        hello2 = await _service().my_hello_pq()
+        hello2 = await _hello_pq()
         if hello2 is None:
             reason = PQ_FILE_ERROR
             if row["last_error"] != reason:
@@ -673,7 +685,7 @@ async def list_friends() -> list[dict[str, Any]]:
         rows = await store.active_friends(s)
         pins = await hybrid.all_friends_pq(s)
     by_house = {p.house_key: p for p in pins.values()}
-    ready = _service().pq_ready()
+    ready = _pq_ready()
     return [{"id": f.id, "name": f.local_name, "fingerprint": fid.fingerprint(f.house_key),
              "house": f.house_key.hex(), "alert": f.alert, **presence.view(f.last_seen_at),
              "code": f.code, "verified": f.verified_at is not None,

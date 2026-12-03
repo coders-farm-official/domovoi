@@ -1,0 +1,190 @@
+# Friend Houses and away chat: hybrid handshakes (wire reference)
+
+Since 1.6.0, Friend Houses (house to house) and away chat (phone to its own house) mix a
+post-quantum key exchange, **ML-KEM-768** (FIPS 203), into every connection between upgraded
+houses and apps, on top of the X25519 Noise handshake they already use. A recording of such a
+connection stays private even if X25519 is broken one day by a large quantum computer. People see
+this as **"Future-proof"** on a friend's card; this page is the byte-level contract every
+implementation follows (the core and its listener in Python, the phones' Rust library
+`native/domovoi-tor`, and the Kotlin and Swift code around it).
+
+The shared test vectors are `domovoi/tests/vectors/pq_hybrid.json` (made by
+`scripts/dev/gen_pq_vectors.py`; its `about` section documents each section's shape). Every
+implementation runs the sections it can.
+
+What it does **not** cover is in [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md), "Future-proof
+connections": Tor itself, the handshake payloads (who talked), metadata, and anything sent before
+both sides updated.
+
+## The primitives
+
+| | |
+|---|---|
+| Classical | Noise `IK_25519_ChaChaPoly_SHA256` (pairing: `IKpsk2`), unchanged |
+| Post-quantum | ML-KEM-768, FIPS 203 final (not Kyber round 3): ek 1,184 B, ct 1,088 B, ss 32 B |
+| Combiner | HKDF-SHA256 (RFC 5869) |
+| Rekey | Noise `Rekey()`: `k = ENCRYPT(k, nonce 2^64-1, ad "", 32 zero bytes)[0:32]`, nonce counter carries on |
+
+The caller makes a **fresh ML-KEM-768 key pair for each connection** and throws it away after the
+handshake. The answerer checks the caller's static key against its friend list (or enrolled
+phones) first, then **validates `ek`** with FIPS 203's encapsulation-key check (section 7.2: every
+12-bit coefficient below q = 3329, exact length); a key that fails closes the connection without
+a word. Only then does it encapsulate.
+
+## The combiner
+
+At the end of the Noise handshake (after message 2) both sides hold the final chaining key `ck`
+(32 bytes) and the handshake hash `h`. Instead of Noise's `Split()`:
+
+```
+ikm   = ss_kem || ck                                       64 bytes
+salt  = h
+info  = "domovoi-pq-hybrid-v1" || label || SHA-256(ek) || SHA-256(ct)
+        label = "fh-session" | "fh-pairing" | "away"       (ASCII, no length prefix)
+okm   = HKDF-SHA256(salt, ikm, info, 64)
+k_i2r = okm[0:32]          the caller's sending key (answerer's receiving key)
+k_r2i = okm[32:64]         the answerer's sending key
+h_pq  = SHA-256(h || "domovoi-pq-hybrid-v1" || SHA-256(ek) || SHA-256(ct))
+```
+
+Both directions start with nonce 0. `h_pq` replaces `h` wherever a later step reads the
+handshake hash (the friending code). Key confirmation is implicit: the first transport frame in
+each direction fails to decrypt if the keys differ (ML-KEM's implicit rejection turns a tampered
+ciphertext into a wrong key, never an error), and the connection closes.
+
+## Rekeying
+
+Each side rekeys **its own sending direction** after **65,536 frames or 10 minutes**, whichever
+comes first: it sends one `REKEY` message (empty body) as the last frame under the old key, then
+switches. The receiver rekeys its receiving direction right after reading that frame. A hybrid
+connection older than 24 hours is closed and dialled again.
+
+| Link | REKEY |
+|---|---|
+| Friend Houses (`DFH2`) | frame kind `0x12`, body 0 bytes |
+| Away chat (`DAC2`) | phone to house: message kind `0x05`; house to phone: `0x86`; `req` 0, no body, never MORE |
+
+`REKEY` is refused on `DFH1` and `DAC1` (it closes the connection).
+
+## House to house: `DFH2`
+
+```
+caller   -> "DFH2"
+caller   -> frame(IK msg 1)   payload: HELLO_v2 (210 B) || 0x01 || ek (1,184 B)
+answerer -> frame(IK msg 2)   payload: HELLO_v2 (210 B) || ct (1,088 B)
+```
+
+- Prologue `domovoi-fh-session-v2-pq`; combiner label `fh-session`.
+- `HELLO_v2` = address statement v2 (202 B) || sending epoch (8 B). A `DFH1` hello keeps the v1
+  statement (169 B) || epoch, so a house before 1.6.0 never sees a layout it can't parse.
+- Size caps, checked before anything is parsed: message 1 is exactly 1,491 bytes, message 2
+  1,346 bytes.
+- Frames are the 2-byte big-endian length and a Noise transport message, as on `DFH1`.
+
+### Address statement v2
+
+```
+version u8 (=2) | house[32] | session[32] | onion[32] | issued_at u64 | flags u8 | pq_commit[32] | sig[64]
+flags bit 0: this house speaks DFH2. Other bits: refused.
+pq_commit  = SHA-256(the house's ML-DSA-65 public key, 1,952 bytes)
+sig        = Ed25519 over len(ctx) || ctx || body, ctx = "domovoi-fh-address-v2"
+```
+
+The ML-DSA-65 key is made with the house keys and kept in `house-keys.json` (field
+`mldsa65_seed`, the 32-byte FIPS 204 seed). **Nothing signs with it in 1.6.0**: only the
+commitment travels, so a later Domovoi can switch to ML-DSA signatures without anyone
+re-friending, and a forger with a quantum computer then can't slip in a key of their own.
+
+Per friend, a house keeps (and never relaxes):
+
+- **the statement version only goes up**: once a friend showed v2, a v1 statement from it is never
+  taken as its address, whatever its `issued_at`;
+- **`pq_commit` is sticky from first sight**: a v2 statement with another value is refused, and
+  the friend shows "Can't connect safely … friend them again". Only a new friending changes it.
+
+### `CAPS` proto 4
+
+A house that speaks `DFH2` says `proto 4` in its `CAPS` (3 otherwise).
+
+### Learning, pinning and fallback (no downgrade)
+
+A house speaks `DFH2`, `DFP3` and `DAC2`, says `CAPS 4` and sends v2 statements only when **both**
+its core and its listener passed the start-up check (one ML-KEM round and one known-answer
+decapsulation; the listener reports its result to the core). Otherwise it behaves exactly like a
+1.5.0 house and shows "This house can't make future-proof connections right now".
+
+A friend is **pinned** once a `DFH2` handshake with it completes, once it shows a v2 statement with
+flag bit 0, or once its `CAPS` says 4 inside a `DFH1` call to a house that speaks `DFH2`.
+
+| Situation | What the caller does |
+|---|---|
+| Friend pinned | `DFH2` only. A close before message 2 is a failed call. |
+| Not pinned | `DFH2` first. **Only** a stream that closes before a complete message 2 falls back to `DFH1`; a bad message 2, a timeout, or a first frame that fails never does. A fallback is remembered for a day (then `DFH2` again, and at once after a new statement from that friend). |
+| Every `DFH1` call by a house that speaks `DFH2` | First `CAPS` (proto 4) and `PING`, and **nothing else until the `PONG`**. A friend recorded as older than 1.5.0 before this house upgraded is called without it. |
+
+| Situation | What the answerer does |
+|---|---|
+| `DFH2`, this house speaks it | answers; reports the friend for pinning |
+| `DFH2`, this house can't | closes on the unknown preface (before message 2) |
+| `DFH1` from a pinned friend | closes without a word (unless an admin's allowance lasts) |
+| `CAPS` ≥ 4 inside `DFH1` | pins the friend and closes **before** answering the `PING` |
+
+A close after `CAPS 4` is a failed call: an upgraded house never records a friend as "older than
+1.5.0" from a bare close. Result: two upgraded houses can't be pushed down to a classical
+conversation, even on first contact; someone interfering with the stream can only make calls fail.
+
+**An admin's allowance.** When a pinned friend went back to an older Domovoi, an admin may press
+"Allow without future-proof protection" for that one friend: `DFH1` with it works for at most
+**7 days**, or until its next completed `DFH2` handshake. It is logged (who, when, when it ended)
+and shown on the friend's card. It never clears `pq_commit` or the statement version.
+
+## Friending: pairing v3 (`DFP3`)
+
+```
+asker   -> "DFP3"
+asker   -> frame(IKpsk2 msg 1)  payload: invite_id[16] || commitment[32] || 0x01 || ek (1,184 B)
+inviter -> frame(IKpsk2 msg 2)  payload: nA[32] || ct (1,088 B)
+asker   -> transport            nB[32] || statement v2 (202 B) || reach key[32] || name_len u8 || name
+inviter -> transport            0x01
+```
+
+- Prologue `domovoi-fh-pairing-v3-pq`; combiner label `fh-pairing`; psk = the invite secret, as in v2.
+- The 6-digit code: `SHA-256("domovoi-fh-code-v4" || h_pq || A || B || nA || nB) mod 1,000,000`.
+- Friend file version byte **3** (signed; same layout as 2). An upgraded house hands out v3 files
+  and answers each open friend file only on the pairing its version names (a v3 file on `DFP3`,
+  a v2 file made before the update on `DFP2`). A house before 1.6.0 says a v3 file is "from a
+  newer Domovoi".
+
+## Away chat: `DAC2`
+
+```
+phone -> "DAC2"
+phone -> frame(IK msg 1)   payload: PHONE_HELLO (proto 2) || 0x01 || ek (1,184 B)
+house -> frame(IK msg 2)   payload: HOUSE_HELLO (proto u16 = 2, max_picture u32) || ct (1,088 B)
+```
+
+- Prologue `domovoi-away-v2-pq`; combiner label `away`. `DAC1` is unchanged and its
+  `PHONE_HELLO` says proto 1 only.
+- The house answers `DAC2` only while it speaks it (same start-up rule as above).
+- **Pins.** The house pins each phone (by its current Noise key) the first time it completes `DAC2`
+  and then refuses `DAC1` from that key; enrolling again at home starts over. Away chat has no
+  `CAPS`, so the authenticated app version in `PHONE_HELLO` does that job: the house knows the first
+  Android and the first iPhone app version that speak `DAC2`, and a `DAC1` hello from that version
+  or later is refused **before message 2** and the phone pinned.
+- **Signed documents v2.** While the house speaks `DAC2`, the enrolment and status documents carry
+  `"pq": 1` and `"pq_id_commitment"` (base64 of SHA-256 of an ML-DSA-65 public key bound to the
+  server identity, kept beside `server-identity.json`) and are signed under
+  `domovoi-away-enroll-v2` / `domovoi-away-status-v2`. Stripping those fields breaks the
+  signature; a v1 document (its own `-v1` context) can't carry them. The phone pins "this house
+  speaks DAC2" and the commitment from a verified v2 document; re-pairing at home resets it.
+
+## Keys a house keeps
+
+| Key | Where | Backed up |
+|---|---|---|
+| ML-DSA-65 (Friend Houses) | `~/.domovoi/friend-houses/house-keys.json`, `mldsa65_seed` | yes (whole-house backup) |
+| ML-DSA-65 (away chat, bound to the server identity) | `~/.domovoi/server-identity-pq.json` | yes |
+
+A house restored without its key (from a backup made before 1.6.0) does not quietly make a new
+one when friends (or phones) may have pinned the old commitment: it says so, and an admin can make
+a new key, after which those friends friend this house again.

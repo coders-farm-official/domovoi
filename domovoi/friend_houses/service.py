@@ -733,6 +733,7 @@ def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = 
 
 
 _HYBRID_STARTED = {"done": False}
+_LAST_PINS: dict[str, Any] = {"pins": {}}
 
 
 async def _hybrid_start() -> None:
@@ -888,10 +889,17 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             log.exception("Friend Houses: ending lapsed allowances failed")
         async with session_scope() as s:
             apps = await plugin_mail.listener_apps(s)
-            pins = await hybrid.all_friends_pq(s)
-            versions = {str(r[0]): int(r[1]) for r in await s.execute(text(
-                "SELECT id, version FROM friend_houses_invites WHERE id = ANY(:ids)"),
-                {"ids": list(invites)})} if invites else {}
+        try:
+            async with session_scope() as s:
+                pins = await hybrid.all_friends_pq(s)
+                versions = {str(r[0]): int(r[1]) for r in await s.execute(text(
+                    "SELECT id, version FROM friend_houses_invites WHERE id = ANY(:ids)"),
+                    {"ids": list(invites)})} if invites else {}
+            _LAST_PINS["pins"] = pins
+        except Exception as e:  # noqa: BLE001 — the last pins read stay: never fewer pins than before
+            log.warning("Friend Houses: the hybrid pins couldn't be read (%s); keeping the last ones",
+                        type(e).__name__)
+            pins, versions = _LAST_PINS["pins"], {}
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else ()) for p in peers]
         folder = _write_friend_list(peers, pins)
@@ -941,10 +949,13 @@ async def _write_phones(folder: Path) -> None:
             log.warning("away chat: the phone list couldn't be read (%s); refusing every phone",
                         type(e).__name__)
             on, phones = False, []
-        doc = {"on": on, "phones": {p.noise_pub.hex(): p.device_id for p in phones},
-               # 1.6.0: DAC2 is answered only while the house speaks it (M2);
-               # a pinned phone's DAC1 is refused (PQ-HYBRID 5.3).
-               "pq_house": away_pq_ready(), "pq": sorted(p.noise_pub.hex() for p in phones if p.pq)}
+        doc = {"on": on, "phones": {p.noise_pub.hex(): p.device_id for p in phones}}
+        # 1.6.0: DAC2 is answered only while the house speaks it (M2); a
+        # pinned phone's DAC1 is refused (PQ-HYBRID 5.3). Left out when
+        # neither applies (the listener reads a missing key as false/none).
+        pinned = sorted(p.noise_pub.hex() for p in phones if p.pq)
+        if away_pq_ready() or pinned:
+            doc.update(pq_house=away_pq_ready(), pq=pinned)
     from domovoi.away import listener as al
 
     tc._write_private(folder / al.PHONES_FILE, json.dumps(doc))
@@ -1263,7 +1274,8 @@ async def _away_pin(event: dict) -> None:
     async with session_scope() as s:
         changed = await away_store.pin_phone(s, device, bytes.fromhex(noise))
     if changed:
-        log.info("away chat: a phone now uses the hybrid protocol (%s)", event.get("how"))
+        how = event.get("how")
+        log.info("away chat: a phone now uses the hybrid protocol (%s)", how if how in ("dac2", "version") else "?")
         listener_files_soon()
 
 
