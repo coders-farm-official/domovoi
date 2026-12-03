@@ -153,6 +153,9 @@ _WEB_BACKEND_CORE_IMPORTS = (
     # Wake-word tuning (the household's own copy of the published word):
     # the wake-words router imports it lazily inside request handlers.
     "domovoi.wake_tuning",
+    # Files compress/extract (1.6.0): files_archive imports the WinZip AES
+    # reader/writer lazily, inside the compress and extract handlers.
+    "domovoi.zip_aes",
     # Satellite-media prepare (SAT-1) bakes this server's Ed25519 fingerprint
     # into the image, so the WEB process signs and therefore needs the
     # identity module, the crypto backend it signs through, and the
