@@ -8032,6 +8032,12 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._emit_text({"type": "dropin_end"})
             return
         log.info("drop-in started with %r (inbound rate=%d Hz)", peer, rate)
+        if payload.get("listen_in"):
+            # A kids' room listen-in (1.6.0): a line in this satellite's own
+            # journal too, beside the house's listen log. The light is the
+            # call's solid red, held for the whole session (below, and
+            # after every command said during it).
+            log.info("kids' room listen-in started from %r; the light stays on until it ends", peer)
         # The call owns the output device — stop music + any wake acknowledgement.
         self._stop_music()
         self._stop_ack()
@@ -9883,6 +9889,11 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # Support sessions (1.5.0): only a Pi on a prepared card whose
             # account can't use sudo says so. An older core ignores it.
             "support_shell": bool(getattr(self, "_support", None) and self._support.declared),
+            # Kids' room listen-in (1.6.0): this device's LEDs really run,
+            # so a listen-in's steady light shows. A core refuses a
+            # listen-in to a satellite that doesn't say so. An older core
+            # ignores the field.
+            "listen_light": bool(getattr(self, "_leds", None) is not None and self._leds.can_show()),
         }
         # The previous life's last-health record, carried until a
         # core acknowledges it with `ready` (an older core ignores

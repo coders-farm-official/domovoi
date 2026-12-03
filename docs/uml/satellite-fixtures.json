@@ -131,6 +131,11 @@
       "assumed_without_supports": false,
       "hello_key": "support_shell"
     },
+    "listen_light": {
+      "unlocks": "a kids' room listen-in (1.6.0): the device's LEDs really run, so the `dropin_start` marked `listen_in: true` shows the steady call light for the whole session; never assumed, and a kids' room whose satellite doesn't declare it can't be listened to",
+      "assumed_without_supports": false,
+      "hello_key": "listen_light"
+    },
     "room_display": {
       "unlocks": "the `room_display` frame (this room's music, timers and alarms, and one going off) and the `room_control` frame back; a paired room only; never assumed without `supports`",
       "assumed_without_supports": false,
@@ -269,7 +274,8 @@
         "dropin_ready": true,
         "diagnostics": true,
         "mic_dsp": false,
-        "support_shell": false
+        "support_shell": false,
+        "listen_light": true
       },
       "ready": {
         "type": "ready",
@@ -306,6 +312,7 @@
           "display",
           "dropin_ready",
           "leds",
+          "listen_light",
           "logs",
           "mic_gain",
           "plugin_payloads",
@@ -494,7 +501,8 @@
         "dropin_ready": true,
         "diagnostics": true,
         "mic_dsp": true,
-        "support_shell": true
+        "support_shell": true,
+        "listen_light": true
       },
       "ready": {
         "type": "ready",
@@ -533,6 +541,7 @@
           "dropin_ready",
           "full_duplex",
           "leds",
+          "listen_light",
           "logs",
           "mic_dsp",
           "mic_gain",
@@ -795,6 +804,7 @@
           "display",
           "full_duplex",
           "leds",
+          "listen_light",
           "mic_dsp",
           "mic_gain",
           "plugin_payloads",
@@ -1037,6 +1047,7 @@
           "display",
           "full_duplex",
           "leds",
+          "listen_light",
           "mic_dsp",
           "mic_gain",
           "plugin_payloads",
@@ -1262,6 +1273,7 @@
           "diagnostics",
           "display",
           "leds",
+          "listen_light",
           "logs",
           "mic_dsp",
           "mic_gain",

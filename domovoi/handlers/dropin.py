@@ -125,7 +125,7 @@ class DropInHandler(Handler):
     async def _start_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response:
-        return self._start((m.group("room") or "").strip() or None, ctx)
+        return await self._start_checked((m.group("room") or "").strip() or None, ctx)
 
     async def _end_from_match(
         self, m: re.Match[str], ctx: Context, session: AsyncSession
@@ -149,7 +149,7 @@ class DropInHandler(Handler):
         if action == "end":
             return self._end(ctx)
         room = (args.get("room") or "").strip() or None
-        return self._start(room, ctx)
+        return await self._start_checked(room, ctx)
 
     async def handle_confirmation(
         self,
@@ -251,6 +251,19 @@ class DropInHandler(Handler):
             dropin_peer_label=label,
         )
 
+    async def _start_checked(self, room_phrase: str | None, ctx: Context) -> Response:
+        """:meth:`_start`, then the one check that needs the database: a
+        kids' room (1.6.0) is reached only by a parent's or an admin's
+        listen-in from the phone app, never by another room's drop-in."""
+        response = self._start(room_phrase, ctx)
+        target = getattr(response, "dropin_room", None)
+        if getattr(response, "dropin_action", None) == "request" and target:
+            from domovoi import kids_room
+
+            if await kids_room.is_kids_room(target):
+                return self._say(self._refusal_text("kids_room", pretty_room(target)), ctx)
+        return response
+
     def _end(self, ctx: Context) -> Response:
         initiator_room = ctx.room_id or ""
         active = ctx.app.state.active_dropins if ctx.app is not None else {}
@@ -301,6 +314,10 @@ class DropInHandler(Handler):
                 "drop in on other rooms."
             ),
             "target_busy": f"The {label} is already in a call.",
+            "kids_room": (
+                f"The {label} is a kids' room. Only its parents or an admin "
+                "can listen in, from the phone app."
+            ),
         }.get(code, "I can't start a drop-in right now.")
 
     def _say(self, text: str, ctx: Context) -> Response:

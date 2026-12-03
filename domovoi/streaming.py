@@ -1983,9 +1983,19 @@ def _awaits_dropin_ready(sess: Any) -> bool:
     return isinstance(abilities, Abilities) and abilities.allows("dropin_ready") is True
 
 
+def _room_chime_off(other: Any) -> bool:
+    """Whether the leg whose peer is ``other`` must NOT hear the call's
+    chimes: ``other`` is a kids' room listen-in whose room had its chime
+    turned off by an admin (domovoi/kids_listen.py). Every other call,
+    and a listen-in with the chime on (the default), chimes as always."""
+    return getattr(other, "kids_room_chime", True) is False
+
+
 async def _send_dropin_start_chime(sess: Any) -> None:
     """The soft "connected" chime, down the call's own 16 kHz path."""
     from domovoi.dropin_chimes import START_CHIME_PCM
+    if _room_chime_off(getattr(sess, "dropin_peer", None)):
+        return
     try:
         await sess.ws.send_bytes(START_CHIME_PCM)
     except Exception as e:
@@ -9122,6 +9132,11 @@ class StreamSession:
                     fd.get(near.room_id, False) and fd.get(far.room_id, False)
                 ),
             }
+            if getattr(far, "kids_listen", False) is True:
+                # A kids' room listen-in (1.6.0): the satellite keeps its
+                # steady call light for the whole session, whatever else
+                # happens in the room (domovoi/kids_listen.py).
+                frame["listen_in"] = True
             if _awaits_dropin_ready(near):
                 # It finishes the reply still playing there ("Dropping in on
                 # the kitchen.") before it opens the call, then says
@@ -9160,7 +9175,10 @@ class StreamSession:
 
         # Silence-timeout watchdog: one per call, owned by the initiator.
         timeout = float(getattr(settings, "dropin_silence_timeout_sec", 0) or 0)
-        if timeout > 0:
+        # A kids' room listen-in has none: a sleeping child is silent, and
+        # its own 30-minute limit bounds it (domovoi/kids_listen.py).
+        listen_in = any(getattr(side, "kids_listen", False) is True for side in (self, peer))
+        if timeout > 0 and not listen_in:
             self._dropin_silence_task = asyncio.create_task(
                 self._dropin_silence_watchdog(timeout),
                 name=f"dropin-silence-{self.room_id}",
@@ -9216,8 +9234,8 @@ class StreamSession:
         # force-drain on dropin_end, so the queued chime plays out as the
         # call closes — no server-side sleep needed.
         from domovoi.dropin_chimes import END_CHIME_PCM
-        for sess in (self, peer):
-            if sess.room_id in never_opened:
+        for sess, other in ((self, peer), (peer, self)):
+            if sess.room_id in never_opened or _room_chime_off(other):
                 continue
             try:
                 await sess.ws.send_bytes(END_CHIME_PCM)

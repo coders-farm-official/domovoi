@@ -315,6 +315,10 @@ TABLES_TO_TRUNCATE = [
     "phone_backup_folders",
     "phone_backup_devices",
     "phone_backup_limits",
+    # Kids' room listen-in (V112): the listen log, parents, kids' rooms.
+    "kids_listen_log",
+    "kids_room_parents",
+    "kids_rooms",
 ]
 
 

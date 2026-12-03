@@ -410,6 +410,18 @@ class LEDController:
         # and every state change (the approval colours included) keep it.
         self._support = False
 
+    def can_show(self) -> bool:
+        """Whether a state set here really lights the room: LEDs enabled,
+        a driver that started (not the no-op one a missing SPI device or
+        ``xvf_host`` leaves), and a brightness above zero. The hello's
+        ``listen_light`` (1.6.0): a kids' room can be listened to only
+        through a satellite whose light the child can see."""
+        if not self._cfg.enabled or isinstance(self._driver, _NoOpDriver):
+            return False
+        if self._thread is None or not self._thread.is_alive():
+            return False
+        return int(getattr(self._cfg, "brightness", 0) or 0) > 0
+
     @property
     def state(self) -> str:
         """The state last set (kept with or without LEDs to show it)."""
