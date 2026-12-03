@@ -642,6 +642,21 @@ def extract_routes(repo: Path, inv: Inventory, *, api: bool, ws: bool, use_impor
             how = "static scan"
             if not rows:
                 warn(f"{app_name} routes: the static scan found none")
+        if how == "import":
+            # A built app can come up short (CI built the web app with 7
+            # routes where the decorators declare ~680). Never trust a short
+            # import: add every statically declared route the import lacks.
+            have = {(r["path"], tuple(r["methods"] or []), r["ws"]) for r in rows}
+            static = static_routes(repo, app_name)
+            extra = [r for r in static
+                     if (r["path"], tuple(r["methods"] or []), r["ws"]) not in have]
+            if len(extra) > max(5, len(rows) // 10):
+                sample = ", ".join(sorted({r["path"] for r in rows})[:10])
+                warn(f"{app_name} routes: the built app had {len(rows)} routes but the "
+                     f"decorators declare {len(static)}; adding {len(extra)} from the static scan "
+                     f"(built app's paths: {sample})")
+                rows = rows + extra
+                how = "import + static scan"
         print(f"inventory: {app_name} routes: {len(rows)} ({how})", file=sys.stderr)
         prefix = "" if app_name == "web" else "core:"
         service = "web dashboard" if app_name == "web" else "core"
