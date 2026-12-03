@@ -147,7 +147,7 @@ def test_fast_paths_are_normalized_and_compiled() -> None:
                 h.plugin_slug is None
                 and type(fp.pattern).__name__ in (
                     "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
-                    "_RoomNamed")
+                    "_RoomNamed", "_TimeInARoom")
                 and isinstance(fp.pattern.pattern, str)
             ), (h.name, fp.pattern)
             assert callable(fp.method)
@@ -236,7 +236,8 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
         "intercom": {"core.intercom_what"},
         # M2: "How long should it be?" / "What time should it go off?" (ask_detail).
         "timer": {"core.timer_how_long"},
-        "reminder": {"core.alarm_what_time", "core.reminder_what_when"},
+        # 1.6.0: "remember to call mom" … "Should I remind you at a time?"
+        "reminder": {"core.alarm_what_time", "core.reminder_what_when", "core.remind_at_offer"},
     }
 
 
@@ -273,7 +274,8 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         # N20: "What should I announce?", and typed chat's read-back of the reply.
         "intercom": {"core.intercom_what", "core.intercom_confirm", "core.intercom_tale"},
         "timer": {"core.timer_how_long"},
-        "reminder": {"core.alarm_what_time", "core.reminder_what_when"},
+        # 1.6.0: "remember to call mom" … "Should I remind you at a time?"
+        "reminder": {"core.alarm_what_time", "core.reminder_what_when", "core.remind_at_offer"},
     }
     for name, kinds in expected.items():
         assert set(HANDLER_BY_NAME[name].confirmation_kinds) == kinds

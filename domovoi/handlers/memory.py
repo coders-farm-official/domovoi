@@ -497,11 +497,20 @@ class MemoryHandler(Handler):
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response:
         """ "remember to call mom": a memory, said back in the person's words
-        ("I'll remember: call mom.") with the casing they used."""
+        ("I'll remember: call mom.") with the casing they used, then the
+        offer of a reminder (1.6.0): "Should I remind you at a time?", the
+        reply being the reminder handler's (reminder.offer_remind_at). The
+        same by voice and in typed chat."""
         body = _recased(m.group("body"), getattr(ctx, "said", None)).strip().rstrip(".,!?").strip()
         response = await self._add_memory(body, ctx, session)
         if isinstance(response.data, dict) and response.data.get("memory_id") is not None:
             response.text = REMEMBER_TO_REPLY.format(body=body)
+            from domovoi.handlers.reminder import offer_remind_at
+
+            offer = await offer_remind_at(ctx, session, body)
+            if offer is not None:
+                response.text = f"{response.text} {offer}"
+                response.expect_followup = True
         return response
 
     async def _add_memory(
