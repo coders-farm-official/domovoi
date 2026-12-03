@@ -54,7 +54,7 @@ switch ($Command) {
             Write-Output "test-db: $name is already running"
         } else {
             & docker rm $name *> $null   # a stopped one of ours (only this name)
-            & docker run -d --name $name --memory $memory `
+            & docker run -d --name $name --label org.domovoi.dev=test-db --memory $memory `
                 --tmpfs "/var/lib/postgresql/data:rw,size=$ramdisk" `
                 -p "127.0.0.1:${port}:5432" `
                 -e POSTGRES_USER=domovoi -e POSTGRES_PASSWORD=domovoi -e POSTGRES_DB=domovoi_test `

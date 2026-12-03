@@ -32,9 +32,12 @@ def test_the_disk_line_speaks_above_two_workers() -> None:
     assert line and "-n 2" in line and "-n 4" in line
 
 
-def test_the_slot_is_skipped_in_ci_inside_a_run_and_when_turned_off(monkeypatch) -> None:
+def test_the_slot_is_opt_in_and_never_in_ci_or_inside_a_run(monkeypatch) -> None:
+    """Owner, 2026-12-03: off by default; DOMOVOI_TEST_SLOT=on asks for it."""
     for k in ("CI", ms.HELD_ENV, ms.SLOT_ENV):
         monkeypatch.delenv(k, raising=False)
+    assert not ms.slot_wanted()
+    monkeypatch.setenv(ms.SLOT_ENV, "on")
     assert ms.slot_wanted()
     monkeypatch.setenv("CI", "true")
     assert not ms.slot_wanted()
@@ -51,8 +54,9 @@ def test_the_slot_is_skipped_in_ci_inside_a_run_and_when_turned_off(monkeypatch)
 _HOLDER = r"""
 import os, sys, time
 sys.path.insert(0, sys.argv[1])
-for k in ("CI", "DOMOVOI_TEST_SLOT", "DOMOVOI_TEST_SLOT_HELD"):
+for k in ("CI", "DOMOVOI_TEST_SLOT_HELD"):
     os.environ.pop(k, None)
+os.environ["DOMOVOI_TEST_SLOT"] = "on"
 from domovoi.tests import machine_slot as ms
 assert ms.take_slot()
 print("held", flush=True)

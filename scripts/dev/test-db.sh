@@ -46,7 +46,7 @@ start() {
     echo "test-db: $NAME is already running"
   else
     docker rm "$NAME" >/dev/null 2>&1 || true   # a stopped one of ours (only this name)
-    docker run -d --name "$NAME" \
+    docker run -d --name "$NAME" --label org.domovoi.dev=test-db \
       --memory "$MEMORY" \
       --tmpfs "/var/lib/postgresql/data:rw,size=$RAMDISK" \
       -p "127.0.0.1:${PORT}:5432" \
