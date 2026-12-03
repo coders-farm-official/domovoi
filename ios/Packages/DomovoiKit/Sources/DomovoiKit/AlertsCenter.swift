@@ -73,6 +73,10 @@ public enum AlertsTapTarget: Equatable, Sendable {
     /// is on (``ShellModel``'s pending-route rule), and only on the server
     /// that sent it (``fhTapAllowed(serverKey:activeServer:)``).
     case friendHouses(serverKey: String?)
+
+    /// "Someone is waiting for an admin to say yes." (1.5.1): the admin
+    /// sign-in, then the approvals; only on the server that sent it.
+    case claimApprovals(serverKey: String?)
 }
 
 /// What a tap carries, as a target. `nil` for a notification that is not one
@@ -87,6 +91,7 @@ public func alertsTapTarget(_ userInfo: [AnyHashable: Any]) -> AlertsTapTarget? 
     case "home": return .home
     case "containers": return .containers
     case FriendHousesGate.route: return .friendHouses(serverKey: userInfo[AlertsPayloadKey.serverKey] as? String)
+    case ClaimWaitingNotice.route: return .claimApprovals(serverKey: userInfo[AlertsPayloadKey.serverKey] as? String)
     case "chat":
         // The thread travels as digits: a `userInfo` has been through a plist,
         // and `Int64` is not one of the types that survives it unchanged.
@@ -412,6 +417,10 @@ public final class AlertsCenter: Sendable {
             // screen would not be the one it came from.
             guard fhTapAllowed(serverKey: serverKey, activeServer: container.store.serverURL) else { return false }
             return container.requestRoute(FriendHousesGate.route)
+        case let .claimApprovals(serverKey):
+            // Another house's ask: this house has nothing to approve for it.
+            guard fhTapAllowed(serverKey: serverKey, activeServer: container.store.serverURL) else { return false }
+            return container.requestRoute(ClaimWaitingNotice.route)
         case let .chatThread(serverKey, thread, title):
             // The thread is offered first: `requestChatThread` refuses a
             // thread minted by another house, and in that case Chat is still

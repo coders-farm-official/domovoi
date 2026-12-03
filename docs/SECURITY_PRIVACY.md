@@ -2669,14 +2669,19 @@ be a shared screen, asks at most 3 times in 10 minutes, and has one ask
 waiting per person. An **approver** is a device linked to that person and
 proven by ITS device key (never the asker, never a shared screen), or an
 admin; the first answer wins (one conditional update), a "no" blocks the
-pair for an hour, a request lives 5 minutes and an approved one is
+pair for an hour, a request lives 5 minutes (a "Someone new" one, which
+only an admin answers, until an admin answers or the asker cancels, at
+most 7 days, and its yes is collected within as long) and an approved one is
 collected within 10. The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every
 route is device tier, so a LAN stranger sees nothing; the realtime events
 carry ids only (`claim_request`, `claim_request_answered`,
 `device_owner_changed`), and names reach only proven approvers and admins
-through their reads. Every approval is recorded (who, when) and shown on
+through their reads. Any paired device may read how many requests wait
+for an admin (`GET /api/claim-requests/waiting`, since 1.5.1): a count and
+the newest one's time, never who, so a browser whose admin sign-in lapsed
+says "Someone is waiting for an admin to say yes" and offers the sign-in. Every approval is recorded (who, when) and shown on
 People → the person → Devices to the person's own devices and admins,
 where an admin can remove any device; the approval card names the asking
 device and its kind, and both screens show a four-digit code to compare.
