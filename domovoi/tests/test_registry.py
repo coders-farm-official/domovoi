@@ -256,6 +256,7 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         "playlist": {"core.playlist_choice", "core.playlist_add_choice"},
         "news": {"core.news_fetch", "core.news_fetch_topics", "core.news_read_article"},
         "dropin": {"core.dropin_invite"},
+        "house_facts": {"core.house_check_details"},
         "friend_houses": {"core.friend_houses_send"},
         "music_alias": {"core.alias_replace", "core.alias_target"},
         "voice": {"core.voice_download"},

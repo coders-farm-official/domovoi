@@ -444,6 +444,22 @@ unpaired browser to pair when one of these is refused and shows the
 history once it has; the Android app sends the token on every request
 anyway.
 
+**Is my house OK? reads, it never collects (1.6.0).** "Is my house OK?"
+(1.6.0: Home's card, the top of Settings → System → Health, and the
+voice and typed answer; `GET /api/house-check`,
+`domovoi/house_check.py`) collects and stores nothing new: it reads the
+state Health, the loop watchdog, the container guard, the update notice
+and Friend Houses already keep, each check bounded to 5 s. It is the
+device tier's read (a paired phone or browser, or an admin; never a
+guest), and it follows the household's "Who sees problems" setting
+(`home_problems_visibility`) on the server, the voice included: under
+`summary` a household member hears only how many things need attention,
+under `admins` nothing. The numbers and reasons Health shows only an
+admin (how full the disk is, why the server froze, why Friend Houses
+stopped) are in an admin's answer only. A room is never an admin, so the
+voice says the household's words. Whether a friend's house was heard
+from lately is a count, never a name.
+
 **Where the server's memory goes is an admin read (2026-11-10).**
 Settings → System → Health's memory row (`GET /api/models/memory`, and the
 core's `GET /v1/admin/memory` behind it) names the services, the Docker

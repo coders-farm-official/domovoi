@@ -418,6 +418,22 @@ async def updates_notice(request: Request):
     )
 
 
+@router.get(
+    "/house-check",
+    # The device tier's read half at both hops, like the update notice it
+    # includes: a paired phone or browser, or an admin; never a guest.
+    dependencies=[Depends(require_device_read)],
+)
+async def house_check(request: Request):
+    """The house check, "is my house OK?" (1.6.0): Home's card and Health's summary. Proxy
+    of the core's ``GET /v1/house-check`` (``{ok, summary, problems,
+    notes, checks, admin, checked_at}``); the core decides, from the
+    forwarded credential, whether the answer carries an admin's numbers."""
+    return bridge_response(
+        *await get_admin("/v1/house-check", headers=auth_forward_headers(request))
+    )
+
+
 @router.post(
     "/config/version/check",
     # Device tier at both hops: the core's /v1/admin/version/check is on

@@ -244,6 +244,8 @@ PHRASES: dict[str, tuple] = {
     "are you recording me": ("house_facts", "fast", {}),
     "do you keep what I say": ("house_facts", "fast", {}),
     "does anything leave the house": ("house_facts", "fast", {}),
+    "is my house OK": ("house_facts", "fast", {}),
+    "does anything need attention": ("house_facts", "fast", {}),
     "what's the weather tomorrow": (None, "qa", {}),
     "play some jazz in the kitchen": ("music", "fast", {}),
     "tell everyone dinner's ready": ("intercom", "fast", {}),

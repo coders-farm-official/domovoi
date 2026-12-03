@@ -4123,6 +4123,27 @@ async def updates_notice() -> dict[str, Any]:
     return await update_notice.notice()
 
 
+@app.get(
+    "/v1/house-check",
+    # The device tier's read half, like the update notice it includes: a
+    # paired phone or browser, or an admin; never an unpaired guest.
+    dependencies=[Depends(require_device_read)],
+)
+async def house_check_read(request: Request) -> dict[str, Any]:
+    """The house check, "is my house OK?" (1.6.0, domovoi/house_check.py): ``{ok, summary,
+    problems, notes, checks, admin, checked_at}`` from what the house
+    already knows. An admin's answer (a live sign-in, the dashboard cookie,
+    or the pre-setup grace) adds the numbers and reasons Health keeps for
+    an admin; everyone else gets the plain words."""
+    from domovoi import house_check
+
+    try:
+        admin = await check_admin_request(request) in ("ok", "cookie-only", "pre-setup")
+    except Exception:  # noqa: BLE001 — can't tell: the household's answer
+        admin = False
+    return await house_check.gather(request.app, admin=admin)
+
+
 @app.post(
     "/v1/admin/version/pull",
     # Security tier: this changes the code on disk that the core and

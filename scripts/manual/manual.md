@@ -2538,6 +2538,19 @@ says why and offers **Try again**.
 Domovoi, green or not. Home's "needs attention" rows are the problems
 among them, and each opens its part of Health.
 
+**Is my house OK?** Home's card and the top of Health say it in one
+sentence: "Everything looks fine", or "Two things need attention: …". It
+covers the server (and whether it froze and restarted itself lately), speech
+recognition, disk space, the rooms, the containers, an update waiting,
+Friend Houses when it's on, and the last backup. Ask out loud or in the
+chat too: Domovoi answers with that sentence, then offers to go through the
+details. Who sees the problems follows the same setting as Home's rows.
+
+**Try saying**
+
+- "is my house OK"
+- "does anything need attention"
+
 **What it checks**
 
 - **Server:** the admin account, the Domovoi server, the database, speech

@@ -34,10 +34,12 @@ model and its hedge. The tool is never offered to the routing model.
 from __future__ import annotations
 
 import re
+import time
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import house_facts
+from domovoi import asking, house_check, house_facts
+from domovoi.confirmations import request_confirmation
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.models import Context, Intent, Response
 
@@ -51,8 +53,10 @@ class HouseFactsHandler(Handler):
     #   band's pattern can take "do you keep what I say".
     priority_band = 107
     display = HandlerDisplay(label="House facts", tone="info")
-    example_phrases = ("are you recording me", "can you order pizza")
+    example_phrases = ("are you recording me", "can you order pizza", "is my house ok")
     requires_network = "no"
+    # "Is my house OK?" offers its details (domovoi/house_check.py).
+    confirmation_kinds = (house_check.DETAILS_KIND,)
 
     tool_schema = {
         "name": "house_facts",
@@ -76,6 +80,10 @@ class HouseFactsHandler(Handler):
             # "Who's in this house?" / "who's home?": who Domovoi knows (the
             # People list), never who is home (owner ruling, case 8.10).
             FastPath(house_facts.HOUSEHOLD_RE, HouseFactsHandler._household),
+            # "Is my house OK?" (1.6.0): one sentence from what the house
+            # already knows, then an offer to go through the details.
+            # Typed chat takes it too (typed_chat.TYPED_OWN_FAST_PATHS).
+            FastPath(house_check.QUESTION_RE, HouseFactsHandler._house_check),
         ]
 
     def offers_tool(self, transcript: str) -> bool:
@@ -172,3 +180,41 @@ class HouseFactsHandler(Handler):
         if text is None:
             return None
         return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
+
+    async def _house_check(
+        self, m: re.Match[str], ctx: Context, session: AsyncSession
+    ) -> Response | None:
+        # A spoken turn is never an admin: the household's words. A typed
+        # turn with a live admin sign-in gets an admin's (N1).
+        admin = bool(ctx.proven_admin)
+        who = house_check.audience(admin=admin)
+        if who == "none":
+            # "Who sees problems" is admins only: nothing is gathered.
+            return Response(text=house_check.ADMINS_ONLY_TEXT, session_id=ctx.session_id,
+                            matched_handler=self.name)
+        checks = await house_check.gather_checks(ctx.app, admin=admin)
+        lead, problems, _notes = house_check.summary_for(checks, who)
+        details = house_check.spoken_details(checks) if who in ("all", "open") else []
+        if not details or ctx.session_id is None:
+            return Response(text=lead, session_id=ctx.session_id, matched_handler=self.name)
+        prompt = "Should I go through them?" if problems else "Should I go through the details?"
+        await request_confirmation(
+            session, ctx.session_id, kind=house_check.DETAILS_KIND, handler=self.name,
+            prompt=prompt,
+            data={"details": [d[:300] for d in details[:12]],
+                  "expires_at": time.time() + house_check.DETAILS_TTL_SEC},
+        )
+        return Response(text=asking.ask(ctx, f"{lead} {prompt}"), session_id=ctx.session_id,
+                        matched_handler=self.name, expect_followup=True)
+
+    async def handle_confirmation(
+        self, kind: str, data: dict, affirmative: bool, ctx: Context, session: AsyncSession
+    ) -> Response:
+        if not affirmative:
+            return Response(text="OK.", session_id=ctx.session_id, matched_handler=self.name)
+        expires = data.get("expires_at")
+        details = [str(d) for d in (data.get("details") or []) if str(d).strip()]
+        if not isinstance(expires, (int, float)) or time.time() > float(expires) or not details:
+            return Response(text="It's been a while since I checked. Ask me again if the house is OK.",
+                            session_id=ctx.session_id, matched_handler=self.name)
+        return Response(text=" ".join(details), session_id=ctx.session_id, matched_handler=self.name)
