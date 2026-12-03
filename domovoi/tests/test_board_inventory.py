@@ -59,9 +59,10 @@ def _keys(inv: dict) -> list[str]:
 
 
 def test_inventory_finds_the_known_surfaces(repo_inventory) -> None:
-    inv, _ = repo_inventory
+    inv, stderr = repo_inventory
     by_key = {it["key"]: it for it in inv["items"]}
     assert re.fullmatch(r"[0-9a-f]{40}|unknown", inv["sha"])
+    assert "api:GET /api/rooms" in by_key, f"web routes missing; inventory said:\n{stderr}"
     rooms = by_key["api:GET /api/rooms"]
     assert rooms["board"] == "api" and rooms["details"]["auth"] == "read"
     assert by_key["api:POST /api/rooms"]["details"]["auth"] == "admin"

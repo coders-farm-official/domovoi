@@ -630,12 +630,19 @@ def extract_routes(repo: Path, inv: Inventory, *, api: bool, ws: bool, use_impor
     apps = (data or {}).get("apps", {})
     for app_name, _mod in ROUTE_APPS:
         rows = apps.get(app_name)
-        if rows is None:
-            if data is None and use_import:
-                warn(f"{app_name} routes: falling back to a static scan of the route decorators")
+        how = "import"
+        if not rows:
+            # No rows at all (the app could not be built, or it was built
+            # with no routes on it): never silently drop a whole service.
+            if use_import:
+                why = "the worker did not run" if data is None else (
+                    "the app was not built" if rows is None else "the built app had no routes")
+                warn(f"{app_name} routes: {why}; falling back to a static scan of the route decorators")
             rows = static_routes(repo, app_name)
+            how = "static scan"
             if not rows:
                 warn(f"{app_name} routes: the static scan found none")
+        print(f"inventory: {app_name} routes: {len(rows)} ({how})", file=sys.stderr)
         prefix = "" if app_name == "web" else "core:"
         service = "web dashboard" if app_name == "web" else "core"
         for row in rows:
