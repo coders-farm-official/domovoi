@@ -1,0 +1,245 @@
+'use strict'
+// fh-direct: faster direct connections between friend houses.
+//
+// Core (Python) decides everything: who may connect, consent, limits, what
+// is sent. This helper owns one UDP port and does what core orders, one
+// JSON line per order on stdin; it answers on stdout. When stdin closes
+// (core went away) it removes its router mapping and stops. It never
+// touches the database or the Files folders: it reads only the outbox
+// staging folder and writes only the inbox staging folder.
+
+const crypto = require('node:crypto')
+const readline = require('node:readline')
+const SecretStream = require('@hyperswarm/secret-stream')
+
+const control = require('./control')
+const nat = require('./nat')
+const transfer = require('./transfer')
+const { Endpoint } = require('./link')
+const { Router } = require('./upnp')
+
+const VERSION = 1
+const DEFAULT_PORT = 6372
+const ATTEMPT_TTL_MS = 5 * 60 * 1000
+
+class Helper {
+  constructor ({ port = DEFAULT_PORT, write, log, router, endpoint, loopbackOk = false, localAddresses } = {}) {
+    this.port = port
+    this.write = write || (o => process.stdout.write(JSON.stringify(o) + '\n'))
+    this.log = log || (m => process.stderr.write(control.redact(m) + '\n'))
+    this.router = router || new Router()
+    this.ep = endpoint || new Endpoint({ port, log: this.log, loopbackOk })
+    this.loopbackOk = loopbackOk
+    this.localAddresses = localAddresses || (() => nat.localAddresses())
+    this.prepared = new Map() // attempt hex -> { keyPair, token, at }
+    this.live = new Map() // attempt hex -> { attempt, stream, mux }
+    this.bound = false
+  }
+
+  start () {
+    const { ipv6 } = this.localAddresses()
+    try {
+      this.port = this.ep.bind({ ipv6: ipv6.length > 0 })
+      this.bound = true
+    } catch (err) {
+      this.log('the fast-transfer port could not be opened (in use?)')
+    }
+  }
+
+  async handle (line) {
+    let order
+    try {
+      order = control.parse(line, { loopbackOk: this.loopbackOk })
+    } catch (err) {
+      this.log(`an order was refused: ${err.message}`)
+      return
+    }
+    try {
+      const out = await this[`_${order.op.replace('-', '_')}`](order)
+      if (out) this.write({ id: order.id, ...out })
+    } catch (err) {
+      this.log(`an order failed: ${err.code || err.message}`)
+      this.write({ id: order.id, ev: 'failed', reason: err.code || 'helper_down' })
+    }
+  }
+
+  async _hello () {
+    return { ev: 'hello', version: VERSION, port: this.port, bound: this.bound }
+  }
+
+  async _probe_nat (o) {
+    const local = this.localAddresses()
+    const report = { ev: 'nat-report', port: this.port, port_bound: this.bound, lan: local.lan, ipv6: local.ipv6 }
+    report.router = 'off'
+    report.mapping_ok = null
+    report.external = null
+    report.external_port = null
+    if (o.router) {
+      const r = await this.router.detect()
+      report.router = r.router
+      report.external = r.external
+      if (o.map && r.router !== 'none') {
+        const m = await this.router.map(this.port, local.lan[0])
+        report.mapping_ok = m.ok
+        report.external_port = m.externalPort
+        this.log(m.ok ? 'router mapping added' : 'the router refused a mapping')
+      }
+    }
+    report.stun = []
+    const answers = []
+    for (const s of o.stun.slice(0, 2)) {
+      const a = this.bound ? await this.ep.lookup(s) : null
+      report.stun.push({ name: s.name, ok: !!a })
+      this.log(a ? `STUN ${s.name} answered` : `STUN ${s.name} did not answer`)
+      if (a) answers.push(a)
+    }
+    report.mapped = answers[0] ? { address: answers[0].address, port: answers[0].port } : null
+    report.nat = nat.classify(answers, this.port, local.lan)
+    const situation = nat.routerSituation(report.external, answers[0] && answers[0].address)
+    report.carrier_nat = situation.carrierNat
+    report.two_routers = situation.twoRouters
+    return report
+  }
+
+  async _upnp_unmap () {
+    const r = await this.router.unmap()
+    this.log(r.ok ? 'router mapping removed' : 'the router mapping could not be removed')
+    return { ev: 'unmapped', ok: r.ok }
+  }
+
+  async _prepare (o) {
+    const k = o.attempt.toString('hex')
+    this._expire()
+    if (this.prepared.size >= 8) throw Object.assign(new Error('busy'), { code: 'busy' })
+    const keyPair = SecretStream.keyPair()
+    const token = crypto.randomBytes(32)
+    this.prepared.set(k, { keyPair, token, at: Date.now() })
+    return { ev: 'prepared', public_key: Buffer.from(keyPair.publicKey).toString('hex'), token: token.toString('hex') }
+  }
+
+  _expire () {
+    const now = Date.now()
+    for (const [k, p] of this.prepared) {
+      if (now - p.at > ATTEMPT_TTL_MS && !this.live.has(k)) this.prepared.delete(k)
+    }
+  }
+
+  async _attempt (o) {
+    const k = o.attempt.toString('hex')
+    const p = this.prepared.get(k)
+    if (!p) throw Object.assign(new Error('unknown attempt'), { code: 'cancelled' })
+    if (!this.bound) throw Object.assign(new Error('port'), { code: 'helper_down' })
+    let live = this.live.get(k)
+    if (!live) {
+      const attempt = this.ep.attempt({
+        attemptId: o.attempt,
+        initiator: o.initiator,
+        keyPair: p.keyPair,
+        localToken: p.token,
+        remoteToken: o.remoteToken,
+        remoteKey: o.remoteKey,
+        remote: o.remote
+      })
+      live = { attempt }
+      this.live.set(k, live)
+    }
+    const res = await live.attempt.run(o.step, o.delayMs)
+    if (!res.ok) return { ev: 'step', ok: false, step: o.step, reason: res.reason }
+    try {
+      live.stream = await live.attempt.connect(res.pair)
+    } catch (err) {
+      return { ev: 'step', ok: false, step: o.step, reason: err.code || 'no_packets' }
+    }
+    live.mux = new transfer.Mux({ send: b => live.stream.write(b) })
+    // One message at a time, in order; a damaged link ends the attempt.
+    let queue = Promise.resolve()
+    live.stream.on('data', m => {
+      queue = queue.then(() => live.mux.onMessage(Buffer.from(m))).catch(() => this._end(k))
+    })
+    live.stream.on('close', () => this._end(k))
+    live.stream.resume()
+    this.log(`connected (${o.step}, ${res.pair.kind})`)
+    return { ev: 'step', ok: true, step: o.step, remote_kind: res.pair.kind, family: res.pair.family }
+  }
+
+  // The Test's 4 MB each way: a deterministic payload both sides can
+  // check, through the same chunked engine real shares use. Nothing is kept.
+  async _test_transfer (o) {
+    const k = o.attempt.toString('hex')
+    const live = this.live.get(k)
+    if (!live || !live.stream) throw Object.assign(new Error('not connected'), { code: 'no_packets' })
+    const initiator = live.attempt.initiator
+    const seed = role => Buffer.concat([o.attempt, Buffer.from([role ? 1 : 2])])
+    const shareOut = transfer.sha256(seed(initiator)).subarray(0, 16)
+    const shareIn = transfer.sha256(seed(!initiator)).subarray(0, 16)
+    const theirs = transfer.testSource(seed(!initiator), o.bytes)
+    const expected = transfer.sha256(await transfer.hashList(theirs))
+    const t = { send: b => live.stream.write(b) }
+    const sender = new transfer.Sender(t, shareOut, transfer.testSource(seed(initiator), o.bytes))
+    const receiver = new transfer.Receiver(t, shareIn, expected, transfer.nullSink(), { maxBytes: o.bytes })
+    live.mux.add(shareOut, sender)
+    live.mux.add(shareIn, receiver)
+    const started = Date.now()
+    await sender.start()
+    let timer
+    const deadline = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('slow'), { code: 'no_packets' })), 120000)
+    })
+    try {
+      const [sent, got] = await Promise.race([Promise.all([sender.done, receiver.done]), deadline])
+      const ms = Date.now() - started
+      return { ev: 'tested', sent: o.bytes, received: o.bytes, wire_out: sent.bytes, wire_in: got.bytes, ms, rtt_ms: live.attempt.rttMs() }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async _cancel (o) {
+    this._end(o.attempt.toString('hex'))
+    return { ev: 'cancelled' }
+  }
+
+  _end (k) {
+    const live = this.live.get(k)
+    if (live) {
+      this.live.delete(k)
+      live.attempt.cancel()
+    }
+    this.prepared.delete(k)
+  }
+
+  async _stop () {
+    await this.shutdown()
+    return { ev: 'stopped' }
+  }
+
+  async shutdown () {
+    for (const k of [...this.live.keys()]) this._end(k)
+    try { await this.router.unmap() } catch {}
+    try { await this.ep.close() } catch {}
+  }
+}
+
+function main (argv = process.argv.slice(2)) {
+  let port = DEFAULT_PORT
+  const i = argv.indexOf('--port')
+  if (i >= 0) port = Number(argv[i + 1])
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    process.stderr.write('a port from 1024 to 65535 is needed\n')
+    process.exit(2)
+  }
+  const helper = new Helper({ port })
+  helper.start()
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+  rl.on('line', line => { helper.handle(line.slice(0, control.LINE_MAX + 1)) })
+  rl.on('close', async () => {
+    // Core went away: nothing of this helper outlives it.
+    await helper.shutdown()
+    process.exit(0)
+  })
+  helper.write({ ev: 'ready', version: VERSION, port: helper.port, bound: helper.bound })
+}
+
+if (require.main === module) main()
+
+module.exports = { Helper, VERSION, DEFAULT_PORT }

@@ -218,6 +218,11 @@ async def reconcile() -> None:
             _STATE["status"], _STATE["detail"] = "error", str(e)[:300]
             log.exception("Friend Houses: reconcile failed")
             _retry_reconcile_later()
+    # Fast transfer's helper follows the same switches (Friend Houses, the
+    # internet answer): it reconciles itself, never under this lock.
+    from domovoi.friend_houses import direct_service
+
+    direct_service.schedule_reconcile()
 
 
 RECONCILE_RETRY_SEC = 120.0
@@ -962,6 +967,13 @@ def handle_event(event: dict) -> None:
     if kind == "caps":
         _on_caps(event)
         return
+    if kind in ("direct", "direct_unknown"):
+        # Fast transfer's signalling (1.6.0): its own lane and bounds
+        # (domovoi/friend_houses/direct_service.py), never the event pool.
+        from domovoi.friend_houses import direct_service
+
+        direct_service.on_event(event)
+        return
     if kind == "connected":
         try:
             house_key, epoch = bytes.fromhex(str(event.get("house", ""))), \
@@ -1082,6 +1094,10 @@ def _on_caps(event: dict) -> None:
     from domovoi.friend_houses import plugin_mail
 
     plugin_mail.on_caps_event(house, proto, slugs, epoch)  # persisted: peer_proto, peer_caps (L8)
+    if proto >= fs.PROTO_DIRECT:
+        from domovoi.friend_houses import direct_service
+
+        direct_service.on_peer_caps(house, proto)  # tell them ours, when fast transfer is on here
 
 
 def _msg_id_of(event: dict) -> str | None:
@@ -1256,6 +1272,12 @@ async def shutdown() -> None:
     a core restart doesn't take the house offline; boot reconciles it."""
     _stop_retries()
     _stop_away_watch()
+    from domovoi.friend_houses import direct_service
+
+    try:
+        await direct_service.shutdown()  # the helper removes its router mapping as it stops
+    except Exception:  # noqa: BLE001 — the listener still stops
+        log.exception("Friend Houses: stopping fast transfer failed")
     from domovoi.away import bridge
 
     bridge.stop_all()

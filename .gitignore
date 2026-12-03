@@ -302,3 +302,8 @@ scripts/vendor/editors/node_modules/
 android/native/domovoi-tor/jniLibs/
 ios/Vendor/domovoi-tor/*.xcframework/
 ios/Vendor/domovoi-tor/*.zip
+
+# The fast-transfer helper: its dependencies are installed from the
+# lockfile by CI and the release (never committed), and vendored as a tar.
+domovoi/fh_direct/node_modules/
+domovoi/fh_direct/node_modules.tar

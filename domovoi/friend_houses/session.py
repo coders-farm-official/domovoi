@@ -52,6 +52,16 @@ number so a house from before it never sees either unasked:
 
 A plugin-mail sender reads its connection with :data:`SENDER_ACCEPTS`:
 only the fixed-size answers, anything else closes it.
+
+1.6.0 added one, for faster direct connections between friend houses
+(``TRANSPORT.md``), behind protocol 3:
+
+``DIRECT`` (0x70, 20..4,096 bytes)
+    the signalling of a fast transfer: ``dver u8``, ``type u8``,
+    ``attempt_id[16]`` and the type's own fixed or capped layout
+    (:mod:`domovoi.friend_houses.direct_wire`). Sent only to a friend
+    whose CAPS said ``proto >= 3``, and taken only on a connection whose
+    caller sent such a CAPS first. The bulk data never travels here.
 """
 
 from __future__ import annotations
@@ -94,6 +104,8 @@ class Kind(enum.IntEnum):
     MESSAGE_NACK = 0x52
     # Plugin mail (1.5.0): the caller's protocol number and its apps.
     CAPS = 0x60
+    # Fast transfer (1.6.0): the signalling of a direct link (direct_wire).
+    DIRECT = 0x70
     BYE = 0x7F
 
 
@@ -101,6 +113,11 @@ class Kind(enum.IntEnum):
 #: house that closes on CAPS is recorded as 1 (before 1.5.0).
 PROTO = 2
 PROTO_LEGACY = 1
+#: 3 = fast transfer's DIRECT frames (1.6.0). What this house's CAPS says.
+PROTO_DIRECT = 3
+PROTO_SENT = PROTO_DIRECT
+DIRECT_BODY_MIN = 20
+DIRECT_BODY_MAX = 4096
 CAPS_BODY_MAX = 3 + 32 * 33
 
 # The exact body size each kind must have, or (min, max) for a capped one.
@@ -114,6 +131,7 @@ _BODY_SIZES: dict[Kind, int | tuple[int, int]] = {
     Kind.MESSAGE_ACK: 16,
     Kind.MESSAGE_NACK: 21,
     Kind.CAPS: (3, CAPS_BODY_MAX),
+    Kind.DIRECT: (DIRECT_BODY_MIN, DIRECT_BODY_MAX),
     Kind.BYE: 0,
 }
 

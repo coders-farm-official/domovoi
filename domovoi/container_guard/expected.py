@@ -266,6 +266,31 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
     )
 
 
+DIRECT_CONTAINER = "domovoi-fh-direct"
+DIRECT_IMAGE_TAG = "domovoi-fh-direct:latest"
+
+
+def direct_expectation(*, image_id: str | None, hold: str | None = None) -> Expected:
+    """The fast-transfer helper ("faster direct connections between friend
+    houses", domovoi/friend_houses/direct_runtime.py). Like the listener,
+    the core starts, stops and watches it, so there is no running rule:
+    STOPPED, meaning whenever it runs it must run the image the core built
+    (:func:`domovoi.container_guard.engine.note_direct_image`), and nothing
+    else may wear its name."""
+    return Expected(
+        name=DIRECT_CONTAINER,
+        owner="core",
+        role="fh-direct",
+        label="the fast-transfer helper",
+        state=STOPPED,
+        required=False,
+        image_ref=DIRECT_IMAGE_TAG,
+        image_id=image_id,
+        recorded_only=True,
+        hold=hold,
+    )
+
+
 # ─── plugins' decode-only containers ──────────────────────────────────────
 
 def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None],

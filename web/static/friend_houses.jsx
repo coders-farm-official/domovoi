@@ -1575,8 +1575,8 @@ const FriendHousesPanel = ({ marks = [] }) => {
         </Card>
       )}
       {/* Top to bottom (owner, 2026-11-23): Messages, Shared lists, then
-          the admin zone: Requests, Friends, Make a friend file, Add a
-          friend, This house, Blocked houses. */}
+          the admin zone: Requests, Friends, Faster direct connections,
+          Make a friend file, Add a friend, This house, Blocked houses. */}
       <div ref={inboxRef}>
         <FhInboxCard conversations={convs.data} friends={fr.data} open={open} setOpen={setOpen} fire={fire}
                      admin={live} onChanged={() => { convs.refresh(); st.refresh(); }}/>
@@ -1592,6 +1592,8 @@ const FriendHousesPanel = ({ marks = [] }) => {
         <FhFriendsCard friends={fr.data} fire={fire}
                        onChanged={() => { fr.refresh(); st.refresh(); convs.refresh(); shared.refresh(); blockedHouses.refresh(); }}
                        onMessage={openConversation} onShare={shareWith}/>
+        {/* Faster direct connections between friend houses (friend_direct.jsx, 1.6.0). */}
+        {typeof FhDirectCard === 'function' && <FhDirectCard fire={fire}/>}
         {workable && <FhInvitesCard status={status} invites={inv.data} fire={fire} onChanged={() => { inv.refresh(); st.refresh(); }}/>}
         {workable && <FhAddCard fire={fire} onSent={() => { req.refresh(); st.refresh(); }}/>}
         <FhHouseCard status={status} fire={fire} onSaved={st.refresh} busy={switching} onTurnOff={() => turn(false)}/>

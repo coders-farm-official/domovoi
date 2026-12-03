@@ -1332,6 +1332,12 @@ from domovoi.away.routes import router as away_router  # noqa: E402
 
 app.include_router(away_router)
 
+# Faster direct connections between friend houses (1.6.0,
+# domovoi/friend_houses/direct_routes.py): settings, per friend, Test.
+from domovoi.friend_houses.direct_routes import router as fh_direct_router  # noqa: E402
+
+app.include_router(fh_direct_router)
+
 # Recent problems (Settings → System → Health): this process's last
 # warnings and errors, an admin read (domovoi/recent_problems_routes.py).
 from domovoi.recent_problems_routes import router as recent_problems_router  # noqa: E402

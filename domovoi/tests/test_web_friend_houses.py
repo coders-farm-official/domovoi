@@ -139,6 +139,13 @@ ROUTES: dict[str, tuple[str, str, dict | None]] = {
     "set-app": ("PUT", "/api/friend-houses/friends/fr0123abcd/apps/games", {"allowed": False}),
     "resume-app": ("POST", "/api/friend-houses/friends/fr0123abcd/apps/games/resume", None),
     "app-notices": ("GET", "/api/friend-houses/apps/notices", None),
+    # Faster direct connections between friend houses (1.6.0): admin only
+    "direct": ("GET", "/api/friend-houses/direct", None),
+    "direct-settings": ("PUT", "/api/friend-houses/direct/settings",
+                        {"enabled": True, "accept_data_use": True, "stun_reset": True}),
+    "direct-friend": ("PUT", "/api/friend-houses/direct/friends/fr0123abcd", {"consent": True}),
+    "direct-test": ("POST", "/api/friend-houses/direct/test", None),
+    "direct-friend-test": ("POST", "/api/friend-houses/direct/friends/fr0123abcd/test", None),
 }
 _IDS = sorted(ROUTES)
 
@@ -166,6 +173,14 @@ FRIEND_APPS_ROUTES = {
     ("POST", "/api/friend-houses/friends/{friend_id}/apps/{slug}/resume"),
     ("GET", "/api/friend-houses/apps/notices"),
 }
+#: Fast transfer (1.6.0): the settings, per friend, and Test.
+DIRECT_ROUTES = {
+    ("GET", "/api/friend-houses/direct"),
+    ("PUT", "/api/friend-houses/direct/settings"),
+    ("PUT", "/api/friend-houses/direct/friends/{friend_id}"),
+    ("POST", "/api/friend-houses/direct/test"),
+    ("POST", "/api/friend-houses/direct/friends/{friend_id}/test"),
+}
 # What stays admin, named so a move is a decision, not a slip.
 ADMIN_ROUTES = {
     ("DELETE", "/api/friend-houses/notice"), ("PUT", "/api/friend-houses/settings"),
@@ -182,6 +197,7 @@ ADMIN_ROUTES = {
     ("POST", "/api/friend-houses/friends/{friend_id}/block"), ("GET", "/api/friend-houses/blocked"),
     ("DELETE", "/api/friend-houses/blocked/{house}"),
     *FRIEND_APPS_ROUTES,
+    *DIRECT_ROUTES,
 }
 
 
