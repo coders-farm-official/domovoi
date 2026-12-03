@@ -684,6 +684,11 @@ internal fun HomeRooms(
     onOpenSatellite: (room: String, satellite: String) -> Unit = { _, _ -> },
     /** "+N": the room on its Satellites tab. */
     onOpenSatellites: (room: String) -> Unit = {},
+    /** When each room was last heard from ([homeLastSeenIso]). */
+    lastSeenOf: (HomeRoom) -> String? = { homeLastSeenIso(it) },
+    /** The time of the read shown, when it is an earlier one kept after the
+     *  last read failed ([heldAsOfText]); null for a fresh read. */
+    heldAsOf: String? = null,
 ) {
     // Every room named by its display name (roomDisplayName).
     val nameOf = roomNamer(roomInfo)
@@ -740,6 +745,8 @@ internal fun HomeRooms(
                             nameOf = nameOf,
                             onSatellite = { room, sat -> onOpenSatellite(room, sat) },
                             onSatellites = onOpenSatellites,
+                            lastSeen = lastSeenOf(r),
+                            heldAsOf = heldAsOf,
                         )
                     }
                     if (compact) {
@@ -837,6 +844,10 @@ private fun HomeRoomRow(
     onSatellites: (String) -> Unit = {},
     /** A room's display name for its id ([roomDisplayName]). */
     nameOf: (String) -> String = { it },
+    /** When the room was last heard from ([homeLastSeenIso]). */
+    lastSeen: String? = null,
+    /** The kept read's time ([HomeRooms]' heldAsOf). */
+    heldAsOf: String? = null,
 ) {
     // What a person reads: the room's display name, never its id (owner,
     // 2026-11-30); the id only for a room with no name.
@@ -907,13 +918,11 @@ private fun HomeRoomRow(
                             )
                         }
                     }
+                    // While the core is down whether the room is online now is
+                    // unknown (the server reads every room as offline then),
+                    // so only when it was last heard from (home.jsx).
                     else -> Text(
-                        when {
-                            online -> "quiet"
-                            r.status == "waiting" -> "set up, not connected yet"
-                            r.last_connected_at != null -> "last seen ${relTime(r.last_connected_at)}"
-                            else -> "never connected"
-                        },
+                        roomQuietText(r, stale, lastSeen, heldAsOf),
                         style = MaterialTheme.typography.bodySmall,
                         color = Domovoi.colors.fgFaint,
                     )
@@ -1065,12 +1074,22 @@ internal fun HomeAnnounce(
     onlineCount: Int,
     compact: Boolean,
     onSend: () -> Unit,
+    /** The core isn't answering: which rooms are online is unknown, so no
+     *  count (the server reads every room as offline then). */
+    coreDown: Boolean = false,
 ) {
-    val none = onlineCount == 0
+    val none = coreDown || onlineCount == 0
     HomeCard(
         "announce",
         action = {
-            Pill(if (none) "no rooms online" else "$onlineCount online", if (none) Tone.Idle else Tone.Brand, live = !none)
+            Pill(
+                when {
+                    coreDown -> "server not answering"
+                    none -> "no rooms online"
+                    else -> "$onlineCount online"
+                },
+                if (none) Tone.Idle else Tone.Brand, live = !none,
+            )
             Spacer(Modifier.width(8.dp))
         },
     ) {

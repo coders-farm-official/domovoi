@@ -17,6 +17,8 @@ import com.domovoi.app.ui.screens.satellites.RowRef
 import com.domovoi.app.ui.screens.satellites.SatDeviceRef
 import com.domovoi.app.ui.screens.satellites.cardRows
 import com.domovoi.app.ui.screens.satellites.roomsWithoutCard
+import com.domovoi.app.ui.screens.satellites.roomLastSeenIso
+import com.domovoi.app.ui.components.relTime
 import kotlinx.serialization.json.JsonElement
 import java.time.Instant
 import java.time.ZoneId
@@ -171,7 +173,11 @@ internal data class HomeRoom(
     val room_id: String = "",
     // "online" | "offline" | "waiting" (set up, never connected)
     val status: String? = null,
+    // When the room's MPD row was last (re)allocated, NOT when it was last
+    // heard: only a fallback for an older server ([homeLastSeenIso]).
     val last_connected_at: String? = null,
+    // When the room was last heard from (health samples, the paired hello).
+    val last_seen_at: String? = null,
     val now_playing: HomeNowPlaying? = null,
     val wifi: HomeWifi? = null,
     val in_call_with: String? = null,
@@ -184,6 +190,11 @@ internal data class HomeRoom(
 ) {
     val online: Boolean get() = status == "online"
 }
+
+/** A room's "last seen" (satellites/RoomLastSeen.kt [roomLastSeenIso]):
+ *  [seenOnlineMs] is when this app last saw it online. */
+internal fun homeLastSeenIso(r: HomeRoom, seenOnlineMs: Long? = null): String? =
+    roomLastSeenIso(r.last_seen_at, r.last_connected_at, seenOnlineMs)
 
 /** The rows that get a card on Home: not a second device's own row
  *  (satellites/RoomSatellites.kt cardRows). */
@@ -553,21 +564,41 @@ internal fun kioskDead(r: HomeRoom): Boolean =
  * no extra fetch. [rooms] is null until the rooms read has answered with
  * data; the timer counts come from the database, not that read, so they
  * count on their own.
+ *
+ * With the core down nobody can say which rooms are online (the server
+ * reads every one as offline then): "last known · 4 rooms · last seen 2m
+ * ago", the newest of the rooms' [lastSeen], never "0 online · 4 offline"
+ * (owner, 2026-12-02; home.jsx). [heldAsOf] is set when the rooms shown
+ * are an earlier read kept after the last one failed: "last known as of
+ * 2:14pm · 4 rooms", the time of that read, not an age that would say
+ * the rooms were offline that long.
  */
-internal fun statusLine(rooms: List<HomeRoom>?, coreDown: Boolean, active: List<HomeTimer>): List<String> {
+internal fun statusLine(
+    rooms: List<HomeRoom>?,
+    coreDown: Boolean,
+    active: List<HomeTimer>,
+    lastSeen: (HomeRoom) -> String? = { homeLastSeenIso(it) },
+    heldAsOf: String? = null,
+): List<String> {
     val line = mutableListOf<String>()
     if (rooms != null) {
         if (rooms.isEmpty()) {
             line += "no rooms yet"
+        } else if (heldAsOf != null) {
+            line += "last known as of $heldAsOf"
+            line += plural(rooms.size, "room")
+        } else if (coreDown) {
+            line += "last known"
+            line += plural(rooms.size, "room")
+            rooms.mapNotNull { r -> lastSeen(r)?.let { parseInstant(it) } }.maxOrNull()
+                ?.let { line += "last seen ${relTime(it.toString())}" }
         } else {
-            // With the core down these are what it said last, not what is true.
-            if (coreDown) line += "last known"
             line += "${rooms.count { it.online }} online"
             val off = rooms.count { it.status == "offline" }
             val wait = rooms.count { it.status == "waiting" }
             if (off > 0) line += "$off offline"
             if (wait > 0) line += "$wait waiting"
-            val playing = if (coreDown) 0 else rooms.count { roomRank(it) == 0 }
+            val playing = rooms.count { roomRank(it) == 0 }
             if (playing > 0) line += "$playing playing"
         }
     }
@@ -576,6 +607,24 @@ internal fun statusLine(rooms: List<HomeRoom>?, coreDown: Boolean, active: List<
     if (nTimers > 0) line += plural(nTimers, "timer")
     if (nReminders > 0) line += plural(nReminders, "reminder")
     return line
+}
+
+/** When a kept rooms read was made, for "last known as of …": "2:14pm"
+ *  today, "sun 1 dec, 2:14pm" on another day. */
+internal fun heldAsOfText(readMs: Long, nowMs: Long, zone: ZoneId): String {
+    val clock = homeClock(readMs, zone)
+    return if (dayStartMs(readMs, zone) == dayStartMs(nowMs, zone)) clock else "${homeDate(readMs, zone)}, $clock"
+}
+
+/** The line under a room's name when no song is shown. [stale]: the core
+ *  is down or the read is a kept one, so whether the room is online now is
+ *  unknown. [heldAsOf]: the time of that kept read. */
+internal fun roomQuietText(r: HomeRoom, stale: Boolean, lastSeen: String?, heldAsOf: String? = null): String = when {
+    heldAsOf != null -> "as of $heldAsOf"
+    r.online && !stale -> "quiet"
+    r.status == "waiting" -> "set up, not connected yet"
+    lastSeen != null -> "last seen ${relTime(lastSeen)}"
+    else -> "never connected"
 }
 
 // ─── Needs attention ──────────────────────────────────────────────────────

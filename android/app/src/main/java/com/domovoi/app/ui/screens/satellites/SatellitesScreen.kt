@@ -101,6 +101,14 @@ fun SatellitesScreen(embedded: Boolean = false) {
         ),
     ) { it.api.get("/api/satellites").decode<List<Satellite>>() }
     val sats = satsState.data ?: emptyList()
+    // A row reads "online" only when the core answered (it reads every room
+    // as offline while it is down): remember when, for "last heard" later
+    // (RoomLastSeen.kt). At the time of the read, not of drawing it.
+    remember(satsState.data, server) {
+        satsState.data?.let { rows ->
+            RoomsSeenOnline.record(server, rows.filter { it.online }.map { it.room_id }, System.currentTimeMillis())
+        }
+    }
     // The rooms and the satellites in each, with the server's health (GET
     // /api/rooms, domovoi/room_health.py): read again whenever the rows are,
     // on the other room pushes, and on coming back. A failed read keeps the
@@ -224,6 +232,7 @@ fun SatellitesScreen(embedded: Boolean = false) {
                             val room = roomForRow(s.room_id, roomList)
                             SatCard(
                                 s, room, extraSec,
+                                lastSeen = satLastSeenIso(s, RoomsSeenOnline.at(server, s.room_id)),
                                 onOpen = { openRow(s) },
                                 onSatellite = { id -> room?.let { openSat(it, id) } },
                                 onMore = { room?.let(openMore) },
@@ -280,6 +289,8 @@ private fun SatCard(
     s: Satellite,
     room: RoomInfo?,
     extraSec: Double,
+    /** When the room was last heard from ([satLastSeenIso]). */
+    lastSeen: String?,
     onOpen: () -> Unit,
     onSatellite: (String) -> Unit,
     onMore: () -> Unit,
@@ -389,7 +400,7 @@ private fun SatCard(
             }
             Spacer(Modifier.weight(1f))
             Text(
-                if (online) "active now" else relTime(s.last_connected_at),
+                if (online) "active now" else lastSeen?.let { "last heard ${relTime(it)}" } ?: "never heard",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (online) Domovoi.colors.ok else Domovoi.colors.fgFaint,
             )

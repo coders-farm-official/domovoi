@@ -376,6 +376,36 @@ class RoomSatellitesTest {
         assertEquals("voice", satFromRow(Satellite(room_id = "pi")).kind)
     }
 
+    @Test fun aRoomIsLastHeardByItsLastSeenNotItsConnectTime() {
+        // Owner, 2026-12-02: "last seen 37d ago" for a room heard minutes before.
+        val row = DomovoiJson.decodeFromString(Satellite.serializer(),
+            """{"room_id":"kitchen","status":"offline","last_connected_at":"2026-10-26T10:00:00+00:00",
+               "last_seen_at":"2026-12-02T21:58:00+00:00"}""")
+        assertEquals("2026-12-02T21:58:00Z", satLastSeenIso(row))
+        assertEquals("2026-12-02T21:58:00Z", satFromRow(row).last_seen_at)
+        assertEquals("2026-12-02T21:58:00Z", satLastHeardIso(RoomSat(satellite_id = "kitchen"), row))
+        // An older server: the connect time is all there is.
+        assertEquals("2026-10-26T10:00:00Z", satLastSeenIso(row.copy(last_seen_at = null)))
+        assertNull(satLastSeenIso(Satellite(room_id = "new")))
+    }
+
+    @Test fun whenThisPhoneSawARoomOnlineBelongsToOneServer() {
+        RoomsSeenOnline.clear()
+        try {
+            RoomsSeenOnline.record("http://192.168.1.20:6369", listOf("kitchen"), 2_000L)
+            RoomsSeenOnline.record("http://192.168.1.20:6369", listOf("kitchen"), 1_000L) // an older read keeps the newer time
+            assertEquals(2_000L, RoomsSeenOnline.at("http://192.168.1.20:6369", "kitchen"))
+            assertNull(RoomsSeenOnline.at("http://192.168.1.20:6369", "den"))
+            // Another house: its rooms are other rooms.
+            assertNull(RoomsSeenOnline.at("http://192.168.1.21:6369", "kitchen"))
+            RoomsSeenOnline.record("http://192.168.1.21:6369", listOf("den"), 3_000L)
+            assertNull(RoomsSeenOnline.at("http://192.168.1.20:6369", "kitchen"))
+            assertEquals(3_000L, RoomsSeenOnline.at("http://192.168.1.21:6369", "den"))
+        } finally {
+            RoomsSeenOnline.clear()
+        }
+    }
+
     @Test fun needsUpgradeIsTheServersWord() {
         assertTrue(satNeedsUpgrade(kitchen.satellites[0].health, "ab12cd3", "ab12cd3"))
         assertFalse(satNeedsUpgrade(kitchen.satellites[1].health, "old", "new"))

@@ -74,6 +74,8 @@ internal fun healthChecks(
     guard: IncidentState? = null,
     /** A room's display name for its id ([roomDisplayName]). */
     nameOf: (String) -> String = { it },
+    /** When a room was last heard from ([homeLastSeenIso]). */
+    lastSeen: (HomeRoom) -> String? = { homeLastSeenIso(it) },
 ): List<HealthCheck> {
     val out = mutableListOf<HealthCheck>()
     val dbDown = health?.db_reachable == false
@@ -142,7 +144,7 @@ internal fun healthChecks(
     val offlineBase = HealthCheck("offline", HealthPart.Rooms, "offline", Tone.Ok, "none", fix = roomFix,
         fixLabel = "rooms", order = 5)
     roomCheck(offlineBase, { l -> l.filter { it.status == "offline" } }, { off ->
-        if (off.size == 1) offlineBase.copy(tone = Tone.Warn, at = off[0].last_connected_at,
+        if (off.size == 1) offlineBase.copy(tone = Tone.Warn, at = lastSeen(off[0]),
             text = "${nameOf(off[0].room_id)} is offline · it can't hear anyone right now")
         else offlineBase.copy(tone = Tone.Warn, text = "${off.size} rooms offline")
     }, "none")
@@ -277,8 +279,9 @@ internal fun attentionRows(
     acq: HomeAcquisitions?,
     guard: IncidentState? = null,
     nameOf: (String) -> String = { it },
+    lastSeen: (HomeRoom) -> String? = { homeLastSeenIso(it) },
 ): List<AttentionRow> =
-    healthChecks(health, rooms, plugins, acq, guard, nameOf)
+    healthChecks(health, rooms, plugins, acq, guard, nameOf, lastSeen)
         .filter { it.problem }
         .sortedWith(compareBy({ if (it.tone == Tone.Err) 0 else 1 }, { it.order }))
         .map { it.row() }
