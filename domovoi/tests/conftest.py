@@ -497,6 +497,30 @@ def _armed_loop_watchdog() -> bool:
     return True
 
 
+#: A test still running this long says so on the worker's stderr (it reaches
+#: the CI log, like faulthandler's dump at 300 s), so a hang names its test.
+SLOW_TEST_NOTE_SEC = 240
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    import threading
+
+    def note() -> None:
+        try:
+            os.write(2, f"\n[slow test] {item.nodeid} still running after {SLOW_TEST_NOTE_SEC} s\n".encode())
+        except OSError:
+            pass
+
+    timer = threading.Timer(SLOW_TEST_NOTE_SEC, note)
+    timer.daemon = True
+    timer.start()
+    try:
+        return (yield)
+    finally:
+        timer.cancel()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item, nextitem):
     """No test may arm the real loop watchdog (domovoi/loop_watchdog.py
@@ -514,11 +538,37 @@ def pytest_runtest_teardown(item, nextitem):
     return result
 
 
+async def _lock_holders() -> str:
+    """Every other session on this database, for a lock timeout's message:
+    which one holds what the TRUNCATE waited for."""
+    try:
+        async with engine.connect() as conn:
+            rows = (await conn.execute(text(
+                "SELECT pid, state, application_name, now() - xact_start, left(query, 300) "
+                "FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            ))).all()
+    except Exception as e:  # noqa: BLE001 — the timeout is the error; this is extra
+        return f"(sessions unreadable: {e})"
+    return "; ".join(f"pid {r[0]} {r[1]} {r[2]!r} in a transaction for {r[3]}: {r[4]!r}" for r in rows) or "none"
+
+
 @pytest_asyncio.fixture
 async def db_session():
     """Fresh session per test, with all tables truncated first."""
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text(f"TRUNCATE {', '.join(TABLES_TO_TRUNCATE)} RESTART IDENTITY CASCADE"))
+    except Exception as e:
+        # A worker's copy has a lock timeout (xdist_db.WORKER_LOCK_TIMEOUT):
+        # an earlier test left a transaction open. Say whose, instead of
+        # the bare timeout.
+        if "lock timeout" not in str(e):
+            raise
+        raise RuntimeError(
+            "db_session: the TRUNCATE waited too long for a lock, so an earlier test in this worker "
+            f"left a transaction open. Other sessions: {await _lock_holders()}"
+        ) from e
     async with engine.begin() as conn:
-        await conn.execute(text(f"TRUNCATE {', '.join(TABLES_TO_TRUNCATE)} RESTART IDENTITY CASCADE"))
         # The Home location (domovoi/home_location.py) starts unset; the rest
         # of household_settings keeps the rows its migrations seeded.
         await conn.execute(text("DELETE FROM household_settings WHERE key = 'home_location'"))
