@@ -741,7 +741,8 @@
           "turn_progress"
         ],
         "mic_dsp": false,
-        "support_shell": false
+        "support_shell": false,
+        "listen_light": false
       },
       "ready": {
         "type": "ready",
@@ -984,7 +985,8 @@
           "turn_progress"
         ],
         "mic_dsp": false,
-        "support_shell": false
+        "support_shell": false,
+        "listen_light": false
       },
       "ready": {
         "type": "ready",

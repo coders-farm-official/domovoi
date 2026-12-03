@@ -41,6 +41,10 @@ class Leds:
     def __init__(self) -> None:
         self.states: list[str] = []
 
+    def can_show(self) -> bool:
+        # The hello's listen_light (1.6.0): no real light here.
+        return False
+
     def set_state(self, state: str) -> None:
         self.states.append(state)
 
