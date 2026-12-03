@@ -78,6 +78,7 @@ ABILITIES: dict[str, str] = {
     "support_shell": "the `support_open` / `support_input` / `support_resize` / `support_close` frames (an admin's support session: a shell as the satellite's service account, 1.5.0, domovoi/support_sessions.py); sent only by a Pi on a prepared card whose account is not in sudo",
     "wake_claim": "1.5.0: the device claims each wake in a room whose `claim` is true (`wake_claim`), and takes `wake_grant`, `capture_keep` and the `claim` form of `end_capture` (one turn per wake word, domovoi/wake_claims.py)",
     "room_display": "the `room_display` frame (this room's music, timers and alarms, and one going off, for a screen in the room) and the `room_control` frame back (pause, resume, skip, previous, stop ringing); a paired room only (domovoi/room_display.py)",
+    "listen_light": "1.6.0: the device's LEDs really run (enabled, a working driver, brightness above zero), so a kids' room listen-in's `dropin_start` with `listen_in: true` shows the steady call light for the whole session; a kids' room whose satellite doesn't say so can't be listened to (domovoi/kids_listen.py)",
 }
 
 #: The boolean hello keys from before ``supports``, and the ability each is.
@@ -91,6 +92,7 @@ BOOLEAN_KEYS: dict[str, str] = {
     "diagnostics": "diagnostics",
     "mic_dsp": "mic_dsp",
     "support_shell": "support_shell",
+    "listen_light": "listen_light",
 }
 
 #: Behaviours negotiated per connection by their boolean key, with or
@@ -108,7 +110,9 @@ NEGOTIATED: frozenset[str] = frozenset(
 #: by a Pi on a prepared card where ``sudo -n true`` fails: a support
 #: session is offered only to a device that said so (docs/SECURITY_PRIVACY.md,
 #: "Support sessions").
-DECLARED_ONLY: frozenset[str] = frozenset({"room_display", "mic_dsp", "support_shell", "wake_claim"})
+DECLARED_ONLY: frozenset[str] = frozenset(
+    {"room_display", "mic_dsp", "support_shell", "wake_claim", "listen_light"}
+)
 
 #: What a hello WITHOUT ``supports`` (every Pi in the field) is taken to
 #: have: everything the core has always pushed to a satellite. Out-of-turn

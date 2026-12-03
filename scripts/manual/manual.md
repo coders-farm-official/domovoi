@@ -369,6 +369,15 @@ helps with your router. On a Mac house, fast transfer isn't available yet.
 **App:** on a room's page, tap **drop in from this phone** to talk to that
 room.
 
+**Kids' room** *(admin)*: on the dashboard, [Settings → Household → Rooms](#settings/rooms), open the
+room, then **Settings** → **This is a kids' room**, and pick its parents. A parent, or
+an admin, can then listen in from the phone app and talk back ("go back to bed"). The
+room hears a chime when listening starts (an admin can turn it off for that room), the
+satellite's light stays on the whole time, and listening ends after 30 minutes unless
+you renew it. Nothing is recorded. Every adult in the household can see who listened
+and when; only an admin can clear that list, and clearing it is noted too. It works on
+the home network only, and ordinary drop-ins can't reach a kids' room.
+
 **If something's wrong**
 
 - Drop-ins need a room with an echo-cancelling microphone: the XVF3800

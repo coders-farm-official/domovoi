@@ -4849,6 +4849,73 @@ the Files list marks it "locked, can't be checked", and the Extract dialog
 says so before asking for the password. An AES part's authentication code is
 checked as it is unpacked, so a changed or damaged part is refused.
 
+## Kids' room listen-in
+
+An admin can mark a room as a kids' room (Settings › Household › Rooms › the room ›
+Settings › Kids' room) and pick its parents. A parent, or any admin, can
+then listen in from the phone app: the room's sound comes to the phone,
+and the phone can talk back ("go back to bed"). It is a remote microphone
+into a child's room, so it has rules of its own
+(`domovoi/kids_room.py`, `domovoi/kids_listen.py`; the contract is
+[API_REFERENCE.md §3.13c](API_REFERENCE.md#313c-kids-room-listen-in-160)).
+
+**Who can listen: the room's parents and any admin. Nobody else.** The
+server decides, from the request alone, at the start, at every renew, and
+every 30 seconds while it runs:
+
+* the phone is proven by its **device key** (the key the house gave it when
+  it registered), never by a name or id the phone sends about itself;
+* the person is that phone's **claim** ("This phone belongs to …"). The
+  first claim of a person nobody has claimed is self-asserted, so for a kids'
+  room a parent's phone counts only when its claim was set by an admin,
+  approved by one of that parent's own devices or an admin, or made before
+  the admin picked that parent (or last pressed **Allow <name>'s devices**).
+  A sibling who claims "Mum" on their own phone afterwards gets nothing;
+* an admin is a live admin session (the phone's day grant counts) on a
+  phone with a device key;
+* a **shared screen** (the kitchen tablet) can't listen, even with an
+  admin signed in on it; a **child** can't, and can't be made a parent;
+  a **guest** never gets past the household token.
+
+**The room always knows.** The satellite's solid red call light stays on for
+the whole session, and it can't be turned off. A satellite that can't show a
+light (an older one before **Upgrade satellite**, one with its LEDs off, a
+laptop or a phone in room mode) can't be listened to at all. The room hears
+a chime when listening starts and stops, unless an admin turns the chime off
+for that room; the log records whether the chime was on.
+
+**30 minutes at a time.** A session ends after 30 minutes unless the
+listener taps **Renew**, which is checked like a new start. The listener's
+phone shows that it is listening for as long as it is.
+
+**Nothing is recorded, ever.** The room's sound goes from the satellite to
+the phone and nowhere else: no file, no database row, no transcript. A
+command said in the room during a session ("Domovoi, …") is answered as
+always but never kept as a training recording.
+
+**The log.** Every session (who, on which phone, which room, from when to
+when, renewals, how it ended), every refused attempt from a registered
+phone, and every clearing. Every household member who isn't marked as a
+child can read it (on a phone linked to them), and admins can. Only an
+admin can clear it; a running session isn't cleared, and the line saying an
+admin cleared N entries stays: the database itself refuses to delete or
+change it.
+
+**Home network only.** The away path (Tor) carries chat, never a call, so
+listening in works only on the home network; a caller on the public
+internet is refused. Ordinary drop-in calls (from a phone, from another
+room, or the dashboard's start call) can't reach a kids' room.
+
+**What this can't do.** Domovoi has one admin password per house, not one
+per person: anyone who knows it is "an admin" and can listen, turn the chime
+off and clear the log (the clearing line stays). After a separation, change
+the admin password and end every admin session. A phone's device key proves
+the phone, not the hand holding it: a parent's unlocked phone in someone
+else's hand is the parent (the app asks for the phone's lock screen first).
+Whoever controls the server or a satellite's code controls everything, the
+light included. A VPN into the home network looks like home. And nothing
+stops a listener's phone from being recorded by another device.
+
 ## Phone backup (1.6.0)
 
 A phone copies the folders its owner chose to the house, one way only

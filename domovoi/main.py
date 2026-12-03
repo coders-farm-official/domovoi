@@ -3761,6 +3761,17 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="drop-in is disabled")
 
     code = dropin_feasibility(app, body.initiator_room, body.target_room)
+    if code == OK:
+        # A kids' room (1.6.0) is reached only by a listen-in from a
+        # parent's or an admin's phone (/v1/kids-listen), never a call.
+        # Either side: a call started from here opens BOTH rooms'
+        # microphones, and nobody in the "initiator" room asked for it.
+        from domovoi import kids_room
+
+        for room in (body.target_room, body.initiator_room):
+            if await kids_room.is_kids_room(room):
+                code = "kids_room"
+                break
     if code != OK:
         status = {
             "same_room": 400,
@@ -11269,6 +11280,14 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
         )
         return
 
+    from domovoi import kids_room
+
+    if await kids_room.is_kids_room(room_id):
+        # A kids' room (1.6.0): only /v1/kids-listen reaches it, with its
+        # own rules (parents and admins, the chime, the light, the log).
+        await _refuse_ws(ws, "kids_room", f"/v1/dropin/{room_id}: a kids' room")
+        return
+
     from domovoi.phone_voice import PHONE_ID_RE
 
     raw_phone_id = ws.query_params.get("phone_id")
@@ -11290,6 +11309,91 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     # a rotated token, a sign-out or an idled-out session ends it (1008).
     await admin_auth_mod.run_while_admitted(
         ws, verdict, session.run(), what=f"drop-in {phone_id}->{room_id}")
+
+
+@app.websocket("/v1/kids-listen/{room_id}")
+async def kids_listen(ws: WebSocket, room_id: str) -> None:
+    """Kids' room listen-in (1.6.0): a parent's or an admin's phone hears
+    a kids' room and can talk back, for 30 minutes at a time. Wire
+    protocol and refusal codes: docs/API_REFERENCE.md, "Kids' room
+    listen-in"; the rules: domovoi/kids_room.py and domovoi/kids_listen.py.
+
+    Gates, in order, each closing 1008 before anything opens: the room id;
+    ``Origin``; a caller on the public internet (a listen-in is for the home
+    network; the away path never carries one); the live-microphone device
+    tier (household token or admin Bearer; nothing before setup); then
+    WHO: the device key (``X-Domovoi-Device-Key``) and its person's claim,
+    or a live admin Bearer on a keyed device, against the room's parents.
+    A refusal from a keyed device is written to the listen log.
+
+    While it runs, every 30 s, the credential that opened it AND the
+    listener's right to this room are read again; either failing ends it.
+    """
+    from domovoi import kids_room, net_safety
+    from domovoi.kids_listen import KidsListenSession
+
+    if not room_ids.is_room_id(room_id):
+        await _refuse_ws(ws, "bad_room_id", f"/v1/kids-listen/{room_id!r} is not a room id")
+        return
+    if not origin_allowed(ws.headers.get("origin")):
+        await _refuse_ws(
+            ws, "cross_origin",
+            f"/v1/kids-listen/{room_id} from Origin {ws.headers.get('origin')!r}",
+        )
+        return
+    peer = ws.client.host if ws.client else ""
+    try:
+        public = net_safety.is_public_address(peer)
+    except ValueError:
+        public = False
+    if public:
+        await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
+        return
+    verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
+    if verdict == "setup_required":
+        await _refuse_ws(ws, "setup_required", f"/v1/kids-listen/{room_id} before first-run admin setup")
+        return
+    if verdict not in ("ok", "admin"):
+        await _refuse_ws(ws, "unauthorized", f"/v1/kids-listen/{room_id} without a household credential")
+        return
+
+    from domovoi.phone_voice import PHONE_ID_RE
+
+    raw_phone_id = ws.query_params.get("phone_id")
+    if raw_phone_id is not None and raw_phone_id != "" and not PHONE_ID_RE.match(raw_phone_id):
+        await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id is not a device id")
+        return
+    phone_id = raw_phone_id or "phone"
+    if not phone_id.startswith("phone-"):
+        phone_id = f"phone-{phone_id}"
+    if phone_id in ws.app.state.active_sessions:
+        await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id names a room")
+        return
+
+    try:
+        async with session_scope() as s:
+            who = await kids_room.listener_from(ws, s)
+            room, code = await kids_room.authorize(s, room_id, who)
+            if room is not None and code is not None:
+                await kids_room.log_refused(s, room, who, code)
+    except Exception as e:  # noqa: BLE001 — can't check: refused
+        log.warning("kids-listen %s: the check couldn't run (%s)", room_id, type(e).__name__)
+        await _refuse_ws(ws, "unavailable", f"/v1/kids-listen/{room_id}: check failed")
+        return
+    if code is not None or room is None:
+        await _refuse_ws(ws, code or kids_room.NOT_KIDS_ROOM, f"/v1/kids-listen/{room_id}: {code}")
+        return
+
+    session = KidsListenSession(ws, phone_id=phone_id, room=room, listener=who)
+
+    async def _still() -> bool:
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            session.end_reason = "not_allowed"
+            return False
+        return await session.still_allowed()
+
+    await admin_auth_mod.run_while_admitted(
+        ws, verdict, session.run(), what=f"kids listen-in {phone_id}->{room_id}", still=_still)
 
 
 def ws_max_message_bytes() -> int:
