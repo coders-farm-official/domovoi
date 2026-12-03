@@ -2990,7 +2990,14 @@ most 4, unknown keys refused). The request set is closed: `chat.list`,
 `chat.history` (both also say `ai_off` and `ai_off_notice`, as the home
 thread list and messages do), `chat.send` (text up to 32,000 code points, an optional
 JPEG or WebP picture up to 1 MiB with its sha256, an optional phone admin
-grant counting for that turn only), `chat.stream`, `chat.cancel` and
+grant counting for that turn only), `chat.stream`, `chat.cancel`,
+`chat.lookup` (1.6.0: `{chat_id, message_id, decision}` with `decision`
+`once`, `chat` or `no`, the answer to a web-lookup permission card on that
+assistant row, run through the home `POST /api/chat/threads/{id}/lookups/{message_id}`;
+`RESP {chat_id, message_id}` then the reply's events as a send's, `ERR
+already_answered` for a card already answered, `not_found` for no card;
+it counts as a send, and `chat.history` says `lookup_cards: true` on a house
+that takes it) and
 `away.leave` (no fields: the phone turns away chat off for itself, the
 same as its `DELETE /api/away/enroll` at home; the core answers it, only
 ever for the calling phone, with `RESP {}`, then closes that phone's

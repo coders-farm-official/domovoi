@@ -154,6 +154,8 @@ def test_each_op_with_its_defaults() -> None:
     assert wire.parse_request({"op": "chat.stream", "chat_id": 3}).chat_id == 3
     assert wire.parse_request({"op": "chat.cancel", "chat_id": 3}).chat_id == 3
     assert wire.parse_request({"op": "away.leave"}) == wire.Request("away.leave")
+    lk = wire.parse_request({"op": "chat.lookup", "chat_id": 4, "message_id": 9, "decision": "chat"})
+    assert (lk.op, lk.chat_id, lk.message_id, lk.decision) == (wire.LOOKUP, 4, 9, "chat")
     s = wire.parse_request(_send(admin_grant="a" * 64))
     assert (s.chat_id, s.client_id, s.text, s.admin_grant) == (None, UUID, "hello", "a" * 64)
 
@@ -163,6 +165,8 @@ def test_each_op_with_its_defaults() -> None:
     {"op": "chat.history", "chat_id": 1, "before_id": 9, "limit": 50},
     _send(), _send(chat_id=12, text="", picture={"type": "webp", "size": 1, "sha256": "a" * 64}),
     {"op": "chat.stream", "chat_id": 2**63 - 1}, {"op": "away.leave"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 9, "decision": "once"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 2**63 - 1, "decision": "no"},
 ])
 def test_to_json_round_trips(doc: dict) -> None:
     req = wire.parse_request(doc)
@@ -200,13 +204,24 @@ def test_to_json_round_trips(doc: dict) -> None:
     {"op": "away.leave", "device_id": "android-123"}, {"op": "away.leave", "chat_id": 1},
     {"op": "away.leave", "noise_pub": "00" * 32}, {"op": "away.leave", "all": True},
     {"op": "Away.Leave"}, {"op": "away.leave "},
+    # chat.lookup (1.6.0): all three fields, a decision the home route takes.
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 9},
+    {"op": "chat.lookup", "chat_id": 4, "decision": "once"},
+    {"op": "chat.lookup", "message_id": 9, "decision": "once"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 9, "decision": "yes"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 9, "decision": "ONCE"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 9, "decision": True},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 0, "decision": "no"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": "9", "decision": "no"},
+    {"op": "chat.lookup", "chat_id": 4, "message_id": 9, "decision": "no", "text": "x"},
 ])
 def test_bad_requests(doc: dict) -> None:
     _bad(doc)
 
 
-def test_the_request_set_is_six_ops_and_leave_carries_only_its_op() -> None:
-    assert wire.OPS == ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "away.leave")
+def test_the_request_set_is_seven_ops_and_leave_carries_only_its_op() -> None:
+    assert wire.OPS == ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "chat.lookup",
+                        "away.leave")
     assert set(wire._KEYS) == set(wire._REQUIRED) == set(wire.OPS)
     assert wire.parse_request({"op": "away.leave"}).to_json() == {"op": "away.leave"}
     assert wire.parse_request_bytes(b'{"op":"away.leave"}').op == wire.LEAVE

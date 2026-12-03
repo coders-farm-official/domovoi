@@ -93,8 +93,12 @@ MAX_VERSION = 32
 
 #: The closed request set. ``away.leave`` (the phone turns away chat off for
 #: itself, from away) is answered by the core, never the chat code.
-OPS = ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "away.leave")
+OPS = ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "chat.lookup", "away.leave")
 LEAVE = "away.leave"
+#: The answer to a web-lookup permission card (1.6.0): ``chat.lookup``.
+LOOKUP = "chat.lookup"
+#: Its decisions, the home route's (``POST /api/chat/threads/{id}/lookups/{message_id}``).
+LOOKUP_DECISIONS = ("once", "chat", "no")
 PICTURE_TYPES = ("jpeg", "webp")
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
@@ -340,6 +344,8 @@ class Request:
     text: str = ""
     picture: Picture | None = None
     admin_grant: str | None = None
+    message_id: int | None = None
+    decision: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         """The request as core is told it (and :func:`parse_request` reads
@@ -358,6 +364,8 @@ class Request:
                 out["admin_grant"] = self.admin_grant
         elif self.op in ("chat.stream", "chat.cancel"):
             out["chat_id"] = self.chat_id
+        elif self.op == LOOKUP:
+            out |= {"chat_id": self.chat_id, "message_id": self.message_id, "decision": self.decision}
         return out
 
 
@@ -367,6 +375,7 @@ _KEYS: dict[str, frozenset[str]] = {
     "chat.send": frozenset({"op", "chat_id", "client_id", "text", "picture", "admin_grant"}),
     "chat.stream": frozenset({"op", "chat_id"}),
     "chat.cancel": frozenset({"op", "chat_id"}),
+    LOOKUP: frozenset({"op", "chat_id", "message_id", "decision"}),
     LEAVE: frozenset({"op"}),
 }
 _REQUIRED: dict[str, frozenset[str]] = {
@@ -375,6 +384,7 @@ _REQUIRED: dict[str, frozenset[str]] = {
     "chat.send": frozenset({"op", "client_id"}),
     "chat.stream": frozenset({"op", "chat_id"}),
     "chat.cancel": frozenset({"op", "chat_id"}),
+    LOOKUP: frozenset({"op", "chat_id", "message_id", "decision"}),
     LEAVE: frozenset({"op"}),
 }
 assert set(_KEYS) == set(_REQUIRED) == set(OPS)
@@ -442,6 +452,12 @@ def parse_request(doc: dict[str, Any]) -> Request:
                        before_id=_int(doc, "before_id", 1, MAX_CHAT_ID, nullable=True), limit=limit)
     if op in ("chat.stream", "chat.cancel"):
         return Request(op, chat_id=_int(doc, "chat_id", 1, MAX_CHAT_ID))
+    if op == LOOKUP:
+        decision = doc["decision"]
+        if not isinstance(decision, str) or decision not in LOOKUP_DECISIONS:
+            raise _bad("decision is once, chat or no")
+        return Request(op, chat_id=_int(doc, "chat_id", 1, MAX_CHAT_ID),
+                       message_id=_int(doc, "message_id", 1, MAX_CHAT_ID), decision=decision)
     # chat.send
     chat_id = _int(doc, "chat_id", 1, MAX_CHAT_ID, nullable=True)
     client_id = doc["client_id"]
