@@ -29,7 +29,7 @@ LOCK = REPO / "domovoi" / "fh_direct" / "package-lock.json"
 BANNED = frozenset({"hyperswarm", "hyperdht", "dht-rpc", "blind-relay", "@hyperswarm/dht"})
 PERMISSIVE = frozenset({"MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD"})
 REGISTRY = "https://registry.npmjs.org/"
-EXACT = re.compile(r"^\d+\.\d+\.\d+$")
+EXACT = re.compile(r"^\d+\.\d+\.\d+\Z")
 
 
 def problems(lock: dict) -> list[str]:

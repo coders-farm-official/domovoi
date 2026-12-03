@@ -730,7 +730,7 @@ async def add_folder(request: Request, body: FolderIn) -> dict[str, Any]:
 
 # ─── Routes: check ───────────────────────────────────────────────────────
 
-_SHA = re.compile(r"^[0-9a-f]{64}$")
+_SHA = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 class FileIn(BaseModel):

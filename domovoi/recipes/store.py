@@ -52,7 +52,7 @@ def _fold(s: str) -> str:
 
 
 _LEADING_RE = re.compile(r"^(?:the|a|an|my|our|some|that|this)\s+")
-_TRAILING_RE = re.compile(r"\s+(?:recipe|recipes)$")
+_TRAILING_RE = re.compile(r"\s+(?:recipe|recipes)\Z")
 
 
 def spoken_key(s: str) -> str:

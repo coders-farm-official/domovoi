@@ -67,7 +67,7 @@ class Invalid(ValueError):
 
 
 _ESCAPE = re.compile(r'([\\;,:"])')
-_HEX = re.compile(r"^[0-9A-Fa-f]+$")
+_HEX = re.compile(r"^[0-9A-Fa-f]+\Z")
 
 
 def escape(value: str) -> str:
@@ -235,7 +235,7 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
+_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}\Z")
 
 
 async def add_screen(label: str) -> dict[str, Any]:
