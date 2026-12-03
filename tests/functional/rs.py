@@ -1,5 +1,6 @@
-"""rs.py - a REAL satellite (the repo's satellite/client.py, windows_pc
-profile) against a vt.py throwaway core, with no real microphone or speakers.
+"""rs.py - a REAL satellite (the repo's satellite/client.py: the windows_pc
+profile on Windows, generic_pc on Linux) against a vt.py throwaway core, with
+no real microphone or speakers.
 
 It uses the satellite's own test-only hooks (satellite/debug_audio.py):
   DOMOVOI_DEBUG_MIC_DIR    - the mic plays each *.wav dropped in that folder
@@ -91,7 +92,7 @@ def core_fingerprint(vt: dict) -> str:
 def config_toml(room: str, greeting: bool, fingerprint: str, url: str, wake_word: str) -> str:
     return f"""# rs.py throwaway satellite. Never a real house.
 [device]
-profile = "windows_pc"
+profile = "{"windows_pc" if sys.platform == "win32" else "generic_pc"}"
 
 [satellite]
 room_id = "{room}"
@@ -284,14 +285,27 @@ def cmd_heard(a) -> None:
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
+_WHISPER: list = []
+
+
 def _transcribe(f: Path) -> str:
-    """Optional: faster-whisper (MIT), imported only when --transcribe asks."""
+    """Optional: faster-whisper (MIT), imported only when --transcribe asks.
+    Imported the way the core does (domovoi.clients.whisper: no PyAV, which
+    the repo's install leaves out), with the WAV decoded by the core's own
+    helper; plain faster-whisper when the core module is not importable."""
+    audio: object = str(f)
     try:
-        from faster_whisper import WhisperModel  # type: ignore
+        from domovoi.clients.whisper import import_faster_whisper, wav_to_float32
+        WhisperModel = import_faster_whisper().WhisperModel
+        audio = wav_to_float32(f.read_bytes())
     except ImportError:
-        return "(faster-whisper not installed)"
-    model = WhisperModel("base.en", device="cpu", compute_type="int8")
-    segs, _ = model.transcribe(str(f), language="en")
+        try:
+            from faster_whisper import WhisperModel  # type: ignore
+        except ImportError:
+            return "(faster-whisper not installed)"
+    if not _WHISPER:
+        _WHISPER.append(WhisperModel("base.en", device="cpu", compute_type="int8"))
+    segs, _ = _WHISPER[0].transcribe(audio, language="en")
     return " ".join(s.text.strip() for s in segs)
 
 
