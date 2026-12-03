@@ -9,7 +9,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/units.test.js test/transfer.test.js test/link.test.js"
+    "test": "node --test test/units.test.js test/transfer.test.js test/link.test.js test/pq.test.js"
   },
   "dependencies": {
     "@hyperswarm/secret-stream": "6.9.2",

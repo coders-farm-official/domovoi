@@ -330,6 +330,10 @@ def test_the_helper_image_shares_the_pinned_base_and_ships_no_npm() -> None:
     assert "miniupnpc" in text and "natpmpc" in text
     for rel in drt.SOURCES:
         assert (drt.HELPER_ROOT / rel).is_file(), rel
+    # Every module the helper has goes into the image (a missing one fails
+    # only inside the container, at the first require).
+    shipped = {s for s in drt.SOURCES if s.startswith("src/")}
+    assert {f"src/{p.name}" for p in (drt.HELPER_ROOT / "src").glob("*.js")} == shipped
 
 
 def test_no_vendored_dependencies_means_not_installed(monkeypatch, tmp_path) -> None:

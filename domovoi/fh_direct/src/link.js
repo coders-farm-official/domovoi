@@ -14,6 +14,9 @@
 // secret-stream on top. The remote key must be exactly the one the friend
 // sent over Tor for this attempt, and the first message each side sends is
 // HMAC(token_a || token_b, I/R || handshakeHash); anything else closes it.
+// With a `psk` from core (PQ-HYBRID.md 4), the helper runs the Noise
+// handshake itself and mixes psk into secret-stream's keys and hash
+// (src/pq.js); the attempt then reports `pq: true`.
 
 const crypto = require('node:crypto')
 const dns = require('node:dns').promises
@@ -23,6 +26,7 @@ const UDX = require('udx-native')
 const SecretStream = require('@hyperswarm/secret-stream')
 
 const probe = require('./probe')
+const pq = require('./pq')
 const stun = require('./stun')
 const nat = require('./nat')
 
@@ -178,7 +182,8 @@ class Attempt {
   // keyPair: this side's fresh key pair for this attempt (secret-stream's).
   // localToken / remoteToken: each side's 32-byte half.
   // remote: the friend's candidates [{ family, kind, port, address }].
-  constructor (endpoint, { attemptId, initiator, keyPair, localToken, remoteToken, remoteKey, remote }) {
+  // psk: core's 32-byte per-attempt secret from the two pq_halfs, or null.
+  constructor (endpoint, { attemptId, initiator, keyPair, localToken, remoteToken, remoteKey, remote, psk = null }) {
     this.ep = endpoint
     this.attemptId = attemptId
     this.initiator = initiator
@@ -186,6 +191,9 @@ class Attempt {
     this.remoteKey = remoteKey
     this.key = initiator ? probe.tokenKey(localToken, remoteToken) : probe.tokenKey(remoteToken, localToken)
     this.remote = (remote || []).slice(0, MAX_PAIRS)
+    this.psk = psk
+    // Whether the stream's keys had psk mixed in (set once connected).
+    this.pq = false
     this.sent = 0
     this.releases = []
     this.reflexive = new Set()
@@ -288,10 +296,11 @@ class Attempt {
     const { i, r } = streamIds(this.attemptId)
     const raw = this.ep.udx.createStream(this.initiator ? i : r)
     raw.connect(this.ep.sockets[pair.family], this.initiator ? r : i, pair.port, pair.host)
+    this.raw = raw
+    if (this.psk) return this._connectMixed(raw)
     const s = new SecretStream(this.initiator, raw, { keyPair: this.keyPair, keepAlive: KEEPALIVE_MS })
     s.setTimeout(IDLE_MS)
     this.stream = s
-    this.raw = raw
     return new Promise((resolve, reject) => {
       let authed = false
       const fail = (code) => {
@@ -317,6 +326,53 @@ class Attempt {
         s.pause() // the caller attaches its reader, then resumes
         resolve(s)
       })
+    })
+  }
+
+  // connect() with psk mixed in: Noise XX here (the attempt's initiator
+  // starts it, as secret-stream would), then secret-stream on the mixed keys
+  // and hash' (src/pq.js). Same checks and first frame as connect().
+  _connectMixed (raw) {
+    return new Promise((resolve, reject) => {
+      let s = null
+      let authed = false
+      const fail = (code) => {
+        clearTimeout(t)
+        if (!authed) {
+          if (s) s.destroy()
+          else raw.destroy()
+        }
+        reject(new LinkError(code))
+      }
+      const t = setTimeout(() => fail('no_packets'), STREAM_DEADLINE_MS)
+      pq.handshake(raw, { noiseInitiator: this.initiator, keyPair: this.keyPair }).then((noise) => {
+        if (this.closed) return fail('cancelled')
+        if (!noise.remotePublicKey || noise.remotePublicKey.length !== 32 ||
+            !crypto.timingSafeEqual(Buffer.from(noise.remotePublicKey), this.remoteKey)) {
+          return fail('wrong_key')
+        }
+        const keys = pq.streamKeys(noise, { initiator: this.initiator, psk: this.psk })
+        s = new SecretStream(this.initiator, raw, {
+          keepAlive: KEEPALIVE_MS,
+          handshake: { ...keys, publicKey: noise.publicKey, remotePublicKey: noise.remotePublicKey },
+          data: noise.rest.length ? noise.rest : null
+        })
+        s.setTimeout(IDLE_MS)
+        this.stream = s
+        s.on('error', () => fail('no_packets'))
+        s.on('close', () => { if (!authed) fail('no_packets') })
+        s.once('data', (first) => {
+          const want = probe.streamAuth(this.key, !this.initiator, Buffer.from(s.handshakeHash))
+          if (first.length !== 32 || !crypto.timingSafeEqual(Buffer.from(first), want)) return fail('wrong_key')
+          authed = true
+          clearTimeout(t)
+          this.pq = true
+          s.pause() // the caller attaches its reader, then resumes
+          resolve(s)
+        })
+        // secret-stream is set up already (no 'handshake' event to wait for).
+        s.write(probe.streamAuth(this.key, this.initiator, Buffer.from(s.handshakeHash)))
+      }, () => fail('no_packets'))
     })
   }
 

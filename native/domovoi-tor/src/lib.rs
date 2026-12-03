@@ -19,6 +19,11 @@
 //! (`Java_com_domovoi_app_away_ArtiTor_*`) are the Android app's. Nothing
 //! here logs what passes through it.
 //!
+//! Since 1.6.0 the library also holds away chat's ML-KEM-768 and the hybrid
+//! combiner for the `DAC2` handshake ([`pq`]: `dtor_pq_*`, and
+//! `Java_com_domovoi_app_away_HybridKem_*`), so both apps share one
+//! implementation and the ML-KEM private key never leaves Rust.
+//!
 //! ## Start, stop and open from several threads
 //!
 //! The apps may call these from any thread, in any order: a chat screen that
@@ -57,6 +62,8 @@ use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::sync::Notify;
 use tor_keymgr::config::CTorClientKeystoreConfigBuilder;
 use tor_keymgr::KeystoreId;
+
+pub mod pq;
 
 /// Results as the apps read them: `>= 0` is a file descriptor (or "ok").
 pub const OK: i32 = 0;

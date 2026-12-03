@@ -185,6 +185,48 @@ def test_probe_and_stream_auth_match_the_helpers_vectors() -> None:
     assert dw.stream_auth(tb, ta, True, hh).hex() != v["stream_auth_initiator"]
 
 
+def test_the_direct_pq_psk_matches_the_helpers_vectors() -> None:
+    v = json.loads(VECTORS.read_text(encoding="utf-8"))
+    aid = bytes.fromhex(v["attempt_id"])
+    hi, hr = bytes.fromhex(v["pq"]["pq_half_initiator"]), bytes.fromhex(v["pq"]["pq_half_responder"])
+    assert dw.direct_pq_psk(aid, hi, hr).hex() == v["pq"]["psk"]
+    assert dw.direct_pq_psk(aid, hr, hi).hex() != v["pq"]["psk"]  # the initiator's half goes first
+    assert dw.direct_pq_psk(bytes(16), hi, hr).hex() != v["pq"]["psk"]  # bound to the attempt
+    # The first frame over the mixed hash (hash' = SHA-256(hash || psk)).
+    ta, tb = bytes.fromhex(v["token_a"]), bytes.fromhex(v["token_b"])
+    mixed = bytes.fromhex(v["pq"]["hash_mixed"])
+    assert dw.stream_auth(ta, tb, True, mixed).hex() == v["pq"]["stream_auth_initiator"]
+    assert dw.stream_auth(ta, tb, False, mixed).hex() == v["pq"]["stream_auth_responder"]
+    for bad in ((bytes(15), hi, hr), (aid, hi[:31], hr), (aid, hi, hr + b"\x00")):
+        with pytest.raises(ValueError):
+            dw.direct_pq_psk(*bad)
+
+
+def test_the_helpers_psk_field_and_the_per_attempt_mark() -> None:
+    from domovoi.friend_houses import direct as dr
+    from domovoi.friend_houses import direct_service as ds
+
+    v = json.loads(VECTORS.read_text(encoding="utf-8"))
+    a = dr.Attempt(bytes.fromhex(v["attempt_id"]), "f1", initiator=True, purpose=dw.Purpose.TEST)
+    live = ds._Live(a, None)  # type: ignore[arg-type]
+    assert ds.attempt_pq_fields(live) == {}  # no halves: classical, and no psk sent
+    live.pq_half_initiator = bytes.fromhex(v["pq"]["pq_half_initiator"])
+    assert ds.attempt_pq_fields(live) == {}
+    live.pq_half_responder = bytes.fromhex(v["pq"]["pq_half_responder"])
+    assert ds.attempt_pq_fields(live) == {"psk": v["pq"]["psk"]}
+    assert v["pq"]["psk"] not in repr(live) and "pq_half" not in repr(live).replace("pq_halves", "")
+    # Protected only if the helper mixed it in AND both halves came over DFH2.
+    ds._mark_pq(live, {"ok": True, "pq": True})
+    assert live.pq_protected is False
+    live.pq_halves_over_dfh2 = True
+    ds._mark_pq(live, {"ok": True, "pq": False})
+    assert live.pq_protected is False
+    ds._mark_pq(live, {"ok": True})
+    assert live.pq_protected is False
+    ds._mark_pq(live, {"ok": True, "pq": True})
+    assert live.pq_protected is True
+
+
 # ─── the session and the listener ─────────────────────────────────────────
 
 

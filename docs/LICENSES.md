@@ -235,8 +235,10 @@ those voices shaped it; **Synthetic voices only** avoids that.
   `libdomovoi_tor.so` (Android) and `DomovoiTor.xcframework` (iPhone). The
   built libraries are the domovoi-models release `domovoi-tor-arti-0.49.0`;
   each app's build downloads them and stops on any SHA-256 other than the
-  one the repository records. About 430 crates are built in, nearly all MIT
-  or Apache-2.0; ring is Apache-2.0 and ISC, the bundled SQLite is public
+  one the repository records. About 440 crates are built in, nearly all MIT
+  or Apache-2.0; since 1.6.0 that includes Cryspen's **libcrux-ml-kem**
+  0.0.12 (ML-KEM-768, FIPS 203, for away chat's hybrid handshake) and its
+  libcrux helper crates, all Apache-2.0; ring is Apache-2.0 and ISC, the bundled SQLite is public
   domain (libsqlite3-sys and rusqlite are MIT), Zstandard is BSD-3-Clause
   and BSD-2-Clause, the ICU and Unicode tables are under the Unicode
   licence (Unicode-3.0), and a few smaller crates are ISC, Zlib, BSD or

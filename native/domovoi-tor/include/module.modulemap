@@ -1,4 +1,5 @@
 module DomovoiTorFFI {
     header "domovoi_tor.h"
+    header "domovoi_tor_pq.h"
     export *
 }

@@ -31,6 +31,30 @@ negative code (`src/lib.rs`, and `DTOR_*` in `include/domovoi_tor.h`):
 | `-6` | `ERR_PANIC` | a panic inside Tor, caught |
 | `-7` | `ERR_STOPPED` | not a failure: `stop` (or a newer `start`) came in while this `start` bootstrapped or this `open` connected, so it ended as asked; don't show it as an error |
 
+**ML-KEM-768 and the hybrid combiner (1.6.0).** Away chat's `DAC2`
+handshake (design note PQ-HYBRID.md, 2.2 and 6.2) mixes an ML-KEM-768
+secret (FIPS 203 final) into the Noise keys. Both apps take it from here,
+`src/pq.rs`, built on Cryspen's libcrux-ml-kem (Apache-2.0), pinned exactly
+(`=0.0.12`), `mlkem768` only; its `kyber` feature (round-3 Kyber, not FIPS
+203) stays off, which a test and CI's `cargo tree` check hold. The ML-KEM
+private key never leaves the library: `keygen` returns an opaque handle (a
+number, so a stale or repeated one is an error code, never a crash),
+`decapsulate` uses it up, `free` drops one not used; the key is wiped when
+its handle goes. `validate_ek` and `encapsulate` (explicit randomness, or
+fresh) are the answerer's side, for tests and a loopback house: encapsulate
+always runs FIPS 203's encapsulation-key check first. `combine` is the note's
+HKDF-SHA256 combiner (`k_i2r`, `k_r2i`, `h_pq`; link labels `fh-session`,
+`fh-pairing`, `away`). C ABI: `dtor_pq_*` in `include/domovoi_tor_pq.h`
+(same module, `DomovoiTorFFI`; new codes `DTOR_ERR_PQ_HANDLE` -8 and
+`DTOR_ERR_PQ_INVALID` -9). JNI: `com.domovoi.app.away.HybridKem`
+(`nativeKeygen`, `nativeDecapsulate`, `nativeFree`, `nativeValidateEk`,
+`nativeEncapsulate`, `nativeCombine`). The tests (`src/pq_tests.rs`) check
+NIST ACVP and C2SP CCTV known answers (`testdata/mlkem768_vectors.json`,
+which says where each came from) and the shared
+`domovoi/tests/vectors/pq_hybrid.json` the other platforms read. CI runs
+`cargo test --locked` here (job `native-tor`); the published binaries are
+older than this until the next release (below).
+
 **Threads.** The apps may call these from any thread, in any order. Every
 `start` and `stop` moves a generation counter on, and a `start` installs its
 client only if nothing moved it while it bootstrapped; `stop` and a newer
