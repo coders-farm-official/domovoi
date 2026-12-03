@@ -102,6 +102,41 @@ def test_the_blocking_scan_names_every_lock_and_fails_on_a_finding():
     assert scan.get("if") is None
 
 
+TOR = "native/domovoi-tor"
+
+
+def test_away_chat_s_tor_lock_blocks_with_the_config_beside_it():
+    """native/domovoi-tor/Cargo.lock (Arti, in both phone apps) blocks
+    too, in its own step, with the osv-scanner.toml beside it: the file
+    OpenSSF Scorecard's run reads for that lock (the scanner's per-folder
+    lookup). --config names it, as --config replaces that lookup; the root
+    osv-scanner.toml never covers it."""
+    on = DOC.get("on", DOC.get(True))
+    paths = on["pull_request"]["paths"]
+    assert f"{TOR}/Cargo.lock" in paths and f"{TOR}/osv-scanner.toml" in paths
+    (step,) = [s for s in _steps() if s.get("name", "").startswith("Scan away chat's Tor")]
+    run = step["run"]
+    assert "dir=native/domovoi-tor" in run
+    assert '--config "$dir/osv-scanner.toml" --no-resolve -L "Cargo.lock:$dir/Cargo.lock"' in run
+    assert "--config osv-scanner.toml" not in run
+    assert "|| true" not in run and not step.get("continue-on-error")
+    assert step["if"] == "${{ !cancelled() }}", "it runs, and fails, even when the Python scan failed"
+    for f in ("Cargo.lock", "osv-scanner.toml"):
+        assert f'"$dir/{f}"' in run, f"a missing {f} stops the step"
+    names = [s.get("name", "") for s in _steps()]
+    assert names.index(step["name"]) > next(i for i, n in enumerate(names) if n.startswith("Scan the lock files"))
+
+
+def test_the_tor_lock_s_config_is_in_place():
+    """The Arti 0.49 change (native/domovoi-tor/Cargo.lock, and the six
+    accepted advisories beside it) must be on main before the step above
+    can pass: this fails until it is, so a pull request with the scan alone
+    can't merge first."""
+    assert (REPO / TOR / "Cargo.lock").is_file()
+    assert (REPO / TOR / "osv-scanner.toml").is_file(), (
+        "merge the Arti 0.49 change (native/domovoi-tor/osv-scanner.toml) first")
+
+
 def test_what_the_scan_names_exists():
     for f in BLOCKING:
         assert list(REPO.glob(f)), f

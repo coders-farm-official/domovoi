@@ -159,6 +159,16 @@ fallback scripts, have the first two only.
   run any more (OPS-21). An attestation says where and how a file was
   built; it says nothing about whether the code in it is safe.
 
+  The attestation itself is attached to the release, from December 2026:
+  `domovoi-v<version>.intoto.jsonl`, the Sigstore bundle (one JSON line:
+  the signed in-toto statement naming every file of the release by its
+  SHA-256). A release that carries the Android app attaches the same file
+  to the app's own release, `app-<versionName>` (the one F-Droid reads),
+  since it names the APKs too. To check a file against that bundle rather
+  than the copy GitHub stores, add `--bundle domovoi-v<version>.intoto.jsonl`
+  to the command above. Releases made before it have no such file; their
+  attestations are on GitHub only.
+
 Each release also carries **software bills of materials** (SBOMs,
 CycloneDX JSON), the third-party code it ships by name, version and
 SHA-256: `domovoi-server.cdx.json` (the Python packages a server

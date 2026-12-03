@@ -180,8 +180,9 @@ or in the cloud; they override your tool's defaults.
   (owner decision 2026-11-29); auto-merge then merges it once both that
   review and the required `ci passed` check are in. A small,
   urgent fix may be its own pull request. A branch rule enforces this: a
-  push straight to `main` is refused, with no bypass (the owner switches
-  the rule off only while a release runs). docs/CONTRIBUTING.md,
+  push straight to `main` is refused, with no bypass, releases included
+  (the release workflow sends its one change to `main` as a pull request).
+  docs/CONTRIBUTING.md,
   "Pull requests", has the steps.
 - **CI runs on every pull request and every push to main.**
   `.github/workflows/ci.yml` (the pytest suite in shards, ruff, the web and
