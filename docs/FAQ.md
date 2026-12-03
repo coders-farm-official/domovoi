@@ -39,6 +39,7 @@ Short answers to common questions. For a term you don't recognize, see the [Glos
 - [Can I send pictures in chat?](#can-i-send-pictures-in-chat)
 - [Can I ask a chat about a document?](#can-i-ask-a-chat-about-a-document)
 - [Can Domovoi print and scan?](#can-domovoi-print-and-scan)
+- [How do I back up the house, or move it to a new PC?](#how-do-i-back-up-the-house-or-move-it-to-a-new-pc)
 - [How do I ask Domovoi for help?](#how-do-i-ask-domovoi-for-help)
 
 **Plugins**
@@ -527,8 +528,35 @@ browser to keep it up there.
 Ask "what's the Wi-Fi password?" and Domovoi won't say it out loud: it asks
 "Should I print the guest Wi-Fi card, or show it on a screen?" ("show" puts it
 on the room's screen for two minutes, when the room has one). The password is
-stored encrypted, with its key in `~/.domovoi` on the server, so back that
-folder up with the database.
+stored encrypted, with its key in `~/.domovoi` on the server; a whole-house
+backup (Settings → System → Backup & move) carries both.
+
+## How do I back up the house, or move it to a new PC?
+
+Settings → System → **Backup & move** saves the whole house to one file:
+people and their voices, rooms, chats, settings, plugins, and your music,
+videos, pictures, documents, audiobooks and podcasts. Admins only.
+
+1. Plug in a drive, or choose a folder. The page shows how big the backup
+   will be and whether it fits.
+2. Leave **Include the media folders** ticked, or untick it for a small
+   backup of everything else.
+3. Optionally lock it with a password. If you lose that password, nobody
+   can open the backup. Without one, keep the file somewhere only you can
+   reach: it holds everything in the house.
+4. Press **Back up now**. You can stop it; a stopped backup leaves nothing
+   behind.
+
+Domovoi doesn't make backups by itself: make a new one now and then, and
+after big changes. "Is my house OK?" says when the last one was made.
+
+**Moving to a new PC:** install Domovoi there and set up its admin. On
+Home, follow **restore from a backup**, or open Settings → System → Backup
+& move. Plug in the drive, press **Find backups**, choose the backup, type
+its password if it has one, and press **Restore**. Domovoi restarts; sign
+in with the admin password of the house you backed up. Rooms and phones
+find the house again by themselves. A backup made by a newer Domovoi can't
+be restored on an older one: update first.
 
 ## How do I ask Domovoi for help?
 
