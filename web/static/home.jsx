@@ -120,6 +120,23 @@ const HomeClock = (iso) => (window.fmtClock
 
 const HomePlural = (n, one, many) => `${n} ${n === 1 ? one : (many || `${one}s`)}`;
 
+/* When this page last saw each room online (room_id -> ms), from rooms
+ * reads made while the core answered. Module state, so moving between
+ * pages keeps it. */
+const HOME_SEEN_ONLINE = new Map();
+/* When a room was last heard from, as an ISO time, or null: the newest of
+ * the server's last_seen_at (health samples, the paired hello), and the
+ * last time THIS page saw it online. Never last_connected_at alone: that
+ * changes only when the room's MPD row is (re)allocated, so a room
+ * connected for weeks read "last seen 37d ago" while the core was down
+ * (owner, 2026-12-02; satellites.jsx satLastSeen, incident 2026-10-14). */
+const HomeLastSeen = (s) => {
+  const server = Date.parse(s.last_seen_at || s.last_connected_at || '');
+  const page = HOME_SEEN_ONLINE.get(s.room_id);
+  const best = Math.max(Number.isFinite(server) ? server : 0, page || 0);
+  return best > 0 ? new Date(best).toISOString() : null;
+};
+
 // Answered once: the read came back, with data or with an error. A hook
 // that has not answered yet is why the page says "checking…".
 const HomeAnswered = (r) => !!r && !r.loading && (r.data != null || r.error != null);
@@ -841,14 +858,18 @@ const HomeRoomRow = ({ s, stale, sinceFetchSec, nextTimerLeft, busy, onAct,
         </div>
       </>
     );
-  } else if (online) {
+  } else if (online && !stale) {
     body = <div className="home-room-np faint">quiet</div>;
   } else if (s.status === 'waiting') {
     body = <div className="home-room-np faint">set up, not connected yet</div>;
   } else {
+    // The core down: whether the room is online now is unknown (the
+    // server reads every room as offline then), so only when it was
+    // last heard from.
+    const seen = HomeLastSeen(s);
     body = (
       <div className="home-room-np faint">
-        {s.last_connected_at ? `last seen ${relTime(s.last_connected_at)}` : 'never connected'}
+        {seen ? `last seen ${relTime(seen)}` : 'never connected'}
       </div>
     );
   }
@@ -1560,6 +1581,8 @@ const HomePage = ({ counts, badges }) => {
   const cancelled = React.useRef(new Set());
   const { active, done, now } = HomeHooks.useTimers(timers.data, cancelled);
   const online = rooms.filter((s) => s.status === 'online');
+  // Only a read the core answered says a room is online.
+  if (!coreDown && sats.data) online.forEach((s) => HOME_SEEN_ONLINE.set(s.room_id, satsAt));
   const playingCount = coreDown ? 0 : rooms.filter((s) => HomeRoomRank(s) === 0).length;
   HomeHooks.useTick(active.length > 0 || done.length > 0 || playingCount > 0);
   const onlineRooms = new Set(online.map((s) => s.room_id));
@@ -1575,14 +1598,22 @@ const HomePage = ({ counts, badges }) => {
   if (HomeOk(sats)) {
     if (!rooms.length) line.push('no rooms yet');
     else {
-      // With the core down these are what it said last, not what is true.
-      if (coreDown) line.push('last known');
-      line.push(`${online.length} online`);
-      const off = rooms.filter((s) => s.status === 'offline').length;
-      const wait = rooms.filter((s) => s.status === 'waiting').length;
-      if (off) line.push(`${off} offline`);
-      if (wait) line.push(`${wait} waiting`);
-      if (playingCount) line.push(`${playingCount} playing`);
+      if (coreDown) {
+        // With the core down nobody can say which rooms are online (the
+        // server reads every one as offline): only when they were last
+        // heard from, never "0 online · 4 offline" (owner, 2026-12-02).
+        line.push('last known');
+        line.push(HomePlural(rooms.length, 'room'));
+        const newest = rooms.map(HomeLastSeen).filter(Boolean).sort().pop();
+        if (newest) line.push(`last seen ${relTime(newest)}`);
+      } else {
+        line.push(`${online.length} online`);
+        const off = rooms.filter((s) => s.status === 'offline').length;
+        const wait = rooms.filter((s) => s.status === 'waiting').length;
+        if (off) line.push(`${off} offline`);
+        if (wait) line.push(`${wait} waiting`);
+        if (playingCount) line.push(`${playingCount} playing`);
+      }
     }
   }
   // The database answers these, not the rooms read: they count on their own.

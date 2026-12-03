@@ -809,6 +809,20 @@ SCENARIOS["core_down_frozen"] = scenario(
     "return { t0, t60: w.__snap(h) };",
     ls=PAIRED_LS,
 )
+# Owner, 2026-12-02: the core stalled for minutes; every card read "last
+# seen 37d ago" (the MPD row's connect time) and the line "0 online · 4
+# offline" (the server reads every room as offline while the core is down).
+_OLD_CONNECT = iso(NOW - 37 * 24 * 60 * MIN)
+SCENARIOS["core_down_old_connect"] = scenario(
+    house(**{"GET /api/health": {"status": "degraded", "db_reachable": True,
+                                 "domovoi_reachable": False, "stt": None},
+             "GET /api/satellites": [
+                 room("kitchen", "offline", last_connected_at=_OLD_CONNECT, last_seen_at=iso(NOW - 2 * MIN)),
+                 room("den", "offline", last_connected_at=_OLD_CONNECT, last_seen_at=iso(NOW - 3 * MIN)),
+                 room("attic", "offline", last_connected_at=_OLD_CONNECT),
+             ]}),
+    SNAP, ls=PAIRED_LS,
+)
 SCENARIOS["sats_fail"] = scenario(
     house(**{"GET /api/satellites": {"__status": 500, "__body": {"detail": "boom"}}}),
     SNAP, ls=PAIRED_LS,
@@ -1720,11 +1734,30 @@ def test_the_costly_admin_reads_survive_a_remount(driven) -> None:
 def test_a_down_core_says_the_counts_are_last_known_and_freezes_progress(driven) -> None:
     out = driven["core_down_frozen"]
     line = out["t0"]["line"]
-    assert "last known" in line and line.index("last known") < line.index("1 online")
+    # Nobody can say which rooms are online while the core is down.
+    assert "last known" in line and "online" not in line and "offline" not in line
     assert "playing" not in line and "1 timer" in line
     assert "0:30 / 3:58" in _room(out["t0"], "kitchen")["text"]
     assert "0:30 / 3:58" in _room(out["t60"], "kitchen")["text"]     # not extrapolated
     assert "the Domovoi server isn't answering" in out["t0"]["blob"]
+
+
+def test_a_down_core_says_when_rooms_were_last_heard_not_their_connect_time(driven) -> None:
+    snap = driven["core_down_old_connect"]
+    # The harness fakes Date.now(), not relTime's new Date(): ages read
+    # against the real clock, so compare them. The kitchen and the den say
+    # when they were last heard (2 and 3 minutes before NOW, the same day);
+    # only the attic, with nothing newer, falls back to the 37-day-old
+    # connect time.
+    def days(rid: str) -> int:
+        m = re.search(r"last seen (\d+)d ago", _room(snap, rid)["text"])
+        assert m, _room(snap, rid)["text"]
+        return int(m.group(1))
+    assert days("kitchen") == days("den")
+    assert 36 <= days("attic") - days("kitchen") <= 38
+    line = snap["line"]
+    assert "last known" in line and "3 rooms" in line and f"last seen {days('kitchen')}d ago" in line
+    assert "online" not in line and "offline" not in line
 
 
 def test_timer_counts_survive_a_failed_rooms_read(driven) -> None:
