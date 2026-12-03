@@ -194,6 +194,13 @@ self.addEventListener('fetch', (event) => {
   // was answered out of that cache and the upgraded panel never ran. The
   // server now sends these no-cache (web/backend/plugin_host.py); this
   // holds anyway, because a worker outlives the box it first spoke to.
+  //
+  // A pre-compressed asset (a Unity build's X.wasm.gz, sent with
+  // Content-Encoding) needs nothing extra: the browser decodes it before
+  // the worker sees the body, so the cached copy is the decoded bytes and
+  // plays back as is. Vary: Accept-Encoding on a .br doesn't split the cache
+  // either: Accept-Encoding is set below the fetch API and is never on
+  // cacheKey's request, so a stored copy and a later lookup agree on it.
   if (isPluginAsset(url)) {
     event.respondWith(
       fetchFresh(req).then((resp) => {

@@ -3776,7 +3776,15 @@ for how to declare them.
 * Static assets serve from `GET /plugins/<slug>/static/<path>` (containment-
   checked), with `Cache-Control: no-cache` — an upgrade changes these files
   without changing their names, so they have to be revalidated or the old
-  panel keeps running (§3.22). Pages, nav entries, and realtime channels are
+  panel keeps running (§3.22). A pre-compressed file is sent as stored
+  with a `Content-Encoding` (1.6.0): `.gz` → `gzip` always; `.br` → `br`
+  only when `Accept-Encoding` allows it, otherwise the uncompressed file
+  of the same name without `.br` when there is one, else `406`, all with
+  `Vary: Accept-Encoding`; `.unityweb` by its first bytes (gzip, Unity's
+  brotli, or unlabelled). `Content-Type` is the inner file's (`.js` →
+  `application/javascript`, `.wasm` → `application/wasm`, unknown →
+  `application/octet-stream`). A `.tar.gz` is sent unlabelled as before.
+  Pages, nav entries, and realtime channels are
   announced through `GET /api/plugins/manifest` so the frontend needs no
   rebuild.
 * Plugin web code runs under an import guard: it can never pull core runtime
