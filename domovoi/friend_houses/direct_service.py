@@ -776,6 +776,23 @@ class _Live:
         raise dr.BadTransition(f"{frame.type.name} wasn't expected")
 
 
+def attempt_pq_fields(live: _Live) -> dict[str, str]:
+    """The ``psk`` field of the helper's ``attempt`` order (PQ-HYBRID.md 4):
+    ``{"psk": hex}`` when both pq_halfs are known, else ``{}`` (the helper
+    then runs the classical stream and reports ``pq: false``). Both sides
+    derive the same psk: the initiator's half always goes first."""
+    i, r = live.pq_half_initiator, live.pq_half_responder
+    if i is None or r is None:
+        return {}
+    return {"psk": dw.direct_pq_psk(live.attempt.attempt_id, i, r).hex()}
+
+
+def _mark_pq(live: _Live, out: dict[str, Any]) -> None:
+    """After a step connected: protected only if the helper mixed the psk in
+    and both halves came over DFH2 (PQ-HYBRID.md 4, step 5)."""
+    live.pq_protected = out.get("pq") is True and live.pq_halves_over_dfh2
+
+
 async def _local_gate(f: FriendInfo, house: dr.Settings) -> dw.Reason | None:
     return dr.local_gate(policy=_policy(), mac=is_mac(), house=house, friend_enabled=f.enabled,
                          consent=f.consent, helper_up=helper() is not None)
@@ -933,8 +950,10 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
                 continue
             out = await h.call("attempt", timeout=STEP_SEC, attempt=a.attempt_id.hex(), initiator=False,
                                remote_key=offer.key.hex(), remote_token=offer.token.hex(),
-                               remote=_cand_dicts(offer.candidates), step=step, delay_ms=go.delay_ms)
+                               remote=_cand_dicts(offer.candidates), step=step, delay_ms=go.delay_ms,
+                               **attempt_pq_fields(live))
             if out.get("ok"):
+                _mark_pq(live, out)
                 a.move("step_ok")
                 a.steps.append((step, "ok"))
                 result.update(step=step, kind=str(out.get("remote_kind") or "")[:16] or None)
@@ -1172,8 +1191,10 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
             delay = int(min(rtt / 2, 5.0) * 1000) if step == "punch" else 0
             out = await h.call("attempt", timeout=STEP_SEC, attempt=a.attempt_id.hex(), initiator=True,
                                remote_key=ans.key.hex(), remote_token=ans.token.hex(),
-                               remote=_cand_dicts(ans.candidates), step=step, delay_ms=delay)
+                               remote=_cand_dicts(ans.candidates), step=step, delay_ms=delay,
+                               **attempt_pq_fields(live))
             if out.get("ok"):
+                _mark_pq(live, out)
                 kind = str(out.get("remote_kind") or "")[:16]
                 a.move("step_ok")
                 a.steps.append((step, "ok"))
@@ -1225,7 +1246,7 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
         await _end(live, report, result)
     if result["outcome"] == "connected":
         return {"ok": True, "text": steps_report[-1]["text"] if steps_report else "Connected.",
-                "steps": steps_report, "speed": speed}
+                "steps": steps_report, "speed": speed, "pq_protected": live.pq_protected}
     r = a.reason or dw.Reason.NO_PACKETS
     out = stop(r, steps_report)
     hint = dr.nat_sentence(nat=str(report.get("nat") or "unknown"), carrier_nat=bool(report.get("carrier_nat")),
