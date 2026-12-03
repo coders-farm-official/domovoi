@@ -151,8 +151,9 @@ def test_nack_framing_sizes_and_reasons() -> None:
 
 
 def test_caps_round_trips_sorted_and_the_largest_fits() -> None:
-    assert pw.parse_caps(pw.encode_caps(["zoo", "games", "games"])) == pw.Caps(2, ("games", "zoo"))
-    assert pw.encode_caps([]) == b"\x00\x02\x00"
+    assert pw.parse_caps(pw.encode_caps(["zoo", "games", "games"])) == pw.Caps(fs.PROTO_SENT, ("games", "zoo"))
+    assert pw.encode_caps([]) == b"\x00\x03\x00"  # protocol 3 since 1.6.0 (fast transfer)
+    assert pw.encode_caps([], proto=2) == b"\x00\x02\x00"
     full = [f"a{i:02d}" + "x" * 29 for i in range(32)]
     body = pw.encode_caps(full)
     assert len(body) == fs.CAPS_BODY_MAX == 1059
@@ -352,7 +353,7 @@ async def test_caps_is_reported_once_per_connection(tmp_path, capsys) -> None:
         await sess.send(fs.Kind.CAPS, pw.encode_caps(["games", "garden"]))
         assert await sess.ping() >= 0
         caps = [e for e in _events(capsys) if e["event"] == "caps"]
-        assert caps == [{"event": "caps", "house": a.house_key.hex(), "proto": "2",
+        assert caps == [{"event": "caps", "house": a.house_key.hex(), "proto": str(fs.PROTO_SENT),
                          "apps": "games,garden", "epoch": EPOCH.hex()}]
         await sess.send(fs.Kind.CAPS, pw.encode_caps([]))  # a second one closes
         with pytest.raises(fs.SessionRefused):

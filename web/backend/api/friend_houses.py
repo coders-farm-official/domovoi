@@ -564,3 +564,96 @@ async def friend_houses_unblock(house: str, request: Request):
     return bridge_response(
         *await delete_admin(f"{CORE}/blocked/{house}", headers=auth_forward_headers(request))
     )
+
+
+# ─── faster direct connections between friend houses (1.6.0) ─────────────
+# "Fast transfer": admin only, the security tier at both hops, reads
+# included (the settings say how this house reaches the internet, and a
+# Test answer carries this house's addresses for the screen).
+
+
+class DirectStunEntry(BaseModel):
+    host: str = Field(max_length=253)
+    port: int = Field(default=3478, ge=1, le=65535)
+
+
+class DirectLimits(BaseModel):
+    file_gb: int | None = Field(default=None, ge=1, le=10_000)
+    share_gb: int | None = Field(default=None, ge=1, le=10_000)
+    share_items: int | None = Field(default=None, ge=1, le=500)
+    friend_in_day_gb: int | None = Field(default=None, ge=1, le=10_000)
+    house_in_day_gb: int | None = Field(default=None, ge=1, le=10_000)
+    house_out_day_gb: int | None = Field(default=None, ge=1, le=10_000)
+    mbit: int | None = Field(default=None, ge=1, le=100_000)
+
+
+class DirectSettingsBody(BaseModel):
+    enabled: bool | None = Field(default=None, strict=True)
+    accept_data_use: bool | None = Field(default=None, strict=True)
+    monthly_cap_gb: int | None = Field(default=None, ge=1, le=1_000_000)
+    port: int | None = Field(default=None, ge=1024, le=65535)
+    upnp: bool | None = Field(default=None, strict=True)
+    forward: bool | None = Field(default=None, strict=True)
+    punch: bool | None = Field(default=None, strict=True)
+    no_outside_lookups: bool | None = Field(default=None, strict=True)
+    stun: list[DirectStunEntry] | None = Field(default=None, max_length=8)
+    stun_reset: bool | None = Field(default=None, strict=True)
+    clear_monthly_cap: bool | None = Field(default=None, strict=True)
+    limits: DirectLimits | None = None
+
+
+class DirectFriendBody(BaseModel):
+    enabled: bool | None = Field(default=None, strict=True)
+    consent: bool | None = Field(default=None, strict=True)
+
+
+@router.get("/direct", dependencies=READ)
+async def friend_houses_direct(request: Request):
+    """Fast transfer: whether it can run here, the settings, this house's
+    router as last checked, today's use, and each friend."""
+    return bridge_response(*await get_admin(f"{CORE}/direct", headers=auth_forward_headers(request)))
+
+
+@router.put("/direct/settings", dependencies=WRITE)
+async def friend_houses_direct_settings(request: Request):
+    """Turn fast transfer on or off (on needs the data-use warning
+    accepted), and its connection settings and limits."""
+    body = await _body(request, DirectSettingsBody)
+    if body.pop("stun_reset", False):
+        body["stun"] = None  # back to the built-in list
+    if body.pop("clear_monthly_cap", False):
+        body["monthly_cap_gb"] = None
+    if "limits" in body:
+        body["limits"] = {k: v for k, v in body["limits"].items() if v is not None}
+    return bridge_response(
+        *await put_admin(f"{CORE}/direct/settings", body, timeout=30.0, headers=auth_forward_headers(request))
+    )
+
+
+@router.put("/direct/friends/{friend_id}", dependencies=WRITE)
+async def friend_houses_direct_friend(friend_id: str, request: Request):
+    """Fast transfer with one friend, and whether that friend's house may
+    see this house's internet address."""
+    fid = _id(friend_id, "friend house")
+    body = await _body(request, DirectFriendBody)
+    return bridge_response(
+        *await put_admin(f"{CORE}/direct/friends/{fid}", body, timeout=30.0, headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/direct/test", dependencies=WRITE)
+async def friend_houses_direct_test(request: Request):
+    """Test this house alone (the router's port is opened only while it runs)."""
+    return bridge_response(
+        *await post_admin(f"{CORE}/direct/test", {}, timeout=120.0, headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/direct/friends/{friend_id}/test", dependencies=WRITE)
+async def friend_houses_direct_friend_test(friend_id: str, request: Request):
+    """Test with a friend's house: every step in order, then 4 MB each way."""
+    fid = _id(friend_id, "friend house")
+    return bridge_response(
+        *await post_admin(f"{CORE}/direct/friends/{fid}/test", {}, timeout=420.0,
+                          headers=auth_forward_headers(request))
+    )

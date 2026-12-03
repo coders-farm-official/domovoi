@@ -1,0 +1,437 @@
+"""Fast transfer's running side (direct_service.py) against the test
+database, with the helper and the Tor signalling faked: the settings and
+consent rows, the responder's refusals and its accepted attempt, Test
+alone and with a friend (every step in order, the speed), the router
+mapping released at the end, STATUS from a friend, and nothing stored or
+logged that names an internet address."""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import text
+
+from domovoi.friend_houses import direct as dr
+from domovoi.friend_houses import direct_runtime as drt
+from domovoi.friend_houses import direct_service as ds
+from domovoi.friend_houses import direct_wire as dw
+from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import store
+from domovoi.tests.conftest import requires_db
+from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
+
+pytestmark = requires_db
+
+PUBLIC = "203.0.113.7"
+THEIRS = "198.51.100.9"
+REPORT = {"ev": "nat-report", "port": 6372, "port_bound": True, "lan": ["192.168.1.20"], "ipv6": [],
+          "router": "upnp", "mapping_ok": True, "external": PUBLIC, "external_port": 6372,
+          "stun": [{"name": "stun.nextcloud.com", "ok": True}, {"name": "stun.freeswitch.org", "ok": False}],
+          "mapped": {"address": PUBLIC, "port": 6372}, "nat": "keeps_port", "carrier_nat": False,
+          "two_routers": False}
+FULL = dw.F_ON_FOR_FRIEND | dw.F_CONSENT | dw.F_HELPER_UP | dw.F_LOOKUPS
+
+
+class FakeHelper:
+    running = True
+
+    def __init__(self, **script):
+        self.calls: list[tuple[str, dict]] = []
+        self.script = {
+            "hello": {"ev": "hello", "version": dr.HELPER_VERSION, "port": 6372, "bound": True},
+            "probe-nat": REPORT,
+            "upnp-unmap": {"ev": "unmapped", "ok": True},
+            "prepare": {"ev": "prepared", "public_key": "aa" * 32, "token": "bb" * 32},
+            "attempt": {"ev": "step", "ok": True, "remote_kind": "stun", "family": 4},
+            "test-transfer": {"ev": "tested", "sent": dr.TEST_BYTES, "received": dr.TEST_BYTES, "ms": 800,
+                              "rtt_ms": 40, "wire_in": 1, "wire_out": 1},
+            "cancel": {"ev": "cancelled"},
+        }
+        self.script.update(script)
+
+    async def call(self, op, timeout=30.0, **kw):
+        self.calls.append((op, kw))
+        r = self.script[op]
+        return dict(r(kw) if callable(r) else r)
+
+    def ops(self):
+        return [op for op, _ in self.calls]
+
+
+class FakeSignal:
+    sent: list[tuple[str, dw.Frame]] = []
+    on_send = None
+
+    def __init__(self, f):
+        self.f = f
+
+        async def ping(timeout=45.0):
+            return 0.01
+
+        self.sess = SimpleNamespace(ping=ping)
+
+    async def open(self):
+        pass
+
+    async def send(self, body):
+        frame = dw.parse(body)
+        FakeSignal.sent.append((self.f.id, frame))
+        if FakeSignal.on_send is not None:
+            FakeSignal.on_send(frame)
+
+    async def rtt(self):
+        return 0.4
+
+    async def close(self):
+        pass
+
+
+def _sent(t: dw.Type) -> list[dw.Frame]:
+    return [f for _, f in FakeSignal.sent if f.type is t]
+
+
+@pytest.fixture
+async def house(tmp_path, monkeypatch, db_session):
+    from domovoi import egress
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "friend_houses_enabled", True, raising=False)
+    monkeypatch.setattr(egress, "policy", lambda: "always")
+    monkeypatch.setattr(ds, "is_mac", lambda: False)
+    monkeypatch.setattr(ds, "_native_windows", lambda: False)  # the server's Linux side
+    monkeypatch.setattr(ds, "schedule_reconcile", lambda: None)
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: coro.close())
+    monkeypatch.setattr(ds, "_Signal", FakeSignal)
+    monkeypatch.setattr(ds, "RATES", dr.Rates())
+    monkeypatch.setattr(ds, "_LIVE", {})
+    monkeypatch.setattr(ds, "_STATE", dict(ds._STATE, helper=None, last_probe=None, map_users=0, problem=None))
+    FakeSignal.sent = []
+    FakeSignal.on_send = None
+    helper = FakeHelper()
+    ds._STATE["helper"] = helper
+    them = fid.create(tmp_path / "them.json")
+    async with ds._db() as s:
+        await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": dr.SETTINGS_KEY})
+        await store.set_epoch(s, b"\x01" * 8, "marker")
+        await store.insert_friend(
+            s, id="fthem", house_key=them.house_key, session_key=them.session_key, onion_key=b"\x05" * 32,
+            statement=them.address_statement(b"\x05" * 32, 100).to_bytes(), statement_at=100,
+            reach_public=b"\x01" * 32, reach_private=b"\x02" * 32, local_name="The Smiths", code="1234",
+            added_by="t")
+        await s.execute(text("UPDATE friend_houses_friends SET state = 'active', peer_proto = 3"))
+    yield SimpleNamespace(them=them, helper=helper)
+    async with ds._db() as s:
+        await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": dr.SETTINGS_KEY})
+
+
+async def _turn_on(peer_flags: int | None = FULL) -> None:
+    await ds.save_settings({"accept_data_use": True, "enabled": True}, by="admin")
+    await ds.set_friend("fthem", enabled=True, consent=True, by="admin")
+    if peer_flags is not None:
+        f = await ds.friend(friend_id="fthem")
+        await ds._record_peer_status(f, dw.Status(peer_flags, dw.Router.NONE, dw.Nat.KEEPS_PORT, 1))
+
+
+async def _rows(sql: str):
+    async with ds._db() as s:
+        return [tuple(r) for r in await s.execute(text(sql))]
+
+
+# ─── settings and consent ─────────────────────────────────────────────────
+
+
+async def test_settings_and_the_accept_step(house) -> None:
+    assert (await ds.load_settings()).enabled is False
+    with pytest.raises(dr.DirectError):
+        await ds.save_settings({"enabled": True}, by="admin")
+    s = await ds.save_settings({"accept_data_use": True, "enabled": True, "port": 7001}, by="admin")
+    assert s.enabled and s.port == 7001
+    assert (await ds.load_settings()) == s
+
+
+async def test_consent_and_the_friend_switch(house) -> None:
+    f = await ds.set_friend("fthem", consent=True, by="admin")
+    assert f.consent and not f.enabled
+    f = await ds.set_friend("fthem", enabled=True, by="admin")
+    assert f.enabled and f.consent
+    f = await ds.set_friend("fthem", consent=False, by="admin")
+    assert not f.consent
+    with pytest.raises(dr.DirectError):
+        await ds.set_friend("nobody", enabled=True, by="admin")
+
+
+async def test_revoking_consent_ends_a_live_attempt(house) -> None:
+    await _turn_on()
+    f = await ds.friend(friend_id="fthem")
+    live = ds._Live(dr.Attempt(b"\x07" * 16, "fthem", initiator=True, purpose=dw.Purpose.TEST), f)
+    ds._LIVE[live.attempt.attempt_id] = live
+    await ds.set_friend("fthem", consent=False, by="admin")
+    assert live.cancelled is dw.Reason.NO_CONSENT
+    frame = live.inbox.get_nowait()
+    assert frame.type is dw.Type.CANCEL
+
+
+async def test_the_page_view(house, monkeypatch) -> None:
+    monkeypatch.setattr(drt, "installed", lambda: True)
+    await _turn_on()
+    v = await ds.view()
+    assert v["available"] and v["settings"]["enabled"] and v["settings"]["no_outside_lookups"] is False
+    friend = v["friends"][0]
+    assert friend["name"] == "The Smiths" and friend["enabled"] and friend["consent"]
+    assert friend["peer"]["on"] and friend["peer"]["consent"] and not friend["needs_update"]
+    monkeypatch.setattr(ds, "is_mac", lambda: True)
+    v = await ds.view()
+    assert v["available"] is False and v["unavailable"] == "Fast transfer isn't available on a Mac house yet."
+    monkeypatch.setattr(ds, "is_mac", lambda: False)
+    monkeypatch.setattr(drt, "installed", lambda: False)
+    assert (await ds.view())["available"] is False
+
+
+# ─── the responder ────────────────────────────────────────────────────────
+
+
+def _offer(purpose=dw.Purpose.TEST, aid=b"\x09" * 16) -> dw.Frame:
+    cands = (dw.candidate(4, dw.Kind.STUN, 6372, THEIRS),)
+    return dw.parse(dw.offer(aid, dw.Offer(purpose, dr.TEST_BYTES, b"\x33" * 32, b"\x44" * 32,
+                                           dw.STEPS_DIAL | dw.STEPS_PUNCH, cands)))
+
+
+@pytest.mark.parametrize(("setup", "want"), [
+    ("off", dw.Reason.OFF_HERE),
+    ("no_consent", dw.Reason.NO_CONSENT),
+    ("friend_off", dw.Reason.OFF_FOR_FRIEND),
+    ("photos", dw.Reason.VERSION),
+    ("daily", dw.Reason.DAILY_LIMIT),
+    ("helper", dw.Reason.HELPER_DOWN),
+])
+async def test_the_responder_refuses_with_the_reason(house, setup, want) -> None:
+    if setup != "off":
+        await _turn_on()
+    if setup == "no_consent":
+        await ds.set_friend("fthem", consent=False, by="admin")
+    if setup == "friend_off":
+        await ds.set_friend("fthem", enabled=False, by="admin")
+    if setup == "daily":
+        async with ds._db() as s:
+            await s.execute(text("INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) "
+                                 "VALUES (current_date, 'fthem', 'in', :b)"), {"b": 20 * dr.GB})
+    if setup == "helper":
+        ds._STATE["helper"] = None
+    f = await ds.friend(friend_id="fthem")
+    await ds._respond(f, _offer(dw.Purpose.PHOTOS if setup == "photos" else dw.Purpose.TEST))
+    (answer,) = _sent(dw.Type.ANSWER)
+    assert answer.msg.accept is False and answer.msg.reason is want
+    assert "prepare" not in house.helper.ops()        # nothing about this house was gathered or sent
+
+
+async def test_the_responder_accepts_runs_the_step_and_releases_the_router(house) -> None:
+    await _turn_on()
+    f = await ds.friend(friend_id="fthem")
+    offer = _offer()
+
+    def on_send(frame):
+        if frame.type is dw.Type.ANSWER and frame.msg.accept:
+            ds._LIVE[offer.attempt_id].inbox.put_nowait(
+                dw.parse(dw.go(offer.attempt_id, dw.Go(dw.Step.PUNCH, 0))))
+
+    FakeSignal.on_send = on_send
+    await ds._respond(f, offer)
+    (answer,) = _sent(dw.Type.ANSWER)
+    assert answer.msg.accept and answer.msg.key == b"\xaa" * 32
+    assert {c.address for c in answer.msg.candidates} == {"192.168.1.20", PUBLIC}
+    ops = house.helper.ops()
+    assert ops[:2] == ["prepare", "probe-nat"] and "attempt" in ops and "test-transfer" in ops
+    assert ops[-2:] == ["cancel", "upnp-unmap"]        # mapping only while needed
+    att = [kw for op, kw in house.helper.calls if op == "attempt"][0]
+    assert att["initiator"] is False and att["step"] == "punch" and att["remote"][0]["address"] == THEIRS
+    rows = await _rows("SELECT outcome, step, reason, bytes_in, bytes_out, initiator FROM friend_houses_direct_attempts")
+    assert rows == [("connected", "punch", None, dr.TEST_BYTES, dr.TEST_BYTES, False)]
+    assert ds._LIVE == {} and ds.RATES.live == {}
+
+
+async def test_the_responder_stops_on_cancel(house) -> None:
+    await _turn_on()
+    f = await ds.friend(friend_id="fthem")
+    offer = _offer()
+
+    def on_send(frame):
+        if frame.type is dw.Type.ANSWER:
+            ds._LIVE[offer.attempt_id].inbox.put_nowait(
+                dw.parse(dw.cancel(offer.attempt_id, dw.Cancel(dw.Reason.NO_PACKETS, 0))))
+
+    FakeSignal.on_send = on_send
+    await ds._respond(f, offer)
+    rows = await _rows("SELECT outcome, reason FROM friend_houses_direct_attempts")
+    assert rows == [("failed", "no_packets")]
+    assert "upnp-unmap" in house.helper.ops()
+
+
+async def test_a_frame_for_another_friends_attempt_is_ignored(house) -> None:
+    await _turn_on()
+    f = await ds.friend(friend_id="fthem")
+    live = ds._Live(dr.Attempt(b"\x08" * 16, "someone-else", initiator=True, purpose=dw.Purpose.TEST),
+                    SimpleNamespace(id="someone-else"))
+    ds._LIVE[live.attempt.attempt_id] = live
+    await ds._on_frame(f.house_key, dw.parse(dw.cancel(b"\x08" * 16, dw.Cancel(dw.Reason.CANCELLED, 0))))
+    assert live.inbox.empty()
+
+
+async def test_a_friends_status_is_kept_without_addresses(house) -> None:
+    f = await ds.friend(friend_id="fthem")
+    await ds._on_frame(f.house_key, dw.parse(dw.status(dw.Status(FULL | dw.F_MAPPING_WORKS, dw.Router.UPNP,
+                                                                  dw.Nat.ONE_MAPPING, 1))))
+    f = await ds.friend(friend_id="fthem")
+    assert f.peer_status.has(dw.F_MAPPING_WORKS) and f.peer_status.router is dw.Router.UPNP
+    (raw,) = await _rows("SELECT peer_status::text FROM friend_houses_direct_friends")
+    assert set(__import__("json").loads(raw[0])) == {"flags", "router", "nat", "helper"}
+
+
+# ─── Test with a friend ───────────────────────────────────────────────────
+
+
+def _answering(accept=True, reason=None):
+    def on_send(frame):
+        if frame.type is not dw.Type.OFFER:
+            return
+        cands = (dw.candidate(4, dw.Kind.STUN, 6372, THEIRS),)
+        ans = (dw.Answer(True, None, 0, b"\x55" * 32, b"\x66" * 32, dw.STEPS_DIAL | dw.STEPS_PUNCH, cands)
+               if accept else dw.Answer(False, reason, 0))
+        ds._LIVE[frame.attempt_id].inbox.put_nowait(dw.parse(dw.answer(frame.attempt_id, ans)))
+    return on_send
+
+
+async def test_test_with_a_friend_connects_and_measures(house, caplog) -> None:
+    caplog.set_level(logging.INFO)
+    await _turn_on()
+    FakeSignal.on_send = _answering()
+    out = await ds.friend_test("fthem")
+    assert out["ok"] is True, out
+    assert out["speed"]["bytes_each_way"] == dr.TEST_BYTES and out["speed"]["mbit"] > 0
+    # this house has a working mapping: the dial back goes first, and it worked
+    assert [s["step"] for s in out["steps"]] == ["dial_back"]
+    (go,) = _sent(dw.Type.GO)
+    assert go.msg.step is dw.Step.DIAL_BACK
+    (offer,) = _sent(dw.Type.OFFER)
+    assert offer.msg.purpose is dw.Purpose.TEST and offer.msg.key == b"\xaa" * 32
+    assert _sent(dw.Type.RESULT)[0].msg.ok
+    assert not _sent(dw.Type.CANCEL)
+    assert house.helper.ops()[-1] == "upnp-unmap"
+    rows = await _rows("SELECT outcome, step, remote_kind, bytes_in, bytes_out, nat_labels::text, "
+                       "friend_name FROM friend_houses_direct_attempts")
+    assert rows == [("connected", "dial_back", "stun", dr.TEST_BYTES, dr.TEST_BYTES, "{keeps_port}", "The Smiths")]
+    usage = await ds.usage_today("fthem")
+    assert usage["friend_in"] == usage["friend_out"] == dr.TEST_BYTES
+    # nothing stored or logged names an address
+    dump = "\n".join(map(str, await _rows("SELECT * FROM friend_houses_direct_attempts")
+                         + await _rows("SELECT * FROM friend_houses_direct_friends")))
+    for addr in (PUBLIC, THEIRS, "192.168.1.20"):
+        assert addr not in dump and addr not in caplog.text
+
+
+async def test_every_step_in_order_then_why_it_failed(house) -> None:
+    await _turn_on()
+    house.helper.script["attempt"] = {"ev": "step", "ok": False, "reason": "no_packets"}
+    FakeSignal.on_send = _answering()
+    out = await ds.friend_test("fthem")
+    assert out["ok"] is False and out["reason"] == "no_packets"
+    assert [s["step"] for s in out["steps"]] == ["dial_back", "punch"]
+    assert all("didn't work" in s["text"] for s in out["steps"])
+    assert [f.msg.step for f in _sent(dw.Type.GO)] == [dw.Step.DIAL_BACK, dw.Step.PUNCH]
+    punch = [kw for op, kw in house.helper.calls if op == "attempt"][1]
+    assert punch["delay_ms"] == 200                      # half the Tor round trip (0.4 s)
+    (cancel,) = _sent(dw.Type.CANCEL)                    # the friend is told to stop
+    assert cancel.msg.reason is dw.Reason.NO_PACKETS
+    assert "test-transfer" not in house.helper.ops()
+
+
+async def test_the_friends_refusal_is_shown_in_plain_words(house) -> None:
+    await _turn_on()
+    FakeSignal.on_send = _answering(False, dw.Reason.NO_CONSENT)
+    out = await ds.friend_test("fthem")
+    assert out == {"ok": False, "reason": "no_consent", "steps": [],
+                   "text": "The Smiths hasn't agreed to share their internet address with you yet."}
+    rows = await _rows("SELECT outcome, reason FROM friend_houses_direct_attempts")
+    assert rows == [("failed", "no_consent")]
+
+
+@pytest.mark.parametrize(("setup", "want"), [
+    ("no_consent", "no_consent"),
+    ("peer_no_consent", "no_consent"),
+    ("peer_off", "off_for_friend"),
+    ("old", "version"),
+    ("daily", "daily_limit"),
+    ("mac", "not_available"),
+    ("never", "internet_off"),
+])
+async def test_test_with_a_friend_stops_at_each_gate_before_sending_anything(house, setup, want, monkeypatch) -> None:
+    await _turn_on(FULL & ~dw.F_CONSENT if setup == "peer_no_consent"
+                   else FULL & ~dw.F_ON_FOR_FRIEND if setup == "peer_off" else FULL)
+    if setup == "no_consent":
+        await ds.set_friend("fthem", consent=False, by="admin")
+    if setup == "old":
+        async with ds._db() as s:
+            await s.execute(text("UPDATE friend_houses_friends SET peer_proto = 2"))
+    if setup == "daily":
+        async with ds._db() as s:
+            await s.execute(text("INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) "
+                                 "VALUES (current_date, 'x', 'out', :b)"), {"b": 50 * dr.GB})
+    if setup == "mac":
+        monkeypatch.setattr(ds, "is_mac", lambda: True)
+    if setup == "never":
+        from domovoi import egress
+
+        monkeypatch.setattr(egress, "policy", lambda: "never")
+    out = await ds.friend_test("fthem")
+    assert out["ok"] is False and out["reason"] == want, out
+    assert out["text"] and "_" not in out["text"]
+    assert FakeSignal.sent == [] and house.helper.calls == []
+
+
+async def test_one_attempt_per_friend_at_a_time(house) -> None:
+    await _turn_on()
+    ds.RATES.start("fthem", b"\x01" * 16)
+    out = await ds.friend_test("fthem")
+    assert out["reason"] == "busy"
+
+
+# ─── Test alone ───────────────────────────────────────────────────────────
+
+
+async def test_test_this_house(house) -> None:
+    await _turn_on()
+    out = await ds.self_test()
+    ids = {c["id"]: c for c in out["checks"]}
+    assert out["ok"] and ids["helper"]["ok"] and ids["port"]["ok"]
+    assert ids["router"]["ok"] and "opened the port while this test ran" in ids["router"]["text"]
+    assert ids["lookups"]["text"] == "1 of 2 outside servers answered."
+    assert ids["outside"]["ok"] is None and "test with a friend" in ids["outside"]["text"]
+    assert out["addresses"]["router_external"] == PUBLIC     # on the screen, live
+    assert house.helper.ops() == ["hello", "probe-nat", "upnp-unmap"]
+    probe = dict(house.helper.calls[1][1])
+    assert probe["map"] is True and len(probe["stun"]) == 2
+    # what's kept for the page has no address
+    assert PUBLIC not in str(ds._public_probe())
+
+
+async def test_test_this_house_without_outside_servers_or_upnp(house) -> None:
+    await _turn_on()
+    await ds.save_settings({"no_outside_lookups": True, "upnp": False}, by="admin")
+    house.helper.script["probe-nat"] = dict(REPORT, router="off", mapping_ok=None, stun=[], mapped=None, nat="unknown")
+    out = await ds.self_test()
+    probe = dict(house.helper.calls[1][1])
+    assert probe["stun"] == [] and probe["map"] is False and probe["router"] is False
+    ids = {c["id"]: c for c in out["checks"]}
+    assert ids["lookups"]["text"] == "Asking outside servers is off."
+    assert "guess" in ids["network"]["text"]
+    assert "upnp-unmap" not in house.helper.ops()            # nothing was mapped
+
+
+async def test_test_this_house_says_why_when_it_cant(house) -> None:
+    out = await ds.self_test()
+    assert out["ok"] is False and out["checks"][0]["text"] == "Fast transfer is off in this house."
+    await _turn_on()
+    ds._STATE["helper"] = None
+    out = await ds.self_test()
+    assert out["checks"][0]["text"] == "The fast-transfer part of Domovoi isn't running."

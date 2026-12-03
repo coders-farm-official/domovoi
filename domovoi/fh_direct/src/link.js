@@ -1,0 +1,342 @@
+'use strict'
+// One UDP port per house, the direct link between two friend houses, and
+// the hole punch that opens it.
+//
+// The Endpoint owns the port (default 6372/udp): one UDX socket per address
+// family. Everything it sends goes through `send()`, which refuses any
+// destination that isn't allowed right now (TRANSPORT.md 1.5): a STUN
+// server during a lookup, a friend's candidate during a live attempt, or
+// the source of a probe whose MAC proved it is that friend. Anything else
+// is refused and logged as a bug (without the address).
+//
+// An Attempt runs one step (dial, dial back, or punch) and, when a pair of
+// addresses works in both directions, opens a UDX stream on it with
+// secret-stream on top. The remote key must be exactly the one the friend
+// sent over Tor for this attempt, and the first message each side sends is
+// HMAC(token_a || token_b, I/R || handshakeHash); anything else closes it.
+
+const crypto = require('node:crypto')
+const dns = require('node:dns').promises
+const { EventEmitter } = require('node:events')
+
+const UDX = require('udx-native')
+const SecretStream = require('@hyperswarm/secret-stream')
+
+const probe = require('./probe')
+const stun = require('./stun')
+const nat = require('./nat')
+
+const PROBE_EVERY_MS = 50
+const PROBE_WINDOW_MS = 10000
+const MAX_PROBES = 4000
+const MAX_PAIRS = 16
+const CHOOSE_AFTER_MS = 250
+const STREAM_DEADLINE_MS = 10000
+const KEEPALIVE_MS = 15000
+const IDLE_MS = 120000
+const STUN_TIMEOUT_MS = 2500
+const KIND_PRIORITY = ['lan', 'ipv6', 'upnp', 'forward', 'stun', 'cached', 'guess', 'reflexive']
+const DIAL_KINDS = new Set(['lan', 'ipv6', 'upnp', 'forward', 'cached'])
+
+class LinkError extends Error {
+  constructor (code, message) {
+    super(message || code)
+    this.code = code
+  }
+}
+
+function addrKey (host, port) {
+  return `${host}|${port}`
+}
+
+class Endpoint extends EventEmitter {
+  constructor ({ port, log = () => {}, loopbackOk = false, udx = new UDX() } = {}) {
+    super()
+    this.port = port
+    this.log = log
+    this.loopbackOk = loopbackOk
+    this.udx = udx
+    this.sockets = {}
+    this.attempts = new Map() // attempt id hex -> Attempt
+    this.stunWaits = new Map() // txid hex -> { resolve, host, port }
+    this.allowed = new Map() // addrKey -> count of holders
+    this.refused = 0
+  }
+
+  bind ({ ipv6 = false, host4 = '0.0.0.0', host6 = '::' } = {}) {
+    const s4 = this.udx.createSocket()
+    s4.bind(this.port, host4)
+    if (!this.port) this.port = s4.address().port
+    s4.on('message', (buf, rinfo) => this._onMessage(4, buf, rinfo))
+    this.sockets[4] = s4
+    if (ipv6) {
+      try {
+        const s6 = this.udx.createSocket({ ipv6Only: true })
+        s6.bind(this.port, host6)
+        s6.on('message', (buf, rinfo) => this._onMessage(6, buf, rinfo))
+        this.sockets[6] = s6
+      } catch (err) {
+        this.log('the IPv6 side of the port could not be opened')
+      }
+    }
+    return this.port
+  }
+
+  async close () {
+    for (const a of this.attempts.values()) a.cancel('cancelled')
+    await Promise.all(Object.values(this.sockets).map(s => s.close()))
+    this.sockets = {}
+  }
+
+  allow (host, port) {
+    const k = addrKey(host, port)
+    this.allowed.set(k, (this.allowed.get(k) || 0) + 1)
+    return () => {
+      const n = (this.allowed.get(k) || 1) - 1
+      if (n > 0) this.allowed.set(k, n)
+      else this.allowed.delete(k)
+    }
+  }
+
+  send (family, buf, port, host) {
+    const s = this.sockets[family]
+    if (!s) return false
+    if (!this.allowed.has(addrKey(host, port))) {
+      this.refused++
+      this.log('BUG: a send to an address that is not allowed right now was refused')
+      return false
+    }
+    s.trySend(buf, port, host)
+    return true
+  }
+
+  _onMessage (family, buf, rinfo) {
+    if (probe.looksLikeProbe(buf)) {
+      const a = this.attempts.get(buf.subarray(6, 22).toString('hex'))
+      if (a) a._onProbe(family, buf, rinfo)
+      return // no live attempt: no answer at all
+    }
+    if (stun.looksLikeStun(buf)) {
+      const w = this.stunWaits.get(buf.subarray(8, 20).toString('hex'))
+      if (w && w.host === rinfo.host && w.port === rinfo.port) w.resolve(buf)
+    }
+    // anything else: ignored, no answer (the port looks closed)
+  }
+
+  // One STUN lookup to `server` ({ name, port }): its answer, or null.
+  async lookup (server, { resolve = dns.lookup } = {}) {
+    let host
+    try {
+      host = (await resolve(server.name, { family: 4 })).address
+    } catch {
+      return null
+    }
+    if (!nat.usable(host, { loopbackOk: this.loopbackOk })) return null
+    const { txid, packet } = stun.request()
+    const key = txid.toString('hex')
+    const release = this.allow(host, server.port)
+    try {
+      for (let i = 0; i < 2; i++) {
+        const got = new Promise(resolve => {
+          this.stunWaits.set(key, { resolve, host, port: server.port })
+          setTimeout(() => resolve(null), STUN_TIMEOUT_MS)
+        })
+        this.send(4, packet, server.port, host)
+        const buf = await got
+        if (buf) {
+          const parsed = stun.parseResponse(buf, txid)
+          if (parsed) return parsed
+        }
+      }
+      return null
+    } finally {
+      this.stunWaits.delete(key)
+      release()
+    }
+  }
+
+  attempt (opts) {
+    const a = new Attempt(this, opts)
+    this.attempts.set(opts.attemptId.toString('hex'), a)
+    return a
+  }
+
+  _done (attempt) {
+    const k = attempt.attemptId.toString('hex')
+    if (this.attempts.get(k) === attempt) this.attempts.delete(k)
+  }
+}
+
+function streamIds (attemptId) {
+  let i = attemptId.readUInt32BE(0) || 1
+  let r = attemptId.readUInt32BE(4) || 2
+  if (i === r) r = (r + 1) >>> 0 || 2
+  return { i, r }
+}
+
+class Attempt {
+  // keyPair: this side's fresh key pair for this attempt (secret-stream's).
+  // localToken / remoteToken: each side's 32-byte half.
+  // remote: the friend's candidates [{ family, kind, port, address }].
+  constructor (endpoint, { attemptId, initiator, keyPair, localToken, remoteToken, remoteKey, remote }) {
+    this.ep = endpoint
+    this.attemptId = attemptId
+    this.initiator = initiator
+    this.keyPair = keyPair
+    this.remoteKey = remoteKey
+    this.key = initiator ? probe.tokenKey(localToken, remoteToken) : probe.tokenKey(remoteToken, localToken)
+    this.remote = (remote || []).slice(0, MAX_PAIRS)
+    this.sent = 0
+    this.releases = []
+    this.reflexive = new Set()
+    this.closed = false
+    this.stream = null
+  }
+
+  _kindOf (host, port) {
+    const c = this.remote.find(x => x.address === host && x.port === port)
+    return c ? c.kind : 'reflexive'
+  }
+
+  _sendProbe (family, direction, seq, port, host) {
+    if (this.sent >= MAX_PROBES) return false
+    this.sent++
+    return this.ep.send(family, probe.encode(this.key, direction, this.attemptId, seq), port, host)
+  }
+
+  // One step: 'dial' (the initiator dials the responder's reachable
+  // addresses), 'dial_back' (the other way round), or 'punch' (both).
+  // Resolves { ok: true, pair } or { ok: false, reason }.
+  run (step, delayMs = 0) {
+    if (this.closed) return Promise.resolve({ ok: false, reason: 'cancelled' })
+    const active = step === 'punch' || (step === 'dial') === this.initiator
+    const targets = this.remote.filter(c => this.ep.sockets[c.family] &&
+      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) &&
+      (step === 'punch' || DIAL_KINDS.has(c.kind)))
+    for (const t of targets) this.releases.push(this.ep.allow(t.address, t.port))
+    this.confirmed = new Map()
+    this._choose = null
+    this.passive = !active
+    return new Promise(resolve => {
+      this._finish = (res) => {
+        if (this._settled) return
+        this._settled = true
+        clearInterval(this._tick)
+        clearTimeout(this._deadline)
+        clearTimeout(this._choose)
+        this._finish = null
+        resolve(res)
+      }
+      this._settled = false
+      let seq = 0
+      const start = () => {
+        if (active && targets.length) {
+          const fire = () => {
+            seq++
+            for (const t of targets) this._sendProbe(t.family, probe.DIR.PROBE, seq, t.port, t.address)
+          }
+          fire()
+          this._tick = setInterval(fire, PROBE_EVERY_MS)
+        }
+        this._deadline = setTimeout(() => this._finish && this._finish({ ok: false, reason: 'no_packets' }), PROBE_WINDOW_MS)
+      }
+      if (!targets.length && active) return this._finish({ ok: false, reason: 'no_packets' })
+      setTimeout(start, Math.max(0, Math.min(delayMs, 10000)))
+    })
+  }
+
+  _onProbe (family, buf, rinfo) {
+    if (this.closed || !this._finish) return
+    const p = probe.verify(this.key, buf)
+    if (!p) return // wrong MAC: no answer at all
+    const k = addrKey(rinfo.host, rinfo.port)
+    if (!this.reflexive.has(k)) {
+      // The MAC proves it is the friend of this attempt: its observed
+      // address may be answered (same size as the probe: no amplification).
+      this.reflexive.add(k)
+      this.releases.push(this.ep.allow(rinfo.host, rinfo.port))
+    }
+    if (p.direction === probe.DIR.PROBE) {
+      this._sendProbe(family, probe.DIR.ANSWER, p.seq, rinfo.port, rinfo.host)
+      if (this.initiator && this.passive) this._confirm(family, rinfo)
+    } else if (p.direction === probe.DIR.ANSWER) {
+      if (this.initiator) this._confirm(family, rinfo)
+    } else if (p.direction === probe.DIR.SELECT && !this.initiator) {
+      this._finish({ ok: true, pair: { family, host: rinfo.host, port: rinfo.port, kind: this._kindOf(rinfo.host, rinfo.port) } })
+    }
+  }
+
+  _confirm (family, rinfo) {
+    const k = addrKey(rinfo.host, rinfo.port)
+    if (this.confirmed.has(k)) return
+    this.confirmed.set(k, { family, host: rinfo.host, port: rinfo.port, kind: this._kindOf(rinfo.host, rinfo.port) })
+    if (this._choose) return
+    this._choose = setTimeout(() => {
+      const pairs = [...this.confirmed.values()]
+      pairs.sort((a, b) => KIND_PRIORITY.indexOf(a.kind) - KIND_PRIORITY.indexOf(b.kind))
+      const pair = pairs[0]
+      for (let i = 0; i < 3; i++) {
+        setTimeout(() => this._sendProbe(pair.family, probe.DIR.SELECT, i, pair.port, pair.host), i * 50)
+      }
+      this._finish({ ok: true, pair })
+    }, CHOOSE_AFTER_MS)
+  }
+
+  // The encrypted stream on the chosen pair. Resolves the secret-stream
+  // once both sides proved this attempt; rejects with a LinkError.
+  connect (pair) {
+    const { i, r } = streamIds(this.attemptId)
+    const raw = this.ep.udx.createStream(this.initiator ? i : r)
+    raw.connect(this.ep.sockets[pair.family], this.initiator ? r : i, pair.port, pair.host)
+    const s = new SecretStream(this.initiator, raw, { keyPair: this.keyPair, keepAlive: KEEPALIVE_MS })
+    s.setTimeout(IDLE_MS)
+    this.stream = s
+    this.raw = raw
+    return new Promise((resolve, reject) => {
+      let authed = false
+      const fail = (code) => {
+        clearTimeout(t)
+        if (!authed) s.destroy()
+        reject(new LinkError(code))
+      }
+      const t = setTimeout(() => fail('no_packets'), STREAM_DEADLINE_MS)
+      s.on('error', () => fail('no_packets'))
+      s.on('close', () => { if (!authed) fail('no_packets') })
+      s.once('handshake', () => {
+        if (!s.remotePublicKey || s.remotePublicKey.length !== 32 ||
+            !crypto.timingSafeEqual(Buffer.from(s.remotePublicKey), this.remoteKey)) {
+          return fail('wrong_key')
+        }
+        s.write(probe.streamAuth(this.key, this.initiator, Buffer.from(s.handshakeHash)))
+      })
+      s.once('data', (first) => {
+        const want = probe.streamAuth(this.key, !this.initiator, Buffer.from(s.handshakeHash))
+        if (first.length !== 32 || !crypto.timingSafeEqual(Buffer.from(first), want)) return fail('wrong_key')
+        authed = true
+        clearTimeout(t)
+        s.pause() // the caller attaches its reader, then resumes
+        resolve(s)
+      })
+    })
+  }
+
+  rttMs () {
+    return this.raw ? this.raw.rtt : null
+  }
+
+  cancel () {
+    if (this.closed) return
+    this.closed = true
+    if (this._finish) this._finish({ ok: false, reason: 'cancelled' })
+    this.close()
+  }
+
+  close () {
+    this.closed = true
+    for (const r of this.releases.splice(0)) r()
+    if (this.stream) this.stream.destroy()
+    this.ep._done(this)
+  }
+}
+
+module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, KIND_PRIORITY }

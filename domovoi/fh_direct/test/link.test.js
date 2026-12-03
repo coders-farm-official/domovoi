@@ -1,0 +1,188 @@
+'use strict'
+// Two helpers on this machine's loopback, real UDP sockets (udx-native's
+// prebuilt addon): the punch, the direct dial, the dial back, the
+// encrypted stream with the key and token checks, the Test's transfer,
+// and silence for anyone without the attempt's tokens.
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const crypto = require('node:crypto')
+const dgram = require('node:dgram')
+
+const { Helper } = require('../src/main')
+const probe = require('../src/probe')
+
+const noRouter = { detect: async () => ({ router: 'none', external: null }), map: async () => ({ ok: false }), unmap: async () => ({ ok: true }) }
+
+function helper () {
+  const out = []
+  const h = new Helper({
+    port: 0,
+    write: o => out.push(o),
+    log: () => {},
+    router: noRouter,
+    loopbackOk: true,
+    localAddresses: () => ({ lan: [], ipv6: [] })
+  })
+  h.start()
+  h.out = out
+  h.call = async (o) => {
+    out.length = 0
+    await h.handle(JSON.stringify(o))
+    return out.find(x => x.id === o.id)
+  }
+  return h
+}
+
+async function prepared (a, b, attempt) {
+  const pa = await a.call({ id: 1, op: 'prepare', attempt })
+  const pb = await b.call({ id: 1, op: 'prepare', attempt })
+  return { pa, pb }
+}
+
+function orders (attempt, pa, pb, a, b, step, { aKind = 'stun', bKind = 'stun', badKey = false } = {}) {
+  const cand = (h, kind) => [{ family: 4, kind, port: h.port, address: '127.0.0.1' }]
+  return [
+    { id: 2, op: 'attempt', attempt, initiator: true, remote_key: badKey ? 'ab'.repeat(32) : pb.public_key, remote_token: pb.token, remote: cand(b, bKind), step, delay_ms: 0 },
+    { id: 2, op: 'attempt', attempt, initiator: false, remote_key: pa.public_key, remote_token: pa.token, remote: cand(a, aKind), step, delay_ms: 0 }
+  ]
+}
+
+async function run (step, opts = {}) {
+  const a = helper()
+  const b = helper()
+  const attempt = crypto.randomBytes(16).toString('hex')
+  const { pa, pb } = await prepared(a, b, attempt)
+  const [oa, ob] = orders(attempt, pa, pb, a, b, step, opts)
+  const [ra, rb] = await Promise.all([a.call(oa), b.call(ob)])
+  return { a, b, attempt, ra, rb }
+}
+
+async function close (...hs) {
+  for (const h of hs) await h.shutdown()
+}
+
+test('punch: both sides connect, then the Test moves 4 MB each way', { timeout: 60000 }, async () => {
+  const { a, b, attempt, ra, rb } = await run('punch')
+  try {
+    assert.equal(ra.ok, true, JSON.stringify(ra))
+    assert.equal(rb.ok, true, JSON.stringify(rb))
+    assert.equal(ra.remote_kind, 'stun')
+    const bytes = 4 * 1024 * 1024
+    const [ta, tb] = await Promise.all([
+      a.call({ id: 3, op: 'test-transfer', attempt, bytes }),
+      b.call({ id: 3, op: 'test-transfer', attempt, bytes })
+    ])
+    assert.equal(ta.ev, 'tested', JSON.stringify(ta))
+    assert.equal(tb.ev, 'tested', JSON.stringify(tb))
+    assert.equal(ta.received, bytes)
+    assert.ok(ta.wire_out > bytes) // random payload: stored, plus framing
+  } finally {
+    await close(a, b)
+  }
+})
+
+test('direct dial: only the dialler probes; the dialled side needs a mapping candidate', { timeout: 30000 }, async () => {
+  const ok = await run('dial', { bKind: 'upnp' })
+  try {
+    assert.equal(ok.ra.ok, true, JSON.stringify(ok.ra))
+    assert.equal(ok.ra.remote_kind, 'upnp')
+  } finally {
+    await close(ok.a, ok.b)
+  }
+  // only a STUN candidate on the dialled side: nothing to dial
+  const none = await run('dial', { bKind: 'stun' })
+  try {
+    assert.equal(none.ra.ok, false)
+    assert.equal(none.ra.reason, 'no_packets')
+  } finally {
+    await close(none.a, none.b)
+  }
+})
+
+test('dial back: the responder dials the initiator', { timeout: 30000 }, async () => {
+  const { a, b, ra, rb } = await run('dial_back', { aKind: 'forward' })
+  try {
+    assert.equal(ra.ok, true, JSON.stringify(ra))
+    assert.equal(rb.ok, true, JSON.stringify(rb))
+  } finally {
+    await close(a, b)
+  }
+})
+
+test('a key other than the one sent over Tor is refused', { timeout: 30000 }, async () => {
+  const { a, b, ra } = await run('punch', { badKey: true })
+  try {
+    assert.equal(ra.ok, false)
+    assert.equal(ra.reason, 'wrong_key')
+  } finally {
+    await close(a, b)
+  }
+})
+
+test('the port answers nothing without the attempt tokens', { timeout: 30000 }, async () => {
+  const a = helper()
+  const b = helper()
+  const attempt = crypto.randomBytes(16).toString('hex')
+  const { pa, pb } = await prepared(a, b, attempt)
+  const sock = dgram.createSocket('udp4')
+  await new Promise(resolve => sock.bind(0, '127.0.0.1', resolve))
+  const heard = []
+  sock.on('message', m => heard.push(m))
+  try {
+    const [oa] = orders(attempt, pa, pb, a, b, 'dial', { bKind: 'upnp' })
+    // b is passive in a dial: a stranger's probes, right attempt id, wrong key
+    const pending = b.call({ ...orders(attempt, pa, pb, a, b, 'dial', { bKind: 'upnp' })[1] })
+    const wrong = probe.encode(Buffer.alloc(64, 9), 0, Buffer.from(attempt, 'hex'), 1)
+    for (let i = 0; i < 5; i++) sock.send(wrong, b.port, '127.0.0.1')
+    sock.send(Buffer.from('hello'), b.port, '127.0.0.1')
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(heard.length, 0)
+    await a.call(oa) // the real friend still gets in
+    const rb = await pending
+    assert.equal(rb.ok, true, JSON.stringify(rb))
+  } finally {
+    sock.close()
+    await close(a, b)
+  }
+})
+
+test('an attempt nobody prepared is refused', async () => {
+  const a = helper()
+  try {
+    const r = await a.call({ id: 9, op: 'attempt', attempt: '11'.repeat(16), initiator: true, remote_key: 'ab'.repeat(32), remote_token: 'cd'.repeat(32), remote: [], step: 'punch' })
+    assert.equal(r.ev, 'failed')
+    assert.equal(r.reason, 'cancelled')
+  } finally {
+    await close(a)
+  }
+})
+
+test('a destination that is not allowed is refused and counted', async () => {
+  const a = helper()
+  try {
+    assert.equal(a.ep.send(4, Buffer.from('x'), 9, '127.0.0.1'), false)
+    assert.equal(a.ep.refused, 1)
+  } finally {
+    await close(a)
+  }
+})
+
+test('a STUN lookup goes only to the server asked, and reads its answer', { timeout: 15000 }, async () => {
+  const stun = require('../src/stun')
+  const a = helper()
+  const server = dgram.createSocket('udp4')
+  await new Promise(resolve => server.bind(0, '127.0.0.1', resolve))
+  server.on('message', (m, r) => {
+    server.send(stun.response(m.subarray(8, 20), '203.0.113.7', 41000), r.port, r.address)
+  })
+  try {
+    const got = await a.ep.lookup({ name: 'stun.example.org', port: server.address().port },
+      { resolve: async () => ({ address: '127.0.0.1' }) })
+    assert.deepEqual(got, { family: 4, address: '203.0.113.7', port: 41000 })
+    assert.equal(a.ep.allowed.size, 0) // the allowance ended with the lookup
+  } finally {
+    server.close()
+    await close(a)
+  }
+})

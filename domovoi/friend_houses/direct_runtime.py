@@ -1,0 +1,223 @@
+"""Run the fast-transfer helper in a container of its own.
+
+Faster direct connections between friend houses (``TRANSPORT.md``) carry
+photos and files straight between two houses over UDP. The program that
+owns that UDP port, ``fh-direct`` (``domovoi/fh_direct/``, JavaScript), reads
+bytes from the internet, so it runs in a box built for that one job:
+
+* the image is ``domovoi/Dockerfile.fh-direct``, built by the core from a
+  context it makes itself (:func:`context_tar`): the Dockerfile, the
+  helper's sources, its lockfile, and ``node_modules.tar``, the helper's
+  dependencies as the release vendored them (CI builds it from the
+  lockfile; the house never runs npm). On the same digest-pinned Debian
+  base as the Tor and listener images, with Node.js, ``upnpc`` and
+  ``natpmpc`` from Debian. The container guard trusts exactly the image
+  ID the core built (:func:`domovoi.container_guard.engine.note_direct_image`);
+* the container needs **host networking**: UPnP discovery is multicast on
+  the LAN, and a Docker bridge adds a NAT that rewrites the port the hole
+  punch and port forwards rely on. That is its biggest exposure, so
+  everything else is shut: a non-root user, a read-only root, every
+  capability dropped, no new privileges, Docker's default seccomp, caps on
+  memory (no swap), processes and CPU, no logs kept by Docker, and only
+  two folders from the host: the outbox staging folder (read-only) and the
+  inbox staging folder;
+* core starts it with ``docker run -i --rm`` and talks to it over stdin and
+  stdout, one JSON object per line (``domovoi/fh_direct/src/control.js``);
+  when core goes away, stdin closes, the helper removes its router mapping
+  and stops.
+
+No vendored dependencies (a source checkout, a developer's box): the
+helper isn't installed, :func:`installed` says so, and the page says fast
+transfer isn't available rather than offering a control that can't work.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import tarfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from domovoi.friend_houses.tor_runtime import DockerFailed, RecordUnreadable, _docker, _parse_created
+
+log = logging.getLogger(__name__)
+
+CONTAINER = "domovoi-fh-direct"
+IMAGE_TAG = "domovoi-fh-direct:latest"
+_PACKAGE_ROOT = Path(__file__).resolve().parent.parent  # .../domovoi
+DOCKERFILE = _PACKAGE_ROOT / "Dockerfile.fh-direct"
+HELPER_ROOT = _PACKAGE_ROOT / "fh_direct"
+#: The vendored dependencies (made by CI and the release from the lockfile).
+VENDOR_TAR = HELPER_ROOT / "node_modules.tar"
+BUILD_LABEL = "org.domovoi.build-sha256"
+MAX_AGE_DAYS = 30
+BUILD_TIMEOUT_SEC = 900.0
+
+SOURCES = (
+    "package.json",
+    "package-lock.json",
+    "src/control.js",
+    "src/link.js",
+    "src/main.js",
+    "src/nat.js",
+    "src/probe.js",
+    "src/stun.js",
+    "src/transfer.js",
+    "src/upnp.js",
+)
+
+OUTBOX_MOUNT = "/var/lib/fh-direct/out"
+INBOX_MOUNT = "/var/lib/fh-direct/in"
+MEMORY = "256m"
+
+
+class NotInstalled(DockerFailed):
+    """The helper's dependencies aren't on this server (a source checkout)."""
+
+
+def installed() -> bool:
+    return VENDOR_TAR.is_file() and DOCKERFILE.is_file()
+
+
+def context_tar() -> bytes:
+    """The build context: the Dockerfile, ``app/<SOURCES>`` and
+    ``node_modules.tar``. Byte-for-byte the same for the same files."""
+    if not installed():
+        raise NotInstalled("the fast-transfer helper isn't installed on this server")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        def add(name: str, data: bytes) -> None:
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), 0, 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            tar.addfile(info, io.BytesIO(data))
+
+        add("Dockerfile", DOCKERFILE.read_bytes())
+        for rel in SOURCES:
+            add(f"app/{rel}", (HELPER_ROOT / rel).read_bytes())
+        add("node_modules.tar", VENDOR_TAR.read_bytes())
+    return buf.getvalue()
+
+
+def build_sha(context: bytes | None = None) -> str:
+    return hashlib.sha256(context_tar() if context is None else context).hexdigest()
+
+
+@dataclass(frozen=True)
+class ImageInfo:
+    image_id: str
+    build_sha: str | None
+    created: datetime | None
+
+    def stale(self, *, want: str, now: datetime | None = None) -> str | None:
+        if self.build_sha != want:
+            return "the helper's code changed"
+        if self.created is None:
+            return "its age is unknown"
+        age = (now or datetime.now(timezone.utc)) - self.created
+        if age.days >= MAX_AGE_DAYS:
+            return f"it is {age.days} days old"
+        return None
+
+
+async def image_info() -> ImageInfo | None:
+    rc, out, _ = await _docker(
+        "image", "inspect", "-f",
+        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}",
+        IMAGE_TAG, timeout=15.0,
+    )
+    if rc != 0 or "|" not in out:
+        return None
+    image_id, sha, created = (out.strip().split("|") + ["", ""])[:3]
+    return ImageInfo(image_id, sha or None, _parse_created(created))
+
+
+def build_args(sha: str) -> list[str]:
+    return ["build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={sha}", "-"]
+
+
+async def _note(image_id: str) -> None:
+    try:
+        from domovoi.container_guard.engine import note_direct_image
+
+        await note_direct_image(image_id)
+    except Exception as e:  # noqa: BLE001 — the guard is told best-effort
+        log.warning("the fast-transfer helper image wasn't recorded for the container guard: %s", e)
+
+
+async def _recorded() -> str | None:
+    try:
+        from domovoi.container_guard.engine import direct_image_record
+
+        return await direct_image_record()
+    except Exception as e:  # noqa: BLE001 — told apart from "no record"
+        raise RecordUnreadable(str(e) or type(e).__name__) from e
+
+
+async def ensure_image() -> str:
+    """The image ID to run, building or rebuilding it when needed. Reused
+    only when it is the image this house built (as the listener's)."""
+    context = context_tar()
+    want = build_sha(context)
+    info = await image_info()
+    reason = "it isn't built yet" if info is None else info.stale(want=want)
+    if reason is None:
+        assert info is not None
+        try:
+            recorded = await _recorded()
+        except RecordUnreadable:
+            raise DockerFailed("the record of the fast-transfer helper image can't be read, so nothing "
+                               "was started; it is tried again later") from None
+        if recorded == info.image_id:
+            return info.image_id
+        if recorded is None:
+            await _note(info.image_id)
+            return info.image_id
+        reason = "the image under its tag isn't the one this house built"
+    log.info("building the fast-transfer helper image: %s", reason)
+    rc, _, err = await _docker(*build_args(want), timeout=BUILD_TIMEOUT_SEC, stdin=context)
+    if rc != 0:
+        last = err.strip().splitlines()[-1:] if err.strip() else []
+        raise DockerFailed("building the fast-transfer helper failed" + (": " + last[0][:200] if last else ""))
+    built = await image_info()
+    if built is None:
+        raise DockerFailed("the fast-transfer helper was built but can't be found")
+    await _note(built.image_id)
+    return built.image_id
+
+
+def run_args(*, image_id: str, outbox: Path, inbox: Path, uid: int, gid: int, port: int) -> list[str]:
+    """The ``docker run`` arguments, helper arguments included. A pure
+    function so tests pin every one of them."""
+    if not 1024 <= int(port) <= 65535:
+        raise ValueError("port")
+    return [
+        "run", "-i", "--rm", "--name", CONTAINER,
+        "--network", "host",
+        "--user", f"{uid}:{gid}",
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--memory", MEMORY, "--memory-swap", MEMORY, "--pids-limit", "64", "--cpus", "1",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m",
+        "--log-driver", "none",
+        "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-direct",
+        "-v", f"{outbox}:{OUTBOX_MOUNT}:ro",
+        "-v", f"{inbox}:{INBOX_MOUNT}",
+        image_id,
+        "--port", str(int(port)),
+    ]
+
+
+async def remove() -> None:
+    rc, _, err = await _docker("rm", "-f", CONTAINER, timeout=40.0)
+    if rc != 0 and "No such container" not in err:
+        raise DockerFailed("removing the old fast-transfer helper failed: " + err.strip()[:200])
+
+
+async def prepare() -> str:
+    image_id = await ensure_image()
+    await remove()
+    return image_id

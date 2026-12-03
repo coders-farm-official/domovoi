@@ -109,6 +109,7 @@ const SHELL_ASSETS = [
   // Settings → System → Backup & move.
   '/backup.jsx',
   '/friend_apps.jsx',
+  '/friend_direct.jsx',
   '/friend_houses.jsx',
   // Settings → Documents → Fonts, and the editors' font picker.
   '/fonts.jsx',

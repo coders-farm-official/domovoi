@@ -70,6 +70,7 @@ from domovoi.container_guard.expected import (
     mpd_expectations,
     tor_expectation,
     listener_expectation,
+    direct_expectation,
     decoder_expectations,
     plugin_expectations,
 )
@@ -82,6 +83,8 @@ MPD_BASELINE_KEY = "mpd_image_id"
 TOR_BASELINE_KEY = "friend_houses_tor_image_id"
 # ...and the image of its inbound listener (note_listener_image).
 LISTENER_BASELINE_KEY = "friend_houses_listener_image_id"
+# ...and the fast-transfer helper's (note_direct_image).
+DIRECT_BASELINE_KEY = "friend_houses_direct_image_id"
 # ...and each plugin's decode-only image (note_decoder_image), by slug.
 DECODER_BASELINE_PREFIX = "plugin_decoder_image_id:"
 # The baseline before the current one, kept when a rebuild Domovoi vouched
@@ -921,6 +924,7 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     async with guard.session_factory() as s:
         tor_baseline = await store.get_baseline(s, TOR_BASELINE_KEY)
         listener_baseline = await store.get_baseline(s, LISTENER_BASELINE_KEY)
+        direct_baseline = await store.get_baseline(s, DIRECT_BASELINE_KEY)
     exp.add([
         tor_expectation(
             running=fh_service.tor_wanted(),
@@ -929,6 +933,10 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
         ),
         listener_expectation(
             image_id=(listener_baseline or {}).get("value") or None,
+            hold=holds.held(fh_service.GUARD_HOLD),
+        ),
+        direct_expectation(
+            image_id=(direct_baseline or {}).get("value") or None,
             hold=holds.held(fh_service.GUARD_HOLD),
         ),
     ])
@@ -1094,6 +1102,22 @@ async def note_listener_image(image_id: str) -> None:
     guard = get_guard()
     async with guard.session_factory() as s:
         await store.set_baseline(s, LISTENER_BASELINE_KEY, image_id, "core-build")
+
+
+async def note_direct_image(image_id: str) -> None:
+    """Record the fast-transfer helper image the core just built
+    (domovoi/friend_houses/direct_runtime.py), like :func:`note_tor_image`."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        await store.set_baseline(s, DIRECT_BASELINE_KEY, image_id, "core-build")
+
+
+async def direct_image_record() -> str | None:
+    """The fast-transfer helper image ID on record (:func:`note_direct_image`)."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        b = await store.get_baseline(s, DIRECT_BASELINE_KEY)
+    return (b or {}).get("value") or None
 
 
 async def note_decoder_image(slug: str, image_id: str) -> None:

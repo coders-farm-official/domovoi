@@ -98,8 +98,9 @@ RESERVED_CONTAINER_NAMES = frozenset({
     "domovoi-postgres", "domovoi-flyway", "domovoi-flyway-test",
     "domovoi-searxng", "domovoi-letta",
     # Friend Houses' Tor daemon (domovoi/friend_houses/tor_runtime.py) and
-    # its inbound listener (domovoi/friend_houses/listener_runtime.py).
-    "domovoi-tor", "domovoi-fh-listener",
+    # its inbound listener (domovoi/friend_houses/listener_runtime.py), and
+    # the fast-transfer helper (domovoi/friend_houses/direct_runtime.py).
+    "domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct",
 })
 # A plugin's decode-only containers (domovoi/plugins_runtime/isolated.py):
 # the core builds the image and runs one container per friend, at most
@@ -180,7 +181,7 @@ class Expected:
 
     name: str
     owner: str                     # "core" or "plugin:<slug>"
-    role: str                      # postgres | flyway | searxng | letta | mpd | tor | fh-listener | plugin-decoder | plugin | compose
+    role: str                      # postgres | flyway | searxng | letta | mpd | tor | fh-listener | fh-direct | plugin-decoder | plugin | compose
     label: str                     # plain words: "the database", "the music player for kitchen"
     state: str                     # one of STATES
     required: bool = True
