@@ -65,6 +65,15 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "(Settings → Household → People), or ask an admin to make the change.",
         "people",
     ),
+    "device_key_missing": _e(
+        "This phone or browser didn't send its key",
+        "Every phone and browser gets a key from the house that proves which device it is. This "
+        "one asked about itself without it, so the house can't change whose it is. On a phone, "
+        "update the Domovoi app and try again. A browser loses its key when its site data is "
+        "cleared. Either way, an admin can confirm it (Settings → Household → People), or sign in "
+        "as admin on this phone.",
+        "people",
+    ),
     # ── "this is me" on a second device: claim approval (1.5.0) ─────────
     "claimed_elsewhere": _e(
         "Someone's other phone or browser already says it's them",
