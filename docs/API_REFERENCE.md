@@ -2700,7 +2700,7 @@ chimes unless an admin turned the chime off for that room.
 `/v1/dropin/{room_id}` to a kids' room is refused with `kids_room`, as are
 the voice "drop in on the …" (spoken: "The nursery is a kids' room. Only
 its parents or an admin can listen in, from the phone app.") and
-`POST /v1/admin/dropin/start` (`409 kids_room`).
+`POST /v1/admin/dropin/start` with a kids' room on either side (`409 kids_room`).
 
 #### Routes (web :6369)
 

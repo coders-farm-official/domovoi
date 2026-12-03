@@ -232,6 +232,11 @@ async def test_ordinary_dropin_into_a_kids_room_is_refused(db_session, monkeypat
         await core_main.admin_dropin_start(core_main._AdminDropInStartBody(
             initiator_room="kitchen", target_room="nursery"))
     assert e.value.status_code == 409 and e.value.detail == "kids_room"
+    # Nor with the kids' room as the "initiator": that opens its microphone too.
+    with pytest.raises(HTTPException) as e:
+        await core_main.admin_dropin_start(core_main._AdminDropInStartBody(
+            initiator_room="nursery", target_room="kitchen"))
+    assert e.value.status_code == 409 and e.value.detail == "kids_room"
 
     # A phone's /v1/dropin.
     async def admitted(ws):

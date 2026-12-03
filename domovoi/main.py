@@ -3758,10 +3758,14 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     if code == OK:
         # A kids' room (1.6.0) is reached only by a listen-in from a
         # parent's or an admin's phone (/v1/kids-listen), never a call.
+        # Either side: a call started from here opens BOTH rooms'
+        # microphones, and nobody in the "initiator" room asked for it.
         from domovoi import kids_room
 
-        if await kids_room.is_kids_room(body.target_room):
-            code = "kids_room"
+        for room in (body.target_room, body.initiator_room):
+            if await kids_room.is_kids_room(room):
+                code = "kids_room"
+                break
     if code != OK:
         status = {
             "same_room": 400,
