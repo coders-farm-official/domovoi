@@ -110,9 +110,9 @@ under `~/.domovoi/` on satellites).
 ### Useful commands
 
 ```powershell
-pytest                                   # full suite
-pytest -n 4                              # full suite on 4 workers (see "In parallel")
 pytest domovoi/tests/test_router.py      # one file
+pytest -n 2 $(python scripts/dev/affected_tests.py)  # what your change touches
+pytest -n 2                              # full suite on 2 workers (see "In parallel"); CI runs it on every push
 
 domovoi plugin new <slug>                # scaffold a plugin
 domovoi plugin dev <path>                # register a plugin dir in place
@@ -227,8 +227,12 @@ Facts about the suite you should know before touching it:
 ### In parallel: `pytest -n`
 
 ```powershell
-pytest -n 4                              # 4 worker processes (pytest-xdist, in the dev extra)
+pytest -n 2                              # 2 worker processes (pytest-xdist, in the dev extra)
 ```
+
+`-n 2` is the default for a laptop; `-n 4` is the most for one disk. More
+workers make the run a little faster and the machine much slower: the run
+says so at the start (see "Keep your machine responsive" below).
 
 * **One database per worker.** Under `-n`, the conftest gives every
   worker its own copy of the test database the run resolved (the "lane"):
@@ -287,6 +291,56 @@ pytest -n 4                              # 4 worker processes (pytest-xdist, in 
 * Remove the copies when you're done with a lane (they are cheap to remake):
   `python -m domovoi.tests.xdist_db --drop` (the lane `TEST_DATABASE_URL`
   names; `--list` to look first).
+
+### Keep your machine responsive
+
+The tests write a lot: every test empties the tables the one before it
+wrote, and on a durable Postgres each of those writes files and WAL. A few
+runs at once can max out a disk, and anything else on it (a house running
+on the same machine, your editor) stops answering. So:
+
+* **Run the tests on a database in RAM.** `scripts/dev/test-db.sh start`
+  (Linux, macOS, WSL) or `.\scripts\dev\test-db.ps1 start` (Windows)
+  starts a throwaway Postgres in Docker with its data on tmpfs (2 GB, the
+  container capped at 3 GB of memory) and durability off (`fsync`,
+  `synchronous_commit`, `full_page_writes`, minimal WAL), creates and
+  migrates `domovoi_test`, and prints the `TEST_DATABASE_URL` to use (port
+  6436; it never takes a house's port). `stop` removes it and its data.
+  Durability off is only safe because the data is thrown away: the
+  compose file's Postgres stays the one for running a dev house.
+* **`-n 2`.** See "In parallel" above.
+* **Run what your change touches.** `python scripts/dev/affected_tests.py`
+  lists the test files that name what you changed (since `origin/main`,
+  working tree included). Run those, and leave the full suite to CI. A
+  change to the shared test setup (`conftest.py`, `xdist_db.py`,
+  `machine_slot.py`) is CI's to check.
+* **One run at a time, at low priority.** Every pytest run takes this
+  machine's test slot first and waits, saying who holds it, while another
+  run has it (`domovoi/tests/machine_slot.py`). It's an OS file lock in a
+  per-user folder, so a run that crashes leaves nothing to clean up. Set
+  `DOMOVOI_TEST_SLOT=off` to run alongside anyway. Every pytest process
+  also lowers its own CPU and IO priority; `DOMOVOI_TEST_FULL_PRIORITY=1`
+  keeps normal priority. CI does neither.
+* **Leave the repo out of Windows Search.** The indexer reads every file a
+  checkout, a worktree or a test run creates. Exclude your clone and
+  worktree folders: Settings → Privacy & security → Searching Windows →
+  "Add an excluded folder" (or Indexing Options → Modify, and untick them).
+* **Antivirus.** Real-time scanning of build and test folders costs a lot
+  of disk time: every file written is scanned. Whether to exclude those
+  folders is your own security choice. Domovoi's scripts never change
+  your antivirus settings.
+* **Heavy builds go to CI.** The Android and iPhone apps, native code
+  (sherpa-onnx, the Tor library) and F-Droid-style builds take minutes of
+  sustained disk and CPU. Push your branch and run them on GitHub Actions
+  instead: `gh workflow run ci.yml --ref <your-branch>` (also
+  `sherpa-onnx-rebuild.yml`, `android-release-verify.yml`,
+  `linux-install.yml`), then `gh run watch`.
+* **Clean up worktrees.** Each git worktree is a full checkout (about
+  150 MB and 6,000 files here). When a branch is merged, remove its
+  worktree: `git worktree list`, then `git worktree remove <path>` (it
+  refuses a worktree with changes; look before you force it) and
+  `git worktree prune`. Reuse a few worktrees, switching branches inside
+  them, rather than making a new one for every branch.
 
 ### The bash harnesses
 

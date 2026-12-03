@@ -84,11 +84,12 @@ def _running(docker: str, name: str) -> bool:
 
 def _container(docker: str, port: int) -> str | None:
     """The Postgres container serving the test database: the one named by
-    DOMOVOI_TEST_PG_CONTAINER, the lane's domovoi-test-pg, or the running
-    container publishing the database's port (CI's service container)."""
-    for name in (os.environ.get("DOMOVOI_TEST_PG_CONTAINER", ""), "domovoi-test-pg"):
-        if _running(docker, name):
-            return name
+    DOMOVOI_TEST_PG_CONTAINER, else the running container publishing the
+    database's port (the lane's domovoi-test-pg, scripts/dev/test-db's RAM
+    database, CI's service container)."""
+    name = os.environ.get("DOMOVOI_TEST_PG_CONTAINER", "")
+    if _running(docker, name):
+        return name
     r = subprocess.run([docker, "ps", "--filter", f"publish={port}", "--format", "{{.Names}}"],
                        capture_output=True, text=True)
     names = [n for n in r.stdout.split() if n]
