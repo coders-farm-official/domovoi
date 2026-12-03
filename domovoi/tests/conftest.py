@@ -169,6 +169,8 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
+    # Whole-house backups made (V107).
+    "house_backups",
     # The guest Wi-Fi card and the screens that show it (V099).
     "guest_wifi",
     "guest_wifi_screens",

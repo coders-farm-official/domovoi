@@ -73,6 +73,7 @@ FIX = {
     "containers": "#settings/health/containers",
     "update": "#settings/about",
     "friend_houses": "#settings/friend-houses",
+    "backup": "#settings/backup",
 }
 FIX_LABEL = {
     "server": "about & updates",
@@ -82,6 +83,7 @@ FIX_LABEL = {
     "containers": "containers",
     "update": "about & updates",
     "friend_houses": "Friend Houses",
+    "backup": "backup & move",
 }
 
 

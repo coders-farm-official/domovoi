@@ -6689,7 +6689,7 @@ const SETTINGS_GROUPS = [
   { id: 'chat-and-ai', label: 'Chat & AI', icon: 'sparkles', sections: ['models', 'search', 'chat', 'photos-and-videos'] },
   { id: 'privacy', label: 'Privacy', icon: 'shield', sections: ['internet', 'keep-voice-history', 'command-recordings', 'listening-history'] },
   { id: 'documents', label: 'Documents', icon: 'file-text', sections: ['fonts'] },
-  { id: 'system', label: 'System', icon: 'server', sections: ['about', 'offline-kit', 'health', 'away-chat', 'app-layout', 'advanced', 'support-sessions'] },
+  { id: 'system', label: 'System', icon: 'server', sections: ['about', 'backup', 'offline-kit', 'health', 'away-chat', 'app-layout', 'advanced', 'support-sessions'] },
 ];
 
 const SETTINGS_SECTIONS = [
@@ -6794,6 +6794,11 @@ const SETTINGS_SECTIONS = [
   { id: 'about', label: 'About & updates',
     sub: 'What Domovoi is, its name on your network, the version it runs, and its updates.',
     words: 'about version update updates upgrade check pull restart channel stable main release manual licence licences license fingerprint network name local domovoi.local mdns hostname address bonjour' },
+  // backup.jsx registers it (1.6.0): the whole house to one file on a
+  // drive, and restoring one on a new PC (admin).
+  { id: 'backup', label: 'Backup & move', optional: true, aliases: ['backups', 'restore', 'move'],
+    sub: 'Save the whole house to one file on a drive you choose, or restore one on a new PC.',
+    words: 'backup backups back up restore move moving new pc computer migrate copy drive usb export archive password encrypt' },
   // offline_kit.jsx registers it (1.5.0): a USB stick for a house with
   // no internet (admin).
   { id: 'offline-kit', label: 'Offline kit', optional: true, aliases: ['kit'],

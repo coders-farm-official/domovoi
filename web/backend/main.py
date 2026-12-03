@@ -56,6 +56,7 @@ from web.backend.api import away as away_api
 from web.backend.api import offline_kit as offline_kit_api
 from web.backend.api import printers as printers_api
 from web.backend.api import guest_wifi as guest_wifi_api
+from web.backend.api import house_backup as house_backup_api
 from web.backend.api import files_security
 from web.backend.api import greetings as greetings_api
 from web.backend.api import images as images_api
@@ -568,6 +569,7 @@ app.include_router(fonts_api.router)
 # Printers, printing and scanning: proxies to the core's /v1/printers, /v1/print, /v1/scan.
 app.include_router(printers_api.router)
 app.include_router(guest_wifi_api.router)
+app.include_router(house_backup_api.router)
 app.include_router(offline_kit_api.router)
 # Friend Houses: proxies to the core's /v1/admin/friend-houses (security tier at both hops).
 app.include_router(friend_houses_api.router)
