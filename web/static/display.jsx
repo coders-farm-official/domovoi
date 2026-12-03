@@ -400,6 +400,47 @@ const useDpWifi = () => {
   return card;
 };
 
+/* The step this room is cooking (1.6.0, domovoi/recipes/cooking.py), in
+ * large text while someone cooks a saved recipe by voice ("let's cook
+ * banana bread", then "next"): GET /api/satellites/{room}/cooking, read
+ * every few seconds while the page is open (the core answers from memory).
+ * The words are a saved recipe's: shown as text, never markup. */
+const DP_COOK_POLL_MS = 3000;
+const DpCooking = ({ step }) => (
+  <div className="dp-cooking" style={{ position: 'fixed', inset: 0, zIndex: 5, background: 'var(--canvas)',
+                                       display: 'flex', flexDirection: 'column', justifyContent: 'center',
+                                       gap: 'min(3vh, 24px)', padding: 'min(6vh, 56px) min(6vw, 64px)',
+                                       boxSizing: 'border-box' }}>
+    <div style={{ fontSize: 'min(3vh, 24px)', color: 'var(--fg-muted)' }}>
+      {String(step.title || '')} · Step {Number(step.step) || 1} of {Number(step.of) || 1}
+      {step.section ? ` · ${String(step.section)}` : ''}
+    </div>
+    <div style={{ fontSize: 'min(6.5vh, 56px)', lineHeight: 1.25, fontWeight: 600, overflowWrap: 'anywhere' }}>
+      {String(step.text || '')}
+    </div>
+    <div style={{ fontSize: 'min(2.6vh, 20px)', color: 'var(--fg-muted)' }}>
+      Say "next", "repeat", "go back" or "stop cooking".
+    </div>
+  </div>
+);
+
+const useDpCooking = () => {
+  const [step, setStep] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    const read = async () => {
+      try {
+        const r = await apiGet(`/api/satellites/${encodeURIComponent(DP_ROOM)}/cooking`, { quiet: true });
+        if (alive) setStep(r && r.cooking && r.step ? r.step : null);
+      } catch { if (alive) setStep(null); }
+    };
+    read();
+    const t = setInterval(read, DP_COOK_POLL_MS);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return step;
+};
+
 const DisplayApp = () => {
   if (!DP_ROOM) {
     return (
@@ -430,6 +471,7 @@ const DisplayApp = () => {
   const lastTrackIdRef = React.useRef(null);
   const media = useDpMedia();
   const wifi = useDpWifi();
+  const cookingStep = useDpCooking();
 
   // Room metadata (label + configured idle mode) — refreshed on display
   // config changes; tolerant of the room being offline (defaults apply).
@@ -491,6 +533,7 @@ const DisplayApp = () => {
     <DpBurnInShifter>
       <DpReconnect show={!wsUp || !haveData}/>
       {media && <DpMedia media={media}/>}
+      {cookingStep && <DpCooking step={cookingStep}/>}
       {wifi && <DpWifi card={wifi}/>}
       {!active ? (
         <DpIdle mode={idleMode} lastTrackId={lastTrackIdRef.current} roomName={roomName}/>

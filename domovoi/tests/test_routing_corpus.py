@@ -103,9 +103,12 @@ GATED = {
     # routines never: a routine starts on its exact words only
     # (handlers/routines.py), so a model's guess never runs one.
     "routines",
+    # cooking never: a session starts on "let's cook <a saved recipe>" and
+    # its follow-ups ("next") never reach the model (handlers/cooking.py).
+    "cooking",
 }
 # Never offered to the routing model.
-NEVER_OFFERED = {"help", "help_desk", "friend_houses", "house_facts", "routines"}
+NEVER_OFFERED = {"help", "help_desk", "friend_houses", "house_facts", "routines", "cooking"}
 
 
 def _normalize(utterance: str) -> str:

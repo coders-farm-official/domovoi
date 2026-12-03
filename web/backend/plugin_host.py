@@ -93,6 +93,8 @@ CORE_NAV: dict[str, int] = {
     "lists": 42,
     # Routines (1.6.0), in Tools after Lists.
     "routines": 43,
+    # Recipes (1.6.0), in Tools after Lists (and Routines).
+    "recipes": 44,
     "files": 45,
     "plugins": 95,
     "settings": 100,

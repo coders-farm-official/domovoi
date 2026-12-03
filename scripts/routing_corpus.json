@@ -1889,6 +1889,13 @@
     {"utterance": "announce in office its working and online", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29 owner, away chat: the office only, never every room as the words 'in office ...'"},
     {"utterance": "broadcast to the kitchen dinner is ready", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29: the room said after the verb is where it goes"},
     {"utterance": "Great, announce dinner is ready.", "handler": "intercom", "path": "fast", "tags": ["action", "intercom"], "note": "2026-11-29: an approval word with its punctuation is filler"},
-    {"utterance": "cool down the room", "handler": null, "tags": ["intercom"], "note": "2026-11-29: no punctuation after 'cool': a word of the request, never filler"}
+    {"utterance": "cool down the room", "handler": null, "tags": ["intercom"], "note": "2026-11-29: no punctuation after 'cool': a word of the request, never filler"},
+    {"utterance": "let's cook banana bread", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: a saved recipe, read a step at a time"},
+    {"utterance": "Start cooking the chili.", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode"},
+    {"utterance": "help me cook lasagna", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode"},
+    {"utterance": "stop cooking", "handler": "cooking", "path": "fast", "tags": ["action", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: ends the room's session"},
+    {"utterance": "how much flour do i need for a cake", "handler": null, "tags": ["qa", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: 'how much X' is the session's only while a room cooks; otherwise a question"},
+    {"utterance": "what are the ingredients in a margarita", "handler": null, "tags": ["qa", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: not the session's ingredients question"},
+    {"utterance": "what's cooking", "handler": null, "tags": ["qa", "cooking"], "note": "2026-12-02: 1.6.0 cooking mode: no recipe named, no session started"}
   ]
 }

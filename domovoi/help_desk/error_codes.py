@@ -555,6 +555,67 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "A list holds up to 500 things. Clear the crossed-off ones, or delete some, then add again.",
         "lists",
     ),
+    # ── recipes (1.6.0, web/backend/api/recipes.py, domovoi/recipes/) ────
+    "no_recipe": _e(
+        "Domovoi couldn't find a recipe on that page",
+        "The page doesn't describe its recipe in the standard way recipe sites use, so there was "
+        "nothing to read. Domovoi never makes a recipe up: press Type one in and copy it in yourself.",
+        "recipes",
+    ),
+    "recipe_link_bad": _e(
+        "That isn't a link Domovoi can open",
+        "Paste the recipe page's whole address, starting with https://. Addresses with a name or "
+        "password in them aren't opened.",
+        "recipes",
+    ),
+    "recipe_link_not_public": _e(
+        "That address isn't a public web page",
+        "Domovoi only opens public web pages for recipes, never a device on your own network.",
+        "recipes",
+    ),
+    "recipe_page_unreachable": _e(
+        "The recipe page couldn't be reached",
+        "The site didn't answer, or the internet is down. Check the link in a browser and try again.",
+        "recipes",
+    ),
+    "recipe_page_error": _e(
+        "The recipe site answered with an error",
+        "The page may have moved or need a sign-in. Open it in a browser; if it works there, type "
+        "the recipe in instead.",
+        "recipes",
+    ),
+    "recipe_page_too_slow": _e(
+        "The recipe page took too long to read",
+        "Domovoi stops reading a page that takes too long. Try again, or type the recipe in.",
+        "recipes",
+    ),
+    "recipe_page_too_large": _e(
+        "The recipe page is too large",
+        "Domovoi reads pages up to 3 MB. Type the recipe in instead.",
+        "recipes",
+    ),
+    "recipe_invalid": _e(
+        "Something in the recipe can't be saved",
+        "The message says which part. Every recipe needs a name, and a link must start with http:// "
+        "or https://.",
+        "recipes",
+    ),
+    "recipe_too_long": _e(
+        "Part of the recipe is too long",
+        "A recipe holds up to 200 ingredients and 200 steps, each up to a few paragraphs. Shorten "
+        "the part the message names.",
+        "recipes",
+    ),
+    "recipe_empty": _e(
+        "The recipe has no ingredients or steps",
+        "Add at least one ingredient or step, one per line, then save.",
+        "recipes",
+    ),
+    "too_many_recipes": _e(
+        "That's as many recipes as Domovoi keeps",
+        "A household can keep up to 2,000 recipes. Delete some you no longer use, then add the new one.",
+        "recipes",
+    ),
     # ── chat from away: setting it up on a phone (1.5.0) ─────────────────
     "away_off": _e(
         "Chat from away is turned off",

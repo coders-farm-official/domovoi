@@ -34,7 +34,11 @@ the pairing token, gets any of it; ``ready.features`` then lists
      "guest_wifi": null | {                   # 1.6.0: the guest Wi-Fi card
          "ssid", "password", "security", "security_label",  # password null when open
          "qr_text": <the WIFI: text>, "qr": [<one string per row, "#" dark>],
-         "expires_in_ms": <int: hide it by then even with no new frame>}}
+         "expires_in_ms": <int: hide it by then even with no new frame>},
+     "cooking": null | {                      # 1.6.0: the step this room is cooking
+         "recipe_id": <int>, "title": <the recipe's name>,
+         "step": <int, from 1>, "of": <int: how many steps>,
+         "text": <the step's words>, "section": <string or null>}}
 
 * Sent once after ``ready``, then whenever it CHANGES: this room's music
   (its group host's, in a group: every member shows the same), its timers
@@ -65,6 +69,13 @@ the pairing token, gets any of it; ``ready.features`` then lists
   offer ("Should I print the guest Wi-Fi card, or show it on a screen?");
   null otherwise. Draw the QR from ``qr`` (no quiet zone: leave four
   modules of white around it). A client from before 1.6.0 ignores the key.
+* ``cooking`` (1.6.0, domovoi/recipes/cooking.py): while this room cooks a
+  saved recipe ("let's cook banana bread"), the step it is on, to show in
+  large text; null otherwise. It changes with "next", "go back" and the
+  rest, and goes when the cook says "stop cooking" (or after six idle
+  hours). The words are the recipe's (a household member saved it, maybe
+  from a web page): draw them as text, never markup. A client from before
+  1.6.0 ignores the key.
 * ``art``: a library song's cover on this server's open cover route
   (``GET /v1/music/cover/{track_id}``); null for anything else (a stream,
   a plugin's item): never guessed.
@@ -388,6 +399,9 @@ async def build_frame(room_id: str, *, mono_ms: Callable[[], int] = _mono_ms) ->
         rows = await timers(s, room_id)
         ring = await ringing(s, room_id)
     wifi = await guest_wifi.frame_part(room_id) if guest_wifi.shown_in_room(room_id) else None
+    from domovoi.recipes import cooking
+
+    cook = cooking.frame_part(room_id)
     return {
         "type": "room_display",
         "sent_at_ms": mono_ms(),
@@ -396,6 +410,7 @@ async def build_frame(room_id: str, *, mono_ms: Callable[[], int] = _mono_ms) ->
         "ringing": ring,
         "media": room_media.frame_media(room_id),
         "guest_wifi": wifi,
+        "cooking": cook,
     }
 
 
@@ -444,6 +459,8 @@ def differs_besides_media(old: dict[str, Any], new: dict[str, Any]) -> bool:
     if old.get("ringing") != new.get("ringing"):
         return True
     if _wifi_shape(old) != _wifi_shape(new):
+        return True
+    if old.get("cooking") != new.get("cooking"):
         return True
     if _np_shape(old.get("now_playing")) != _np_shape(new.get("now_playing")):
         return True

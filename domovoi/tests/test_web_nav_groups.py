@@ -144,7 +144,7 @@ SCENARIOS = {
     "r_shared_one_tool": _resolve([_STATIONS], {
         "groups": [{"id": "media", "label": "Media", "items": []},
                    {"id": "tools", "label": "Tools", "items": []}],
-        "top": ["lists", "routines"]}, shared=True),
+        "top": ["lists", "routines", "recipes"]}, shared=True),
     "r_rename_and_move": _resolve([_STATIONS], {
         "groups": [{"id": "media", "label": "Watch & listen", "items": ["files"]},
                    {"id": "tools", "label": "Tools", "items": []}],
@@ -269,7 +269,7 @@ def test_one_table_names_the_groups_and_the_manifest_allows_the_same_ids() -> No
     assert re.findall(r"id: '(\w+)'", block) == list(NAV_GROUPS) == ["media", "tools"]
     assert re.findall(r"label: '([^']+)'", block) == ["Media", "Tools"]
     assert "routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos', 'faces']" in block
-    assert "routes: ['news', 'calendar', 'lists', 'routines', 'files']" in block
+    assert "routes: ['news', 'calendar', 'lists', 'routines', 'recipes', 'files']" in block
     # Media starts open, so Music is one click from a cold load.
     assert re.search(r"id: 'media'[^}]*open: true", block)
     # The labels live nowhere else in the shell.
@@ -283,7 +283,7 @@ def test_one_table_names_the_groups_and_the_manifest_allows_the_same_ids() -> No
 MEDIA = {"group": "media", "label": "Media", "open": True,
          "items": ["music", "podcasts", "audiobooks", "videos", "photos"]}
 TOOLS = {"group": "tools", "label": "Tools", "open": False,
-         "items": ["news", "calendar", "lists", "routines", "files"]}
+         "items": ["news", "calendar", "lists", "routines", "recipes", "files"]}
 
 
 def test_the_defaults(driven) -> None:
@@ -314,14 +314,14 @@ def test_a_shared_screen_keeps_calendar_and_lists_in_tools(driven) -> None:
     # News and Files are hidden there, Chat too: Tools is Calendar,
     # Lists (the kitchen tablet's shopping list) and Routines (its Run now).
     media = {**MEDIA, "items": MEDIA["items"] + ["stations"]}
-    tools = {**TOOLS, "items": ["calendar", "lists", "routines"]}
+    tools = {**TOOLS, "items": ["calendar", "lists", "routines", "recipes"]}
     assert driven["r_shared"] == [media, tools, "plugins"]
 
 
 def test_a_shared_screen_leaves_one_tool_which_is_a_plain_row(driven) -> None:
     # Lists and Routines lifted to the top level: Tools is Calendar alone, a plain row.
     media = {**MEDIA, "items": MEDIA["items"] + ["stations"]}
-    assert driven["r_shared_one_tool"] == [media, "calendar", "lists", "routines", "plugins"]
+    assert driven["r_shared_one_tool"] == [media, "calendar", "lists", "routines", "recipes", "plugins"]
 
 
 def test_an_override_renames_a_group_and_moves_a_page_into_it(driven) -> None:
@@ -330,7 +330,7 @@ def test_an_override_renames_a_group_and_moves_a_page_into_it(driven) -> None:
                    {"group": "media", "label": "Watch & listen", "open": True,
                     "items": ["files", "music", "podcasts", "audiobooks", "videos", "photos", "stations"]},
                    {"group": "tools", "label": "Tools", "open": False,
-                    "items": ["news", "calendar", "lists", "routines"]},
+                    "items": ["news", "calendar", "lists", "routines", "recipes"]},
                    "plugins"]
 
 
@@ -341,12 +341,12 @@ def test_an_override_makes_a_group_ignores_unknown_routes_and_lifts_one_to_the_t
                     "items": ["music", "podcasts", "audiobooks", "photos"]},
                    {"group": "kids", "label": "Kids", "open": False, "items": ["videos", "stations"]},
                    {"group": "tools", "label": "Tools", "open": False,
-                    "items": ["news", "lists", "routines", "files"]},
+                    "items": ["news", "lists", "routines", "recipes", "files"]},
                    "calendar", "plugins"]
 
 
 def test_a_group_the_override_leaves_out_is_gone_and_its_pages_go_top_level(driven) -> None:
-    assert driven["r_dropped_group"] == ["chat", MEDIA, "news", "calendar", "lists", "routines", "files",
+    assert driven["r_dropped_group"] == ["chat", MEDIA, "news", "calendar", "lists", "routines", "recipes", "files",
                                          "plugins"]
 
 
@@ -370,12 +370,12 @@ def test_the_sidebar_order_and_where_each_page_sits(driven) -> None:
     o = driven["s_cold_music"]
     order = [r["route"] for r in o["rows"]]
     assert order == ["home", "chat", "music", "podcasts", "audiobooks", "videos", "photos", "stations",
-                     "news", "calendar", "lists", "routines", "files", "plugins"]
+                     "news", "calendar", "lists", "routines", "recipes", "files", "plugins"]
     rows = _rows(o)
     assert {r for r, v in rows.items() if v["group"] == "media"} == {
         "music", "podcasts", "audiobooks", "videos", "photos", "stations"}
     assert {r for r, v in rows.items() if v["group"] == "tools"} == {
-        "news", "calendar", "lists", "routines", "files"}
+        "news", "calendar", "lists", "routines", "recipes", "files"}
     assert rows["chat"]["group"] is None and rows["plugins"]["group"] is None
     # People is in Settings now: no row.
     assert "people" not in rows
@@ -464,7 +464,7 @@ def test_the_grid_has_the_same_groups(driven) -> None:
     blocks = driven["grid"]
     assert blocks == [
         {"head": "media", "tiles": ["#podcasts", "#audiobooks", "#photos", "#stations"]},
-        {"head": "tools", "tiles": ["#news", "#calendar", "#lists", "#routines", "#files"]},
+        {"head": "tools", "tiles": ["#news", "#calendar", "#lists", "#routines", "#recipes", "#files"]},
         {"head": None, "tiles": ["#plugins", "#settings", "#manual"]},
     ]
 

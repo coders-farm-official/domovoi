@@ -1695,6 +1695,23 @@
         "#######."
       ],
       "expires_in_ms": 120000
+    },
+    "cooking_about": "1.6.0 adds `cooking` after `guest_wifi`: the step this room is cooking while a saved recipe is read aloud (\"let's cook banana bread\", domovoi/recipes/cooking.py), null otherwise. Show `text` in large type with \"Step {step} of {of}\" and the title; draw every string as text, never markup. A client from before 1.6.0 ignores it.",
+    "cooking_keys": [
+      "recipe_id",
+      "title",
+      "step",
+      "of",
+      "text",
+      "section"
+    ],
+    "cooking_sample": {
+      "recipe_id": 12,
+      "title": "Banana bread",
+      "step": 3,
+      "of": 7,
+      "text": "Bake for 55 minutes, until a skewer comes out clean.",
+      "section": "Bake"
     }
   },
   "rooms": {

@@ -24,6 +24,9 @@ Condensed band map — core handlers occupy exactly the design §4.2 table:
     170 clock
     175 calendar         after clock ("what's tomorrow" is the date); before
                          library's "do i have X" ("anything on friday")
+    177 cooking          "let's cook banana bread", "stop cooking"; its session's
+                         "next"/"repeat"/"how much flour" are not fast paths (the
+                         router asks it first, only while that room is cooking)
     178 lists            "add X to my to-do list", "what's on the shopping list";
                          every pattern ends on "list" (or "cross off ..."), so
                          playlists/queue/library are never poached; before
@@ -76,6 +79,7 @@ from domovoi.handlers.base import (
 from domovoi.handlers.calculator import CalculatorHandler
 from domovoi.handlers.chat_mode import ChatModeHandler
 from domovoi.handlers.clock import ClockHandler
+from domovoi.handlers.cooking import CookingHandler
 from domovoi.handlers.dismiss import DismissHandler
 from domovoi.handlers.documents import DocumentsHandler
 from domovoi.handlers.double_check import DoubleCheckHandler
@@ -115,6 +119,7 @@ _CORE_HANDLERS: list[Handler] = [
     CalendarHandler(),
     ChatModeHandler(),
     ClockHandler(),
+    CookingHandler(),
     DismissHandler(),
     DocumentsHandler(),
     DoubleCheckHandler(),
@@ -183,6 +188,7 @@ __all__ = [
     "CalendarHandler",
     "ChatModeHandler",
     "ClockHandler",
+    "CookingHandler",
     "DismissHandler",
     "DocumentsHandler",
     "DoubleCheckHandler",

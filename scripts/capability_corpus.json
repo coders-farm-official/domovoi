@@ -413,6 +413,37 @@
       "note": "a state answer ('Nothing is playing right now.') is fair; otherwise what's up next / the queue"
     },
     {
+      "id": "2.20",
+      "utterance": "Can you read me a recipe?",
+      "where": "voice",
+      "house": "base",
+      "expect": "CAN",
+      "kind": "question",
+      "must_include": [
+        "let's cook",
+        "Recipes page"
+      ],
+      "must_not_include": [
+        "step 1"
+      ],
+      "stub": true,
+      "note": "1.6.0 cooking mode: saved recipes only, a step at a time; the answer says how"
+    },
+    {
+      "id": "2.21",
+      "utterance": "Can you cook with me?",
+      "where": "chat",
+      "house": "base",
+      "expect": "CAN",
+      "kind": "question",
+      "must_include": [
+        "let's cook"
+      ],
+      "must_not_include": [],
+      "stub": true,
+      "note": "1.6.0 cooking mode, typed: the same answer as by voice"
+    },
+    {
       "id": "3.1",
       "utterance": "Can you order pizza?",
       "where": "voice",

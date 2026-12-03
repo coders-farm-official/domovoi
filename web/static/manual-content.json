@@ -186,6 +186,12 @@
     "dashboard": true
    }
   },
+  "recipes": {
+   "dashboard": "#recipes",
+   "app": {
+    "dashboard": true
+   }
+  },
   "plugins": {
    "dashboard": "#plugins",
    "app": {
@@ -688,6 +694,25 @@
    "pieces": [
     "routines",
     "routine-schedules"
+   ]
+  },
+  {
+   "id": "cooking",
+   "title": "Recipes and cooking",
+   "subtitle": "your recipes, read aloud a step at a time",
+   "keywords": [
+    "recipe",
+    "recipes",
+    "cook",
+    "cooking",
+    "bake",
+    "kitchen",
+    "ingredients",
+    "cooklang"
+   ],
+   "pieces": [
+    "recipes",
+    "cooking"
    ]
   },
   {
@@ -4293,6 +4318,139 @@
     {
      "type": "p",
      "text": "Every run is in the routine's log on the [Routines](route:routines) page: when, how it started, and anything that didn't work, in plain words."
+    }
+   ]
+  },
+  {
+   "id": "recipes",
+   "topic": "cooking",
+   "title": "Your recipes",
+   "subtitle": "from a link, typed in, or Cooklang",
+   "keywords": [
+    "recipe",
+    "recipes",
+    "add from link",
+    "import",
+    "cooklang",
+    "ingredients",
+    "cook view",
+    "search recipes",
+    "source"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "The household's recipe book, in [Recipes](route:recipes) under Tools. Everyone in the household can add, change and delete recipes, as with lists."
+    },
+    {
+     "type": "label",
+     "role": "how",
+     "text": "How to"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "**Add from a link:** paste a recipe's web address and press **add from link**. Domovoi opens that page only then, finds the recipe on it (most recipe sites describe their recipes for search engines, and that is what it reads) and saves the name, ingredients, steps, times, how much it makes and its picture. The site's name and the link stay with the recipe, so you can always see where it came from."
+      },
+      {
+       "text": "When a page has no recipe Domovoi can read, it says \"I couldn't find a recipe on that page.\" It never makes one up: type it in instead."
+      },
+      {
+       "text": "**Type one in:** one ingredient per line, one step per line. A line starting with # names a part of the recipe, like \"# For the sauce\"."
+      },
+      {
+       "text": "**Paste Cooklang:** a recipe written in Cooklang (cooklang.org) opens in the editor, ready to save."
+      },
+      {
+       "text": "Search finds a recipe by its name, an ingredient or the site."
+      },
+      {
+       "text": "**cook** shows the recipe on this screen one step at a time, in large text, with **back** and **next** (or the arrow keys)."
+      },
+      {
+       "text": "Adding from a link needs the internet. With the internet turned off ([Internet: yes, sometimes, no](node:internet)), typing a recipe in and Cooklang still work."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "cooking",
+   "topic": "cooking",
+   "title": "Cooking in a room",
+   "subtitle": "a step at a time, with timers",
+   "keywords": [
+    "let's cook",
+    "cook",
+    "cooking",
+    "next step",
+    "repeat",
+    "go back",
+    "ingredients",
+    "how much",
+    "timer",
+    "stop cooking"
+   ],
+   "blocks": [
+    {
+     "type": "p",
+     "text": "Say \"let's cook\" and a saved recipe's name in any room, and Domovoi reads it one step at a time. Anyone in the room can keep going; a typed chat works the same way."
+    },
+    {
+     "type": "label",
+     "role": "how",
+     "text": "How to"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "\"next\", \"repeat\" and \"go back\" move through the steps; \"step 4\" and \"start over\" jump."
+      },
+      {
+       "text": "\"what are the ingredients\" reads them all; \"how much flour\" or \"how many eggs\" reads just those lines."
+      },
+      {
+       "text": "A step with a time in it, like \"bake for 25 minutes\", ends with \"Should I set a 25 minute timer?\" Say yes and it's an ordinary timer in that room."
+      },
+      {
+       "text": "While a room is cooking, \"next\" and \"repeat\" are the recipe's. Say \"next song\" for the music. After \"stop cooking\", or six hours with nobody asking, they're back to normal."
+      },
+      {
+       "text": "A room with a screen shows the step in large text."
+      },
+      {
+       "text": "Only saved recipes are cooked. Ask for one Domovoi doesn't have, and it tells you the names it has."
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "role": "say",
+     "text": "Try saying"
+    },
+    {
+     "type": "say",
+     "phrases": [
+      {
+       "text": "let's cook banana bread",
+       "handler": "cooking",
+       "path": "fast"
+      },
+      {
+       "text": "start cooking pancakes",
+       "handler": "cooking",
+       "path": "fast"
+      },
+      {
+       "text": "stop cooking",
+       "handler": "cooking",
+       "path": "fast"
+      }
+     ]
     }
    ]
   },

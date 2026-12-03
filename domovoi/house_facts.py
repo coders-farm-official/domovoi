@@ -808,6 +808,9 @@ MEMORY_YES = ("Yes. Say \"remember that …\" and I'll keep it for you; "
 FORGET_YES = ("Yes. Say \"forget that …\" and I'll drop it; "
               "\"what do you remember about me?\" lists what I keep.")
 
+COOKING_YES = ("Yes. Save a recipe on the Recipes page under Tools, from a link or typed in, then say "
+               "\"let's cook\" and its name. I'll read it one step at a time.")
+
 CAPABILITIES: tuple[Capability, ...] = (
     # A generic object (G1): the question, never the command. First, so
     # the old rows below ("announce things") don't take them.
@@ -864,6 +867,13 @@ CAPABILITIES: tuple[Capability, ...] = (
                "what's on my calendar today"),
     Capability("news", r"(?:check|read|get) the news|tell me the news|do (?:the )?news", "news",
                "news", "what's the news"),
+    # Cooking mode (1.6.0): saved recipes only, read a step at a time.
+    # "help me cook" itself is the cooking handler's command (it names the
+    # saved recipes), so it never reaches this row.
+    Capability("cooking",
+               r"cook(?: with (?:me|us))?|bake(?: with (?:me|us))?|(?:read|follow) (?:me |us )?(?:a |the |my )?recipes?"
+               r"(?: step by step| with me)?|walk (?:me|us) through (?:a |the )?recipes?|do recipes",
+               "yes", text=COOKING_YES),
     Capability("web", r"search the (?:web|internet)|look (?:things|stuff) up(?: online| on the (?:web|internet))?"
                r"|browse the (?:web|internet)", "internet"),
     # Chat-only abilities (a picture or video attached in chat).

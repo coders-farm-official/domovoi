@@ -458,7 +458,7 @@ def driven(tmp_path_factory) -> dict:
 def test_the_household_order_sets_the_top_level(driven):
     # (Photos since 1.5.0; Faces only while faces are on, which they aren't here)
     media = {"group": "media", "label": "Media", "items": ["music", "podcasts", "audiobooks", "videos", "photos", "stations"]}
-    tools = {"group": "tools", "label": "Tools", "items": ["news", "calendar", "lists", "routines", "files"]}
+    tools = {"group": "tools", "label": "Tools", "items": ["news", "calendar", "lists", "routines", "recipes", "files"]}
     # Kids is empty, so not drawn; the rest in the household's order.
     assert driven["r_order"] == ["plugins", tools, "chat", media]
 
@@ -466,9 +466,9 @@ def test_the_household_order_sets_the_top_level(driven):
 def test_raw_mode_keeps_empty_and_one_page_groups_for_the_editor(driven):
     out = driven["r_order_raw"]
     assert out[0] == {"group": "kids", "label": "Kids", "items": []}
-    # Lists (2026-11-11) and Routines (1.6.0), which the saved layout never
+    # Lists (2026-11-11), Routines and Recipes (1.6.0), which the saved layout never
     # mentions, join their default group after the listed page.
-    assert out[1] == {"group": "tools", "label": "Tools", "items": ["files", "lists", "routines"]}
+    assert out[1] == {"group": "tools", "label": "Tools", "items": ["files", "lists", "routines", "recipes"]}
     # What the order doesn't name follows in nav order.
     assert [e if isinstance(e, str) else e["group"] for e in out[2:]] == ["chat", "media", "news", "calendar", "plugins"]
 
@@ -482,8 +482,8 @@ def test_the_edit_operations(driven):
     assert groups["media"]["items"] == ["podcasts", "music", "audiobooks", "videos", "photos", "faces", "chat"]
     assert groups["kids"] == {"id": "kids", "label": "Kids", "items": ["files"]}
     # Tools' pages went to the top level where Tools was; the unknown move did nothing.
-    assert end["order"] == ["group:media", "news", "calendar", "lists", "routines", "group:kids", "plugins"]
-    assert set(end["top"]) == {"news", "calendar", "lists", "routines", "plugins"}
+    assert end["order"] == ["group:media", "news", "calendar", "lists", "routines", "recipes", "group:kids", "plugins"]
+    assert set(end["top"]) == {"news", "calendar", "lists", "routines", "recipes", "plugins"}
     assert o["id"] == "kids-teens" and o["id2"] == "kids-teens-2" and o["id3"] == "group-123"
 
 
@@ -507,7 +507,7 @@ def test_the_moves_produce_the_expected_layout(driven):
     assert body["version"] == 1
     groups = {g["id"]: g for g in body["groups"]}
     assert groups["media"]["items"] == ["music", "audiobooks", "podcasts", "videos", "photos", "faces", "stations", "chat"]
-    assert groups["tools"] == {"id": "tools", "label": "Office", "items": ["calendar", "lists", "routines"]}
+    assert groups["tools"] == {"id": "tools", "label": "Office", "items": ["calendar", "lists", "routines", "recipes"]}
     assert groups["new-group"] == {"id": "new-group", "label": "Kids", "items": ["files"]}
     assert body["top"] == ["plugins", "news"]
     assert body["order"] == ["group:media", "plugins", "group:tools", "news", "group:new-group"]
@@ -538,7 +538,7 @@ def test_the_sidebar_draws_the_saved_layout(driven):
     assert o["rows"] == [["news", None], ["podcasts", "kids"], ["files", "kids"], ["chat", None],
                          ["videos", "media"], ["music", "media"], ["audiobooks", "media"],
                          ["photos", "media"], ["stations", "media"], ["calendar", None], ["lists", None],
-                         ["routines", None], ["plugins", None]]
+                         ["routines", None], ["recipes", None], ["plugins", None]]
     assert o["heads"] == ["Kids", "Watch"]
 
 
@@ -548,7 +548,7 @@ def test_shared_screen_hiding_still_applies_on_top(driven):
     # the layout doesn't mention and whose Tools group it dropped, is a
     # top-level row in nav order.
     assert driven["sidebar_saved_shared"] == [
-        "calendar", "music", "podcasts", "audiobooks", "videos", "photos", "lists", "routines", "plugins"]
+        "calendar", "music", "podcasts", "audiobooks", "videos", "photos", "lists", "routines", "recipes", "plugins"]
 
 
 def test_homes_grid_uses_the_saved_layout(driven):
@@ -561,6 +561,6 @@ def test_a_page_added_after_the_menu_was_saved_still_shows(driven):
     pages it lists; one that dropped Tools gets it as a top-level row in nav
     order. It is never lost."""
     tools = next(e for e in driven["r_order"] if isinstance(e, dict) and e["group"] == "tools")
-    assert tools["items"][-3:] == ["lists", "routines", "files"]
+    assert tools["items"][-4:] == ["lists", "routines", "recipes", "files"]
     assert ["lists", None] in driven["sidebar_saved"]["rows"]
     assert "lists" in driven["sidebar_saved_shared"]

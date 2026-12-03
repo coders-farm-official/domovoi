@@ -66,6 +66,8 @@ ROUTES: dict[str, dict] = {
     "files": {"dashboard": "#files", "app": {"screen": "Files"}},
     # Routines (1.6.0): a dashboard page; the apps open it in the browser.
     "routines": {"dashboard": "#routines", "app": {"dashboard": True}},
+    # Recipes (1.6.0): a dashboard page; the apps open it in the browser.
+    "recipes": {"dashboard": "#recipes", "app": {"dashboard": True}},
     "plugins": {"dashboard": "#plugins", "app": {"dashboard": True}},
     # Settings' sections (web settings.jsx SETTINGS_SECTIONS, the app's
     # SettingsSection in SettingsScreen.kt): the app shows each one; the ones
@@ -131,6 +133,8 @@ TOPICS: list[dict] = [
      "keywords": ["files", "photos", "documents", "calendar", "print", "scan", "lists", "to-do", "shopping", "news"]},
     {"id": "routines", "title": "Routines", "subtitle": "several things at once",
      "keywords": ["routine", "routines", "goodnight", "good morning", "schedule", "automation", "scene"]},
+    {"id": "cooking", "title": "Recipes and cooking", "subtitle": "your recipes, read aloud a step at a time",
+     "keywords": ["recipe", "recipes", "cook", "cooking", "bake", "kitchen", "ingredients", "cooklang"]},
     {"id": "your-phone", "title": "Your phone", "subtitle": "the Domovoi app",
      "keywords": ["android", "app", "phone", "tablet", "mobile"]},
     {"id": "rooms-and-devices", "title": "Rooms and devices", "subtitle": "the speakers that listen",
@@ -193,6 +197,9 @@ PIECES: dict[str, tuple] = {
     # Routines
     "What a routine is": ("routines", "several things, one phrase", ["routine", "routines", "goodnight", "good morning", "run", "steps", "run now", "the room I'm in"], {}),
     "Schedules and conditions": ("routine-schedules", "at set times, only if", ["schedule", "every day", "weekdays", "time of day", "day of the month", "only if", "condition", "missed", "daylight saving"], {}),
+    # Recipes and cooking (1.6.0)
+    "Your recipes": ("recipes", "from a link, typed in, or Cooklang", ["recipe", "recipes", "add from link", "import", "cooklang", "ingredients", "cook view", "search recipes", "source"], {}),
+    "Cooking in a room": ("cooking", "a step at a time, with timers", ["let's cook", "cook", "cooking", "next step", "repeat", "go back", "ingredients", "how much", "timer", "stop cooking"], {}),
     # Your phone
     "Get the app and connect": ("connect", "from your own server", ["install", "apk", "connect", "pair", "household token", "server", "qr"], {}),
     "Music on the phone": ("phone-music", "here or in a room, saved offline", ["offline", "download", "save to device", "player", "your device", "add folder"], {}),
@@ -376,6 +383,9 @@ PHRASES: dict[str, tuple] = {
     "clear the shopping list": ("lists", "fast", {}),
     "what lists do I have": ("lists", "fast", {}),
     "start the goodnight routine": ("routines", "fast", {}),
+    "let's cook banana bread": ("cooking", "fast", {}),
+    "start cooking pancakes": ("cooking", "fast", {}),
+    "stop cooking": ("cooking", "fast", {}),
     "my name is Sarah": ("voice_profile", "fast", {}),
     "who am I": ("voice_profile", "fast", {}),
     "forget me": ("voice_profile", "fast", {}),

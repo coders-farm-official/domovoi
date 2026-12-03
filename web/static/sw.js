@@ -93,6 +93,7 @@ const SHELL_ASSETS = [
   '/satellites.jsx',
   '/calendar.jsx',
   '/lists.jsx',
+  '/recipes.jsx',
   '/plugins.jsx',
   '/settings.jsx',
   // Settings → Household → Home location.

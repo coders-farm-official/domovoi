@@ -1737,6 +1737,64 @@ when, how it started, and anything that didn't work, in plain words.
 
 ---
 
+## Recipes and cooking
+
+### Your recipes
+
+The household's recipe book, in [Recipes](#recipes) under Tools. Everyone
+in the household can add, change and delete recipes, as with lists.
+
+**How to**
+
+- **Add from a link:** paste a recipe's web address and press **add from
+  link**. Domovoi opens that page only then, finds the recipe on it (most
+  recipe sites describe their recipes for search engines, and that is
+  what it reads) and saves the name, ingredients, steps, times, how much it
+  makes and its picture. The site's name and the link stay with the
+  recipe, so you can always see where it came from.
+- When a page has no recipe Domovoi can read, it says "I couldn't find a
+  recipe on that page." It never makes one up: type it in instead.
+- **Type one in:** one ingredient per line, one step per line. A line
+  starting with # names a part of the recipe, like "# For the sauce".
+- **Paste Cooklang:** a recipe written in
+  Cooklang (cooklang.org) opens in the editor, ready to save.
+- Search finds a recipe by its name, an ingredient or the site.
+- **cook** shows the recipe on this screen one step at a time, in large
+  text, with **back** and **next** (or the arrow keys).
+- Adding from a link needs the internet. With the internet turned off
+  ([Internet: yes, sometimes, no](#node:internet)), typing a recipe in
+  and Cooklang still work.
+
+### Cooking in a room
+
+Say "let's cook" and a saved recipe's name in any room, and Domovoi reads
+it one step at a time. Anyone in the room can keep going; a typed chat
+works the same way.
+
+**How to**
+
+- "next", "repeat" and "go back" move through the steps; "step 4" and
+  "start over" jump.
+- "what are the ingredients" reads them all; "how much flour" or "how
+  many eggs" reads just those lines.
+- A step with a time in it, like "bake for 25 minutes", ends with "Should
+  I set a 25 minute timer?" Say yes and it's an ordinary timer in that
+  room.
+- While a room is cooking, "next" and "repeat" are the recipe's. Say "next
+  song" for the music. After "stop cooking", or six hours with nobody
+  asking, they're back to normal.
+- A room with a screen shows the step in large text.
+- Only saved recipes are cooked. Ask for one Domovoi doesn't have, and it
+  tells you the names it has.
+
+**Try saying**
+
+- "let's cook banana bread"
+- "start cooking pancakes"
+- "stop cooking"
+
+---
+
 ## Your phone
 
 ### Get the app and connect
