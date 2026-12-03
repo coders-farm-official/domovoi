@@ -104,6 +104,31 @@ def test_the_who_cat_is_small_plain_and_named() -> None:
             assert all(sel.strip().startswith(".who-cat #") for sel in line.split("{")[0].split(",")), line
 
 
+@pytest.mark.asyncio
+async def test_the_sweeper_waits_before_its_first_sweep_and_stops_cleanly(monkeypatch) -> None:
+    """A test's app that stopped mid-sweep left the sweep's transaction
+    open, holding claim_requests' locks, and the next test's TRUNCATE hit
+    its lock timeout (main CI, 2026-12-03). The first sweep now waits, and
+    stopping waits for the task to end."""
+    import asyncio
+
+    calls: list[object] = []
+
+    async def fake_sweep(broadcaster=None) -> int:
+        calls.append(broadcaster)
+        return 0
+
+    monkeypatch.setattr(cr, "sweep_once", fake_sweep)
+    monkeypatch.setattr(cr, "_sweeper", None)
+    assert cr.SWEEP_FIRST_DELAY_SEC >= 30
+    cr.start_sweeper("b")
+    task = cr._sweeper
+    await asyncio.sleep(0.05)
+    assert calls == []                      # nothing at startup
+    await cr.stop_sweeper()
+    assert task.done() and cr._sweeper is None
+
+
 def test_person_names_are_cleaned() -> None:
     assert cr.clean_person_name("  Sam   Lee ") == "Sam Lee"
     for bad in ("", "   ", "a\x00b", "x" * 61):

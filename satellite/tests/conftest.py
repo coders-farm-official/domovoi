@@ -122,6 +122,19 @@ def pytest_collection_finish(session):
 
 # ─── no real config, and no real home ─────────────────────────────────────
 
+#: Every tmp home this fixture has handed out, in this process. A module
+#: first imported INSIDE a test body computes its paths under that test's
+#: home and keeps them after it (monkeypatch never saw them), so the next
+#: test must move those too: provisioning_mode, first imported by
+#: test_config_survival, left APPROVED_MARKER_PATH under that test's home
+#: and test_mic_approval_gate saw it (CI, 2026-12-03).
+_EARLIER_HOMES: list[Path] = []
+
+#: Where each install directory lives under a test's tmp home.
+_STAND_INS = (".domovoi", "etc-domovoi", "var-lib-domovoi", "etc-systemd-system",
+              "usr-local-lib-systemd-system", "usr-local-lib-domovoi")
+
+
 def _relocate(value: Path, home: Path) -> Path | None:
     """``value`` moved under ``home``, or None if it was never ours to
     move.
@@ -143,6 +156,15 @@ def _relocate(value: Path, home: Path) -> Path | None:
         except ValueError:
             continue
         return stand_in / rel if rel.parts else stand_in
+    for earlier in _EARLIER_HOMES:
+        if earlier == home:
+            continue
+        for part in _STAND_INS:
+            try:
+                rel = value.relative_to(earlier / part)
+            except ValueError:
+                continue
+            return home / part / rel if rel.parts else home / part
     return None
 
 
@@ -181,6 +203,7 @@ def satellite_paths_in_tmp(tmp_path, monkeypatch):
     from satellite import setup_report
 
     monkeypatch.setattr(setup_report, "BOOT_DIRS", (home / "boot",))
+    _EARLIER_HOMES.append(home)
     return home
 
 
