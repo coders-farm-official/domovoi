@@ -887,6 +887,7 @@ async def _route_phone_turn(
     voice: dict[str, Any] | None = None,
     hooks: Any = None,
     shared_screen: bool = False,
+    guest: bool = False,
 ) -> tuple[Response | None, dict[str, str] | None]:
     """Route one phone turn, voice or typed, through the router satellites
     use, in this phone's session for this thread. ``voice``: the Context
@@ -913,6 +914,7 @@ async def _route_phone_turn(
         skip_handlers=tuple(skip_handlers),
         no_player=no_player,
         shared_screen=shared_screen,
+        guest=guest,
         **(voice or {}),
     )
     intent = Intent(transcript=request, room_id=room, session_id=session_id)
@@ -1279,6 +1281,7 @@ async def run_phone_text_turn(
     user_message_id: int | None = None,
     plays_here: bool = False,
     caller_addr: str | None = None,
+    guest: bool = False,
 ) -> dict[str, Any]:
     """Answer one TYPED turn as the chat mic answers a spoken one, without
     speech-to-text or text-to-speech: the same router, phone session per
@@ -1331,7 +1334,7 @@ async def run_phone_text_turn(
                     app, room=room, thread_id=thread_id, said_text=said_text, player=player or {},
                     device_id=viewer.device_id, person_id=await _device_person(viewer),
                     user_message_id=user_message_id, plays_here=plays_here, caller_addr=caller_addr,
-                    shared_screen=viewer.shared_screen,
+                    shared_screen=viewer.shared_screen, guest=guest,
                 )
     finally:
         _BUSY.discard(room)
@@ -1359,6 +1362,7 @@ async def _answer_text(
     plays_here: bool,
     shared_screen: bool = False,
     caller_addr: str | None = None,
+    guest: bool = False,
 ) -> dict[str, Any]:
     from domovoi.router import plan_route
 
@@ -1371,6 +1375,7 @@ async def _answer_text(
         app, room=room, thread_id=thread_id, request=said_text, player=player,
         person_id=person_id, trigger="typed", stages=stages, fast_paths_only=True,
         skip_handlers=skip, no_player=not plays_here, shared_screen=shared_screen,
+        guest=guest,
     )
     session_id = str(response.session_id) if response is not None and response.session_id else None
     shaped = _typed_reply(response, plays_here) if response is not None else ("", [], {})

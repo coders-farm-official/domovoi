@@ -263,6 +263,11 @@ class Context(BaseModel):
     # off_answers.turn_on_line), never whether anything may be done. Every
     # admin action keeps its own endpoint gate.
     proven_admin: bool = False
+    # A typed turn from a GUEST (``admin_auth.request_is_guest`` on the
+    # chat's hop: no household credential at all). Routines refuse it
+    # (handlers/routines.py: the household runs routines). False for every
+    # voice turn (house_facts.voice_turn_is_guest) and everywhere else.
+    guest: bool = False
     # Set on the copy of a turn's context that routes the rest of a reply to
     # a parked question (Response.then_route; router._answer_choice): what
     # was actually said, and the question's own reply ("Thanks, Alex.").

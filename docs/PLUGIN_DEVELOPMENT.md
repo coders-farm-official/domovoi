@@ -645,14 +645,14 @@ order = 50
 * `[[web.pages]]` — sidebar entries. `route` is lowercase letters, digits,
   `_` and `-` (it becomes `#<route>`), and may not be one a core page owns
   (`home`, `chat`, `music`, `podcasts`, `audiobooks`, `videos`, `news`,
-  `people`, `satellites`, `calendar`, `lists`, `files`, `plugins`,
+  `people`, `satellites`, `calendar`, `lists`, `routines`, `files`, `plugins`,
   `settings`, `manual`, `containers`): the load refuses it. `page` names a key in that
   registry; `nav_order` slots among core pages (core publishes its own
   orders; default 50); `badge` polls an endpoint and renders `payload[key]`
   as a count.
 * `nav_group` — optional: the sidebar group the page sits in. The
   dashboard's sidebar is Home · Chat · **Media** (Music, Podcasts,
-  Audiobooks, Videos) · **Tools** (News, Calendar, Lists, Files) · Plugins, each
+  Audiobooks, Videos) · **Tools** (News, Calendar, Lists, Routines, Files) · Plugins, each
   group opening in place. `"media"` is for things you play or look at
   (stations, pictures, games), `"tools"` for things you use; leave the key
   out and the page is a top-level row, as before. Inside a group pages
@@ -1772,6 +1772,37 @@ preference wins, otherwise ascending registration slug — deterministic);
 the surface. Well-known names consumed by core today:
 `streaming-search-provider` (MusicHandler's local-miss cascade; a `Protocol`
 with `search`, `stream`, `likely_same`) and `media-acquisition-fulfiller`.
+
+**Routine steps (`routine-actions`, core 1.6.0).** A plugin adds steps to
+the household's routines (the Routines page; `domovoi/routines/actions.py`)
+by registering a provider with `ctx.add_capability("routine-actions",
+provider)` and declaring `provides = ["routine-actions"]`. Several plugins
+can each register one; the steps show on the page only while the plugin is
+enabled. The provider has two methods:
+
+```python
+class LightsSteps:
+    def routine_actions(self) -> list[dict]:
+        # id: ^[a-z][a-z0-9_]{0,39}$ (the step's type is "<slug>.<id>");
+        # room: whether the step happens in a room (default True);
+        # fields: what the page asks for, kind "text" | "number" | "bool".
+        return [{"id": "lights_off", "label": "Turn off the lights",
+                 "hint": "Every light the room has.", "room": True,
+                 "fields": [{"name": "fade", "label": "Fade (seconds)", "kind": "number",
+                             "min": 0, "max": 60, "default": 0, "required": False}]}]
+
+    async def run_routine_action(self, action_id, *, room_id, args) -> dict:
+        ...
+        return {"ok": True, "detail": "Turned off 3 lights.", "say": None}
+```
+
+`room_id` is the room the step resolved to (None for a step with
+`"room": False`); `args` are the checked fields. Return `ok: False` with a
+plain `detail` when it didn't happen; a raise counts as a failure too
+("The plugin couldn't do this step."). `say`, when set, is spoken in the
+step's room (or shown in the reply when there is none). A routine that
+holds a step whose plugin is disabled keeps it, and that step fails
+plainly until the plugin is back.
 
 ### 4.11 Now playing — `sdk.now_playing`
 

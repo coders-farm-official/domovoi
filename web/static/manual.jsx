@@ -39,7 +39,7 @@ const UM_TOPIC_ICONS = {
   'how-it-works': 'cpu', 'things-to-say': 'message-circle', 'rooms-and-devices': 'radio-tower',
   'your-phone': 'smartphone', 'music-and-media': 'music', 'chat-files-calendar': 'folder',
   'chat-and-help': 'message-square', 'documents-and-letters': 'file-text',
-  'people-and-privacy': 'users', 'keeping-it-running': 'wrench',
+  'people-and-privacy': 'users', 'keeping-it-running': 'wrench', 'routines': 'workflow',
 };
 
 /* ── scoped styles ─────────────────────────────────────────────── */

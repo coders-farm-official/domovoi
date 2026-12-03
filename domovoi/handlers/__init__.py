@@ -53,7 +53,10 @@ Condensed band map — core handlers occupy exactly the design §4.2 table:
                          verb AND a photo/video word; leaves "… in my library"
                          to library
     310 library          "find X in my library" before greedier "find X"
-    900 (media-provider plugin)  greedy ^find catch-all — LAST band
+    900 (media-provider plugin)  greedy ^find catch-all
+    905 routines         a household routine's exact name or phrase ("goodnight",
+                         "run goodnight"), or "run the X routine"; LAST, so any
+                         command the house or a plugin has wins over a routine
 
 Named ranges for plugins: 100-199 brush-off/identity (anchored only),
 200-269 device control & comms, 270-349 anchored media, 350-899 general
@@ -96,6 +99,7 @@ from domovoi.handlers.playlist import PlaylistHandler
 from domovoi.handlers.printing import PrintingHandler
 from domovoi.handlers.reminder import ReminderHandler
 from domovoi.handlers.repeat import RepeatHandler
+from domovoi.handlers.routines import RoutinesHandler
 from domovoi.handlers.spoken_audio import SpokenAudioHandler
 from domovoi.handlers.support_session import SupportSessionHandler
 from domovoi.handlers.timer import TimerHandler
@@ -133,6 +137,7 @@ _CORE_HANDLERS: list[Handler] = [
     PrintingHandler(),
     ReminderHandler(),
     RepeatHandler(),
+    RoutinesHandler(),
     SpokenAudioHandler(),
     SupportSessionHandler(),
     TimerHandler(),
@@ -205,6 +210,7 @@ __all__ = [
     "register_handler",
     "ReminderHandler",
     "RepeatHandler",
+    "RoutinesHandler",
     "SpokenAudioHandler",
     "SupportSessionHandler",
     "TimerHandler",
