@@ -345,6 +345,10 @@ def test_the_real_listener_answers_on_its_socket_and_ends_with_core(image, mount
     proc = subprocess.Popen(["docker", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
     try:
+        # Its ML-KEM start-up check first (PQ-HYBRID M2: the image carries the
+        # pinned cryptography, so it passes), then "listening". The core
+        # handles each event on its own, in whatever order they come.
+        assert json.loads(proc.stdout.readline()) == {"event": "pqcheck", "ok": "1"}
         assert json.loads(proc.stdout.readline()) == {"event": "listening"}
         # Junk on the house's socket (what Tor hands over): refused, and the
         # listener carries on.
