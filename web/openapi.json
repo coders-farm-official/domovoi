@@ -7735,6 +7735,52 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List Own",
+        "description": "The asker's own open ``claim`` and ``new_person`` asks, newest first:\nwaiting, or approved and not yet collected. A \"Someone new\" ask can wait\ndays, so a browser that reloaded (or a phone that restarted) picks its\nask up again here, and reads (collects) or cancels it as before. Only\nthe device itself, proven by its device key; anyone else gets ``[]``.\nA ``device_key`` ask is proven by the key it was handed and comes back\non the registration's ``device_key_pending`` instead.",
+        "operationId": "list_own_api_devices__device_id__claim_requests_get",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Own Api Devices  Device Id  Claim Requests Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/devices/{device_id}/claim-requests/{request_id}": {
@@ -7743,7 +7789,7 @@
           "devices"
         ],
         "summary": "Read Own",
-        "description": "The asker's own request (poll every 3 s while waiting, \u00a72.5). The\nfirst read after a yes collects: ``claim_key`` (and ``device``, the\nrow as the claim route answers it) in that answer only; later reads\nsay ``collected: true``. Only the asker reads it: its device key for a\nclaim, the key it was handed for a ``device_key`` ask; anyone else\ngets 404.",
+        "description": "The asker's own request (poll every 3 s while waiting, slower after\nthe first minutes, \u00a72.5). The\nfirst read after a yes collects: ``claim_key`` (and ``device``, the\nrow as the claim route answers it) in that answer only; later reads\nsay ``collected: true``. Only the asker reads it: its device key for a\nclaim, the key it was handed for a ``device_key`` ask; anyone else\ngets 404.",
         "operationId": "read_own_api_devices__device_id__claim_requests__request_id__get",
         "parameters": [
           {
@@ -8007,6 +8053,30 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/claim-requests/waiting": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Waiting For Admin",
+        "description": "``{admin_waiting, latest_at}``: how many requests wait for an admin's\nyes, and when the newest was made (owner, 2026-12-02: a lapsed admin\nsign-in hid them). A count and a time, nothing else: no name, code,\nperson or device, so every paired device may read it, for the \"Someone\nis waiting for an admin to say yes \u00b7 sign in\" line and an admin\nphone's notification. The caller's own asks don't count: a device\nnever approves itself.",
+        "operationId": "waiting_for_admin_api_claim_requests_waiting_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Waiting For Admin Api Claim Requests Waiting Get"
                 }
               }
             }
