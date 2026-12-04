@@ -139,7 +139,6 @@ SLIDER_SKIPS = {
     "dropin_silence_timeout_sec": "0 means 'never end a quiet call', the opposite of its neighbour 5",
     "listen.response_deadline_sec": "0 turns the deadline off, the opposite of its neighbour 5",
     "listen.response_backstop_sec": "0 turns the backstop off, the opposite of its neighbour 5",
-    "listen.wake_pre_speech_timeout": "0 turns the false-wake end off, the opposite of its neighbour 1",
 }
 
 
@@ -149,7 +148,7 @@ def test_every_common_bounded_number_is_a_slider_unless_skipped() -> None:
     sliders = {s.name for _w, s in SLIDERS}
     assert SLIDER_SKIPS.keys() <= bounded, SLIDER_SKIPS.keys() - bounded
     assert sliders == bounded - SLIDER_SKIPS.keys()
-    assert len(sliders) == 24
+    assert len(sliders) == 25   # + listen.wake_pre_speech_timeout (SAT-23)
 
 
 @pytest.mark.parametrize("entry", SLIDERS, ids=_id)

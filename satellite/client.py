@@ -168,6 +168,7 @@ RESPONSE_BACKSTOP_SEC_MAX = 900.0
 # `followup_pre_speech_timeout` (8 s): the person is answering a question
 # and may think first; after a wake word they already know what to say.
 WAKE_PRE_SPEECH_SEC_DEFAULT = 5.0
+WAKE_PRE_SPEECH_SEC_MIN = 2.0
 WAKE_PRE_SPEECH_SEC_MAX = 20.0
 # How long the error ring shows when the deadline fires and there is no
 # clip to play (the clip, when there is one, holds it while it plays).
@@ -1509,10 +1510,7 @@ class Config:
                 listen.get("response_backstop_sec"), "response_backstop_sec",
                 RESPONSE_BACKSTOP_SEC_DEFAULT, RESPONSE_BACKSTOP_SEC_MAX,
             ),
-            wake_pre_speech_timeout=_seconds_setting(
-                listen.get("wake_pre_speech_timeout"), "wake_pre_speech_timeout",
-                WAKE_PRE_SPEECH_SEC_DEFAULT, WAKE_PRE_SPEECH_SEC_MAX,
-            ),
+            wake_pre_speech_timeout=_wake_pre_speech_sec(listen.get("wake_pre_speech_timeout")),
             wake_patience_frames=wake_gate.patience_setting(wake.get("patience_frames")),
             wake_cooldown_sec=wake_gate.cooldown_setting(wake.get("cooldown_sec")),
             # Health telemetry and self-checks — see [health] in the example
@@ -1572,6 +1570,22 @@ def _seconds_setting(value: Any, key: str, default: float, maximum: float) -> fl
     if not 0 <= value <= maximum:
         raise ValueError(f"[listen] {key} {value!r} is outside 0-{maximum:.0f} s")
     return float(value)
+
+
+def _wake_pre_speech_sec(value: Any) -> float:
+    """`[listen] wake_pre_speech_timeout`: 0 (off), or WAKE_PRE_SPEECH_SEC_MIN
+    to WAKE_PRE_SPEECH_SEC_MAX seconds, as the follow-up wait (a wait under
+    2 s would end a capture while the person is still drawing breath);
+    absent means the default (5)."""
+    sec = _seconds_setting(
+        value, "wake_pre_speech_timeout", WAKE_PRE_SPEECH_SEC_DEFAULT, WAKE_PRE_SPEECH_SEC_MAX,
+    )
+    if 0 < sec < WAKE_PRE_SPEECH_SEC_MIN:
+        raise ValueError(
+            f"[listen] wake_pre_speech_timeout {value!r} must be 0 (off) or "
+            f"{WAKE_PRE_SPEECH_SEC_MIN:.0f}-{WAKE_PRE_SPEECH_SEC_MAX:.0f} s"
+        )
+    return sec
 
 
 def _response_deadline_sec(value: Any) -> float:

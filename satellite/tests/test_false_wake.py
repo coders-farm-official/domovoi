@@ -87,7 +87,8 @@ def _cfg(**listen):
 def test_the_setting_defaults_to_five_takes_zero_for_off_and_is_settable():
     assert _cfg().wake_pre_speech_timeout == client.WAKE_PRE_SPEECH_SEC_DEFAULT == 5.0
     assert _cfg(wake_pre_speech_timeout=0).wake_pre_speech_timeout == 0.0
-    for bad in (-1, 21, "soon", True):
+    assert _cfg(wake_pre_speech_timeout=2).wake_pre_speech_timeout == 2.0
+    for bad in (-1, 0.5, 1.9, 21, "soon", True):
         with pytest.raises(ValueError):
             _cfg(wake_pre_speech_timeout=bad)
     assert "listen.wake_pre_speech_timeout" in remote_config.SETTABLE
@@ -98,3 +99,18 @@ def test_the_setting_defaults_to_five_takes_zero_for_off_and_is_settable():
     sat = object.__new__(client.Satellite)
     sat.cfg = _cfg(wake_pre_speech_timeout=3)
     assert sat._config_report()["listen.wake_pre_speech_timeout"] == 3.0
+
+
+def test_the_dashboard_offers_the_follow_up_waits_own_slider():
+    """0 (off) or 2-20 s on the device, as the follow-up wait; the
+    dashboard's slider is the follow-up wait's, 2-20, and the satellite
+    takes exactly what it can send."""
+    from domovoi.satellite_config_schema import FIELD_BY_NAME
+
+    wake = FIELD_BY_NAME["listen.wake_pre_speech_timeout"]
+    follow = FIELD_BY_NAME["listen.followup_pre_speech_timeout"]
+    assert (wake.min, wake.max, wake.widget, wake.slider_labels) == (
+        follow.min, follow.max, follow.widget, follow.slider_labels)
+    assert remote_config.VALUE_RULES["listen.wake_pre_speech_timeout"] == ("number", 2.0, 20.0)
+    assert remote_config.value_ok("listen.wake_pre_speech_timeout", 2.0)
+    assert not remote_config.value_ok("listen.wake_pre_speech_timeout", 1.0)

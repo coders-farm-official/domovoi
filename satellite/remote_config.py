@@ -98,7 +98,7 @@ VALUE_RULES: dict[str, tuple[Any, ...]] = {
     "listen.speech_pause_ms": ("int", 90, 600),
     "listen.response_deadline_sec": ("number", 0.0, 600.0),
     "listen.response_backstop_sec": ("number", 0.0, 900.0),
-    "listen.wake_pre_speech_timeout": ("number", 0.0, 20.0),
+    "listen.wake_pre_speech_timeout": ("number", 2.0, 20.0),
     "noise_gate.dbfs": ("number", -80.0, -10.0),
     "noise_gate.auto_calibrate": ("bool",),
     "greeting.funny_chance": ("number", 0.0, 1.0),
