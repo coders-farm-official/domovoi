@@ -578,3 +578,48 @@ async def test_claim_barge_undoes_on_every_device_of_the_group() -> None:
     assert calls == []
     await arb._barge(None, frozenset({"den"}), barge=True)
     assert calls == ["undo"]
+
+
+def test_plain_wake_mid_reply_leaves_a_replacing_start_resumable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wake word (not a barge-in: say from a linked room's device) lands
+    while the reply is still being said. The handler already put the new
+    song on the player, paused: the room is left resumable on it, so the
+    wake's own turn brings it back, rather than stranded with nothing to
+    resume."""
+    import asyncio
+
+    url = "http://test.local:8017"
+    response = Response(
+        text="Playing ember waltz. It is a lovely one. Enjoy.", matched_handler="music",
+        matched_path="fast", online=True, music_action="start", music_stream_url=url,
+        replaced_queue=True,
+    )
+    _patch(monkeypatch, response, heard="play ember waltz", seconds=0.3)
+    wav = _wav(0.3)
+
+    class _SlowAfterFirst:
+        calls = 0
+
+        async def synthesize(self, text, *, engine=None, voice=None) -> bytes:
+            _SlowAfterFirst.calls += 1
+            if _SlowAfterFirst.calls > 1:
+                await asyncio.sleep(5)
+            return wav
+
+    monkeypatch.setattr("domovoi.streaming.get_tts_client", lambda: _SlowAfterFirst())
+    with TestClient(app) as client:
+        app.state.resumable_music.pop("gallery", None)
+        app.state.pending_music_start.pop("gallery", None)
+        with client.websocket_connect("/v1/stream/gallery") as ws:
+            _hello(ws, "gallery")
+            _say(ws)
+            _until_audio(ws)                           # the first sentence only
+            ws.send_text(json.dumps({"type": "utterance_start", "trigger": "wake_word"}))
+            end = _next_json(ws)
+            assert end["type"] == "response_end" and end["interrupted"] is True
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert _next_json(ws) == {"type": "pong"}, "no music_start mid-capture"
+        assert app.state.resumable_music.get("gallery") == url
+        app.state.resumable_music.pop("gallery", None)

@@ -6170,9 +6170,8 @@ class StreamSession:
         audio_mark = getattr(self, "_audio_sent_sec", 0.0)
         music_handshake: Any = None
         # Whether the room had music to resume before this turn routed
-        # (`_music_start_undoable`), and whether the turn is in its hold.
+        # (`_music_start_undoable`).
         had_resume = False
-        holding = False
         transcript = ""
         # What speech recognition hears: the whole capture, or for one cut
         # off at its cap in a loud room, from where its speech began
@@ -6547,11 +6546,9 @@ class StreamSession:
                     )
             # Outside the reply limit: the reply has been sent, and this is
             # only the wait for it to be heard before its changes happen.
-            holding = True
             await self._hold_reply_effects(
                 response, getattr(self, "_audio_sent_sec", 0.0) - audio_mark,
             )
-            holding = False
         except asyncio.CancelledError:
             interrupted = True
             # Talked over before an answer was recorded: the history says
@@ -6574,15 +6571,20 @@ class StreamSession:
                     response.music_stream_url, music_handshake, sent=False,
                 )
             elif (
-                not barged and holding
+                not barged
                 and getattr(response, "music_action", None) == "start"
                 and getattr(response, "music_stream_url", None)
                 and not getattr(response, "dropin_action", None)
             ):
-                # A plain wake word once the reply was out: the next
-                # command, not a "no". The room is left resumable on the
-                # new music, as when the wake lands in the start's own
-                # stream wait — the next turn's end brings it back.
+                # A plain wake word (this device's, or a linked room's
+                # device through the wake claims) part-way through the
+                # reply or once it was out: the next command, not a "no".
+                # The handler has already put the new music on the player,
+                # paused, and stamped it as now playing; the room is left
+                # resumable on it, as when the wake lands in the start's
+                # own stream wait — the next turn's end brings it back,
+                # and now-playing stays true to it. (Left alone, the
+                # player sat paused on a song nothing would resume.)
                 self.ws.app.state.resumable_music[self.room_id] = response.music_stream_url
                 note_paused_by_person(self.ws.app, self.room_id, False)
         except (TurnStalled, TimeoutError) as e:
