@@ -96,7 +96,13 @@ from __future__ import annotations
 # 1.23.0: core_config.ollama_keep_alive and core_config.ollama_num_ctx: a
 #         plugin calling the Q&A model sends the core's own keep-alive and
 #         context window, so it never reloads the model the voice turns use.
-API_VERSION = "1.23.0"
+# 1.27.0: Docker names (two houses on one machine; domovoi/docker_names.py):
+#         ctx.docker_name(base) -> "<base>-<house suffix>" (the bare base once
+#         adopted), ctx.docker_labels() (org.domovoi.house), ctx.house_suffix,
+#         ctx.adopt_legacy(bases, ours, group=None) recorded once per group,
+#         ctx.legacy_decision(group), ctx.docker_owned(name, labels). (Built on
+#         the 1.6.0 branch over 1.23; main's 1.24-1.26 come first at the merge.)
+API_VERSION = "1.27.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,

@@ -202,6 +202,73 @@ class PluginContext:
             raise TypeError("add_container's resolve must be callable")
         self.containers[container_id] = resolve
 
+    # ── Docker names (SDK 1.27) ─────────────────────────────────────────────
+    # Two houses on one machine must not fight over Docker names
+    # (domovoi/docker_names.py, docs/PLUGIN_DEVELOPMENT.md "Docker names").
+    # A plugin written for an older core checks hasattr(ctx, "docker_name")
+    # and keeps its bare names there.
+
+    def docker_name(self, base: str) -> str:
+        """This house's name for ``base`` (a container, volume, compose
+        project or network): ``<base>-<house suffix>``, or the bare ``base``
+        when this plugin adopted it (:meth:`adopt_legacy`). Call
+        :meth:`adopt_legacy` for the group first, so an existing house's
+        objects are never named anew."""
+        from domovoi import docker_names
+
+        return docker_names.docker_name(base, docker_names.plugin_owner(self.slug))
+
+    def docker_labels(self) -> dict[str, str]:
+        """The labels every Docker object this plugin creates should carry
+        (``{"org.domovoi.house": <suffix>}``; compose ``labels:`` on each
+        service and volume, ``--label`` on ``docker run``). Empty before the
+        house knows its identity."""
+        from domovoi import docker_names
+
+        return docker_names.labels()
+
+    @property
+    def house_suffix(self) -> str | None:
+        from domovoi import docker_names
+
+        return docker_names.suffix()
+
+    async def adopt_legacy(self, bases: list[str] | tuple[str, ...], ours: bool, *,
+                           group: str | None = None) -> bool:
+        """Decide, once, about one group of bare-named Docker objects an
+        older version of this plugin made (its container, compose project
+        and volumes together): ``ours`` True keeps them as they are, under
+        their bare names, for good; False (none there, or they aren't this
+        house's) means :meth:`docker_name` suffixes them. ``group`` names the
+        decision (default: the first base). The first decision stands:
+        returns it, whatever ``ours`` says on a later call. Call it before
+        creating or reconciling anything, even on a fresh install (with
+        ``ours=False``)."""
+        from domovoi import docker_names
+
+        if isinstance(bases, str) or not bases:
+            raise ValueError("adopt_legacy needs a list of Docker names")
+        return await docker_names.decide(
+            docker_names.plugin_owner(self.slug), group or bases[0], bases, bool(ours),
+        )
+
+    def legacy_decision(self, group: str) -> bool | None:
+        """The recorded :meth:`adopt_legacy` decision for ``group`` (None:
+        not decided yet), so a plugin can skip looking at Docker again."""
+        from domovoi import docker_names
+
+        return docker_names.decision(docker_names.plugin_owner(self.slug), group)
+
+    def docker_owned(self, name: str, labels: dict[str, str] | None = None) -> bool:
+        """Whether a Docker object is this house's to stop or remove (an
+        uninstall, a purge, a clean-up): it carries this house's label, or
+        it is a name this plugin adopted. ``labels``: the object's labels as
+        Docker reports them (``docker inspect`` / ``docker volume
+        inspect``). Never true for another house's object."""
+        from domovoi import docker_names
+
+        return docker_names.owns(name, labels, owner=docker_names.plugin_owner(self.slug))
+
     # ── capabilities ────────────────────────────────────────────────────────
 
     def add_capability(self, name: str, impl: object) -> None:

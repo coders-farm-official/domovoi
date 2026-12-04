@@ -387,7 +387,7 @@ runs in `domovoi plugin dev`, `pack`, and the install pipeline.
 | `publisher` | Shown on the install preview. Bundled radio declares `"Coders Farm"`. |
 | `license` | SPDX-style string. |
 | `description` | One or two sentences — shown on the install preview. |
-| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.23.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
+| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.27.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
 | `homepage` | Optional URL. |
 | `help` | Optional (SDK 1.8): a short Markdown help file inside the plugin, e.g. `"HELP.md"`. Domovoi's help desk indexes it with the manual (see [your plugin's help file](#your-plugins-help-file-sdk-18)). Optional for third-party plugins; **required for Coders Farm's own**. |
 | `accent` | Optional. Your dashboard page's colour, `"#rrggbb"` (or `"#rgb"`): its primary buttons, links, selection washes and the frame the dashboard draws around it. Checked for contrast at load; see [the frame and your accent](#the-frame-and-your-accent). Without it the page gets the neutral plugin slate. |
@@ -1263,7 +1263,7 @@ from domovoi.sdk import (
 
 `PluginSDK` instances are **injected** — your `register(ctx)` receives a
 `PluginContext` whose `ctx.sdk` is your facade. You never construct one.
-`domovoi.sdk.API_VERSION` (currently `"1.23.0"`) is the semver your
+`domovoi.sdk.API_VERSION` (currently `"1.27.0"`) is the semver your
 `domovoi_api` range is checked against. What each minor version added:
 
 | SDK | Added |
@@ -1289,6 +1289,7 @@ from domovoi.sdk import (
 | 1.21 | `playback.relay_file(room_id, path)`: a room's music player plays a file from your plugin's own data folder through the core's relay, so your audio never has to live in the music library (§4.5, "Your own audio files") |
 | 1.22 | `ctx.on_uninstall(cb)` and `ctx.cleanup_only`, the manifest's `[uninstall]` table (`hook`, `keep`, `purge`): clean up what your plugin runs outside the core when it is uninstalled, and say so in the uninstall dialog (§3, §4.23) |
 | 1.23 | `core_config.ollama_keep_alive` and `core_config.ollama_num_ctx`: send them with every call you make to `ollama_model`, so your call never makes Ollama reload the model the household's voice turns use (§4.13) |
+| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()`, `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -1315,6 +1316,7 @@ what makes disable/uninstall a clean teardown:
 | `ctx.add_canned_sounds(sounds)` | Shortcut for `sdk.assets.add_canned_sounds`. |
 | `ctx.add_context_provider(key, fn)` | Contribute a key to the per-turn Context extras (keys are exclusive across plugins). |
 | `ctx.add_container(id, resolve=None)` | SDK 1.5: tell the container guard how to see one of your `[[containers]]` right now (§4.18). |
+| `ctx.docker_name(base)` / `ctx.docker_labels()` / `ctx.adopt_legacy(bases, ours)` / `ctx.docker_owned(name, labels)` | SDK 1.27: this house's Docker names and label, and the once-per-group decision about an older version's bare-named objects (§4.24). |
 | `ctx.add_lookup_source(source)` | SDK 1.8: register a lookup source (`search(query)` / `fetch(id)` and a class of local, api or web) that answers lookups from Chat and the phone app (voice "double check" still asks the search helper directly) (§4.19). One per plugin. |
 
 `register` may be sync or async. Do **not** import heavy libraries at module
@@ -2785,7 +2787,90 @@ callback runs even when an earlier one failed.
 
 Be idempotent: the container may already be gone (removed by hand, or the
 household runs its own server). With `keep`, leave anything a reinstall
-should pick up again (its volume, its database).
+should pick up again (its volume, its database). Remove only what
+`ctx.docker_owned` says is this house's (SDK 1.27, §4.24).
+
+### 4.24 Docker names — `ctx.docker_name`, `ctx.adopt_legacy` (SDK 1.27)
+
+Two Domovoi houses can run on one machine: a second core for testing, or
+the Windows installer's distro next to a developer's core. Docker names are
+machine-wide, so before 1.6.0 they fought over them (one house's
+`domovoi-romm` was the other's). Each house now has an identity, a uuid
+made once on its first boot and never changed; its first 8 hex digits are
+the house's **suffix**.
+
+**Names.** Name every container, volume, compose project and network you
+create with `ctx.docker_name(base)`: `ctx.docker_name("domovoi-romm")` is
+`domovoi-romm-1a2b3c4d`. A compose project name must be lower case; the
+suffix is (hex digits), so a lower-case base stays valid.
+
+**Labels.** Put `ctx.docker_labels()` (`{"org.domovoi.house": "<suffix>"}`)
+on everything you create: `--label org.domovoi.house=<suffix>` on `docker
+run` and `docker volume create`, `labels:` on each compose service and each
+compose volume. The label is how this house (its container guard, your
+uninstall) tells its objects from another house's. It is empty, and
+`ctx.docker_name` answers the bare base, only on a core that hasn't read
+its identity (a test run).
+
+**Adoption on upgrade.** A household that ran your plugin before has its
+objects under bare names, holding its data. They must keep working exactly
+as they are: never rename, recreate or move them. Decide once per **group**
+(everything that belongs together: RomM's container, its compose project
+and its three volumes), before you create or reconcile anything:
+
+```python
+BASES = ["domovoi-romm", "domovoi-romm-resources", "domovoi-romm-redis-data",
+         "domovoi-romm-db-data"]
+
+async def _names() -> None:
+    if not hasattr(ctx, "adopt_legacy"):           # a core before SDK 1.27
+        return                                     # bare names, as always
+    if ctx.legacy_decision("romm") is None:
+        ours = await _legacy_is_ours()             # yours to judge, see below
+        await ctx.adopt_legacy(BASES, ours, group="romm")
+```
+
+* `ours=True`: those bases keep their bare names for good;
+  `ctx.docker_name("domovoi-romm")` answers `domovoi-romm` from now on, and
+  they count as this house's (Docker can't add a label to an existing
+  container or volume, so the recorded decision is what makes them ours).
+* `ours=False` (nothing there: a fresh install; or what's there isn't this
+  house's): `ctx.docker_name` suffixes them. Call it on a fresh install
+  too, so the guard knows your declared containers carry the suffix.
+* The first decision stands for good: a later call returns it whatever
+  `ours` says. `ctx.legacy_decision(group)` reads it (None: not decided).
+  An uninstall that **purges** the data forgets the plugin's decisions (a
+  reinstall decides afresh); one that **keeps** it keeps them, so the
+  reinstall finds its volumes under the same names.
+
+How to judge `ours` is yours: a container is this house's when what it
+mounts is this house's (the media folder in your settings, your data
+folder under `sdk.data_dir`), or when a database it holds answers with this
+house's credentials. When in doubt, answer False: a suffixed new set is
+safe; adopting another house's server is not.
+
+**Ownership.** Stop or remove only what `ctx.docker_owned(name, labels)`
+says is yours: an object carrying this house's label, or a name you
+adopted. Pass the labels Docker reports (`docker inspect -f '{{json
+.Config.Labels}}'`, `docker volume inspect -f '{{json .Labels}}'`). An
+object labelled for another house is never yours, even under a name you
+use. The core does the same: the container guard ignores containers
+labelled for another house, and its own Friend Houses, music player,
+decoder, wake-word and offline-kit containers carry the label.
+
+**The guard and your manifest.** `[[containers]] name` stays the bare
+base. Report the real name from your resolver
+(`ContainerExpectation(name=ctx.docker_name(base), ...)`). Without a
+resolver, the guard expects `ctx.docker_name(base)` once you recorded a
+decision naming that base, and the bare base before.
+
+**Older plugins and older cores.** On a core before SDK 1.27,
+`hasattr(ctx, "docker_name")` is False: keep the bare names. A plugin
+written before 1.27 on a newer core never calls any of this: its bare
+names stay its own, exactly as before (it never records a decision, so the
+guard expects its manifest names, and its own uninstall acts on them as it
+always did). Such a plugin still collides with a second house on the same
+machine, as it always did; moving to `ctx.docker_name` is what fixes it.
 
 ## 5. Worked example — the bundled radio plugin
 

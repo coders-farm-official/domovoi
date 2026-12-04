@@ -1703,6 +1703,15 @@ def _reprime_router() -> None:
 
 # ─── uninstall keep / purge (§3.5) ──────────────────────────────────────────
 
+async def _forget_docker_decisions(slug: str) -> None:
+    from domovoi import docker_names
+
+    try:
+        await docker_names.forget_owner(docker_names.plugin_owner(slug))
+    except Exception as e:  # noqa: BLE001 — never blocks the uninstall
+        log.warning("uninstall %s: its Docker name decisions weren't cleared: %s", slug, e)
+
+
 async def uninstall_plugin(
     slug: str, *, data: str = "keep", cleanup: str = "run",
 ) -> dict[str, Any]:
@@ -1794,6 +1803,10 @@ async def _uninstall_after_cleanup(
     if data == "purge":
         await runner.drop_schema()
         shutil.rmtree(data_root() / slug, ignore_errors=True)
+        # What it adopted (SDK 1.27, ctx.adopt_legacy) went with its data:
+        # a reinstall decides afresh. Kept data keeps the decisions, so a
+        # reinstall finds its volumes under the same names.
+        await _forget_docker_decisions(slug)
 
     # 3. pip refcount: uninstall this plugin's pinned dists only when no
     #    other non-uninstalled plugin declares the same distribution and the
