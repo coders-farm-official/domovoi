@@ -360,6 +360,11 @@ def _warn_if_pairing_lenient() -> bool:
     return True
 
 
+# How long the stop waits for in-flight turn writes before cancelling them
+# (the lifespan teardown's first step, inside shutdown_teardown_sec).
+TURN_WRITES_DRAIN_SEC = 2.0
+
+
 async def _drain_turn_writes(timeout: float) -> None:
     """The lifespan teardown's "turn writes" step: what is still running
     after ``timeout`` is cancelled and rolls back (streaming.drain_writes)."""
@@ -1234,6 +1239,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
             [
+                # First: the turns' history, timing and recording writes
+                # still in flight finish, or are cancelled (and roll back):
+                # the loop must not close under one between its UPDATE and
+                # its COMMIT, which left its row locked (domovoi/streaming.py).
+                # Quick and independent of the rest, so it runs before a slow
+                # plugin can use up the budget and leave it only the cancel
+                # grace, too short to cancel anything.
+                ("turn writes", lambda: _drain_turn_writes(TURN_WRITES_DRAIN_SEC),
+                 TURN_WRITES_DRAIN_SEC + 1.5),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
@@ -1258,11 +1272,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # Announcements still in flight stop here; their rows stay
                 # pending/sending and the next boot resumes them.
                 ("timer delivery", app.state.timer_delivery.shutdown, 2.0),
-                # The turns' history, timing and recording writes still in
-                # flight finish, or are cancelled (and roll back): the loop
-                # must not close under one between its UPDATE and its
-                # COMMIT, which left its row locked (domovoi/streaming.py).
-                ("turn writes", lambda: _drain_turn_writes(3.0), 3.0 + 1.5),
                 # Drop the core registrations so a re-entered lifespan (tests
                 # enter it repeatedly in one process) registers a fresh set
                 # instead of accumulating duplicates.

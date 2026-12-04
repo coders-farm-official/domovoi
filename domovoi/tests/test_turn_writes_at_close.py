@@ -20,6 +20,7 @@ rolls back, what is still running (streaming.drain_writes).
 from __future__ import annotations
 
 import asyncio
+import time
 
 from sqlalchemy import text
 
@@ -47,15 +48,31 @@ async def _end_leftovers(pids: list[int]) -> None:
             await conn.execute(text("SELECT pg_terminate_backend(:p)"), {"p": pid})
 
 
-def _loop_closes_under_a_write(held: set[asyncio.Task]) -> None:
+# The statement the write is in when its loop closes: long enough to be
+# seen running from outside, short enough for the test to wait it out.
+_IN_FLIGHT_SQL = "SELECT pg_sleep(0.8)"
+
+
+async def _statement_running() -> bool:
+    async with engine.connect() as conn:
+        return bool((await conn.execute(text(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+            "AND state = 'active' AND query = :q"
+        ), {"q": _IN_FLIGHT_SQL})).scalar())
+
+
+def _loop_closes_under_a_write(held: set[asyncio.Task], seen: list[str]) -> None:
     """In a loop of its own: a turn is cancelled by the loop's end and, as
     it unwinds, starts a held write that is mid-statement when the loop
-    closes (asyncio.run's cancel-everything has already gone by)."""
+    closes (asyncio.run's cancel-everything has already gone by). The turn
+    lets the loop close only once the server shows that statement running,
+    however slow the connect: ``seen`` says it did."""
 
     async def write() -> None:
         async with session_scope() as s:
             await s.execute(text("SELECT 1"))
-            await s.execute(text("SELECT pg_sleep(0.5)"))
+            await s.execute(text(_IN_FLIGHT_SQL))
 
     async def turn() -> None:
         try:
@@ -64,9 +81,14 @@ def _loop_closes_under_a_write(held: set[asyncio.Task]) -> None:
             task = asyncio.create_task(write())
             held.add(task)
             task.add_done_callback(held.discard)
-            # The rest of the turn's unwinding: long enough for the write
-            # to open its transaction and send its statement.
-            await asyncio.sleep(0.4)
+            # The rest of the turn's unwinding lasts until the write's
+            # statement is on the server.
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline and not task.done():
+                if await _statement_running():
+                    seen.append("statement in flight at the loop's close")
+                    break
+                await asyncio.sleep(0.02)
             raise
 
     async def main() -> None:
@@ -79,10 +101,16 @@ def _loop_closes_under_a_write(held: set[asyncio.Task]) -> None:
 @requires_db
 async def test_a_loop_closing_under_a_held_write_leaves_no_transaction_open(db_session):
     held: set[asyncio.Task] = set()  # like streaming._TIMING_WRITES: never let go
-    await asyncio.to_thread(_loop_closes_under_a_write, held)
-    # Past the statement's end on the server: a leaked transaction would
-    # now read "idle in transaction".
-    await asyncio.sleep(1.0)
+    seen: list[str] = []
+    await asyncio.to_thread(_loop_closes_under_a_write, held, seen)
+    # The case under test really happened: the loop closed mid-statement.
+    assert seen == ["statement in flight at the loop's close"]
+    # Past the statement's end on the server: a leaked transaction now
+    # reads "idle in transaction".
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and await _statement_running():
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)
     left = await _idle_in_transaction()
     try:
         assert left == [], f"a connection was left idle in a transaction: {left}"
