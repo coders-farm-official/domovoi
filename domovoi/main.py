@@ -586,11 +586,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # if the configured TTS voice has changed since the last render.
     # No-op when up-to-date; doesn't hit the network when nothing needs
     # regenerating. Skipped under stubs to keep tests deterministic.
+    # In the background, bounded (2026-12-04, Testing's board: a hung
+    # ffmpeg on the first clip held the whole boot for 10+ minutes). The
+    # satellites keep the clips they have meanwhile and are told to re-sync
+    # when it is done (_run_sounds_regenerate).
     if not settings.use_stubs:
-        try:
-            await regenerate_canned_sounds()
-        except Exception as e:
-            log.warning("canned sound regeneration raised: %s", e)
+        app.state.sounds_boot_task = asyncio.create_task(_boot_sounds(), name="sounds-boot")
 
     # The container guard (docs/CONTAINER_GUARD.md): one per process, made
     # now so its boot grace counts from here and it reads the compose file
@@ -7770,6 +7771,25 @@ async def admin_name_satellite(satellite_id: str, body: _SatelliteNameBody) -> d
         if not await SatellitesRepository(s).set_name(satellite_id, name):
             raise HTTPException(status_code=404, detail=f"no satellite {satellite_id!r}")
     return {"satellite_id": satellite_id, "name": name}
+
+
+#: The longest the boot's clip render may run before it is given up.
+BOOT_SOUNDS_MAX_SEC = 600.0
+
+
+async def _boot_sounds() -> None:
+    """The boot's clip render (lifespan): never awaited by the boot itself,
+    given up after BOOT_SOUNDS_MAX_SEC, and every failure only logged: no
+    clip is better than no house."""
+    try:
+        await asyncio.wait_for(_run_sounds_regenerate(), timeout=BOOT_SOUNDS_MAX_SEC)
+    except asyncio.TimeoutError:
+        log.warning("canned sound regeneration ran past %.0fs at boot and was given up; "
+                    "the satellites keep the clips they have", BOOT_SOUNDS_MAX_SEC)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 — a clip is never worth the boot
+        log.warning("canned sound regeneration raised: %s", e)
 
 
 async def _run_sounds_regenerate() -> None:
