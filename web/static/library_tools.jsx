@@ -224,8 +224,12 @@ const LtReviewEdit = ({ it, fire, onDone, onCancel }) => {
   );
 };
 
-const LtReview = ({ fire, confirm, allowEdit = false }) => {
+// `onChanged`: after an action, so the tab's counts (needs review, by
+// hand) are read again (MUS-22: they stayed as they were after Edit
+// names; library.indexer.changed leaves song recognition out on purpose).
+const LtReview = ({ fire, confirm, allowEdit = false, onChanged = null }) => {
   const q = useLtLoad('/api/music/library-tools/review');
+  const reload = () => { q.reload(); if (onChanged) onChanged(); };
   const items = (q.data && q.data.items) || [];
   const [editing, setEditing] = React.useState(null);
   const apply = (it, i) => {
@@ -241,7 +245,7 @@ const LtReview = ({ fire, confirm, allowEdit = false }) => {
       run: async () => {
         try { await apiPost(`/api/music/library-tools/review/${it.track_id}/apply`, { index: i }); fire('renamed'); }
         catch (e) { reportMutationFailure(fire, 'apply', e); }
-        q.reload();
+        reload();
       },
     });
   };
@@ -251,7 +255,7 @@ const LtReview = ({ fire, confirm, allowEdit = false }) => {
     run: async () => {
       try { await apiPost(`/api/music/library-tools/review/${it.track_id}/skip`); }
       catch (e) { reportMutationFailure(fire, 'skip', e); }
-      q.reload();
+      reload();
     },
   });
   if (!q.data || q.error) return <LtState q={q}/>;
@@ -285,7 +289,7 @@ const LtReview = ({ fire, confirm, allowEdit = false }) => {
           ))}
           {editing === it.track_id
             ? <LtReviewEdit it={it} fire={fire} onCancel={() => setEditing(null)}
-                            onDone={() => { setEditing(null); q.reload(); }}/>
+                            onDone={() => { setEditing(null); reload(); }}/>
             : (
               <div className="lt-review-acts" style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <Button icon="x" onClick={() => skip(it)}>Skip</Button>
@@ -1269,7 +1273,7 @@ const smStatus = (m) => {
   return { tone: 'ok', label: 'up to date', text: 'Every song has been checked.' };
 };
 
-const SmartMatchingTab = ({ summary, admin = false, fire, libraryTotal = null, pollMs }) => {
+const SmartMatchingTab = ({ summary, admin = false, fire, libraryTotal = null, pollMs, onChanged = null }) => {
   const confirm = useLtConfirm();
   const m = summary || {};
   const st = smStatus(m);
@@ -1291,7 +1295,7 @@ const SmartMatchingTab = ({ summary, admin = false, fire, libraryTotal = null, p
       {canAct && (
         <SongNames fire={fire} confirm={confirm} libraryTotal={libraryTotal} pollMs={pollMs}>
           <div className="sn-section">needs review</div>
-          <LtReview fire={fire} confirm={confirm} allowEdit/>
+          <LtReview fire={fire} confirm={confirm} allowEdit onChanged={onChanged}/>
         </SongNames>
       )}
       {canAct && (

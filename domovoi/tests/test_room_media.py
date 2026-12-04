@@ -443,7 +443,20 @@ def test_the_kiosk_page_draws_results_as_text():
     assert out["imgs"] == ["/api/images/thumb?library_id=core%3Apictures&path=a.jpg&size=m&device_token=t",
                            "/api/videos/poster?library_id=core%3Apictures&path=v.mp4&device_token=t"]
     src = (REPO / "web" / "static" / "display.jsx").read_text(encoding="utf-8")
-    assert "useStateEvents(['satellites.media.changed']" in src
+    assert "useStateEvents(['satellites.room_media.changed']" in src
+
+
+def test_room_media_and_the_card_builds_have_their_own_topics():
+    """The room's results ({room: id}) and the SD-card build jobs (a list)
+    shared "satellites.media": every poll compared [] with {} and an idle
+    house pushed satellites.media.changed every ~3 s. The results ride
+    satellites.room_media; the builds keep satellites.media."""
+    src = (REPO / "web" / "backend" / "realtime.py").read_text(encoding="utf-8")
+    assert '("satellites.room_media", room_media_digest(snapshot))' in src
+    assert '("satellites.media", room_media_digest' not in src
+    assert '"satellites.media": _snapshot_media_jobs' in src
+    jobs_page = (REPO / "web" / "static" / "satellite_media.jsx").read_text(encoding="utf-8")
+    assert "'satellites.media.changed'" in jobs_page
 
 
 def test_a_room_media_token_never_reaches_the_log():

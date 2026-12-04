@@ -265,6 +265,7 @@ async def adopt_pending(pending_id: str, body: AdoptRequest, request: Request):
     rooms = {r["room_id"] for r in await _list_rooms()}
     pairings = await _list_pairings()
     exists = body.room_id in rooms or body.room_id in pairings or body.room_id in meta
+    room_label = body.room_label
     if exists:
         row_mac = (meta.get(body.room_id) or {}).get("mac")
         same_device = bool(info["mac"] and row_mac and info["mac"] == row_mac)
@@ -273,12 +274,17 @@ async def adopt_pending(pending_id: str, body: AdoptRequest, request: Request):
                 status_code=409,
                 detail=f"room {body.room_id!r} already exists",
             )
+        if not (room_label or "").strip():
+            # The wifi_failed retry ("Re-enter Wi-Fi") sends no label: keep
+            # the room's own name, which the preseed would otherwise reset
+            # to the room's id (F-027).
+            room_label = (meta.get(body.room_id) or {}).get("room_label")
 
     status, payload = await post_admin(
         f"/v1/admin/satellites/{body.room_id}/pairing/preseed",
         {
             "sat_type": info["sat_type"],
-            "room_label": body.room_label,
+            "room_label": room_label,
             "hardware": info.get("model"),
             "board": info.get("board"),
             "mac": info.get("mac"),

@@ -2144,6 +2144,23 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        try:
+            state = await mpd.state()
+        except Exception as e:  # noqa: BLE001 — the song alone still answers
+            log.debug("MPD state failed: %s", e)
+            state = None
+        if state == "stop":
+            # MPD keeps its current song after a stop (RAD-06: "what's
+            # playing" after "stop" said "This is Hearth FM by HRTH."). A
+            # paused song is still the one playing, and says so as before.
+            return Response(
+                text=f"Nothing is playing right now. The last thing was {_format_song(song)}.",
+                session_id=ctx.session_id,
+                matched_handler=self.name,
+                data={"song": song, "state": "stop"},
+                history_text=phone_play.NOW_PLAYING_STAND_IN,
+                outside_text=True,
+            )
         # Tags and station titles are outside words (R7-FH-1).
         return Response(
             text=f"This is {_format_song(song)}.",

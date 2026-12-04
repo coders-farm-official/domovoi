@@ -273,8 +273,18 @@ async def test_the_open_snapshot_lists_the_rooms_but_not_their_presets(monkeypat
 
     monkeypatch.setattr(core_main.git_version, "cached_current_sha", sha)
     state = core_main.app.state
-    saved = {n: getattr(state, n) for n in ("active_sessions", "active_satellites", "satellite_mic_dsp")
-             if hasattr(state, n)}
+    # Everything this test sets on the real app's state is put back as it
+    # was, absent included: an "active_satellites" left holding the
+    # _Target devices (and the room_devices registry built over it) made a
+    # later test's "office" this test's fake (test_satellite_config's
+    # send_config, CI 2026-12-04).
+    touched = ("active_sessions", "active_satellites", "satellite_mic_dsp", "room_devices",
+               "resumable_music", "wifi_status", "current_playlist", "active_dropins",
+               "satellite_full_duplex", "satellite_display", "satellite_voice", "satellite_volume",
+               "satellite_synced_sha", "satellite_sat_type", "satellite_mic_enabled",
+               "satellite_upgrades", "satellite_health", "satellite_last_outage", "satellite_wake_word")
+    missing = object()
+    saved = {n: getattr(state, n, missing) for n in touched}
     try:
         for name in ("resumable_music", "wifi_status", "current_playlist",
                      "active_dropins", "satellite_full_duplex", "satellite_display", "satellite_voice",
@@ -293,7 +303,11 @@ async def test_the_open_snapshot_lists_the_rooms_but_not_their_presets(monkeypat
         snap = await core_main.admin_snapshot()
     finally:
         for n, v in saved.items():
-            setattr(state, n, v)
+            if v is missing:
+                if hasattr(state, n):
+                    delattr(state, n)
+            else:
+                setattr(state, n, v)
     assert snap["satellite_mic_dsp"] == ["office_xvf"]
     assert "secret words" not in str(snap)
 

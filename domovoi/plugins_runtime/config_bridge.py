@@ -42,6 +42,44 @@ class FieldSpec:
     tier: Literal["hot", "reapply", "restart"] = "hot"
     kind: Literal["text", "int", "float", "bool", "select", "secret"] = "text"
     choices: tuple[str, ...] = ()      # kind="select" only
+    # kind="int"/"float" (SDK 1.24): the lowest and highest value a save may
+    # write. Unset: a name ending in "_port" is 1-65535, any other number is
+    # never below 0 (number_range): declare min= for one that may be.
+    min: float | None = None
+    max: float | None = None
+
+
+#: A port is 1-65535 (number_range).
+PORT_RANGE = (1.0, 65535.0)
+
+
+def number_range(spec: "FieldSpec") -> tuple[float | None, float | None]:
+    """(lowest, highest) a save may write to an int or float FieldSpec:
+    its own min / max, else 1-65535 for a "*_port" name, else at least 0
+    (Testing's plugin board, 2026-12-04: radio dedup_window_sec -5, ytdlp
+    search_max_results -5 and an SDR port of 99999 were all applied)."""
+    if spec.kind not in ("int", "float"):
+        return None, None
+    lo, hi = spec.min, spec.max
+    if spec.name.endswith("_port"):
+        lo = PORT_RANGE[0] if lo is None else lo
+        hi = PORT_RANGE[1] if hi is None else hi
+    elif lo is None:
+        lo = 0.0
+    return lo, hi
+
+
+def _fmt(n: float) -> str:
+    return str(int(n)) if float(n).is_integer() else str(n)
+
+
+class ConfigFieldRejected(ValueError):
+    """One field's value refused (``field``): the admin config endpoint
+    reports it under that field's name, as a core setting's refusal is."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
 
 
 @dataclass
@@ -172,6 +210,8 @@ class PluginConfigRegistry:
                     "tier": spec.tier,
                     "kind": spec.kind,
                     "choices": list(spec.choices),
+                    "min": number_range(spec)[0],
+                    "max": number_range(spec)[1],
                     "value": value,
                     "plugin": slug,
                 }
@@ -194,9 +234,19 @@ class PluginConfigRegistry:
                 f"plugin {slug!r}: unknown config field(s) {sorted(unknown)}"
             )
 
+        # A select's value is one of its choices (WX-W04: weather
+        # units="bogus" was applied; the model's field is a plain str, so
+        # nothing else checks it). The other kinds are typed on the model.
+        for name, value in changes.items():
+            spec = spec_by_name[name]
+            if spec.kind == "select" and str(value) not in spec.choices:
+                raise ConfigFieldRejected(
+                    name, f"must be one of: {', '.join(spec.choices)}")
+
         # Validate through the model: rebuild with merged values so pydantic
         # coercion/validators run; a secret field's value is redacted from
-        # any raised message.
+        # any raised message. (The numbers' range is checked after, on the
+        # coerced values.)
         merged = {**cfg.instance.model_dump(), **changes}
         try:
             new_instance = cfg.model_cls.model_validate(merged)
@@ -206,6 +256,24 @@ class PluginConfigRegistry:
                 if spec_by_name[name].kind == "secret" and value:
                     msg = msg.replace(str(value), "••••")
             raise ValueError(f"plugin {slug!r}: config rejected: {msg}") from None
+
+        # A number's range (number_range), on the value the model coerced:
+        # refused by field before anything applies.
+        for name in changes:
+            lo, hi = number_range(spec_by_name[name])
+            if lo is None and hi is None:
+                continue
+            got = getattr(new_instance, name)
+            if isinstance(got, bool) or not isinstance(got, (int, float)):
+                continue
+            if (lo is not None and got < lo) or (hi is not None and got > hi):
+                if hi is None:
+                    why = f"must be {_fmt(lo)} or more"
+                elif lo is None:
+                    why = f"must be {_fmt(hi)} or less"
+                else:
+                    why = f"must be between {_fmt(lo)} and {_fmt(hi)}"
+                raise ConfigFieldRejected(name, why)
 
         # A .env value never holds a control character (the writer refuses
         # it): refuse before anything is applied live.

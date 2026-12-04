@@ -42,6 +42,22 @@ check refuses by design (a private address). Only that endpoint is
 allowed; `--env OUTBOUND_ALLOW_HOSTS=...` overrides it. Never set this on a
 real install.
 
+The internet answer (internet_access) is `never` by default, so the
+product's egress gate refuses every outbound path. A vt run never claims
+admin, and the admin config API refuses writes before setup, so vt.py
+cannot set it the way ft.py does: it pins INTERNET_ACCESS in the core's
+environment instead (`up --internet never|always|unset`). Under vt.py the
+answer is therefore FIXED for the run - the dashboard and the config API
+refuse to change a pinned answer; `down` and `up` again to change it. `up`
+reads it back from GET /v1/admin/internet (the pre-setup grace) and fails
+when it did not take. An INTERNET_ACCESS inherited from the shell is
+dropped; `--env INTERNET_ACCESS=...` still wins.
+
+The core's settings file is <checkout>/domovoi/.env: `up` refuses to boot
+over an existing one (naming its keys, never values) unless
+--allow-existing-env; `down` warns when the run created it and deletes it
+only with `down --clean-env`. One checkout per concurrent throwaway.
+
 Environment:
   DOMOVOI_REPO   the checkout to boot (default: the repo this file is in)
   VT_RUNS_DIR    where run folders, turns.jsonl and evidence go (default: <here>/voice-runs)
@@ -66,6 +82,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _env_guard  # noqa: E402
+import _internet  # noqa: E402
 import _safety  # noqa: E402
 from ft import (  # noqa: E402
     FT_VOICE, PIPER_CACHE, REPO, docker_ready, ensure_ft_voice, http_ok, kill_tree, pid_alive,
@@ -73,6 +91,7 @@ from ft import (  # noqa: E402
 )
 
 MIGRATIONS = REPO / "domovoi" / "db" / "migrations"
+TOOL = "vt.py"
 RUNS = Path(os.environ.get("VT_RUNS_DIR") or (HERE / "voice-runs")).resolve()
 CURRENT = RUNS / "current.json"
 LAST_LOGS = RUNS / "last-run-logs"
@@ -365,6 +384,7 @@ CORE_BOOT = (
 def core_env(home: Path, args) -> dict:
     dom = home / ".domovoi"
     own = {
+        **internet_env(args),
         "DATABASE_URL": SQLA_URL,
         "TEST_DATABASE_URL": "",
         "USE_STUBS": "false",
@@ -395,6 +415,11 @@ def core_env(home: Path, args) -> dict:
         "SATELLITE_PAIRING_STRICT": "false",
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Untold, the core believes it serves on the live house's core port:
+        # the player relay URLs it hands a room's MPD container and the chat
+        # tool callback follow these. Name THIS throwaway core instead.
+        "CORE_PORT": str(CORE_PORT),
+        "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
         # The radio fixtures stream from host.docker.internal:6393 (MPD runs
         # in Docker), a private address the outbound-URL check refuses by
         # design. The product ships the allowlist EMPTY; a throwaway names its
@@ -430,15 +455,48 @@ def core_env(home: Path, args) -> dict:
             raise SystemExit(f"--env wants KEY=VAL, got {kv!r}")
         own[key] = val
     _safety.check_env(own)
-    env = os.environ.copy()
+    # Only vt's own INTERNET_ACCESS (or --env) may pin the answer, never
+    # one the shell happens to carry.
+    env = _internet.without_internet_pin(os.environ)
     env.update(own)
     return env
+
+
+def internet_env(args) -> dict:
+    """The core's INTERNET_ACCESS for ``up --internet``: vt has no admin
+    bearer, so the answer is pinned in the environment (fixed for the run).
+    ``unset`` pins nothing."""
+    answer = getattr(args, "internet", None) or _internet.INTERNET_DEFAULT
+    if answer not in _internet.INTERNET_CHOICES:
+        raise SystemExit(f"--internet accepts {', '.join(_internet.INTERNET_CHOICES)} (got {answer!r})")
+    return {} if answer == "unset" else {_internet.INTERNET_ENV_KEY: answer}
+
+
+def read_internet(answer: str, device_token: str | None) -> dict:
+    """``GET /v1/admin/internet`` on the throwaway (pre-setup grace: vt
+    never claims admin), refused unless it reports ``answer``."""
+    url = f"{CORE_URL}{_internet.INTERNET_PATH}"
+    _safety.check_url(url, "a core call")
+    headers = {DEVICE_TOKEN_HEADER: device_token} if device_token else {}
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status, text = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode("utf-8", "replace")
+    return _internet.check_internet_readback(status, text, answer)
 
 
 def cmd_up(args) -> None:
     _safety.check_url(args.ollama_url, "--ollama-url")
     if load_current():
         raise SystemExit(f"a run is already recorded in {CURRENT} - `vt.py down` first")
+    # The checkout's domovoi/.env is the core's settings file: refuse to boot
+    # over one (keys named, values never read).
+    repo_env = _env_guard.check_env_at_up(REPO, bool(getattr(args, "allow_existing_env", False)), TOOL, RUNS)
+    if repo_env["existed_at_up"]:
+        say(f"WARNING: --allow-existing-env: booting over {repo_env['path']} "
+            f"(keys: {', '.join(repo_env['keys_at_up']) or 'none'}); this run's saves land in it")
     if not docker_ready():
         raise SystemExit("docker daemon is not reachable - start Docker first")
     if not MIGRATIONS.is_dir():
@@ -556,10 +614,22 @@ def cmd_up(args) -> None:
         "ollama_model": args.ollama_model,
         "ollama_tool_model": args.ollama_tool_model,
         "offline": bool(args.offline),
+        "repo_env": repo_env,
+        # Pinned in the core's environment: fixed for the run.
+        "internet": _internet.internet_record(
+            (_internet.pinned_internet(env) or "").strip().lower() or "unset",
+            pinned=_internet.pinned_internet(env) is not None, how="core environment (fixed for the run)"),
         "person_id": info["person_id"],
         "started_at": datetime.now().isoformat(timespec="seconds"),
     }
     CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    # Read back AFTER the run is recorded, so a refusal still leaves
+    # `vt.py down` able to clean up.
+    doc = read_internet(state["internet"]["requested"], dev_token)
+    state["internet"]["answer"] = doc.get("answer") or ""
+    CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    say(f"internet answer: {state['internet']['answer'] or 'unset'} (pinned in the core's environment, "
+        f"fixed for the run; read back from {_internet.INTERNET_PATH})")
     say(f"UP  core {CORE_URL}  (say: python vt.py say \"what time is it\")")
 
 
@@ -574,7 +644,7 @@ def _mpd_cleanup() -> None:
         say(f"removed {len(ids)} MPD container(s), {len(vols)} volume(s) with prefix {MPD_PREFIX}")
 
 
-def cmd_down(_args) -> None:
+def cmd_down(args) -> None:
     cur = load_current()
     if cur:
         say(f"stopping core pid {cur.get('core_pid')} and stream pid {cur.get('stream_pid')}")
@@ -583,6 +653,14 @@ def cmd_down(_args) -> None:
     _mpd_cleanup()
     if container_state(PG_CONTAINER):
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
+    # The checkout's domovoi/.env, after the processes are gone (nothing
+    # writes it any more). Never touched unless this run created it AND
+    # --clean-env was given.
+    if not cur or cur.get("repo_env") is not None:
+        for note in _env_guard.check_env_at_down(
+                cur.get("repo_env") if cur else None, REPO, RUNS,
+                bool(getattr(args, "clean_env", False)), TOOL, cur.get("stamp") if cur else None):
+            say(note)
     if cur:
         run_dir = Path(cur["run_dir"])
         logs = run_dir / "logs"
@@ -614,7 +692,8 @@ def cmd_status(_args) -> None:
     ok, body = http_ok(f"{cur['core_url']}/v1/health", timeout=5.0)
     print(f"run {cur['stamp']} started {cur['started_at']}  whisper={cur['whisper_model']} "
           f"qa={cur['ollama_model']} tool={cur['ollama_tool_model']}"
-          + ("  OFFLINE" if cur.get("offline") else ""))
+          + ("  OFFLINE" if cur.get("offline") else "")
+          + f"  internet={(cur.get('internet') or {}).get('answer') or 'unset'}")
     print(f"core pid {cur['core_pid']}: {'alive' if pid_alive(cur['core_pid']) else 'DEAD'}; "
           f"health {'ok' if ok else 'FAIL'} {body.strip()[:120]}")
     print(f"streams pid {cur['stream_pid']}: {'alive' if pid_alive(cur['stream_pid']) else 'DEAD'}")
@@ -1238,7 +1317,7 @@ def cmd_sql(args) -> None:
     asyncio.run(run_sql(args.query))
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -1249,6 +1328,12 @@ def main() -> None:
     p.add_argument("--ollama-model", default="llama3.2:3b")
     p.add_argument("--ollama-tool-model", default="qwen2.5:14b")
     p.add_argument("--offline", action="store_true", help="make the core believe it has no internet")
+    p.add_argument("--allow-existing-env", action="store_true",
+                   help="boot even though the checkout has a domovoi/.env (the core's settings file). "
+                        "Default: refuse and name its keys")
+    p.add_argument("--internet", choices=_internet.INTERNET_CHOICES, default=_internet.INTERNET_DEFAULT,
+                   help="the run's internet answer, pinned in the core's environment and FIXED for the run "
+                        "(default never: no internet; unset leaves it unanswered)")
     p.add_argument("--whisper-device", choices=("cpu", "cuda"), default="cpu")
     p.add_argument("--whisper-compute-type", default=None,
                    help="default int8 on cpu, float16 on cuda")
@@ -1259,7 +1344,10 @@ def main() -> None:
     p.add_argument("--fastlane-model-dir", metavar="DIR",
                    help="a verified fast-lane model directory to copy into the run home (no download)")
     p.set_defaults(fn=cmd_up)
-    sub.add_parser("down").set_defaults(fn=cmd_down)
+    p = sub.add_parser("down")
+    p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
+                   help="delete the checkout's domovoi/.env, but only if this run created it")
+    p.set_defaults(fn=cmd_down)
     sub.add_parser("status").set_defaults(fn=cmd_status)
 
     p = sub.add_parser("say")
@@ -1322,7 +1410,11 @@ def main() -> None:
     p.add_argument("query")
     p.set_defaults(fn=cmd_sql)
 
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     args.fn(args)
 
 

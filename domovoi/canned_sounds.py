@@ -59,8 +59,12 @@ import asyncio
 import io
 import logging
 import re
+import os
 import shutil
+import signal
 import subprocess
+import sys
+import tempfile
 import wave
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -223,19 +227,79 @@ def _wav_to_mp3(wav_bytes: bytes, *, bitrate: int = 128) -> bytes | None:
             log.warning("ffmpeg not found on PATH; cannot encode clips to MP3 "
                         "(the satellites keep the clips they have)")
         return None
-    cmd = [exe, "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
-           "-vn", "-c:a", "libmp3lame", "-b:a", f"{bitrate}k", "-compression_level", "2",
-           "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", "pipe:1"]
+    # Files, never pipes (2026-12-04, Testing's board: a first clip at boot
+    # sat in an ffmpeg reading pipe:0 for 10+ minutes and the 60 s timeout
+    # never came back). With pipes, subprocess.run's timeout kills only the
+    # process it started and then waits for the pipes to close; an ffmpeg
+    # on PATH that is a launcher (a package manager's shim) leaves the real
+    # encoder, its grandchild, holding them, and that wait never ends. Here
+    # nothing is inherited but files and DEVNULL, and a timeout kills the
+    # whole process tree.
+    with tempfile.TemporaryDirectory(prefix="domovoi-clip-") as tmp:
+        src, dst = Path(tmp) / "in.wav", Path(tmp) / "out.mp3"
+        src.write_bytes(wav_bytes)
+        cmd = [exe, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "wav", "-i", str(src),
+               "-vn", "-c:a", "libmp3lame", "-b:a", f"{bitrate}k", "-compression_level", "2",
+               "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3", str(dst)]
+        rc, err = _run_bounded(cmd, _ENCODE_TIMEOUT_SEC)
+        if rc is None:
+            log.warning("ffmpeg MP3 encode failed: %s", err)
+            return None
+        if rc != 0:
+            log.warning("ffmpeg MP3 encode failed (exit %s): %s", rc, err)
+            return None
+        try:
+            return dst.read_bytes() or None
+        except OSError as e:
+            log.warning("ffmpeg MP3 encode wrote nothing: %s", e)
+            return None
+
+
+def _run_bounded(cmd: list[str], timeout: float) -> tuple[int | None, str]:
+    """Run ``cmd`` with stdin and stdout from DEVNULL and stderr to a file,
+    at most ``timeout`` seconds. Returns ``(exit code, stderr tail)``, or
+    ``(None, why)`` when it could not start or ran out of time; then its
+    whole process tree is killed and reaped, so no grandchild outlives it."""
+    popen_kw: dict = {}
+    if sys.platform == "win32":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kw["start_new_session"] = True
+    with tempfile.TemporaryFile() as errf:
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=errf, **popen_kw)
+        except OSError as e:
+            return None, str(e)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            return None, f"ffmpeg ran past {timeout:.0f}s and was stopped"
+        errf.seek(0)
+        err = errf.read().decode("utf-8", "replace").strip()[-300:]
+        return rc, err
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill ``proc`` and everything it started, then reap it (bounded)."""
     try:
-        proc = subprocess.run(cmd, input=wav_bytes, capture_output=True, timeout=_ENCODE_TIMEOUT_SEC)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log.warning("ffmpeg MP3 encode failed: %s", e)
-        return None
-    if proc.returncode != 0:
-        err = (proc.stderr or b"").decode("utf-8", "replace").strip()[-300:]
-        log.warning("ffmpeg MP3 encode failed (exit %s): %s", proc.returncode, err)
-        return None
-    return bytes(proc.stdout) or None
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=15)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:  # noqa: BLE001 — fall back to the process itself
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        log.warning("ffmpeg (pid %s) didn't exit after it was killed", proc.pid)
 
 
 async def _synth_detailed(text: str, engine: str, model_ref: str | None) -> "SynthResult":

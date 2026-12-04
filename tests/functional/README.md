@@ -14,6 +14,8 @@ by hand or from a script on a development machine.
   **6369** (web dashboard), **6370** (core voice API), **6432** (an
   install's Postgres) and **11434** (Ollama). The check lives in
   `_safety.py`; `domovoi/tests/test_functional_suite_safety.py` tests it.
+  They also refuse **7676**, where the owner's RomM answers: a plugin's
+  own service is just as live as the house (`LIVE_SERVICE_PORTS`).
 
 Run folders (`runs/`, `voice-runs/`, `rs-runs/`, `android-runs/`, `cache/`)
 are git-ignored. They hold logs, the run's admin bearer and device token,
@@ -31,6 +33,33 @@ and evidence. Do not commit them. The admin password is never stored.
 The tools find the repo from their own location. `DOMOVOI_REPO` points
 them at another checkout, such as a worktree.
 
+### One checkout per concurrent throwaway
+
+The core's settings file is fixed to `<checkout>/domovoi/.env`
+(`domovoi/config.py`, `_ENV_FILE`), and every dashboard or admin save
+writes into it, including the internet answer ft.py sets at `up`. A
+throwaway therefore writes into the checkout it boots from. Two throwaways
+on one checkout share that file, so one run's saves leak into the other
+and into the next run. Give each concurrent throwaway (each ft.py lane,
+vt.py) its own checkout or worktree, through `DOMOVOI_REPO`.
+
+ft.py and vt.py guard this:
+
+- `up` refuses to start when `domovoi/.env` exists, and names its keys
+  (never its values). `--allow-existing-env` starts anyway; the run's saves
+  then land in that file, and `down` warns if the run changed it.
+- `down` warns when the run created the file, naming its keys. `down
+  --clean-env` deletes it, but only when this run created it. Without the
+  flag, `down` remembers the file (`created-env.json` in the runs folder),
+  so a later `down --clean-env` with no run up still deletes it as long as
+  nothing changed it since.
+- The tools never edit or delete a `.env` that was there before `up`:
+  `DOMOVOI_REPO` may name a developer checkout with a real one.
+
+With `--with-core`, ft.py's own internet answer creates the file on every
+run, so end a run with `ft.py down --clean-env` (or `reset --clean-env`)
+before the next `up` from the same checkout.
+
 ## ft.py: the web dashboard
 
 A throwaway dashboard with fixtures: two audiobooks, a podcast and two news
@@ -45,7 +74,16 @@ hand-written RSS), so a run does not need the internet.
 | 6394 | core (with `--with-core`) |
 | 6435 | Postgres container |
 
-Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
+Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`,
+`internet`.
+
+`down` (`--clean-env`: see "One checkout per concurrent throwaway" above)
+stops the processes `up` recorded, then whatever still listens on
+the lane's own web, feed and core ports, until they are free. Under a venv
+on Windows the recorded pid is the venv's `Scripts\python.exe` launcher and
+the real interpreter is its child, which could outlive it. Only this lane's
+ports and pids are touched, never a process chosen by name. `current.json`
+also records the real listeners under `listen_pids`.
 
 `up` flags:
 
@@ -55,13 +93,18 @@ Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
   dashboard by hand), else random; it is never written to disk. Only the
   bearer it mints is kept, in `runs/current.json`.
 - `--plugin ZIP` (repeatable, needs `--with-core`) installs and enables a
-  plugin zip through the core's staged install.
+  plugin zip through the core's staged install. The plugin port guard
+  (below) runs first.
 - `--whisper-model`, `--whisper-device cpu|cuda`, `--whisper-compute-type`.
 - `--ollama-url` (default: a dead port, so the core sees Ollama as down;
   point it at a throwaway Ollama on another port), `--ollama-model`,
   `--ollama-tool-model`.
 - `--env KEY=VAL` (repeatable) adds environment for the web and the core.
 - `--skip-fixture pictures|videos|documents`, `--bind HOST`, `--usb-gadget`.
+- `--internet never|always|unset` (default `never`): the run's internet
+  answer. See "Internet off by default" below.
+- `--allow-existing-env` boots over an existing `domovoi/.env` (see "One
+  checkout per concurrent throwaway" above).
 
 `seed RECIPE` writes deterministic rows straight into the run's database:
 `person`, `voice-profile`, `denylist`, `offline-room`, `files-block`,
@@ -72,9 +115,96 @@ idempotent.
 first, acks `music_start` and `ping`), so "play in a room" works without a
 satellite.
 
-Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, or `mobile` for a second
-instance on ports 6690/6691/6694/6636 that can run at the same time),
-`FT_RUNS_DIR`, `FT_WAKE`.
+Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, `mobile`, or `l3`..`l9`;
+see the lanes table below), `FT_RUNS_DIR`, `FT_WAKE`.
+
+### Internet off by default
+
+Domovoi asks one internet question, `internet_access` (`always`,
+`sometimes`, `never` or unset). Under `never` the product's egress gate
+(`domovoi/egress.py`) refuses every outbound path, plugin HTTP clients
+included; loopback and LAN addresses (the feed server, MPD, a throwaway
+Ollama) stay reachable. Every run starts at `never`.
+
+- With `--with-core`, `up` sets the answer through the throwaway's own
+  `POST /v1/admin/config` right after the admin claim, before any plugin is
+  installed, then reads it back from `GET /v1/admin/internet` and fails if
+  it did not take. It is not pinned in the process environment, because
+  the dashboard refuses to change a pinned answer and some cards toggle it.
+- `ft.py internet on|off` changes it on the current run the same way
+  (`on` = `always`, `off` = `never`); `ft.py internet status` shows it.
+  `current.json` records it under `internet`.
+- Without a core there is no admin API, so the web's environment carries
+  the answer, fixed for the run.
+- An `INTERNET_ACCESS` inherited from your shell is dropped.
+  `--env INTERNET_ACCESS=...` pins it on purpose; `ft.py internet` then
+  refuses to change it.
+
+### Lanes
+
+Each lane is a separate instance with its own ports, containers and run
+folder, so several can be up at the same time. The `LANES` table in ft.py
+is the source; `domovoi/tests/test_functional_suite_safety.py` and
+`test_functional_plugin_guard.py` check that no two lanes share a port.
+
+| Lane | web | feed | core | Postgres | MPD ctrl / http | plugin ports |
+|---|---|---|---|---|---|---|
+| `web` | 6390 | 6391 | 6394 | 6435 | 6760 / 8160 | 7370-7379 |
+| `mobile` | 6690 | 6691 | 6694 | 6636 | 6780 / 8180 | 7380-7389 |
+| `lN` (i = N-3) | 7300+10i | 7301+10i | 7304+10i | 7305+10i | 6900+50i / 8300+50i | 7390+10i .. 7399+10i |
+
+So `l3` has plugin ports 7390-7399 and `l9` has 7450-7459.
+
+### Plugin port guard
+
+A plugin can run a service of its own (RomM, a Kiwix reader) on a port from
+its settings, and its code calls that port. Left at its default, a
+throwaway's plugin would call the owner's real service on this PC. So
+before any `--plugin` zip is installed (the install confirm loads and
+starts it), ft.py (`_plugin_guard.py`):
+
+1. Reads the plugin's settings from the zip without running it: the
+   `[config].env_prefix` in `domovoi-plugin.toml`, any settings table a
+   manifest declares, and the fields of every pydantic `*Settings` class
+   in its Python files (parsed with `ast`).
+2. Picks the service-port settings: an integer setting whose key ends in
+   `port` (`port`, `http_port`, ...), or one the schema marks as a port
+   (`kind`, `type` or `format` = `port`).
+3. Gives each one a port from the lane's plugin-port band, skipping any
+   port that already answers on 127.0.0.1 (it is someone else's), and
+   writes `<PREFIX><NAME>=<port>` into `<run home>/.domovoi/plugins/<slug>.env`,
+   the file the core reads when the plugin registers its settings.
+4. Also moves a text setting whose default names a refused port, or a
+   loopback URL on a port that already answers, to a dead URL (an Ollama
+   URL goes to the run's `--ollama-url`), and suffixes a `container_name`
+   setting with `-ft-<lane>`.
+5. **Refuses** a plugin whose port can't be moved (the band is full, or
+   ft.py's own environment pins `<PREFIX><NAME>`) while something answers
+   on that port or it is a refused port: ft.py exits non-zero, naming the
+   plugin, the setting and the port, before anything starts.
+
+After the install, ft.py reads the plugin's rows back from
+`GET /v1/admin/config` and re-points any port setting the zip scan missed
+with `POST /v1/admin/config`. One the core won't take while its port
+answers is refused the same way: the plugin is disabled and ft.py exits
+non-zero (run `ft.py down`). `current.json` records the ports under
+`plugin_ports`.
+
+Not covered: a plugin that hard-codes a port in its code rather than its
+settings, and a container name that is not a setting (the romm plugin's
+`domovoi-romm` stack).
+
+### Tiny ZIM fixture
+
+`fixtures/tiny.zim` (under 2 KB) is a ZIM archive for the Kiwix plugin's
+cards: a main page and two articles ("Red panda", "Sourdough") plus the
+metadata a Kiwix library lists. `fixtures/tiny_zim.py` writes it with the
+standard library only (no libzim, which is GPL) and rewrites the same bytes
+on every run; `domovoi/tests/test_functional_tiny_zim.py` reads it back.
+It has no full-text index, so a lookup goes through Kiwix's title
+suggestions. Licence: the code and the article text were written for this
+repository and are MIT, like the rest of it. Copy it into the plugin's
+archive folder (`KIWIX_ZIM_DIR`, default `~/Kiwix/zims` in the run home).
 
 Sample flow:
 
@@ -104,7 +234,8 @@ Commands:
 - `up` (flags: `--whisper-model` default `small`, `--whisper-device`,
   `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
   a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
-  `--env KEY=VAL`, `--fastlane-model-dir`), `down`, `status`.
+  `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`,
+  `--allow-existing-env`), `down [--clean-env]`, `status`.
 - `say TEXT` posts a transcript to `/v1/intent` (everything but speech
   recognition).
 - `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,
@@ -117,6 +248,14 @@ Commands:
 
 Every turn is appended to `voice-runs/turns.jsonl`. Environment:
 `DOMOVOI_REPO`, `VT_RUNS_DIR`.
+
+The internet answer is `never` by default here too, but vt.py never claims
+admin and the admin config API refuses writes before setup. So vt.py pins
+`INTERNET_ACCESS` in the core's environment (`up --internet
+never|always|unset`), and the answer is **fixed for the run**: the
+dashboard and the config API refuse to change a pinned answer. Run `down`
+and `up --internet always` to change it. `up` reads it back from
+`GET /v1/admin/internet` and fails if it did not take.
 
 Sample flow:
 
@@ -288,3 +427,8 @@ Run a route × caller item, then tick it; results still go to the card's
 `LiveTargetRefused` (a `SystemExit`) for the four refused ports. The tools
 check their own default ports when imported, every URL they call or hand to
 a child process, and every `--env` value.
+
+Default since 2026-12-04: `down` (and `reset`) clean a `domovoi/.env` THIS
+run created (every `--with-core` run creates one, when it sets the internet
+answer). `--no-clean-env` keeps it. A file that existed before `up` is never
+touched either way.
