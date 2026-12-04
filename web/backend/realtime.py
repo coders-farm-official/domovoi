@@ -971,6 +971,29 @@ async def _snapshot_chat() -> dict[str, Any]:
     return {"changed": hmac.new(_CHAT_DIGEST_KEY, raw, hashlib.sha256).hexdigest()[:16]}
 
 
+async def _snapshot_media_understanding() -> dict[str, Any]:
+    """``{"changed": <opaque digest>}`` of what Settings' "Understand photos
+    and videos" card shows (domovoi/media_understanding: its switches and
+    progress counts, the same reads GET /api/media-understanding makes).
+    Content-free, as chat's is: every socket gets it, and the card reads
+    the state again on it.
+
+    The ``media_understanding_changed`` NOTIFY was mapped to this channel
+    but no snapshot answered for it, so ``emit_for_channel`` did nothing and
+    the card kept "5 waiting" after the work was done (Testing's Settings
+    board, 2026-12-04)."""
+    import json as _json
+
+    from domovoi.media_understanding import switches
+    from domovoi.media_understanding.runner import progress
+
+    async with session_scope() as s:
+        sw = await switches.read(s)
+        prog = await progress(s)
+    raw = _json.dumps({"settings": sw, "progress": prog}, sort_keys=True, default=str).encode()
+    return {"changed": hmac.new(_CHAT_DIGEST_KEY, raw, hashlib.sha256).hexdigest()[:16]}
+
+
 async def _snapshot_media_jobs() -> list[dict[str, Any]]:
     """Active + just-finished satellite media-prep builds — the same shape
     ``GET /api/satellites/media/jobs`` returns (minus the server-local
@@ -1338,6 +1361,7 @@ StatePollLoop._CHANNEL_HELPERS = {
     "nav_layout": _snapshot_nav_layout,
     # The household's lists (V048): `lists.changed`.
     "lists": _snapshot_lists,
+    "media_understanding": _snapshot_media_understanding,
 }
 
 # The core realtime channels, frozen BEFORE any plugin mutates the helper
