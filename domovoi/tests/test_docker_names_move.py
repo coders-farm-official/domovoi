@@ -118,15 +118,108 @@ async def test_a_plain_move_with_no_old_containers_shows_nothing(tmp_path) -> No
     assert dn.problem() is None and dn._STATE.move_note is None
 
 
-@requires_db
-async def test_the_new_identity_command_gives_this_house_its_own(db_session, tmp_path) -> None:
+# ─── the new-identity command: never under a running core ────────────────
+# Its port is always a throwaway one here: a listener this test opens, or a
+# port nothing listens on. Never the house's (6369/6370).
+
+def _dead_port() -> int:
+    import socket
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()                                          # nothing listens there now
+    return port
+
+
+class _Tty:
+    def __init__(self, answer: str = "", tty: bool = True) -> None:
+        self.answer, self.tty = answer, tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def readline(self) -> str:
+        return self.answer
+
+
+def _identity_file(tmp_path) -> Path:
     f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
     f.parent.mkdir(parents=True)
+    return f
+
+
+@requires_db
+async def test_it_refuses_while_the_core_answers(db_session, tmp_path) -> None:
+    import socket
+
+    f = _identity_file(tmp_path)
     before = await dn.load(file=f)
     dn.reset_for_tests()
-    after = await dn.new_identity_cli(file=f)
-    assert after != before and dn.suffix() == after
+    lines: list[str] = []
+    with socket.socket() as srv:                       # a stand-in core on a throwaway port
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        rc = await dn.new_identity_cli(["new-identity", "--yes"], file=f, port=port, out=lines.append)
+    assert rc == 2 and "core is running" in lines[0]
+    dn.reset_for_tests()
+    assert await dn.load(file=f) == before             # nothing changed
+
+
+@requires_db
+async def test_with_the_core_stopped_and_yes_it_gives_this_house_its_own(db_session, tmp_path) -> None:
+    f = _identity_file(tmp_path)
+    before = await dn.load(file=f)
+    dn.reset_for_tests()
+    lines: list[str] = []
+    rc = await dn.new_identity_cli(["new-identity", "--yes"], file=f, port=_dead_port(),
+                                   out=lines.append)
+    after = dn.suffix()
+    assert rc == 0 and after != before
+    assert any(before in line and after in line for line in lines)      # says old and new
     assert f"suffix {after}" in f.read_text(encoding="utf-8")
+
+
+@requires_db
+async def test_with_no_terminal_and_no_yes_it_refuses(db_session, tmp_path) -> None:
+    f = _identity_file(tmp_path)
+    before = await dn.load(file=f)
+    dn.reset_for_tests()
+    lines: list[str] = []
+    rc = await dn.new_identity_cli(["new-identity"], file=f, port=_dead_port(),
+                                   stdin=_Tty(tty=False), out=lines.append)
+    assert rc == 2 and "no terminal" in lines[-1]
+    assert dn.suffix() == before
+
+
+@requires_db
+async def test_at_a_terminal_it_asks_and_only_yes_goes_on(db_session, tmp_path) -> None:
+    f = _identity_file(tmp_path)
+    before = await dn.load(file=f)
+    dn.reset_for_tests()
+    rc = await dn.new_identity_cli(["new-identity"], file=f, port=_dead_port(),
+                                   stdin=_Tty("no\n"), out=lambda line: None)
+    assert rc == 1 and dn.suffix() == before
+    rc = await dn.new_identity_cli(["new-identity"], file=f, port=_dead_port(),
+                                   stdin=_Tty("yes\n"), out=lambda line: None)
+    assert rc == 0 and dn.suffix() != before
+
+
+def test_core_is_stopped_skips_the_port_check(monkeypatch) -> None:
+    import asyncio
+
+    seen: list[int] = []
+    monkeypatch.setattr(dn, "core_answers", lambda port, **k: seen.append(port) or True)
+
+    async def load(*a, **k):
+        raise RuntimeError("got past the check")
+
+    monkeypatch.setattr(dn, "load", load)
+    with pytest.raises(RuntimeError, match="got past the check"):
+        asyncio.run(dn.new_identity_cli(["new-identity", "--yes", "--core-is-stopped"],
+                                        port=_dead_port(), out=lambda line: None))
+    assert seen == []
 
 
 @pytest.mark.parametrize("case", ["old-folder-still-there", "not-our-stamp"])

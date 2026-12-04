@@ -3150,12 +3150,19 @@ isn't mounted) look the same from the copy, so the line also says what to
 do if two copies of one house run: on ONE of them, stop its core and run
 
 ```bash
+sudo systemctl stop domovoi-core
 sudo -u domovoi /opt/domovoi/.venv/bin/python -m domovoi.docker_names new-identity
+sudo systemctl start domovoi-core
 ```
 
-then start it again. That house gets a Docker identity of its own; its
-rooms' music players are made anew under its new name at its next start,
-and the other house's containers are left alone.
+It says what it will do (the old and new suffix, each room player's old and
+new name) and asks you to type `yes` (`--yes` skips the question; with no
+terminal it needs `--yes`). It refuses while that house's core answers on
+its port, since a running core would keep the old name and strand its
+players; `--core-is-stopped` skips that check when another program holds
+the port. That house gets a Docker identity of its own; its rooms' music
+players are made anew under its new name at its next start, and the other
+house's containers are left alone.
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &

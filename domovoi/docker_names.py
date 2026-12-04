@@ -935,14 +935,15 @@ async def check_copy(
 
 
 async def reidentify(session_factory: Callable[[], Any] | None = None, *,
-                     file: Path | None = None) -> str:
-    """A new identity for a copy: a new uuid, no adoption decisions (they
-    named the original's objects), and every room's player named for the new
-    suffix (the rows named the original's). Returns the new suffix."""
+                     file: Path | None = None, new: str | None = None) -> str:
+    """A new identity for a copy: a new uuid (``new``: this one), no
+    adoption decisions (they named the original's objects), and every room's
+    player named for the new suffix (the rows named the original's). Returns
+    the new suffix."""
     from sqlalchemy import text
 
     factory = session_factory or _session
-    new = str(uuid.uuid4())
+    new = new or str(uuid.uuid4())
     new_sfx = new.replace("-", "")[:SUFFIX_LEN]
     async with _lock():
         async with factory() as s:
@@ -1216,15 +1217,88 @@ def _start_move_watch() -> None:
         pass
 
 
-async def new_identity_cli(file: Path | None = None) -> str:
-    """``python -m domovoi.docker_names new-identity``: give THIS house a
-    new Docker identity (two copies of one house running: run it on one of
-    them, with its core stopped). Its rooms' players are renamed for the
-    new suffix and made anew at its next start; the other house's containers
-    are left alone. Returns the new suffix."""
+def core_answers(port: int, host: str = "127.0.0.1", timeout: float = 1.0) -> bool:
+    """Whether something answers on this house's core port (its core runs)."""
+    import socket
+
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+async def _room_renames(new_sfx: str) -> list[tuple[str, str, str]]:
+    """``[(room, its player now, its player after)]``."""
+    from sqlalchemy import text
+
+    from domovoi import mpd_provisioner
+
+    async with _session() as s:
+        rows = (await s.execute(text(
+            "SELECT room_id, container_name FROM mpd_rooms ORDER BY room_id"))).all()
+    return [(str(r), str(c), f"{mpd_provisioner._bare_container_name(str(r))}-{new_sfx}")
+            for r, c in rows]
+
+
+async def new_identity_cli(argv: list[str] | None = None, *, file: Path | None = None,
+                           port: int | None = None, stdin: Any = None,
+                           out: Callable[[str], None] = print) -> int:
+    """``python -m domovoi.docker_names new-identity [--yes] [--core-is-stopped]``:
+    give THIS house a new Docker identity (two copies of one house running:
+    run it on one of them). Its rooms' players are renamed for the new suffix
+    and made anew at its next start; the other house's containers are left
+    alone. Returns the exit code.
+
+    The house's core must be stopped: a core still running keeps the old
+    suffix in memory and would strand its players. So it refuses while the
+    core's port (``settings.core_port`` on 127.0.0.1) answers (the core keeps
+    no lock or pid file); ``--core-is-stopped`` overrides that check when it
+    can't tell (another program on the port). It says what it will do and
+    asks, unless ``--yes``; with no terminal to ask at and no ``--yes``, it
+    refuses."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m domovoi.docker_names")
+    ap.add_argument("command", choices=["new-identity"])
+    ap.add_argument("--yes", action="store_true", help="don't ask")
+    ap.add_argument("--core-is-stopped", action="store_true",
+                    help="skip the check that this house's core isn't running")
+    ns = ap.parse_args(argv)
+    if port is None:
+        from domovoi.config import settings
+
+        port = int(settings.core_port)
+    if not ns.core_is_stopped and core_answers(port):
+        out(f"Refused: this house's core is running (something answers on 127.0.0.1:{port}). Stop it "
+            "first (sudo systemctl stop domovoi-core), then run this again. If that port is "
+            "another program's and the core is stopped, add --core-is-stopped.")
+        return 2
     p = file or identity_file()
-    await load(file=p)
-    return await reidentify(file=p)
+    old = await load(file=p)
+    new = str(uuid.uuid4())
+    new_sfx = new.replace("-", "")[:SUFFIX_LEN]
+    rooms = await _room_renames(new_sfx)
+    out(f"This house's Docker identity goes from {old} to {new_sfx}.")
+    if rooms:
+        out("Its room players are renamed (made anew at the core's next start):")
+        for room, now, after in rooms:
+            out(f"  {room}: {now} -> {after}")
+    else:
+        out("It has no room players to rename.")
+    out("The other house's containers are left alone.")
+    if not ns.yes:
+        stream = stdin if stdin is not None else sys.stdin
+        if not (hasattr(stream, "isatty") and stream.isatty()):
+            out("Refused: there is no terminal to confirm at. Run it again with --yes.")
+            return 2
+        out("Type yes to go on: ")
+        if (stream.readline() or "").strip().lower() != "yes":
+            out("Stopped; nothing was changed.")
+            return 1
+    await reidentify(file=p, new=new)
+    out(f"Done: this house's new Docker suffix is {new_sfx}. Start its core again.")
+    return 0
 
 
 def next_delay(delay: float) -> float:
@@ -1301,10 +1375,4 @@ def reset_for_tests() -> None:
 
 
 if __name__ == "__main__":  # pragma: no cover — an admin's command
-    import argparse
-
-    ap = argparse.ArgumentParser(prog="python -m domovoi.docker_names")
-    ap.add_argument("command", choices=["new-identity"],
-                    help="give this house a new Docker identity (stop its core first)")
-    ns = ap.parse_args()
-    print(f"this house's new Docker suffix: {asyncio.run(new_identity_cli())}")
+    sys.exit(asyncio.run(new_identity_cli()))
