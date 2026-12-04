@@ -2037,6 +2037,7 @@ async def handlers() -> list[HandlerInfo]:
                 "icon": h.display.icon,
             },
             example_phrases=example_phrases_of(h),
+            chat_exposed=bool(getattr(h, "chat_exposed", False)),
         )
         for h in HANDLERS
     ]

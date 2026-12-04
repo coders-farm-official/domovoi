@@ -287,12 +287,14 @@ def _safe_target(rel_path: str) -> Path:
     try:
         target.relative_to(base)
     except ValueError:
+        # Name the path that was sent, never the server's Documents folder
+        # (F-034: "..%2Fx" answered with its absolute path). The log has it,
+        # as music's refusal does (WEB-16).
+        log.warning("refusing document path %r: not inside DOCUMENTS_DIR (%r)",
+                    rel_path, core_settings.documents_dir)
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"refusing path {rel_path!r}: not inside DOCUMENTS_DIR "
-                f"({core_settings.documents_dir!r})."
-            ),
+            detail=f"refusing path {rel_path!r}: it is not inside the Documents folder.",
         )
     return target
 

@@ -5632,6 +5632,19 @@ const houseSentence = (e) => {
     || '';
   return said.trim() || null;
 };
+/* A refused add or subscribe, in the server's own words when it gave
+ * plain ones: internet off says so; a 400/404/409/422 whose detail is a
+ * plain sentence ("That address isn't a podcast feed…") says that;
+ * anything else (a validation list, a technical message, a 5xx, no
+ * answer) is ``fallback``. POD-07's reason never reached the person: the
+ * toast said only "Subscribe failed" (2026-12-04). */
+const REFUSAL_STATUSES = [400, 404, 409, 422];
+const refusalText = (e, fallback) => {
+  if (typeof isInternetOffError === 'function' && isInternetOffError(e)) return INTERNET_OFF_MESSAGE;
+  if (!e || !REFUSAL_STATUSES.includes(e.status)) return fallback;
+  const said = houseSentence(e);
+  return said && !houseLooksTechnical(said) ? said : fallback;
+};
 const plainHouseDetail = (text) => {
   const said = String(text || '').trim();
   return !said || houseLooksTechnical(said) ? HOUSE_PLAY_FALLBACK : said;

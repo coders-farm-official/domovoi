@@ -59,6 +59,8 @@ SCENARIOS = {
                      "props": {"stats": SEEDED_STATS, "loading": False}},
     "stats_mixed": {"file": MUSIC, "component": "StatsTab",
                     "props": {"stats": MIXED_STATS, "loading": False}},
+    "stats_112s": {"file": MUSIC, "component": "StatsTab",
+                   "props": {"stats": {**SEEDED_STATS, "total_duration_sec": 112}, "loading": False}},
     "stats_empty": {"file": MUSIC, "component": "StatsTab",
                     "props": {"stats": {"total_tracks": 0, "total_duration_sec": 0,
                                         "by_added_via": {}, "by_source": {}, "enriched_count": 0},
@@ -123,6 +125,25 @@ def test_stats_render_every_bucket_largest_first(rendered):
 def test_stats_pluralise_minutes(rendered):
     assert _stats(rendered["stats_seeded"])["total duration"] == ("1m", "1 minute")
     assert _stats(rendered["stats_mixed"])["total duration"] == ("2h 0m", "120 minutes")
+
+
+def test_stats_round_both_lines_the_same_way(rendered):
+    """112 s read "1m" over "2 minutes": the big figure floored, the line
+    under it rounded. Both round now."""
+    assert _stats(rendered["stats_112s"])["total duration"] == ("2m", "2 minutes")
+
+
+def test_drawer_drops_its_drag_order_when_the_list_changes():
+    """F-023 again: after a drag (a local order) a remove left the removed
+    row and "3 tracks" on screen, since the drawer drew the local order
+    over the fresh list. The order is dropped whenever the fetched list
+    changes, and at the remove itself. (The harness renders once, without
+    effects: pinned in the source.)"""
+    src = (REPO_ROOT / MUSIC).read_text(encoding="utf-8")
+    drawer = src[src.index("const PlaylistDrawer = "):src.index("/* ---- Stats tab")]
+    assert "React.useEffect(() => { setOrder(null); }, [tracks]);" in drawer
+    assert "onRemoveTrack(playlist, t).then(() => { setOrder(null); refresh(); })" in drawer
+    assert "const items = order || tracks || [];" in drawer
 
 
 def test_stats_empty_library_has_no_phantom_buckets(rendered):

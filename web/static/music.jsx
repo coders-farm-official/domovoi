@@ -44,8 +44,11 @@
 
 /* ---- helpers ----------------------------------------------- */
 const truncMid = (s, max = 56) => s.length <= max ? s : s.slice(0, Math.floor(max/2)) + '…' + s.slice(-Math.floor(max/2));
+// Rounded to the nearest minute, the same rule as the Stats card's
+// "N minutes" under it (112 s read "1m" over "2 minutes").
 const fmtBigDur = (sec) => {
-  const h = Math.floor(sec / 3600); const m = Math.floor((sec % 3600) / 60);
+  const total = Math.round(sec / 60);
+  const h = Math.floor(total / 60); const m = total % 60;
   if (h > 0) return `${h}h ${m}m`;
   return `${m}m`;
 };
@@ -2194,6 +2197,11 @@ const PlaylistDrawer = ({ playlist, rooms, onClose, onPlay, onShuffle, onBrowser
     playlist ? `/api/playlists/${playlist.id}/tracks` : null,
     { eventTypes: ['playlists.changed', 'library.indexer.changed'] },
   );
+  // The server's list is the truth once it changes: a drag's local order
+  // is only for the moment before the reorder lands. Kept after a remove
+  // (or any refresh), it went on drawing the removed row and "3 tracks"
+  // over two (F-023).
+  React.useEffect(() => { setOrder(null); }, [tracks]);
   if (!playlist) return null;
   // A playlist made from the music files (V058) is the files': no edit,
   // reorder, remove or delete here; "Copy to a new playlist" to change it.
@@ -2339,7 +2347,7 @@ const PlaylistDrawer = ({ playlist, rooms, onClose, onPlay, onShuffle, onBrowser
                   <MusicSongMenu track={t} fire={fire}/>
                   {!playlist.imported ? (
                     <IconButton name="x" aria-label="remove from playlist"
-                                onClick={() => onRemoveTrack(playlist, t).then(refresh)}
+                                onClick={() => onRemoveTrack(playlist, t).then(() => { setOrder(null); refresh(); })}
                                 title="remove from playlist"/>
                   ) : <span/>}
                 </div>

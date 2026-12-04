@@ -192,6 +192,22 @@ def test_board_sync_add_obsolete_and_hand_cards(sync_mod) -> None:
     assert web["add"] == []          # setting:widgets is covered by c4
 
 
+def test_a_covers_checklist_claims_keys_for_a_hand_card(sync_mod) -> None:
+    """A hand card can't have its description edited, so it claims keys in a
+    "Covers" checklist; no duplicate card is drafted for them."""
+    board = json.loads(json.dumps(SYNTH_BOARD))
+    hand = next(c for c in board["cards"] if c["id"] == "c3")
+    hand["checklists"] = [
+        {"name": "Run history", "items": [{"name": "2026-01-01 PASS ⟦api:POST /api/widgets⟧"}]},
+        {"name": "Covers", "items": [{"name": "gadget detail ⟦api:GET /api/gadgets/{gadget_id}⟧"}]},
+    ]
+    assert sync_mod.checklist_covers(hand) == ["api:GET /api/gadgets/{gadget_id}"]
+    api = sync_mod.sync(SYNTH_INVENTORY, board, "api", today="2026-01-02")
+    # Only the Covers checklist counts: a key in another checklist is still added.
+    assert {a["key"] for a in api["add"]} == {"api:POST /api/widgets"}
+    assert "c3" not in {o["card_id"] for o in api["obsolete"]}
+
+
 def test_covers_line_forms(sync_mod) -> None:
     assert sync_mod.covers_of("x\n**Covers:** a:b, c:d\n") == ["a:b", "c:d"]
     assert sync_mod.covers_of("Covers: `a:b` · c:d") == ["a:b", "c:d"]

@@ -115,3 +115,35 @@ def test_safety_names_live_ports_only_in_its_definition() -> None:
 def test_every_tool_uses_the_safety_helper(tool: str) -> None:
     text = (SUITE / tool).read_text(encoding="utf-8")
     assert "import _safety" in text and "_safety.check_" in text, tool
+
+def test_every_ft_lane_is_disjoint_and_clear_of_live_ports() -> None:
+    """Parallel board agents each run their own ft.py lane: no two lanes may
+    share a port or a container name, and none may touch a live port."""
+    import importlib.util
+    import sys as _sys
+    here = Path(__file__).resolve().parents[2] / "tests" / "functional"
+    _sys.path.insert(0, str(here))
+    try:
+        spec = importlib.util.spec_from_file_location("ft_lanes_probe", here / "ft.py")
+        ft = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ft)
+        safety = ft._safety
+    finally:
+        _sys.path.remove(str(here))
+    assert {"web", "mobile", *(f"l{n}" for n in range(3, 10))} <= set(ft.LANES)
+    seen_ports: dict[int, str] = {}
+    seen_names: set[str] = set()
+    for name, lane in ft.LANES.items():
+        ports = [lane["pg_port"], lane["web_port"], lane["feed_port"], lane["core_port"]]
+        ports += [lane["mpd_ctrl"] + 39, lane["mpd_http"] + 39]      # the seeded room's pair
+        for port in ports:
+            safety.check_port(port, f"lane {name}")
+            assert port not in seen_ports, f"lane {name} reuses {port} from {seen_ports.get(port)}"
+            seen_ports[port] = name
+        for key in ("pg_container", "mpd_prefix", "runs"):
+            assert lane[key] not in seen_names, (name, key)
+            seen_names.add(lane[key])
+    for n in range(3, 10):
+        lo, hi = ft.LANES[f"l{n}"]["mpd_ctrl"], ft.LANES[f"l{n}"]["mpd_ctrl"] + 49
+        for other in ("web", "mobile"):
+            assert not lo <= ft.LANES[other]["mpd_ctrl"] <= hi

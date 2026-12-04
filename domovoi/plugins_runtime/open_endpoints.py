@@ -37,6 +37,7 @@ show never serves.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -44,6 +45,8 @@ from typing import Any
 
 from domovoi import route_markers
 from domovoi.route_markers import MARKERS, scan_marked_endpoints  # noqa: F401
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "scan_marked_endpoints",
@@ -54,11 +57,42 @@ __all__ = [
     "OpenEndpointScanError",
 ]
 
+# The scan's time budget. It reads only the plugin's own .py files (a
+# fraction of a second on an idle house), so running out means the house
+# was starved: an install while the core booted on a loaded machine ran
+# out of 60 s three times on Testing's plugin board (2026-12-04). The
+# budget grows with the code to read, and a scan that runs out is tried
+# once more with twice the time before the install is refused, with a
+# reason that says the house was busy (``timed_out``).
 SCAN_TIMEOUT_SEC = 60
+SCAN_SEC_PER_MB = 30
+SCAN_TIMEOUT_MAX_SEC = 300
 
 
 class OpenEndpointScanError(RuntimeError):
-    """The subprocess scan failed or timed out."""
+    """The subprocess scan failed or timed out. ``timed_out``: it ran out
+    of time twice (the house was busy), not a package it couldn't read."""
+
+    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.timed_out = timed_out
+
+
+def scan_budget(package_dir: Path) -> float:
+    """The scan's first budget for ``package_dir``: SCAN_TIMEOUT_SEC, plus
+    SCAN_SEC_PER_MB for every megabyte of .py it holds, at most
+    SCAN_TIMEOUT_MAX_SEC."""
+    size = 0
+    try:
+        for f in Path(package_dir).rglob("*.py"):
+            if "__pycache__" not in f.parts:
+                try:
+                    size += f.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return float(min(SCAN_TIMEOUT_MAX_SEC, SCAN_TIMEOUT_SEC + SCAN_SEC_PER_MB * size / 1_000_000))
 
 
 def scan_open_endpoints(package_dir: Path) -> list[dict[str, Any]]:
@@ -72,19 +106,39 @@ def scan_device_endpoints(package_dir: Path) -> list[dict[str, Any]]:
 
 
 def collect_open_endpoints(
-    package_dir: Path, *, timeout: float = SCAN_TIMEOUT_SEC
+    package_dir: Path, *, timeout: float | None = None
 ) -> list[dict[str, Any]]:
     """The ``open`` half of :func:`collect_marked_endpoints`."""
     return collect_marked_endpoints(package_dir, timeout=timeout)["open"]
 
 
 def collect_marked_endpoints(
-    package_dir: Path, *, timeout: float = SCAN_TIMEOUT_SEC
+    package_dir: Path, *, timeout: float | None = None
 ) -> dict[str, list[dict[str, Any]]]:
     """Run :func:`scan_marked_endpoints` in a throwaway subprocess and
-    return its ``{"open", "device", "conflicts"}`` records. Raises
-    :class:`OpenEndpointScanError` when the scan fails, times out, or
-    reports a file it could not parse."""
+    return its ``{"open", "device", "conflicts"}`` records. ``timeout``:
+    the first try's budget (default :func:`scan_budget`); a try that runs
+    out is made once more with twice that. Raises
+    :class:`OpenEndpointScanError` when the scan fails, runs out of time
+    twice (``timed_out``), or reports a file it could not parse."""
+    budget = scan_budget(package_dir) if timeout is None else float(timeout)
+    try:
+        return _collect_once(package_dir, budget)
+    except subprocess.TimeoutExpired:
+        log.warning("open-endpoint scan of %s ran out of %.0fs (a busy house?); trying once more "
+                    "with %.0fs", Path(package_dir).name, budget, budget * 2)
+    try:
+        return _collect_once(package_dir, budget * 2)
+    except subprocess.TimeoutExpired:
+        raise OpenEndpointScanError(
+            f"open-endpoint scan of {Path(package_dir).name} ran out of time twice "
+            f"({budget:.0f}s, then {budget * 2:.0f}s): the house was too busy",
+            timed_out=True,
+        ) from None
+
+
+def _collect_once(package_dir: Path, timeout: float) -> dict[str, list[dict[str, Any]]]:
+    """One scan in its subprocess; ``subprocess.TimeoutExpired`` propagates."""
     # Run the walk's own file as a plain script: it imports only the
     # stdlib, so the child needs no domovoi on its path, and -I (isolated:
     # no env vars, no site customisation, no script dir or cwd on
@@ -97,10 +151,6 @@ def collect_marked_endpoints(
         proc = subprocess.run(
             proc_args, capture_output=True, text=True, encoding="utf-8",
             timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        raise OpenEndpointScanError(
-            f"open-endpoint scan of {package_dir.name} exceeded {timeout:.0f}s"
         )
     except OSError as e:  # pragma: no cover — interpreter missing
         raise OpenEndpointScanError(f"open-endpoint scan could not start: {e}")
