@@ -89,8 +89,12 @@ IDENTITY_FILE_NAME = "docker-names.txt"
 #: The core's Friend Houses containers: one group (one decision).
 FH_GROUP = "friend-houses"
 FH_BASES = ("domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct")
-# Where those containers mount the house's friend-houses folder.
+# Where those containers mount the house's friend-houses folder (exactly
+# these, with a path boundary: /var/lib/fhem is not one).
 FH_MOUNT_PREFIX = "/var/lib/fh"
+FH_DESTS = ("/var/lib/fh", "/var/lib/fh-listener", "/var/lib/fh-direct/out", "/var/lib/fh-direct/in")
+# A house's friend-houses folder, in any house's home.
+_FH_FOLDER_RE = re.compile(r"/\.domovoi/friend-houses(?:/|\Z)")
 
 # A Docker object name (containers, volumes, networks; compose projects are
 # stricter, lower case, and a plugin passes those already lowered).
@@ -102,10 +106,13 @@ _SUFFIXED_RE = re.compile(r"-[0-9a-f]{%d}\Z" % SUFFIX_LEN)
 # Docker Desktop's WSL bind mounts report an opaque source
 # (/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/<distro>/<hash>):
 # which folder it is can't be told from it.
-_OPAQUE_PREFIXES = ("/run/desktop/mnt/host/wsl/",)
+_OPAQUE_PREFIXES = ("/run/desktop/mnt/host/wsl/", "/mnt/wsl/")
 
 RETRY_FIRST_SEC = 10.0
-RETRY_MAX_SEC = 300.0
+# At most a minute between tries (a Docker check is cheap; music and Friend
+# Houses shouldn't lag minutes after a reboot), and at once when the core
+# sees Docker answer (:func:`docker_answered`).
+RETRY_MAX_SEC = 60.0
 PROBLEM_EVERY_SEC = 3600.0
 ADOPT_WAIT_SEC = 30.0
 
@@ -130,6 +137,8 @@ class _State:
     verified: bool = False
     problem: str | None = None
     fh_problem: str | None = None
+    copy_problem: str | None = None
+    wake: Any = None
     retry: Any = None
     last_said: dict[str, float] = field(default_factory=dict)
 
@@ -167,7 +176,9 @@ def ready() -> bool:
 def problem() -> str | None:
     """What keeps the house's Docker names from being known, in plain words
     (None: nothing)."""
-    return _STATE.problem if _STATE.required and not ready() else _STATE.fh_problem
+    if _STATE.required and not ready():
+        return _STATE.problem
+    return _STATE.fh_problem or _STATE.copy_problem
 
 
 def instance_id() -> str | None:
@@ -546,8 +557,25 @@ def fh_root() -> Path:
     return CONFIG_DIR / "friend-houses"
 
 
+def _fh_dest(dest: str) -> bool:
+    d = posixpath.normpath(dest or "/")
+    return any(d == x or d.startswith(x + "/") for x in FH_DESTS)
+
+
 def _fh_mounts(mounts: Mounts | None) -> Mounts:
-    return [(s, d) for s, d in (mounts or []) if d.startswith(FH_MOUNT_PREFIX)]
+    return [(s, d) for s, d in (mounts or []) if _fh_dest(d)]
+
+
+def classify(src: str, folder: str | Path) -> str:
+    """A Friend Houses mount source: ``"ours"`` (this house's folder),
+    ``"other"`` (clearly ANOTHER house's friend-houses folder: a readable
+    path ending in ``.domovoi/friend-houses``), or ``"uncertain"`` (a form
+    that can't be read, or a folder that isn't recognisably a house's)."""
+    if opaque(src):
+        return "uncertain"
+    if under(src, folder):
+        return "ours"
+    return "other" if _FH_FOLDER_RE.search(host_path(src)) else "uncertain"
 
 
 # ─── the core's own legacy objects ────────────────────────────────────────
@@ -581,11 +609,11 @@ async def adopt_core_legacy(
     uncertain: list[str] = []
     try:
         for base in FH_BASES:
-            fh = _fh_mounts(await look(base))
-            if any(under(src, folder) for src, _ in fh):
+            kinds = {classify(src, folder) for src, _ in _fh_mounts(await look(base))}
+            if "ours" in kinds:
                 ours = True
                 break
-            if any(opaque(src) for src, _ in fh):
+            if "uncertain" in kinds:
                 uncertain.append(base)
     except DockerUnavailable as e:
         log.warning("docker names: Friend Houses' containers not checked yet (%s); "
@@ -640,35 +668,61 @@ async def remove_fh_orphans(
 
 async def check_copy(
     *,
-    list_names: ListNames | None = None,
     inspect: InspectMounts | None = None,
     root: Path | None = None,
     session_factory: Callable[[], Any] | None = None,
     file: Path | None = None,
 ) -> bool:
     """Whether this house is a copy of another on the same machine (a backup
-    restored next to the house it came from): a container labelled with this
-    house's suffix mounts another house's ``friend-houses`` folder. Then a new
-    identity is taken before anything is created (:func:`reidentify`).
-    Returns True when it took one. Raises :class:`DockerUnavailable`."""
+    restored next to the house it came from). Only this house's own Friend
+    Houses containers are looked at (the three names with its suffix), and
+    only their Friend Houses mounts (exact destinations). A copy is when
+    they clearly use ANOTHER house's friend-houses folder (a readable path
+    ending in ``.domovoi/friend-houses``) and none uses this house's: then a
+    new identity is taken before anything is created (:func:`reidentify`).
+    A source that can't be read or isn't recognisably a house's folder
+    proves nothing: a Health line, no new identity. Returns True when it
+    took one. Raises :class:`DockerUnavailable`."""
     sfx = suffix()
     if sfx is None:
         return False
-    names = list_names or docker_names_where
     look = inspect or docker_mounts
     folder = root or fh_root()
-    for name in await names([f"label={HOUSE_LABEL}={sfx}"]):
+    seen: dict[str, list[tuple[str, str]]] = {"ours": [], "other": [], "uncertain": []}
+    for base in FH_BASES:
+        name = f"{base}-{sfx}"
         for src, _ in _fh_mounts(await look(name)):
-            if not opaque(src) and not under(src, folder):
-                old = sfx
-                await reidentify(session_factory, file=file)
-                _say("copy", "This house is a copy of another Domovoi on this machine (its "
-                     "container %s belongs to the house whose files are in %s). It now has a "
-                     "Docker identity of its own (%s, was %s), so the two never share a "
-                     "container; its rooms' music players and Friend Houses are made anew.",
-                     name, src, suffix(), old)
-                return True
-    return False
+            seen[classify(src, folder)].append((name, src))
+    if seen["ours"] or not seen["other"]:
+        if seen["uncertain"] and not seen["ours"]:
+            name, src = seen["uncertain"][0]
+            _STATE.copy_problem = (
+                f"Domovoi can't tell which house's files its container {name} uses ({src}), so it "
+                "can't rule out that this house is a copy of another Domovoi on this machine. It "
+                "carries on as it is. If this house was restored from another's backup on the "
+                f"same machine, remove that container (docker rm -f {name}).")
+            _say("copy-uncertain", "%s", _STATE.copy_problem)
+        else:
+            _STATE.copy_problem = None
+        return False
+    if seen["uncertain"]:
+        name, src = seen["uncertain"][0]
+        _STATE.copy_problem = (
+            f"Domovoi's container {name} uses another house's files, and {src}, which it can't "
+            "place: it can't tell whether this house is a copy of another Domovoi on this "
+            "machine, so it changes nothing. If this house was restored from another's backup "
+            f"on the same machine, remove that container (docker rm -f {name}).")
+        _say("copy-uncertain", "%s", _STATE.copy_problem)
+        return False
+    name, src = seen["other"][0]
+    old = sfx
+    await reidentify(session_factory, file=file)
+    _STATE.copy_problem = None
+    _say("copy", "This house is a copy of another Domovoi on this machine (its container %s "
+         "belongs to the house whose files are in %s). It now has a Docker identity of its "
+         "own (%s, was %s), so the two never share a container; its rooms' music players "
+         "and Friend Houses are made anew.", name, src, suffix(), old)
+    return True
 
 
 async def reidentify(session_factory: Callable[[], Any] | None = None, *,
@@ -698,6 +752,11 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
         _STATE.instance_id = new
         _STATE.decisions = {}
     _EXTRA_OWN.clear()
+    # What this process remembers of the rooms' players named them for the
+    # original house: forgotten, so nothing starts the original's player.
+    from domovoi import mpd_provisioner
+
+    mpd_provisioner.forget_container_names()
     write_identity_file((), file)
     return new_sfx
 
@@ -782,11 +841,32 @@ async def settle(*, use_docker: bool) -> bool:
     return True
 
 
+def next_delay(delay: float) -> float:
+    """The wait before the next try: doubling, at most :data:`RETRY_MAX_SEC`."""
+    return min(delay * 2, RETRY_MAX_SEC)
+
+
+def docker_answered() -> None:
+    """The core just heard Docker answer (the container guard's look): a
+    retry waiting for it goes now instead of at its next turn."""
+    wake = _STATE.wake
+    if wake is not None and _STATE.required and not ready():
+        wake.set()
+
+
 async def _retry_loop(use_docker: bool) -> None:
     delay = RETRY_FIRST_SEC
-    while not await settle(use_docker=use_docker):
-        await asyncio.sleep(delay)
-        delay = min(delay * 2, RETRY_MAX_SEC)
+    _STATE.wake = asyncio.Event()
+    try:
+        while not await settle(use_docker=use_docker):
+            _STATE.wake.clear()
+            try:
+                await asyncio.wait_for(_STATE.wake.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
+            delay = next_delay(delay)
+    finally:
+        _STATE.wake = None
     log.info("docker names: this house's suffix is %s", suffix())
 
 
@@ -815,6 +895,7 @@ def set_for_tests(instance: str | None,
     _STATE.verified = verified
     _STATE.problem = None
     _STATE.fh_problem = None
+    _STATE.copy_problem = None
     _STATE.last_said = {}
     _EXTRA_OWN.clear()
 

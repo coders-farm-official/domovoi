@@ -116,6 +116,22 @@ def _container_name(room_id: str) -> str:
     return docker_names.docker_name(_bare_container_name(room_id))
 
 
+def forget_container_names() -> None:
+    """The house took a new Docker identity (domovoi/docker_names.py, a
+    copy of another house): every container name this process remembers
+    names the original house's players. Forget them, and stop a warm retry
+    that would start one."""
+    global _warm_retry_task
+    _room_containers.clear()
+    _conf_pending.clear()
+    _conf_pending_since.clear()
+    _conf_quiet_since.clear()
+    task = _warm_retry_task
+    if task is not None and not task.done():
+        task.cancel()
+    _warm_retry_task = None
+
+
 def _note_container(room_id: str, container: str | None) -> None:
     if container:
         _room_containers[str(room_id)] = str(container)
