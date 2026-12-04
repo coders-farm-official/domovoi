@@ -98,7 +98,10 @@ async def test_pictures_cross_as_image_mail_and_come_back_as_references(houses):
     gallery = {e["artist"]: e["picture"] for e in view["gallery"]}
     assert gallery[SAM] == pics["p-sam-00001"]                          # its own, kept at home
     assert gallery[KIM] == pics["p-kim-00001"]
-    assert gallery["p-alex-0001"].startswith("data:image/png;base64,")  # Sam's core's PNG
+    # Alex is named by his seat id at Sam's house (R7-KINFIELD-4).
+    alex_seat = room.seat_ids["p-alex-0001"]
+    assert gallery[alex_seat].startswith("data:image/png;base64,")  # Sam's core's PNG
+    assert "p-alex-0001" not in repr(b.end.received)
     assert [m for m in b.end.received if m["t"] == "<image>"] == [
         {"t": "<image>", "tag": pix.tag_for(room.code, pix.ref_of(pics["p-alex-0001"]))}]
     assert not a.end.refused and not b.end.refused

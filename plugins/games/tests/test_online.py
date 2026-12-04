@@ -200,8 +200,12 @@ async def test_a_friend_joins_and_both_play(houses):
     room_b = last(sam, "room")["room"]
     assert room_b["remote"] and room_b["me"] == HB + "|p-sam-00001"
     assert [p["name"] for p in room_b["players"]] == ["Alex", "Sam"]
+    assert room_b["host"] == room_b["players"][0]["id"] != "p-alex-0001"   # Alex by his seat id
     room_a = last(alex, "room")["room"]
-    assert [p["id"] for p in room_a["players"]] == ["p-alex-0001", HB + "|p-sam-00001"]
+    seat_ids = a.hub.rooms[room_a["code"]].seat_ids
+    # Sam by his seat id at Alex's house, with the house he sits for (the invite list).
+    assert [p["id"] for p in room_a["players"]] == ["p-alex-0001", seat_ids[HB + "|p-sam-00001"]]
+    assert room_a["players"][1]["house"] == HB
 
     a.hub.receive(alex, {"t": "start"})
     await pump(a, b)
@@ -227,6 +231,8 @@ async def test_a_friend_joins_and_both_play(houses):
     # Sam's house only ever got Sam's views, and never a refused mail.
     views = [m for m in b.end.received if m["t"] == "view"]
     assert views and all(m["player"] == "p-sam-00001" for m in views)
+    # ... and never Alex's profile id: he is a seat id there.
+    assert "p-alex-0001" not in repr(b.end.received)
     assert not a.end.refused and not b.end.refused
 
 

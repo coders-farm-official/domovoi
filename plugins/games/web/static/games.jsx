@@ -557,7 +557,10 @@ function Invites({ hub }) {
 function InviteFriends({ hub, room }) {
   React.useEffect(() => { hub.send({ t: 'friends' }); }, [room.code]);
   const friends = hub.friends;
-  const seated = new Set(room.players.filter((p) => String(p.id).includes('|')).map((p) => String(p.id).split('|')[0]));
+  // A friend house's seat says which house (its id is a seat id, R7-KINFIELD-4;
+  // an older hub sent "<house>|<id>").
+  const houseOf = (p) => p.house || (String(p.id).includes('|') ? String(p.id).split('|')[0] : null);
+  const seated = new Set(room.players.map(houseOf).filter(Boolean));
   const why = (f) => {
     if (!f.has_plugin) return "hasn't turned games on for your house yet";
     if (room.game.max_friend_houses != null && !seated.has(f.house) && seated.size >= room.game.max_friend_houses)

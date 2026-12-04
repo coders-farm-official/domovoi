@@ -338,7 +338,8 @@ class Link:
                               "message": str(msg.get("message", ""))[:200]}, ttl=ttl)
 
     def _info_for(self, room: Any, house: str) -> dict:
-        info = self.hub.room_info(room)
+        # Other houses' players and ours by seat id; this house's own by their ids.
+        info = self.hub.room_info(room, house=house)
         players = []
         for p in info["players"]:
             entry = {"id": p["id"], "name": p["name"], "color": p.get("color") or "#888888",
