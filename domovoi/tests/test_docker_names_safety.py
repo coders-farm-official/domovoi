@@ -347,13 +347,26 @@ async def test_a_restored_copy_next_to_its_original_takes_a_new_identity(db_sess
         await s.execute(text("DELETE FROM mpd_rooms WHERE room_id = 'kitchen'"))
         await s.execute(text("INSERT INTO mpd_rooms (room_id, control_port, http_port, container_name) "
                              "VALUES ('kitchen', 6650, 8050, :n)"), {"n": f"domovoi-mpd-kitchen-{sfx}"})
+    from domovoi import mpd_provisioner as mp
+
+    mp._room_containers["kitchen"] = f"domovoi-mpd-kitchen-{sfx}"   # this process's memory
+    mp._conf_pending["kitchen"] = (6650, 8050, f"domovoi-mpd-kitchen-{sfx}")
+
+    async def never():
+        await asyncio.sleep(3600)
+
+    retry = asyncio.get_running_loop().create_task(never())
+    mp._warm_retry_task = retry
     try:
         took = await dn.check_copy(
-            list_names=_lister({f"label={dn.HOUSE_LABEL}={sfx}": [f"domovoi-tor-{sfx}"]}),
             inspect=_inspect({f"domovoi-tor-{sfx}": [("/home/sam/.domovoi/friend-houses/tor/data",
                                                       "/var/lib/fh")]}),
             root=tmp_path / "friend-houses", file=file)
         assert took and dn.suffix() != sfx
+        # Nothing this process remembers can start the original's player.
+        await asyncio.sleep(0)
+        assert mp._room_containers == {} and mp._conf_pending == {}
+        assert retry.cancelled() and mp._warm_retry_task is None
         assert dn.decision(dn.CORE, dn.FH_GROUP) is None    # the original's decisions dropped
         async with dn._session() as s:
             name = (await s.execute(text(
@@ -370,18 +383,55 @@ async def test_a_restored_copy_next_to_its_original_takes_a_new_identity(db_sess
 async def test_a_restore_onto_a_new_machine_keeps_its_identity(db_session, tmp_path) -> None:
     sfx = await dn.load(file=tmp_path / "docker-names.txt")
     root = tmp_path / "friend-houses"
-    for table in ({}, {f"label={dn.HOUSE_LABEL}={sfx}": [f"domovoi-tor-{sfx}"]}):
-        took = await dn.check_copy(
-            list_names=_lister(table),
-            inspect=_inspect({f"domovoi-tor-{sfx}": [(str(root / "tor" / "data"), "/var/lib/fh")]}),
-            root=root, file=tmp_path / "docker-names.txt")
+    for table in ({}, {f"domovoi-tor-{sfx}": [(str(root / "tor" / "data"), "/var/lib/fh")]}):
+        took = await dn.check_copy(inspect=_inspect(table), root=root,
+                                   file=tmp_path / "docker-names.txt")
         assert not took and dn.suffix() == sfx
     # A mount that can't be read never makes it a copy either.
     took = await dn.check_copy(
-        list_names=_lister({f"label={dn.HOUSE_LABEL}={sfx}": [f"domovoi-tor-{sfx}"]}),
         inspect=_inspect({f"domovoi-tor-{sfx}": [(DESKTOP_SRC, "/var/lib/fh")]}),
         root=root, file=tmp_path / "docker-names.txt")
     assert not took and dn.suffix() == sfx
+
+
+async def _no_reidentify(*a, **k):
+    raise AssertionError("re-identified on a false trigger")
+
+
+@pytest.mark.parametrize("case,mounts", [
+    # A plugin's container with this house's label, mounting a /var/lib/fh:
+    # never looked at (only the three Friend Houses names are).
+    ("plugin", {"romm-1a2b3c4d": [("/home/sam/.domovoi/friend-houses/tor", "/var/lib/fh")]}),
+    # No path boundary: /var/lib/fhem is not a Friend Houses mount.
+    ("fhem", {"domovoi-tor-1a2b3c4d": [("/home/sam/.domovoi/friend-houses/tor", "/var/lib/fhem")]}),
+    # Docker Desktop's other WSL bind-mount form: can't be read.
+    ("mnt-wsl", {"domovoi-tor-1a2b3c4d": [("/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/9a8b7c",
+                                           "/var/lib/fh")]}),
+    # A readable folder that isn't recognisably a house's friend-houses.
+    ("elsewhere", {"domovoi-tor-1a2b3c4d": [("/srv/backup/tor-data", "/var/lib/fh")]}),
+    # One mount is this house's: whatever the other says, not a copy.
+    ("mixed", {"domovoi-tor-1a2b3c4d": [("/home/sam/.domovoi/friend-houses/tor", "/var/lib/fh")],
+               "domovoi-fh-listener-1a2b3c4d": [("{root}/listener", "/var/lib/fh-listener")]}),
+])
+async def test_the_copy_check_has_no_false_triggers(monkeypatch, tmp_path, case, mounts) -> None:
+    dn.set_for_tests(HOUSE_A, required=True)
+    monkeypatch.setattr(dn, "reidentify", _no_reidentify)
+    root = tmp_path / "friend-houses"
+    table = {n: [(src.replace("{root}", str(root)), d) for src, d in m] for n, m in mounts.items()}
+    took = await dn.check_copy(inspect=_inspect(table), root=root)
+    assert not took and dn.suffix() == SFX_A
+    if case in ("mnt-wsl", "elsewhere"):
+        assert "can't tell which house's files" in (dn.problem() or "")
+    else:
+        assert dn.problem() is None
+
+
+def test_friend_houses_destinations_need_a_path_boundary() -> None:
+    assert dn._fh_dest("/var/lib/fh") and dn._fh_dest("/var/lib/fh/")
+    assert dn._fh_dest("/var/lib/fh-listener") and dn._fh_dest("/var/lib/fh-direct/out")
+    assert not dn._fh_dest("/var/lib/fhem") and not dn._fh_dest("/var/lib/fh-other")
+    assert dn.classify("/home/sam/.domovoi/friend-houses/tor/data", "/home/alex/.domovoi/friend-houses") == "other"
+    assert dn.classify("/home/sam/fh", "/home/alex/.domovoi/friend-houses") == "uncertain"
 
 
 # ─── Q5: an unknown identity names, labels, adopts and removes nothing ───
@@ -468,6 +518,43 @@ async def test_the_boot_retries_until_the_identity_can_be_read(monkeypatch, capl
     assert any("can't read this house's Docker identity" in r.getMessage() for r in caplog.records)
 
 
+def test_the_retry_waits_a_minute_at_most() -> None:
+    assert dn.RETRY_MAX_SEC == 60.0
+    delays, d = [], dn.RETRY_FIRST_SEC
+    for _ in range(8):
+        delays.append(d)
+        d = dn.next_delay(d)
+    assert delays[:4] == [10.0, 20.0, 40.0, 60.0] and max(delays) == 60.0
+
+
+async def test_docker_answering_retries_at_once(monkeypatch) -> None:
+    calls = {"n": 0}
+
+    async def settle(*, use_docker):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return False
+        dn._STATE.instance_id, dn._STATE.verified = HOUSE_A, True
+        return True
+
+    dn.set_for_tests(None, required=True)
+    monkeypatch.setattr(dn, "settle", settle)
+    monkeypatch.setattr(dn, "RETRY_FIRST_SEC", 30.0)      # the timer alone would take 30 s
+    task = asyncio.get_running_loop().create_task(dn._retry_loop(True))
+    for _ in range(100):
+        if dn._STATE.wake is not None and calls["n"] == 1:
+            break
+        await asyncio.sleep(0.01)
+    dn.docker_answered()                                   # the container guard saw Docker answer
+    await asyncio.wait_for(task, timeout=2.0)
+    assert dn.ready() and calls["n"] == 2
+
+
+def test_the_guard_tells_the_names_when_docker_answers() -> None:
+    src = (REPO / "domovoi" / "container_guard" / "engine.py").read_text(encoding="utf-8")
+    assert "docker_names.docker_answered()" in src
+
+
 # ─── Q1: the Linux uninstall removes only this house's ───────────────────
 
 DOCKER_TWO_HOUSES = """#!/usr/bin/env bash
@@ -534,3 +621,40 @@ def test_reading_the_house_file_keeps_its_own_test_values(tmp_path) -> None:
     dn.set_for_tests(HOUSE_A)
     dn.write_identity_file(["domovoi-mpd-kitchen"], path=f)
     assert dn.read_identity_file(f) == (HOUSE_A, ["domovoi-mpd-kitchen"])
+
+
+DOCKER_ONE_HOUSE = """#!/usr/bin/env bash
+printf 'docker %s\\n' "$*" >>"$STUB_LOG"
+case "$1 $2" in
+  "ps -a") printf '%s\\n' \\
+    'domovoi-postgres||domovoi' \\
+    'domovoi-tor-1a2b3c4d|1a2b3c4d|' \\
+    'domovoi-jellyfin||' \\
+    'domovoi-mpd-garage||' \\
+    'someone-else||' ;;
+  "volume ls") printf '%s\\n' \\
+    'domovoi-jellyfin-config||' \\
+    'domovoi-mpd-office-data-1a2b3c4d|1a2b3c4d|' ;;
+esac
+exit 0
+"""
+
+
+@requires_bash
+def test_uninstall_on_a_one_house_docker_removes_an_older_plugins_objects(tmp_path) -> None:
+    """An older plugin (before SDK 1.27) never recorded its bare objects; with
+    no other house's label on this Docker they are this house's, removed as
+    before 1.6.0."""
+    from domovoi.tests import test_linux_uninstall_script as t
+
+    box = t.Box(tmp_path)
+    (box.bin / "docker").write_bytes(DOCKER_ONE_HOUSE.encode("utf-8"))
+    (box.identity.parent / "docker-names.txt").write_text(
+        f"instance_id {HOUSE_A}\nsuffix {SFX_A}\n", encoding="utf-8")
+    proc = box.run("--remove-everything", "--yes")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = box.calls
+    for gone in ("rm -f domovoi-jellyfin", "rm -f domovoi-mpd-garage", f"rm -f domovoi-tor-{SFX_A}",
+                 "volume rm domovoi-jellyfin-config", f"volume rm domovoi-mpd-office-data-{SFX_A}"):
+        assert f"docker {gone}" in calls, gone
+    assert "someone-else" not in calls.replace("ps -a", "")
