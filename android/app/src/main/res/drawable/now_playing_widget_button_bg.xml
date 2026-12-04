@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Now Playing widget: a round touch ripple behind previous, next and the skips. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/now_playing_widget_track">
+    <item android:id="@android:id/mask">
+        <shape android:shape="oval">
+            <solid android:color="@color/now_playing_widget_track" />
+        </shape>
+    </item>
+</ripple>

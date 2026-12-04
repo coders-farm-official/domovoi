@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Now Playing widget: play / pause / stop, the one amber button. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/now_playing_widget_track">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/now_playing_widget_brand" />
+        </shape>
+    </item>
+</ripple>

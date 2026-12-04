@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Now Playing widget: the picker's picture before Android 12 (which draws
+     layout/now_playing_widget_preview.xml instead). A card with the art's
+     place, two lines and the amber play button. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="250dp"
+    android:height="60dp"
+    android:viewportWidth="250"
+    android:viewportHeight="60">
+    <path
+        android:fillColor="@color/now_playing_widget_bg"
+        android:pathData="M16,0h218a16,16 0,0 1,16 16v28a16,16 0,0 1,-16 16h-218a16,16 0,0 1,-16 -16v-28a16,16 0,0 1,16 -16z" />
+    <path
+        android:fillColor="@color/now_playing_widget_sunken"
+        android:pathData="M16,6h32a8,8 0,0 1,8 8v32a8,8 0,0 1,-8 8h-32a8,8 0,0 1,-8 -8v-32a8,8 0,0 1,8 -8z" />
+    <path
+        android:fillColor="@color/now_playing_widget_fg"
+        android:pathData="M66,20h90v6h-90z" />
+    <path
+        android:fillColor="@color/now_playing_widget_fg_muted"
+        android:pathData="M66,32h60v5h-60z" />
+    <path
+        android:fillColor="@color/now_playing_widget_brand"
+        android:pathData="M204,30m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0" />
+    <path
+        android:fillColor="@color/now_playing_widget_brand_fg"
+        android:pathData="M198,21v18l15,-9z" />
+</vector>

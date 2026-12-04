@@ -61,6 +61,9 @@ class PlaybackService : MediaSessionService() {
         addSession(session!!)
         player.addListener(buttonsFollowTheItem)
         showButtons()
+        // The Now Playing widget mirrors this session: its player, and the
+        // skip buttons shown with it (widget/NowPlayingWidgets.kt).
+        com.domovoi.app.widget.NowPlayingWidgets.follow(this, player)
         followListenAlong()
     }
 
@@ -84,6 +87,7 @@ class PlaybackService : MediaSessionService() {
                 if (s.player !== want) {
                     s.player.removeListener(buttonsFollowTheItem)
                     s.player = want
+                    com.domovoi.app.widget.NowPlayingWidgets.follow(this@PlaybackService, want)
                     if (want === container.player.sessionPlayer) {
                         want.addListener(buttonsFollowTheItem)
                         shownButtons = null
@@ -91,6 +95,7 @@ class PlaybackService : MediaSessionService() {
                     } else {
                         shownButtons = emptyList()
                         s.setMediaButtonPreferences(emptyList())
+                        com.domovoi.app.widget.NowPlayingWidgets.buttonsShown(emptyList())
                     }
                 }
                 (want as? com.domovoi.app.listenalong.ListenAlongPlayer)?.refresh()
@@ -126,6 +131,7 @@ class PlaybackService : MediaSessionService() {
         val want = SessionMedia.buttons(controller.current, casting = controller.target.value is PlayTarget.Room)
         if (want == shownButtons) return
         shownButtons = want
+        com.domovoi.app.widget.NowPlayingWidgets.buttonsShown(want)
         session?.setMediaButtonPreferences(want.map(::commandButton))
     }
 
@@ -174,6 +180,9 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         session?.player?.removeListener(buttonsFollowTheItem)
+        // No session now: the widget shows what is left (the queue with play,
+        // or nothing playing).
+        com.domovoi.app.widget.NowPlayingWidgets.follow(this, null)
         session?.release()
         session = null
         super.onDestroy()
