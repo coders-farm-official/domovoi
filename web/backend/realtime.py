@@ -945,14 +945,26 @@ async def _snapshot_chat() -> dict[str, Any]:
     §2.4). It moves on every message or thread change, and every socket
     gets it, so it carries no count, no time and no id: each client reads
     its own list again (``GET /api/chat/threads``), which shows it only
-    the chats it may see."""
+    the chats it may see.
+
+    A rename, an archive, the internet chip or a share changes no count,
+    time or id (a rename must not reorder the rail, which is by
+    ``updated_at``), so each thread's title and flags are folded in too,
+    as one md5 under the HMAC (F-036: a renamed chat kept its old name in
+    every other open rail)."""
     async with session_scope() as s:
         row = (
             await s.execute(
-                text("SELECT COUNT(*)::bigint, MAX(updated_at), MAX(id) FROM chat_threads")
+                text(
+                    "SELECT COUNT(*)::bigint, MAX(updated_at), MAX(id), md5(COALESCE(string_agg("
+                    "id::text || '|' || COALESCE(title, '') || '|' || archived::text || '|' "
+                    "|| internet_allowed::text || '|' || shared::text || '|' "
+                    "|| COALESCE(owner_device_id, '') || '|' || COALESCE(owner_person_id::text, ''), "
+                    "',' ORDER BY id), '')) FROM chat_threads"
+                )
             )
         ).one()
-    raw = f"{int(row[0])}|{_isoformat(row[1])}|{row[2]}".encode()
+    raw = f"{int(row[0])}|{_isoformat(row[1])}|{row[2]}|{row[3]}".encode()
     return {"changed": hmac.new(_CHAT_DIGEST_KEY, raw, hashlib.sha256).hexdigest()[:16]}
 
 
