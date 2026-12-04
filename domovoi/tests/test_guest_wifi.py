@@ -125,14 +125,18 @@ OURS = [
     "what's the password for the wifi", "how can my guests join the wifi", "how do guests get on the wifi",
     "what's the guest network", "print the wifi card", "print the guest wifi password",
     "show me the wifi password", "show the guest wifi card on the screen",
+    # Getting on the wifi is the offer, not the manual (INT-27).
+    "how do i connect to the wifi", "how do i get on the guest wifi", "how do i join the wifi",
+    "hey domovoi, how can we get on the wifi",
 ]
 NOT_OURS = {
     "how's the wifi": "wifi",
     "fix the wifi": "wifi",
     "what's the admin password": "house_facts",
     "print my cover letter": "printing",
-    # "How do I …" is the help desk's (band 106), Domovoi's own manual.
-    "how do i connect to the wifi": "help_desk",
+    # "How do I …" is otherwise the help desk's (band 106), Domovoi's own manual.
+    "how do i set up the guest wifi": "help_desk",
+    "how do i change the guest wifi password": "help_desk",
 }
 
 
