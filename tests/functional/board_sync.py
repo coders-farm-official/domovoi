@@ -11,7 +11,10 @@ the session dumped it::
 
 A card covers the keys on its ``Covers:`` line (``**Covers:** a, b`` or
 ``a · b``). A card with no Covers line is a hand card: never obsoleted;
-``suggest_covers`` may propose keys for it (low confidence). Archived
+``suggest_covers`` may propose keys for it (low confidence). A hand card can
+also claim keys through a checklist named ``Covers`` whose items end
+`` ⟦<key>⟧`` (a checklist write, so no description edit is needed): those
+keys count as covered, so no duplicate card is drafted for them. Archived
 (closed) cards are ignored.
 
 Actions (nothing is applied here; the session applies them):
@@ -412,6 +415,11 @@ def sync(inventory: dict, board: dict, board_name: str, sha: str | None = None,
             reword.append({"card_id": c.get("id"), "card_name": c.get("name"), "keys": live,
                            "reason": "; ".join(reasons)})
 
+    # Hand cards that claim keys through a "Covers" checklist (never
+    # obsoleted from it: the card stays a hand card).
+    for c in open_cards:
+        covered.update(k for k in checklist_covers(c) if k in all_items)
+
     # Next number per prefix, over every card (archived ones too, so a
     # number is never reused).
     next_no: dict[str, int] = {}
@@ -485,6 +493,20 @@ _TIER_EXPECT = {
 
 def area_slug(area: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", area.lower()).strip("-") or "area"
+
+
+def checklist_covers(card: dict) -> list[str]:
+    """Keys a card claims in a checklist named ``Covers`` (items ending
+    `` ⟦<key>⟧``)."""
+    keys: list[str] = []
+    for cl in card.get("checklists") or []:
+        if (cl.get("name") or "").strip().lower() != "covers":
+            continue
+        for it in cl.get("items") or []:
+            k = item_key(it.get("name") or "")
+            if k and k not in keys:
+                keys.append(k)
+    return keys
 
 
 def item_key(text: str) -> str | None:
