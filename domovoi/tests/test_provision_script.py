@@ -210,24 +210,30 @@ def test_ollama_answers_at_once_by_tier(tmp_path):
     floor = _unit_for(tmp_path, mem_mib=15800, tier="floor")
     assert _parallel(floor) == 1
     assert floor == _docs_ollama_unit()  # the doc's unit, unchanged
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard")) == 2
+    # Domovoi's default windows (8192 each, 2304 MiB a slot): a 24 GB box
+    # has no room for a second (22528 + 2304 > 23800); a 32 GB one does.
+    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard")) == 1
+    assert _parallel(_unit_for(tmp_path, mem_mib=31800, tier="standard")) == 2
+    # 4096-token windows set by hand (1152 MiB a slot): the 24 GB box gets 2.
+    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard",
+                               env={"OLLAMA_NUM_CTX": "4096", "OLLAMA_TOOL_NUM_CTX": "4096"})) == 2
     assert _parallel(_unit_for(tmp_path, mem_mib=64000, tier="standard")) == 3
     # --tier standard forced on a small box: a second window doesn't fit.
     assert _parallel(_unit_for(tmp_path, mem_mib=16000, tier="standard")) == 1
-    # A 24 GB box with an 8192 routing window: 22528 + 1728 > 23800.
+    # A 24 GB box with a 4096 Q&A window and an 8192 routing one: 22528 + 1728 > 23800.
     assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard",
-                               env={"OLLAMA_TOOL_NUM_CTX": "8192"})) == 1
+                               env={"OLLAMA_NUM_CTX": "4096", "OLLAMA_TOOL_NUM_CTX": "8192"})) == 1
     # 48 GB with huge windows (64k + 32k, 13824 MiB a slot): three don't fit, two do.
     assert _parallel(_unit_for(tmp_path, mem_mib=47000, tier="standard",
                                env={"OLLAMA_NUM_CTX": "65536", "OLLAMA_TOOL_NUM_CTX": "32768"})) == 2
-    unit = _unit_for(tmp_path, mem_mib=23800, tier="standard")
+    unit = _unit_for(tmp_path, mem_mib=31800, tier="standard")
     assert unit.index("ExecStart=") < unit.index("Environment=OLLAMA_NUM_PARALLEL=2\n") < unit.index("User=ollama")
 
 
 @requires_bash
 def test_numbers_with_a_leading_zero_are_read_in_base_ten(tmp_path):
     assert _parallel(_unit_for(tmp_path, mem_mib="023800", tier="standard", standard_line="022528",
-                               env={"OLLAMA_TOOL_NUM_CTX": "04096"})) == 2
+                               env={"OLLAMA_NUM_CTX": "04096", "OLLAMA_TOOL_NUM_CTX": "04096"})) == 2
 
 
 @requires_bash
@@ -236,22 +242,34 @@ def test_a_failure_working_out_the_number_still_writes_the_whole_unit(tmp_path):
         assert _unit_for(tmp_path, mem_mib=64000, tier="standard", after=broken) == _docs_ollama_unit()
 
 
+def _unit_for_4k(tmp_path: Path, **kw) -> str:
+    """_unit_for with both context windows set to 4096 (1152 MiB a slot):
+    the figures the GPU tests below were worked out with."""
+    env = {"OLLAMA_NUM_CTX": "4096", "OLLAMA_TOOL_NUM_CTX": "4096", **(kw.pop("env", None) or {})}
+    return _unit_for(tmp_path, env=env, **kw)
+
+
 @requires_bash
 def test_ollama_answers_four_at_once_with_room_on_the_gpus(tmp_path):
     """Each card counts its total less 1.5 GiB: the models (9400 MiB) plus
     four default windows (4608 MiB) need 14008 MiB."""
     two_cards = _START + _CPU + _gpu(16.0, card=0) + _gpu(16.0, card=1)
-    assert _parallel(_unit_for(tmp_path, mem_mib=64000, tier="standard", journal=two_cards)) == 4
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=64000, tier="standard", journal=two_cards)) == 4
     # The windows live on the cards, so the box's own memory doesn't matter.
-    assert _parallel(_unit_for(tmp_path, mem_mib=15800, tier="floor", journal=_START + _CPU + _gpu(16.0))) == 4
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=15800, tier="floor", journal=_START + _CPU + _gpu(16.0))) == 4
+    # Domovoi's default 8192 windows (2304 MiB a slot): one 16 GB card no
+    # longer holds the models plus four (9400 + 9216 > 14848); two do.
+    assert _parallel(_unit_for(tmp_path, mem_mib=15800, tier="floor", journal=_START + _CPU + _gpu(16.0))) == 1
+    assert _parallel(_unit_for(tmp_path, mem_mib=64000, tier="standard",
+                               journal=_START + _CPU + _gpu(16.0, card=0) + _gpu(16.0, card=1))) == 4
     # A card without room for the models plus four windows: the memory tier.
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", journal=_START + _CPU + _gpu(12.0))) == 2
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", journal=_START + _CPU)) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=_START + _CPU + _gpu(12.0))) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=_START + _CPU)) == 2
     # Only Ollama's last start counts.
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard",
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard",
                                journal=_START + _CPU + _gpu(16.0) + _START + _CPU)) == 2
     # A card listed twice counts once (2 x 8704 would pass the line).
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard",
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard",
                                journal=_START + _CPU + _gpu(10.0) + _gpu(10.0))) == 2
 
 
@@ -261,10 +279,10 @@ def test_what_is_free_at_a_start_never_flips_the_unit(tmp_path):
     started (an image generator or the speech model holding memory)."""
     busy = _START + _CPU + _gpu(16.0, free_gib=2.0)
     idle = _START + _CPU + _gpu(16.0, free_gib=15.5)
-    first = _unit_for(tmp_path, mem_mib=23800, tier="standard", journal=busy)
+    first = _unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=busy)
     assert _parallel(first) == 4
-    assert _unit_for(tmp_path, mem_mib=23800, tier="standard", journal=idle, had=4) == first
-    assert _unit_for(tmp_path, mem_mib=23800, tier="standard", journal=busy, had=4) == first
+    assert _unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=idle, had=4) == first
+    assert _unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=busy, had=4) == first
 
 
 @requires_bash
@@ -273,13 +291,13 @@ def test_a_unit_with_four_keeps_it_down_to_two_windows(tmp_path):
     models plus 2 windows (11704 MiB); and while this boot's journal has no
     Ollama start yet."""
     just_under = _START + _CPU + _gpu(15.0)  # 13824 MiB: under 14008, over 11704
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", journal=just_under)) == 2
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", journal=just_under, had=4)) == 4
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", journal=_START + _CPU + _gpu(12.0),
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=just_under)) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=just_under, had=4)) == 4
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", journal=_START + _CPU + _gpu(12.0),
                                had=4)) == 2
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=4)) == 4
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=3)) == 2
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=4, journal=_START + _CPU)) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=4)) == 4
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=3)) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=4, journal=_START + _CPU)) == 2
 
 
 @requires_bash
@@ -290,15 +308,15 @@ def test_the_cores_number_is_kept_once_the_helper_has_applied_one(tmp_path):
     it out again, so it never flips the core's choice back."""
     state = tmp_path / "applied.json"
     point = f"OLLAMA_PARALLEL_STATE='{state.as_posix()}'"
-    # No state: the tier's number, as before.
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+    # No state: the tier's number, as before (4096 windows: 2 on 24 GB).
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
     state.write_text('{\n "applied": 1,\n "error": null,\n "requested": 1\n}\n', encoding="utf-8", newline="\n")
     assert _parallel(_unit_for(tmp_path, mem_mib=64000, tier="standard", had=None, after=point)) == 1
     assert _parallel(_unit_for(tmp_path, mem_mib=15800, tier="floor", had=3, after=point)) == 3
     # A state without a number (the helper refused a request before any
     # took): the tier's number still.
     state.write_text('{\n "applied": null,\n "error": "no request"\n}\n', encoding="utf-8", newline="\n")
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
 
 
 def test_units_come_from_the_shipped_files():

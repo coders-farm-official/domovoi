@@ -197,6 +197,13 @@ struct ClaimNoticesView: View {
                 .buttonStyle(BrandFillButtonStyle())
                 .disabled(busy)
             }
+            // Only a live admin can say yes to this one (1.5.1, core-0204):
+            // sign in here, and the card offers Yes once that lands.
+            if !yesOffered, claims.offersAdminSignIn, !claims.adminLive {
+                Button(ClaimStrings.signInAsAdmin) { Task { await claims.signInAsAdmin() } }
+                    .buttonStyle(.bordered)
+                    .disabled(busy)
+            }
             Button(ClaimStrings.no) { Task { await claims.answer(row, yes: false) } }
                 .buttonStyle(.bordered)
                 .disabled(busy)

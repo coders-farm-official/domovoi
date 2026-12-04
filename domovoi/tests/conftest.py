@@ -190,6 +190,12 @@ TABLES_TO_TRUNCATE = [
     "friend_houses_plugin_inbox",
     "friend_houses_plugin_sender",
     "timers",
+    # The fires ledger (V018). A fire one test left in a room made the next
+    # test's "cancel the timer" there an acknowledgement ("Okay.", nothing
+    # deleted: test_cancel_removes_row in CI, 2026-12-04).
+    "timer_fire_deliveries",
+    "timer_fires",
+    "timer_own_only_rooms",
     # The owner's "say it like" changes (V027); the defaults are a data file.
     "pronunciations",
     "pronunciations_changed",

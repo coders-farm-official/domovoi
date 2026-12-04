@@ -374,7 +374,7 @@ fun satFromRow(row: Satellite): RoomSat = RoomSat(
         row.board == "android_room" || row.board == "ios_room" -> "phone"
         else -> "voice"
     },
-    last_seen_at = row.last_connected_at,
+    last_seen_at = satLastSeenIso(row),
     // The row standing alone is its own device: its top-level board and
     // supports are that device's.
     supports = row.supports,
@@ -444,7 +444,7 @@ const val SAT_NOT_IN_A_ROOM =
     "Not in a room yet. Its controls are all here; it joins a room when it is approved into one or moved."
 
 /** "last heard": now, how long ago, or never. */
-fun satLastHeardIso(sat: RoomSat, row: Satellite?): String? = sat.last_seen_at ?: row?.last_connected_at
+fun satLastHeardIso(sat: RoomSat, row: Satellite?): String? = sat.last_seen_at ?: row?.let { satLastSeenIso(it) }
 
 /** A per-device route's 404 for a known satellite that isn't connected is a
  *  normal answer (contract §8): say it plainly. */

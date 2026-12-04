@@ -621,10 +621,11 @@ class SlotTransport(httpx.AsyncBaseTransport):
 # ─── Headroom: how many at once ─────────────────────────────────────────
 
 #: The installer's figures (scripts/linux/provision.sh, ollama_parallel):
-#: KV cache per token for the voice models, Ollama's default window, the
-#: standard tier's memory line and the line for 3.
+#: KV cache per token for the voice models, the window counted for a
+#: setting of 0 (Domovoi's own default, config.py), the standard tier's
+#: memory line and the line for 3.
 KV_KIB_PER_TOKEN = 144
-DEFAULT_CTX = 4096
+DEFAULT_CTX = 8192
 STANDARD_MIN_MEM_MIB = 22528
 THREE_MIN_MEM_MIB = 45056
 #: Auto's ceiling (a GPU box the installer gave 4 keeps 4).

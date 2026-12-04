@@ -418,11 +418,46 @@ async def test_text_chat_reports_the_closing_figures(monkeypatch):
 # ─── the settings and their dashboard registration ────────────────────────
 
 
-def test_defaults_send_nothing():
+def test_defaults_send_an_8192_window_to_both_roles():
+    """Owner, 2026-12-03: left to the server, a newer Ollama gave each voice
+    model a 32k window on a 24-48 GB graphics-memory house, the two couldn't
+    stay loaded together and nearly every turn was a cold load. Both roles
+    default to the SAME window (one model serving both must not reload)."""
     fields = Settings.model_fields
     assert fields["ollama_qa_think"].default == "default"
-    assert fields["ollama_num_ctx"].default == 0
-    assert fields["ollama_tool_num_ctx"].default == 0
+    assert fields["ollama_num_ctx"].default == 8192
+    assert fields["ollama_tool_num_ctx"].default == fields["ollama_num_ctx"].default
+    s = Settings(_env_file=None)
+    assert (s.ollama_num_ctx, s.ollama_tool_num_ctx) == (8192, 8192)
+
+
+async def test_the_default_window_goes_out_on_both_roles(monkeypatch):
+    pytest.importorskip("ollama")
+    defaults = Settings(_env_file=None)
+    monkeypatch.setattr(settings, "ollama_num_ctx", defaults.ollama_num_ctx)
+    monkeypatch.setattr(settings, "ollama_tool_num_ctx", defaults.ollama_tool_num_ctx)
+    c = RealOllamaClient(url="http://localhost:11434", qa_model="a", tool_model="b")
+    assert (c._num_ctx, c._tool_num_ctx) == (8192, 8192)
+    chat = _FakeChat()
+    await _ROUTE[1](_client(chat, num_ctx=c._num_ctx, tool_num_ctx=c._tool_num_ctx))
+    assert chat.calls[0]["options"]["num_ctx"] == 8192
+    for name, call in _QA_PATHS:
+        chat = _FakeChat()
+        await call(_client(chat, num_ctx=c._num_ctx, tool_num_ctx=c._tool_num_ctx))
+        assert chat.values("options") == [{"num_ctx": 8192}], name
+    bodies = _capture_chat_body(monkeypatch)
+    [d async for d in ollama_mod.chat_stream([{"role": "user", "content": "hi"}], model="m")]
+    assert bodies[0]["options"] == {"num_ctx": 8192}
+
+
+def test_zero_still_sends_nothing(monkeypatch):
+    """0 (or blank) set on purpose: the server's own default, as before."""
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "0")
+    monkeypatch.setenv("OLLAMA_TOOL_NUM_CTX", "")
+    s = Settings(_env_file=None)
+    assert (s.ollama_num_ctx, s.ollama_tool_num_ctx) == (0, 0)
+    assert ollama_mod._num_ctx_options(s.ollama_num_ctx) == {}
+    assert ollama_mod._num_ctx_options(s.ollama_tool_num_ctx) == {}
 
 
 @pytest.mark.parametrize(

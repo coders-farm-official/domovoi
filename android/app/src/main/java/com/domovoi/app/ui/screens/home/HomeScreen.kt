@@ -49,6 +49,7 @@ import com.domovoi.app.net.decode
 import com.domovoi.app.ui.screens.satellites.RoomLink
 import com.domovoi.app.ui.screens.satellites.RoomLinks
 import com.domovoi.app.ui.screens.satellites.RoomsDoc
+import com.domovoi.app.ui.screens.satellites.RoomsSeenOnline
 import com.domovoi.app.ui.screens.satellites.roomDisplayName
 import com.domovoi.app.ui.screens.satellites.roomForRow
 import com.domovoi.app.ui.screens.satellites.roomNamer
@@ -287,6 +288,20 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     // A room no row stands for (its satellites all still waiting to
     // connect) still gets a card, drawn from the rooms.
     val waitingRooms = homeWaitingRooms(rooms, roomList)
+    // When this phone last saw each room online: only a read the core
+    // answered says a room is online (home.jsx HOME_SEEN_ONLINE). Recorded
+    // at the time of that read, and kept across screens.
+    remember(sats.data, coreDown, serverUrl) {
+        if (!coreDown) sats.data?.let { rows ->
+            RoomsSeenOnline.record(serverUrl, rows.filter { it.online }.map { it.room_id }, satsAt)
+        }
+    }
+    val lastSeenOf: (HomeRoom) -> String? = { r -> homeLastSeenIso(r, RoomsSeenOnline.at(serverUrl, r.room_id)) }
+    // The last rooms read failed and an earlier answer is shown: say when it
+    // was read, never how long ago, so an old read doesn't read as rooms
+    // offline that long.
+    val heldAsOf = if (sats.data != null && sats.error != null) heldAsOfText(satsAt, nowMs, zone) else null
+    val roomsStale = coreDown || heldAsOf != null
     val openRoomLink: (RoomLink) -> Unit = { link ->
         RoomLinks.open(link)
         navigate(Route.Satellites)
@@ -322,7 +337,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     }
 
     val onlineRooms = rooms.filter { it.online }.map { it.room_id }.toSet()
-    val playingCount = if (coreDown) 0 else rooms.count { roomRank(it) == 0 }
+    val playingCount = if (roomsStale) 0 else rooms.count { roomRank(it) == 0 }
     val counting = tv.active.isNotEmpty() || tv.done.isNotEmpty() || playingCount > 0
     LaunchedEffect(counting, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -333,11 +348,11 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         }
     }
 
-    val line = statusLine(if (sats.data != null) rooms else null, coreDown, tv.active)
+    val line = statusLine(if (sats.data != null) rooms else null, coreDown, tv.active, lastSeenOf, heldAsOf)
     val checking = listOf(health, sats, plugins, acq, cfg).any { !it.answered() }
     // The container guard's incidents, from the shell's one read (alerts/IncidentAlerts.kt).
     val guard by app.containerAlerts.state.collectAsState()
-    val rows = attentionRows(health.data, rooms, plugins.data, acq.data, guard, roomNamer(roomList))
+    val rows = attentionRows(health.data, rooms, plugins.data, acq.data, guard, roomNamer(roomList), lastSeenOf)
     val attention = withRow(
         withRow(
             attentionView(rows, cfg.data?.home_problems_visibility, shared, cfg.answered()),
@@ -462,6 +477,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         val msg = announceMsg.trim()
         when {
             msg.isEmpty() -> toast("type a message first")
+            coreDown -> toast("the Domovoi server isn't answering — try again in a moment")
             announceOnline == 0 -> toast("no rooms connected — nothing to broadcast to")
             announcing -> Unit
             else -> {
@@ -527,7 +543,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             answered = sats.answered(),
             failed = sats.answered() && sats.data == null,
             dbDown = dbDown,
-            stale = coreDown,
+            stale = roomsStale,
             sinceReadSec = ((nowMs - satsAt) / 1000.0).coerceAtLeast(0.0),
             timerLeftByRoom = timerLeftByRoom(tv.active, serverNow),
             busy = busy,
@@ -545,12 +561,14 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             onOpenQueue = { queueRoom = it },
             musicGroups = groupsNow?.groups,
             onGroup = onGroup,
+            lastSeenOf = lastSeenOf,
+            heldAsOf = heldAsOf,
         )
     }
     val announceSec: @Composable () -> Unit = {
         HomeAnnounce(
             msg = announceMsg, onMsgChange = { announceMsg = it }, sending = announcing,
-            onlineCount = announceOnline, compact = compact, onSend = onAnnounce,
+            onlineCount = announceOnline, compact = compact, onSend = onAnnounce, coreDown = coreDown,
         )
     }
     val todaySec: @Composable () -> Unit = {

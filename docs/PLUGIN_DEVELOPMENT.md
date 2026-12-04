@@ -387,7 +387,7 @@ runs in `domovoi plugin dev`, `pack`, and the install pipeline.
 | `publisher` | Shown on the install preview. Bundled radio declares `"Coders Farm"`. |
 | `license` | SPDX-style string. |
 | `description` | One or two sentences — shown on the install preview. |
-| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.22.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
+| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.23.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
 | `homepage` | Optional URL. |
 | `help` | Optional (SDK 1.8): a short Markdown help file inside the plugin, e.g. `"HELP.md"`. Domovoi's help desk indexes it with the manual (see [your plugin's help file](#your-plugins-help-file-sdk-18)). Optional for third-party plugins; **required for Coders Farm's own**. |
 | `accent` | Optional. Your dashboard page's colour, `"#rrggbb"` (or `"#rgb"`): its primary buttons, links, selection washes and the frame the dashboard draws around it. Checked for contrast at load; see [the frame and your accent](#the-frame-and-your-accent). Without it the page gets the neutral plugin slate. |
@@ -1236,7 +1236,7 @@ from domovoi.sdk import (
 
 `PluginSDK` instances are **injected** — your `register(ctx)` receives a
 `PluginContext` whose `ctx.sdk` is your facade. You never construct one.
-`domovoi.sdk.API_VERSION` (currently `"1.22.0"`) is the semver your
+`domovoi.sdk.API_VERSION` (currently `"1.23.0"`) is the semver your
 `domovoi_api` range is checked against. What each minor version added:
 
 | SDK | Added |
@@ -1261,6 +1261,7 @@ from domovoi.sdk import (
 | 1.20 | `sdk.speech.interim(ctx, text)`: a short line said in the room now, as the opening of the turn's reply, while your handler keeps working, never in the turn's first `INTERIM_AFTER_SEC` (about 3 s) (§4.17) |
 | 1.21 | `playback.relay_file(room_id, path)`: a room's music player plays a file from your plugin's own data folder through the core's relay, so your audio never has to live in the music library (§4.5, "Your own audio files") |
 | 1.22 | `ctx.on_uninstall(cb)` and `ctx.cleanup_only`, the manifest's `[uninstall]` table (`hook`, `keep`, `purge`): clean up what your plugin runs outside the core when it is uninstalled, and say so in the uninstall dialog (§3, §4.23) |
+| 1.23 | `core_config.ollama_keep_alive` and `core_config.ollama_num_ctx`: send them with every call you make to `ollama_model`, so your call never makes Ollama reload the model the household's voice turns use (§4.13) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -1846,7 +1847,17 @@ still applies), and since SDK 1.12 `news_location` (the household's
 place, which core's weather and local news use; since SDK 1.13 the name
 of the Home location, Settings → Household → Home location), and since
 SDK 1.18 `voice_history_keep` ("Keep voice history", live: `"30"`,
-`"90"`, `"365"` or `"forever"`; see §4.21). For the whole
+`"90"`, `"365"` or `"forever"`; see §4.21), and since SDK 1.23
+`ollama_keep_alive` and `ollama_num_ctx` (the Q&A model's keep-alive, an
+Ollama duration such as `"24h"`, and its context window in tokens). If
+your plugin calls `ollama_model` itself, send both with every call
+(`"keep_alive"` and `options.num_ctx`): a call without them makes Ollama
+load the model again at the server's own window (32768 tokens on a
+machine with big graphics cards) and keep it for a different time, and
+the next voice turn waits for it to load. A `num_ctx` of `0` or a blank
+keep-alive means send nothing, as the core does. On an older core these
+names raise `AttributeError`: read them with `getattr(sdk.core_config,
+"ollama_num_ctx", 0)`. For the whole
 place, coordinates included, `await sdk.household.home_location()` returns
 `{"name": "Denver, Colorado, US", "lat": 39.7392, "lon": -104.9847,
 "country": "US"}` or `None`, and `sdk.places.suggest("denv")` searches the

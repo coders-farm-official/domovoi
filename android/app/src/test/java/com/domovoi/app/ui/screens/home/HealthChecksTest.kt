@@ -52,6 +52,15 @@ class HealthChecksTest {
         assertEquals(listOf("kitchen"), offline.items)
     }
 
+    @Test fun theOfflineRowIsDatedByWhenTheRoomWasLastHeard() {
+        // Not the MPD row's connect time (owner, 2026-12-02).
+        val rooms = listOf(HomeRoom(room_id = "kitchen", status = "offline",
+            last_connected_at = "2026-10-21T08:00:00Z", last_seen_at = "2026-12-02T21:58:00Z"))
+        assertEquals("2026-12-02T21:58:00Z", attentionRows(ok, rooms, HomePlugins(), null, null).first { it.key == "offline" }.at)
+        val older = listOf(HomeRoom(room_id = "kitchen", status = "offline", last_connected_at = "2026-10-21T08:00:00Z"))
+        assertEquals("2026-10-21T08:00:00Z", attentionRows(ok, older, HomePlugins(), null, null).first { it.key == "offline" }.at)
+    }
+
     @Test fun aDownCoreIsTheOnlyStory() {
         val down = HomeHealth(db_reachable = true, domovoi_reachable = false)
         val rooms = listOf(HomeRoom(room_id = "kitchen", status = "offline"))
