@@ -395,6 +395,11 @@ def core_env(home: Path, args) -> dict:
         "SATELLITE_PAIRING_STRICT": "false",
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Untold, the core believes it serves on the live house's core port:
+        # the player relay URLs it hands a room's MPD container and the chat
+        # tool callback follow these. Name THIS throwaway core instead.
+        "CORE_PORT": str(CORE_PORT),
+        "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
         # The radio fixtures stream from host.docker.internal:6393 (MPD runs
         # in Docker), a private address the outbound-URL check refuses by
         # design. The product ships the allowlist EMPTY; a throwaway names its

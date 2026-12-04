@@ -147,3 +147,13 @@ def test_every_ft_lane_is_disjoint_and_clear_of_live_ports() -> None:
         lo, hi = ft.LANES[f"l{n}"]["mpd_ctrl"], ft.LANES[f"l{n}"]["mpd_ctrl"] + 49
         for other in ("web", "mobile"):
             assert not lo <= ft.LANES[other]["mpd_ctrl"] <= hi
+
+
+def test_throwaway_cores_name_their_own_port() -> None:
+    """A throwaway core that isn't told its port believes it is the live
+    core's and hands the room's MPD container player-relay URLs there."""
+    here = Path(__file__).resolve().parents[2] / "tests" / "functional"
+    for name in ("ft.py", "vt.py"):
+        src = (here / name).read_text(encoding="utf-8")
+        assert '"CORE_PORT": str(CORE_PORT)' in src, name
+        assert '"LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}"' in src, name
