@@ -1008,7 +1008,7 @@ def forget_room_wake_state(app: Any, room_id: str, *, keep_word: bool) -> None:
     (`satellite_wake_word`, kept past a disconnect) — when the room itself
     is deleted."""
     state = getattr(app, "state", None)
-    names = ["satellite_wake_words", "satellite_wake_max", "satellite_wake_owner"]
+    names = ["satellite_wake_words", "satellite_wake_max", "satellite_wake_holders"]
     if not keep_word:
         names.append("satellite_wake_word")
     for name in names:
@@ -2187,6 +2187,8 @@ class StreamSession:
         # Marks this session's writes of the room's wake facts, so only the
         # session that wrote them clears them (TURN-23).
         self._wake_token = object()
+        # The room whose wake facts this session holds since its hello.
+        self._wake_room: str | None = None
         self._followup_hold_until: float = 0.0
         self._connected_at: float = 0.0
         self._last_audio_at: float = 0.0
@@ -2608,19 +2610,17 @@ class StreamSession:
                 # goes too (re-reported via voice_status on connect; until
                 # then the room falls back to the default).
                 self.ws.app.state.satellite_voice.pop(self.room_id, None)
-                # And the words its device said it runs and how many it can
-                # (TURN-23): live device facts, re-reported in the next
-                # hello. Offline, the dashboard reads the room's stored
-                # copy (room_wake_words: slugs, device_max). The room's
-                # last known word (`satellite_wake_word`) stays: the user
-                # manual and wake tuning name it for an offline room; it
-                # goes when the room is deleted (forget_room_wake_state).
-                # Only what this session wrote: a reconnect's new socket
-                # may already have said hello (and written its own) while
-                # it is not registered yet.
-                owners = getattr(self.ws.app.state, "satellite_wake_owner", None) or {}
-                if owners.get(self.room_id) is getattr(self, "_wake_token", None):
-                    forget_room_wake_state(self.ws.app, self.room_id, keep_word=True)
+            # The words its devices said they run and how many they can
+            # (TURN-23): live device facts, re-reported in the next hello;
+            # offline, the dashboard reads the room's stored copy
+            # (room_wake_words: slugs, device_max). Cleared when the last
+            # session that said hello for the room closes, whichever device
+            # wrote them last; a reconnect's new socket, past its hello but
+            # not registered yet, still holds them. The room's last known
+            # word (`satellite_wake_word`) stays: the user manual and wake
+            # tuning name it for an offline room; it goes when the room is
+            # deleted (forget_room_wake_state).
+            self._release_wake_facts()
             if were_active:
                 log.info("ws %s disconnected; evicted from active_sessions", self.satellite_id)
                 # Drop the cached WiFi reading too — a Pi that's been gone
@@ -4505,12 +4505,11 @@ class StreamSession:
             else:
                 state.satellite_wake_words.pop(self.room_id, None)
             state.satellite_wake_max[self.room_id] = self.wake_max
-            # This session wrote them: only it may clear them (TURN-23 — a
-            # reconnect's new socket writes before it is registered).
-            owners = getattr(state, "satellite_wake_owner", None)
-            if not isinstance(owners, dict):
-                owners = state.satellite_wake_owner = {}
-            owners[self.room_id] = self._wake_token
+            # This session holds the room's wake facts with every other
+            # session that said hello for it (TURN-23): they are cleared
+            # when the last of them closes — a reconnect's new socket holds
+            # them from its hello on, before it is registered.
+            self._hold_wake_facts(state)
             self._apply_wake_default(wake)
             # An upgrade the core asked this room for is over: the code
             # version it came back on says how it went
@@ -7906,6 +7905,35 @@ class StreamSession:
             now = time.monotonic()
         self._playout_until = max(now, self._playout_until) + nbytes / (2 * sample_rate)
         self._audio_sent_sec = getattr(self, "_audio_sent_sec", 0.0) + nbytes / (2 * sample_rate)
+
+    def _hold_wake_facts(self, state: Any) -> None:
+        """Count this session among those holding its room's wake facts
+        (`_release_wake_facts`). Once per session; a session moved to
+        another room since its hello releases the room it said hello for."""
+        holders = getattr(state, "satellite_wake_holders", None)
+        if not isinstance(holders, dict):
+            holders = state.satellite_wake_holders = {}
+        held = getattr(self, "_wake_room", None)
+        if held is not None and held != self.room_id:
+            self._release_wake_facts()
+        holders.setdefault(self.room_id, set()).add(self._wake_token)
+        self._wake_room = self.room_id
+
+    def _release_wake_facts(self) -> None:
+        """This session no longer holds its room's wake facts; the last
+        one out clears them (TURN-23)."""
+        room = getattr(self, "_wake_room", None)
+        if room is None:
+            return
+        self._wake_room = None
+        holders = getattr(self.ws.app.state, "satellite_wake_holders", None) or {}
+        tokens = holders.get(room)
+        if tokens is None:
+            return
+        tokens.discard(getattr(self, "_wake_token", None))
+        if not tokens:
+            holders.pop(room, None)
+            forget_room_wake_state(self.ws.app, room, keep_word=True)
 
     def _playout_left(self) -> float:
         """Seconds until the audio already sent to this room has played, by

@@ -61,8 +61,8 @@ def test_session_close_drops_device_facts_keeps_last_word() -> None:
 
 def test_old_socket_closing_keeps_a_reconnects_new_words() -> None:
     """The reconnect race: the new socket's hello has written its words but
-    it is not registered yet when the old socket finally closes. The old
-    one clears only what it wrote."""
+    it is not registered yet when the old socket finally closes. The new
+    one holds the room's facts from its hello on."""
     with TestClient(app) as client:
         state = app.state
         with client.websocket_connect("/v1/stream/attic") as ws:
@@ -72,12 +72,54 @@ def test_old_socket_closing_keeps_a_reconnects_new_words() -> None:
             }))
             assert ws.receive_json()["type"] == "ready"
             # The new device's hello, mid-handshake (not in active_sessions).
+            newer = _session("attic", state)
+            newer._hold_wake_facts(state)
             state.satellite_wake_words["attic"] = ["alexa", "hey_jarvis"]
             state.satellite_wake_max["attic"] = 2
-            state.satellite_wake_owner["attic"] = object()
         assert state.satellite_wake_words.get("attic") == ["alexa", "hey_jarvis"]
         assert state.satellite_wake_max.get("attic") == 2
-        forget_room_wake_state(app, "attic", keep_word=False)
+        newer._release_wake_facts()
+        assert "attic" not in state.satellite_wake_words
+        assert "attic" not in state.satellite_wake_max
+
+
+def _session(room: str, state) -> StreamSession:
+    """A session as far as the wake-fact bookkeeping goes."""
+    sess = object.__new__(StreamSession)
+    sess.ws = types.SimpleNamespace(app=types.SimpleNamespace(state=state))
+    sess.room_id = room
+    sess._wake_token = object()
+    sess._wake_room = None
+    return sess
+
+
+def test_several_devices_the_last_one_out_clears_whoever_wrote_last() -> None:
+    """A (the room's speaker) says hello, then B, whose hello wrote last;
+    B leaves first, A last: A's leaving clears them."""
+    state = types.SimpleNamespace(
+        satellite_wake_word={}, satellite_wake_words={}, satellite_wake_max={},
+    )
+    a, b = _session("den", state), _session("den", state)
+    for s in (a, b):
+        s._hold_wake_facts(state)
+    state.satellite_wake_words["den"] = ["hey_jarvis", "alexa"]
+    state.satellite_wake_max["den"] = 2
+    b._release_wake_facts()
+    assert state.satellite_wake_words.get("den") == ["hey_jarvis", "alexa"]
+    a._release_wake_facts()
+    assert "den" not in state.satellite_wake_words
+    assert "den" not in state.satellite_wake_max
+    a._release_wake_facts()           # twice is harmless
+
+
+def test_a_session_moved_to_another_room_releases_the_first() -> None:
+    state = types.SimpleNamespace(satellite_wake_words={"den": ["x"]}, satellite_wake_max={"den": 1})
+    a = _session("den", state)
+    a._hold_wake_facts(state)
+    a.room_id = "loft"
+    a._hold_wake_facts(state)
+    assert "den" not in state.satellite_wake_words
+    assert state.satellite_wake_holders == {"loft": {a._wake_token}}
 
 
 def test_room_deleted_forgets_everything() -> None:
