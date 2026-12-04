@@ -51,7 +51,8 @@ BANANA = {
 # ─── voice: the words it owns, and the ones it never takes ─────────────────
 
 OURS = ["let's cook banana bread", "lets cook the chili", "let's start cooking pancakes", "start cooking soup",
-        "help me cook lasagna", "i want to cook risotto", "stop cooking", "let's cook", "we're done cooking"]
+        "help me cook lasagna", "i want to cook risotto", "stop cooking", "let's cook", "we're done cooking",
+        "i'm done cooking", "i am finished cooking", "i'm all done cooking"]
 NOT_OURS = {
     "next": "music", "go back": "music", "what's next": "music", "repeat that": "repeat",
     "how much flour do i need for a cake": None, "what are the ingredients": None, "step 3": None,
@@ -618,3 +619,19 @@ async def test_typed_chat_cooks_the_same_and_keeps_the_chat(kitchen):
     assert r.text.endswith("Should I set a 55 minute timer?")
     r = await kitchen("stop cooking", room="phone-sam", typed=True)
     assert "stopped cooking" in r.text and not r.expect_followup
+
+
+@pytest.mark.parametrize("said", ["i'm sam", "i'm alex", "i'm mary jo", "i am theo"])
+def test_a_real_name_is_still_an_introduction(said):
+    assert fast_path_winner(said) == "voice_profile"
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", [False, True])
+async def test_done_cooking_with_nothing_cooking(kitchen, typed):
+    """Not "Hi Done Cooking, nice to meet you": no session, a plain answer,
+    the same typed and spoken."""
+    r = await kitchen("I'm done cooking", room="phone-sam" if typed else "kitchen", typed=typed)
+    assert r.matched_handler == "cooking"
+    assert r.text == "We're not cooking anything right now."

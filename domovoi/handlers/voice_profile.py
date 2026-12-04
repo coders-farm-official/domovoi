@@ -251,13 +251,63 @@ def _same_name(a: str, b: str) -> bool:
 
 # ─── Fast-path regexes ────────────────────────────────────────────────────
 
+# Reserved words that shouldn't become a person's name. Whisper sometimes
+# transcribes "I'm bored" / "I'm hungry" / "I'm late" — the regex
+# captures "bored" / "hungry" / "late" as the name. Drop a small
+# blocklist of obvious common-adjectives to avoid creating a person
+# named "Hungry." A two-word capture whose FIRST word is one of these
+# ("I'm done cooking", "I'm going home") isn't an introduction at all:
+# _SELF_INTRO_RE refuses it, so the turn routes on (cooking's "I'm done
+# cooking", or the usual route).
+_NAME_BLOCKLIST = frozenset(
+    {
+        "hungry", "tired", "bored", "late", "back", "sorry", "good", "fine",
+        "okay", "ok", "ready", "done", "here", "there", "home", "out",
+        "happy", "sad", "angry", "busy", "free", "lost", "stuck", "fed up",
+        "in", "going", "leaving", "thinking", "wondering", "cold", "hot",
+        "right", "wrong", "old", "young", "afraid", "scared", "excited",
+        # 2026-12 ("Hi Done Cooking, nice to meet you"):
+        "finished", "off", "all", "just", "still", "not", "so", "very", "really",
+        "almost", "about", "on", "at", "sick", "awake", "asleep", "sleepy", "full",
+        "cooking", "eating", "baking", "working", "sleeping", "coming", "heading",
+        "running", "driving", "waiting", "playing", "reading", "watching",
+        "listening", "trying", "looking", "getting", "doing", "making", "cleaning",
+        "shopping", "studying", "relaxing", "resting", "joking", "kidding",
+        "feeling", "starting", "walking", "sitting", "staying", "talking",
+    }
+)
+
+#: Names that end like an -ing verb. :func:`_looks_like_a_verb` lets these
+#: through ("I'm Irving"); most such names already pass its pinyin-ending
+#: rule (Xiaoming, Sterling, Manning).
+_ING_NAMES = frozenset({"irving", "ewing", "harding", "golding", "hastings", "deming", "cushing"})
+#: A word ending in one of these before "ing" reads as a name syllable
+#: (Xiaoming, Jianping, Wenjing, Ruiqing, Sterling, Manning, Ying), not a
+#: gerund: cooking, eating, frosting, baking are refused.
+_NAME_LIKE_ING_RE = re.compile(r"(?:[mpjqxylnh]|[aeiou])ing$")
+
+
+def _looks_like_a_verb(word: str) -> bool:
+    """"cooking", "frosting", "eating": an -ing verb, never a name."""
+    return (
+        len(word) >= 5 and word.endswith("ing") and word not in _ING_NAMES
+        and not _NAME_LIKE_ING_RE.search(word)
+    )
+
+
+# "I'm done cooking", "I'm going home": a non-name word and more after it.
+_NOT_A_NAME_LEAD = (
+    r"(?!(?:" + "|".join(sorted((w for w in _NAME_BLOCKLIST if " " not in w), key=len, reverse=True))
+    + r") [a-z])"
+)
+
 # Self-intro. The lookahead `\b` before name guards against "I'm hungry"
 # (no real name) — but a bare "I'm Sarah" is a real name, so we just
 # require *some* trailing word. Capitalization isn't preserved (router
 # lowercases) — we'll Title Case the captured name on enrollment.
 _SELF_INTRO_RE = re.compile(
     r"^(?:"
-    r"i(?:'m| am) (?P<name>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
+    rf"i(?:'m| am) {_NOT_A_NAME_LEAD}(?P<name>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
     r"|my name(?:'s| is) (?P<name2>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
     r"|call me (?P<name3>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
     r"|this is (?P<name4>[a-z][a-z'\-]+(?: [a-z][a-z'\-]+)?)"
@@ -423,22 +473,6 @@ _DENYLIST_RE = re.compile(
 # ─── Helpers ──────────────────────────────────────────────────────────────
 
 
-# Reserved words that shouldn't become a person's name. Whisper sometimes
-# transcribes "I'm bored" / "I'm hungry" / "I'm late" — the regex
-# captures "bored" / "hungry" / "late" as the name. Drop a small
-# blocklist of obvious common-adjectives to avoid creating a person
-# named "Hungry."
-_NAME_BLOCKLIST = frozenset(
-    {
-        "hungry", "tired", "bored", "late", "back", "sorry", "good", "fine",
-        "okay", "ok", "ready", "done", "here", "there", "home", "out",
-        "happy", "sad", "angry", "busy", "free", "lost", "stuck", "fed up",
-        "in", "going", "leaving", "thinking", "wondering", "cold", "hot",
-        "right", "wrong", "old", "young", "afraid", "scared", "excited",
-    }
-)
-
-
 def _egg_key(ctx: Context) -> str:
     """Where an easter egg must not repeat its last line: this conversation
     (or room)."""
@@ -450,6 +484,10 @@ def _clean_name(raw: str) -> str | None:
     obvious non-names. Returns None if the name fails the sniff test."""
     cleaned = raw.strip().rstrip(".,!?").lower()
     if cleaned in _NAME_BLOCKLIST:
+        return None
+    words = cleaned.split()
+    if words and (words[0] in _NAME_BLOCKLIST or any(_looks_like_a_verb(w) for w in words)):
+        # "done cooking", "frosting cupcakes", "Sam cooking": not a name.
         return None
     if role_claims.is_role_not_name(cleaned):
         # "the owner", "admin", "a parent": a role, never a person's name
