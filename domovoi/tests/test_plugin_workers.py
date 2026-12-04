@@ -334,3 +334,66 @@ async def test_a_poll_worker_off_at_boot_starts_when_switched_on(monkeypatch) ->
     await asyncio.sleep(0.05)
     assert w.ticks > 0 and runner.status("t10")["workers"][0]["state"] == "running"
     await runner.stop_owner("t10")
+
+
+class _SwitchedLongRun(LongRunWorker):
+    name = "switched"
+    enabled_setting = "ticker_enabled"
+    stub_suppressed = False
+
+    def __init__(self) -> None:
+        self.starts = 0
+        self.stops = 0
+
+    async def run(self, shutdown: asyncio.Event) -> None:
+        self.starts += 1
+        await shutdown.wait()
+        self.stops += 1
+
+
+async def test_a_long_run_worker_follows_its_switch_without_a_restart(monkeypatch) -> None:
+    """A long-run worker read its switch only at start: switched off, its
+    run() went on (a misleading control). Now switching it off sets run()'s
+    shutdown event and it shows stopped, with no crash or backoff; switched
+    on again, run() starts again."""
+    from domovoi.plugins_runtime import workers as workers_mod
+
+    monkeypatch.setattr(workers_mod, "OFF_RECHECK_SEC", 0.01)
+    runner = WorkerRunner()
+    settings_obj = _Settings()
+    w = _SwitchedLongRun()
+    runner.add_worker(w, owner="t11", settings_source=settings_obj)
+    await runner.start_owner("t11")
+    await asyncio.sleep(0.05)
+    assert (w.starts, w.stops) == (1, 0)
+    assert runner.status("t11")["workers"][0]["state"] == "running"
+
+    settings_obj.ticker_enabled = False
+    await asyncio.sleep(0.05)
+    assert (w.starts, w.stops) == (1, 1)
+    row = runner.status("t11")["workers"][0]
+    assert row["state"] == "stopped" and not row.get("last_error")
+
+    settings_obj.ticker_enabled = True
+    await asyncio.sleep(0.05)
+    assert w.starts == 2 and runner.status("t11")["workers"][0]["state"] == "running"
+    await runner.stop_owner("t11")
+    assert w.stops == 2
+
+
+async def test_a_long_run_worker_off_at_boot_starts_when_switched_on(monkeypatch) -> None:
+    from domovoi.plugins_runtime import workers as workers_mod
+
+    monkeypatch.setattr(workers_mod, "OFF_RECHECK_SEC", 0.01)
+    runner = WorkerRunner()
+    settings_obj = _Settings()
+    settings_obj.ticker_enabled = False
+    w = _SwitchedLongRun()
+    runner.add_worker(w, owner="t12", settings_source=settings_obj)
+    await runner.start_owner("t12")
+    await asyncio.sleep(0.03)
+    assert w.starts == 0 and runner.status("t12")["workers"][0]["state"] == "stopped"
+    settings_obj.ticker_enabled = True
+    await asyncio.sleep(0.05)
+    assert w.starts == 1 and runner.status("t12")["workers"][0]["state"] == "running"
+    await runner.stop_owner("t12")

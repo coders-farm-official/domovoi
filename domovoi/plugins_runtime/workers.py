@@ -280,13 +280,12 @@ class WorkerRunner:
         if entry.worker.stub_suppressed and settings.use_stubs:
             entry.state = "suppressed"
             return
-        # A poll worker's loop always runs and reads its on/off switch on
-        # every pass (_poll_loop): one switched off at boot still starts when
-        # it is switched on, and one switched off while running stops ticking
-        # (YT-W03: every poll worker ignored its switch until a restart).
-        if entry.kind != "poll" and not self._enabled(entry):
-            entry.state = "stopped"
-            return
+        # A worker's loop always runs and reads its on/off switch while it
+        # runs (_poll_loop every pass, _longrun_loop by a watcher): one
+        # switched off at boot still starts when it is switched on, and one
+        # switched off while running stops (YT-W03: every worker ignored its
+        # switch until a restart; an off switch that doesn't stop the thing
+        # is a misleading control).
         entry.stop = asyncio.Event()
         if entry.kind == "poll":
             entry.task = asyncio.create_task(
@@ -333,23 +332,60 @@ class WorkerRunner:
             except asyncio.TimeoutError:
                 continue
 
+    async def _watch_switch(self, entry: _WorkerEntry, run_stop: asyncio.Event) -> None:
+        """Set ``run_stop`` (the shutdown event this run() was handed) when
+        the worker is stopped or its switch is turned off."""
+        while not run_stop.is_set():
+            if entry.stop.is_set() or not self._enabled(entry):
+                run_stop.set()
+                return
+            try:
+                await asyncio.wait_for(entry.stop.wait(), timeout=OFF_RECHECK_SEC)
+            except asyncio.TimeoutError:
+                pass
+
     async def _longrun_loop(self, entry: _WorkerEntry) -> None:
-        """§4.5 crash policy: restart run() with exponential backoff."""
+        """§4.5 crash policy: restart run() with exponential backoff. Its
+        on/off switch is followed while it runs: switched off, run()'s
+        shutdown event is set and the worker shows "stopped" (no crash, no
+        backoff); switched on again, run() starts again."""
         worker = entry.worker
         assert isinstance(worker, LongRunWorker)
         backoff = _LONGRUN_BACKOFF_INITIAL
         while not entry.stop.is_set():
+            if not self._enabled(entry):
+                entry.state = "stopped"
+                try:
+                    await asyncio.wait_for(entry.stop.wait(), timeout=OFF_RECHECK_SEC)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             started = asyncio.get_running_loop().time()
+            run_stop = asyncio.Event()
+            watcher = asyncio.create_task(self._watch_switch(entry, run_stop),
+                                          name=f"worker-switch:{entry.owner}:{worker.name}")
             try:
                 entry.state = "running"
-                await worker.run(entry.stop)
+                await worker.run(run_stop)
                 if entry.stop.is_set():
                     break
+                if run_stop.is_set():
+                    # Switched off: a clean stop, not a crash.
+                    entry.state = "stopped"
+                    backoff = _LONGRUN_BACKOFF_INITIAL
+                    continue
                 entry.last_error = "run() returned before shutdown was set"
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 — the safety-net restart
+                if run_stop.is_set() and not entry.stop.is_set():
+                    # It raised on its way out after being switched off.
+                    entry.state = "stopped"
+                    continue
                 entry.last_error = str(e)
+            finally:
+                run_stop.set()
+                watcher.cancel()
             entry.consecutive_failures += 1
             healthy_for = asyncio.get_running_loop().time() - started
             if healthy_for >= _LONGRUN_HEALTHY_RESET_SEC:
