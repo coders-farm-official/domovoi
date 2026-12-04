@@ -42,6 +42,17 @@ check refuses by design (a private address). Only that endpoint is
 allowed; `--env OUTBOUND_ALLOW_HOSTS=...` overrides it. Never set this on a
 real install.
 
+The internet answer (internet_access) is `never` by default, so the
+product's egress gate refuses every outbound path. A vt run never claims
+admin, and the admin config API refuses writes before setup, so vt.py
+cannot set it the way ft.py does: it pins INTERNET_ACCESS in the core's
+environment instead (`up --internet never|always|unset`). Under vt.py the
+answer is therefore FIXED for the run - the dashboard and the config API
+refuse to change a pinned answer; `down` and `up` again to change it. `up`
+reads it back from GET /v1/admin/internet (the pre-setup grace) and fails
+when it did not take. An INTERNET_ACCESS inherited from the shell is
+dropped; `--env INTERNET_ACCESS=...` still wins.
+
 Environment:
   DOMOVOI_REPO   the checkout to boot (default: the repo this file is in)
   VT_RUNS_DIR    where run folders, turns.jsonl and evidence go (default: <here>/voice-runs)
@@ -66,6 +77,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _internet  # noqa: E402
 import _safety  # noqa: E402
 from ft import (  # noqa: E402
     FT_VOICE, PIPER_CACHE, REPO, docker_ready, ensure_ft_voice, http_ok, kill_tree, pid_alive,
@@ -365,6 +377,7 @@ CORE_BOOT = (
 def core_env(home: Path, args) -> dict:
     dom = home / ".domovoi"
     own = {
+        **internet_env(args),
         "DATABASE_URL": SQLA_URL,
         "TEST_DATABASE_URL": "",
         "USE_STUBS": "false",
@@ -435,9 +448,36 @@ def core_env(home: Path, args) -> dict:
             raise SystemExit(f"--env wants KEY=VAL, got {kv!r}")
         own[key] = val
     _safety.check_env(own)
-    env = os.environ.copy()
+    # Only vt's own INTERNET_ACCESS (or --env) may pin the answer, never
+    # one the shell happens to carry.
+    env = _internet.without_internet_pin(os.environ)
     env.update(own)
     return env
+
+
+def internet_env(args) -> dict:
+    """The core's INTERNET_ACCESS for ``up --internet``: vt has no admin
+    bearer, so the answer is pinned in the environment (fixed for the run).
+    ``unset`` pins nothing."""
+    answer = getattr(args, "internet", None) or _internet.INTERNET_DEFAULT
+    if answer not in _internet.INTERNET_CHOICES:
+        raise SystemExit(f"--internet accepts {', '.join(_internet.INTERNET_CHOICES)} (got {answer!r})")
+    return {} if answer == "unset" else {_internet.INTERNET_ENV_KEY: answer}
+
+
+def read_internet(answer: str, device_token: str | None) -> dict:
+    """``GET /v1/admin/internet`` on the throwaway (pre-setup grace: vt
+    never claims admin), refused unless it reports ``answer``."""
+    url = f"{CORE_URL}{_internet.INTERNET_PATH}"
+    _safety.check_url(url, "a core call")
+    headers = {DEVICE_TOKEN_HEADER: device_token} if device_token else {}
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status, text = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode("utf-8", "replace")
+    return _internet.check_internet_readback(status, text, answer)
 
 
 def cmd_up(args) -> None:
@@ -561,10 +601,21 @@ def cmd_up(args) -> None:
         "ollama_model": args.ollama_model,
         "ollama_tool_model": args.ollama_tool_model,
         "offline": bool(args.offline),
+        # Pinned in the core's environment: fixed for the run.
+        "internet": _internet.internet_record(
+            (_internet.pinned_internet(env) or "").strip().lower() or "unset",
+            pinned=_internet.pinned_internet(env) is not None, how="core environment (fixed for the run)"),
         "person_id": info["person_id"],
         "started_at": datetime.now().isoformat(timespec="seconds"),
     }
     CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    # Read back AFTER the run is recorded, so a refusal still leaves
+    # `vt.py down` able to clean up.
+    doc = read_internet(state["internet"]["requested"], dev_token)
+    state["internet"]["answer"] = doc.get("answer") or ""
+    CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    say(f"internet answer: {state['internet']['answer'] or 'unset'} (pinned in the core's environment, "
+        f"fixed for the run; read back from {_internet.INTERNET_PATH})")
     say(f"UP  core {CORE_URL}  (say: python vt.py say \"what time is it\")")
 
 
@@ -619,7 +670,8 @@ def cmd_status(_args) -> None:
     ok, body = http_ok(f"{cur['core_url']}/v1/health", timeout=5.0)
     print(f"run {cur['stamp']} started {cur['started_at']}  whisper={cur['whisper_model']} "
           f"qa={cur['ollama_model']} tool={cur['ollama_tool_model']}"
-          + ("  OFFLINE" if cur.get("offline") else ""))
+          + ("  OFFLINE" if cur.get("offline") else "")
+          + f"  internet={(cur.get('internet') or {}).get('answer') or 'unset'}")
     print(f"core pid {cur['core_pid']}: {'alive' if pid_alive(cur['core_pid']) else 'DEAD'}; "
           f"health {'ok' if ok else 'FAIL'} {body.strip()[:120]}")
     print(f"streams pid {cur['stream_pid']}: {'alive' if pid_alive(cur['stream_pid']) else 'DEAD'}")
@@ -1243,7 +1295,7 @@ def cmd_sql(args) -> None:
     asyncio.run(run_sql(args.query))
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -1254,6 +1306,9 @@ def main() -> None:
     p.add_argument("--ollama-model", default="llama3.2:3b")
     p.add_argument("--ollama-tool-model", default="qwen2.5:14b")
     p.add_argument("--offline", action="store_true", help="make the core believe it has no internet")
+    p.add_argument("--internet", choices=_internet.INTERNET_CHOICES, default=_internet.INTERNET_DEFAULT,
+                   help="the run's internet answer, pinned in the core's environment and FIXED for the run "
+                        "(default never: no internet; unset leaves it unanswered)")
     p.add_argument("--whisper-device", choices=("cpu", "cuda"), default="cpu")
     p.add_argument("--whisper-compute-type", default=None,
                    help="default int8 on cpu, float16 on cuda")
@@ -1327,7 +1382,11 @@ def main() -> None:
     p.add_argument("query")
     p.set_defaults(fn=cmd_sql)
 
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     args.fn(args)
 
 

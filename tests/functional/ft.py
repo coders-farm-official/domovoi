@@ -23,6 +23,8 @@ demand on a development machine, never against a real house.
     python ft.py seed offline-room --room ft-kitchen  # one recipe
     python ft.py seed android [--device-id android-xxxx]   # the Android seeded pack (room 'bench')
     python ft.py room --room ft-bench --seconds 120   # hello-first WS satellite session on :6394
+    python ft.py up --with-core --internet always     # internet answer (default never)
+    python ft.py internet on|off|status               # change/show it on the current run
 
 Second lane: FT_LANE=mobile runs a separate instance on its own ports,
 container names and run folder (web 6690, core 6694, Postgres 6636), so a
@@ -57,6 +59,17 @@ Isolation model (nothing here touches a real install):
     overrides it.
   * Core: without --with-core, DOMOVOI_URL points at a dead port so the
     web never proxies into some other core.
+  * Internet: the run's internet answer (internet_access) is `never` by
+    default (--internet never|always|unset), so the product's egress gate
+    refuses every outbound path, plugin HTTP clients included. With
+    --with-core it is set through the throwaway's own POST /v1/admin/config
+    right after the admin claim (before plugins install) and read back from
+    GET /v1/admin/internet; `up` fails when it did not take. It is NOT
+    pinned in the environment (the dashboard refuses to change a pinned
+    answer), so `ft.py internet on|off` and the dashboard can toggle it. An
+    INTERNET_ACCESS inherited from the shell is dropped; `--env
+    INTERNET_ACCESS=...` pins it on purpose. Without a core the web's
+    environment carries it, fixed for the run.
   * Advertised address: the URL a satellite, a spare laptop's install
     command, a room-mode QR code or a USB-adopted Pi is told to dial is
     SATELLITE_ADOPTION_ADVERTISE_URL. Its product default ("auto") is
@@ -97,6 +110,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _internet  # noqa: E402
 import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
 
@@ -686,7 +700,9 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
     extra = overrides if overrides is not None else parse_env_overrides(getattr(args, "env", None))
     own.update(extra)
     _safety.check_env(own)
-    env = os.environ.copy()
+    # An INTERNET_ACCESS the shell happens to carry would pin the answer and
+    # lock it against the admin API; only --env may pin it.
+    env = _internet.without_internet_pin(os.environ)
     env.update(own)
     return env
 
@@ -753,6 +769,46 @@ def claim_admin(home: Path, password: str) -> str:
     if not token:
         raise SystemExit(f"admin setup returned no token: {text[:300]}")
     return token
+
+
+def _admin_headers(token: str) -> dict:
+    return {"authorization": f"Bearer {token}"}
+
+
+def read_internet(core_url: str, token: str, answer: str) -> dict:
+    """``GET /v1/admin/internet``, refused unless it reports ``answer``
+    (``unset``: whatever the core found)."""
+    status, text = _request("GET", f"{core_url}{_internet.INTERNET_PATH}",
+                            headers=_admin_headers(token), timeout=30.0)
+    return _internet.check_internet_readback(status, text, answer)
+
+
+def plan_internet(answer: str, pin: str | None, with_core: bool) -> dict:
+    """The run's ``internet`` record before anything is sent: an
+    ``--env INTERNET_ACCESS=...`` pin wins (fixed for the run); a run with no
+    core carries ``answer`` in the web's environment (fixed too); a
+    --with-core run sets it through the admin API after the admin claim."""
+    if pin is not None:
+        return _internet.internet_record(pin.strip().lower(), pinned=True,
+                                         how="--env INTERNET_ACCESS (fixed for the run)")
+    if not with_core:
+        return _internet.internet_record(answer, pinned=answer != "unset",
+                                         how="web environment (no core: fixed for the run)")
+    return _internet.internet_record(answer, pinned=False, how="admin config API (pending the admin claim)")
+
+
+def apply_internet(core_url: str, token: str, answer: str) -> dict:
+    """Set the run's internet answer through the throwaway's own admin
+    config API (never the process environment: the dashboard refuses to
+    change an answer pinned there, and some cards toggle it), read it back,
+    and return the current.json record. ``unset`` sends nothing."""
+    body = _internet.internet_config_body(answer)
+    if body is not None:
+        status, text = _post_json(f"{core_url}{_internet.CONFIG_PATH}", body, token=token, timeout=60.0)
+        _internet.check_config_response(status, text)
+    doc = read_internet(core_url, token, answer)
+    return _internet.internet_record(answer, pinned=bool(doc.get("answer_locked")),
+                                     how="admin config API", read_back=doc.get("answer") or "")
 
 
 def install_plugin(zip_path: Path, token: str) -> dict:
@@ -870,6 +926,10 @@ def cmd_up(args) -> None:
     if with_core:
         ensure_ft_voice()
     env_overrides = parse_env_overrides(getattr(args, "env", None))
+    internet = getattr(args, "internet", None) or _internet.INTERNET_DEFAULT
+    if internet not in _internet.INTERNET_CHOICES:
+        raise SystemExit(f"--internet accepts {', '.join(_internet.INTERNET_CHOICES)} (got {internet!r})")
+    internet_pin = _internet.pinned_internet(env_overrides)
     skip_fixtures = set(getattr(args, "skip_fixture", None) or [])
     bad = skip_fixtures - set(FIXTURE_KINDS)
     if bad:
@@ -1010,9 +1070,13 @@ def cmd_up(args) -> None:
         "LOG_LEVEL": "INFO",
         "PYTHONUNBUFFERED": "1",
     }
+    if not with_core and internet_pin is None and internet != "unset":
+        # No core, so no admin API to set it through: the web's own
+        # environment carries the answer, fixed for the run.
+        web_own[_internet.INTERNET_ENV_KEY] = internet
     web_own.update(env_overrides)
     _safety.check_env(web_own)
-    env = os.environ.copy()
+    env = _internet.without_internet_pin(os.environ)
     env.update(web_own)
     web_pid = start_detached([sys.executable, "-m", "web.backend.main"], cwd=REPO, env=env,
                              log_path=logs / "web.out.log")
@@ -1064,6 +1128,8 @@ def cmd_up(args) -> None:
         "listen_pids": {str(port): sorted(owners)
                         for port, owners in listening_pids(LANE_PROCESS_PORTS).items()},
         "env_overrides": env_overrides,
+        # The internet answer: `ft.py internet on|off|status` (--with-core runs).
+        "internet": plan_internet(internet, internet_pin, with_core),
         # What enrolment commands / QR codes / USB adoption tell a device to dial.
         "advertised_core_url": env.get("SATELLITE_ADOPTION_ADVERTISE_URL"),
         "skipped_fixtures": sorted(skip_fixtures),
@@ -1097,6 +1163,18 @@ def cmd_up(args) -> None:
         state["device_token"] = dev_token
         CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         say("device token re-read after the admin claim (rotated by setup)")
+        # The internet answer, BEFORE any plugin is installed (a plugin may
+        # reach out the moment it is enabled). A failure leaves the run
+        # recorded, so `ft.py down` still cleans up.
+        if internet_pin is None:
+            state["internet"] = apply_internet(CORE_URL, token, internet)
+        else:
+            doc = read_internet(CORE_URL, token, "unset")
+            state["internet"]["answer"] = doc.get("answer") or ""
+        CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        say(f"internet answer: {state['internet']['answer'] or 'unset'} "
+            f"(asked for {state['internet']['requested']}; {state['internet']['how']}; read back from "
+            f"{_internet.INTERNET_PATH})")
         installed = []
         state["plugin_ports"] = plugin_guard
         for z in plugin_zips:
@@ -1193,12 +1271,45 @@ def cmd_status(_args) -> None:
           f"(header {cur.get('device_token_header', DEVICE_TOKEN_HEADER)}; every ft HTTP call sends it)")
     if cur.get("advertised_core_url"):
         print(f"devices are told to dial {cur['advertised_core_url']} (SATELLITE_ADOPTION_ADVERTISE_URL)")
+    net = cur.get("internet")
+    if net:
+        print(f"internet answer {net.get('answer') or 'unset'} ({net.get('how')}"
+              + ("; pinned" if net.get("pinned") else "; `ft.py internet on|off` changes it") + ")")
     if cur.get("env_overrides"):
         print(f"env overrides {cur['env_overrides']}")
     if cur.get("skipped_fixtures"):
         print(f"skipped fixtures {cur['skipped_fixtures']}")
     print(f"home {cur['home']}")
     print(f"dashboard {cur['web_url']}/")
+
+
+def cmd_internet(args) -> None:
+    """`ft.py internet on|off|status`: the current run's internet answer,
+    changed through the throwaway's own admin config API and read back."""
+    cur = load_current()
+    if not cur:
+        raise SystemExit(f"no recorded run ({CURRENT} missing) - `ft.py up --with-core` first")
+    token, core_url = cur.get("admin_token"), cur.get("core_url")
+    net = cur.get("internet") or {}
+    if args.action == "status":
+        if not (token and core_url):
+            print(f"internet answer {net.get('answer') or 'unset'} ({net.get('how', 'not recorded')})")
+            return
+        doc = read_internet(core_url, token, "unset")
+        conn = doc.get("connectivity") or {}
+        print(f"internet answer {doc.get('answer') or 'unset'}"
+              + (f" (locked: {doc.get('answer_source')})" if doc.get("answer_locked") else "")
+              + f"; connectivity {conn.get('reason')}; recorded {net.get('answer') or 'unset'}")
+        return
+    if not (token and core_url):
+        raise SystemExit("this run has no core and no admin bearer: its internet answer is fixed for the "
+                         "run (`ft.py up --with-core` to change it live)")
+    if net.get("pinned"):
+        raise SystemExit(f"this run's internet answer is pinned ({net.get('how')}); the core refuses to change it")
+    answer = _internet.internet_switch(args.action)
+    cur["internet"] = apply_internet(core_url, token, answer)
+    CURRENT.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+    say(f"internet answer now {cur['internet']['answer']} (read back from {_internet.INTERNET_PATH})")
 
 
 def cmd_reset(args) -> None:
@@ -1732,7 +1843,7 @@ def cmd_room(args) -> None:
         raise SystemExit(2)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn in (("up", cmd_up), ("reset", cmd_reset)):
@@ -1763,6 +1874,11 @@ def main() -> None:
         p.add_argument("--usb-gadget", action="store_true",
                        help="write <run>/usb-gadget/device-info.json and point "
                             "SATELLITE_ADOPTION_SCAN_DIRS at it (the USB adoption flow without hardware)")
+        p.add_argument("--internet", choices=_internet.INTERNET_CHOICES, default=_internet.INTERNET_DEFAULT,
+                       help="the run's internet answer (default never: no internet). --with-core sets it "
+                            "through the admin config API after the admin claim, so `ft.py internet on|off` "
+                            "can change it; without a core it rides in the web's environment, fixed for "
+                            "the run. unset leaves the question unanswered")
         p.set_defaults(fn=fn)
     sub.add_parser("down").set_defaults(fn=cmd_down)
     sub.add_parser("status").set_defaults(fn=cmd_status)
@@ -1822,7 +1938,20 @@ def main() -> None:
     p.add_argument("--url", help="WS base to dial instead of the current run's core (e.g. vt.py's ws://127.0.0.1:6392)")
     p.add_argument("--events", help="jsonl path for the frame log (default <run>/room-<room>.jsonl)")
     p.set_defaults(fn=cmd_room)
-    args = ap.parse_args()
+
+    p = sub.add_parser("internet", help="turn the current run's internet answer on or off, or show it",
+                       description=(
+                           "on = always, off = never, through the throwaway core's own admin config API "
+                           "(POST /v1/admin/config), read back from GET /v1/admin/internet and recorded "
+                           "in current.json. Needs a --with-core run whose answer is not pinned by "
+                           "--env INTERNET_ACCESS."))
+    p.add_argument("action", choices=("on", "off", "status"))
+    p.set_defaults(fn=cmd_internet)
+    return ap
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     args.fn(args)
 
 
