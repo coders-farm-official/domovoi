@@ -3555,7 +3555,8 @@ Albums, Places, "On this day" and "More like this" to Media → Photos.
 * **With "Understand photos and videos" off**, nothing worked out earlier
   is shown or searched: Photos, a photo's or video's details (captions,
   tags, text, frames, transcript, summary, faces) and search, which then
-  matches file and folder names only. Voice and chat say it is off.
+  matches file and folder names, plus the town (EXIF GPS and the offline
+  town list, no AI) while locations are on. Voice and chat say it is off.
 * **Photos search** (`/api/media/search`, the phones' Timeline and search)
   no longer lists a file that vanished but is still in its grace period.
 

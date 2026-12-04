@@ -387,7 +387,7 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
                  end: datetime | None = None, limit: int = 40, offset: int = 0,
                  only_ids: list[int] | None = None,
                  home: tuple[float, float] | None = None,
-                 places: bool = True, understood: bool = True) -> dict[str, Any]:
+                 places: bool = True, understood: bool = True, towns: bool = True) -> dict[str, Any]:
     """One page of hits for ``query`` (filters: ``kind``, ``start``/``end``
     as UTC instants on top of the query's own time, and ``only_ids``: only
     these items, the person filter of :mod:`.ask`).
@@ -404,8 +404,9 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     caption is then not matched on that item either: the safe side.
 
     ``understood`` False ("Understand photos and videos" off, owner
-    2026-12-03): words match the file and folder names only, never what was
-    worked out before (captions, tags, text, transcripts)."""
+    2026-12-03): words match the file and folder names, and the photo's
+    town while locations are on (``towns``; no AI: EXIF and the offline town list),
+    never what a model worked out (captions, tags, text, transcripts)."""
     from domovoi import household_time
     from domovoi.media_understanding import geocode
 
@@ -471,6 +472,14 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
             where.append(f"((numnode(q.tsq) > 0 AND {doc} @@ q.tsq) OR {name_cond})")
             score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd({doc}, q.tsq), 0) ELSE 0 END "
                      f"+ {name_score})")
+        elif places and towns:
+            # The town is not a model's words: EXIF GPS and the offline town
+            # list (stored only while locations are on). Matched from the
+            # place field, never from the search column the captions share.
+            town = "to_tsvector('english', coalesce(m.place_name, ''))"
+            where.append(f"((numnode(q.tsq) > 0 AND m.place_name <> '' AND {town} @@ q.tsq) OR {name_cond})")
+            score = (f"(CASE WHEN numnode(q.tsq) > 0 AND m.place_name <> '' "
+                     f"THEN coalesce(ts_rank_cd({town}, q.tsq), 0) ELSE 0 END + {name_score})")
         else:
             where.append(name_cond)
             score = f"({name_score})"

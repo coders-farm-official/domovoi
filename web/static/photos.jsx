@@ -502,7 +502,7 @@ const PhotosProgressLine = ({ mu, admin }) => {
   if (!s.enabled) {
     return (
       <div className="photos-progress" role="status">
-        <span>Understanding is off: these are listed by date, and found by their file names.</span>
+        <span>Understanding is off: these are listed by date, and found by their file names{s.places ? ' and towns' : ''}.</span>
         {admin ? <>{' '}<PhotosSettingsLink/></> : <span> An admin turns it on in Settings.</span>}
       </div>
     );

@@ -225,7 +225,8 @@ Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places
 With **Understand photos and videos** off, the Timeline, Favorites,
 Albums, Places and "On this day" still work; searching by what is in a
 picture, faces and More like this need it on. While it is off, search
-finds photos by their file and folder names only, and descriptions, text
+finds photos by their file and folder names (and, with **Use photo
+locations** on, their town), and descriptions, text
 and what is said in videos aren't shown, even ones worked out before.
 
 Deleting a photo through Files takes it out of its albums and favorites.

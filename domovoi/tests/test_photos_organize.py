@@ -1269,6 +1269,18 @@ async def test_understanding_off_hides_words_in_details_and_searches_names_only(
     v = await _call("GET", f"/api/media/items/{video}/details", "ben")
     assert v.json()["frames"] == [] and v.json()["transcript"] == [] and v.json()["summary"] is None
     assert "beach" not in v.text
+    # Towns stay searchable while off (no AI: EXIF GPS and the offline
+    # town list), only while locations are on.
+    town = await _item("IMG_0002.jpg", tags=["bridge"], caption="a bridge", place="Portland, Oregon, United States")
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": False, "places": True})
+    got = (await _call("GET", "/api/media/search", "ben", params={"q": "Portland"})).json()["items"]
+    assert [i["id"] for i in got] == [town] and got[0]["might_show"] is None
+    assert (await _call("GET", "/api/media/search", "ben", params={"q": "bridge"})).json()["items"] == []
+    assert (await _call("GET", "/api/media/search", "shared", params={"q": "Portland"})).json()["items"] == []
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": False, "places": False})
+    assert (await _call("GET", "/api/media/search", "ben", params={"q": "Portland"})).json()["items"] == []
     # Voice and chat answer "off" (ask.find), unchanged.
     from domovoi.media_understanding import ask
 

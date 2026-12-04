@@ -135,7 +135,8 @@ async def _search(request: Request, parsed: Any, kind: str | None, start: Any, e
         # A shared screen searches without the places too, not only sees
         # none: a town's name must not find the pictures taken there.
         page = await search.search(s, parsed, kind=kind or None, start=start, end=end, limit=limit,
-                                   offset=offset, home=home, places=not shared, understood=bool(sw["enabled"]))
+                                   offset=offset, home=home, places=not shared, understood=bool(sw["enabled"]),
+                                   towns=bool(sw["places"]))
         if shared:
             for h in page["items"]:
                 h["place"] = h["near_home"] = None
