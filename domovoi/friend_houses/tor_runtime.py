@@ -263,17 +263,55 @@ async def ensure_image() -> str:
     return image_id
 
 
+# The network is ONE, shared by every Domovoi house on this Docker, and
+# unlabelled on purpose: the installers' firewall (fh-firewall.sh) is keyed
+# to its subnet and bridge, so a second network per house would run outside
+# it. Each house's Tor stays isolated by its own container and keys. No
+# house ever removes it (domovoi/docker_names.py SHARED_NAMES; the guard,
+# plugin purges and uninstall.sh leave networks alone): another house's Tor
+# may be attached, and an empty network costs nothing.
+_NET_FORMAT = '{{range .IPAM.Config}}{{.Subnet}} {{end}}|{{index .Options "com.docker.network.bridge.name"}}'
+
+
+async def _network_shape() -> tuple[int, str, str]:
+    """(rc, subnets, bridge) of the existing network."""
+    rc, out, _ = await _docker("network", "inspect", "-f", _NET_FORMAT, NETWORK, timeout=15.0)
+    subnets, _, bridge = out.strip().partition("|")
+    return rc, subnets.strip(), bridge.strip()
+
+
+def _shape_problem(subnets: str, bridge: str) -> str | None:
+    """Why an existing network isn't the one the firewall fences (None:
+    it is, or Docker didn't say, which is taken as it is)."""
+    if subnets and NETWORK_SUBNET not in subnets.split():
+        return f"its subnet is {subnets}, not {NETWORK_SUBNET}"
+    if bridge and bridge != "<no value>" and bridge != NETWORK_BRIDGE:
+        return f"its bridge is {bridge}, not {NETWORK_BRIDGE}"
+    return None
+
+
 async def ensure_network() -> None:
-    rc, _, _ = await _docker("network", "inspect", NETWORK, timeout=15.0)
-    if rc == 0:
-        return
-    rc, _, err = await _docker(
-        "network", "create", "--driver", "bridge", "--subnet", NETWORK_SUBNET,
-        "-o", f"com.docker.network.bridge.name={NETWORK_BRIDGE}",
-        "--label", "org.domovoi.owner=core", NETWORK, timeout=30.0,
-    )
+    """The shared Friend Houses network: used as it is when it exists
+    (another house on this Docker may have made it), made when it doesn't.
+    One that two houses make at the same moment is fine: the one that loses
+    finds the other's. One under the name that isn't fenced by the firewall
+    (another subnet or bridge) is refused, never used."""
+    rc, subnets, bridge = await _network_shape()
     if rc != 0:
-        raise DockerFailed("creating the Friend Houses network failed: " + err.strip()[:200])
+        rc, _, err = await _docker(
+            "network", "create", "--driver", "bridge", "--subnet", NETWORK_SUBNET,
+            "-o", f"com.docker.network.bridge.name={NETWORK_BRIDGE}",
+            "--label", "org.domovoi.owner=core", NETWORK, timeout=30.0,
+        )
+        if rc == 0:
+            return
+        again, subnets, bridge = await _network_shape()
+        if again != 0:
+            raise DockerFailed("creating the Friend Houses network failed: " + err.strip()[:200])
+    why = _shape_problem(subnets, bridge)
+    if why:
+        raise DockerFailed(f"the Docker network {NETWORK} isn't the one Friend Houses' firewall "
+                           f"fences ({why}); remove it or rename it, then try again")
 
 
 def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> list[str]:

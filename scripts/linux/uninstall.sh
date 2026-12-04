@@ -246,6 +246,9 @@ ours() {
 }
 
 # This house's containers and volumes (ours). Empty when Docker isn't there.
+# Networks are never removed: Friend Houses' domovoi-fh (bridge domovoi-fh0)
+# is shared by every house on this Docker, and another house's Tor may be
+# on it (docs/LINUX_HOST.md, "Friend Houses' firewall").
 containers() {
   local n h p
   command -v docker >/dev/null 2>&1 || return 0
