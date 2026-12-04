@@ -47,6 +47,23 @@ let manualPhoneMaxWidth: CGFloat = 600
 /// The gap between two rows of a phone's map (`PHONE_ROW_GAP`, `:162`).
 let manualPhoneRowGap: CGFloat = 18
 
+/// The most nodes one level of the map lays out: the ring of topics, or the
+/// biggest topic's cluster of pieces.
+func manualMostNodes(_ doc: ManualDoc) -> Int {
+    max(doc.ringTopics.count, doc.topics.map(\.pieces.count).max() ?? 0)
+}
+
+/// A phone's stage for a level of `n` nodes (``manualRing``'s rows, the
+/// centre in the middle): the taller half's rows above and below the middle
+/// row, a node's height and a margin. Never less than Android's seven-node
+/// stage, `4 * (nh + gap) + nh + 32` (`phoneStageHeight()`, `:166`).
+func manualPhoneStageHeight(nodes n: Int, nodeHeight nh: CGFloat) -> CGFloat {
+    let rows = Int(ceil(Double(max(n, 7)) / 2))
+    let up = Int(ceil(Double(rows) / 2))
+    let down = rows - up
+    return 2 * CGFloat(max(up, down)) * (nh + manualPhoneRowGap) + nh + 32
+}
+
 /// How a level is laid out (`ring`, `ManualScreen.kt:481`).
 ///
 /// An ellipse when there is room for one; **two to a row** on a phone, half
@@ -184,7 +201,15 @@ struct ManualMapStage: View {
         // The stage is as tall as its rows need and scrolls inside the page,
         // which is `phoneStageHeight()` (`:165`) — written out over the
         // scaled node so an accessibility size gets the room it asks for.
-        let stage = 4 * (nodeHeight + manualPhoneRowGap) + nodeHeight + 32
+        //
+        // **As tall as the most rows any level has**, not Android's fixed
+        // seven nodes (`phoneStageHeight()`): the 1.6.0 manual's ring is
+        // eleven topics, three rows above the middle and three below, and a
+        // stage cut for two each way clipped the top and bottom rows. A
+        // cluster is drawn at ``manualCluster`` and the camera zooms in by
+        // its reciprocal, so its pieces need the same room as a ring of as
+        // many topics. Seven still gives Android's height.
+        let stage = manualPhoneStageHeight(nodes: manualMostNodes(doc), nodeHeight: nodeHeight)
         GeometryReader { space in
             let w = space.size.width
             let h = space.size.height

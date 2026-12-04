@@ -201,8 +201,9 @@ final class ShellStringsTests: XCTestCase {
     /// a single `+`. That is Kotlin's only way of making two literals one
     /// string, and it is what lets a sentence written over four lines be
     /// matched whole. Anything else between them — a comma, a `)`, an
-    /// `append(`, an identifier, a `+` with a comment after it — means two
-    /// different strings, and they are kept apart.
+    /// `append(`, an identifier — means two different strings, and they are
+    /// kept apart. A `+` with a line comment after it still joins: Kotlin
+    /// reads it as one string, and a128ef06 writes the Rooms words that way.
     ///
     /// Kotlin's raw strings (`"""…"""`) are read as raw: no escape decoding,
     /// which is what raw means. None of the files above uses one for a
@@ -216,8 +217,17 @@ final class ShellStringsTests: XCTestCase {
         var previousEnd: Int?
         func joins(_ start: Int) -> Bool {
             guard let previousEnd, previousEnd <= start else { return false }
-            let gap = String(chars[previousEnd..<start]).trimmingCharacters(in: .whitespacesAndNewlines)
-            return gap == "+"
+            // A line comment between the `+` and the next literal is still
+            // one string in Kotlin (a128ef06's Rooms words have one), so
+            // it is taken out of the gap before the gap is judged.
+            let code = String(chars[previousEnd..<start])
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { line -> Substring in
+                    guard let comment = line.range(of: "//") else { return line }
+                    return line[..<comment.lowerBound]
+                }
+                .joined(separator: "\n")
+            return code.trimmingCharacters(in: .whitespacesAndNewlines) == "+"
         }
         while i < chars.count {
             let c = chars[i]
@@ -297,6 +307,36 @@ final class ShellStringsTests: XCTestCase {
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         return text.contains("RoomsAndDevices(\"rooms-and-devices\"")
     }()
+
+    /// The settings search words NAV-04 (1.6.0, Android a128ef06) added are
+    /// on the Android branch that isn't merged into this one yet: while this
+    /// branch's Kotlin still has the old Rooms words, the six sections' words
+    /// (and App layout's new alias) are pinned against a128ef06's literals
+    /// instead (``testEverySettingsSectionMatchesTheKotlin()``). The day the
+    /// merge brings them, this is false and the Kotlin is read again.
+    private static let kotlinPredatesNav04: Bool = {
+        let url = repositoryRoot.appendingPathComponent(
+            "android/app/src/main/java/com/domovoi/app/ui/screens/settings/SettingsScreen.kt"
+        )
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        return text.contains("\"satellite satellites pi speaker microphone room announce wifi\"")
+    }()
+
+    /// a128ef06's words, as its `SettingsScreen.kt` writes them.
+    private static let nav04Words: [String: String] = [
+        "rooms": "satellite satellites pi speaker microphone mic room announce announcement wifi wi-fi "
+            + "quiet hours night silent silence do not disturb dnd volume loud sensitivity timers reminders alarms "
+            + "drop in intercom call display screen brightness kiosk battery upgrade group groups approve approval "
+            + "join use this phone room mode",
+        "people": "people person persons family member members household voice voices profile enrolled enrol enroll speaker "
+            + "recognize recognise who memory memories forget rename samples conversations denylist",
+        "phones-and-browsers": "connection server pair pairing unpair household token phone device devices identity trust whose owner "
+            + "shared screen tablet forget name address",
+        "voices": "voice speak speaking tts piper pronounce pronunciation say",
+        "about": "about version update updates upgrade manual licence licences license licenses open source privacy problem reports "
+            + "crash bug feedback",
+        "app-layout": "phone bar tabs bottom bar layout menu navigation reorder",
+    ]
 
     // MARK: - the helpers every assertion goes through
 
@@ -975,12 +1015,20 @@ final class ShellStringsTests: XCTestCase {
             assertKotlinSaysWhole(group.key)
             for alias in group.aliases { assertKotlinSaysWhole(alias) }
         }
+        let nav04Pinned = Self.kotlinPredatesNav04
+        if nav04Pinned {
+            for (key, words) in Self.nav04Words {
+                XCTAssertEqual(words, SettingsSection.named(key)?.words, key)
+            }
+            XCTAssertEqual(["phonebar", "phone-bar"], SettingsSection.named("app-layout")?.aliases)
+        }
         for section in SettingsSection.all where !(pinned && section.key == "people") {
+            let wordsPinned = nav04Pinned && Self.nav04Words[section.key] != nil
             assertKotlinSaysWhole(section.label)
             assertKotlinSaysWhole(section.sub)
             assertKotlinSaysWhole(section.key)
-            if !section.words.isEmpty { assertKotlinSaysWhole(section.words) }
-            for alias in section.aliases { assertKotlinSaysWhole(alias) }
+            if !section.words.isEmpty && !wordsPinned { assertKotlinSaysWhole(section.words) }
+            for alias in section.aliases where !wordsPinned { assertKotlinSaysWhole(alias) }
             if let dashboard = section.dashboard { assertKotlinSaysWhole(dashboard) }
         }
         // The keys are unique, and every alias resolves.

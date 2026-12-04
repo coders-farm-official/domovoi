@@ -51,7 +51,7 @@ struct MusicQueueView: View {
 
     /// Music's tab, over the rooms its now-playing read named.
     init(music: MusicModel, queue: MusicQueueModel) {
-        self.init(rooms: music.castRooms, queue: queue)
+        self.init(rooms: music.reportedRooms, queue: queue)
     }
 
     var body: some View {

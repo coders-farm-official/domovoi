@@ -247,6 +247,20 @@ final class RoomModeScene: ObservableObject {
         return true
     }
 
+    /// **Go back to the Kitchen** (RM-06): the room this phone kept on
+    /// leaving, with the same key and enrolment — room mode on (the token
+    /// sealed first), the screen swaps and the household side goes quiet.
+    /// False when there is no kept room after all (its key went).
+    func resumeKept() -> Bool {
+        guard !store.active, KeptRoom.of(store) != nil else { return false }
+        store.setActive(true)
+        store.setRunning(true)
+        household?.quietForRoomMode()
+        setup = nil
+        roomActive = true
+        return true
+    }
+
     /// Keep this room / Forget this room: the kiosk has already turned room
     /// mode off (``RoomStore/setActive(_:)``, the lock with it); the
     /// household app comes back, built now if it never was, without a

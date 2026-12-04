@@ -312,11 +312,14 @@ public enum ChatRules {
     /// cuts by code points, because exceeding the server's limit is a 422 and
     /// the server's count is the one that decides. For the ASCII a search box
     /// mostly holds, all three agree.
-    public static func threadSearchPath(query: String) -> String {
+    ///
+    /// `all`: an admin's "All chats in the house" (`scope=all`), as the
+    /// dashboard's `chatRailPath` adds it (CH-08).
+    public static func threadSearchPath(query: String, all: Bool = false) -> String {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let cut = String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(searchMaxChars)))
         let encoded = cut.addingPercentEncoding(withAllowedCharacters: formURLUnreserved) ?? cut
-        return "\(ChatPath.base)/threads?q=\(encoded)"
+        return "\(ChatPath.base)/threads?q=\(encoded)" + (all ? "&scope=all" : "")
     }
 
     /// What `URLEncoder` leaves alone, exactly.
