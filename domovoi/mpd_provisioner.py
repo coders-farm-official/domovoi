@@ -124,6 +124,7 @@ def forget_container_names() -> None:
     global _warm_retry_task
     _room_containers.clear()
     _room_volumes.clear()
+    _port_problems.clear()
     _conf_pending.clear()
     _conf_pending_since.clear()
     _conf_quiet_since.clear()
@@ -165,6 +166,14 @@ async def _load_room_volumes() -> None:
                 note_volume(room, volume)
     except Exception as e:  # noqa: BLE001
         log.debug("mpd: recorded room volumes not read: %s", e)
+
+
+def derived_volume_name(room_id: str, container: str) -> str:
+    """The volume a room's player named ``container`` gets when none is
+    recorded: ``<prefix><room>-data`` plus the player's suffix, if any."""
+    bare = f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
+    tail = container[len(_bare_container_name(room_id)):]
+    return bare + tail if re.fullmatch(r"-[0-9a-f]{8}", tail or "") else bare
 
 
 def _volume_name(room_id: str, container: str | None = None) -> str:
@@ -588,6 +597,12 @@ async def _create_container(
     for host_path, container_sub in await asyncio.to_thread(_nested_mountpoints, music_dir):
         extra_mounts += ["-v", f"{host_path.as_posix()}:/music/{container_sub}:ro"]
 
+    from domovoi import docker_names
+
+    if name in docker_names.held_containers():
+        # Its room waits for its older player's data (docker_names
+        # settle_room_players): never a new, empty player meanwhile.
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     user = run_user()
     await _label_new_volume(volume_name)
     await _own_data_volume(image, volume_name, user)
@@ -646,6 +661,12 @@ async def _ensure_container(
     ``mpd.conf`` is made again, or, while its room plays, left for later
     (:func:`_conf_verdict`); only the core's start and the sweeper's retry
     ask for it."""
+    from domovoi import docker_names
+
+    if name in docker_names.held_containers():
+        # Its room waits for its older player's data (docker_names
+        # settle_room_players): neither made nor started meanwhile.
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     state = await _container_state(name)
     if state is not None:
         host_ip = await _control_port_host_ip(name)
@@ -876,6 +897,7 @@ async def _stop_and_remove(name: str) -> None:
     rc, _, err = await _run_docker("rm", "-f", name, timeout=30.0)
     if rc != 0:
         raise RuntimeError(f"docker rm -f {name}: {err.strip()[:200]}")
+    _port_problems.pop(name, None)       # gone: what it couldn't bind is no longer said
 
 
 def conf_pending() -> dict[str, tuple[int, int, str]]:
@@ -1253,9 +1275,16 @@ async def warm_known_rooms() -> int:
         rows = result.all()
 
     failed: list[tuple[str, int, int, str]] = []
+    from domovoi import docker_names
+
+    held = docker_names.held_containers()
     for room_id, ctrl, http, container in rows:
         mpd_module._room_ports[room_id] = (int(ctrl), int(http))
         _note_container(room_id, container)
+        if container in held:
+            # Started by docker_names once its older player is settled.
+            log.info("music player for room=%s waits for its older player to be settled", room_id)
+            continue
         try:
             with _room_hold(room_id, "starting"):
                 await _ensure_container(
@@ -1701,6 +1730,8 @@ async def remove_room(room_id: str) -> dict[str, bool]:
 
         mpd_module._room_ports.pop(room_id, None)
         mpd_module._clients.pop(room_id, None)
+        _room_volumes.pop(room_id, None)
+        _port_problems.pop(name, None)
         _room_containers.pop(room_id, None)
         _conf_pending.pop(room_id, None)
         _conf_quiet_since.pop(room_id, None)

@@ -3164,10 +3164,14 @@ skips that check when another program holds the port. That house gets a
 Docker identity of its own. For each room:
 
 - a player stamped for THIS house's data folder is this house's: it is
-  stopped and removed right away (freeing the room's ports), and the room
-  keeps its volume (queue, playlists, database), recorded for the room; at
-  the next start a new player is made under the new name on that volume.
-  (Not a `docker rename`: a container's labels can't change, and one
+  stopped, its volume (queue, playlists, database) is COPIED into a new
+  volume for the new name, and then it is removed (freeing the room's
+  ports). The old volume is left, untouched, to the other copy of the house,
+  which still uses it: the two never share one. At the next start the new
+  player is made on the new volume. If the copy fails, nothing is switched:
+  the room stays off (its data where it was, no new, empty player), Health
+  says so, and the next start (and a retry every minute after it) tries
+  again. (Not a `docker rename`: a container's labels can't change, and one
   labelled with the old suffix would read as another house's.)
 - a player stamped for another folder belongs to the other copy: left
   alone; this house's new player gets a new, empty volume.
