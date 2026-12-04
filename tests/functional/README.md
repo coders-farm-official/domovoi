@@ -427,3 +427,8 @@ Run a route × caller item, then tick it; results still go to the card's
 `LiveTargetRefused` (a `SystemExit`) for the four refused ports. The tools
 check their own default ports when imported, every URL they call or hand to
 a child process, and every `--env` value.
+
+Default since 2026-12-04: `down` (and `reset`) clean a `domovoi/.env` THIS
+run created (every `--with-core` run creates one, when it sets the internet
+answer). `--no-clean-env` keeps it. A file that existed before `up` is never
+touched either way.

@@ -1345,7 +1345,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a verified fast-lane model directory to copy into the run home (no download)")
     p.set_defaults(fn=cmd_up)
     p = sub.add_parser("down")
-    p.add_argument("--clean-env", action="store_true",
+    p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
                    help="delete the checkout's domovoi/.env, but only if this run created it")
     p.set_defaults(fn=cmd_down)
     sub.add_parser("status").set_defaults(fn=cmd_status)

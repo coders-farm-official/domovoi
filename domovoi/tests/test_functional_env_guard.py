@@ -185,7 +185,8 @@ def test_ft_flags(ft) -> None:
     ap = ft.build_parser()
     assert ap.parse_args(["up"]).allow_existing_env is False
     assert ap.parse_args(["up", "--allow-existing-env"]).allow_existing_env is True
-    assert ap.parse_args(["down"]).clean_env is False
+    assert ap.parse_args(["down"]).clean_env is True          # the default since 2026-12-04
+    assert ap.parse_args(["down", "--no-clean-env"]).clean_env is False
     assert ap.parse_args(["down", "--clean-env"]).clean_env is True
     assert ap.parse_args(["reset", "--clean-env"]).clean_env is True
 
@@ -241,7 +242,7 @@ def test_down_handles_a_created_env(request, tool, clean, repo, tmp_path, monkey
     record = mod._env_guard.check_env_at_up(repo, False, f"{tool}.py", tmp_path / "runs")
     _env(repo).write_text("INTERNET_ACCESS=never\n", encoding="utf-8")
     _fake_down(mod, monkeypatch, repo, tmp_path, record)
-    mod.cmd_down(mod.build_parser().parse_args(["down", "--clean-env"] if clean else ["down"]))
+    mod.cmd_down(mod.build_parser().parse_args(["down"] if clean else ["down", "--no-clean-env"]))
     out = capsys.readouterr().out
     assert _env(repo).exists() is (not clean)
     assert "INTERNET_ACCESS" in out

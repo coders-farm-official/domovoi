@@ -1904,7 +1904,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="boot even though the checkout has a domovoi/.env (the core's settings file; "
                             "this run's saves land in it). Default: refuse and name its keys")
         if name == "reset":
-            p.add_argument("--clean-env", action="store_true",
+            p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
                            help="the down half: delete the checkout's domovoi/.env if the old run created it")
         p.add_argument("--internet", choices=_internet.INTERNET_CHOICES, default=_internet.INTERNET_DEFAULT,
                        help="the run's internet answer (default never: no internet). --with-core sets it "
@@ -1913,7 +1913,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "the run. unset leaves the question unanswered")
         p.set_defaults(fn=fn)
     p = sub.add_parser("down")
-    p.add_argument("--clean-env", action="store_true",
+    p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
                    help="delete the checkout's domovoi/.env, but only if this run created it "
                         "(never one that was there before `up`)")
     p.set_defaults(fn=cmd_down)
