@@ -6532,6 +6532,9 @@ class StreamSession:
                 getattr(self, "_barged_task", None) is not None
                 and self._barged_task is asyncio.current_task()
             )
+            if barged:
+                # Read once: the session holds no finished turn's task.
+                self._barged_task = None
             if self.dropin_peer is not None:
                 pass
             elif barged and _music_start_undoable(response, had_resume):

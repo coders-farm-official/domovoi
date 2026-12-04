@@ -44,6 +44,13 @@ def _accept_every_hello(monkeypatch: pytest.MonkeyPatch):
         return True
 
     monkeypatch.setattr(StreamSession, "_validate_pairing", _accept)
+    # The household word's push after a hello (wake_default.on_hello) reads
+    # the test lane's real database, whatever these tests patch: a room it
+    # has never seen gets `set_wake_word` whenever the lane's household
+    # word is one that is always available (the boot word, after a wake-
+    # word test removed the setting), at any moment around the turn's own
+    # frames. Not what these tests are about: test_wake_default covers it.
+    monkeypatch.setattr(StreamSession, "_apply_wake_default", lambda self, reported: None)
     # A short grace keeps the un-barged tests quick.
     monkeypatch.setattr(streaming, "REPLY_EFFECT_GRACE_SEC", 0.2)
 

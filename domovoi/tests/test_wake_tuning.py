@@ -135,6 +135,12 @@ async def house(db_session, monkeypatch, tmp_path):
     p = wake_default.published_path(pinned)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(MODEL)
+    # The lane's own household word, put back afterwards: deleted, every
+    # socket test's new room is pushed the boot word (a builtin, always
+    # available) right after its hello, on whichever worker runs next.
+    async with session_scope() as s:
+        before = (await s.execute(text(
+            "SELECT value FROM household_settings WHERE key = 'wake_default'"))).first()
     await _cleanup()
     async with session_scope() as s:
         await s.execute(text(
@@ -143,6 +149,12 @@ async def house(db_session, monkeypatch, tmp_path):
     yield
     wake_default.reset_for_tests()
     await _cleanup()
+    if before is not None:
+        async with session_scope() as s:
+            await s.execute(text(
+                "INSERT INTO household_settings (key, value) VALUES ('wake_default', CAST(:v AS JSONB)) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"),
+                {"v": json.dumps(before[0])})
 
 
 async def _room(room: str, state: str, slug: str | None) -> None:
