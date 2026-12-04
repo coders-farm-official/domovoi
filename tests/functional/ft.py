@@ -1057,8 +1057,12 @@ def cmd_up(args) -> None:
         "DOMOVOI_HOME": str(dom),
         "DOMOVOI_URL": CORE_URL if with_core else DEAD_URL,
         # The web talks to Ollama too (model lists, chat); same URL as the
-        # core: a dead port unless --ollama-url names a throwaway one.
+        # core: a dead port unless --ollama-url names a throwaway one. The
+        # web reads the model names too (chat, memory use's keep_alive), so
+        # it gets the core's: a real install shares one config between them.
         "OLLAMA_URL": args.ollama_url,
+        "OLLAMA_MODEL": args.ollama_model,
+        "OLLAMA_TOOL_MODEL": args.ollama_tool_model,
         "PODCASTS_DIR": str(dom / "podcasts"),
         "AUDIOBOOKS_DIR": str(dom / "audiobooks"),
         "MUSIC_DIR": str(home / "Music"),
