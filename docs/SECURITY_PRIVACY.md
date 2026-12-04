@@ -4484,7 +4484,8 @@ are **derived personal data**: they say when people are home.
   `core_config.ollama_keep_alive` is the Always ready value (or Lowest
   memory's fixed 2 minutes), which doesn't depend on the hours, and the
   SDK's HTTP layer sets each call's real keep-alive in its transport, as the
-  bytes go out, so a plugin can't read it back from its request hooks or
+  bytes go out (`/api/chat`, `/api/generate`, `/v1/chat/completions`; after a
+  `/v1/completions` answer, a native `/api/generate` touch with no prompt), so a plugin can't read it back from its request hooks or
   `response.request`. Only the core counts the hours; the web process uses
   the default ones.
 - **What still shows it**: the keep-alive values go to Ollama, and Ollama's

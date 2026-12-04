@@ -538,8 +538,105 @@ def test_sdk_http_rewrites_keep_alive_for_the_house_voice_models(monkeypatch):
         assert sdk_http.with_house_keep_alive(req) is req
     for req in (_req(f"{base}/api/chat", {"model": "mistral:7b", "keep_alive": "24h"}),
                 _req("http://example.invalid:8443/api/chat", {"model": "llama3.2:3b", "keep_alive": "24h"}),
-                _req(f"{base}/v1/chat/completions", {"model": "llama3.2:3b"})):
+                _req("http://example.invalid:8443/v1/chat/completions", {"model": "llama3.2:3b"}),
+                _req(f"{base}/v1/completions", {"model": "llama3.2:3b", "prompt": "x"})):
         assert sdk_http.with_house_keep_alive(req) is req
+
+
+def test_openai_chat_completions_get_the_policy_too(monkeypatch):
+    """Ollama's /v1/chat/completions takes keep_alive (an Ollama extension,
+    openai/openai.go ChatCompletionRequest.KeepAlive): same rules."""
+    from domovoi.sdk import http as sdk_http
+
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "memory_use", "lowest")
+    url = settings.ollama_url.rstrip("/") + "/v1/chat/completions"
+    r = sdk_http.with_house_keep_alive(_req(url, {"model": "llama3.2:3b", "messages": []}))
+    assert json.loads(r.content)["keep_alive"] == "2m"
+    for zero in (0, "0"):
+        req = _req(url, {"model": "llama3.2:3b", "messages": [], "keep_alive": zero})
+        assert sdk_http.with_house_keep_alive(req) is req
+    req = _req(url, {"model": "mistral:7b", "messages": []})
+    assert sdk_http.with_house_keep_alive(req) is req
+
+
+@pytest.fixture
+def touches(monkeypatch):
+    """/v1/completions through the SDK's client, on a fake transport; the
+    keep-alive touches recorded instead of sent."""
+    from domovoi.sdk import http as sdk_http
+
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "memory_use", "lowest")
+    monkeypatch.setattr(ai_features, "turned_off", lambda: False)
+    sent: list[tuple] = []
+
+    async def record(model, keep_alive, url):
+        sent.append((model, keep_alive, sdk_http._touch_url(url)))
+
+    monkeypatch.setattr(sdk_http, "_send_touch", record)
+    wire: list[dict] = []
+
+    def handler(request):
+        wire.append(json.loads(request.content))
+        return httpx.Response(200, content=b'{"choices": []}')
+
+    return SimpleNamespace(sent=sent, wire=wire, handler=handler,
+                           url=settings.ollama_url.rstrip("/") + "/v1/completions")
+
+
+async def _settle():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_completions_get_a_touch_once_answered(touches, monkeypatch):
+    from domovoi.sdk.http import HttpFactory
+
+    monkeypatch.setattr(settings, "use_stubs", False)
+    async with HttpFactory().client(transport=httpx.MockTransport(touches.handler)) as c:
+        r = await c.post(touches.url, json={"model": "llama3.2:3b", "prompt": "hi"})
+        assert r.status_code == 200
+        await _settle()
+        # streamed: the touch follows the end of the reading
+        async with c.stream("POST", touches.url, json={"model": "llama3.2:3b", "prompt": "hi", "stream": True}) as sr:
+            async for _ in sr.aiter_bytes():
+                pass
+        await _settle()
+    base = settings.ollama_url.rstrip("/")
+    assert touches.sent == [("llama3.2:3b", "2m", f"{base}/api/generate")] * 2
+    assert all("keep_alive" not in b for b in touches.wire)       # the request itself is untouched
+
+
+@pytest.mark.asyncio
+async def test_no_touch_under_stubs_for_another_model_or_an_unload(touches, monkeypatch):
+    from domovoi.sdk.http import HttpFactory
+
+    async with HttpFactory().client(transport=httpx.MockTransport(touches.handler)) as c:
+        await c.post(touches.url, json={"model": "llama3.2:3b", "prompt": "hi"})     # USE_STUBS
+        await _settle()
+        assert touches.sent == []
+        monkeypatch.setattr(settings, "use_stubs", False)
+        await c.post(touches.url, json={"model": "mistral:7b", "prompt": "hi"})      # a plugin's own model
+        await c.post(touches.url, json={"model": "llama3.2:3b", "prompt": "hi", "keep_alive": 0})
+        await _settle()
+    assert touches.sent == []
+
+
+def test_no_core_path_uses_the_openai_compatible_endpoints():
+    """The touch and the chat rewrite live in sdk.http; the core's own calls
+    are native (keep_alive per call). A core caller of /v1/... would need
+    them too."""
+    hits = []
+    for path in _py_files():
+        if path.name == "http.py" and path.parent.name == "sdk":
+            continue
+        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if re.search(r"""["'][^"']*/v1/(chat/)?completions["']""", code):
+                hits.append(f"{path.relative_to(REPO)}:{i}")
+    assert hits == []
 
 
 @pytest.mark.asyncio
