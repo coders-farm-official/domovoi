@@ -598,6 +598,7 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
             matched_handler=self.name,
             data={"item_type": item_type, "item_id": item_id, "speed": speed},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
             history_text=f"I started playing the {'book' if item_type == sa.ITEM_AUDIOBOOK else 'episode'}."
             + resumed_note,

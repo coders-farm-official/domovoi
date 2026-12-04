@@ -255,17 +255,32 @@ class Arbiter:
         self.turns.append(t)
         return t
 
-    async def _barge(self, turn: Turn | None, rooms: frozenset[str]) -> None:
+    async def _barge(self, turn: Turn | None, rooms: frozenset[str], *,
+                     barge: bool = False) -> None:
         """A new wake in a group whose sound is playing: the answer stops on
-        every speaker, the previous turn ends."""
+        every speaker, the previous turn ends. ``barge``: a real barge-in
+        (a ``barge_in`` frame or capture, a claim with ``barge_in: true``),
+        not a plain wake word — the cut turn's music start is undone, also
+        one that has just ended its turn (TURN-18,
+        ``StreamSession._undo_late_music_start``)."""
         if turn is not None:
             self.turns.remove(turn)
             self._release(turn)
             task = getattr(turn.owner, "_response_task", None)
+            if barge:
+                turn.owner._barged_task = task
             if task is not None and not task.done():
                 task.cancel()
         sats = getattr(self.registry, "satellites", {}) or {}
         for sess in list(sats.values()):
+            if barge and sess.room_id in rooms:
+                undo = getattr(sess, "_undo_late_music_start", None)
+                if callable(undo):
+                    try:
+                        undo()
+                    except Exception as e:  # noqa: BLE001 — never fails a wake
+                        log.warning("wake claims: undoing %s's music start failed: %s",
+                                    sess.room_id, e)
             if sess.room_id in rooms:
                 cut = getattr(sess, "_cut_announcement", None)
                 if cut is not None:
@@ -304,7 +319,7 @@ class Arbiter:
         # answer (its own, or the synced playout's `speech`); trusted as
         # well as this server's own view of what is playing.
         if t is not None or self._speaking(rooms) or ctrl.get("barge_in") is True:
-            await self._barge(t, rooms)
+            await self._barge(t, rooms, barge=ctrl.get("barge_in") is True)
         t = self._new_turn(session, floor=floor, claim=claim, comparable=floor is not None)
         session.owner_claim = claim
         grant = {"type": "wake_grant", "claim": claim, "turn": t.id, "role": "owner"}
@@ -354,7 +369,7 @@ class Arbiter:
             return True
         rooms = self.group(session.room_id)
         if previous is not None or (ctrl.get("trigger") == "barge_in" and self._speaking(rooms)):
-            await self._barge(previous, rooms)
+            await self._barge(previous, rooms, barge=ctrl.get("trigger") == "barge_in")
         if self.claim_flag(session.room_id):
             self._new_turn(session, floor=None, claim=None, comparable=False)
         return True
@@ -367,7 +382,7 @@ class Arbiter:
             return
         rooms = self.group(session.room_id)
         if t is not None or self._speaking(rooms):
-            await self._barge(t, rooms)
+            await self._barge(t, rooms, barge=True)
 
     async def on_owner_audio(self, session: Any, data: bytes) -> None:
         t = self._owned(session)

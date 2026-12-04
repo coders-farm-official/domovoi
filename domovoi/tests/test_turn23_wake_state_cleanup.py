@@ -52,6 +52,27 @@ def test_session_close_drops_device_facts_keeps_last_word() -> None:
         state.satellite_wake_word.pop("den", None)
 
 
+def test_old_socket_closing_keeps_a_reconnects_new_words() -> None:
+    """The reconnect race: the new socket's hello has written its words but
+    it is not registered yet when the old socket finally closes. The old
+    one clears only what it wrote."""
+    with TestClient(app) as client:
+        state = app.state
+        with client.websocket_connect("/v1/stream/attic") as ws:
+            ws.send_text(json.dumps({
+                "type": "hello", "room_id": "attic", "wake_word": "hey_jarvis",
+                "wake_words": ["hey_jarvis"], "wake_words_max": 1,
+            }))
+            assert ws.receive_json()["type"] == "ready"
+            # The new device's hello, mid-handshake (not in active_sessions).
+            state.satellite_wake_words["attic"] = ["alexa", "hey_jarvis"]
+            state.satellite_wake_max["attic"] = 2
+            state.satellite_wake_owner["attic"] = object()
+        assert state.satellite_wake_words.get("attic") == ["alexa", "hey_jarvis"]
+        assert state.satellite_wake_max.get("attic") == 2
+        forget_room_wake_state(app, "attic", keep_word=False)
+
+
 def test_room_deleted_forgets_everything() -> None:
     app_ = types.SimpleNamespace(state=types.SimpleNamespace(
         satellite_wake_word={"den": "hey_jarvis", "loft": "alexa"},

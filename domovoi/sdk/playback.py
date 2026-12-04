@@ -174,6 +174,7 @@ class PlaybackAPI:
             data={"title": title, "artist": artist, "source": source,
                   "stream_url": stream_url, "ok": True},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(room_id),
         )
 

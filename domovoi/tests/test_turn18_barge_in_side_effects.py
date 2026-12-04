@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import json
 import time
+import types
 import wave
 from contextlib import asynccontextmanager
 
@@ -135,10 +136,42 @@ def _wifi() -> Response:
 
 
 def _play(url: str) -> Response:
+    """A start that replaced the queue, as MusicHandler._play marks it."""
     return Response(
         text="Playing ember waltz.", matched_handler="music", matched_path="fast",
+        online=True, music_action="start", music_stream_url=url, replaced_queue=True,
+    )
+
+
+def _next(url: str) -> Response:
+    """Next / previous / resume (MusicHandler._simple_ack): a start on the
+    queue the room already had."""
+    return Response(
+        text="Next track.", matched_handler="music", matched_path="fast",
         online=True, music_action="start", music_stream_url=url,
     )
+
+
+def _slow_stream(monkeypatch):
+    """send_music_start's stream wait, held until cancelled."""
+    import asyncio
+    import threading
+
+    from domovoi.clients import mpd as mpd_module
+
+    entered, cancelled = threading.Event(), threading.Event()
+
+    async def slow(room_id, stream_url=None, *, timeout=None):
+        entered.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return True
+
+    monkeypatch.setattr(mpd_module, "ensure_stream_serving", slow)
+    return entered, cancelled
 
 
 def test_barge_on_first_chunk_drops_pi_action(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,3 +398,176 @@ def test_reply_effects_kinds() -> None:
     dropin = Response(text="Calling.", matched_handler="dropin", online=True,
                       dropin_action="request")
     assert _reply_effects(dropin) == ["dropin"]
+
+
+# ─── Opus review, 2026-12-04 ──────────────────────────────────────────────
+
+
+def test_barge_over_next_track_keeps_the_rooms_music(monkeypatch: pytest.MonkeyPatch) -> None:
+    """"Next track." talked over: the queue is the one the person had, so
+    the room's resume entry stays and its music comes back."""
+    url = "http://test.local:8010"
+    _patch(monkeypatch, _next(url), heard="next track", seconds=1.0)
+    with TestClient(app) as client:
+        app.state.resumable_music["nook"] = url
+        app.state.pending_music_start.pop("nook", None)
+        with client.websocket_connect("/v1/stream/nook") as ws:
+            _hello(ws, "nook")
+            _say(ws)
+            _until_audio(ws)
+            ws.send_text(json.dumps({"type": "barge_in"}))
+            assert _next_json(ws)["interrupted"] is True
+        assert app.state.resumable_music.get("nook") == url
+        app.state.resumable_music.pop("nook", None)
+
+
+def test_barge_over_a_first_start_with_nothing_to_resume_is_undone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unmarked start (a plugin's, say) in a room with nothing to resume
+    before: undoing it loses nothing."""
+    url = "http://test.local:8011"
+    _patch(monkeypatch, _next(url), heard="resume", seconds=1.0)
+    with TestClient(app) as client:
+        app.state.resumable_music.pop("pantry", None)
+        app.state.pending_music_start.pop("pantry", None)
+        with client.websocket_connect("/v1/stream/pantry") as ws:
+            _hello(ws, "pantry")
+            _say(ws)
+            _until_audio(ws)
+            ws.send_text(json.dumps({"type": "barge_in"}))
+            assert _next_json(ws)["interrupted"] is True
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert _next_json(ws) == {"type": "pong"}
+        assert "pantry" not in app.state.resumable_music
+
+
+def test_plain_wake_word_in_the_hold_keeps_the_new_music(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wake word (not a barge-in) once the reply is out is the next
+    command: the room is left resumable on the new song."""
+    url = "http://test.local:8012"
+    _patch(monkeypatch, _play(url), heard="play ember waltz", seconds=1.0)
+    monkeypatch.setattr(streaming, "REPLY_EFFECT_GRACE_SEC", 5.0)
+    with TestClient(app) as client:
+        app.state.resumable_music.pop("porch", None)
+        app.state.pending_music_start.pop("porch", None)
+        with client.websocket_connect("/v1/stream/porch") as ws:
+            _hello(ws, "porch")
+            _say(ws)
+            _until_audio(ws)
+            ws.send_text(json.dumps({"type": "utterance_start", "trigger": "wake_word"}))
+            end = _next_json(ws)
+            assert end["type"] == "response_end" and end["interrupted"] is True
+        assert app.state.resumable_music.get("porch") == url
+        app.state.resumable_music.pop("porch", None)
+
+
+def test_barge_capture_in_the_hold_undoes_the_new_music(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same moment, as a barge-in capture (utterance_start trigger
+    barge_in, which a multi-device room's claim path sends): undone."""
+    url = "http://test.local:8013"
+    _patch(monkeypatch, _play(url), heard="play ember waltz", seconds=1.0)
+    monkeypatch.setattr(streaming, "REPLY_EFFECT_GRACE_SEC", 5.0)
+    with TestClient(app) as client:
+        app.state.resumable_music["deck"] = url
+        app.state.pending_music_start.pop("deck", None)
+        with client.websocket_connect("/v1/stream/deck") as ws:
+            _hello(ws, "deck")
+            _say(ws)
+            _until_audio(ws)
+            ws.send_text(json.dumps({"type": "utterance_start", "trigger": "barge_in"}))
+            assert _next_json(ws)["interrupted"] is True
+        assert "deck" not in app.state.resumable_music
+
+
+def test_start_held_for_a_followup_is_not_held_for_playout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start the turn won't send (the reply asks a question) is no
+    reason to keep the follow-up mic waiting."""
+    url = "http://test.local:8014"
+    response = _play(url)
+    response.expect_followup = True
+    _patch(monkeypatch, response, heard="play ember waltz", seconds=1.0)
+    monkeypatch.setattr(streaming, "REPLY_EFFECT_GRACE_SEC", 5.0)
+    assert _reply_effects(response) == []
+    with TestClient(app) as client:
+        app.state.resumable_music.pop("yard", None)
+        with client.websocket_connect("/v1/stream/yard") as ws:
+            _hello(ws, "yard")
+            _say(ws)
+            _until_audio(ws)
+            t0 = time.monotonic()
+            end = _next_json(ws)
+            assert end["type"] == "response_end" and end["expect_followup"] is True
+            assert time.monotonic() - t0 < 2.0
+        app.state.resumable_music.pop("yard", None)
+
+
+def test_barge_in_the_stream_wait_leaves_a_start_armed_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the turn's music_start waits on the stream, a dashboard play
+    arms its own handshake: a barge-in now must not stop that."""
+    url = "http://test.local:8015"
+    entered, cancelled = _slow_stream(monkeypatch)
+    _patch(monkeypatch, _play(url), heard="play ember waltz", seconds=0.8)
+    with TestClient(app) as client:
+        app.state.resumable_music.pop("shed", None)
+        app.state.pending_music_start.pop("shed", None)
+        with client.websocket_connect("/v1/stream/shed") as ws:
+            _hello(ws, "shed")
+            _say(ws)
+            _until_audio(ws)
+            assert _next_json(ws)["type"] == "response_end"
+            assert entered.wait(5)
+            dashboard = {"url": url, "task": None}
+            app.state.pending_music_start["shed"] = dashboard
+            ws.send_text(json.dumps({"type": "utterance_start", "trigger": "barge_in"}))
+            assert cancelled.wait(5)
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert _next_json(ws) == {"type": "pong"}, "no music_stop"
+        assert app.state.pending_music_start.get("shed") is dashboard
+        assert app.state.resumable_music.get("shed") == url
+        app.state.pending_music_start.pop("shed", None)
+        app.state.resumable_music.pop("shed", None)
+
+
+def test_late_barge_over_a_newer_reply_leaves_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timer announcement plays right after the turn; a barge-in over it
+    is not over this turn's reply, so the music it started stays."""
+    url = "http://test.local:8016"
+    _patch(monkeypatch, _play(url), heard="play ember waltz", seconds=0.8)
+    with TestClient(app) as client:
+        app.state.resumable_music.pop("hall2", None)
+        with client.websocket_connect("/v1/stream/hall2") as ws:
+            _hello(ws, "hall2")
+            _say(ws)
+            _until_audio(ws)
+            assert _next_json(ws)["type"] == "response_end"
+            assert _next_json(ws)["type"] == "music_start"
+            session = app.state.active_sessions["hall2"]
+            session._note_audio_sent(16_000, 16_000)   # the announcement's audio
+            ws.send_text(json.dumps({"type": "utterance_start", "trigger": "barge_in"}))
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert _next_json(ws) == {"type": "pong"}, "no music_stop"
+        assert app.state.resumable_music.get("hall2") == url
+        app.state.resumable_music.pop("hall2", None)
+        app.state.pending_music_start.pop("hall2", None)
+
+
+async def test_claim_barge_undoes_on_every_device_of_the_group() -> None:
+    """The multi-device path (wake_claim barge_in: true, or a barge_in
+    frame through the arbiter): each session of the group gets its late
+    undo; a plain wake claim gives none."""
+    from domovoi import wake_claims
+
+    calls: list[str] = []
+    sess = types.SimpleNamespace(
+        room_id="den", _undo_late_music_start=lambda: calls.append("undo"),
+        _cut_announcement=lambda: None,
+    )
+    registry = types.SimpleNamespace(satellites={"a": sess})
+    arb = wake_claims.Arbiter(registry)
+    await arb._barge(None, frozenset({"den"}), barge=False)
+    assert calls == []
+    await arb._barge(None, frozenset({"den"}), barge=True)
+    assert calls == ["undo"]

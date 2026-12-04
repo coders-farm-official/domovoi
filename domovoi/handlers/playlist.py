@@ -400,6 +400,7 @@ class PlaylistHandler(Handler):
             session_id=ctx.session_id,
             matched_handler=self.name,
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
             data={
                 "playlist_id": playlist_id,
