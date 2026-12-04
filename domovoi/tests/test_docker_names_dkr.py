@@ -13,6 +13,8 @@ Docker is always faked."""
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -298,3 +300,70 @@ async def test_the_boot_checks_the_stamp_when_friend_houses_says_nothing(monkeyp
     monkeypatch.setattr(dn, "_note_room_names", nothing)
     monkeypatch.setattr(dn, "_docker_present", lambda: True)
     assert await dn.settle(use_docker=True) and order == ["fh", "home"] and dn.ready()
+
+
+# ─── another folder's file, read with care; a file that can't be written ─
+
+async def test_another_folders_file_that_is_a_fifo_is_not_read(tmp_path) -> None:
+    fifo = tmp_path / "docker-names.txt"
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs here")
+    os.mkfifo(fifo)
+    assert await dn.read_other_identity(fifo) is None       # never blocks on it
+
+
+async def test_another_folders_file_that_is_a_device_is_not_read() -> None:
+    dev = Path("/dev/zero")
+    if not dev.exists():
+        pytest.skip("no /dev/zero here")
+    assert await dn.read_other_identity(dev) is None        # never reads forever
+
+
+async def test_an_oversized_file_is_read_only_so_far(tmp_path) -> None:
+    big = tmp_path / "docker-names.txt"
+    big.write_text("x" * (dn.OTHER_FILE_MAX + 10) + f"\ninstance_id {HOUSE_A}\n", encoding="utf-8")
+    assert await dn.read_other_identity(big) is None        # the id lies past the cap
+    small = tmp_path / "small.txt"
+    small.write_text(f"instance_id {HOUSE_A}\n", encoding="utf-8")
+    assert await dn.read_other_identity(small) == HOUSE_A
+    assert dn._read_other_sync(big) is not None and len(dn._read_other_sync(big)) <= dn.OTHER_FILE_MAX
+
+
+async def test_a_slow_read_is_given_up(monkeypatch, tmp_path) -> None:
+    def slow(path):
+        time.sleep(0.5)
+        return f"instance_id {HOUSE_A}"
+
+    monkeypatch.setattr(dn, "_read_other_sync", slow)
+    monkeypatch.setattr(dn, "OTHER_FILE_TIMEOUT_SEC", 0.05)
+    assert await dn.read_other_identity(tmp_path / "x") is None
+
+
+def test_a_names_file_that_cant_be_written_is_said_once(tmp_path, caplog) -> None:
+    dn.set_for_tests(HOUSE_A)
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("a file where the folder should be", encoding="utf-8")
+    target = blocker / "docker-names.txt"
+    with caplog.at_level(logging.ERROR, logger="domovoi.docker_names"):
+        dn.write_identity_file((), path=target)
+        dn.write_identity_file((), path=target)
+    said = [r for r in caplog.records if r.levelno == logging.ERROR and "can't be written" in r.getMessage()]
+    assert len(said) == 1 and str(target) in said[0].getMessage()
+
+
+def test_a_special_file_is_refused_without_opening_it(monkeypatch, tmp_path) -> None:
+    """The same refusal where no FIFO can be made: stat says FIFO, then
+    character device; the file is never opened."""
+    import stat as st
+
+    f = tmp_path / "docker-names.txt"
+    f.write_text(f"instance_id {HOUSE_A}", encoding="utf-8")
+    real_stat = os.stat
+    opened: list[str] = []
+    monkeypatch.setattr("builtins.open", lambda *a, **k: opened.append(str(a[0])) or (_ for _ in ()).throw(OSError()))
+    for mode in (st.S_IFIFO | 0o644, st.S_IFCHR | 0o644):
+        class S:
+            st_mode = mode
+        monkeypatch.setattr(dn.os, "stat", lambda p, _s=S: _s() if str(p) == str(f) else real_stat(p))
+        assert dn._read_other_sync(f) is None
+    assert opened == []

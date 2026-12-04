@@ -3133,6 +3133,11 @@ holds its identity knows it is the copy, takes an identity of its own and
 says so on Settings → System → Health. Anything less clear is only a line
 there. The limit: a copy made before the original ever made a stamped
 container (one made with Domovoi 1.6.0) can't be told apart this way.
+And "before this house existed" means before Domovoi 1.6.0 first ran in
+that folder: if a copy on the same machine is upgraded to 1.6.0 before its
+original, the original may be the one that takes a new identity. Both
+still end up with identities of their own, but the original's music
+players are made anew (their settings, in the database, stay).
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &

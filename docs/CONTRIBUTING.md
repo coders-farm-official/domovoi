@@ -154,7 +154,9 @@ unlabelled `domovoi-*` objects, as it always did (upgrade both first;
 docs/LINUX_HOST.md). And a copy of a house restored next to it (its backup)
 is found by its containers' home stamps, so it takes an identity of its
 own; a copy made before the original ever made a stamped container can't
-be told apart that way.
+be told apart that way, and a copy upgraded to 1.6.0 before its original
+may make the ORIGINAL take the new identity (both end up distinct; the
+original's music players are made anew).
 
 ---
 

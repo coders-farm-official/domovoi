@@ -390,6 +390,44 @@ def _set_home(file: Path | None) -> None:
     _STATE.home = home_stamp(here, salt)
 
 
+#: The most of another folder's docker-names.txt that is read.
+OTHER_FILE_MAX = 64 * 1024
+OTHER_FILE_TIMEOUT_SEC = 5.0
+
+
+def _read_other_sync(path: Path) -> str | None:
+    """Another house's docker-names.txt, read with care: a regular file
+    only (never a FIFO or a device, which could block or never end), at most
+    :data:`OTHER_FILE_MAX` bytes. None when it isn't one or can't be read."""
+    import stat
+
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        with open(path, "rb") as f:
+            return f.read(OTHER_FILE_MAX).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+
+
+async def read_other_identity(path: Path) -> str | None:
+    """The instance id in another folder's docker-names.txt; read off the
+    event loop with a short timeout (a network path can't stall the boot).
+    None when there is none, or it can't be read in time."""
+    try:
+        text = await asyncio.wait_for(asyncio.to_thread(_read_other_sync, path),
+                                      timeout=OTHER_FILE_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        log.warning("docker names: %s took too long to read; not taken as proof of anything", path)
+        return None
+    for line in (text or "").splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key == "instance_id" and _UUID_RE.match(value.strip()):
+            return value.strip()
+    return None
+
+
 def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None) -> None:
     """Write the identity and every bare name this house owns (adopted
     bases, its rooms' older players and volumes). Best effort, atomic."""
@@ -410,7 +448,10 @@ def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None)
         tmp.write_text(text, encoding="utf-8", newline="\n")
         os.replace(tmp, p)
     except OSError as e:
-        log.warning("docker names: %s not written: %s", p, e)
+        # Once, as an ERROR (a line on Health): without the file the home
+        # stamp's salt changes every boot, and so would every stamped object.
+        _say(f"write:{p}", "This house's Docker names file %s can't be written (%s): its home "
+             "stamp changes on every start until it can.", p, e)
 
 
 _EXTRA_OWN: set[str] = set()
@@ -1023,7 +1064,7 @@ async def check_home_copy(
         other = _real(home_dir) or home_dir
         if host_path(other) == mine:
             continue                      # this folder: a reinstall here, same house
-        other_iid, _ = read_identity_file(Path(other) / IDENTITY_FILE_NAME)
+        other_iid = await read_other_identity(Path(other) / IDENTITY_FILE_NAME)
         older = created is not None and since is not None and created < since
         if other_iid is not None and other_iid == _STATE.instance_id and older and not own_stamped:
             clear = clear or (name, other)
