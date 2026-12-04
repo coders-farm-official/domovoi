@@ -211,7 +211,10 @@ Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places
   **Select** several on the Timeline. On your own phone or browser you can
   choose who sees an album: **Everyone at home** or **Only me (the photos
   stay in Pictures for everyone)**. Nobody else sees an "Only me" album,
-  not even an admin. Deleting an album never deletes photos.
+  not even an admin. Deleting an album never deletes photos. Albums are
+  changed from people's own phones and browsers: a shared screen, or a
+  browser that isn't anyone's, can look at them but not change them. Only
+  the person who made an album, or an admin, renames or deletes it.
 - **People:** the faces page (with **Recognize faces** on).
 - **Places:** photos by town, and **At home**, with **Use photo locations**
   on. Not on a shared screen. There is no map.

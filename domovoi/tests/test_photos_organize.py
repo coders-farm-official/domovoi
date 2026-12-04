@@ -358,7 +358,7 @@ async def test_shared_screen_places_403_and_no_place_in_any_answer(ph) -> None:
                     place="Portland, Oregon, United States", gps=True)
     b = await _item("b.jpg", taken=datetime(2023, 12, 3, 16, tzinfo=UTC), tags=["bridge"],
                     place="Portland, Oregon, United States")
-    await _album("shared", "Kitchen board", items=[a, b])
+    await _album("ben", "Kitchen board", items=[a, b])
     assert (await _call("GET", "/api/photos/places", "shared")).status_code == 403
     assert (await _call("GET", "/api/photos/places/items", "shared",
                         params={"name": "Portland, Oregon, United States"})).status_code == 403
@@ -387,10 +387,11 @@ async def test_shared_screen_gets_household_albums_only_and_cannot_manage_them(p
     await _album("ana", "Ana only", private=True, items=[a])
     got = (await _call("GET", "/api/photos/albums", "shared")).json()["albums"]
     assert [x["id"] for x in got] == [hh] and got[0]["can_edit"] is False
-    # It may add, take out and heart; never rename, delete or hide.
+    # It only looks (owner, 2026-12-03): no add, no take out, no heart, no rename, no delete.
+    assert got[0]["can_change_items"] is False
     b = await _item("b.jpg")
-    assert (await _call("POST", f"/api/photos/albums/{hh}/items", "shared", json={"item_ids": [b]})).status_code == 200
-    assert (await _call("DELETE", f"/api/photos/albums/{hh}/items", "shared", json={"item_ids": [b]})).status_code == 200
+    assert (await _call("POST", f"/api/photos/albums/{hh}/items", "shared", json={"item_ids": [b]})).status_code == 403
+    assert (await _call("DELETE", f"/api/photos/albums/{hh}/items", "shared", json={"item_ids": [a]})).status_code == 403
     assert (await _call("PUT", f"/api/photos/items/{a}/favorite", "shared")).status_code == 403
     assert (await _call("PATCH", f"/api/photos/albums/{hh}", "shared", json={"name": "x"})).status_code == 403
     assert (await _call("DELETE", f"/api/photos/albums/{hh}", "shared")).status_code == 403
@@ -996,3 +997,206 @@ def test_today_local_dates_are_exact() -> None:
     with household_time.use_zone(zone):
         assert org.local_day_start(date(2024, 3, 1)) == datetime(2024, 2, 29, 18, 30, tzinfo=UTC)
         assert org.month_end(2024, 12) == datetime(2024, 12, 31, 18, 30, tzinfo=UTC)
+
+
+# ─── review fixes (Opus review of f37362235) ─────────────────────────────
+
+
+async def _fingerprinted(house, rel: str, data: bytes) -> int:  # noqa: F811
+    from domovoi.media_understanding import ratelimit
+
+    p = _file(house, rel, data)
+    await _sync(house)
+    i = (await _items())[rel]["id"]
+    await _sql("UPDATE media_items SET fingerprint = :f WHERE id = :i", f=await ratelimit.fingerprint(p), i=i)
+    return i
+
+
+@requires_db
+async def test_a_different_file_at_a_parked_path_joins_no_album_or_favorites(ph, house) -> None:  # noqa: F811
+    a = await _fingerprinted(house, "trip/a.jpg", os.urandom(500))
+    priv = await _album("ana", "Mine", private=True, items=[a])
+    hh = await _album("ben", "Trip", items=[a])
+    await _call("PUT", f"/api/photos/items/{a}/favorite", "ana")
+    await _exclude("trip")
+    # While excluded, the file is swapped for a different one of the SAME size.
+    _file(house, "trip/a.jpg", os.urandom(500))
+    await _include("trip")
+    await _sync(house)
+    assert (await _call("GET", f"/api/photos/albums/{priv}", "ana")).json()["items"] == []
+    assert (await _call("GET", f"/api/photos/albums/{hh}", "ben")).json()["items"] == []
+    assert await _sql("SELECT count(*) FROM photo_favorites") == 0
+    # ... and the parked rows that matched nothing are gone after the complete walk.
+    assert await _sql("SELECT count(*) FROM photo_parked") == 0
+
+
+@requires_db
+async def test_a_file_moved_while_excluded_keeps_its_albums_by_fingerprint(ph, house) -> None:  # noqa: F811
+    data = os.urandom(700)
+    a = await _fingerprinted(house, "trip/a.jpg", data)
+    hh = await _album("ben", "Trip", items=[a])
+    await _call("PUT", f"/api/photos/items/{a}/favorite", "ben")
+    await _exclude("trip")
+    (house.root / "trip" / "a.jpg").unlink()
+    _file(house, "elsewhere/renamed.jpg", data)    # moved out of the excluded folder
+    await _sync(house)
+    page = (await _call("GET", f"/api/photos/albums/{hh}", "ben")).json()
+    assert [i["path"] for i in page["items"]] == ["elsewhere/renamed.jpg"]
+    assert [i["path"] for i in (await _call("GET", "/api/photos/favorites", "ben")).json()["items"]] == \
+        ["elsewhere/renamed.jpg"]
+    assert await _sql("SELECT count(*) FROM photo_parked") == 0
+
+
+@requires_db
+async def test_parked_rows_under_a_still_excluded_folder_are_kept(ph, house) -> None:  # noqa: F811
+    a = await _fingerprinted(house, "trip/a.jpg", os.urandom(300))
+    await _album("ben", "Trip", items=[a])
+    await _exclude("trip")
+    _file(house, "other.jpg", os.urandom(300))
+    await _sync(house)
+    assert await _sql("SELECT count(*) FROM photo_parked") == 1
+
+
+@requires_db
+async def test_memories_title_follows_album_changes_without_clearing_the_cache(ph) -> None:
+    zone = timezone(timedelta(hours=-5))
+    a = await _item("a.jpg", taken=datetime(2023, 12, 3, 15, tzinfo=UTC))
+    with household_time.use_zone(zone, lambda: datetime(2026, 12, 3, 17, tzinfo=UTC)):
+        aid = await _album("ben", "Snow day", items=[a])
+        title = lambda r: r.json()["groups"][0]["title"]  # noqa: E731
+        assert title(await _call("GET", "/api/photos/memories", "shared")) == "3 years ago · Snow day"
+        await _call("PATCH", f"/api/photos/albums/{aid}", "ben", json={"name": "Sledging"})
+        assert title(await _call("GET", "/api/photos/memories", "shared")) == "3 years ago · Sledging"
+        await _call("PATCH", f"/api/photos/albums/{aid}", "ben", json={"private": True})
+        r = await _call("GET", "/api/photos/memories", "shared")
+        assert title(r) == "3 years ago" and "Sledging" not in r.text
+        await _call("PATCH", f"/api/photos/albums/{aid}", "ben", json={"private": False})
+        assert title(await _call("GET", "/api/photos/memories", "shared")) == "3 years ago · Sledging"
+        rr = await _call("DELETE", f"/api/photos/albums/{aid}/items", "ben", json={"item_ids": [a]})
+        assert rr.status_code == 200 and rr.json()["removed"] == 1, rr.text
+        assert title(await _call("GET", "/api/photos/memories", "shared")) == "3 years ago"
+        await _call("POST", f"/api/photos/albums/{aid}/items", "ben", json={"item_ids": [a]})
+        assert title(await _call("GET", "/api/photos/memories", "shared")) == "3 years ago · Sledging"
+        await _call("DELETE", f"/api/photos/albums/{aid}", "ben")
+        assert title(await _call("GET", "/api/photos/memories", "shared")) == "3 years ago"
+
+
+@requires_db
+async def test_similar_reads_at_most_the_cap_per_signal(ai_on, monkeypatch) -> None:
+    src, ids = await _many(40, ["dog", "ball", "grass"])
+    monkeypatch.setattr(org, "SIMILAR_BRANCH_CAP", 10)
+    pages, _ = await _walk(src)
+    flat = [i for p in pages for i in p]
+    # The tag branch keeps the 10 sharing the most tags (id % 3 == 1: all three).
+    assert len(flat) == 10 and len(set(flat)) == 10
+    assert all(i % 3 == 1 for i in flat)
+
+
+@requires_db
+async def test_understanding_off_hides_captions_tags_and_text(ph) -> None:
+    await _item("a.jpg", taken=datetime(2024, 1, 1, tzinfo=UTC), tags=["dog"], caption="a dog on a beach")
+    await _sql("UPDATE media_frames SET ocr_text = 'HELLO', has_text = true")
+    on = (await _call("GET", "/api/photos/timeline", "ben")).json()["items"][0]
+    assert on["might_show"] == "a dog on a beach" and on["tags"] == ["dog"] and on["text"] == "HELLO"
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": False})
+    for path in ("/api/photos/timeline", "/api/media/search"):
+        r = await _call("GET", path, "ben")
+        it = r.json()["items"][0]
+        assert it["might_show"] is None and it["tags"] == [] and it["text"] is None, path
+        assert "dog on a beach" not in r.text and "HELLO" not in r.text, path
+
+
+@requires_db
+async def test_adding_to_an_album_deleted_mid_request_is_404(ph, monkeypatch) -> None:
+    a = await _item("a.jpg")
+    aid = await _album("ben", "Gone soon")
+    real = org.album
+
+    async def stale(s, v, album_id):        # the visibility check saw it; then it went
+        got = await real(s, v, album_id)
+        await s.execute(text("DELETE FROM photo_albums WHERE id = :a"), {"a": album_id})
+        return got
+
+    monkeypatch.setattr(org, "album", stale)
+    for method in ("POST", "DELETE"):
+        if not await _sql("SELECT count(*) FROM photo_albums WHERE id = :a", a=aid):
+            await _sql("INSERT INTO photo_albums (id, name) VALUES (:a, 'Gone soon')", a=aid)
+        r = await _call(method, f"/api/photos/albums/{aid}/items", "ben", json={"item_ids": [a]})
+        assert r.status_code == 404, (method, r.text)
+
+
+@requires_db
+async def test_a_failing_fingerprint_is_not_retried_after_its_attempts(ph, house, monkeypatch) -> None:  # noqa: F811
+    from domovoi.media_understanding import ratelimit
+    from domovoi.media_understanding import runner as R
+    from domovoi.tests.test_media_understanding import _runner
+
+    async def broken(*a, **kw):
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(ratelimit, "fingerprint", broken)
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": False})
+    _file(house, "a.jpg", os.urandom(300))
+    await _sync(house)
+    tries = 0
+    for _restart in range(R.MAX_ATTEMPTS + 2):
+        r = _runner(now=lambda: datetime(2026, 11, 22, 23, 0))
+        if await r.step():
+            tries += 1
+    assert tries == R.MAX_ATTEMPTS
+    assert await _sql("SELECT state FROM media_item_stages WHERE analyser = 'fingerprint'") == "failed"
+
+
+# ─── owner answer on review item 6: who changes household albums ─────────
+
+
+@requires_db
+@pytest.mark.parametrize("who", ["shared", "nobody", "household"])
+async def test_shared_screen_and_unlinked_browser_only_look_at_household_albums(ph, who: str) -> None:
+    a, b = await _item("a.jpg"), await _item("b.jpg")
+    hh = await _album("ben", "Holidays", items=[a])
+    got = (await _call("GET", "/api/photos/albums", who)).json()
+    assert got["can_create"] is False and got["albums"][0]["can_change_items"] is False
+    assert got["albums"][0]["can_edit"] is False
+    assert (await _call("GET", f"/api/photos/albums/{hh}", who)).status_code == 200
+    for method, path, body in (("POST", "/api/photos/albums", {"name": "x"}),
+                               ("POST", f"/api/photos/albums/{hh}/items", {"item_ids": [b]}),
+                               ("DELETE", f"/api/photos/albums/{hh}/items", {"item_ids": [a]}),
+                               ("PATCH", f"/api/photos/albums/{hh}", {"name": "renamed"}),
+                               ("DELETE", f"/api/photos/albums/{hh}", None)):
+        r = await _call(method, path, who, json=body) if body else await _call(method, path, who)
+        assert r.status_code == 403, (who, method, path, r.text)
+    assert (await _call("GET", f"/api/media/items/{a}/details", who)).json()["can_organize"] is False
+    assert await _sql("SELECT count(*) FROM photo_album_items WHERE album_id = :a", a=hh) == 1
+    assert await _sql("SELECT name FROM photo_albums WHERE id = :a", a=hh) == "Holidays"
+
+
+@requires_db
+async def test_another_linked_member_changes_items_but_not_the_album(ph) -> None:
+    a, b = await _item("a.jpg"), await _item("b.jpg")
+    hh = await _album("ben", "Holidays", items=[a])
+    mine = (await _call("GET", "/api/photos/albums", "ana")).json()
+    assert mine["can_create"] is True
+    assert mine["albums"][0]["can_change_items"] is True and mine["albums"][0]["can_edit"] is False
+    assert (await _call("POST", f"/api/photos/albums/{hh}/items", "ana", json={"item_ids": [b]})).json()["added"] == 1
+    assert (await _call("DELETE", f"/api/photos/albums/{hh}/items", "ana", json={"item_ids": [a]})).json()["removed"] == 1
+    for method, body in (("PATCH", {"name": "x"}), ("PATCH", {"cover_item_id": b}), ("DELETE", None)):
+        r = await _call(method, f"/api/photos/albums/{hh}", "ana", json=body) if body else \
+            await _call(method, f"/api/photos/albums/{hh}", "ana")
+        assert r.status_code == 403, (method, body)
+    assert (await _call("GET", f"/api/media/items/{a}/details", "ana")).json()["can_organize"] is True
+
+
+@requires_db
+async def test_admin_renames_and_deletes_a_household_album_never_a_private_one(ph) -> None:
+    a = await _item("a.jpg")
+    hh = await _album("ben", "Holidays", items=[a])
+    priv = await _album("ana", "Mine", private=True, items=[a])
+    assert (await _call("GET", "/api/photos/albums", "admin")).json()["albums"][0]["can_edit"] is True
+    assert (await _call("PATCH", f"/api/photos/albums/{hh}", "admin", json={"name": "Summer"})).status_code == 200
+    assert (await _call("DELETE", f"/api/photos/albums/{hh}", "admin")).status_code == 200
+    assert (await _call("PATCH", f"/api/photos/albums/{priv}", "admin", json={"name": "x"})).status_code == 404
+    assert (await _call("DELETE", f"/api/photos/albums/{priv}", "admin")).status_code == 404
+    assert await _sql("SELECT name FROM photo_albums WHERE id = :a", a=priv) == "Mine"

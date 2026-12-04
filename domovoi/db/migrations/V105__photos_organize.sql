@@ -25,8 +25,11 @@
 -- catalogue by EXCLUDING their folder (not by deleting them). Excluding
 -- deletes the media_items rows (and so, by the cascade, the memberships);
 -- just before that, they are copied here by (library_id, rel_path). When
--- the folder is included again and the walker lists the file at the same
--- path, they are put back and the parked row goes. A file deleted for real
+-- the folder is included again and the walker lists a file of the same size
+-- and fingerprint (at that path, or anywhere in the library: moved while
+-- excluded), they are put back and the parked row goes. After a complete
+-- walk, a parked row whose path is no longer excluded and that matched
+-- nothing is dropped. A file deleted for real
 -- (Files, or gone past the walker's grace) is never parked: it leaves its
 -- albums and hearts for good, and Files' delete also drops parked rows
 -- under the deleted path.
@@ -62,6 +65,10 @@ CREATE TABLE IF NOT EXISTS photo_parked (
     id          BIGSERIAL PRIMARY KEY,
     library_id  TEXT NOT NULL,
     rel_path    TEXT NOT NULL,
+    -- The file as it was: a relink needs the same size, then the same
+    -- fingerprint (NULL: never fingerprinted; then the same path and size).
+    size_bytes  BIGINT NOT NULL,
+    fingerprint TEXT,
     album_id    BIGINT REFERENCES photo_albums(id) ON DELETE CASCADE,
     person_id   INT REFERENCES people(id) ON DELETE CASCADE,
     added_at    TIMESTAMPTZ NOT NULL,

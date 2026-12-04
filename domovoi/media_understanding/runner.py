@@ -706,7 +706,11 @@ class Runner(VoiceFirst):
         names = {a.name for a in self._basic()}
         conds = []
         if "fingerprint" in names:
-            conds.append("m.fingerprint IS NULL")
+            # A fingerprint that failed MAX_ATTEMPTS times (its stage row says
+            # failed) is not tried again on every restart.
+            conds.append("(m.fingerprint IS NULL AND NOT EXISTS (SELECT 1 FROM media_item_stages st "
+                         "WHERE st.item_id = m.id AND st.analyser = 'fingerprint' "
+                         "AND st.state IN ('done', 'skipped', 'failed')))")
         others = sorted(names - {"fingerprint"})
         if others:
             conds.append(

@@ -138,6 +138,11 @@ async def _search(request: Request, parsed: Any, kind: str | None, start: Any, e
         if shared:
             for h in page["items"]:
                 h["place"] = h["near_home"] = None
+        # Understanding off (owner, 2026-12-03): what a model or OCR worked
+        # out before is hidden, not shown stale.
+        if not (await switches.read(s))["enabled"]:
+            for h in page["items"]:
+                h.update(might_show=None, tags=[], has_text=None, text=None)
         # A video hit opens at the moment that matched (transcript line or keyframe).
         await moments.add_moments(s, page["items"], parsed.words)
     page["_at_home"] = home is not None

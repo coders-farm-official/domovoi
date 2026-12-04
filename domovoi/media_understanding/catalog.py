@@ -500,10 +500,12 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
             [{"l": lib.id, "r": rel, "k": kind, "sz": size, "m": mtime, "n": bool(walked_before)}
              for rel, (size, mtime, kind) in new.items()])
         stats["added"] = len(new)
-        # A folder included again: its files' albums and hearts come back.
-        from domovoi.media_understanding import organize
+    # A folder included again: its files' albums and hearts come back (the
+    # same files: size and fingerprint); after a complete walk, what matched
+    # nothing outside an excluded folder is dropped.
+    from domovoi.media_understanding import organize
 
-        await organize.relink_parked(s, lib.id)
+    await organize.relink_parked(s, lib, new, complete=w.complete, bucket=bucket)
 
     # Files the runner found missing (a drive away) and that are back.
     await s.execute(text(

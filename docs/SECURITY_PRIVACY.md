@@ -3518,6 +3518,12 @@ Albums, Places, "On this day" and "More like this" to Media → Photos.
   the Timeline, "On this day" and household albums only: no Favorites, no
   Places, no place in any answer, and More like this without people or
   places.
+* **Who changes albums** (owner, 2026-12-03): shared screens and browsers
+  that aren't anyone's only look. Making an album and adding or taking out
+  photos is a person's own linked phone or browser (or an admin); renaming,
+  changing the cover or deleting is the album's maker or an admin; only the
+  maker makes it "Only me", only its owner makes it everyone's again.
+  Enforced by the server (`403`).
 * **Places** follow "Use photo locations" (off by default): towns and "at
   home" (within 10 km of the Home location, worked out inside the query),
   never a coordinate; `409` while locations are off. No map view: a map
@@ -3541,9 +3547,14 @@ Albums, Places, "On this day" and "More like this" to Media → Photos.
 * **Removing a file removes it from albums and Favorites**: a delete
   through Files, or a file gone past the walker's grace. **Excluding a
   folder** is not a delete: its files' memberships and hearts are kept
-  aside by path (`photo_parked`) and come back when the folder is included
-  again; a file deleted through Files while its folder was excluded drops
-  them for good.
+  aside with the file's path, size and fingerprint (`photo_parked`) and come
+  back only to the same file (same size and fingerprint) when the folder is
+  included again, wherever in the library it now is: a different file saved
+  under the old name joins no album and nobody's favorites. A file deleted
+  through Files while its folder was excluded drops them for good.
+* **With "Understand photos and videos" off**, captions, tags and text
+  worked out earlier are not shown (Photos and its search answer without
+  them).
 * **Photos search** (`/api/media/search`, the phones' Timeline and search)
   no longer lists a file that vanished but is still in its grace period.
 

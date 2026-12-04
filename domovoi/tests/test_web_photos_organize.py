@@ -106,7 +106,7 @@ DETAILS = {"id": 1, "kind": "image", "name": "a.jpg", "folder": "2024", "library
            "date_from": "photo", "missing": False,
            "understanding": {"on": True, "faces_shown": False, "places_shown": False},
            "analysis": {"state": "done", "stages": []}, "might_show": None, "tags": [], "text": None,
-           "favorite": False, "can_like": True, "liked_by": [{"id": 4, "name": "Sam"}],
+           "favorite": False, "can_like": True, "can_organize": True, "liked_by": [{"id": 4, "name": "Sam"}],
            "albums": [{"id": 3, "name": EVIL, "private": False}], "similar": True}
 BASE = {
     "GET /api/media-understanding": _mu(),
@@ -119,10 +119,12 @@ BASE = {
     "GET /api/faces/status": {"enabled": False},
     "GET /api/media/items/1/details": DETAILS,
     "GET /api/photos/albums": {"albums": [{"id": 3, "name": "Snow day", "private": False, "count": 1,
-                                           "can_edit": True, "mine": True, "cover": None}],
-                               "can_make_private": True},
+                                           "can_edit": True, "can_change_items": True, "mine": True,
+                                           "cover": None}],
+                               "can_create": True, "can_make_private": True},
     "GET /api/photos/albums/3": {"album": {"id": 3, "name": "Snow day", "private": False, "count": 1,
-                                           "can_edit": True, "mine": True, "cover": None}, **PAGE},
+                                           "can_edit": True, "can_change_items": True, "mine": True,
+                                           "cover": None}, **PAGE},
     "PUT /api/photos/items/1/favorite": {"id": 1, "favorite": True, "liked_by": [{"id": 4, "name": "Sam"}]},
     "POST /api/photos/albums": {"id": 9, "name": "Beach", "private": True},
     "DELETE /api/photos/albums/3/items": {"removed": 1},
@@ -135,7 +137,14 @@ OPEN = "await h.click((el) => el.type === 'button' && String(el.props['aria-labe
 @pytest.fixture(scope="module")
 def driven(tmp_path_factory) -> dict:
     no_link = {**BASE, "GET /api/media/items/1/details": {**DETAILS, "can_like": False, "similar": False,
-                                                           "liked_by": None}}
+                                                           "can_organize": False, "liked_by": None}}
+    look_only = {**BASE,
+                 "GET /api/photos/albums": {**BASE["GET /api/photos/albums"], "can_create": False, "can_make_private": False,
+                                            "albums": [{**BASE["GET /api/photos/albums"]["albums"][0],
+                                                        "can_edit": False, "can_change_items": False}]},
+                 "GET /api/photos/albums/3": {**BASE["GET /api/photos/albums/3"],
+                                              "album": {**BASE["GET /api/photos/albums/3"]["album"],
+                                                        "can_edit": False, "can_change_items": False}}}
     return _run({
         "timeline": _sc("PhotosOrgPage", BASE, _snap()),
         "timeline_places": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True)}, _snap()),
@@ -161,6 +170,9 @@ def driven(tmp_path_factory) -> dict:
                        hash_="photos/similar/1"),
         "favorites_shared": _sc("PhotosOrgPage", BASE, _snap(), shared=True, hash_="photos/favorites"),
         "favorites_unlinked": _sc("PhotosOrgPage", BASE, _snap(), hash_="photos/favorites"),
+        "look_only_albums": _sc("PhotosOrgPage", look_only, _snap(), hash_="photos/albums"),
+        "look_only_album": _sc("PhotosOrgPage", look_only, _snap(), hash_="photos/album/3"),
+        "look_only_timeline": _sc("PhotosOrgPage", look_only, _snap()),
         "places_shared": _sc("PhotosOrgPage", BASE, _snap(), shared=True, hash_="photos/places"),
     }, tmp_path_factory.mktemp("photos_org"))
 
@@ -202,7 +214,6 @@ def test_no_heart_or_more_like_this_where_the_server_says_no(driven) -> None:
     o = driven["details_unlinked"]
     assert "Like" not in o["buttons"] and "Liked" not in o["buttons"]
     assert "#photos/similar/1" not in o["hrefs"] and "Liked by" not in o["blob"]
-    assert "Add to album" in " ".join(o["buttons"])
 
 
 def test_only_me_is_offered_only_on_a_linked_browser(driven) -> None:
@@ -248,3 +259,16 @@ def test_the_source_never_renders_html_and_fits_a_phone() -> None:
 def test_photos_organize_loads_after_photos_in_the_page() -> None:
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert html.index('src="photos.jsx"') < html.index('src="photos_organize.jsx"')
+
+
+def test_look_only_devices_get_no_album_controls(driven) -> None:
+    """Owner, 2026-12-03: shared screens and unlinked browsers view albums
+    but change nothing; the server says so (can_create, can_change_items,
+    can_edit, can_organize) and the page leaves the controls out."""
+    for name in ("look_only_albums", "look_only_album", "look_only_timeline"):
+        b = driven[name]["buttons"]
+        for word in ("New album", "Select", "Remove from album", "Rename", "Delete album"):
+            assert not [x for x in b if word in x], (name, word)
+    assert "Snow day" in driven["look_only_album"]["blob"]
+    assert not [x for x in driven["details_unlinked"]["buttons"] if "Add to album" in x]
+    assert [x for x in driven["details"]["buttons"] if "Add to album" in x]

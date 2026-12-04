@@ -108,10 +108,16 @@ const usePhotosOrgSelect = () => {
 /* The bar over a grid: "Select", then "Add to album" (or, inside an album,
  * "Remove from album"). */
 const PhotosOrgSelectBar = ({ sel, album = null, onChanged }) => {
+  // Only where this phone or browser may change albums (owner, 2026-12-03:
+  // a person's own linked device or an admin; never a shared screen or an
+  // unlinked browser). Inside an album: that album's own answer.
+  const { data: list } = useApiObject(album ? null : '/api/photos/albums', { quiet: true });
+  const allowed = album ? !!album.can_change_items : !!(list && list.can_create);
   const [adding, setAdding] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState('');
   const ids = Array.from(sel.selected);
+  if (!allowed) return null;
   if (!sel.selecting) {
     return (
       <div className="photos-org-row">
@@ -133,7 +139,7 @@ const PhotosOrgSelectBar = ({ sel, album = null, onChanged }) => {
     <div className="photos-org-row" role="toolbar" aria-label="selected photos">
       <span>{ids.length} selected</span>
       <Button variant="primary" icon="folder-plus" disabled={!ids.length || busy} onClick={() => setAdding(true)}>Add to album</Button>
-      {album && album.can_remove !== false && (
+      {album && album.can_change_items && (
         <Button icon="minus" disabled={!ids.length || busy} onClick={remove}>Remove from album</Button>
       )}
       <Button icon="x" onClick={sel.stop}>Done</Button>
@@ -197,7 +203,7 @@ const PhotosOrgAddToAlbum = ({ ids, onClose }) => {
       onClose(`added to ${album.name}`);
     } catch (e) { setErr(photosOrgErr(e)); } finally { setBusy(false); }
   };
-  const albums = (data && data.albums) || [];
+  const albums = ((data && data.albums) || []).filter((a) => a.can_change_items);
   return (
     <div className="photos-scrim" onClick={() => onClose(null)}>
       <div role="dialog" aria-modal="true" aria-label="Add to album" className="photos-details photos-org-dialog"
@@ -216,7 +222,7 @@ const PhotosOrgAddToAlbum = ({ ids, onClose }) => {
               </li>
             ))}
           </ul>
-          {data && !making && <Button icon="plus" onClick={() => setMaking(true)}>New album</Button>}
+          {data && data.can_create && !making && <Button icon="plus" onClick={() => setMaking(true)}>New album</Button>}
           {making && <PhotosOrgNewAlbum canPrivate={!!(data && data.can_make_private)}
                                         onMade={(a) => add(a)} onCancel={() => setMaking(false)}/>}
           {err && <div className="photos-muted" role="alert">{err}</div>}
@@ -248,7 +254,7 @@ const PhotosOrgAlbums = () => {
   return (
     <>
       <div className="photos-org-row">
-        {!making && <Button variant="primary" icon="plus" onClick={() => setMaking(true)}>New album</Button>}
+        {!making && data.can_create && <Button variant="primary" icon="plus" onClick={() => setMaking(true)}>New album</Button>}
       </div>
       {making && (
         <PhotosOrgNewAlbum canPrivate={!!data.can_make_private} onCancel={() => setMaking(false)}
@@ -323,7 +329,8 @@ const PhotosOrgAlbum = ({ id }) => {
       {msg && <div className="photos-muted" role="status">{msg}</div>}
       <PhotosOrgSelectBar sel={sel} album={album} onChanged={reread}/>
       {!list.loading && !list.error && list.items.length === 0 && (
-        <Empty title="nothing in this album yet" sub="Open a photo and choose Add to album, or Select several on the Timeline."/>
+        <Empty title="nothing in this album yet"
+               sub={album.can_change_items ? 'Open a photo and choose Add to album, or Select several on the Timeline.' : undefined}/>
       )}
       <PhotosGrid list={list} sel={sel} noun="photos"/>
     </>
@@ -553,7 +560,7 @@ const PhotosOrgDetailsExtras = ({ item, d, onClose }) => {
         {d.can_like && (
           <Button icon="heart" aria-pressed={fav} onClick={heart}>{fav ? 'Liked' : 'Like'}</Button>
         )}
-        <Button icon="folder-plus" onClick={() => setAdding(true)}>Add to album</Button>
+        {d.can_organize && <Button icon="folder-plus" onClick={() => setAdding(true)}>Add to album</Button>}
         {d.similar && d.kind === 'image' && (
           <a className="btn btn-secondary" href={`#photos/similar/${id}`} onClick={() => onClose && onClose()}>
             <Icon name="images" size={14}/> More like this

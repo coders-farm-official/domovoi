@@ -47,6 +47,8 @@ PAGE_MAX = 100
 #: More like this: a page, and the most it ever shows (owner: up to 30, Load more, no repeats).
 SIMILAR_PAGE = 30
 SIMILAR_SEEN_MAX = 300
+#: More like this reads at most this many candidates per signal.
+SIMILAR_BRANCH_CAP = 2000
 #: A candidate needs at least one real link.
 SIMILAR_MIN_SCORE = 300
 #: Memories: photos shown per year, and a "See all" day's cap.
@@ -73,11 +75,21 @@ class Viewer:
     #: "Recognize faces" and "Use photo locations" as they are now.
     faces_on: bool = False
     places_on: bool = False
+    #: "Understand photos and videos": off, no caption, tag or text is
+    #: shown, even one worked out before (owner, 2026-12-03: hidden).
+    understanding: bool = True
 
     @property
     def places(self) -> bool:
         """Places may be shown and used: locations on, not a shared screen."""
         return self.places_on and not self.shared
+
+    @property
+    def can_change(self) -> bool:
+        """May make albums and add or take photos out of household ones
+        (owner, 2026-12-03): a person on their own linked phone or browser,
+        or an admin; never a shared screen or an unlinked browser."""
+        return not self.shared and (self.person_id is not None or self.admin)
 
     @property
     def people(self) -> bool:
@@ -196,9 +208,11 @@ def month_end(year: int, month: int) -> datetime:
 
 def _select(v: Viewer) -> str:
     place = "m.place_name" if v.places else "NULL AS place_name"
+    words = ("f.caption, f.tags, f.has_text, f.ocr_text " if v.understanding else
+             "NULL::text AS caption, NULL::text[] AS tags, NULL::boolean AS has_text, NULL::text AS ocr_text ")
     return (f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, {place}, "
             f"{WHEN_SQL} AS taken, 0 AS score, NULL::boolean AS near_home, "
-            "f.caption, f.tags, f.has_text, f.ocr_text "
+            + words +
             "FROM media_items m "
             "LEFT JOIN media_frames f ON f.item_id = m.id AND f.idx = 0 AND f.at_s IS NULL ")
 
@@ -349,35 +363,84 @@ async def park_under(s: Any, where: str, params: dict[str, Any]) -> None:
     """Before a folder's rows go because it was EXCLUDED: keep its files'
     album memberships and hearts by (library, path) (``where`` /
     ``params``: catalog._where_under over ``media_items``)."""
-    sub = f"SELECT id, library_id, rel_path FROM media_items WHERE {where}"
+    sub = f"SELECT id, library_id, rel_path, size_bytes, fingerprint FROM media_items WHERE {where}"
     await s.execute(text(
-        "INSERT INTO photo_parked (library_id, rel_path, album_id, added_at) "
-        f"SELECT m.library_id, m.rel_path, ai.album_id, ai.added_at FROM ({sub}) m "
+        "INSERT INTO photo_parked (library_id, rel_path, size_bytes, fingerprint, album_id, added_at) "
+        f"SELECT m.library_id, m.rel_path, m.size_bytes, m.fingerprint, ai.album_id, ai.added_at FROM ({sub}) m "
         "JOIN photo_album_items ai ON ai.item_id = m.id ON CONFLICT DO NOTHING"), params)
     await s.execute(text(
-        "INSERT INTO photo_parked (library_id, rel_path, person_id, added_at) "
-        f"SELECT m.library_id, m.rel_path, f.person_id, f.added_at FROM ({sub}) m "
+        "INSERT INTO photo_parked (library_id, rel_path, size_bytes, fingerprint, person_id, added_at) "
+        f"SELECT m.library_id, m.rel_path, m.size_bytes, m.fingerprint, f.person_id, f.added_at FROM ({sub}) m "
         "JOIN photo_favorites f ON f.item_id = m.id ON CONFLICT DO NOTHING"), params)
 
 
-async def relink_parked(s: Any, library_id: str) -> int:
-    """Files listed again at a parked path (the folder was included again):
-    their albums and hearts come back. How many came back."""
-    p = {"l": library_id}
-    a = await s.execute(text(
-        "INSERT INTO photo_album_items (album_id, item_id, added_at) "
-        "SELECT pk.album_id, m.id, pk.added_at FROM photo_parked pk JOIN media_items m "
-        "ON m.library_id = pk.library_id AND m.rel_path = pk.rel_path "
-        "WHERE pk.library_id = :l AND pk.album_id IS NOT NULL ON CONFLICT DO NOTHING"), p)
-    f = await s.execute(text(
-        "INSERT INTO photo_favorites (person_id, item_id, added_at) "
-        "SELECT pk.person_id, m.id, pk.added_at FROM photo_parked pk JOIN media_items m "
-        "ON m.library_id = pk.library_id AND m.rel_path = pk.rel_path "
-        "WHERE pk.library_id = :l AND pk.person_id IS NOT NULL ON CONFLICT DO NOTHING"), p)
-    await s.execute(text(
-        "DELETE FROM photo_parked pk USING media_items m "
-        "WHERE pk.library_id = :l AND m.library_id = pk.library_id AND m.rel_path = pk.rel_path"), p)
-    return int(a.rowcount or 0) + int(f.rowcount or 0)
+async def relink_parked(s: Any, lib: Any, new: dict[str, tuple[int, float, str]], *, complete: bool,
+                        bucket: Any = None) -> int:
+    """Files the walker just listed (``new``: rel path -> (size, mtime,
+    kind)) that are the same files as parked ones: their albums and hearts
+    come back. The same file means the same size, then the same
+    fingerprint (``ratelimit.fingerprint``, as the walker's move detection),
+    at the parked path or anywhere in the library (moved while excluded);
+    a parked row never fingerprinted needs the same path and size. A
+    different file saved under a parked name never inherits anything.
+
+    After a ``complete`` walk, parked rows whose path is no longer in an
+    excluded folder and that matched nothing are dropped (the file is
+    gone). Returns how many memberships and hearts came back."""
+    from domovoi.media_understanding import ratelimit
+
+    parked = (await s.execute(text(
+        "SELECT id, rel_path, size_bytes, fingerprint, album_id, person_id, added_at FROM photo_parked "
+        "WHERE library_id = :l"), {"l": lib.id})).mappings().all()
+    n = 0
+    if parked and new:
+        by_size: dict[int, list[dict[str, Any]]] = {}
+        for r in parked:
+            by_size.setdefault(int(r["size_bytes"]), []).append(dict(r))
+        wanted = [rel for rel, v in new.items() if int(v[0]) in by_size]
+        ids = dict((await s.execute(text(
+            "SELECT rel_path, id FROM media_items WHERE library_id = :l AND rel_path = ANY(:r)"),
+            {"l": lib.id, "r": wanted})).all()) if wanted else {}
+        for rel in wanted:
+            item_id = ids.get(rel)
+            cands = by_size.get(int(new[rel][0])) or []
+            if item_id is None or not cands:
+                continue
+            fp = None
+            if any(c["fingerprint"] for c in cands):
+                try:
+                    fp = await ratelimit.fingerprint(lib.root / rel, bucket=bucket)
+                except OSError:
+                    fp = None
+            hits = [c for c in cands
+                    if (c["fingerprint"] and fp is not None and c["fingerprint"] == fp)
+                    or (not c["fingerprint"] and c["rel_path"] == rel)]
+            if not hits:
+                continue
+            for c in hits:
+                cands.remove(c)
+                if c["album_id"] is not None:
+                    r = await s.execute(text(
+                        "INSERT INTO photo_album_items (album_id, item_id, added_at) VALUES (:a, :i, :t) "
+                        "ON CONFLICT DO NOTHING"), {"a": c["album_id"], "i": item_id, "t": c["added_at"]})
+                else:
+                    r = await s.execute(text(
+                        "INSERT INTO photo_favorites (person_id, item_id, added_at) VALUES (:p, :i, :t) "
+                        "ON CONFLICT DO NOTHING"), {"p": c["person_id"], "i": item_id, "t": c["added_at"]})
+                n += int(r.rowcount or 0)
+            await s.execute(text("DELETE FROM photo_parked WHERE id = ANY(:ids)"),
+                            {"ids": [int(c["id"]) for c in hits]})
+            if fp is not None:
+                await s.execute(text(
+                    "UPDATE media_items SET fingerprint = :f WHERE id = :i AND fingerprint IS NULL"),
+                    {"f": fp, "i": item_id})
+    if parked and complete:
+        await s.execute(text(
+            "DELETE FROM photo_parked pk WHERE pk.library_id = :l AND NOT EXISTS ("
+            "SELECT 1 FROM media_excluded e WHERE e.library_id = pk.library_id AND (e.prefix = '' "
+            "OR pk.rel_path = e.prefix OR left(pk.rel_path, length(e.prefix) + 1) = e.prefix || '/'))"),
+            {"l": lib.id})
+    return n
 
 
 async def drop_parked_under(s: Any, library_id: str, rel: str) -> None:
@@ -404,6 +467,14 @@ def clean_name(raw: Any) -> str:
     return name
 
 
+def can_change_items(v: Viewer, album: dict[str, Any]) -> bool:
+    """Add or take out photos: a private album's owner; a household album:
+    :attr:`Viewer.can_change`."""
+    if album["private_to"] is not None:
+        return not v.shared and v.person_id is not None and album["private_to"] == v.person_id
+    return v.can_change
+
+
 def can_edit(v: Viewer, album: dict[str, Any]) -> bool:
     """Rename, cover, delete: a private album's owner alone; a household
     album's maker (a linked person) or an admin. Never a shared screen."""
@@ -420,6 +491,7 @@ def _album(r: Any, v: Viewer) -> dict[str, Any]:
     a = dict(r)
     out = {"id": int(a["id"]), "name": a["name"], "private": a["private_to"] is not None,
            "count": int(a.get("n") or 0), "can_edit": can_edit(v, a),
+           "can_change_items": can_change_items(v, a),
            "mine": v.person_id is not None and a["created_by"] == v.person_id,
            "cover": None}
     if a.get("cover_library_id") is not None:
@@ -475,7 +547,20 @@ async def album_items(s: Any, v: Viewer, album_id: int, *, cursor: str | None = 
                        params={"album": album_id}, kind=kind, cursor=cursor, limit=limit)
 
 
+class AlbumGone(LookupError):
+    """The album was deleted while the request was on its way."""
+
+
+async def lock_album(s: Any, album_id: int) -> None:
+    """Hold the album's row for this transaction (a delete waits); AlbumGone
+    when it is not there any more."""
+    if (await s.execute(text("SELECT 1 FROM photo_albums WHERE id = :a FOR UPDATE"),
+                        {"a": album_id})).first() is None:
+        raise AlbumGone(album_id)
+
+
 async def add_items(s: Any, album_id: int, ids: list[int]) -> int:
+    await lock_album(s, album_id)
     r = await s.execute(text(
         "INSERT INTO photo_album_items (album_id, item_id) "
         "SELECT :a, id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) AND missing_since IS NULL "
@@ -485,12 +570,13 @@ async def add_items(s: Any, album_id: int, ids: list[int]) -> int:
 
 
 async def remove_items(s: Any, album_id: int, ids: list[int]) -> int:
+    await lock_album(s, album_id)
     r = await s.execute(text(
         "DELETE FROM photo_album_items WHERE album_id = :a AND item_id = ANY(CAST(:ids AS bigint[]))"),
         {"a": album_id, "ids": ids})
     await s.execute(text(
-        "UPDATE photo_albums SET cover_item_id = NULL, updated_at = now() "
-        "WHERE id = :a AND cover_item_id = ANY(CAST(:ids AS bigint[]))"), {"a": album_id, "ids": ids})
+        "UPDATE photo_albums SET cover_item_id = CASE WHEN cover_item_id = ANY(CAST(:ids AS bigint[])) "
+        "THEN NULL ELSE cover_item_id END, updated_at = now() WHERE id = :a"), {"a": album_id, "ids": ids})
     return int(r.rowcount or 0)
 
 
@@ -557,7 +643,7 @@ async def place_items(s: Any, v: Viewer, *, name: str | None = None, at_home: bo
 # ─── memories: "On this day" ─────────────────────────────────────────────
 
 #: (local date, places shown) -> (made at, answer). One scan per day.
-_MEMORIES_CACHE: dict[tuple[str, bool], tuple[float, list[dict[str, Any]]]] = {}
+_MEMORIES_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 MEMORIES_TTL_S = 600.0
 
 #: A photo's date from its own EXIF (never the file's time): the date stage
@@ -593,7 +679,11 @@ async def memories(s: Any, v: Viewer, *, year: int | None = None) -> dict[str, A
     from domovoi import household_time
 
     today = household_time.now().date()
-    key = (today.isoformat(), v.places)
+    # Keyed on the household albums' state too: a title names one, so an
+    # album renamed, made private, deleted or changed is never shown stale.
+    stamp = tuple((await s.execute(text(
+        "SELECT count(*), max(updated_at) FROM photo_albums WHERE private_to IS NULL"))).first())
+    key = (today.isoformat(), v.places, v.understanding, stamp)
     if year is None:
         hit = _MEMORIES_CACHE.get(key)
         if hit is not None and time.monotonic() - hit[0] < MEMORIES_TTL_S:
@@ -732,7 +822,7 @@ async def similar(s: Any, v: Viewer, item_id: int, *, seen: list[int],
     tags = sorted({str(t).lower() for t in (src["tags"] or []) if str(t).strip()})
     words = await _source_words(s, item_id, src["place_name"])
     p: dict[str, Any] = {
-        "src": item_id, "me": me_param(v), "tags": tags, "seen": seen, "lim": limit + 1,
+        "src": item_id, "me": me_param(v), "cap": SIMILAR_BRANCH_CAP, "tags": tags, "seen": seen, "lim": limit + 1,
         "taken": src["taken"], "days": DATE_DAYS, "min": SIMILAR_MIN_SCORE,
         "tq": " | ".join("'" + w.replace("'", "''").replace("\\", "\\\\") + "'" for w in words),
     }
@@ -740,16 +830,19 @@ async def similar(s: Any, v: Viewer, item_id: int, *, seen: list[int],
     place = v.places and bool(src["place_name"])
     p["place"] = src["place_name"] or ""
     cand = [
-        # Its tags (the GIN index), its smart words, the visible albums it is
-        # in, the same people, the same town, and a month around its date.
+        # Its tags (the GIN index; the most shared first), its smart words, the
+        # visible albums it is in, the same people, the same town, and a month
+        # around its date. Each branch at most SIMILAR_BRANCH_CAP rows.
         "SELECT f.item_id AS id FROM media_frames f WHERE f.idx = 0 AND f.at_s IS NULL "
-        "AND f.tags && CAST(:tags AS text[])",
+        "AND f.tags && CAST(:tags AS text[]) ORDER BY cardinality(ARRAY(SELECT lower(t) FROM unnest(f.tags) t "
+        "INTERSECT SELECT unnest(CAST(:tags AS text[])))) DESC, f.item_id DESC LIMIT :cap",
         "SELECT m.id FROM media_items m, q WHERE q.tsq IS NOT NULL AND m.search_doc @@ q.tsq",
         "SELECT ai2.item_id FROM photo_album_items ai1 JOIN photo_albums a ON a.id = ai1.album_id "
         f"AND {visible_sql('a')} JOIN photo_album_items ai2 ON ai2.album_id = ai1.album_id "
         "WHERE ai1.item_id = :src",
-        f"SELECT m.id FROM media_items m WHERE {WHEN_SQL} BETWEEN CAST(:taken AS timestamptz) - "
-        "make_interval(days => :days) AND CAST(:taken AS timestamptz) + make_interval(days => :days)",
+        f"SELECT m.id FROM media_items m WHERE m.missing_since IS NULL AND {WHEN_SQL} BETWEEN "
+        "CAST(:taken AS timestamptz) - make_interval(days => :days) "
+        "AND CAST(:taken AS timestamptz) + make_interval(days => :days)",
     ]
     if people:
         cand.append(_FACES_SQL.format(cols="f2.item_id"))
@@ -761,7 +854,8 @@ async def similar(s: Any, v: Viewer, item_id: int, *, seen: list[int],
     place_term = f"CASE WHEN c.place_name = :place THEN {W_PLACE} ELSE 0 END" if place else "0"
     sql = f"""
 WITH q AS (SELECT CASE WHEN :tq = '' THEN NULL ELSE CAST(:tq AS tsquery) END AS tsq),
-cands AS ({" UNION ".join(cand)}),
+cands AS ({" UNION ".join(f"({c})" if c.endswith("LIMIT :cap")
+                           else f"(SELECT b.id FROM ({c}) AS b(id) ORDER BY b.id DESC LIMIT :cap)" for c in cand)}),
 scored AS (
   SELECT c.id,
     {W_TAG} * least({MAX_TAGS}, (SELECT count(DISTINCT lower(t)) FROM unnest(coalesce(f.tags, '{{}}')) t

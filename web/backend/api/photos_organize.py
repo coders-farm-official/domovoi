@@ -7,8 +7,9 @@ owner spec 2026-12-03). The queries are in
 * **Guests** get nothing: reads are ``require_device_read``, writes
   ``require_device`` (401 without a household credential).
 * **Shared screens** (a device an admin marked shared) see the Timeline,
-  Memories and HOUSEHOLD albums, and may add to or take from a household
-  album; they never see who liked what (403 on Favorites); they never see Places (403), never a place
+  Memories and HOUSEHOLD albums, but change nothing (owner, 2026-12-03: no
+  album made, no photo added or taken out, no heart); they never see who
+  liked what (403 on Favorites); they never see Places (403), never a place
   in any answer, and More like this ignores people and places there. They
   can't rename, re-cover or delete an album, or make one private.
 * **The household** (a phone or browser with the household credential):
@@ -23,6 +24,11 @@ owner spec 2026-12-03). The queries are in
   admin included, gets **404** for it, never 403, so an id doesn't say it
   exists; and its membership shows up nowhere else: not in a photo's
   albums, not in More like this, not in Memories, not in any count.
+* **Make an album, add or take out photos** (owner, 2026-12-03): a person
+  on their own linked phone or browser, or an admin; a private album only
+  its owner. Shared screens and unlinked browsers only look (403).
+  Answers carry ``can_create``, ``can_change_items`` and ``can_edit`` so
+  apps hide what would be refused.
 * **Rename, cover, delete**: a private album's owner; a household album's
   maker (a linked person) or an admin. Deleting an album never deletes a
   file.
@@ -80,6 +86,8 @@ SHARED_LIKES = "who liked what isn't shown on a shared screen"
 HEART_NEEDS_PERSON = ("only a phone or browser that is someone's (\"this is me\") can like a photo: "
                       "each person has their own")
 WHOSE = "say whose favorites (person_id): this phone or browser isn't anyone's"
+CHANGE_NEEDS_PERSON = ("albums are changed from people's own phones and browsers (\"this is me\"); "
+                       "a shared screen or a browser that isn't anyone's can look at them")
 SHARED_EDIT = "albums can't be renamed, changed or deleted on a shared screen"
 
 MONTH = re.compile(r"^(\d{4})-(\d{2})$")
@@ -98,7 +106,8 @@ async def viewer(request: Request, s: Any) -> org.Viewer:
     person = who.person_id if who is not None and who.state == "linked" else None
     sw = await switches.read(s)
     return org.Viewer(person_id=person, shared=shared, admin=await devices_api.caller_is_admin(request),
-                      faces_on=bool(sw["faces"]), places_on=bool(sw["places"]))
+                      faces_on=bool(sw["faces"]), places_on=bool(sw["places"]),
+                      understanding=bool(sw["enabled"]))
 
 
 def _bad_cursor(e: org.BadCursor) -> HTTPException:
@@ -234,7 +243,8 @@ async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
 async def albums(request: Request) -> dict[str, Any]:
     async with session_scope() as s:
         v = await viewer(request, s)
-        return {"albums": await org.albums(s, v), "can_make_private": v.person_id is not None and not v.shared}
+        return {"albums": await org.albums(s, v), "can_create": v.can_change,
+                "can_make_private": v.person_id is not None and not v.shared}
 
 
 @router.post("/albums", dependencies=WRITE)
@@ -248,6 +258,8 @@ async def create_album(request: Request, body: dict[str, Any] = Body(...)) -> di
         raise HTTPException(status_code=422, detail="private must be true or false")
     async with session_scope() as s:
         v = await viewer(request, s)
+        if not v.can_change:
+            raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
         if private and (v.person_id is None or v.shared):
             raise HTTPException(status_code=403, detail=PRIVATE_NEEDS_PERSON)
         album_id = await org.create_album(s, v, name, private)
@@ -349,8 +361,13 @@ async def add_to_album(album_id: int, request: Request, body: dict[str, Any] = B
     ids = _ids(body.get("item_ids"))
     async with session_scope() as s:
         v = await viewer(request, s)
-        await _visible(s, v, album_id)
-        added = await org.add_items(s, album_id, ids)
+        a = await _visible(s, v, album_id)
+        if not a["can_change_items"]:
+            raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
+        try:
+            added = await org.add_items(s, album_id, ids)
+        except org.AlbumGone:
+            raise HTTPException(status_code=404, detail=NOT_FOUND) from None
         a = await org.album(s, v, album_id) or {}
     return {"added": added, "album": _public(a)}
 
@@ -360,8 +377,13 @@ async def remove_from_album(album_id: int, request: Request, body: dict[str, Any
     ids = _ids(body.get("item_ids"))
     async with session_scope() as s:
         v = await viewer(request, s)
-        await _visible(s, v, album_id)
-        removed = await org.remove_items(s, album_id, ids)
+        a = await _visible(s, v, album_id)
+        if not a["can_change_items"]:
+            raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
+        try:
+            removed = await org.remove_items(s, album_id, ids)
+        except org.AlbumGone:
+            raise HTTPException(status_code=404, detail=NOT_FOUND) from None
         a = await org.album(s, v, album_id) or {}
     return {"removed": removed, "album": _public(a)}
 
