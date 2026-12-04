@@ -9,11 +9,13 @@ session with ``apply(player_id, payload)``, ``view(player_id)`` and
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from domovoi_plugin_cards import countdown as cd
 from domovoi_plugin_cards import euchre as eu
 from domovoi_plugin_cards import gofish as gf
+from domovoi_plugin_cards import solitaire as so
 from domovoi_plugin_cards import spades as sp
 
 PLUGIN = "cards"
@@ -387,11 +389,84 @@ class EuchreGame:
         return EuchreSession(players, options, seed)
 
 
+class SolitaireSession:
+    """One person's solitaire table: Klondike or FreeCell. Nobody else's
+    turn ever comes, so the hub needs no clock for it; a new game deals
+    again at the same table."""
+
+    def __init__(self, engine: Any, player: dict) -> None:
+        self.engine = engine
+        self.player = player
+        self.finished = False
+
+    def apply(self, player_id: str, payload: dict) -> None:
+        if player_id != self.player["id"]:
+            raise so.RuleError("this is someone else's game")
+        g = self.engine
+        now = time.time()
+        kind = payload.get("kind")
+        n = payload.get("n", 1)
+        if not isinstance(n, int) or isinstance(n, bool):
+            raise so.RuleError("how many cards?")
+        if kind == "move":
+            g.move(str(payload.get("from")), str(payload.get("to")), n, now)
+        elif kind == "auto":
+            g.auto(str(payload.get("from")), n, now)
+        elif kind == "draw" and isinstance(g, so.Klondike):
+            g.draw()
+        elif kind == "undo":
+            g.undo()
+        elif kind == "finish":
+            g.finish(now)
+        elif kind == "new_game":
+            g.new_game(now)
+        else:
+            raise so.RuleError("unknown move")
+
+    def awaiting(self) -> str | None:
+        return None if self.engine.won else self.player["id"]
+
+    def view(self, player_id: str | None) -> dict:
+        v = self.engine.view()
+        v["you"] = player_id
+        v["player"] = {k: self.player.get(k) for k in ("id", "name", "color", "icon")}
+        v["log"] = self.engine.log[-8:]
+        v["log_n"] = len(self.engine.log)
+        return v
+
+
+class KlondikeGame:
+    id = "klondike"
+    name = "Klondike Solitaire"
+    plugin = PLUGIN
+    min_players = 1
+    max_players = 1
+    description = "The classic solitaire: Aces up to Kings, draw one card or three"
+    options = [{"key": "draw", "label": "draw", "choices": ["one card", "three cards"], "default": "one card"}]
+
+    def create(self, players: list[dict], options: dict, seed: int) -> SolitaireSession:
+        draw = 3 if options.get("draw") == "three cards" else 1
+        return SolitaireSession(so.Klondike(seed, draw=draw, now=time.time()), players[0])
+
+
+class FreeCellGame:
+    id = "freecell"
+    name = "FreeCell"
+    plugin = PLUGIN
+    min_players = 1
+    max_players = 1
+    description = "Solitaire with every card face up and four free cells; nearly every deal can be won"
+    options: list[dict] = []
+
+    def create(self, players: list[dict], options: dict, seed: int) -> SolitaireSession:
+        return SolitaireSession(so.FreeCell(seed, now=time.time()), players[0])
+
+
 class CardGames:
     """The object registered under ``household-games``."""
 
     def __init__(self) -> None:
-        self._types: list[Any] = [CountdownGame(), GoFishGame(), SpadesGame(), EuchreGame()]
+        self._types: list[Any] = [CountdownGame(), GoFishGame(), SpadesGame(), EuchreGame(), KlondikeGame(), FreeCellGame()]
 
     def add(self, game_type: Any) -> None:
         self._types.append(game_type)

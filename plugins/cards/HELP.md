@@ -2,8 +2,9 @@
 
 ## What the Cards plugin does
 
-Cards adds four card games to the **Play** page (the Games plugin):
-Countdown, Go Fish, Spades and Euchre. It comes with Domovoi and is on by
+Cards adds card games to the **Play** page (the Games plugin):
+Countdown, Go Fish, Spades and Euchre, plus two kinds of solitaire for
+one player, Klondike and FreeCell. It comes with Domovoi and is on by
 default. It has no page of its own; start a game from Play. Each game
 opens with a short "how to play" guide. Tick the box to stop it opening
 every time; the **how to play** button brings it back.
@@ -61,6 +62,27 @@ colour is next (it counts as trump). Follow the suit led if you can. The
 team that picked trump scores 1 point for 3 or 4 books and 2 for all
 five (4 if alone). If they take fewer than 3 they're euchred, and the
 other team scores 2. The first team to 10 wins.
+
+## How do I play solitaire?
+
+Start **Klondike Solitaire** or **FreeCell** from Play; both are for one
+player. Win by moving every card up to the four piles at the top, one per
+suit, from Ace to King. In the columns, put a card on one that is one
+higher and the other colour (a red 6 on a black 7). Tap a card to pick it
+up, along with any cards on top of it, then tap where it goes. Tap it
+again and it goes to its best spot by itself. **Undo** takes moves back,
+and **finish** plays the last cards up once nothing is in the way.
+
+In Klondike, seven columns are dealt with only their top cards face up,
+and the rest of the deck is the stock: tap it to turn up one card, or
+three (you choose when you start). Only a King can start an empty column.
+In FreeCell every card is face up, and four free cells each hold one card
+while you dig. Any card can start an empty column, and a run moves
+together when there are enough free cells and empty columns to move it a
+card at a time.
+
+Solitaire tables are this house's only: they can't be played with a
+friend's house.
 
 ## Can I play cards with a friend's house?
 

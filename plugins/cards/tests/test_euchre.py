@@ -232,8 +232,8 @@ def test_four_computers_play_a_whole_game_to_ten(seed) -> None:
 
 
 # ── the hub session ──────────────────────────────────────────────────
-def test_catalogue_has_euchre_last() -> None:
-    assert [x.id for x in CardGames().game_types()] == ["countdown", "gofish", "spades", "euchre"]
+def test_catalogue_has_euchre_after_spades() -> None:
+    assert [x.id for x in CardGames().game_types()][:4] == ["countdown", "gofish", "spades", "euchre"]
 
 
 def test_session_fills_seats_and_paces_the_computers() -> None:

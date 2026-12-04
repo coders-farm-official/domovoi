@@ -404,8 +404,28 @@ const GUIDES = {
     { title: 'Points to 10', text: 'The team that picked trump needs 3 books: 1 point, or 2 for all five. Fewer than 3 and they are euchred: the other team gets 2. Go alone (your partner sits out) and win all five for 4. First team to 10 wins.',
       art: () => <div style={{ display: 'flex', gap: 18, justifyContent: 'center', alignItems: 'center', fontWeight: 900, fontSize: 28 }}><span>1</span><span>2</span><span style={{ color: 'var(--brand-ink)' }}>4</span></div> },
   ],
+  klondike: [
+    { title: 'Aces up to Kings', text: 'Win by moving every card up to the four piles at the top: one pile per suit, from the Ace up to the King.',
+      art: () => <Fan cards={[C('A', 'H'), C('2', 'H'), C('3', 'H'), C('4', 'H')]} size="md" mark={3} /> },
+    { title: 'Build down, red on black', text: 'In the seven columns, put a card on one that is one higher and the other colour: a red 6 on a black 7. Only a King can start an empty column.',
+      art: () => <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[C('6', 'D')]} size="md" /><Arrow /><Fan cards={[C('8', 'H'), C('7', 'C')]} /></div> },
+    { title: 'Tap to move', text: 'Tap a card to pick it up, along with every card on top of it, then tap where it goes. Tap it twice and it goes to its best spot by itself. A card turns over when the cards on it move away.',
+      art: () => <Fan cards={[null, null, C('9', 'S'), C('8', 'D')]} size="md" mark={2} /> },
+    { title: 'The stock', text: 'Stuck? Tap the face-down stock to turn up one card, or three, depending on how you started. When it runs out, tap again to turn the pile over. Undo takes moves back.',
+      art: () => <div style={{ display: 'flex', gap: 14, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[null]} size="md" /><Fan cards={[C('5', 'C'), C('J', 'H'), C('2', 'S')]} mark={2} /></div> },
+  ],
+  freecell: [
+    { title: 'Aces up to Kings', text: 'Every card starts face up in eight columns. Win by moving them all to the four piles at the top right, one per suit, from Ace to King.',
+      art: () => <Fan cards={[C('A', 'S'), C('2', 'S'), C('3', 'S')]} size="md" mark={2} /> },
+    { title: 'Build down, red on black', text: 'Put a card on one that is one higher and the other colour. Any card can go in an empty column.',
+      art: () => <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[C('9', 'H')]} size="md" /><Arrow /><Fan cards={[C('J', 'D'), C('10', 'S')]} /></div> },
+    { title: 'Four free cells', text: 'The four spaces at the top left each hold one card while you dig out the one you need. Keep them free when you can.',
+      art: () => <Fan cards={[C('Q', 'C'), null, null, null]} size="md" mark={0} /> },
+    { title: 'Moving runs', text: 'A run in order moves together if there is room to do it a card at a time: more free cells and empty columns mean longer runs. The page tells you how many right now.',
+      art: () => <Fan cards={[C('7', 'S'), C('6', 'H'), C('5', 'C'), C('4', 'D')]} size="md" mark={0} /> },
+  ],
 };
-const GAME_TITLE = { countdown: 'Countdown', gofish: 'Go Fish', spades: 'Spades', euchre: 'Euchre' };
+const GAME_TITLE = { countdown: 'Countdown', gofish: 'Go Fish', spades: 'Spades', euchre: 'Euchre', klondike: 'Klondike', freecell: 'FreeCell' };
 
 function RulesGuide({ game, view, onClose }) {
   const steps = (GUIDES[game] || []).filter((s) => !s.only || s.only(view));
@@ -1507,7 +1527,295 @@ function Euchre({ view, act, me }) {
   );
 }
 
+/* ── Solitaire: Klondike and FreeCell ─────────────────────────────────
+ * One person's table. Tap a card to pick it up (and every card on it),
+ * then tap where it goes; tap it again (a double-click does the same) and
+ * it goes to its best spot, up to the foundations if it can. The page
+ * checks a drop before sending it, so tapping another card just picks
+ * that one up instead. */
+const SOL_VAL = { A: 1, J: 11, Q: 12, K: 13 };
+const solVal = (c) => SOL_VAL[c.rank] || Number(c.rank);
+const solRed = (c) => c.suit === 'H' || c.suit === 'D';
+const solOn = (a, b) => solVal(a) === solVal(b) - 1 && solRed(a) !== solRed(b);
+const SOL_SUITS = ['S', 'H', 'D', 'C'];
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+function SolCard({ card, w, down, sel, onClick, anim, style }) {
+  const h = Math.round(w * 1.4);
+  const base = {
+    position: 'absolute', width: w, height: h, borderRadius: Math.max(4, Math.round(w * 0.1)), boxSizing: 'border-box',
+    border: sel ? '2px solid var(--brand)' : '1px solid var(--border-strong)', padding: 0, cursor: onClick ? 'pointer' : 'default', userSelect: 'none',
+    boxShadow: sel ? '0 0 0 3px var(--brand-ring), 0 6px 14px rgba(0,0,0,.18)' : '0 1px 2px rgba(0,0,0,.12)',
+    transform: sel ? 'translateY(-3px)' : 'none', transition: 'transform 120ms ease, box-shadow 120ms ease', ...style,
+  };
+  if (down) {
+    return <span aria-label="face-down card" role="img" style={{ ...base, cursor: 'default',
+      background: 'repeating-linear-gradient(45deg, var(--brand-soft) 0 5px, var(--sunken) 5px 10px)' }} />;
+  }
+  const color = solRed(card) ? 'oklch(0.55 0.2 25)' : 'var(--fg)';
+  const word = `${card.rank} of ${SUIT_WORD[card.suit]}`;
+  const corner = Math.max(10, Math.round(w * 0.3));
+  const face = (
+    <>
+      <span style={{ position: 'absolute', left: Math.round(w * 0.08), top: Math.round(w * 0.05), fontSize: corner, fontWeight: 800,
+                     lineHeight: 1, letterSpacing: card.rank === '10' ? '-0.06em' : 0, whiteSpace: 'nowrap' }}>
+        {card.rank}<span style={{ fontSize: Math.round(corner * 0.85) }}>{SUIT_GLYPH[card.suit]}</span>
+      </span>
+      <span style={{ position: 'absolute', left: 0, right: 0, bottom: Math.round(h * 0.1), textAlign: 'center',
+                     fontSize: Math.round(w * 0.5), lineHeight: 1 }}>{SUIT_GLYPH[card.suit]}</span>
+    </>
+  );
+  const look = { ...base, background: 'var(--card)', color };
+  return onClick
+    ? <button type="button" aria-label={word} className={anim ? 'cdx-anim-land' : ''} style={look}
+              onClick={onClick}>{face}</button>
+    : <span role="img" aria-label={word} className={anim ? 'cdx-anim-land' : ''} style={look}>{face}</span>;
+}
+
+function SolSpot({ w, label, glow, onClick, aria, children }) {
+  const h = Math.round(w * 1.4);
+  return (
+    <div onClick={onClick} role={onClick ? 'button' : undefined} aria-label={aria} className={glow ? 'cdx-glow' : ''}
+         style={{ position: 'relative', width: w, height: h, borderRadius: Math.max(4, Math.round(w * 0.1)), flex: 'none',
+                  border: glow ? '2px solid var(--brand)' : '1px dashed var(--border-strong)', display: 'grid', placeItems: 'center', boxSizing: 'border-box',
+                  color: 'var(--fg-muted)', fontSize: Math.round(w * 0.36), cursor: onClick ? 'pointer' : 'default' }}>
+      {label}
+      {children}
+    </div>
+  );
+}
+
+function Solitaire({ view, act, me }) {
+  useCdxStyle();
+  const game = view.game;
+  const guide = useRulesGuide(game);
+  const free = game === 'freecell';
+  const root = React.useRef(null);
+  const [width, setWidth] = React.useState(360);
+  const [sel, setSel] = React.useState(null);              // { pile, n }
+  const [overlay, setOverlay] = React.useState(null);
+  const [now, setNow] = React.useState(Date.now() / 1000);
+  const [sure, setSure] = React.useState(false);
+  React.useEffect(() => {
+    const el = root.current;
+    if (!el) return undefined;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    setWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  React.useEffect(() => {
+    if (view.won) return undefined;
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, [view.won, view.deal]);
+  React.useEffect(() => { setSel(null); }, [view.log_n]);
+  const wasWon = React.useRef(view.won);
+  React.useEffect(() => {
+    if (view.won && !wasWon.current) {
+      setOverlay({ title: 'you win!', sub: `${view.moves} moves · ${mmss((view.won_at || now) - view.started)}`, burst: true, tone: 'brand', stay: true });
+    }
+    wasWon.current = view.won;
+  }, [view.won]);
+  React.useEffect(() => {
+    if (!sure) return undefined;
+    const t = setTimeout(() => setSure(false), 3000);
+    return () => clearTimeout(t);
+  }, [sure]);
+
+  const cols = view.columns.length;
+  const gap = width < 420 ? 4 : 8;
+  const w = Math.max(30, Math.min(76, Math.floor((width - gap * (cols - 1)) / cols)));
+  const h = Math.round(w * 1.4);
+  const last = (view.log || [])[view.log.length - 1];
+  const landed = last && last.event === 'move' ? last.to : null;
+
+  // what a pile holds right now, top last (for checking a drop here)
+  const topOf = (pile) => {
+    if (pile[0] === 't') { const c = view.columns[Number(pile.slice(1))]; return c.length ? c[c.length - 1] : undefined; }
+    if (pile[0] === 'c') return view.cells[Number(pile.slice(1))];
+    if (pile[0] === 'f') return view.foundations[pile.slice(1)];
+    if (pile === 'waste') return view.waste[view.waste.length - 1];
+    return undefined;
+  };
+  const cardsOf = (s) => {
+    if (s.pile[0] === 't') { const c = view.columns[Number(s.pile.slice(1))]; return c.slice(c.length - s.n); }
+    return [topOf(s.pile)];
+  };
+  const room = (toEmpty) => {
+    const cells = (view.cells || []).filter((c) => !c).length;
+    const empty = view.columns.filter((c) => !c.length).length - (toEmpty ? 1 : 0);
+    return (cells + 1) * 2 ** Math.max(0, empty);
+  };
+  const fits = (s, pile) => {
+    if (!s || s.pile === pile) return false;
+    const cards = cardsOf(s);
+    if (!cards.length || cards.some((c) => !c)) return false;
+    const c0 = cards[0];
+    if (pile[0] === 'f') {
+      const top = view.foundations[c0.suit];
+      return cards.length === 1 && s.pile !== `f${c0.suit}` && solVal(c0) === (top ? solVal(top) : 0) + 1;
+    }
+    if (pile[0] === 'c') return free && cards.length === 1 && !view.cells[Number(pile.slice(1))] && s.pile[0] !== 'c';
+    if (pile[0] === 't') {
+      const col = view.columns[Number(pile.slice(1))];
+      if (!col.length) return free ? cards.length <= room(true) : c0.rank === 'K';
+      const top = col[col.length - 1];
+      return !!top && solOn(c0, top) && (!free || cards.length <= room(false));
+    }
+    return false;
+  };
+  const tap = (pile, n) => {
+    if (view.won) return;
+    if (sel && sel.pile === pile && sel.n === n) { act({ kind: 'auto', from: pile, n }); setSel(null); return; }
+    if (sel && fits(sel, pile)) {
+      act({ kind: 'move', from: sel.pile, to: pile[0] === 'f' ? 'f' : pile, n: sel.n });
+      setSel(null);
+      return;
+    }
+    setSel(n ? { pile, n } : null);
+  };
+  const isSel = (pile, i, len) => sel && sel.pile === pile && i >= len - sel.n;
+
+  // a column: face-down cards close together, face-up ones further apart,
+  // squeezed when a long run would make it very tall
+  const column = (cards, ci) => {
+    const pile = `t${ci}`;
+    const downs = cards.filter((c) => !c).length;
+    const ups = cards.length - downs;
+    const downOff = Math.max(5, Math.round(h * 0.13));
+    const maxH = Math.max(h * 4.2, 520);
+    const upOff = ups > 1 ? Math.max(Math.round(h * 0.17), Math.min(Math.round(Math.max(h * 0.3, 18)), Math.floor((maxH - h - downs * downOff) / (ups - 1)))) : 0;
+    let y = 0;
+    const tops = cards.map((c) => { const t = y; y += c ? upOff : downOff; return t; });
+    const height = cards.length ? tops[tops.length - 1] + h : h;
+    const glow = sel && fits(sel, pile);
+    return (
+      <div key={ci} style={{ position: 'relative', width: w, height, flex: 'none' }}>
+        {!cards.length && <SolSpot w={w} label={free ? '' : 'K'} glow={glow} onClick={() => tap(pile, 0)} aria={`empty column ${ci + 1}`} />}
+        {cards.map((c, i) => (
+          <SolCard key={c ? `${c.rank}${c.suit}` : `d${i}`} card={c} w={w} down={!c} style={{ top: tops[i], left: 0 }}
+                   sel={isSel(pile, i, cards.length)} anim={landed === pile && i === cards.length - 1}
+                   onClick={c ? () => tap(pile, cards.length - i) : null} />
+        ))}
+        {glow && cards.length > 0 && (
+          <div onClick={() => tap(pile, 0)} className="cdx-glow" aria-hidden="true"
+               style={{ position: 'absolute', left: 0, top: tops[tops.length - 1], width: w, height: h, borderRadius: Math.max(4, Math.round(w * 0.1)),
+                        pointerEvents: 'none', border: '2px solid var(--brand)', boxSizing: 'border-box' }} />
+        )}
+      </div>
+    );
+  };
+
+  const foundation = (s) => {
+    const top = view.foundations[s];
+    const pile = `f${s}`;
+    const glow = sel && fits(sel, pile);
+    return (
+      <div key={s} style={{ position: 'relative', width: w, height: h, flex: 'none' }}>
+        <SolSpot w={w} label={SUIT_GLYPH[s]} glow={glow} onClick={() => tap(pile, 0)} aria={`${SUIT_WORD[s]} foundation`} />
+        {top && <SolCard card={top} w={w} style={{ top: 0, left: 0 }} sel={isSel(pile, 0, 1)} anim={landed === pile}
+                         onClick={() => (glow ? tap(pile, 0) : tap(pile, 1))} />}
+        {top && glow && (
+          <div className="cdx-glow" aria-hidden="true"
+               style={{ position: 'absolute', inset: 0, borderRadius: Math.max(4, Math.round(w * 0.1)), pointerEvents: 'none',
+                        border: '2px solid var(--brand)', boxSizing: 'border-box' }} />
+        )}
+      </div>
+    );
+  };
+
+  const elapsed = Math.max(0, (view.won ? view.won_at : now) - view.started);
+  const fan = Math.round(w * 0.32);
+  const wasteCards = view.waste || [];
+  return (
+    <Card padded>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, position: 'relative' }}>
+        <HowToButton onClick={guide.show} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+          <b style={{ fontSize: 15 }}>{free ? 'FreeCell' : `Klondike · draw ${view.draw}`}</b>
+          <span style={{ color: 'var(--fg-muted)' }}>deal #{view.deal}</span>
+          <span style={{ flex: 1 }} />
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{view.moves} move{view.moves === 1 ? '' : 's'}</span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{mmss(elapsed)}</span>
+          <span style={{ padding: '2px 10px', borderRadius: 999, background: 'var(--sunken)', fontVariantNumeric: 'tabular-nums' }}>
+            won {view.won_count} of {view.played}
+          </span>
+        </div>
+
+        <div ref={root} style={{ display: 'grid', gap: 14, width: '100%', minWidth: 0, overflow: 'hidden' }}>
+          {/* the top row: stock and waste, or the cells; then the foundations */}
+          <div style={{ display: 'flex', gap, alignItems: 'flex-start' }}>
+            {free ? view.cells.map((c, i) => {
+              const pile = `c${i}`;
+              const glow = sel && fits(sel, pile);
+              return (
+                <div key={i} style={{ position: 'relative', width: w, height: h, flex: 'none' }}>
+                  <SolSpot w={w} label="" glow={glow} onClick={() => tap(pile, 0)} aria={`free cell ${i + 1}`} />
+                  {c && <SolCard card={c} w={w} style={{ top: 0, left: 0 }} sel={isSel(pile, 0, 1)} anim={landed === pile}
+                                 onClick={() => tap(pile, 1)} />}
+                </div>
+              );
+            }) : (
+              <>
+                <div style={{ position: 'relative', width: w, height: h, flex: 'none' }}>
+                  {view.stock
+                    ? <button type="button" onClick={() => !view.won && act({ kind: 'draw' })} aria-label={`draw (${view.stock} left)`}
+                              style={{ position: 'absolute', inset: 0, padding: 0, borderRadius: Math.max(4, Math.round(w * 0.1)), cursor: 'pointer',
+                                       border: '1px solid var(--border-strong)', boxShadow: '0 2px 0 var(--border-strong)',
+                                       background: 'repeating-linear-gradient(45deg, var(--brand-soft) 0 5px, var(--sunken) 5px 10px)' }} />
+                    : <SolSpot w={w} label={view.waste_count ? '↻' : ''} onClick={view.waste_count ? () => act({ kind: 'draw' }) : null}
+                               aria="turn the waste over" />}
+                </div>
+                <div style={{ position: 'relative', width: w + fan * 2, height: h, flex: 'none' }}>
+                  {!wasteCards.length && <SolSpot w={w} label="" />}
+                  {wasteCards.map((c, i) => {
+                    const top = i === wasteCards.length - 1;
+                    return <SolCard key={`${c.rank}${c.suit}`} card={c} w={w} style={{ top: 0, left: i * fan }}
+                                    sel={top && isSel('waste', 0, 1)} anim={top && last && last.event === 'draw'}
+                                    onClick={top ? () => tap('waste', 1) : null} />;
+                  })}
+                </div>
+                <span style={{ flex: 1 }} />
+              </>
+            )}
+            {SOL_SUITS.map(foundation)}
+          </div>
+
+          <div style={{ display: 'flex', gap, alignItems: 'flex-start' }}>
+            {view.columns.map(column)}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button onClick={() => act({ kind: 'undo' })} disabled={!view.can_undo}>undo</Button>
+          {view.can_finish && <Button variant="primary" onClick={() => act({ kind: 'finish' })}>finish: all cards up</Button>}
+          <span style={{ flex: 1 }} />
+          {view.won || !view.moves || sure
+            ? <Button variant={view.won ? 'primary' : undefined} onClick={() => { setSure(false); act({ kind: 'new_game' }); }}>
+                {sure ? 'deal again?' : 'new game'}
+              </Button>
+            : <Button onClick={() => setSure(true)}>new game</Button>}
+        </div>
+        {sel && (
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            {sel.n > 1 ? `${sel.n} cards picked up` : 'card picked up'} · tap where it goes, or tap it again to send it to its best spot
+          </div>
+        )}
+        {free && !sel && (
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            right now up to {view.capacity} cards can move together
+          </div>
+        )}
+      </div>
+      {overlay && <TableOverlay o={overlay} onClose={() => setOverlay(null)} />}
+      {guide.open && <RulesGuide game={game} view={view} onClose={guide.hide} />}
+    </Card>
+  );
+}
+
 window.DomovoiPlugins = window.DomovoiPlugins || {};
 window.DomovoiPlugins.cards = window.DomovoiPlugins.cards || {};
-window.DomovoiPlugins.cards.games = Object.assign({}, window.DomovoiPlugins.cards.games, { countdown: Countdown, gofish: GoFish, spades: Spades, euchre: Euchre });
+window.DomovoiPlugins.cards.games = Object.assign({}, window.DomovoiPlugins.cards.games, { countdown: Countdown, gofish: GoFish, spades: Spades, euchre: Euchre,
+  klondike: Solitaire, freecell: Solitaire });
 window.DomovoiPlugins.cards.kit = { PlayingCard, SUIT_GLYPH };
