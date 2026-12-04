@@ -625,7 +625,7 @@ def run_migrations() -> None:
     """The database migrations, as domovoi-db.service runs them."""
     compose_dir = Path(__file__).resolve().parents[1]
     r = subprocess.run(["docker", "compose", "run", "--rm", "flyway"], cwd=compose_dir,
-                       capture_output=True, text=True, timeout=900)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
     if r.returncode != 0:
         raise pgmod.PgError("the database update after the restore failed")
 

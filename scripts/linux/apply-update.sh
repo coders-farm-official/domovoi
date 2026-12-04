@@ -2606,10 +2606,12 @@ searxng_start() {
     fi
     return 1
   fi
+  # stdin from /dev/null: compose never waits on a question (a detached
+  # start, through systemd-run, has none either).
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$SEARXNG_TIMEOUT" ${as[@]+"${as[@]}"} "${cmd[@]}" || rc=$?
+    timeout "$SEARXNG_TIMEOUT" ${as[@]+"${as[@]}"} "${cmd[@]}" </dev/null || rc=$?
   else
-    ${as[@]+"${as[@]}"} "${cmd[@]}" || rc=$?
+    ${as[@]+"${as[@]}"} "${cmd[@]}" </dev/null || rc=$?
   fi
   if [ "$rc" -eq 124 ]; then
     echo "the search helper did not start within ${SEARXNG_TIMEOUT}s (DOMOVOI_UPDATE_SEARXNG_TIMEOUT); start it again from Settings > Privacy > Internet"

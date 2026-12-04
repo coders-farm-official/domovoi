@@ -5842,7 +5842,9 @@ do_phone_app() {
 # (tag@digest), read from the compose file; the search helper's comes with
 # the searxng step, and only for always/sometimes.
 DB_SERVICES=(postgres flyway)
-compose_refs() { (cd "$CHECKOUT/domovoi" && as_svc docker compose config --images "$@"); }
+# Every compose call reads stdin from /dev/null (or, for the read-only
+# override below, from a pipe that ends): compose never waits on a question.
+compose_refs() { (cd "$CHECKOUT/domovoi" && as_svc docker compose config --images "$@" </dev/null); }
 mpd_tag() { local t; t=$(dotenv_get MPD_IMAGE_TAG); printf '%s' "${t:-domovoi-mpd:latest}"; }
 mpd_prefix() { local p; p=$(dotenv_get MPD_CONTAINER_PREFIX); printf '%s' "${p:-domovoi-mpd-}"; }
 # The image ID the tag names (sha256:...), or nothing.
@@ -6161,7 +6163,7 @@ do_images() {
   else
     no_net "docker compose pull ${DB_SERVICES[*]}"
     emit_frac 50 "Downloading the database images"
-    (cd "$CHECKOUT/domovoi" && as_svc docker compose pull "${DB_SERVICES[@]}") || die "docker compose pull ${DB_SERVICES[*]} failed"
+    (cd "$CHECKOUT/domovoi" && as_svc docker compose pull "${DB_SERVICES[@]}" </dev/null) || die "docker compose pull ${DB_SERVICES[*]} failed"
   fi
   tag=$(mpd_tag)
   cur=$(mpd_image_id)
@@ -6280,7 +6282,7 @@ do_searxng() {
       # The compose file's own digest-pinned image; restart: unless-stopped
       # keeps it up across reboots (LINUX_HOST.md, Internet or not).
       if searxng_entry_fixed; then
-        (cd "$CHECKOUT/domovoi" && as_svc docker compose up -d --no-deps searxng) || die "docker compose up -d searxng failed"
+        (cd "$CHECKOUT/domovoi" && as_svc docker compose up -d --no-deps searxng </dev/null) || die "docker compose up -d searxng failed"
       else
         log "the checkout's compose file mounts domovoi/searxng read-write (from before 2026-10-22), and the search helper would take the folder over again: started with it read-only until the dashboard's next update brings the new entry"
         (cd "$CHECKOUT/domovoi" && printf '%s' "$SEARXNG_READONLY_OVERRIDE" \
