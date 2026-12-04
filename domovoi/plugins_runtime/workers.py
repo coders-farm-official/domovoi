@@ -52,6 +52,10 @@ def _note_of(worker: Any) -> str | None:
     return str(note)[:300] if note else None
 
 
+#: How often a switched-off poll worker looks at its switch again.
+OFF_RECHECK_SEC = 15.0
+
+
 @dataclass
 class StartupHook:
     name: str                      # full "<slug>.<name>"
@@ -276,7 +280,11 @@ class WorkerRunner:
         if entry.worker.stub_suppressed and settings.use_stubs:
             entry.state = "suppressed"
             return
-        if not self._enabled(entry):
+        # A poll worker's loop always runs and reads its on/off switch on
+        # every pass (_poll_loop): one switched off at boot still starts when
+        # it is switched on, and one switched off while running stops ticking
+        # (YT-W03: every poll worker ignored its switch until a restart).
+        if entry.kind != "poll" and not self._enabled(entry):
             entry.state = "stopped"
             return
         entry.stop = asyncio.Event()
@@ -289,7 +297,7 @@ class WorkerRunner:
                 self._longrun_loop(entry),
                 name=f"worker:{entry.owner}:{entry.worker.name}",
             )
-        entry.state = "running"
+        entry.state = "running" if self._enabled(entry) else "stopped"
 
     async def _poll_loop(self, entry: _WorkerEntry) -> None:
         worker = entry.worker
@@ -298,9 +306,13 @@ class WorkerRunner:
             interval = float(
                 self._resolve_setting(entry, worker.interval_setting) or 60
             )
-            if worker.requires_online and not self._online():
-                pass  # skip the tick, keep cadence
+            enabled = self._enabled(entry)
+            if not enabled:
+                entry.state = "stopped"   # switched off: no tick, look again soon
+            elif worker.requires_online and not self._online():
+                entry.state = "running"   # skip the tick, keep cadence
             else:
+                entry.state = "running"
                 try:
                     await worker.tick()
                     entry.last_tick_at = _now()
@@ -313,8 +325,11 @@ class WorkerRunner:
                         "worker %s.%s tick failed: %s",
                         entry.owner, worker.name, e,
                     )
+            # Switched off, it looks again within OFF_RECHECK_SEC, so turning
+            # it back on doesn't wait out a long interval.
+            wait = interval if enabled else min(interval, OFF_RECHECK_SEC)
             try:
-                await asyncio.wait_for(entry.stop.wait(), timeout=interval)
+                await asyncio.wait_for(entry.stop.wait(), timeout=wait)
             except asyncio.TimeoutError:
                 continue
 

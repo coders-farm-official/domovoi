@@ -99,7 +99,10 @@ from __future__ import annotations
 # 1.24.0: FieldSpec min= / max= for int and float settings, enforced on
 #         every save; unset, a "*_port" name is 1-65535 and any other
 #         number is never below 0.
-API_VERSION = "1.24.0"
+# 1.25.0: sdk.rooms: rooms(), resolve(spoken, here_room_id=) by the core's
+#         own rules (names in any case, "the", plurals, word order, here,
+#         everywhere, named groups), spoken(room_id, name).
+API_VERSION = "1.25.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,

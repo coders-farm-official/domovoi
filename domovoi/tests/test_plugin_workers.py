@@ -285,3 +285,52 @@ async def test_running_startup_hooks_are_cancelled_with_their_owner() -> None:
     await runner.stop_owner("s4", timeout=1)
     assert asyncio.get_running_loop().time() - t0 < 0.5
     assert cancelled.is_set()
+
+
+async def test_a_poll_worker_follows_its_switch_without_a_restart(monkeypatch) -> None:
+    """YT-W03: every poll worker read its on/off switch only when it
+    started, so switching it off left it ticking, and one off at boot never
+    ticked after it was switched on, until a restart. The loop now reads the
+    switch on every pass: off skips the tick and shows stopped; on again,
+    it ticks and shows running."""
+    from domovoi.plugins_runtime import workers as workers_mod
+
+    monkeypatch.setattr(workers_mod, "OFF_RECHECK_SEC", 0.01)
+    runner = WorkerRunner()
+    settings_obj = _Settings()
+    w = _Ticker()
+    runner.add_worker(w, owner="t9", settings_source=settings_obj)
+    await runner.start_owner("t9")
+    await asyncio.sleep(0.05)
+    assert w.ticks > 0 and runner.status("t9")["workers"][0]["state"] == "running"
+
+    settings_obj.ticker_enabled = False          # switched off while running
+    await asyncio.sleep(0.03)
+    paused_at = w.ticks
+    await asyncio.sleep(0.05)
+    assert w.ticks == paused_at
+    assert runner.status("t9")["workers"][0]["state"] == "stopped"
+
+    settings_obj.ticker_enabled = True           # and on again
+    await asyncio.sleep(0.05)
+    assert w.ticks > paused_at
+    assert runner.status("t9")["workers"][0]["state"] == "running"
+    await runner.stop_owner("t9")
+
+
+async def test_a_poll_worker_off_at_boot_starts_when_switched_on(monkeypatch) -> None:
+    from domovoi.plugins_runtime import workers as workers_mod
+
+    monkeypatch.setattr(workers_mod, "OFF_RECHECK_SEC", 0.01)
+    runner = WorkerRunner()
+    settings_obj = _Settings()
+    settings_obj.ticker_enabled = False
+    w = _Ticker()
+    runner.add_worker(w, owner="t10", settings_source=settings_obj)
+    await runner.start_owner("t10")
+    await asyncio.sleep(0.03)
+    assert w.ticks == 0 and runner.status("t10")["workers"][0]["state"] == "stopped"
+    settings_obj.ticker_enabled = True
+    await asyncio.sleep(0.05)
+    assert w.ticks > 0 and runner.status("t10")["workers"][0]["state"] == "running"
+    await runner.stop_owner("t10")
