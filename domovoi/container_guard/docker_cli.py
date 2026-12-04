@@ -46,6 +46,7 @@ _PS_FORMAT = (
     '{"id":{{json .ID}},"names":{{json .Names}},'
     '"project":{{json (.Label "com.docker.compose.project")}},'
     '"service":{{json (.Label "com.docker.compose.service")}},'
+    '"house":{{json (.Label "org.domovoi.house")}},'
     '"state":{{json .State}}}'
 )
 # A container id as ``docker ps --no-trunc`` prints it. Anything else is
@@ -185,12 +186,18 @@ class Claimer:
         *,
         compose_project: str | None,
         prefixes: Iterable[str] = (),
+        house: str | None = None,
     ) -> None:
         self.names = frozenset(names)
         self.compose_project = compose_project
         self.prefixes = tuple(p for p in prefixes if p)
+        # This house's suffix: another house's containers are never
+        # inspected (domovoi/docker_names.py).
+        self.house = house
 
     def __call__(self, c: Listed) -> bool:
+        if self.house and c.house and c.house != self.house:
+            return False
         if c.name in self.names:
             return True
         if self.compose_project and c.compose_project == self.compose_project:
@@ -228,6 +235,7 @@ def parse_ps(out: str) -> dict[str, Listed]:
             name=name,
             compose_project=_text(row.get("project")),
             compose_service=_text(row.get("service")),
+            house=_text(row.get("house")),
             state=_text(row.get("state")),
         )
     return listed

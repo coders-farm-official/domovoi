@@ -372,6 +372,9 @@ class Listed:
     compose_project: str = ""
     compose_service: str = ""
     state: str = ""
+    # org.domovoi.house: the house that made it ("": unlabelled, an older
+    # core's or not Domovoi's at all).
+    house: str = ""
 
 
 @dataclass

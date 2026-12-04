@@ -425,6 +425,7 @@ class ContainerGuard:
                 expected.claimed_names(),
                 compose_project=expected.compose_project,
                 prefixes=expected.prefixes(),
+                house=expected.house,
             ),
             image_refs=expected.image_refs(),
         )
@@ -863,7 +864,9 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     from domovoi import egress, searxng_service
     from domovoi.config import settings
 
-    exp = ExpectedSet()
+    from domovoi import docker_names
+
+    exp = ExpectedSet(house=docker_names.suffix())
     if compose_is_ours(cfg.compose, settings.database_url):
         boot, now = await asyncio.to_thread(guard.compose_services)
         project = project_name(guard.compose_file())
@@ -920,6 +923,14 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     # container under its name is never "unknown" and never runs another
     # image (domovoi/friend_houses/service.py decides which).
     from domovoi.friend_houses import service as fh_service
+
+    if docker_names.loaded() and docker_names.decision(docker_names.CORE, docker_names.FH_GROUP) is None:
+        # Docker wasn't answering at boot: decide now, so the guard expects
+        # the names Friend Houses will use (an older core's adopted, bare).
+        try:
+            await docker_names.adopt_core_legacy()
+        except Exception as e:  # noqa: BLE001 — tried again next check
+            log.warning("container guard: Friend Houses' names not decided yet: %s", e)
 
     async with guard.session_factory() as s:
         tor_baseline = await store.get_baseline(s, TOR_BASELINE_KEY)

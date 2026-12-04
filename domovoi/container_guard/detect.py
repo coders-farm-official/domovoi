@@ -45,6 +45,7 @@ debounce on top.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections import deque
 from dataclasses import dataclass, field
@@ -445,6 +446,18 @@ def detect(
                 )
             )
         return det
+
+    if exp.house:
+        # Another house's containers (labelled org.domovoi.house=<its
+        # suffix>; domovoi/docker_names.py): not this guard's to judge, list
+        # or start, even under a name or prefix this house uses.
+        foreign = {n for n, c in view.listed.items() if c.house and c.house != exp.house}
+        if foreign:
+            view = dataclasses.replace(
+                view,
+                listed={n: c for n, c in view.listed.items() if n not in foreign},
+                containers={n: o for n, o in view.containers.items() if n not in foreign},
+            )
 
     det = Detection(daemon_ok=True)
     live_ids: set[str] = set()
