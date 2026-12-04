@@ -1416,6 +1416,16 @@ Podcasts, Audiobooks, and plugged-in drives.
   [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos).
   Photos lists them all straight away; a tile it hasn't looked at yet
   says so, and descriptions, places and people fill in as it goes.
+- **Dashboard:** Photos has tabs: **Timeline** (by the date taken, with
+  **Jump to** a month and **On this day** above it), **Favorites** (tap
+  the heart; each person has their own, and **Liked by …** shows
+  someone else's), **Albums** (kept in Domovoi only, your files never
+  move; on your own phone or browser choose **Everyone at home** or
+  **Only me (the photos stay in Pictures for everyone)**), **People**
+  and **Places** (with **Use photo locations** on). A photo's **More
+  like this** shows up to 30 like it, with **Load more**, while
+  **Understand photos and videos** and AI are on. With it off, the
+  Timeline, albums, favorites, places and On this day still work.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
   in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo

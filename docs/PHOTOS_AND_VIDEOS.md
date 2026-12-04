@@ -191,14 +191,53 @@ by default** and an admin turns on **Use photo locations**.
 - **"At home"** means within 10 km of the Home location in Settings →
   Household. That is a town, not your address.
 
+## Organizing your photos (1.6.0)
+
+Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places**.
+
+- **Timeline:** every photo and video by the date it was taken, newest
+  first. **Jump to** picks a month. The search box still finds them by
+  words and times.
+- **On this day:** photos taken on today's date in earlier years, above
+  the Timeline ("3 years ago · Snow day"). An admin can also show it on
+  Home (Settings → Chat & AI → Photos and videos → **Show "On this day" on
+  Home**); it is never shown to a guest or on a shared screen.
+- **Favorites:** tap the heart on a photo. Each person has their own: the
+  heart works on a phone or browser that is yours ("this is me"), and a
+  photo shows who at home liked it. **Liked by …** shows someone else's.
+- **Albums:** hand-picked sets of photos. They live in Domovoi only; your
+  files are never moved or changed, and a photo can be in many albums.
+  Make one under Albums, or open a photo and choose **Add to album**, or
+  **Select** several on the Timeline. On your own phone or browser you can
+  choose who sees an album: **Everyone at home** or **Only me (the photos
+  stay in Pictures for everyone)**. Nobody else sees an "Only me" album,
+  not even an admin. Deleting an album never deletes photos. Albums are
+  changed from people's own phones and browsers: a shared screen, or a
+  browser that isn't anyone's, can look at them but not change them. Only
+  the person who made an album, or an admin, renames or deletes it.
+- **People:** the faces page (with **Recognize faces** on).
+- **Places:** photos by town, and **At home**, with **Use photo locations**
+  on. Not on a shared screen. There is no map.
+- **More like this:** on a photo, with **Understand photos and videos**
+  and AI on: up to 30 photos that share what is in it, its albums, people,
+  place or date, and **Load more**, never the same photo twice.
+
+With **Understand photos and videos** off, the Timeline, Favorites,
+Albums, Places and "On this day" still work; searching by what is in a
+picture, faces and More like this need it on.
+
+Deleting a photo through Files takes it out of its albums and favorites.
+Excluding its folder doesn't: when you include the folder again, the
+photo is back in its albums with its hearts.
+
 ## What turning each switch off deletes
 
 | Switch | What it deletes |
 |---|---|
-| Understand photos and videos | Nothing. Domovoi stops looking, and the Photos page, voice and chat say it is off. |
+| Understand photos and videos | Nothing. Domovoi stops describing photos and videos and reading their faces; the Timeline, albums, favorites, places and "On this day" keep working, and voice and chat say searching by what is in them is off. |
 | Recognize faces | Every face, group and face pattern (it asks first). The forget list is kept. |
 | Use photo locations | Every saved position and town name (it asks first). The downloaded town list stays: it is public data. |
-| Exclude a library or folder | What was worked out about it: descriptions, tags, text, what is said, summaries, faces and places (it asks first). Removing the exclusion looks at it again. |
+| Exclude a library or folder | What was worked out about it: descriptions, tags, text, what is said, summaries, faces and places (it asks first). Albums and favorites are kept aside. Removing the exclusion looks at it again and puts them back. |
 
 Deleting a photo or video through Files deletes what was worked out about
 it at once. A file removed from a library outside Files is first marked

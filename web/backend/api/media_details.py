@@ -18,6 +18,7 @@ MEDIA-UNDERSTANDING §6, §8, §9).
       {"id", "kind", "name", "folder", "library_id", "library", "path",
        "size_bytes", "duration_s", "taken_at", "date_from", "missing",
        "understanding": {"on", "faces_shown", "places_shown"},
+       "favorite", "can_like", "can_organize", "liked_by"?: [{"id", "name"}], "albums": [{"id", "name", "private"}], "similar",
        "analysis": {"state", "stage", "error_code", "attempts",
                     "analysed_at", "vision_model", "frame_pass",
                     "stages": [{"analyser", "state", "error_code",
@@ -53,6 +54,16 @@ MEDIA-UNDERSTANDING §6, §8, §9).
   (false: a suggestion), ``group_id``, and for a video ``at_s`` /
   ``end_s`` (the appearance). Never an embedding, a centroid or a box.
 
+``favorite`` (the caller's own heart; false for a phone or browser that
+isn't anyone's), ``can_like`` (this phone or browser may heart: it is
+someone's and not a shared screen), ``can_organize`` (it may add the photo
+to an album: someone's, or an admin's, never a shared screen), ``liked_by`` (who at home liked it; left out on a shared
+screen), ``albums`` (the albums it is in
+that the caller may see: household ones and the caller's own private
+ones, never another person's) and ``similar`` (More like this is on offer:
+a photo, with AI on images on) came with Photos organizing (1.6.0,
+web/backend/api/photos_organize.py).
+
 Everything a model, OCR or speech recognition made, and the file names,
 is untrusted text, returned exactly as stored: the dashboard renders it
 as text, never as HTML.
@@ -69,6 +80,7 @@ from sqlalchemy import text
 from domovoi.admin_auth import require_device_read
 from domovoi.media_understanding import catalog, switches
 from domovoi.media_understanding import faces as faces_mod
+from domovoi.media_understanding import organize
 from web.backend.api import devices as devices_api
 from web.backend.db import session_scope
 
@@ -204,6 +216,20 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
         cut_text, cut = _cut(f0["ocr_text"] if f0 else None, TEXT_MAX)
         out.update(might_show=(f0["caption"] or None) if f0 else None,
                    tags=list(f0["tags"] or []) if f0 else [], text=cut_text, text_cut=cut)
+
+        # Photos organizing (1.6.0): the heart, the albums the caller may
+        # see (never another person's private one), and whether More like
+        # this is on offer (AI on images; a photo, not a video).
+        from web.backend.api import photos_organize as org_api
+
+        who = await org_api.viewer(request, s)
+        out["favorite"] = await organize.is_favorite(s, who.person_id, item_id)
+        out["can_like"] = who.person_id is not None and not who.shared
+        out["can_organize"] = who.can_change
+        if not who.shared:
+            out["liked_by"] = await organize.liked_by(s, item_id)
+        out["albums"] = await organize.item_albums(s, who, item_id)
+        out["similar"] = m["kind"] == "image" and await org_api.similar_available(s)
 
         if places_shown:
             out["place"] = m["place_name"] or None

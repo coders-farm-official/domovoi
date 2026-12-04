@@ -1229,3 +1229,17 @@ async def item_faces(s: Any, item_id: int, *, admin: bool, most: int = 200) -> l
             "end_s": float(r["end_s"]) if r["end_s"] is not None else None,
         })
     return out
+
+
+def shared_people_sql(cols: str) -> str:
+    """Photos organizing's More like this (1.6.0, organize.py): a SELECT of
+    ``cols`` over the faces in photo ``:src`` (``f1``) and the faces of the
+    same person, or of the same unnamed group, in other photos (``f2``);
+    hidden (strangers') groups never count. Read only; the caller adds
+    conditions on ``f2.item_id`` and binds ``:src``."""
+    return ("SELECT " + cols + " FROM media_faces f1 "
+            "JOIN media_faces f2 ON f2.item_id <> f1.item_id AND ((f1.person_id IS NOT NULL "
+            "AND f2.person_id = f1.person_id) "
+            "OR (f1.person_id IS NULL AND f1.group_id IS NOT NULL AND f2.group_id = f1.group_id)) "
+            "LEFT JOIN face_groups g ON g.id = f1.group_id "
+            "WHERE f1.item_id = :src AND NOT coalesce(g.hidden, false)")

@@ -253,7 +253,9 @@ def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
     assert "Understanding is off" in h["blob"] and "An admin turns it on in Settings." in h["blob"]
     assert "Chat & AI" not in h["blob"] and "#settings/photos-and-videos" not in h["hrefs"]
     e = driven["photos_off_empty"]
-    assert "understanding photos and videos is off" in e["blob"] and "#files" in e["hrefs"]
+    # 1.6.0: the catalogue walks with understanding off too.
+    assert "no photos or videos found yet" in e["blob"] and "Understanding photos and videos is off" in e["blob"]
+    assert "#files" in e["hrefs"]
     assert not [h for h in e["hooks"] if h.startswith("/api/media/search")]
     n = driven["photos_on_empty"]
     assert "no photos or videos found yet" in n["blob"] and "#files" in n["hrefs"]

@@ -408,7 +408,9 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     limit = max(1, min(int(limit), LIMIT_MAX))
     offset = max(0, int(offset))
     params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
-    where: list[str] = []
+    # A file not seen at the last walk (deleted or moved away, kept for its
+    # grace period in case it comes back) is not listed (1.6.0).
+    where: list[str] = ["m.missing_since IS NULL"]
     kind = kind or query.kind
     if kind in ("image", "video"):
         where.append("m.kind = :kind")

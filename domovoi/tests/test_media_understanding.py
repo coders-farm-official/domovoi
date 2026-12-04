@@ -641,6 +641,10 @@ class _Analyser:
         await self.work(item, ctx)
 
 
+async def _noop(item, ctx) -> None:
+    return None
+
+
 async def _seed(lib, rels, *, new_arrival: bool = False) -> None:
     for rel in rels:
         _file(lib, rel, os.urandom(2000))
@@ -699,10 +703,20 @@ async def test_daytime_takes_only_new_arrivals(house) -> None:
 @requires_db
 async def test_off_and_paused_take_no_work_and_run_now_clears_when_done(house) -> None:
     await _seed(house, ["a.jpg"])
+    a = _Analyser("photo_words", _noop)
+    R.register(a)
     r = _runner(now=lambda: datetime(2026, 11, 22, 12, 0))
     async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": False, "paused": True})
+    assert not await r.step()               # off AND paused: nothing at all
+    async with session_scope() as s:
         await switches.write(s, {**switches.DEFAULTS, "enabled": False})
+    # Off: only the basics (1.6.0, PHOTOS-ORGANIZE Q1): the fingerprint,
+    # no other analyser, and the item stays in the backlog.
+    assert await r.step()
     assert not await r.step()
+    items = await _items()
+    assert items["a.jpg"]["fingerprint"] and items["a.jpg"]["state"] == "pending" and a.runs == 0
     async with session_scope() as s:
         await switches.write(s, {**switches.DEFAULTS, "enabled": True, "paused": True})
     assert not await r.step()

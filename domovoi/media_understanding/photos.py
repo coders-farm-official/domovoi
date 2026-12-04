@@ -455,6 +455,9 @@ class PhotoDateAnalyser:
     kinds = frozenset({"image"})
     order = 5
     deepens = False
+    #: Runs while understanding is off too (no model): Photos' Timeline
+    #: needs the date (1.6.0, PHOTOS-ORGANIZE Q1).
+    basic = True
 
     def wanted(self, item: Item, sw: dict[str, Any]) -> bool:
         return True

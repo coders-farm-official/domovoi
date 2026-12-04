@@ -95,6 +95,7 @@ from web.backend.api import media_details as media_details_api
 from web.backend.api import media_search as media_search_api
 from web.backend.api import media_understanding as media_understanding_api
 from web.backend.api import faces as faces_api
+from web.backend.api import photos_organize as photos_organize_api
 from web.backend.api import music_mix as music_mix_api
 from web.backend.api import home_location as home_location_api
 from web.backend.api import videos as videos_api
@@ -504,6 +505,9 @@ app.include_router(media_details_api.router)
 # Faces and people (1.5.0): household views and trains, admin merges named
 # people; guests and shared screens get nothing.
 app.include_router(faces_api.router)
+# Photos organizing (1.6.0): Timeline, Favorites, Albums (household or
+# "Only me"), Places, Memories, More like this. Guests get nothing.
+app.include_router(photos_organize_api.router)
 app.include_router(home_location_api.router)
 # Groups (V060): /api/music/groups — named sets of rooms and the shared
 # queues; its own literal prefix, proxied to the core.

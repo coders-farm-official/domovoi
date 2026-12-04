@@ -248,11 +248,14 @@ def test_the_search_asks_the_server_with_the_words_and_the_kind(driven) -> None:
 
 def test_understanding_off_says_so_and_links_to_settings(driven) -> None:
     o = driven["photos_off"]
-    assert "understanding photos and videos is off" in o["blob"] and "Turn it on" in o["blob"]
+    # 1.6.0: the catalogue walks with understanding off too, so an empty
+    # page says nothing was found yet, and that searching by content is off.
+    assert "no photos or videos found yet" in o["blob"] and "Understanding photos and videos is off" in o["blob"]
+    assert "turn it on" in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"]
     assert not [h for h in o["hooks"] if h.startswith("/api/media/search")]
     assert "Search photos and videos" not in o["inputs"]
-    assert "An admin turns it on" in driven["photos_off_admin_words"]["blob"]
+    assert "an admin turns it on" in driven["photos_off_admin_words"]["blob"]
 
 
 def test_nothing_looked_at_yet_still_lists_them(driven) -> None:

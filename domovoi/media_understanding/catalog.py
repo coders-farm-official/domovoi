@@ -313,12 +313,22 @@ async def count_under(s: Any, library_id: str, prefix: str) -> int:
     return int((await s.execute(text(f"SELECT count(*) FROM media_items WHERE {where}"), params)).scalar() or 0)
 
 
-async def delete_under(s: Any, library_id: str, prefix: str) -> int:
+async def delete_under(s: Any, library_id: str, prefix: str, *, park: bool = False) -> int:
     """Delete every catalogued file in ``prefix`` with all its results: the
     captions, tags and text, transcripts and summaries, the place and the
     search words (on the row), and its faces, whose groups are worked out
-    again from the faces left (a group left with none goes)."""
+    again from the faces left (a group left with none goes).
+
+    ``park`` (the folder is EXCLUDED, the files are still there): the
+    files' album memberships and hearts are kept aside by path first, and
+    come back when the folder is included again (Photos organizing, 1.6.0,
+    :func:`.organize.park_under`). Without it (a file deleted for real)
+    they go with the rows."""
     where, params = _where_under(library_id, prefix)
+    if park:
+        from domovoi.media_understanding import organize
+
+        await organize.park_under(s, where, params)
     gids = (await s.execute(text(
         "SELECT DISTINCT group_id FROM media_faces WHERE group_id IS NOT NULL "
         f"AND item_id IN (SELECT id FROM media_items WHERE {where})"), params)).scalars().all()
@@ -355,7 +365,7 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
              "missing": 0, "held": 0}
     excluded = await excluded_prefixes(s, lib.id)
     for p in excluded:
-        stats["excluded"] += await delete_under(s, lib.id, p)
+        stats["excluded"] += await delete_under(s, lib.id, p, park=True)
     present = is_present(lib)
     if not present:
         await _mark_absent(s, lib)
@@ -490,6 +500,12 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
             [{"l": lib.id, "r": rel, "k": kind, "sz": size, "m": mtime, "n": bool(walked_before)}
              for rel, (size, mtime, kind) in new.items()])
         stats["added"] = len(new)
+    # A folder included again: its files' albums and hearts come back (the
+    # same files: size and fingerprint); after a complete walk, what matched
+    # nothing outside an excluded folder is dropped.
+    from domovoi.media_understanding import organize
+
+    await organize.relink_parked(s, lib, new, complete=w.complete, bucket=bucket)
 
     # Files the runner found missing (a drive away) and that are back.
     await s.execute(text(
@@ -506,9 +522,13 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
 async def forget_paths(s: Any, library_id: str, rel_paths: Iterable[str]) -> int:
     """Files deleted through Files: their results go at once (a folder's
     whole tree too)."""
+    from domovoi.media_understanding import organize
+
     n = 0
     for rel in rel_paths:
         n += await delete_under(s, library_id, rel)
+        # Deleted for real: nothing comes back if a folder is included again.
+        await organize.drop_parked_under(s, library_id, rel)
     return n
 
 
