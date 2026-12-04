@@ -33,6 +33,33 @@ and evidence. Do not commit them. The admin password is never stored.
 The tools find the repo from their own location. `DOMOVOI_REPO` points
 them at another checkout, such as a worktree.
 
+### One checkout per concurrent throwaway
+
+The core's settings file is fixed to `<checkout>/domovoi/.env`
+(`domovoi/config.py`, `_ENV_FILE`), and every dashboard or admin save
+writes into it, including the internet answer ft.py sets at `up`. A
+throwaway therefore writes into the checkout it boots from. Two throwaways
+on one checkout share that file, so one run's saves leak into the other
+and into the next run. Give each concurrent throwaway (each ft.py lane,
+vt.py) its own checkout or worktree, through `DOMOVOI_REPO`.
+
+ft.py and vt.py guard this:
+
+- `up` refuses to start when `domovoi/.env` exists, and names its keys
+  (never its values). `--allow-existing-env` starts anyway; the run's saves
+  then land in that file, and `down` warns if the run changed it.
+- `down` warns when the run created the file, naming its keys. `down
+  --clean-env` deletes it, but only when this run created it. Without the
+  flag, `down` remembers the file (`created-env.json` in the runs folder),
+  so a later `down --clean-env` with no run up still deletes it as long as
+  nothing changed it since.
+- The tools never edit or delete a `.env` that was there before `up`:
+  `DOMOVOI_REPO` may name a developer checkout with a real one.
+
+With `--with-core`, ft.py's own internet answer creates the file on every
+run, so end a run with `ft.py down --clean-env` (or `reset --clean-env`)
+before the next `up` from the same checkout.
+
 ## ft.py: the web dashboard
 
 A throwaway dashboard with fixtures: two audiobooks, a podcast and two news
@@ -47,9 +74,11 @@ hand-written RSS), so a run does not need the internet.
 | 6394 | core (with `--with-core`) |
 | 6435 | Postgres container |
 
-Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
+Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`,
+`internet`.
 
-`down` stops the processes `up` recorded, then whatever still listens on
+`down` (`--clean-env`: see "One checkout per concurrent throwaway" above)
+stops the processes `up` recorded, then whatever still listens on
 the lane's own web, feed and core ports, until they are free. Under a venv
 on Windows the recorded pid is the venv's `Scripts\python.exe` launcher and
 the real interpreter is its child, which could outlive it. Only this lane's
@@ -72,6 +101,10 @@ also records the real listeners under `listen_pids`.
   `--ollama-tool-model`.
 - `--env KEY=VAL` (repeatable) adds environment for the web and the core.
 - `--skip-fixture pictures|videos|documents`, `--bind HOST`, `--usb-gadget`.
+- `--internet never|always|unset` (default `never`): the run's internet
+  answer. See "Internet off by default" below.
+- `--allow-existing-env` boots over an existing `domovoi/.env` (see "One
+  checkout per concurrent throwaway" above).
 
 `seed RECIPE` writes deterministic rows straight into the run's database:
 `person`, `voice-profile`, `denylist`, `offline-room`, `files-block`,
@@ -84,6 +117,28 @@ satellite.
 
 Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, `mobile`, or `l3`..`l9`;
 see the lanes table below), `FT_RUNS_DIR`, `FT_WAKE`.
+
+### Internet off by default
+
+Domovoi asks one internet question, `internet_access` (`always`,
+`sometimes`, `never` or unset). Under `never` the product's egress gate
+(`domovoi/egress.py`) refuses every outbound path, plugin HTTP clients
+included; loopback and LAN addresses (the feed server, MPD, a throwaway
+Ollama) stay reachable. Every run starts at `never`.
+
+- With `--with-core`, `up` sets the answer through the throwaway's own
+  `POST /v1/admin/config` right after the admin claim, before any plugin is
+  installed, then reads it back from `GET /v1/admin/internet` and fails if
+  it did not take. It is not pinned in the process environment, because
+  the dashboard refuses to change a pinned answer and some cards toggle it.
+- `ft.py internet on|off` changes it on the current run the same way
+  (`on` = `always`, `off` = `never`); `ft.py internet status` shows it.
+  `current.json` records it under `internet`.
+- Without a core there is no admin API, so the web's environment carries
+  the answer, fixed for the run.
+- An `INTERNET_ACCESS` inherited from your shell is dropped.
+  `--env INTERNET_ACCESS=...` pins it on purpose; `ft.py internet` then
+  refuses to change it.
 
 ### Lanes
 
@@ -179,7 +234,8 @@ Commands:
 - `up` (flags: `--whisper-model` default `small`, `--whisper-device`,
   `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
   a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
-  `--env KEY=VAL`, `--fastlane-model-dir`), `down`, `status`.
+  `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`,
+  `--allow-existing-env`), `down [--clean-env]`, `status`.
 - `say TEXT` posts a transcript to `/v1/intent` (everything but speech
   recognition).
 - `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,
@@ -192,6 +248,14 @@ Commands:
 
 Every turn is appended to `voice-runs/turns.jsonl`. Environment:
 `DOMOVOI_REPO`, `VT_RUNS_DIR`.
+
+The internet answer is `never` by default here too, but vt.py never claims
+admin and the admin config API refuses writes before setup. So vt.py pins
+`INTERNET_ACCESS` in the core's environment (`up --internet
+never|always|unset`), and the answer is **fixed for the run**: the
+dashboard and the config API refuse to change a pinned answer. Run `down`
+and `up --internet always` to change it. `up` reads it back from
+`GET /v1/admin/internet` and fails if it did not take.
 
 Sample flow:
 
@@ -363,3 +427,8 @@ Run a route × caller item, then tick it; results still go to the card's
 `LiveTargetRefused` (a `SystemExit`) for the four refused ports. The tools
 check their own default ports when imported, every URL they call or hand to
 a child process, and every `--env` value.
+
+Default since 2026-12-04: `down` (and `reset`) clean a `domovoi/.env` THIS
+run created (every `--with-core` run creates one, when it sets the internet
+answer). `--no-clean-env` keeps it. A file that existed before `up` is never
+touched either way.
