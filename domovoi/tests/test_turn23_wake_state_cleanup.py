@@ -112,14 +112,72 @@ def test_several_devices_the_last_one_out_clears_whoever_wrote_last() -> None:
     a._release_wake_facts()           # twice is harmless
 
 
-def test_a_session_moved_to_another_room_releases_the_first() -> None:
-    state = types.SimpleNamespace(satellite_wake_words={"den": ["x"]}, satellite_wake_max={"den": 1})
-    a = _session("den", state)
-    a._hold_wake_facts(state)
-    a.room_id = "loft"
-    a._hold_wake_facts(state)
+async def test_a_device_moved_to_another_room_takes_its_words_along(monkeypatch) -> None:
+    """The real move path (1.5.0): the admin moves a live device; the
+    registry rebinds its session and `moved_to` sends a `room` frame. The
+    device says no second hello, so the move itself lets the old room's
+    hold go and gives the new room the words this device runs."""
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "use_stubs", True)
+    state = types.SimpleNamespace(
+        satellite_wake_word={}, satellite_wake_words={}, satellite_wake_max={},
+    )
+    mover, stayer = _session("den", state), _session("den", state)
+    mover.wake_words_reported, mover.wake_max = ["hey_jarvis", "alexa"], 2
+    stayer.wake_words_reported, stayer.wake_max = ["hey_jarvis"], 1
+    stayer._write_wake_facts()            # the two hellos, the mover's last
+    mover._write_wake_facts()
+    sent: list[dict] = []
+
+    async def send(frame):
+        sent.append(frame)
+
+    async def room_info(reread=False):
+        return {"room_id": mover.room_id}
+
+    async def flags():
+        return None
+
+    mover.knows_rooms = True
+    mover._safe_send_text = send
+    mover._room_info = room_info
+    mover.push_claim_flags = flags
+    mover.room_id = "loft"                # room_devices.registry(app).moved()
+    await mover.moved_to("loft")
+    assert sent == [{"type": "room", "room": {"room_id": "loft"}}]
+    assert state.satellite_wake_words["loft"] == ["hey_jarvis", "alexa"]
+    assert state.satellite_wake_max["loft"] == 2
+    assert state.satellite_wake_holders["loft"] == {mover._wake_token}
+    # The den still has a device: its facts stay until that one goes.
+    assert state.satellite_wake_holders["den"] == {stayer._wake_token}
+    assert "den" in state.satellite_wake_words
+    stayer._release_wake_facts()
     assert "den" not in state.satellite_wake_words
-    assert state.satellite_wake_holders == {"loft": {a._wake_token}}
+    mover._release_wake_facts()           # its socket closes, in the loft
+    assert "loft" not in state.satellite_wake_words
+
+
+async def test_a_device_moved_alone_clears_the_room_it_left(monkeypatch) -> None:
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "use_stubs", True)
+    state = types.SimpleNamespace(satellite_wake_words={}, satellite_wake_max={})
+    dev = _session("den", state)
+    dev.wake_words_reported, dev.wake_max = ["hey_jarvis"], 1
+    dev._write_wake_facts()
+    dev.knows_rooms = True
+
+    async def nothing(*a, **kw):
+        return {}
+
+    dev._safe_send_text = nothing
+    dev._room_info = nothing
+    dev.push_claim_flags = nothing
+    dev.room_id = "loft"
+    await dev.moved_to("loft")
+    assert "den" not in state.satellite_wake_words and "den" not in state.satellite_wake_max
+    assert state.satellite_wake_words == {"loft": ["hey_jarvis"]}
 
 
 def test_room_deleted_forgets_everything() -> None:

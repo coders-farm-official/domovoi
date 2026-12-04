@@ -4238,6 +4238,11 @@ class StreamSession:
         A 1.5.0 client hears a ``room`` frame and carries on; an older one
         is closed 1001 and comes back into its new room on reconnect."""
         if self.knows_rooms:
+            if getattr(self, "_wake_room", None) not in (None, self.room_id):
+                # Its wake facts move with it (TURN-23): the old room's hold
+                # is let go (cleared if it was the last), and the new room
+                # gets the words this device runs. It says no second hello.
+                self._write_wake_facts()
             if not settings.use_stubs:
                 try:
                     from domovoi.mpd_provisioner import ensure_room
@@ -4495,21 +4500,7 @@ class StreamSession:
             # device that doesn't say runs one, and is sent one.
             self.wake_words_reported = wake_default.reported_words(ctrl.get("wake_words"))
             self.wake_max = wake_default.device_max(ctrl.get("wake_words_max"))
-            state = self.ws.app.state
-            if not isinstance(getattr(state, "satellite_wake_words", None), dict):
-                state.satellite_wake_words = {}
-            if not isinstance(getattr(state, "satellite_wake_max", None), dict):
-                state.satellite_wake_max = {}
-            if self.wake_words_reported is not None:
-                state.satellite_wake_words[self.room_id] = self.wake_words_reported
-            else:
-                state.satellite_wake_words.pop(self.room_id, None)
-            state.satellite_wake_max[self.room_id] = self.wake_max
-            # This session holds the room's wake facts with every other
-            # session that said hello for it (TURN-23): they are cleared
-            # when the last of them closes — a reconnect's new socket holds
-            # them from its hello on, before it is registered.
-            self._hold_wake_facts(state)
+            self._write_wake_facts()
             self._apply_wake_default(wake)
             # An upgrade the core asked this room for is over: the code
             # version it came back on says how it went
@@ -7907,6 +7898,25 @@ class StreamSession:
             now = time.monotonic()
         self._playout_until = max(now, self._playout_until) + nbytes / (2 * sample_rate)
         self._audio_sent_sec = getattr(self, "_audio_sent_sec", 0.0) + nbytes / (2 * sample_rate)
+
+    def _write_wake_facts(self) -> None:
+        """Keep the words this device runs (`wake_words_reported`) and how
+        many it can (`wake_max`) as its room's, and hold them (TURN-23):
+        they are cleared when the last session holding them closes — a
+        reconnect's new socket holds them from its hello on, before it is
+        registered. At the hello, and again when the device is moved to
+        another room (`moved_to`: a 1.5.0 device says no second hello)."""
+        state = self.ws.app.state
+        if not isinstance(getattr(state, "satellite_wake_words", None), dict):
+            state.satellite_wake_words = {}
+        if not isinstance(getattr(state, "satellite_wake_max", None), dict):
+            state.satellite_wake_max = {}
+        if self.wake_words_reported is not None:
+            state.satellite_wake_words[self.room_id] = self.wake_words_reported
+        else:
+            state.satellite_wake_words.pop(self.room_id, None)
+        state.satellite_wake_max[self.room_id] = self.wake_max
+        self._hold_wake_facts(state)
 
     def _hold_wake_facts(self, state: Any) -> None:
         """Count this session among those holding its room's wake facts
