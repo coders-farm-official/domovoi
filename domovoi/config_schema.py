@@ -349,9 +349,11 @@ EDITABLE_FIELDS: list[FieldSpec] = [
     FieldSpec(
         "ollama_num_ctx", "Q&A context window", "Models",
         "The context window (in tokens) Ollama gives the Q&A model and the "
-        "text chat. 0 sends nothing, so the Ollama server's own default "
-        "applies (usually 4096). Bigger remembers more of a conversation but "
-        "uses more memory while the model is loaded. If one model serves "
+        "text chat. 8192 by default. 0 sends nothing and lets Ollama choose, "
+        "which on a machine with big graphics cards can be very large and "
+        "push the voice models out of memory, so every turn waits for one to "
+        "load. Bigger remembers more of a conversation but uses more memory "
+        "while the model is loaded. If one model serves "
         "both roles, set this and the tool-routing window to the same value, "
         "or Ollama reloads the model every time it switches. Applies "
         "immediately to voice; the text chat picks it up when the dashboard "
@@ -361,11 +363,14 @@ EDITABLE_FIELDS: list[FieldSpec] = [
     FieldSpec(
         "ollama_tool_num_ctx", "Tool-routing context window", "Models",
         "The context window (in tokens) Ollama gives the tool-routing model. "
-        "0 sends nothing, so the Ollama server's own default applies "
-        "(usually 4096). The routing prompt lists every command's tool "
-        "description, and grows with each plugin; if routing gets worse as "
-        "plugins are added, try 8192. Uses more memory while the model is "
-        "loaded. Applies immediately.",
+        "8192 by default. 0 sends nothing and lets Ollama choose, which on a "
+        "machine with big graphics cards can be very large and push the "
+        "voice models out of memory. The routing prompt lists every "
+        "command's tool description and grows with each plugin; if routing "
+        "gets worse as plugins are added, try a bigger window. If one model "
+        "serves both roles, set this and the Q&A context window to the same "
+        "value, or Ollama reloads the model every time it switches. Uses more "
+        "memory while the model is loaded. Applies immediately.",
         "int", tier="reapply", min=0, max=262144, step=1024,
     ),
     FieldSpec(

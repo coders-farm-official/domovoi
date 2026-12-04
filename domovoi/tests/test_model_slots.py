@@ -660,7 +660,9 @@ def test_measure_reads_proc_meminfo(tmp_path, monkeypatch):
     mi = tmp_path / "meminfo"
     mi.write_text("MemTotal:       32768000 kB\nMemFree: 1 kB\nMemAvailable:   16384000 kB\n", encoding="ascii")
     assert model_slots._read_meminfo(str(mi)) == (32000, 16000)
-    assert model_slots.slot_mib(0, 8192) == (4096 + 8192) * 144 // 1024
+    # A window of 0 (the server's default) is counted as Domovoi's own 8192.
+    assert model_slots.slot_mib(0, 8192) == (8192 + 8192) * 144 // 1024
+    assert model_slots.slot_mib(4096, 4096) == (4096 + 4096) * 144 // 1024
 
 
 # ─── The web's hold and the core's route ────────────────────────────────
