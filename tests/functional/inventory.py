@@ -414,6 +414,195 @@ def tier_of(deps: list[str]) -> str:
     return max(tiers, key=TIER_RANK.index)
 
 
+# Gates a handler applies in its own body. A route's dependencies are not
+# the whole story: many handlers classify the caller themselves
+# (``admin_auth.check_admin_request(request)`` then ``raise
+# HTTPException(401)``; the phone-grant routes' ``_require_household_token``)
+# and a web route that only forwards the caller's credentials to the core
+# (``auth_forward_headers``) is gated by the core route it calls. Reading
+# the dependencies alone tiered all of those ``public``. handler_facts()
+# reads the handler's body (and the same-module helpers it calls, one
+# level deep) for those patterns.
+_BODY_TIER_CALLS = {"check_admin_request": "admin", "check_device_request": "read"}
+_FORWARD_CALLS = {"auth_forward_headers"}
+_REFUSALS = (401, 403)
+
+
+def _func_nodes(tree: ast.AST):
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield n
+
+
+_BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.Match,
+             ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _called_names(node: ast.AST, *, always: bool = False) -> list[str]:
+    """The names a function body calls (``f(...)`` and ``x.f(...)``), its
+    decorators and argument defaults left out. ``always``: only the calls
+    every run of the body makes (none under an ``if``, a loop or a
+    ``try``: ``if device_id: await require_device_read(request)`` is not a
+    gate on the route)."""
+    out: list[str] = []
+
+    def visit(n: ast.AST) -> None:
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+            if name and name not in out:
+                out.append(name)
+        for child in ast.iter_child_nodes(n):
+            branch(child)
+
+    def branch(n: ast.AST) -> None:
+        if always and isinstance(n, (ast.If, ast.While)):
+            visit(n.test)             # the condition itself always runs
+        elif always and isinstance(n, (*_BRANCHES, ast.IfExp, ast.BoolOp)):
+            return
+        else:
+            visit(n)
+
+    for stmt in getattr(node, "body", []):
+        branch(stmt)
+    return out
+
+
+def _refuses(node: ast.AST) -> bool:
+    """Whether a function body answers 401 or 403 itself."""
+    for stmt in getattr(node, "body", []):
+        for n in ast.walk(stmt):
+            if not isinstance(n, ast.Call):
+                continue
+            for kw in n.keywords:
+                if kw.arg == "status_code" and isinstance(kw.value, ast.Constant) and kw.value.value in _REFUSALS:
+                    return True
+            f = n.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if (name.endswith("HTTPException") and n.args and isinstance(n.args[0], ast.Constant)
+                    and n.args[0].value in _REFUSALS):
+                return True
+    return False
+
+
+def _core_paths(node: ast.AST) -> list[str]:
+    """The core paths (``/v1/...``) a handler names, an f-string's
+    placeholders as ``{}``, any query string dropped."""
+    out: list[str] = []
+    inner: set[int] = set()
+    texts: list[str] = []
+    for stmt in getattr(node, "body", []):
+        for n in ast.walk(stmt):
+            if isinstance(n, ast.JoinedStr):
+                parts = []
+                for v in n.values:
+                    inner.add(id(v))
+                    parts.append(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "{}")
+                texts.append("".join(parts))
+    for stmt in getattr(node, "body", []):
+        for n in ast.walk(stmt):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in inner:
+                texts.append(n.value)
+    for t in texts:
+        i = t.find("/v1/")
+        if i < 0:
+            continue
+        p = t[i:].split("?", 1)[0]
+        if p and p not in out and not any(c.isspace() for c in p):
+            out.append(p)
+    return out
+
+
+class _Facts:
+    """Parsed route modules, by repo-relative file: each one's top-level
+    functions and every function by its first line (``def`` or first
+    decorator, so a built app's ``co_firstlineno`` finds it too)."""
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self._mods: dict[str, tuple[dict, dict] | None] = {}
+
+    def _mod(self, file: str) -> tuple[dict, dict] | None:
+        if file not in self._mods:
+            text = read(self.repo / file) if file and not file.startswith("<") else None
+            try:
+                tree = ast.parse(text) if text else None
+            except SyntaxError:
+                tree = None
+            if tree is None:
+                self._mods[file] = None
+            else:
+                top = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                by_line: dict[int, ast.AST] = {}
+                for n in _func_nodes(tree):
+                    by_line.setdefault(n.lineno, n)
+                    if n.decorator_list:
+                        by_line.setdefault(min(d.lineno for d in n.decorator_list), n)
+                self._mods[file] = (top, by_line)
+        return self._mods[file]
+
+    def handler(self, source: str) -> dict:
+        """What the handler at ``source`` (``file:line``) does about its
+        caller: ``tier`` (the strongest gate its body applies, or None),
+        ``gates`` (their names), ``forwards`` (it hands the caller's
+        credentials on to the core) and ``core_paths``."""
+        out = {"tier": None, "gates": [], "forwards": False, "core_paths": []}
+        file, _, line = source.rpartition(":")
+        mod = self._mod(file) if line.isdigit() else None
+        node = mod[1].get(int(line)) if mod else None
+        if node is None:
+            return out
+        top = mod[0]
+        names = _called_names(node)
+        always = _called_names(node, always=True)
+        # Who applies a gate on every call: the body itself (when it answers
+        # 401/403), and each same-module helper it always calls that does.
+        gating: list[tuple[str, list[str]]] = []
+        if _refuses(node):
+            gating.append(("", always))
+        helper_names: list[str] = []
+        for n in names:
+            h = top.get(n)
+            if h is None or h is node:
+                continue
+            helper_names += _called_names(h)
+            if n in always and _refuses(h):
+                gating.append((n, _called_names(h, always=True)))
+        tiers = {"public"}
+        gates: list[str] = []
+        for n in always:
+            if n.startswith("require_") and tier_of([n]) != "public":
+                tiers.add(tier_of([n]))
+                gates.append(n)
+        for helper, called in gating:
+            for n in called:
+                if n in _BODY_TIER_CALLS:
+                    tiers.add(_BODY_TIER_CALLS[n])
+                    gates.append(helper or n)
+        tier = max(tiers, key=TIER_RANK.index)
+        out["tier"] = None if tier == "public" else tier
+        out["gates"] = sorted(set(gates))
+        out["forwards"] = any(n in _FORWARD_CALLS for n in names + helper_names)
+        out["core_paths"] = _core_paths(node)
+        return out
+
+
+def _path_matches(template: str, path: str) -> bool:
+    """``/v1/plugins/{}/enable`` (a handler's f-string) against a core
+    route path ``/v1/plugins/{slug}/enable``: a placeholder on either side
+    matches any one segment (``{x:path}`` the rest)."""
+    a, b = template.strip("/").split("/"), path.strip("/").split("/")
+    for i, seg in enumerate(b):
+        if seg.startswith("{") and seg.endswith(":path}"):
+            return len(a) >= i + 1
+        if i >= len(a):
+            return False
+        if a[i] == seg or "{" in a[i] or (seg.startswith("{") and seg.endswith("}")):
+            continue
+        return False
+    return len(a) == len(b)
+
+
 def gate_names(deps: list[str]) -> list[str]:
     keep = []
     for d in deps:
@@ -625,9 +814,52 @@ def static_routes(repo: Path, app_name: str) -> list[dict]:
     return rows
 
 
+def route_tiers(repo: Path, rows_by_app: dict[str, list[dict]]) -> dict[str, list[tuple[str, dict]]]:
+    """Each route's tier: the strongest of its dependency gates
+    (``dep_auth``), the gates its handler applies in its body, and — for a
+    web route that forwards the caller's credentials to the core — the
+    tier of the core route it calls. ``gate_in`` says which one set it:
+    ``dependency``, ``handler``, ``core`` or ``none`` (public). The order
+    matters to a caller-matrix run: a dependency refuses before FastAPI
+    validates the path, query and body (a 404/422 then means the caller
+    got past it); a handler or the core refuses after."""
+    facts = _Facts(repo)
+    out: dict[str, list[tuple[str, dict]]] = {}
+    core_tiers: list[tuple[str, list[str], str]] = []
+    for app_name in ("core", "web"):
+        res = []
+        for row in rows_by_app.get(app_name) or []:
+            dep = tier_of(row["deps"])
+            info = facts.handler(row.get("source") or "")
+            tier, gate_in, gates = dep, ("dependency" if dep != "public" else "none"), []
+            body = info["tier"]
+            if body and TIER_RANK.index(body) > TIER_RANK.index(tier):
+                tier, gate_in = body, "handler"
+            if body:
+                gates += [f"handler:{g}" for g in info["gates"]]
+            if app_name == "web" and info["forwards"]:
+                methods = set(row["methods"] or ["GET"])
+                for cp in info["core_paths"]:
+                    hits = [(m, t) for path, ms, t in core_tiers for m in ms or ["GET"]
+                            if _path_matches(cp, path)]
+                    same = [t for m, t in hits if m in methods] or [t for _m, t in hits]
+                    if not same:
+                        continue
+                    ct = max(same, key=TIER_RANK.index)
+                    gates.append(f"core:{cp}")
+                    if TIER_RANK.index(ct) > TIER_RANK.index(tier):
+                        tier, gate_in = ct, "core"
+            if app_name == "core" and not row.get("ws"):
+                core_tiers.append((row["path"], row["methods"] or [], tier))
+            res.append((tier, {"dep_auth": dep, "gate_in": gate_in, "gates": gates}))
+        out[app_name] = res
+    return out
+
+
 def extract_routes(repo: Path, inv: Inventory, *, api: bool, ws: bool, use_import: bool = True) -> None:
     data = _routes_from_import(repo) if use_import else None
     apps = (data or {}).get("apps", {})
+    rows_by_app: dict[str, list[dict]] = {}
     for app_name, _mod in ROUTE_APPS:
         rows = apps.get(app_name)
         how = "import"
@@ -658,12 +890,17 @@ def extract_routes(repo: Path, inv: Inventory, *, api: bool, ws: bool, use_impor
                 rows = rows + extra
                 how = "import + static scan"
         print(f"inventory: {app_name} routes: {len(rows)} ({how})", file=sys.stderr)
+        rows_by_app[app_name] = rows
+    tiered = route_tiers(repo, rows_by_app)
+    for app_name, _mod in ROUTE_APPS:
+        rows = rows_by_app.get(app_name) or []
         prefix = "" if app_name == "web" else "core:"
         service = "web dashboard" if app_name == "web" else "core"
-        for row in rows:
-            tier = tier_of(row["deps"])
+        for row, (tier, info) in zip(rows, tiered[app_name]):
             details = {"service": service, "path": row["path"], "auth": tier,
-                       "gates": gate_names(row["deps"]), "doc": row.get("doc", "")}
+                       "gates": sorted(set(gate_names(row["deps"])) | set(info["gates"])),
+                       "doc": row.get("doc", ""),
+                       "dep_auth": info["dep_auth"], "gate_in": info["gate_in"]}
             if row.get("static"):
                 details["static_scan"] = True
             if row["ws"]:

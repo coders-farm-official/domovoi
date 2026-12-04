@@ -92,6 +92,89 @@ def test_the_static_route_scan_agrees_on_a_known_route(inventory_mod) -> None:
     assert hit and inventory_mod.tier_of(hit[0]["deps"]) == "read"
 
 
+def test_handler_and_core_gates_set_the_tier(repo_inventory) -> None:
+    """A gate the handler applies in its body (check_admin_request + 401),
+    and the core's gate on a web route that forwards the caller's
+    credentials, count: the dependencies alone tiered these public."""
+    inv, _ = repo_inventory
+    by_key = {it["key"]: it["details"] for it in inv["items"]}
+    for key in ("api:DELETE /api/auth/phone-grants/{grant_id}", "api:GET /api/auth/phone-grants",
+                "api:GET /api/auth/sessions", "api:DELETE /api/auth/sessions/{token_hash}",
+                "api:POST /api/auth/password", "api:POST /api/auth/phone-grant"):
+        d = by_key[key]
+        assert (d["auth"], d["dep_auth"], d["gate_in"]) == ("admin", "public", "handler"), key
+        assert "handler:check_admin_request" in d["gates"], key
+    assert by_key["api:POST /api/auth/phone-grant/exchange"]["auth"] == "read"
+    for key in ("api:POST /api/auth/login", "api:POST /api/auth/setup", "api:GET /api/auth/status"):
+        assert by_key[key]["auth"] == "public", key        # genuinely open (a credential in the body)
+    enable = by_key["api:POST /api/plugins/{slug}/enable"]
+    assert (enable["auth"], enable["gate_in"]) == ("admin", "core")
+    assert "core:/v1/plugins/{}/enable" in enable["gates"]
+    rooms = by_key["api:GET /api/rooms"]
+    assert (rooms["auth"], rooms["dep_auth"], rooms["gate_in"]) == ("read", "read", "dependency")
+    # A conditional check in the body is not the route's gate.
+    episodes = by_key["api:GET /api/podcasts/subscriptions/{sub_id}/episodes"]
+    assert episodes["auth"] == "public"
+
+
+def test_route_tiers_on_a_static_scan(inventory_mod, tmp_path) -> None:
+    api = tmp_path / "web" / "backend" / "api"
+    api.mkdir(parents=True)
+    (tmp_path / "domovoi").mkdir()
+    (api / "things.py").write_text(
+        "from fastapi import APIRouter, Depends, HTTPException, Request\n"
+        "from domovoi import admin_auth\n"
+        "from web.backend.domovoi_client import auth_forward_headers, post_admin\n"
+        "router = APIRouter(prefix='/api/things')\n\n"
+        "async def _need_token(request):\n"
+        "    if await admin_auth.check_device_request(request) != 'ok':\n"
+        "        raise HTTPException(status_code=401, detail='token')\n\n"
+        "@router.delete('/{tid}')\n"
+        "async def drop(tid: int, request: Request):\n"
+        "    result = await admin_auth.check_admin_request(request, activity=True)\n"
+        "    if result != 'ok':\n"
+        "        raise HTTPException(status_code=401, detail='admin')\n\n"
+        "@router.post('/swap')\n"
+        "async def swap(request: Request):\n"
+        "    await _need_token(request)\n\n"
+        "@router.get('/peek')\n"
+        "async def peek(request: Request, all: bool = False):\n"
+        "    if all:\n"
+        "        await admin_auth.require_admin_read(request)\n\n"
+        "@router.get('/look', dependencies=[Depends(admin_auth.require_device_read)])\n"
+        "async def look(request: Request):\n"
+        "    result = await admin_auth.check_admin_request(request)\n"
+        "    return {'admin': result == 'ok'}\n\n"
+        "@router.post('/{tid}/go')\n"
+        "async def go(tid: str, request: Request):\n"
+        "    return await post_admin(f'/v1/admin/things/{tid}/go', headers=auth_forward_headers(request))\n",
+        encoding="utf-8")
+    (tmp_path / "domovoi" / "main.py").write_text(
+        "from fastapi import FastAPI, Depends\n"
+        "app = FastAPI()\n\n"
+        "@app.post('/v1/admin/things/{thing_id}/go', dependencies=[Depends(require_admin_mutation)])\n"
+        "async def core_go(thing_id: str):\n"
+        "    return {}\n",
+        encoding="utf-8")
+    rows = {"web": inventory_mod.static_routes(tmp_path, "web"),
+            "core": inventory_mod.static_routes(tmp_path, "core")}
+    tiers = inventory_mod.route_tiers(tmp_path, rows)
+    got = {(r["methods"][0], r["path"]): t for r, t in zip(rows["web"], tiers["web"])}
+    assert got[("DELETE", "/api/things/{tid}")][0] == "admin"
+    assert got[("DELETE", "/api/things/{tid}")][1]["gate_in"] == "handler"
+    assert got[("POST", "/api/things/swap")][0] == "read"
+    assert "handler:_need_token" in got[("POST", "/api/things/swap")][1]["gates"]
+    assert got[("GET", "/api/things/peek")][0] == "public"          # only under an if
+    assert got[("GET", "/api/things/look")] == ("read", {"dep_auth": "read", "gate_in": "dependency",
+                                                         "gates": []})       # classifies, never refuses
+    go = got[("POST", "/api/things/{tid}/go")]
+    assert go[0] == "admin" and go[1]["gate_in"] == "core"
+    assert go[1]["gates"] == ["core:/v1/admin/things/{}/go"]
+    assert inventory_mod._path_matches("/v1/a/{}/b", "/v1/a/{x}/b")
+    assert not inventory_mod._path_matches("/v1/a/{}/b", "/v1/a/{x}/c")
+    assert inventory_mod._path_matches("/v1/files/{}/x/y", "/v1/files/{path:path}")
+
+
 def test_a_plugin_dir_is_read(inventory_mod, tmp_path) -> None:
     pdir = tmp_path / "plugs" / "example"
     (pdir / "example_pkg").mkdir(parents=True)
@@ -421,6 +504,82 @@ def test_grouped_actions_on_an_existing_board(sync_mod) -> None:
     board["cards"][0]["checklists"][0]["items"][-1]["name"] = gone["new_text"]
     again = sync_mod.sync_grouped(_grouped_inventory(tier="public"), board, "api", today="2026-01-02")
     assert ("w", "api:GET /api/retired") not in {(o["card_id"], o["key"]) for o in again["obsolete_items"]}
+
+
+def test_fail_items_only_drafts_no_checklist_and_never_diffs_missing_routes(sync_mod, tmp_path) -> None:
+    inv = _grouped_inventory()          # widgets: 4 routes, gizmos: 1
+    empty = sync_mod.sync_grouped(inv, {"cards": [], "lists": []}, "api", today="2026-01-02",
+                                  fail_items_only=True)
+    cards = {a["area"]: a["card"] for a in empty["add"]}
+    assert set(cards) == {"widgets", "gizmos"}
+    for card in cards.values():
+        assert "checklists" not in card
+    assert "**Covers:** area:widgets" in cards["widgets"]["desc"]
+    assert "**Covers-count:** 4" in cards["widgets"]["desc"]
+    assert empty["summary"]["counts"]["add_items"] == 0 and empty["fail_items_only"] is True
+
+    # An existing area card holding one failure item (route still in the
+    # code) and one whose route left the code; the count is stale (3 -> 4).
+    fail = "FAIL OPEN-GAP · GET /api/widgets · signed out → 200 (want 401) ⟦api:GET /api/widgets⟧"
+    gone = "FAIL TOO-STRICT · GET /api/retired · admin → 401 ⟦api:GET /api/retired⟧"
+    desc = cards["widgets"]["desc"].replace("**Covers-count:** 4", "**Covers-count:** 3")
+    board = {"lists": [], "cards": [
+        {"id": "w", "name": "API-WIDGETS · Widgets", "desc": desc, "list": "l", "closed": False,
+         "checklists": _cl("w", [fail, gone])},
+        # Its area left the code: obsoleted.
+        {"id": "o", "name": "API-OLDIES · Oldies",
+         "desc": "Pile: HARNESS\n**Covers:** area:oldies\n**Covers-count:** 2", "list": "l", "closed": False},
+    ]}
+    # POST /api/widgets changes tier too: no reword under the flag.
+    out = sync_mod.sync_grouped(_grouped_inventory(tier="public"), board, "api", today="2026-01-02",
+                                fail_items_only=True)
+    assert out["add_items"] == [] and out["reword_items"] == []
+    assert [(o["card_id"], o["key"]) for o in out["obsolete_items"]] == [("w", "api:GET /api/retired")]
+    assert out["update_covers"] == [{"card_id": "w", "card_name": "API-WIDGETS · Widgets",
+                                     "old_line": "**Covers-count:** 3", "new_line": "**Covers-count:** 4"}]
+    assert [a["area"] for a in out["add"]] == ["gizmos"]          # widgets is covered by its area
+    assert [o["card_id"] for o in out["obsolete"]] == ["o"]
+    assert out["summary"]["counts"]["covered"] == 4
+
+    # Count right: nothing to do for the card. Without the flag the same
+    # board drafts the full checklist onto it.
+    board["cards"][0]["desc"] = cards["widgets"]["desc"]
+    again = sync_mod.sync_grouped(_grouped_inventory(tier="public"), board, "api", today="2026-01-02",
+                                  fail_items_only=True)
+    assert again["update_covers"] == [] and again["add_items"] == []
+    plain = sync_mod.sync_grouped(_grouped_inventory(tier="public"), board, "api", today="2026-01-02")
+    assert any(a["card_id"] == "w" for a in plain["add_items"])
+
+    # A card still in the key form moves to the area form.
+    board["cards"][0]["desc"] = "Pile: HARNESS\n**Covers:** api:GET /api/widgets, api:POST /api/widgets"
+    moved = sync_mod.sync_grouped(_grouped_inventory(), board, "api", today="2026-01-02", fail_items_only=True)
+    assert moved["update_covers"][0]["new_line"] == "**Covers:** area:widgets\n**Covers-count:** 4"
+
+    # The command line: the flag, and only in grouped mode.
+    inv_p, board_p, out_p = tmp_path / "inv.json", tmp_path / "board.json", tmp_path / "out.json"
+    inv_p.write_text(json.dumps(inv), encoding="utf-8")
+    board_p.write_text(json.dumps({"cards": [], "lists": []}), encoding="utf-8")
+    assert sync_mod.main(["--inventory", str(inv_p), "--board", str(board_p), "--board-name", "api",
+                          "--fail-items-only", "-o", str(out_p)]) == 0
+    res = json.loads(out_p.read_text(encoding="utf-8"))
+    assert res["fail_items_only"] is True and all("checklists" not in a["card"] for a in res["add"])
+    with pytest.raises(SystemExit):
+        sync_mod.main(["--inventory", str(inv_p), "--board", str(board_p), "--board-name", "web",
+                       "--fail-items-only", "-o", str(out_p)])
+
+
+def test_fail_items_only_reads_an_area_named_by_its_area_name(sync_mod) -> None:
+    items = [_route("api:core:GET /v1/admin/config", "/v1/admin/config", "admin", "core:admin/config",
+                    "Core · admin/config"),
+             _route("api:core:PUT /v1/admin/config", "/v1/admin/config", "admin", "core:admin/config",
+                    "Core · admin/config")]
+    inv = {"sha": "f" * 40, "items": items}
+    board = {"lists": [], "cards": [{
+        "id": "k", "name": "API-CORE-ADMIN-CONFIG · Core · admin/config", "list": "l", "closed": False,
+        "desc": "Pile: HARNESS\n**Covers:** area:core:admin/config\n**Covers-count:** 2"}]}
+    out = sync_mod.sync_grouped(inv, board, "api", today="2026-01-02", fail_items_only=True)
+    assert out["add"] == [] and out["update_covers"] == [] and out["obsolete"] == []
+    assert out["summary"]["counts"]["covered"] == 2
 
 
 def test_grouped_mode_is_the_api_default_on_the_command_line(sync_mod, tmp_path) -> None:
