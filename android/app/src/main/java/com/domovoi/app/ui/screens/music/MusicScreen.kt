@@ -154,7 +154,12 @@ fun MusicScreen() {
     LaunchedEffect(nowPlaying.data) { tick = 0 }
 
     val npList = nowPlaying.data.orEmpty()
-    val rooms = castRooms(npList)
+    // Every provisioned room (the room queue tab shows each one's queue),
+    // and the rooms a Play may go to: not one with no device connected
+    // (MUS-17/21: Play was offered with every room offline).
+    val allRooms = castRooms(npList)
+    val offline = rememberOfflineRooms()
+    val rooms = playableRooms(allRooms, offline)
     // The bulk-add picker: household playlists, never Favorites or one made
     // from the music files (read-only; PlaylistReadOnly.kt).
     val realPlaylists = bulkAddTargets(playlists.data.orEmpty())
@@ -327,7 +332,7 @@ fun MusicScreen() {
     // ── Playlists actions ─────────────────────────────────────────────
     val onPlayPlaylist: (Playlist) -> Unit = play@{ p ->
         val room = rooms.firstOrNull()
-            ?: return@play toast("no rooms online — set up a room to play ${p.name}")
+            ?: return@play toast(if (allRooms.isEmpty()) "no rooms yet — set up a room to play ${p.name}" else NO_ROOM_ONLINE)
         toast("playing ${p.name} in $room…")
         scope.launchAction(
             // The whole playlist becomes the room's queue, Up next armed after it.
@@ -358,7 +363,7 @@ fun MusicScreen() {
     // their item lists are built from is collected here, only while open.
     val playerModel = if (ui.tab == MusicTabs.PLAYER) rememberPlayerTabModel() else null
     val roomQueue = if (ui.tab == MusicTabs.ROOM_QUEUE) {
-        rememberRoomQueue(rooms, npList.firstOrNull { it.state == "play" }?.roomId)
+        rememberRoomQueue(allRooms, npList.firstOrNull { it.state == "play" }?.roomId, offline)
     } else null
 
     // ── Layout ────────────────────────────────────────────────────────
@@ -416,6 +421,7 @@ fun MusicScreen() {
                     NowPlayingStrip(
                         npList, tick,
                         onPlayRandom = onPlayRandom,
+                        offline = offline,
                         transport = RoomTransport { action, room -> roomCtl(action, room, action) },
                         onFavorite = onFavoriteNp,
                         onOpenQueue = { queueRoom = it },
@@ -469,11 +475,12 @@ fun MusicScreen() {
                 MusicTabs.PLAYER -> if (playerModel != null) {
                     playerTab(playerModel, rooms, onSaveQueue = { ui.saveQueueOpen = true })
                 }
-                MusicTabs.ROOM_QUEUE -> if (roomQueue != null) queueTab(rooms, roomQueue)
+                MusicTabs.ROOM_QUEUE -> if (roomQueue != null) queueTab(allRooms, roomQueue)
                 MusicTabs.PLAYLISTS -> playlistsTab(
                     playlists = playlists,
                     onSelect = { ui.openPlaylist = it },
-                    onPlay = onPlayPlaylist,
+                    // No room to play in: no play button on each row.
+                    onPlay = onPlayPlaylist.takeIf { rooms.isNotEmpty() },
                 )
                 MusicTabs.STATS -> statsTab(stats = stats)
             }

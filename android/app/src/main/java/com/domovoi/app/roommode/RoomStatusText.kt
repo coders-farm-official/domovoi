@@ -103,6 +103,21 @@ object RoomStatusText {
         "Keep this room to come back to it later, or forget it: its key is deleted from this phone, and the room " +
             "stays on the dashboard until you remove it there."
 
+    // ── a kept room, offered again (RM-06, 1.6.0) ──────────────────────
+
+    /** The setup screen's heading when this phone kept a room. */
+    fun keptTitle(name: String?): String = "Back to ${theRoom(name)}?"
+
+    fun keptBody(name: String?): String =
+        "This phone kept ${theRoom(name)} when it left room mode. Go back to it with the same key, or use a new " +
+            "room code from the dashboard. If the room was removed on the dashboard, it waits for approval again."
+
+    /** The button that goes back to the kept room. */
+    fun keptBack(name: String?): String = "Go back to ${theRoom(name)}"
+
+    const val KEPT_FORGET =
+        "Its key is deleted from this phone. The room stays on the dashboard until you remove it there."
+
     // ── where the phone is, in household words (1.5.0) ─────────────────
     //
     // A room is a place; this phone is one device in it. The phone says the

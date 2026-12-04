@@ -38,7 +38,8 @@ import com.domovoi.app.ui.theme.Domovoi
 internal fun LazyListScope.playlistsTab(
     playlists: ApiState<List<Playlist>>,
     onSelect: (Playlist) -> Unit,
-    onPlay: (Playlist) -> Unit,
+    /** Plays it in a room; null while no room can play (MUS-17/21). */
+    onPlay: ((Playlist) -> Unit)?,
 ) {
     val list = playlists.data.orEmpty()
     when {
@@ -53,7 +54,7 @@ internal fun LazyListScope.playlistsTab(
             )
         }
         else -> items(list, key = { "pl-${it.id}" }) { p ->
-            PlaylistRow(p, onClick = { onSelect(p) }, onPlay = { onPlay(p) })
+            PlaylistRow(p, onClick = { onSelect(p) }, onPlay = onPlay?.let { play -> { play(p) } })
         }
     }
 }
@@ -93,7 +94,7 @@ internal fun PlaylistCover(p: Playlist, sizeDp: Int) {
 }
 
 @Composable
-private fun PlaylistRow(p: Playlist, onClick: () -> Unit, onPlay: () -> Unit) {
+private fun PlaylistRow(p: Playlist, onClick: () -> Unit, onPlay: (() -> Unit)?) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -136,7 +137,7 @@ private fun PlaylistRow(p: Playlist, onClick: () -> Unit, onPlay: () -> Unit) {
                 color = Domovoi.colors.fgSubtle,
             )
         }
-        SmallIconButton(Icons.Filled.PlayArrow, "play", tint = Domovoi.colors.fg) { onPlay() }
+        onPlay?.let { play -> SmallIconButton(Icons.Filled.PlayArrow, "play", tint = Domovoi.colors.fg) { play() } }
     }
     HorizontalDivider(color = Domovoi.colors.borderSoft)
 }

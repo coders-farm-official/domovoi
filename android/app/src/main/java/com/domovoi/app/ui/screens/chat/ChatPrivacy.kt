@@ -184,15 +184,6 @@ internal fun threadListPath(archived: Boolean, all: Boolean): String {
     return "/api/chat/threads" + if (q.isEmpty()) "" else "?" + q.joinToString("&")
 }
 
-/**
- * Whether to offer the admin's "My chats" / "All chats in the house" filter.
- * The phone can't sign in as an admin on this branch (phone admin lives on
- * its own branch), so the only evidence is the server's: a thread it marks
- * `admin_view`, or an `owner_name` (sent to admins only). The admin sign-in
- * work replaces this guess with what it knows.
- */
-internal fun offersAdminScope(threads: List<ThreadRow>, showingAll: Boolean): Boolean =
-    showingAll || threads.any { it.admin_view || !it.owner_name.isNullOrBlank() }
 
 // ── Composables ──────────────────────────────────────────────────────────
 

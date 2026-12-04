@@ -678,7 +678,9 @@ internal fun ConversationPane(
     // "try again"), with its jobs. False when it couldn't be read.
     suspend fun loadMessages(threadId: Long): Boolean =
         runCatching {
-            app.api.get("/api/chat/threads/$threadId/messages").decode<MessageList>()
+            // As an admin when signed in (ChatAsAdmin.kt): another device's
+            // private chat opened from "All chats in the house".
+            chatCall(app, "GET", "/api/chat/threads/$threadId/messages").decode<MessageList>()
         }.onFailure {
             if (isThreadGone(it)) goneNow()
         }.onSuccess { list ->
@@ -732,7 +734,7 @@ internal fun ConversationPane(
             seenInList = true
             if (listed.knowsSharing) current = current?.withAccessOf(listed)
         } else if (seenInList) {
-            runCatching { app.api.get("/api/chat/threads/$id/messages").decode<MessageList>() }
+            runCatching { chatCall(app, "GET", "/api/chat/threads/$id/messages").decode<MessageList>() }
                 .onSuccess { l -> l.thread?.let { t -> current = current?.withAccessOf(t) } }
                 .onFailure { if (isThreadGone(it)) goneNow() }
         }
@@ -1229,7 +1231,7 @@ internal fun ConversationPane(
         val t = current ?: return
         scope.launch {
             runCatching {
-                app.api.patch("/api/chat/threads/${t.id}", buildJsonObject { put("shared", want) }).decode<ThreadRow>()
+                chatCall(app, "PATCH", "/api/chat/threads/${t.id}", buildJsonObject { put("shared", want) }).decode<ThreadRow>()
             }.onSuccess { r ->
                 current = current?.withAccessOf(r)
                 toast(if (want) CHAT_SHARED_TOAST else CHAT_UNSHARED_TOAST)

@@ -67,6 +67,9 @@ internal fun NowPlayingStrip(
     onPlayRandom: (String) -> Unit,
     transport: RoomTransport,
     onFavorite: (String) -> Unit,
+    /** Rooms with no device connected (MUS-17/21): their card says so
+     *  instead of offering "play something". */
+    offline: Set<String> = emptySet(),
     /** The room's queue button ([RoomQueueSheet]); null: none. */
     onOpenQueue: ((String) -> Unit)? = null,
     /** Listen along's row under a playing room ([ListenAlongRow]); null: none. */
@@ -91,7 +94,7 @@ internal fun NowPlayingStrip(
                 row.forEach { np ->
                     NPCard(
                         np, tick, Modifier.weight(1f),
-                        onPlayRandom = onPlayRandom, transport = transport, onFavorite = onFavorite,
+                        onPlayRandom = onPlayRandom.takeIf { np.roomId !in offline }, transport = transport, onFavorite = onFavorite,
                         onOpenQueue = onOpenQueue, listenAlong = listenAlong,
                     )
                 }
@@ -106,7 +109,8 @@ private fun NPCard(
     np: NowPlayingRoom,
     tick: Int,
     modifier: Modifier,
-    onPlayRandom: (String) -> Unit,
+    /** "play something"; null: the room is offline. */
+    onPlayRandom: ((String) -> Unit)?,
     transport: RoomTransport,
     onFavorite: (String) -> Unit,
     onOpenQueue: ((String) -> Unit)?,
@@ -211,12 +215,12 @@ private fun NPCard(
             listenAlong?.invoke(np)
         } else {
             Text(
-                "nothing playing in ${np.roomId}",
+                if (onPlayRandom == null) roomOfflineLine(np.roomId) else "nothing playing in ${np.roomId}",
                 style = MaterialTheme.typography.bodySmall,
                 color = Domovoi.colors.fgMuted,
             )
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (onPlayRandom != null) Spacer(Modifier.height(10.dp))
+            if (onPlayRandom != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 OutlinedButton(onClick = { onPlayRandom(np.roomId) }) {
                     Icon(
                         Icons.Filled.Shuffle,
@@ -231,3 +235,6 @@ private fun NPCard(
         }
     }
 }
+
+/** An offline room's card, where "play something" would be: why not. */
+internal fun roomOfflineLine(room: String): String = "$room is offline: no device there is connected, so nothing can play"
