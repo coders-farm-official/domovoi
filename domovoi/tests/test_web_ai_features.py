@@ -98,6 +98,13 @@ def core(monkeypatch):
     monkeypatch.setattr(models_api, "auth_forward_headers", lambda _r: {})
     monkeypatch.setattr(models_api.ollama_client, "tags_or_none", _tags)
     monkeypatch.setattr(models_api, "start_pull", _start_pull)
+    # The card's detail is an admin's (the tier tests below drive the real
+    # check); these tests read it as one.
+    async def _admin(_request):
+        return True
+
+    state["_real_reader"] = models_api._ai_reader_is_admin
+    monkeypatch.setattr(models_api, "_ai_reader_is_admin", _admin)
     return state
 
 
@@ -164,6 +171,98 @@ async def test_a_download_that_cant_start_is_reported_not_raised(core, monkeypat
     monkeypatch.setattr(models_api, "start_pull", _refused)
     out = await models_api.set_ai_features(models_api.AiFeaturesBody(enabled=True, install=True), None)
     assert out["pull_errors"] == {TOOL: "internet access is turned off", VISION: "internet access is turned off"}
+
+
+# Who reads what (security review R7): the open answer is the switch alone;
+# the models, sizes, lock and internet answer are an admin's. Driven
+# through the web app with the real admin check over a fake auth store.
+_ADMIN_TOKEN = "admin-session-token"
+_DEVICE_TOKEN = "d3v1ce-t0ken"
+_DETAIL = {"locked", "ollama_reachable", "models", "missing", "missing_gb", "internet_off"}
+
+
+async def _get_ai(headers=None, cookies=None):
+    from httpx import ASGITransport, AsyncClient
+
+    from domovoi.tests.auth_testkit import web_app
+
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test",
+                           headers=headers or {}, cookies=cookies or {}) as c:
+        return await c.get("/api/models/ai")
+
+
+@pytest.fixture
+def tiered(core, monkeypatch):
+    import web.backend.api.models as models_api
+    from domovoi.tests.auth_testkit import install_fake_db
+
+    # The real admin check, not the fixture's stand-in.
+    monkeypatch.setattr(models_api, "_ai_reader_is_admin", core["_real_reader"])
+    return install_fake_db(monkeypatch, admin=True, sessions={_ADMIN_TOKEN}, device_token=_DEVICE_TOKEN)
+
+
+@pytest.mark.asyncio
+async def test_signed_out_reads_the_switch_only(tiered) -> None:
+    with ai_features.override(True):
+        r = await _get_ai()
+    assert r.status_code == 200 and r.json() == {"enabled": True}
+
+
+@pytest.mark.asyncio
+async def test_the_household_device_token_reads_the_switch_only(tiered) -> None:
+    from domovoi.tests.auth_testkit import HEADER
+
+    with ai_features.override(False):
+        r = await _get_ai(headers={HEADER: _DEVICE_TOKEN})
+    assert r.status_code == 200 and r.json() == {"enabled": False}
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_bearer_reads_the_switch_only(tiered) -> None:
+    from domovoi.tests.auth_testkit import bearer
+
+    with ai_features.override(True):
+        r = await _get_ai(headers=bearer("not-a-session"))
+    assert r.json() == {"enabled": True}
+
+
+@pytest.mark.asyncio
+async def test_an_admin_reads_the_whole_card(tiered) -> None:
+    from domovoi.tests.auth_testkit import bearer
+
+    with ai_features.override(False):
+        r = await _get_ai(headers=bearer(_ADMIN_TOKEN))
+    body = r.json()
+    assert r.status_code == 200 and _DETAIL <= set(body) and body["enabled"] is False
+    assert body["missing"] == [TOOL, VISION]
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_cookie_renders_the_whole_card(tiered) -> None:
+    from domovoi.tests.auth_testkit import COOKIE
+
+    r = await _get_ai(cookies={COOKIE: _ADMIN_TOKEN})
+    assert _DETAIL <= set(r.json())
+
+
+@pytest.mark.asyncio
+async def test_a_box_nobody_has_claimed_reads_the_whole_card(tiered) -> None:
+    tiered.admin = False
+    r = await _get_ai()
+    assert _DETAIL <= set(r.json())
+
+
+@pytest.mark.asyncio
+async def test_an_auth_check_that_cant_run_is_the_open_answer(tiered, monkeypatch) -> None:
+    from domovoi import admin_auth
+
+    async def _down(_request, *a, **kw):
+        raise admin_auth.AuthCheckUnavailable()
+
+    monkeypatch.setattr(admin_auth, "check_admin_request", _down)
+    with ai_features.override(True):
+        r = await _get_ai()
+    assert r.json() == {"enabled": True}
 
 
 def test_turning_it_on_or_off_is_admin_only() -> None:
