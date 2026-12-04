@@ -221,3 +221,69 @@ def test_the_other_kinds_are_typed_by_the_model(units, field, value) -> None:
 def test_the_admin_endpoint_names_the_field_it_refused() -> None:
     src = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert "except ConfigFieldRejected as e:" in src and '"rejected": {e.field: str(e)}' in src
+
+
+# ─── number ranges (SDK 1.24) ─────────────────────────────────────────────
+
+
+class RangeSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="RNGTEST_", extra="ignore")
+
+    dedup_window_sec: int = 1800
+    sdr_http_port: int = 6391
+    interval_sec: float = 5.0
+    offset_db: int = 0
+    max_results: int = 10
+
+
+RANGE_SPECS = [
+    FieldSpec(name="dedup_window_sec", label="Cooldown", help="s", group="g", kind="int"),
+    FieldSpec(name="sdr_http_port", label="Port", help="p", group="g", kind="int"),
+    FieldSpec(name="interval_sec", label="Interval", help="s", group="g", kind="float"),
+    FieldSpec(name="offset_db", label="Offset", help="dB", group="g", kind="int", min=-20, max=20),
+    FieldSpec(name="max_results", label="Results", help="n", group="g", kind="int", min=1, max=50),
+]
+
+
+@pytest.fixture
+def ranged(tmp_path: Path) -> tuple[PluginConfigRegistry, Path]:
+    r = PluginConfigRegistry()
+    env = tmp_path / "rngtest.env"
+    r.register("rngtest", RangeSettings, RANGE_SPECS, env_file=env)
+    return r, env
+
+
+@pytest.mark.parametrize(("field", "value", "why"), [
+    ("dedup_window_sec", -5, "must be 0 or more"),            # Testing's radio case
+    ("interval_sec", -5, "must be 0 or more"),                # ytdlp fulfiller_interval_sec
+    ("sdr_http_port", 99999, "must be between 1 and 65535"),  # radio's SDR port
+    ("sdr_http_port", 0, "must be between 1 and 65535"),
+    ("offset_db", -21, "must be between -20 and 20"),         # a declared range
+    ("max_results", 51, "must be between 1 and 50"),
+])
+def test_a_number_out_of_range_is_refused_by_name(ranged, field, value, why) -> None:
+    from domovoi.plugins_runtime.config_bridge import ConfigFieldRejected
+
+    r, env = ranged
+    before = getattr(r.get("rngtest"), field)
+    with pytest.raises(ConfigFieldRejected) as e:
+        r.write_values("rngtest", {field: value})
+    assert (e.value.field, str(e.value)) == (field, why)
+    assert getattr(r.get("rngtest"), field) == before and not env.exists()
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("dedup_window_sec", 0), ("sdr_http_port", 65535), ("offset_db", -20), ("interval_sec", 0.5),
+])
+def test_a_number_in_range_is_applied(ranged, field, value) -> None:
+    r, _ = ranged
+    r.write_values("rngtest", {field: value})
+    assert getattr(r.get("rngtest"), field) == value
+
+
+def test_the_dashboard_rows_carry_the_range(ranged) -> None:
+    r, _ = ranged
+    rows = {row["name"]: row for row in r.dashboard_group("rngtest")}
+    assert (rows["sdr_http_port"]["min"], rows["sdr_http_port"]["max"]) == (1.0, 65535.0)
+    assert (rows["dedup_window_sec"]["min"], rows["dedup_window_sec"]["max"]) == (0.0, None)
+    assert (rows["offset_db"]["min"], rows["offset_db"]["max"]) == (-20, 20)

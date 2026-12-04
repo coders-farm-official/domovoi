@@ -96,7 +96,10 @@ from __future__ import annotations
 # 1.23.0: core_config.ollama_keep_alive and core_config.ollama_num_ctx: a
 #         plugin calling the Q&A model sends the core's own keep-alive and
 #         context window, so it never reloads the model the voice turns use.
-API_VERSION = "1.23.0"
+# 1.24.0: FieldSpec min= / max= for int and float settings, enforced on
+#         every save; unset, a "*_port" name is 1-65535 and any other
+#         number is never below 0.
+API_VERSION = "1.24.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,
