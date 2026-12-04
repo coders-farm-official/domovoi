@@ -58,3 +58,5 @@ ios/Vendor/domovoi-tor/** text eol=lf
 ios/licences/notices/domovoi-tor/** -text
 # The away chat helper scripts the iPhone tests run on the Mac.
 ios/scripts/*.py text eol=lf
+# The functional suite's tiny ZIM archive: binary, checked byte for byte.
+tests/functional/fixtures/tiny.zim -text

@@ -139,6 +139,18 @@ Not covered: a plugin that hard-codes a port in its code rather than its
 settings, and a container name that is not a setting (the romm plugin's
 `domovoi-romm` stack).
 
+### Tiny ZIM fixture
+
+`fixtures/tiny.zim` (under 2 KB) is a ZIM archive for the Kiwix plugin's
+cards: a main page and two articles ("Red panda", "Sourdough") plus the
+metadata a Kiwix library lists. `fixtures/tiny_zim.py` writes it with the
+standard library only (no libzim, which is GPL) and rewrites the same bytes
+on every run; `domovoi/tests/test_functional_tiny_zim.py` reads it back.
+It has no full-text index, so a lookup goes through Kiwix's title
+suggestions. Licence: the code and the article text were written for this
+repository and are MIT, like the rest of it. Copy it into the plugin's
+archive folder (`KIWIX_ZIM_DIR`, default `~/Kiwix/zims` in the run home).
+
 Sample flow:
 
 ```bash
