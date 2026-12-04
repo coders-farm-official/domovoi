@@ -343,13 +343,13 @@ class Room:
         self.captures: list[dict] = []
         real_capture = client.Satellite._capture.__get__(sat)
 
-        def capture(prefix, pre_speech):
+        def capture(prefix, pre_speech, **kw):
             rec = {"utt": sat._utt_seq, "start": time.perf_counter(), "end": None,
                    "followup": pre_speech is not None}
             self.captures.append(rec)
             self.event("CAPTURE OPEN utt=%d%s" % (rec["utt"], " (follow-up)" if rec["followup"] else ""))
             try:
-                rec["result"] = real_capture(prefix, pre_speech)
+                rec["result"] = real_capture(prefix, pre_speech, **kw)
                 return rec["result"]
             finally:
                 rec["end"] = time.perf_counter()

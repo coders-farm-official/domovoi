@@ -869,6 +869,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
             data={"song": song},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
         )
 
@@ -1050,6 +1051,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
             data={"song": first, "resolved": resolved},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
         )
 
@@ -1597,6 +1599,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
             data={"song": song},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
         )
 
