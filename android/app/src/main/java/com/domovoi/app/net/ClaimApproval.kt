@@ -59,6 +59,13 @@ object ClaimCodes {
      *  refusal because the app is too old to prove it holds its device key.
      *  The app then says "Update the Domovoi app to do this". */
     const val APP_UPDATE_REQUIRED = "app_update_required"
+
+    /** The same refusal by its other proposed name: also "Update the
+     *  Domovoi app to do this", as on the iPhone (claimAppUpdateCodes). */
+    const val CLIENT_UPDATE_REQUIRED = "client_update_required"
+
+    /** Every code that means "this app is too old": update the app. */
+    val UPDATE_APP_CODES = setOf(APP_UPDATE_REQUIRED, CLIENT_UPDATE_REQUIRED)
 }
 
 /** The refusal's detail phrase older servers (and older apps) know it by:

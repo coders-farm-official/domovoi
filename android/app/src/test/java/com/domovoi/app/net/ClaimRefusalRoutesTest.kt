@@ -97,6 +97,18 @@ class ClaimRefusalRoutesTest {
             unreadable = true, keyHeld = false, reconnectNeeded = true))
     }
 
+    @Test fun clientUpdateRequiredSaysUpdateTheAppLikeAppUpdateRequired() {
+        // The iPhone takes both names; so does this app, whatever the phone knows.
+        assertEquals(ClaimKeyCause.UpdateApp, claimKeyCause(ClaimRefusal.Other, "client_update_required",
+            unreadable = true, keyHeld = false, reconnectNeeded = true))
+        assertEquals(ClaimKeyCause.UpdateApp, claimKeyCause(ClaimRefusal.NotThisDevice, "client_update_required",
+            unreadable = false, keyHeld = true, reconnectNeeded = false))
+        assertEquals(CLAIM_UPDATE_APP, claimKeyCauseText(claimKeyCause(ClaimRefusal.Other,
+            ClaimCodes.CLIENT_UPDATE_REQUIRED, unreadable = false, keyHeld = true, reconnectNeeded = false)))
+        // Neither is read as another refusal.
+        assertEquals(ClaimRefusal.Other, claimRefusal(403, "x", "client_update_required"))
+    }
+
     @Test fun anAdminGetsPastEveryRefusalButASharedScreenOrAGonePerson() {
         listOf(
             ClaimRefusal.NotThisDevice, ClaimRefusal.NeedsAdmin, ClaimRefusal.CantProve,

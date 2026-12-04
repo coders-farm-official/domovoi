@@ -634,6 +634,8 @@ class HomeModelsTest {
         // The core down: an "online" row is the last known word, not a fact.
         assertEquals("last seen 3m ago", roomQuietText(on, stale = true, lastSeen = now.minusSeconds(180).toString()))
         assertEquals("never connected", roomQuietText(HomeRoom("x", status = "offline"), true, null))
+        // Held online with no time at all: the iPhone's words too, never "never connected".
+        assertEquals("not heard from yet", roomQuietText(on, stale = true, lastSeen = null))
         assertEquals("set up, not connected yet", roomQuietText(HomeRoom("x", status = "waiting"), false, null))
         // A kept read: the time it was read, never an age.
         assertEquals("as of 2:14pm", roomQuietText(on, true, now.minusSeconds(86_400).toString(), heldAsOf = "2:14pm"))

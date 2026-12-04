@@ -499,7 +499,7 @@ enum class ClaimKeyCause {
     /** No key for this house, or one the house no longer takes: the
      *  lost-key route (an admin confirms a new one). */
     Lost,
-    /** The house says this app is too old to prove it ([ClaimCodes.APP_UPDATE_REQUIRED]). */
+    /** The house says this app is too old to prove it ([ClaimCodes.UPDATE_APP_CODES]). */
     UpdateApp,
 }
 
@@ -515,7 +515,7 @@ fun claimKeyCause(
     /** The refusal's `update_app` (`device_key_missing`). */
     updateApp: Boolean = false,
 ): ClaimKeyCause? = when {
-    code == ClaimCodes.APP_UPDATE_REQUIRED -> ClaimKeyCause.UpdateApp
+    code in ClaimCodes.UPDATE_APP_CODES -> ClaimKeyCause.UpdateApp
     refusal != ClaimRefusal.NotThisDevice -> null
     unreadable -> ClaimKeyCause.Unreadable
     !keyHeld || reconnectNeeded -> ClaimKeyCause.Lost

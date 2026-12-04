@@ -624,6 +624,8 @@ internal fun roomQuietText(r: HomeRoom, stale: Boolean, lastSeen: String?, heldA
     r.online && !stale -> "quiet"
     r.status == "waiting" -> "set up, not connected yet"
     lastSeen != null -> "last seen ${relTime(lastSeen)}"
+    // Online at the last read but no time known: the iPhone says the same.
+    stale && r.online -> "not heard from yet"
     else -> "never connected"
 }
 
