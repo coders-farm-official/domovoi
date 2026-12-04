@@ -184,6 +184,72 @@ def house_labels() -> list[str]:
 def house_filter() -> list[str]:
     return ["--filter", f"label={HOUSE_LABEL}={HOUSE}"] if HOUSE else []
 
+
+# The names a training or preview container had before houses had Docker
+# names (1.6.0): with HOUSE set, an unlabelled container under one of them
+# is this house's run from before its upgrade, and --stop takes it too.
+LEGACY_NAMES = ("domovoi-wake-train", "domovoi-wake-preview")
+
+# ── the shared cache volume ─────────────────────────────────────────────
+# Every house on one Docker shares the cache volume (the ~17.5 GB of public
+# training data is downloaded once). Its run folders (/data/cache/runs/<slug>)
+# are the only per-word part, so their clean-up is made safe to share:
+#  * a training run marks its folder in use (<folder>/.in-use holds its
+#    container's id, written by the entrypoint, removed when it ends); a
+#    folder whose mark names a training container still running (any
+#    house's) is never touched;
+#  * the bulk prune (--keep-only, words deleted while the core couldn't be
+#    told) takes only folders untouched for CACHE_PRUNE_DAYS: another
+#    house's words are never in this house's list, so age is the only safe
+#    test;
+#  * --forget (this house deleted the word) and the clean-up of recorded
+#    clip copies after a stop skip folders in use.
+CACHE_ROOT = "/data/cache/runs"
+CACHE_PRUNE_DAYS = 30
+_ID_RE = re.compile(r"^[0-9a-f]{12,64}\Z")
+
+
+def live_runs() -> list[str]:
+    """The ids of the training containers running now, every house's."""
+    r = _docker(["ps", "-q", "--no-trunc", "--filter", f"label={LABEL}"], 30)
+    out = r.stdout.split() if r is not None and r.returncode == 0 else []
+    return [i for i in out if _ID_RE.match(i)]
+
+
+def _in_use_sh(live: list[str]) -> str:
+    """A sh function ``in_use DIR``: DIR's mark names a live container."""
+    ids = " ".join(i for i in live if _ID_RE.match(i))
+    return ('in_use() { [ -f "$1/.in-use" ] || return 1; m=$(head -c 64 "$1/.in-use" | tr -cd "0-9a-f"); '
+            '[ -n "$m" ] || return 1; for l in ' + (ids or '""') + '; do '
+            'case "$l" in "$m"*) return 0 ;; esac; done; return 1; }; ')
+
+
+def real_copies_script(live: list[str], root: str = CACHE_ROOT) -> str:
+    """Remove the recorded clips' copies a stopped or killed run left, in
+    every run folder not in use."""
+    return (_in_use_sh(live) + f'for d in {root}/*; do [ -d "$d" ] || continue; '
+            'in_use "$d" && continue; '
+            "find \"$d\" -path '*/positive_train/real_*.wav' -delete; done; true")
+
+
+def forget_script(slugs: list[str], live: list[str], root: str = CACHE_ROOT) -> str:
+    """Remove these words' run folders, unless a run is using one."""
+    names = " ".join(x for x in slugs if _SLUG_RE.match(x))
+    return (_in_use_sh(live) + f'for x in {names}; do d="{root}/$x"; [ -d "$d" ] || continue; '
+            'in_use "$d" && continue; rm -rf "$d"; done; true')
+
+
+def keep_only_script(slugs: list[str], live: list[str], root: str = CACHE_ROOT,
+                     days: int = CACHE_PRUNE_DAYS) -> str:
+    """Remove run folders that are not these words', not in use, and
+    untouched for ``days`` days (another house's words are never in the
+    list: only age tells they are abandoned)."""
+    keep = " ".join(x for x in slugs if _SLUG_RE.match(x))
+    return (_in_use_sh(live) + f'for d in {root}/*; do [ -d "$d" ] || continue; '
+            'case " ' + keep + ' " in *" ${d##*/} "*) continue ;; esac; '
+            'in_use "$d" && continue; '
+            f'[ -n "$(find "$d" -maxdepth 0 -mtime +{int(days)})" ] && rm -rf "$d"; done; true')
+
 _CPUSET_RE = re.compile(r"^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*\Z")
 _MEMORY_RE = re.compile(r"^[0-9]+(\.[0-9]+)?[bkmg]?\Z", re.IGNORECASE)
 _PRON_RE = re.compile(r"^[a-z0-9'.=; A-Z-]*\Z")
@@ -488,8 +554,16 @@ def build_run_argv(
         argv += ["-e", f"WAKE_SYNTH_IPA={SYNTH_IPA}"]
     if EXTRA_NEGATIVES and _EXTRA_NEG_RE.match(EXTRA_NEGATIVES):
         argv += ["-e", f"WAKE_EXTRA_NEGATIVES={EXTRA_NEGATIVES}"]
+    if LIVE_RUNS:
+        # The other runs going on now (any house's): the entrypoint's own
+        # clean-up of earlier runs' clip copies leaves their folders alone.
+        argv += ["-e", f"WAKE_LIVE_RUNS={','.join(LIVE_RUNS)}"]
     argv.append(IMAGE)
     return argv
+
+
+# Set by main() before a training run: the training containers running now.
+LIVE_RUNS: list[str] = []
 
 
 # How long a stopped training container gets to clean up after itself
@@ -514,15 +588,32 @@ def remove_training_containers(reason: str) -> int:
     ``STOP_GRACE_SEC`` to remove its copies of the recorded clips, then
     ``docker rm -f``; then :func:`scrub_cache` for whatever a killed run
     left. Returns how many containers it removed. Never raises."""
-    r = _docker(["ps", "-aq", "--filter", f"label={LABEL}", *house_filter()], 30)
-    ids = r.stdout.split() if r is not None and r.returncode == 0 else []
+    ids = _own_containers(LABEL)
     if ids:
         _docker(["stop", "-t", str(STOP_GRACE_SEC), *ids], 30 + STOP_GRACE_SEC)
         _docker(["rm", "-f", *ids], 60)
         log(f"removed {len(ids)} training container(s) ({reason})")
-    scrub_cache("find /data/cache/runs -path '*/positive_train/real_*.wav' -delete",
-                "copies of recorded clips")
+    scrub_cache(real_copies_script(live_runs()), "copies of recorded clips")
     return len(ids)
+
+
+def _own_containers(label: str) -> list[str]:
+    """Ids of the containers with ``label`` that are this house's: with
+    HOUSE set, those labelled with it, and unlabelled ones under a name the
+    trainer used before 1.6.0 (this house's run from before its upgrade);
+    without it, every one (by hand, as before)."""
+    r = _docker(["ps", "-a", "--filter", f"label={label}", "--format",
+                 '{{.ID}}\t{{.Names}}\t{{.Label "' + HOUSE_LABEL + '"}}'], 30)
+    rows = r.stdout.splitlines() if r is not None and r.returncode == 0 else []
+    ids = []
+    for row in rows:
+        cid, _, rest = row.partition("\t")
+        name, _, house = rest.partition("\t")
+        if not cid.strip():
+            continue
+        if not HOUSE or house.strip() == HOUSE or (not house.strip() and name.strip() in LEGACY_NAMES):
+            ids.append(cid.strip())
+    return ids
 
 
 def _cache_volume_exists() -> bool:
@@ -556,17 +647,13 @@ def forget_words(slugs: list[str]) -> bool:
     slugs = [x for x in slugs if _SLUG_RE.match(x)]
     if not slugs:
         return True
-    return scrub_cache("rm -rf " + " ".join(f"/data/cache/runs/{x}" for x in slugs),
-                       "the deleted words' training files")
+    return scrub_cache(forget_script(slugs, live_runs()), "the deleted words' training files")
 
 
 def keep_only_words(slugs: list[str]) -> bool:
     """Remove every run folder but these words' (wake words deleted while
     the core couldn't be told)."""
-    keep = " ".join(x for x in slugs if _SLUG_RE.match(x))
-    script = ('for d in /data/cache/runs/*; do [ -d "$d" ] || continue; '
-              'case " ' + keep + ' " in *" ${d##*/} "*) ;; *) rm -rf "$d" ;; esac; done')
-    return scrub_cache(script, "deleted words' training files")
+    return scrub_cache(keep_only_script(slugs, live_runs()), "deleted words' training files")
 
 
 class _Stopped(Exception):
@@ -644,8 +731,7 @@ def _reap(proc: subprocess.Popen) -> None:
 
 def remove_preview_containers(reason: str) -> int:
     """Remove every preview container (never a training one). Never raises."""
-    r = _docker(["ps", "-aq", "--filter", f"label={PREVIEW_LABEL}", *house_filter()], 30)
-    ids = r.stdout.split() if r is not None and r.returncode == 0 else []
+    ids = _own_containers(PREVIEW_LABEL)
     if ids:
         _docker(["rm", "-f", *ids], 60)
         log(f"removed {len(ids)} preview container(s) ({reason})")
@@ -874,6 +960,7 @@ def main() -> int:
         # (4) Build + run.
         clips_src = to_docker_mount_source(args.clips)
         models_src = to_docker_mount_source(str(models_dir))
+        LIVE_RUNS[:] = live_runs()
         run_argv = build_run_argv(clips_src, models_src, args.phrase, slug, gpu_flag,
                                   cuda_visible, limits, synthetic_only=SYNTHETIC_ONLY)
 
