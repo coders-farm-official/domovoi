@@ -1596,6 +1596,17 @@ broke into would then be inside the house. (Friend Houses' other
 container, `domovoi-fh-listener`, which reads what other houses send, has
 no network at all and needs no firewall.)
 
+**Two houses on one machine share it (1.6.0).** Every other Docker object
+a house makes carries its own name and label, but this network is ONE,
+shared by every Domovoi house on the machine and unlabelled on purpose: the
+firewall below is keyed to its subnet and bridge, so a network per house
+would run outside it. Each house's Tor runs in a container of its own
+(`domovoi-tor-<suffix>`) with its own keys, so the houses stay isolated
+from each other. A house uses the network as it finds it (another house
+may have made it; one with another subnet or bridge under the name is
+refused), and no house ever removes it: not its container guard, not a
+plugin's purge, not `uninstall.sh`. An empty network costs nothing.
+
 So the installer fences that one network off. `domovoi-fh-firewall.service`
 runs, as root, `/usr/local/lib/domovoi-fh-firewall/fh-firewall.sh`, a
 root-owned copy of [`scripts/linux/fh-firewall.sh`](../scripts/linux/fh-firewall.sh):
@@ -3108,7 +3119,20 @@ removes only its own house's, never another house's labelled ones. Two
 houses from before 1.6.0 on one machine carry no labels, so it can't tell
 them apart: it removes both houses' unlabelled `domovoi-*` containers and
 volumes, as it always did. Upgrade both to 1.6.0 first, or uninstall
-carefully (`--dry-run` lists what it would remove).
+carefully (`--dry-run` lists what it would remove). Friend Houses' network,
+`domovoi-fh`, is never removed: every house on the machine shares it.
+
+**A copy of a house on the same machine.** A house restored from another's
+backup next to it would start with the same identity. Each container a
+house makes also carries a home stamp (`org.domovoi.home`, a hash of its
+data folder `~/.domovoi` and a random value kept in
+`~/.domovoi/docker-names.txt`, and `org.domovoi.home-dir`, the folder): at
+boot, before it makes anything, a house that finds a container with its
+own name but made, before this house existed, by the house whose folder
+holds its identity knows it is the copy, takes an identity of its own and
+says so on Settings → System → Health. Anything less clear is only a line
+there. The limit: a copy made before the original ever made a stamped
+container (one made with Domovoi 1.6.0) can't be told apart this way.
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &
