@@ -387,7 +387,7 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
                  end: datetime | None = None, limit: int = 40, offset: int = 0,
                  only_ids: list[int] | None = None,
                  home: tuple[float, float] | None = None,
-                 places: bool = True) -> dict[str, Any]:
+                 places: bool = True, understood: bool = True) -> dict[str, Any]:
     """One page of hits for ``query`` (filters: ``kind``, ``start``/``end``
     as UTC instants on top of the query's own time, and ``only_ids``: only
     these items, the person filter of :mod:`.ask`).
@@ -401,7 +401,11 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     taken out of its document before matching and ranking, and no hit
     carries a place, so typing a town's name can't tell where pictures
     were taken (R7-MEDIA-3). A word an item's place shares with its
-    caption is then not matched on that item either: the safe side."""
+    caption is then not matched on that item either: the safe side.
+
+    ``understood`` False ("Understand photos and videos" off, owner
+    2026-12-03): words match the file and folder names only, never what was
+    worked out before (captions, tags, text, transcripts)."""
     from domovoi import household_time
     from domovoi.media_understanding import geocode
 
@@ -463,9 +467,13 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
             name_score = f"{NAME_WEIGHT} * similarity(m.rel_path, :names)"
         else:
             name_score = "0"
-        where.append(f"((numnode(q.tsq) > 0 AND {doc} @@ q.tsq) OR {name_cond})")
-        score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd({doc}, q.tsq), 0) ELSE 0 END "
-                 f"+ {name_score})")
+        if understood:
+            where.append(f"((numnode(q.tsq) > 0 AND {doc} @@ q.tsq) OR {name_cond})")
+            score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd({doc}, q.tsq), 0) ELSE 0 END "
+                     f"+ {name_score})")
+        else:
+            where.append(name_cond)
+            score = f"({name_score})"
     place_col = "m.place_name" if places else "NULL AS place_name"
     sql = (
         f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, {place_col}, "

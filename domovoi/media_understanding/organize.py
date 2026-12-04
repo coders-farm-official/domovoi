@@ -226,15 +226,27 @@ def _hit(r: Any) -> dict[str, Any]:
 
 async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None = None,
                 params: dict[str, Any] | None = None, kind: str | None = None, cursor: str | None = None,
-                before: datetime | None = None, limit: int = PAGE_DEFAULT) -> dict[str, Any]:
+                before: datetime | None = None, total_before: datetime | None = None,
+                limit: int = PAGE_DEFAULT) -> dict[str, Any]:
     """One page in Timeline order (date taken newest first, then id),
-    keyed on the last row shown, so new arrivals never shift a page."""
+    keyed on the last row shown, so new arrivals never shift a page.
+    ``total``: how many the whole list holds (from ``total_before`` on: a
+    month jump's list), so "showing 69 of 1,204" is true on every page."""
     limit = max(1, min(int(limit), PAGE_MAX))
     p: dict[str, Any] = dict(params or {})
     w = ["m.missing_since IS NULL", *(where or [])]
     if kind in ("image", "video"):
         w.append("m.kind = :kind")
         p["kind"] = kind
+    tw = list(w)
+    tp = dict(p)
+    edge = total_before if total_before is not None else before
+    if edge is not None:
+        tw.append(f"{WHEN_SQL} < :t_before")
+        tp["t_before"] = edge
+    total = int((await s.execute(text(
+        "SELECT count(*) FROM media_items m " + joins + "WHERE " + " AND ".join(f"({x})" for x in tw)),
+        tp)).scalar() or 0)
     if cursor:
         c_when, c_id = decode_when_cursor(cursor)
         w.append(f"({WHEN_SQL}, m.id) < (:c_when, :c_id)")
@@ -249,13 +261,14 @@ async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None =
     more = len(rows) > limit
     rows = rows[:limit]
     nxt = encode_when_cursor(rows[-1]["taken"], rows[-1]["id"]) if more and rows else None
-    return {"items": [_hit(r) for r in rows], "has_more": more, "next_cursor": nxt}
+    return {"items": [_hit(r) for r in rows], "has_more": more, "next_cursor": nxt, "total": total}
 
 
 async def timeline(s: Any, v: Viewer, *, kind: str | None = None, cursor: str | None = None,
                    month: tuple[int, int] | None = None, limit: int = PAGE_DEFAULT) -> dict[str, Any]:
-    before = month_end(*month) if month and not cursor else None
-    return await _page(s, v, kind=kind, cursor=cursor, before=before, limit=limit)
+    edge = month_end(*month) if month else None
+    return await _page(s, v, kind=kind, cursor=cursor, before=None if cursor else edge, total_before=edge,
+                       limit=limit)
 
 
 async def months(s: Any, kind: str | None = None) -> list[dict[str, int]]:
@@ -630,7 +643,7 @@ async def place_items(s: Any, v: Viewer, *, name: str | None = None, at_home: bo
 
     if at_home:
         if home is None:
-            return {"items": [], "has_more": False, "next_cursor": None}
+            return {"items": [], "has_more": False, "next_cursor": None, "total": 0}
         return await _page(s, v, where=[geocode.near_sql("m")],
                            params={"home_lat": home[0], "home_lon": home[1], "home_km": geocode.HOME_KM},
                            cursor=cursor, limit=limit)

@@ -3552,9 +3552,10 @@ Albums, Places, "On this day" and "More like this" to Media → Photos.
   included again, wherever in the library it now is: a different file saved
   under the old name joins no album and nobody's favorites. A file deleted
   through Files while its folder was excluded drops them for good.
-* **With "Understand photos and videos" off**, captions, tags and text
-  worked out earlier are not shown (Photos and its search answer without
-  them).
+* **With "Understand photos and videos" off**, nothing worked out earlier
+  is shown or searched: Photos, a photo's or video's details (captions,
+  tags, text, frames, transcript, summary, faces) and search, which then
+  matches file and folder names only. Voice and chat say it is off.
 * **Photos search** (`/api/media/search`, the phones' Timeline and search)
   no longer lists a file that vanished but is still in its grace period.
 

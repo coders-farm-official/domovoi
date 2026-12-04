@@ -1200,3 +1200,77 @@ async def test_admin_renames_and_deletes_a_household_album_never_a_private_one(p
     assert (await _call("PATCH", f"/api/photos/albums/{priv}", "admin", json={"name": "x"})).status_code == 404
     assert (await _call("DELETE", f"/api/photos/albums/{priv}", "admin")).status_code == 404
     assert await _sql("SELECT name FROM photo_albums WHERE id = :a", a=priv) == "Mine"
+
+
+# ─── web board fixes (PHO-06, PHO-16) ────────────────────────────────────
+
+
+@requires_db
+async def test_every_photos_list_says_its_total_on_every_page(ph) -> None:
+    """PHO-06: the footer read "showing 69 of 40" with no total."""
+    from domovoi import home_location
+
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": True, "places": True})
+        await home_location.save(s, {"name": "Portland", "lat": 45.52, "lon": -122.67, "country": "US"})
+    base = datetime(2024, 5, 1, tzinfo=UTC)
+    town = "Portland, Oregon, United States"
+    ids = [await _item(f"{i}.jpg", taken=base + timedelta(days=40 * i), place=town, gps=True) for i in range(5)]
+    aid = await _album("ben", "All", items=ids)
+    for i in ids:
+        await _call("PUT", f"/api/photos/items/{i}/favorite", "ben")
+    lists = [("/api/photos/timeline", {}), ("/api/photos/favorites", {}), (f"/api/photos/albums/{aid}", {}),
+             ("/api/photos/places/items", {"name": town}), ("/api/photos/places/items", {"at_home": "true"})]
+    for path, params in lists:
+        r = (await _call("GET", path, "ben", params={**params, "limit": 2})).json()
+        seen = len(r["items"])
+        assert r["total"] == 5, path
+        while r["has_more"]:
+            r = (await _call("GET", path, "ben", params={**params, "limit": 2, "cursor": r["next_cursor"]})).json()
+            assert r["total"] == 5, path
+            seen += len(r["items"])
+        assert seen == 5, path
+    # A month jump's list counts from that month down, on every page.
+    month = (base + timedelta(days=80)).strftime("%Y-%m")
+    with household_time.use_zone(UTC):
+        r = (await _call("GET", "/api/photos/timeline", "ben", params={"month": month, "limit": 1})).json()
+        assert r["total"] == 3
+        r = (await _call("GET", "/api/photos/timeline", "ben",
+                         params={"month": month, "limit": 1, "cursor": r["next_cursor"]})).json()
+        assert r["total"] == 3
+
+
+@requires_db
+async def test_understanding_off_hides_words_in_details_and_searches_names_only(ph) -> None:
+    """PHO-16 (owner answer 1): with understanding off, nothing worked out
+    before is shown or searched: details, search and the phones' details."""
+    photo = await _item("IMG_0001.jpg", tags=["beach"], caption="a beach at sunset")
+    await _sql("UPDATE media_frames SET ocr_text = 'WELCOME', has_text = true")
+    video = await _item("clip.mp4", kind="video")
+    await _sql("INSERT INTO media_frames (item_id, idx, at_s, caption, tags) VALUES (:i, 1, 3.0, 'a beach', '{beach}')",
+               i=video)
+    await _sql("INSERT INTO media_segments (item_id, idx, start_s, end_s, text) VALUES (:i, 0, 0, 2, 'hello beach')",
+               i=video)
+    await _sql("INSERT INTO media_summaries (item_id, summary) VALUES (:i, 'a day at the beach')", i=video)
+    from domovoi.media_understanding import search
+
+    async with session_scope() as s:
+        await search.refresh_doc(s, video)
+    on = (await _call("GET", "/api/media/search", "ben", params={"q": "beach"})).json()["items"]
+    assert {i["id"] for i in on} == {photo, video}
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": False})
+    assert (await _call("GET", "/api/media/search", "ben", params={"q": "beach"})).json()["items"] == []
+    by_name = (await _call("GET", "/api/media/search", "ben", params={"q": "IMG_0001"})).json()["items"]
+    assert [i["id"] for i in by_name] == [photo] and by_name[0]["might_show"] is None
+    d = (await _call("GET", f"/api/media/items/{photo}/details", "ben"))
+    assert d.json()["might_show"] is None and d.json()["tags"] == [] and d.json()["text"] is None
+    assert "sunset" not in d.text and "WELCOME" not in d.text
+    v = await _call("GET", f"/api/media/items/{video}/details", "ben")
+    assert v.json()["frames"] == [] and v.json()["transcript"] == [] and v.json()["summary"] is None
+    assert "beach" not in v.text
+    # Voice and chat answer "off" (ask.find), unchanged.
+    from domovoi.media_understanding import ask
+
+    async with session_scope() as s:
+        assert (await ask.find(s, "photos of the beach", people=False)).state == "off"

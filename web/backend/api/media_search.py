@@ -128,22 +128,25 @@ async def _search(request: Request, parsed: Any, kind: str | None, start: Any, e
 
     async with session_scope() as s:
         shared = await _shared_screen(request, s)
+        sw = await switches.read(s)
         home = None
-        if not shared and (await switches.read(s))["places"]:
+        if not shared and sw["places"]:
             home = geocode.home_point(await home_location.load(s))
         # A shared screen searches without the places too, not only sees
         # none: a town's name must not find the pictures taken there.
         page = await search.search(s, parsed, kind=kind or None, start=start, end=end, limit=limit,
-                                   offset=offset, home=home, places=not shared)
+                                   offset=offset, home=home, places=not shared, understood=bool(sw["enabled"]))
         if shared:
             for h in page["items"]:
                 h["place"] = h["near_home"] = None
         # Understanding off (owner, 2026-12-03): what a model or OCR worked
         # out before is hidden, not shown stale.
-        if not (await switches.read(s))["enabled"]:
+        if not sw["enabled"]:
             for h in page["items"]:
                 h.update(might_show=None, tags=[], has_text=None, text=None)
-        # A video hit opens at the moment that matched (transcript line or keyframe).
-        await moments.add_moments(s, page["items"], parsed.words)
+        # A video hit opens at the moment that matched (transcript line or
+        # keyframe); with understanding off nothing matched there.
+        if sw["enabled"]:
+            await moments.add_moments(s, page["items"], parsed.words)
     page["_at_home"] = home is not None
     return page
