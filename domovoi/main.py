@@ -612,6 +612,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     container_guard_engine.reset_guard(container_guard_engine.ContainerGuard())
     container_guard_engine.get_guard().compose_services()
 
+    # This house's Docker names (domovoi/docker_names.py, SDK 1.27): its
+    # identity, and the decisions about the bare-named containers an older
+    # core left (Friend Houses' adopted when they mount this house's
+    # folder). BEFORE the music players warm, Friend Houses reconciles or
+    # any plugin loads: nothing may name a container before the house
+    # knows its names. Not under stubs: no container is made there, and
+    # the suite's pinned names are the bare ones.
+    if not settings.use_stubs:
+        from domovoi import docker_names
+
+        await docker_names.boot(use_docker=True)
+
     # MPD: ensure the image exists and restart any rooms provisioned
     # in past runs so a Pi reconnect doesn't have to wait for a fresh
     # `docker run`. Stub mode skips both — tests don't drive docker.
