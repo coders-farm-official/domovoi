@@ -79,6 +79,17 @@ log = logging.getLogger(__name__)
 
 #: The label every Docker object of this house carries: ``<suffix>``.
 HOUSE_LABEL = "org.domovoi.house"
+#: The house's home stamp: a short hash of its data folder (the realpath of
+#: ~/.domovoi) and a per-install salt kept in docker-names.txt, and the
+#: folder itself. A container with this house's suffix but another stamp
+#: was made by another copy of this house (:func:`check_home_copy`).
+HOME_LABEL = "org.domovoi.home"
+HOME_DIR_LABEL = "org.domovoi.home-dir"
+HOME_STAMP_LEN = 12
+#: Docker objects every house on one machine shares, deliberately, and none
+#: removes: Friend Houses' network (domovoi/friend_houses/tor_runtime.py;
+#: the installers' firewall is keyed to it and its bridge).
+SHARED_NAMES = frozenset({"domovoi-fh"})
 #: The owner of the core's own adoption records.
 CORE = "core"
 #: Hex digits of the instance id that make the suffix.
@@ -138,6 +149,14 @@ class _State:
     problem: str | None = None
     fh_problem: str | None = None
     copy_problem: str | None = None
+    home_problem: str | None = None
+    # This house's home stamp and data folder (None: not known: tests, tools).
+    home: str | None = None
+    home_dir: str | None = None
+    home_salt: str | None = None
+    # When this folder became a house (epoch seconds): a container made by
+    # another copy before then is the original's (:func:`check_home_copy`).
+    home_since: float | None = None
     wake: Any = None
     retry: Any = None
     last_said: dict[str, float] = field(default_factory=dict)
@@ -178,7 +197,7 @@ def problem() -> str | None:
     (None: nothing)."""
     if _STATE.required and not ready():
         return _STATE.problem
-    return _STATE.fh_problem or _STATE.copy_problem
+    return _STATE.fh_problem or _STATE.copy_problem or _STATE.home_problem
 
 
 def instance_id() -> str | None:
@@ -238,10 +257,17 @@ def docker_name(base: str, owner: str = CORE) -> str:
 
 
 def labels() -> dict[str, str]:
-    """``{org.domovoi.house: <suffix>}``; raises like :func:`docker_name`
-    (empty where nothing requires an identity)."""
+    """``{org.domovoi.house: <suffix>}`` and, once known, the home stamp
+    (``org.domovoi.home``, ``org.domovoi.home-dir``); raises like
+    :func:`docker_name` (empty where nothing requires an identity)."""
     sfx = require()
-    return {HOUSE_LABEL: sfx} if sfx else {}
+    if not sfx:
+        return {}
+    out = {HOUSE_LABEL: sfx}
+    if _STATE.home and _STATE.home_dir:
+        out[HOME_LABEL] = _STATE.home
+        out[HOME_DIR_LABEL] = _STATE.home_dir
+    return out
 
 
 def label_args() -> list[str]:
@@ -256,6 +282,8 @@ def owns(name: str, object_labels: dict[str, str] | None = None, *, owner: str |
     under an adopted name; nothing is ours while the identity is unknown."""
     if _STATE.required and not ready():
         return False
+    if name in SHARED_NAMES:
+        return False                 # every house's: no house removes it
     house = (object_labels or {}).get(HOUSE_LABEL)
     sfx = suffix()
     if house:
@@ -316,6 +344,52 @@ def read_identity_file(path: Path | None = None) -> tuple[str | None, list[str]]
     return iid, own
 
 
+def read_home(path: Path | None = None) -> tuple[str | None, str | None, float | None]:
+    """``(salt, folder, since)`` the identity file records for the home stamp."""
+    p = path or identity_file()
+    salt = folder = None
+    since = None
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None, None, None
+    for line in lines:
+        key, _, value = line.strip().partition(" ")
+        value = value.strip()
+        if key == "home_salt" and re.fullmatch(r"[0-9a-f]{32}", value):
+            salt = value
+        elif key == "home_dir" and value:
+            folder = value
+        elif key == "home_since":
+            try:
+                since = float(value)
+            except ValueError:
+                pass
+    return salt, folder, since
+
+
+def home_stamp(home_dir: str, salt: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(f"{home_dir}\n{salt}".encode("utf-8")).hexdigest()[:HOME_STAMP_LEN]
+
+
+def _set_home(file: Path | None) -> None:
+    """This house's data folder (resolved) and stamp; the salt from the
+    identity file, or a new one (written with it)."""
+    p = file or identity_file()
+    here = os.path.realpath(str(p.parent))
+    salt, folder, since = read_home(p)
+    if not salt or folder != here or since is None:
+        # A new house here, or a file that came from another folder (a
+        # restored backup): a stamp of its own, from now.
+        salt, since = uuid.uuid4().hex, float(int(time.time()))
+    _STATE.home_dir = here
+    _STATE.home_salt = salt
+    _STATE.home_since = since
+    _STATE.home = home_stamp(here, salt)
+
+
 def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None) -> None:
     """Write the identity and every bare name this house owns (adopted
     bases, its rooms' older players and volumes). Best effort, atomic."""
@@ -326,7 +400,10 @@ def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None)
     own = sorted(set(adopted_bases()) | {n for n in extra_own if valid_base(n)})
     text = ("# This house's Docker identity and the bare-named Docker objects it owns\n"
             "# (domovoi/docker_names.py). Written by the core; read by uninstall.sh.\n"
-            f"instance_id {iid}\nsuffix {suffix()}\n" + "".join(f"own {n}\n" for n in own))
+            f"instance_id {iid}\nsuffix {suffix()}\n"
+            + (f"home_salt {_STATE.home_salt}\nhome_dir {_STATE.home_dir}\n"
+               f"home_since {_STATE.home_since:.0f}\n" if _STATE.home_salt else "")
+            + "".join(f"own {n}\n" for n in own))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".tmp")
@@ -365,6 +442,8 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
     # The data folder's copy: the running core's (or a file a test names);
     # never the developer's own folder from a test run.
     file_iid = read_identity_file(file)[0] if (file is not None or _STATE.required) else None
+    if file is not None or _STATE.required:
+        _set_home(file)
     async with _lock():
         async with factory() as s:
             had = (await s.execute(text("SELECT instance_id FROM house_identity WHERE id = 1"))).scalar()
@@ -846,7 +925,8 @@ async def settle(*, use_docker: bool) -> bool:
     if not _STATE.verified:
         if use_docker and _docker_present():
             try:
-                await check_copy()
+                if not await check_copy():
+                    await check_home_copy()
             except DockerUnavailable as e:
                 _STATE.problem = ("Docker isn't answering, so Domovoi can't yet check this house's "
                                   f"containers ({str(e)[:160]}); it makes none until it can.")
@@ -866,6 +946,112 @@ async def settle(*, use_docker: bool) -> bool:
         log.warning("docker names: the rooms' older names not read: %s", e)
     write_identity_file(_EXTRA_OWN)
     return True
+
+
+# ─── a copy of a house without Friend Houses (the home stamp) ─────────────
+
+Rows = list[tuple[str, str, str, "float | None"]]
+ListStamped = Callable[[str], Awaitable[Rows]]
+
+
+def parse_created(text: str) -> float | None:
+    """``docker ps``'s CreatedAt (``2026-12-04 10:11:12 +0000 UTC``) as epoch
+    seconds; None when it isn't that shape."""
+    from datetime import datetime
+
+    m = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? ([+-]\d{4})", (text or "").strip())
+    if not m:
+        return None
+    try:
+        return datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except ValueError:
+        return None
+
+
+async def docker_stamped(sfx: str) -> Rows:
+    """``[(name, home stamp, home dir, created)]`` of the containers labelled
+    with suffix ``sfx``. Raises :class:`DockerUnavailable`."""
+    rc, out, err = await _docker(
+        "ps", "-a", "--filter", f"label={HOUSE_LABEL}={sfx}", "--format",
+        '{{.Names}}|{{.Label "' + HOME_LABEL + '"}}|{{.CreatedAt}}|{{.Label "' + HOME_DIR_LABEL + '"}}')
+    if rc != 0:
+        raise DockerUnavailable(err.strip()[:200] or f"docker ps exited {rc}")
+    rows: Rows = []
+    for line in out.splitlines():
+        name, _, rest = line.partition("|")
+        stamp, _, rest = rest.partition("|")
+        created, _, home_dir = rest.partition("|")
+        if valid_base(name.strip()):
+            rows.append((name.strip(), stamp.strip(), home_dir.strip(), parse_created(created)))
+    return rows
+
+
+async def check_home_copy(
+    *,
+    list_stamped: ListStamped | None = None,
+    session_factory: Callable[[], Any] | None = None,
+    file: Path | None = None,
+) -> bool:
+    """A copy of this house on the same machine, found without Friend Houses
+    (a Windows core never runs it): a container with this house's suffix
+    whose home stamp is another data folder's. It counts only when it is
+    clear: the stamp is well formed, it names a folder that is not this
+    house's, that folder exists and its docker-names.txt holds THIS house's
+    identity (the original house lives there), the container was made
+    BEFORE this folder became a house (the original's, not one a copy made
+    later), and no container carries this house's own stamp (a house that
+    already made its own is the original). Then a new identity
+    (:func:`reidentify`). Unstamped containers (made before the stamp, the
+    older houses' bare ones) are ignored; anything else that doesn't match
+    is a Health line, never an action. Returns True when it took one.
+    Raises :class:`DockerUnavailable`."""
+    sfx = suffix()
+    if sfx is None or not _STATE.home or not _STATE.home_dir:
+        return False
+    rows = await (list_stamped or docker_stamped)(sfx)
+    clear: tuple[str, str] | None = None
+    unsure: tuple[str, str] | None = None
+    mine = host_path(_STATE.home_dir)
+    own_stamped = any(stamp == _STATE.home for _, stamp, _, _ in rows)
+    since = _STATE.home_since
+    for name, stamp, home_dir, created in rows:
+        if not stamp or stamp == _STATE.home:
+            continue                      # unstamped, or made here
+        if not re.fullmatch(r"[0-9a-f]{%d}" % HOME_STAMP_LEN, stamp) or opaque(home_dir):
+            unsure = unsure or (name, home_dir or "?")
+            continue
+        other = _real(home_dir) or home_dir
+        if host_path(other) == mine:
+            continue                      # this folder: a reinstall here, same house
+        other_iid, _ = read_identity_file(Path(other) / IDENTITY_FILE_NAME)
+        older = created is not None and since is not None and created < since
+        if other_iid is not None and other_iid == _STATE.instance_id and older and not own_stamped:
+            clear = clear or (name, other)
+        else:
+            unsure = unsure or (name, home_dir)
+    if clear:
+        name, other = clear
+        old = sfx
+        await reidentify(session_factory, file=file)
+        _STATE.home_problem = None
+        _say("home-copy", "This house is a copy of another Domovoi on this machine: its "
+             "container %s was made by the house whose files are in %s, which has this house's "
+             "identity. It now has a Docker identity of its own (%s, was %s), so the two never "
+             "share a container; its rooms' music players are made anew.",
+             name, other, suffix(), old)
+        return True
+    if unsure:
+        name, where = unsure
+        _STATE.home_problem = (
+            f"Domovoi's container {name} was made from another data folder ({where}) than this "
+            "house's, and Domovoi can't tell whether this house is a copy of another Domovoi on "
+            "this machine, so it changes nothing. If this house's data folder was moved, this "
+            f"clears once that container is made again; if this house is a copy of another, "
+            f"remove that container (docker rm -f {name}) after checking which house it serves.")
+        _say("home-unsure", "%s", _STATE.home_problem)
+    else:
+        _STATE.home_problem = None
+    return False
 
 
 def next_delay(delay: float) -> float:
@@ -914,7 +1100,8 @@ async def boot(*, use_docker: bool) -> None:
 
 def set_for_tests(instance: str | None,
                   decisions: dict[tuple[str, str], tuple[bool, tuple[str, ...]]] | None = None,
-                  *, required: bool = False, verified: bool = True) -> None:
+                  *, required: bool = False, verified: bool = True,
+                  home: str | None = None, home_dir: str | None = None) -> None:
     """Set the identity (None: unloaded) and decisions without a database."""
     _STATE.instance_id = instance
     _STATE.decisions = dict(decisions or {})
@@ -923,6 +1110,11 @@ def set_for_tests(instance: str | None,
     _STATE.problem = None
     _STATE.fh_problem = None
     _STATE.copy_problem = None
+    _STATE.home_problem = None
+    _STATE.home = home
+    _STATE.home_dir = home_dir
+    _STATE.home_salt = None
+    _STATE.home_since = None
     _STATE.last_said = {}
     _EXTRA_OWN.clear()
 
