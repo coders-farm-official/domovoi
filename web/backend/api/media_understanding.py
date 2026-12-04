@@ -230,7 +230,9 @@ async def add_excluded(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         await s.execute(text(
             "INSERT INTO media_excluded (library_id, prefix) VALUES (:l, :p) ON CONFLICT DO NOTHING"),
             {"l": lib, "p": prefix})
-        deleted = await catalog.delete_under(s, lib, prefix)
+        # The files are still there: their albums and hearts are kept aside
+        # and come back when the folder is included again (1.6.0).
+        deleted = await catalog.delete_under(s, lib, prefix, park=True)
         await _notify(s, "excluded")
     return {"library_id": lib, "prefix": prefix, "deleted": deleted}
 

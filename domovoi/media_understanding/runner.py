@@ -33,6 +33,16 @@ work. One step at a time across the house.
 * **Failures**: 3 attempts per item, then ``failed`` with a help-desk code,
   skipped until the file changes (the walker re-queues a changed file).
 
+**Off, everything that needs no AI still runs** (1.6.0, owner answer
+2026-12-03, PHOTOS-ORGANIZE Q1): with "Understand photos and videos" off,
+the analysers marked ``basic`` (the fingerprint, which keeps a moved
+file's albums and hearts; the photo's date and, while "Use photo
+locations" is on, its EXIF position) and the places housekeeping (the
+offline town list, naming positions) still run, in the same windows and
+through the same read-rate bucket, so Photos' Timeline, Favorites, Albums,
+Places and Memories work. No model is asked; captions, tags, text, faces
+and More like this wait for the switch (:meth:`Runner.basic_step`).
+
 **Resume.** Each analyser's stage row keeps its saved progress and time
 spent; an item left ``running`` by a restart is taken first and each
 analyser carries on from its saved progress.
@@ -132,6 +142,8 @@ class Analyser(Protocol):
       then transcripts, then captions).
     * ``deepens``: True when a ``deep`` frame pass should run it again
       after the ``quick`` one (the video frame analyser).
+    * ``basic`` (optional, default False): also runs while understanding
+      is off (no model; only a rate-limited read of the file).
     * ``wanted(item, sw)``: whether to run on this item under the
       household's switches (faces only when ``sw["faces"]``).
     * ``run(item, ctx)``: the work; save each result as it is done, and
@@ -176,6 +188,12 @@ def analysers() -> list[Analyser]:
 _HOUSEKEEPING: dict[str, Callable[["Runner"], Awaitable[None]]] = {}
 
 
+#: Housekeeping that also runs while understanding is off (owner,
+#: 2026-12-03: everything that needs no AI): places (the town list's fetch
+#: on opt-in, naming the positions kept). Never faces.
+BASIC_HOUSEKEEPING = ("places",)
+
+
 def register_housekeeping(name: str, fn: Callable[["Runner"], Awaitable[None]]) -> None:
     _HOUSEKEEPING[name] = fn
 
@@ -208,6 +226,7 @@ class FingerprintAnalyser:
     kinds = frozenset({"image", "video"})
     order = 0
     deepens = False
+    basic = True
 
     def wanted(self, item: Item, sw: dict[str, Any]) -> bool:
         return item.fingerprint is None
@@ -417,6 +436,9 @@ class Runner(VoiceFirst):
         self.current: int | None = None
         #: (vision model, AI on) the analysers' requeue last ran for.
         self._requeue_key: tuple[str, bool] | None = None
+        #: Items the basic pass gave up on in this run (file not there,
+        #: a basic stage that failed): never taken again until a restart.
+        self._basic_skip: set[int] = set()
 
     # ── collaborators ───────────────────────────────────────────────────
     @property
@@ -612,7 +634,9 @@ class Runner(VoiceFirst):
             self.sw = await switches.read(s)
         if not self.sw["enabled"]:
             await self.set_phase("off")
-            return False
+            if self.sw["paused"]:
+                return False
+            return await self.basic_step()
         if self.sw["paused"]:
             await self.set_phase("paused")
             return False
@@ -647,6 +671,96 @@ class Runner(VoiceFirst):
             # 1:1 duty cycle: rest as long as the item took.
             self.rest_until = self.clock() + (self.clock() - t0)
         return True
+
+    # ── off: the basics only ────────────────────────────────────────────
+    def _basic(self) -> list[Analyser]:
+        return [a for a in analysers() if getattr(a, "basic", False)]
+
+    async def basic_step(self) -> bool:
+        """Understanding off: one item's basic analysers (its fingerprint,
+        a photo's date), in the same windows as the backlog (the night, or
+        the quiet daytime at a 1:1 duty cycle). The item stays ``pending``,
+        so the full pass still runs once the switch is on; it skips what
+        is already done. False when there was nothing to do."""
+        for name in BASIC_HOUSEKEEPING:
+            fn = _HOUSEKEEPING.get(name)
+            if fn is None:
+                continue
+            try:
+                await fn(self)
+            except Exception as e:  # noqa: BLE001 — the item work goes on
+                log.warning("media understanding: %s housekeeping failed: %s", name, type(e).__name__)
+        mode = self.mode()
+        if mode is None:
+            return False
+        item = await self.claim_basic()
+        if item is None:
+            return False
+        t0 = self.clock()
+        await self.run_basic(item)
+        if mode == "day":
+            self.rest_until = self.clock() + (self.clock() - t0)
+        return True
+
+    async def claim_basic(self) -> Item | None:
+        names = {a.name for a in self._basic()}
+        conds = []
+        if "fingerprint" in names:
+            conds.append("m.fingerprint IS NULL")
+        others = sorted(names - {"fingerprint"})
+        if others:
+            conds.append(
+                "(m.kind = 'image' AND EXISTS (SELECT 1 FROM unnest(CAST(:names AS text[])) AS n(a) "
+                "WHERE NOT EXISTS (SELECT 1 FROM media_item_stages st WHERE st.item_id = m.id "
+                "AND st.analyser = n.a AND st.state IN ('done', 'skipped', 'failed'))))")
+        if not conds:
+            return None
+        async with session_scope() as s:
+            row = (await s.execute(text(
+                "SELECT * FROM media_items m WHERE m.state IN ('pending', 'running') "
+                "AND m.missing_since IS NULL AND NOT (m.id = ANY(CAST(:skip AS bigint[]))) "
+                f"AND ({' OR '.join(conds)}) ORDER BY m.mtime DESC, m.id DESC LIMIT 1"),
+                {"skip": sorted(self._basic_skip), "names": others})).mappings().first()
+        return await self._with_path(Item.from_row(row)) if row is not None else None
+
+    async def run_basic(self, item: Item) -> None:
+        if item.path is None or not item.path.is_file():
+            self._basic_skip.add(item.id)
+            return
+        stages = await self._stages(item.id)
+        try:
+            for a in self._basic():
+                if item.kind not in a.kinds or not a.wanted(item, self.sw):
+                    continue
+                row = stages.get(a.name)
+                if row is not None and row["state"] in ("done", "skipped", "failed"):
+                    continue
+                ctx = StepContext(self, item, a.name, pass_kind=None,
+                                  progress=dict(row["progress"] or {}) if row else {},
+                                  spent_s=0.0, time_budget_s=None)
+                await self._stage_start(item, a.name, None)
+                try:
+                    await a.run(item, ctx)
+                    await self._stage_end(item, a.name, "done", ctx)
+                except Skip as e:
+                    await self._stage_end(item, a.name, "skipped", ctx, code=e.code)
+                except (Paused, asyncio.CancelledError):
+                    with contextlib.suppress(Exception):
+                        await ctx.save()
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    log.warning("media understanding: %s on item %d failed: %s", a.name, item.id,
+                                type(e).__name__)
+                    await self._stage_fail(item, a.name, ctx)
+                    self._basic_skip.add(item.id)
+                    break
+                finally:
+                    shutil.rmtree(ctx.work_dir, ignore_errors=True)
+        finally:
+            async with session_scope() as s:
+                await s.execute(text("UPDATE media_items SET stage = NULL WHERE id = :i AND state <> 'running'"),
+                                {"i": item.id})
+            await self.notify()
 
     async def requeue_if_changed(self) -> int:
         """At start and after the vision model or the AI switch changed,
