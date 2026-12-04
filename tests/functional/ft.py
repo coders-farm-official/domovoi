@@ -191,7 +191,10 @@ REQUESTED_WITH_VALUE = "ft.py"
 SEED_ROOM = "ft-kitchen"
 SEED_ROOM_CTRL = MPD_CTRL_BASE + 39
 SEED_ROOM_HTTP = MPD_HTTP_BASE + 39
-SEED_MODEL = "resemblyzer-v1"
+# The speaker encoder the product runs (domovoi/clients/speaker_encoder.py
+# MODEL_TAG / EMBEDDING_DIM): profiles under any other tag are invisible.
+SEED_MODEL = "eres2net-vox-v1"
+SEED_EMBED_DIM = 192
 SEED_SESSION_A = "a0000000-0000-4000-8000-0000000000a1"
 SEED_SESSION_B = "a0000000-0000-4000-8000-0000000000a2"
 SEED_TAG = "seeded by ft.py seed"
@@ -555,6 +558,9 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         # product ships this allowlist EMPTY; a throwaway run names its own
         # feed server and nothing else. Never set this on a real install.
         "OUTBOUND_ALLOW_HOSTS": f"127.0.0.1:{FEED_PORT}",
+        # Whole-house backup runs pg_dump inside the Postgres container
+        # (domovoi/house_backup/pg.py); name this run's throwaway one.
+        "DOMOVOI_PG_CONTAINER": PG_CONTAINER,
         "MUSIC_DIR": str(home / "Music"),
         "DOCUMENTS_DIR": str(home / "Documents"),
         "PICTURES_DIR": str(home / "Pictures"),
@@ -819,6 +825,9 @@ def cmd_up(args) -> None:
         "WAKE_CLIPS_DIR": str(dom / "wake_clips"),
         # Same one endpoint as the core (see core_env).
         "OUTBOUND_ALLOW_HOSTS": f"127.0.0.1:{FEED_PORT}",
+        # Whole-house backup runs pg_dump inside the Postgres container
+        # (domovoi/house_backup/pg.py); name this run's throwaway one.
+        "DOMOVOI_PG_CONTAINER": PG_CONTAINER,
         # The web builds the spare-device install command, the room-mode QR
         # code and the USB adoption config from this: the throwaway's own
         # core port.
@@ -1032,7 +1041,7 @@ def cmd_sql(args) -> None:
 # MPD container for every mpd_rooms row it finds at boot).
 
 
-def _zero_embedding(dim: int = 256) -> bytes:
+def _zero_embedding(dim: int = SEED_EMBED_DIM) -> bytes:
     """A serialized float32 vector the identifier can load; all zeros so it
     never matches a real speaker. Only the row's existence matters here."""
     return struct.pack(f"<{dim}f", *([0.0] * dim))
