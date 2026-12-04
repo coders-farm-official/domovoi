@@ -168,7 +168,9 @@ class _Docker:
             if c is None:
                 return 1, "", "Error: No such object: " + name
             mounts = [{"Type": "volume", "Name": c["volume"], "Destination": "/var/lib/mpd"}]
-            return 0, json.dumps(c["labels"]) + "|" + json.dumps(mounts), ""
+            running = "true" if c.get("running", True) else "false"
+            started = c.get("started_at", "2026-01-01T00:00:00.000000000Z")
+            return 0, f"{json.dumps(c['labels'])}|{json.dumps(mounts)}|{running}|{started}", ""
         if args[0] == "ps":
             f = args[args.index("--filter") + 1]
             prefix = f.split("^/?", 1)[1].replace("\\", "")
@@ -185,8 +187,15 @@ class _Docker:
             dst = next(a for a in args if a.endswith(":/to")).split(":")[0]
             self.volumes[dst] = self.volumes[src]
             return 0, "", ""
+        if args[0] == "stop":
+            c = self.containers.get(args[-1])
+            if c is not None and not c.get("restarts"):
+                c["running"] = False
+            return 0, "", ""
         if args[0] == "rm":
             self.containers.pop(args[-1], None)
+        if args[:2] == ("volume", "rm"):
+            self.volumes.pop(args[-1], None)
         return 0, "", ""
 
 
@@ -302,7 +311,7 @@ async def test_a_failed_copy_leaves_no_room_on_an_empty_volume(db_session, monke
         found = await dn.settle_room_players()
         current = f"domovoi-mpd-kitchen-{new_sfx}"
         assert found["held"] == [("kitchen", current)] and current in dn.held_containers()
-        assert any(t == "err" and "held back" in w for t, w in dn.problems())
+        assert any(t == "err" and "waits" in w and "docker rm" not in w for t, w in dn.problems())
         from domovoi import mpd_provisioner
 
         with pytest.raises(RuntimeError, match="held back"):            # no empty player meanwhile
@@ -440,7 +449,9 @@ async def test_a_stray_player_of_another_suffix_never_overwrites_a_rooms_volume(
         await dn.settle_room_players()
         assert docker.volumes[room_vol] == "the room's own data"
         assert not [c for c in docker.calls if c[0] == "run"]
-        assert not docker.containers
+        # Neither guessed nor recorded: the room is held, the stray left as it is.
+        assert "domovoi-mpd-kitchen-0badc0de" in docker.containers
+        assert (await _row())[1] is None and "kitchen" in dn._STATE.room_holds
     finally:
         await _cleanup()
 
@@ -548,3 +559,139 @@ async def test_end_of_input_at_the_prompt_refuses_with_2(db_session, monkeypatch
                                    out=lines.append)
     assert rc == 2 and "no terminal" in lines[-1]
     assert dn.suffix() == before
+
+
+# ─── the review's fixes: normal houses untouched, the hold first ────────
+
+@requires_db
+async def test_a_normal_room_is_never_held_by_a_docker_hiccup(db_session, monkeypatch, tmp_path,
+                                                              warmed) -> None:
+    """The owner's house: bare players, never a new identity. A Docker error
+    while looking holds nothing and says nothing; the warm goes on."""
+    f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
+    f.parent.mkdir(parents=True)
+    try:
+        await dn.load(file=f)
+        await _room("domovoi-mpd-kitchen")                       # a bare, upgraded room
+
+        async def names_down(filters):
+            raise dn.DockerUnavailable("Cannot connect to the Docker daemon")
+
+        found = await dn.settle_room_players(list_names=names_down)
+        assert found["held"] == [] and not dn.held_containers() and dn.problems() == []
+        # Another house's player of a same-named room that can't be inspected:
+        # still nothing held, nothing said.
+        docker = _Docker({"domovoi-mpd-kitchen-9f8e7d6c": {"labels": _labels("9f8e7d6c"), "volume": "x"}},
+                         inspect_fails={"domovoi-mpd-kitchen-9f8e7d6c"})
+        monkeypatch.setattr(dn, "_docker", docker)
+        found = await dn.settle_room_players()
+        assert found["held"] == [] and not dn.held_containers() and dn.problems() == []
+        # And the room's own current player was never looked at.
+        assert not [c for c in docker.calls if c[0] == "inspect" and c[-1] == "domovoi-mpd-kitchen"]
+    finally:
+        await _cleanup()
+
+
+@requires_db
+async def test_an_ensure_room_during_the_copy_is_refused(db_session, monkeypatch, tmp_path) -> None:
+    """The room is held BEFORE anything is stopped or copied."""
+    from domovoi import mpd_provisioner as mp
+
+    f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
+    f.parent.mkdir(parents=True)
+    try:
+        old_sfx = await dn.load(file=f)
+        stamp, home_dir = dn._STATE.home, dn._STATE.home_dir
+        await _room(f"domovoi-mpd-kitchen-{old_sfx}")
+        new_sfx = await dn.reidentify(file=f, former=old_sfx)
+        current = f"domovoi-mpd-kitchen-{new_sfx}"
+        docker = _Docker({f"domovoi-mpd-kitchen-{old_sfx}": {
+            "labels": _labels(old_sfx, stamp, home_dir), "volume": "vol-old"}})
+        monkeypatch.setattr(dn, "_docker", docker)
+        during: list[str] = []
+
+        async def slow_copy(src, target, *, house):
+            try:
+                await mp._create_container(name=current, image="i", control_port=6900, http_port=8300,
+                                           music_dir=str(tmp_path), volume_name=target)
+            except RuntimeError as e:
+                during.append(str(e))
+            docker.volumes[target] = docker.volumes[src]
+
+        await dn.settle_room_players(copy=slow_copy)
+        assert during and "held back" in during[0]
+        assert not dn.held_containers() and (await _row())[1] == f"domovoi-mpd-kitchen-data-{new_sfx}"
+    finally:
+        await _cleanup()
+
+
+@requires_db
+async def test_a_partial_target_without_the_former_suffix_is_held_not_recorded(db_session, monkeypatch,
+                                                                                tmp_path) -> None:
+    f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
+    f.parent.mkdir(parents=True)
+    try:
+        sfx = await dn.load(file=f)
+        stamp, home_dir = dn._STATE.home, dn._STATE.home_dir
+        await _room(f"domovoi-mpd-kitchen-{sfx}")
+        room_vol = f"domovoi-mpd-kitchen-data-{sfx}"
+        docker = _Docker({"domovoi-mpd-kitchen-0badc0de": {
+            "labels": {dn.HOME_LABEL: stamp, dn.HOME_DIR_LABEL: home_dir},   # no house label at all
+            "volume": "stray"}}, volumes={room_vol: "half a copy"})
+        monkeypatch.setattr(dn, "_docker", docker)
+        found = await dn.settle_room_players()
+        assert found["held"] == [("kitchen", f"domovoi-mpd-kitchen-{sfx}")]
+        assert (await _row())[1] is None and "domovoi-mpd-kitchen-0badc0de" in docker.containers
+        line = dn._STATE.room_holds["kitchen"]
+        assert "docker run --rm" in line and "docker rm" not in line
+    finally:
+        await _cleanup()
+
+
+@requires_db
+async def test_an_older_player_started_again_during_the_copy_discards_it(db_session, monkeypatch,
+                                                                         tmp_path) -> None:
+    f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
+    f.parent.mkdir(parents=True)
+    try:
+        old_sfx = await dn.load(file=f)
+        stamp, home_dir = dn._STATE.home, dn._STATE.home_dir
+        await _room(f"domovoi-mpd-kitchen-{old_sfx}")
+        new_sfx = await dn.reidentify(file=f, former=old_sfx)
+        old = f"domovoi-mpd-kitchen-{old_sfx}"
+        docker = _Docker({old: {"labels": _labels(old_sfx, stamp, home_dir), "volume": "vol-old"}})
+        monkeypatch.setattr(dn, "_docker", docker)
+
+        async def copy_while_restarted(src, target, *, house):
+            docker.volumes[target] = docker.volumes[src]
+            docker.containers[old]["running"] = True                 # the other copy's core
+            docker.containers[old]["started_at"] = "2099-01-01T00:00:00Z"
+
+        found = await dn.settle_room_players(copy=copy_while_restarted)
+        target = f"domovoi-mpd-kitchen-data-{new_sfx}"
+        assert found["held"] and target not in docker.volumes        # discarded
+        assert (await _row())[1] is None and old in docker.containers
+        # The next pass doesn't fight it: it runs, started after the split.
+        stops = len([c for c in docker.calls if c[0] == "stop"])
+        await dn.settle_room_players(copy=copy_while_restarted)
+        assert len([c for c in docker.calls if c[0] == "stop"]) == stops
+        assert "other copy of this house is using it" in dn._STATE.room_holds["kitchen"]
+    finally:
+        await _cleanup()
+
+
+async def test_a_copy_that_times_out_is_removed_before_any_retry(monkeypatch) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    async def docker(*args, timeout=20.0):
+        calls.append(args)
+        if args[0] == "run":
+            raise dn.DockerUnavailable("docker run took longer than 600 s")
+        return 0, "", ""
+
+    monkeypatch.setattr(dn, "_docker", docker)
+    with pytest.raises(dn.DockerUnavailable):
+        await dn.copy_volume("old", "new", house=SFX_A, image="img")
+    run = next(c for c in calls if c[0] == "run")
+    name = run[run.index("--name") + 1]
+    assert ("rm", "-f", "--", name) in calls and calls.index(("rm", "-f", "--", name)) > calls.index(run)
