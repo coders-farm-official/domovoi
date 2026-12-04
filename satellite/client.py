@@ -3662,7 +3662,18 @@ class Satellite(pc_engine.SpareDeviceEngine):
     _ring_music_gone_since: float | None = None
 
     def _ring_watch_step(self, now: float) -> None:
-        """One look: the resting ring matched to the player (see above)."""
+        """One look: the resting ring matched to the player (see above).
+
+        Not while no session is open (`send_q` is None): the no-server
+        colour is drawn onto the ring once and must stay through the outage
+        (an "idle" written now would cover it, and on an XVF3800 idle is
+        OFF); the reconnect's `_repaint_ring` matches the ring again. Not
+        while the room's playout is speaking either (an announcement, a
+        timer, another device's reply over the music): `music_playing`
+        can't tell music under speech, and the look would flap off and on."""
+        if getattr(self, "send_q", None) is None or self._room_speech_playing():
+            self._ring_music_gone_since = None
+            return
         if self._music_holds_ring():
             self._ring_music_gone_since = None
             self._leds.set_state_if("idle", "music")

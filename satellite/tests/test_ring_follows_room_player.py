@@ -17,6 +17,8 @@ RING_WATCH_SEC) matches the RESTING ring to the player. Pinned here:
 * the gap between two passages keeps the music look; the end of the story
   (RING_WATCH_OFF_SEC with nothing playing) goes back to idle;
 * a turn's ring (listening, thinking, speaking, a call) is never touched;
+* with no session open the ring is left alone (the no-server colour stays
+  through an outage), and speech over the music never starts the count;
 * this satellite's own stream counts too; nothing playing stays idle;
 * the watch runs from the room player's start and ends with the satellite.
 """
@@ -61,6 +63,7 @@ class RoomPlayer:
     def __init__(self, music: bool | None = False, open_: bool = False) -> None:
         self.music = music
         self.open = open_
+        self.speaking = False
 
     @property
     def playing(self) -> bool:
@@ -68,6 +71,9 @@ class RoomPlayer:
 
     def music_playing(self) -> bool | None:
         return self.music
+
+    def speech_playing(self) -> bool:
+        return self.speaking
 
 
 def make_sat(ring: str = "idle", *, music: bool | None = False, own_stream: bool = False):
@@ -78,6 +84,7 @@ def make_sat(ring: str = "idle", *, music: bool | None = False, own_stream: bool
     sat._music_run = object() if own_stream else None
     sat._room_player = RoomPlayer(music)
     sat.shutdown_event = threading.Event()
+    sat.send_q = object()          # a session the core accepted is open
     return sat
 
 
@@ -167,3 +174,37 @@ def test_the_watch_starts_with_the_room_player() -> None:
     src = inspect.getsource(client.Satellite)
     start = src.index("self._room_player.start()")
     assert "target=self._watch_resting_ring" in src[start:start + 300]
+
+
+def test_an_outage_never_covers_the_no_server_colour() -> None:
+    """The core goes down while the story plays: the room socket resets and
+    the output closes, but the ring now shows the no-server colour, drawn
+    once, and must keep it until the reconnect repaints."""
+    sat = make_sat("idle", music=True)
+    sat._ring_watch_step(0.0)
+    assert sat._leds.state == "music"
+    sat.send_q = None                             # the session is gone
+    sat._room_player.music = None                 # the timeline was reset
+    for t in (1.0, 5.0, 10.0, 60.0):
+        sat._ring_watch_step(t)
+    assert sat._leds.state == "music" and sat._leds.history == ["music"]
+    sat._ring_music_gone_since = 123.0
+    sat._ring_watch_step(200.0)
+    assert sat._ring_music_gone_since is None
+
+
+def test_speech_over_the_music_keeps_the_look() -> None:
+    """An announcement or another device's reply on the playout over the
+    music: `music_playing` says False while it covers the buffer's end, so
+    the watch waits for it, however long, and starts no count."""
+    sat = make_sat("idle", music=True)
+    sat._ring_watch_step(0.0)
+    sat._room_player.music = False
+    sat._room_player.speaking = True
+    for t in (1.0, 5.0, 30.0):
+        sat._ring_watch_step(t)
+    assert sat._leds.state == "music"
+    sat._room_player.speaking = False
+    sat._room_player.music = True                 # the music under it again
+    sat._ring_watch_step(31.0)
+    assert sat._leds.state == "music" and sat._leds.history == ["music"]
