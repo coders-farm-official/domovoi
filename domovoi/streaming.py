@@ -971,6 +971,23 @@ LATE_BARGE_MUSIC_SEC = 3.0
 _MUSIC_START_SENDING: Any = object()
 
 
+def forget_room_wake_state(app: Any, room_id: str, *, keep_word: bool) -> None:
+    """Drop a room's in-memory wake facts from its devices' hellos
+    (TURN-23): the words they run (`satellite_wake_words`) and how many
+    they can (`satellite_wake_max`) once nobody speaks for the room, and
+    with ``keep_word`` False the room's last known word too
+    (`satellite_wake_word`, kept past a disconnect) — when the room itself
+    is deleted."""
+    state = getattr(app, "state", None)
+    names = ["satellite_wake_words", "satellite_wake_max"]
+    if not keep_word:
+        names.append("satellite_wake_word")
+    for name in names:
+        table = getattr(state, name, None)
+        if isinstance(table, dict):
+            table.pop(room_id, None)
+
+
 def _reply_effects(response: Any) -> list[str]:
     """What a voice turn's reply changes once it has been said, each skipped
     when the turn was interrupted: the `pi_action` the satellite runs after
@@ -2554,6 +2571,14 @@ class StreamSession:
                 # goes too (re-reported via voice_status on connect; until
                 # then the room falls back to the default).
                 self.ws.app.state.satellite_voice.pop(self.room_id, None)
+                # And the words its device said it runs and how many it can
+                # (TURN-23): live device facts, re-reported in the next
+                # hello. Offline, the dashboard reads the room's stored
+                # copy (room_wake_words: slugs, device_max). The room's
+                # last known word (`satellite_wake_word`) stays: the user
+                # manual and wake tuning name it for an offline room; it
+                # goes when the room is deleted (forget_room_wake_state).
+                forget_room_wake_state(self.ws.app, self.room_id, keep_word=True)
             if were_active:
                 log.info("ws %s disconnected; evicted from active_sessions", self.satellite_id)
                 # Drop the cached WiFi reading too — a Pi that's been gone

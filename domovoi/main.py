@@ -7534,6 +7534,10 @@ async def admin_delete_room(room_id: str) -> dict[str, Any]:
     if result == "has_satellites":
         raise HTTPException(
             status_code=409, detail="the room still has satellites — move them first")
+    # Its last known wake word and device facts go with it (TURN-23).
+    from domovoi.streaming import forget_room_wake_state
+
+    forget_room_wake_state(app, room_id, keep_word=False)
     return {"room_id": room_id, "deleted": True}
 
 
@@ -7589,6 +7593,11 @@ async def admin_merge_rooms(room_id: str, body: _MergeRoomsBody) -> dict[str, An
                 "UPDATE satellites SET output_latency_us = NULL, calibrated_at = NULL "
                 "WHERE satellite_id = :s"), {"s": sid})
     await _after_moves([(sid, room_id) for sid in moved])
+    # The merged rooms are gone: so are their wake facts (TURN-23).
+    from domovoi.streaming import forget_room_wake_state
+
+    for r in others:
+        forget_room_wake_state(app, r, keep_word=False)
     log.info("rooms: merged %s into %s (moved %s)", others, room_id, moved)
     return {"room_id": room_id, "merged": others, "moved_satellites": moved,
             "learned_samples_dropped": dropped}
