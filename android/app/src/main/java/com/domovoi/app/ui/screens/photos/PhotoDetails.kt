@@ -95,6 +95,12 @@ internal fun PhotoDetailsPane(
     onPerson: (Long) -> Unit,
     onGroup: (Long) -> Unit,
     onDeleted: (PhotoItem) -> Unit,
+    /** An album it is in, opened from the details. */
+    onAlbum: (Long) -> Unit = {},
+    /** More like this, for this photo. */
+    onSimilar: (Long) -> Unit = {},
+    /** A heart or an album changed here: the lists that show them read again. */
+    onChanged: () -> Unit = {},
 ) {
     BackHandler(onBack = onClose)
     val app = LocalApp.current
@@ -209,6 +215,7 @@ internal fun PhotoDetailsPane(
                     framesMore = (framesPage ?: d.frames_page)?.more == true,
                     linesMore = (linesPage ?: d.transcript_page)?.more == true,
                     busy = busy, onMore = ::more, onPlayAt = onPlayAt, onPerson = onPerson, onGroup = onGroup,
+                    onAlbum = onAlbum, onSimilar = onSimilar, onChanged = onChanged,
                 )
             }
             Spacer(Modifier.size(24.dp))
@@ -262,6 +269,9 @@ private fun DetailsBody(
     onPlayAt: ((Double) -> Unit)?,
     onPerson: (Long) -> Unit,
     onGroup: (Long) -> Unit,
+    onAlbum: (Long) -> Unit,
+    onSimilar: (Long) -> Unit,
+    onChanged: () -> Unit,
 ) {
     val u = d.understanding
     val a = d.analysis
@@ -285,15 +295,20 @@ private fun DetailsBody(
         a.vision_model?.let { Fact("Vision model", it, mono = true) }
     }
     if (d.missing) Muted("This file wasn’t there at the last look at the folder.")
+    // Photos organizing (1.6.0): the heart, who liked it, its albums, Add to
+    // album and More like this, each only where the server says so.
+    OrganizeSection(d, onAlbum, onSimilar, onChanged)
     when {
         !u.on -> Note("Understanding is off", "Domovoi looks at photos and videos only while it is on.")
         !analysed && (a.state == "failed" || a.state == "skipped") ->
             Note(if (a.state == "failed") "Couldn’t be analysed" else "Skipped", "Domovoi tries again if the file changes.")
         !analysed -> Note("Not analysed yet", "Domovoi looks at photos and videos at night and when the house is quiet.")
     }
-    d.might_show?.let { Body(mightShow(it)) }
-    if (d.tags.isNotEmpty()) Muted(d.tags.joinToString(", "))
-    d.text?.let { Body("Text in it: $it" + if (d.text_cut) " …" else "") }
+    // Off, the server leaves captions, tags and text out: their rows go too.
+    d.might_show?.takeIf { it.isNotBlank() }?.let { Body(mightShow(it)) }
+    val tags = d.tags.filter { it.isNotBlank() }
+    if (tags.isNotEmpty()) Muted(tags.joinToString(", "))
+    d.text?.takeIf { it.isNotBlank() }?.let { Body("Text in it: $it" + if (d.text_cut) " …" else "") }
 
     if (video) d.summary?.let { s ->
         Heading("Summary")
@@ -302,7 +317,8 @@ private fun DetailsBody(
     }
 
     val faces = d.faces
-    if (u.faces_shown && faces != null && (analysed || faces.isNotEmpty())) {
+    // Faces are hidden (not shown empty) while understanding is off.
+    if (u.on && u.faces_shown && faces != null && (analysed || faces.isNotEmpty())) {
         Heading("People")
         if (faces.isEmpty()) Muted("No faces found.")
         faces.forEach { f ->
@@ -350,7 +366,7 @@ private fun DetailsBody(
         if (linesMore) TextButton(onClick = { onMore(false) }, enabled = !busy) { Text("show more of what is said", color = Domovoi.colors.brand) }
     }
 
-    if (d.might_show != null || frames.any { it.might_show != null } || d.summary?.text != null) Muted(MIGHT_BE_WRONG_ONE)
+    if (!d.might_show.isNullOrBlank() || frames.any { !it.might_show.isNullOrBlank() } || d.summary?.text != null) Muted(MIGHT_BE_WRONG_ONE)
 }
 
 /** A moment in a video: a button that plays from there, or plain text with no player. */

@@ -57,8 +57,9 @@ enum class Route(val label: String, val icon: ImageVector) {
     Videos("Videos", Icons.Filled.Movie),
 
     /** The household's photos and videos (1.6.0, the web's #photos and
-     *  #faces): the timeline, albums (the folders in Pictures) and, while
-     *  faces are on and not on a shared screen, the people in them
+     *  #faces): the timeline, favorites, albums (Domovoi's own), folders
+     *  (the folders in Pictures), and, while they are on and not on a
+     *  shared screen, the people in them and places
      *  (ui/screens/photos/). Core, so ungated. */
     Photos("Photos", Icons.Filled.PhotoLibrary),
     Images("Images", Icons.Filled.Image),

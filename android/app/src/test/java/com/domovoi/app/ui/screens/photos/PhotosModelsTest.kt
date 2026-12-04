@@ -83,8 +83,8 @@ class PhotosModelsTest {
         assertEquals("/api/media/items/9/details?frames_from=100", morePath("/api/media/items/9/details", true, 100))
         assertEquals("/api/media/items/details?library_id=l&path=p&segments_from=200",
             morePath("/api/media/items/details?library_id=l&path=p", false, 200))
-        assertTrue(albumPath("Trips/2024", "dev-1").startsWith("/api/files/browse?library_id=core%3Apictures&path=Trips%2F2024"))
-        assertTrue(albumPath("", "dev-1").endsWith("&sort=newest"))
+        assertTrue(folderPath("Trips/2024", "dev-1").startsWith("/api/files/browse?library_id=core%3Apictures&path=Trips%2F2024"))
+        assertTrue(folderPath("", "dev-1").endsWith("&sort=newest"))
     }
 
     @Test fun aThumbnailWaitsForTheWorkersPush() {
@@ -113,7 +113,10 @@ class PhotosModelsTest {
         assertTrue(progressLine(going, admin = false)!!.startsWith("210 of 1,010 looked at so far."))
         val done = going.copy(progress = MuProgress(photos = MuKind(total = 5, done = 5)))
         assertNull(progressLine(done, admin = false))
-        assertEquals("understanding photos and videos is off", notReady(off, admin = false).first)
+        // Off, the photos are still listed by date (the basic pass): only the search by content waits.
+        assertEquals("no photos or videos found yet", notReady(off, admin = false).first)
+        assertTrue(notReady(off, admin = false).second.contains("an admin turns it on in Settings"))
+        assertTrue(notReady(off, admin = true).second.contains("turn it on in Settings"))
         assertEquals("nothing found", emptyGrid(PhotoKind.All, searched = true).first)
         assertEquals("no videos yet", emptyGrid(PhotoKind.Videos, searched = false).first)
     }
@@ -162,23 +165,32 @@ class PhotosModelsTest {
         assertTrue(forgetBody("Sam").endsWith("This can’t be undone."))
     }
 
-    @Test fun peopleIsATabOnlyWithFacesOnAndNeverOnASharedScreen() {
-        assertEquals(listOf("timeline", "albums", "people"), photosTabs(facesOn = true, shared = false))
-        assertEquals(listOf("timeline", "albums"), photosTabs(facesOn = false, shared = false))
-        assertEquals(listOf("timeline", "albums"), photosTabs(facesOn = true, shared = true))
+    @Test fun theTabsAreInTheOwnersOrderAndHideWhatAScreenMayNotShow() {
+        val all = PhotosTab.entries.map { it.label }
+        assertEquals(listOf("timeline", "favorites", "albums", "folders", "people", "places"), all)
+        assertEquals(all, photosTabs(facesOn = true, shared = false, placesOn = true).map { it.label })
+        assertEquals(listOf("timeline", "favorites", "albums", "folders"),
+            photosTabs(facesOn = false, shared = false, placesOn = false).map { it.label })
+        // A shared screen: no favorites, people or places, whatever is on.
+        assertEquals(listOf("timeline", "albums", "folders"),
+            photosTabs(facesOn = true, shared = true, placesOn = true).map { it.label })
+        // Faces need understanding on, and never show on a shared screen.
+        assertTrue(facesShown(facesEnabled = true, understandingOn = true, shared = false))
+        assertFalse(facesShown(facesEnabled = true, understandingOn = false, shared = false))
+        assertFalse(facesShown(facesEnabled = true, understandingOn = true, shared = true))
     }
 
-    @Test fun anAlbumIsAFolderInPictures() {
-        assertEquals("Pictures", albumTitle(""))
-        assertEquals("2024", albumTitle("Trips/2024"))
-        assertNull(albumUp(""))
-        assertEquals("", albumUp("Trips"))
-        assertEquals("Trips", albumUp("Trips/2024"))
-        assertTrue(AlbumEntry(name = "x", is_dir = true).inAlbum())
-        assertTrue(AlbumEntry(name = "x.jpg", kind = "image").inAlbum())
-        assertTrue(AlbumEntry(name = "x.mp4", kind = "video").inAlbum())
-        assertFalse(AlbumEntry(name = "x.pdf", kind = "pdf").inAlbum())
-        val item = AlbumEntry(name = "a.jpg", rel = "Trips/a.jpg", kind = "image").toItem(PICTURES_LIBRARY)
+    @Test fun aFolderIsAFolderInPictures() {
+        assertEquals("Pictures", folderTitle(""))
+        assertEquals("2024", folderTitle("Trips/2024"))
+        assertNull(folderUp(""))
+        assertEquals("", folderUp("Trips"))
+        assertEquals("Trips", folderUp("Trips/2024"))
+        assertTrue(FolderEntry(name = "x", is_dir = true).inFolder())
+        assertTrue(FolderEntry(name = "x.jpg", kind = "image").inFolder())
+        assertTrue(FolderEntry(name = "x.mp4", kind = "video").inFolder())
+        assertFalse(FolderEntry(name = "x.pdf", kind = "pdf").inFolder())
+        val item = FolderEntry(name = "a.jpg", rel = "Trips/a.jpg", kind = "image").toItem(PICTURES_LIBRARY)
         assertNull(item.id)
         assertEquals("/api/media/items/details?library_id=core%3Apictures&path=Trips%2Fa.jpg", detailsPath(item))
     }

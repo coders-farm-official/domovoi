@@ -19,7 +19,9 @@ import java.util.Locale
  * photos.jsx) on the phone, over the same routes and the same tiers:
  *
  *   GET  /api/media-understanding             switches and progress (household)
- *   GET  /api/media/search?q=&kind=&cursor=   the timeline and the search (household)
+ *   GET  /api/media/search?q=&kind=&cursor=   the search (household)
+ *   /api/photos/...                           the Timeline, Favorites, Albums, Places,
+ *                                             On this day, More like this (PhotoOrganizeModels.kt)
  *   GET  /api/media/items/{id}/details        one file's details (household)
  *   GET  /api/media/items/details?library_id=&path=   the same, by its file
  *   GET  /api/faces/status|people             (household; never a shared screen)
@@ -27,7 +29,7 @@ import java.util.Locale
  *   GET  /api/faces/people/{id}/items         a person's photos and videos
  *   POST /api/faces/groups/{id}/name|hide, /face/{id}/confirm|not-this-person,
  *        /split, /people/{id}/forget
- *   GET  /api/files/browse                    Albums: the folders in Pictures
+ *   GET  /api/files/browse                    Folders: the folders in Pictures
  *   POST /api/files/delete                    deleting (admin: the Files rule)
  *   Thumbnails: /api/images/thumb (photos), /api/videos/poster (videos).
  *
@@ -45,7 +47,7 @@ internal const val PHOTOS_PAGE_SIZE = 40
 /** The search box's longest query (the server's Q_MAX). */
 internal const val PHOTOS_QUERY_MAX = 300
 
-/** The Pictures library: what Albums lists the folders of. */
+/** The Pictures library: what Folders lists the folders of. */
 internal const val PICTURES_LIBRARY = "core:pictures"
 
 /** The dashboard's kinds filter: all, photos, videos. */
@@ -111,7 +113,7 @@ internal data class PersonItem(
 
 /** One file in a Pictures folder (GET /api/files/browse `entries`). */
 @Serializable
-internal data class AlbumEntry(
+internal data class FolderEntry(
     val name: String = "",
     val rel: String = "",
     val is_dir: Boolean = false,
@@ -248,14 +250,24 @@ internal data class MediaDetails(
     val transcript: List<DetailsLine> = emptyList(),
     val transcript_page: DetailsPage? = null,
     val summary: DetailsSummary? = null,
+    // Photos organizing (1.6.0): the caller's own heart, whether this phone
+    // may heart it or add it to an album, who liked it (left out on a shared
+    // screen), the albums it is in that the caller may see, and whether
+    // More like this is on offer.
+    val favorite: Boolean = false,
+    val can_like: Boolean = false,
+    val can_organize: Boolean = false,
+    val liked_by: List<LikedBy>? = null,
+    val albums: List<AlbumRef> = emptyList(),
+    val similar: Boolean = false,
 )
 
 // ─── one tile, whatever list it came from ────────────────────────────────
 
 /**
  * A photo or video as a tile and its details: from a search hit, a
- * person's item, or a file in an album. [id] is its catalogue id, null for
- * an album's file (its details are then found by library and path).
+ * person's item, or a file in a folder. [id] is its catalogue id, null for
+ * a folder's file (its details are then found by library and path).
  */
 internal data class PhotoItem(
     val key: String,
@@ -307,8 +319,8 @@ internal fun PersonItem.toItem(): PhotoItem = PhotoItem(
     atS = moments.firstOrNull(),
 )
 
-/** An album's file: found by its library and path. */
-internal fun AlbumEntry.toItem(libraryId: String): PhotoItem = PhotoItem(
+/** A folder's file: found by its library and path. */
+internal fun FolderEntry.toItem(libraryId: String): PhotoItem = PhotoItem(
     key = "f$libraryId/$rel",
     id = null,
     libraryId = libraryId,
@@ -317,8 +329,8 @@ internal fun AlbumEntry.toItem(libraryId: String): PhotoItem = PhotoItem(
     video = kind == "video",
 )
 
-/** Whether an album lists this entry: a folder (another album), a photo or a video. */
-internal fun AlbumEntry.inAlbum(): Boolean = is_dir || kind == "image" || kind == "video"
+/** Whether Folders lists this entry: a folder, a photo or a video. */
+internal fun FolderEntry.inFolder(): Boolean = is_dir || kind == "image" || kind == "video"
 
 // ─── words ───────────────────────────────────────────────────────────────
 
@@ -381,9 +393,10 @@ internal fun progressLine(mu: MediaUnderstanding?, admin: Boolean): String? {
 /** Why there is nothing to list yet (PhotosNotReady): title and line. */
 internal fun notReady(mu: MediaUnderstanding, admin: Boolean): Pair<String, String> =
     if (!mu.settings.enabled) {
-        "understanding photos and videos is off" to
-            "Domovoi lists your photos and videos here, and finds them by what is in them, once it is on. " +
-            "${if (admin) "Turn it on" else "An admin turns it on"} in Settings. Your pictures are in Files meanwhile."
+        "no photos or videos found yet" to
+            "Domovoi looks through Pictures, Videos and the other media folders every hour and lists them here by date. " +
+            "Understanding photos and videos is off, so it doesn’t search by what is in them; " +
+            "${if (admin) "turn it on" else "an admin turns it on"} in Settings. Files shows the folders as they are."
     } else {
         "no photos or videos found yet" to
             "Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings " +
@@ -469,7 +482,7 @@ internal fun detailsPath(item: PhotoItem): String =
 internal fun morePath(base: String, frames: Boolean, from: Int): String =
     base + (if ('?' in base) "&" else "?") + (if (frames) "frames_from=$from" else "segments_from=$from")
 
-internal fun albumPath(path: String, deviceId: String): String =
+internal fun folderPath(path: String, deviceId: String): String =
     "/api/files/browse?library_id=${enc(PICTURES_LIBRARY)}&path=${enc(path)}&device_id=${enc(deviceId)}&sort=newest"
 
 // ─── the thumbnail worker's "ready" push ─────────────────────────────────
