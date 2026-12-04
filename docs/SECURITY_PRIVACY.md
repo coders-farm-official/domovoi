@@ -2557,7 +2557,7 @@ All of it on hardware you own. Locations, verified against the code:
 | **Postgres: listening history** (V051 `music_listens`, `music_room_listeners`, 2026-11-12) | One row per library song each room, browser and phone played: the song id, the room or device id, when, how long, how it ended, and the person it was for (or the household); and, per room, whose its music is now. Kept 1 year by default, 90 days, or not at all ("Keep listening history"); see [Listening history](#listening-history-whats-kept-for-how-long-who-clears-it). |
 | **Postgres: chat** (`chat_threads`, `chat_messages`, V034–V039; `help_deliveries`, V035) | The home-server chats of the dashboard and the app: each thread's title, whether you or the chat model named it, whether it is archived, and every message (what was typed or, for a chat-mic turn, transcribed; the dictation of a letter taken by voice; the reply; the model; the device it came from; who the voice was recognized as). A reply that looked something up keeps the search words or page address, the sources shown under it and whether the internet was used, and the thread keeps whether "Allow in this chat" is on. A message that carried documents keeps a one-line summary of each (name, kind, pages, word count, notes); a reply answered from documents keeps the passages the model was given, with their text; a reply about a letter photo keeps the text read from the photo beside it. A long summary's per-part notes (`chat_doc_jobs`, V038) are kept only until the summary is finished, or while a stopped one waits to carry on. Drafts (`chat_drafts`, `chat_draft_versions`, V039) keep every version of a letter or other document the chat wrote: the text, the instruction that produced it, whether the model or a person wrote it, the model, the files saved from it, and the device (and person, when known) that made it. A voice photo search sent to a phone ("Do you want them on your phone?") leaves a `help_deliveries` row: the person, the chat and its title, no text (voice help wrote these too before 1.5.0; it no longer sends anything). **Kept until the thread is deleted** (any paired device can delete one): there is no age limit, and "Keep voice history" does not touch chat. Deleting a thread removes its messages, document jobs, drafts and delivery rows; copies in the pre-update database dumps and in a rolled-back database (the rows above) stay until those are replaced. |
 | **`~/.domovoi/chat_uploads/` on the server** | Pictures sent into a home-server chat, letter photos included (the upload and the smaller copy the vision model was sent; up to 20 MB each and 4 a message) and, under `documents/`, the documents attached to a chat or copied in by "Ask about this document" (PDF, Word, OpenDocument, Excel, CSV, text or markdown; up to 100 MB each and 4 a message): the original as `<token><ext>` and the text read from it as `<token>-parts.json`, under random names. They go with the thread they belong to; a document picked in the composer and never sent is cleared out after an hour. Readable by a paired device only. See [Documents in chat](#documents-in-chat). |
-| **Postgres: photos and videos** (V078 `media_items`, `media_frames`, `media_segments`, `media_summaries`, `media_faces`, `face_groups`, `face_denylist`, 1.5.0) | What Domovoi works out about the photos and videos in Pictures and Videos, once an admin turns it on: per file its path, size, a fingerprint, the date taken, a caption, tags, text found, a video's transcript with times and summary; with faces on, each face's box and 128-number embedding and the groups and names; with places on, a photo's GPS position and town. `face_denylist` holds anonymous patterns of people who asked to be forgotten and is kept when faces are turned off. See [Photos and videos](#photos-and-videos-understanding-the-library). |
+| **Postgres: photos and videos** (V078 `media_items`, `media_frames`, `media_segments`, `media_summaries`, `media_faces`, `face_groups`, `face_denylist`, 1.5.0) | What Domovoi works out about the photos and videos in Pictures and Videos, once an admin turns it on: per file its path, size, a fingerprint, the date taken, a caption, tags, text found, a video's transcript with times and summary; with faces on, each face's box and 128-number embedding and the groups and names; with places on, a photo's GPS position and town. Since 1.6.0 (V105) also the albums (`photo_albums`, `photo_album_items`; household or one person's), each person's favorites (`photo_favorites`) and the memberships of files in excluded folders (`photo_parked`, by path), see [Photos organizing](#photos-organizing-albums-favorites-places-memories). `face_denylist` holds anonymous patterns of people who asked to be forgotten and is kept when faces are turned off. See [Photos and videos](#photos-and-videos-understanding-the-library). |
 | **Postgres: the guest Wi-Fi card** (V096 `guest_wifi`, `guest_wifi_screens`, 1.6.0) and **`~/.domovoi/secret-box.key`** | The guest network's name, security and whether it is hidden; its password sealed with AES-256-GCM under the key in `secret-box.key` (0600), never as text. The screens an admin chose to show it on: a label, when it was chosen and last read the card, and the sha256 of that browser's key. Kept until an admin removes it. See [The guest Wi-Fi card](#the-guest-wi-fi-card-160). |
 | **Postgres: recipes** (V100 `recipes`, 1.6.0) | The household's recipes: name, ingredients, steps, times, how much it makes, notes, and for one added from a link the link, the site's name, the author it names and its picture (at most 1 MB). Kept until someone in the household deletes it. Which recipe a room is cooking, and its step, is kept in the core's memory only and goes after "stop cooking", six idle hours or a restart. See [Recipes and cooking](#recipes-and-cooking-160). |
 | **`domovoi/.env` in the repo checkout** | Settings changed from the dashboard's Settings page, persisted as plain text — **including secrets** (e.g. `ACOUSTID_API_KEY`, which the dashboard writes and never reads back: Settings → Advanced shows an admin only whether one is set). Protect it like `~/.domovoi/plugins/`. No value written there may hold a newline or another control character (the configuration page refuses it, and the writer refuses it for every key): the core reads a quoted newline as part of the value, but a line-based reader would see a second setting, which a value could smuggle past the core. The update unit (root) reads it through the checkout's own reader, as the core does. |
@@ -3484,8 +3484,68 @@ Faces and places have their own sections below.
   keeps every row (security review 2026-11-23, M10; V080). A file whose
   only change is its modified time, with the same fingerprint, keeps its
   results; a file moved to another library is matched by fingerprint and
-  keeps them too. Excluding a folder deletes its results. Turning faces
+  keeps them too. Excluding a folder deletes its results (its album memberships and hearts are kept aside and come back when it is included again: [Photos organizing](#photos-organizing-albums-favorites-places-memories)). Turning faces
   or places off deletes theirs (below).
+
+## Photos organizing: albums, favorites, places, memories
+
+Photos organizing (1.6.0; `web/backend/api/photos_organize.py`,
+`domovoi/media_understanding/organize.py`) adds a Timeline, Favorites,
+Albums, Places, "On this day" and "More like this" to Media → Photos.
+
+* **Albums live only in the database** (`photo_albums`,
+  `photo_album_items`, V105): the files are never moved, copied or
+  changed. An album is the whole household's by default, or **"Only me"**
+  (private to the person who made it, from a phone or browser that proved
+  it is theirs with its device key). A private album hides the *album*:
+  its name, cover and which photos are in it. The photos themselves stay
+  in Pictures, which the household already sees.
+* **Private means private, the admin included.** Anyone but the owner (any
+  other person, an unlinked browser, a shared screen, a device that only
+  *says* it is the owner's, and the admin) gets `404` for it, the same
+  answer as an album that doesn't exist, and its membership shows up in no
+  other answer: album lists and counts, a photo's albums and details, More
+  like this, "On this day" (on Photos or Home), search. This is stricter
+  than private chats on purpose: faces and places give an admin management
+  powers, not reading powers over one person's things. Deleting a person
+  deletes their private albums (never files) and keeps the household
+  albums they made.
+* **Favorites are each person's own** (`photo_favorites`, person and
+  photo). Only a phone or browser that is someone's can heart; the
+  household sees who liked a photo and can browse "Liked by …"; guests and
+  shared screens never see who liked what.
+* **Guests get no photos** (`401` on every route). **Shared screens** get
+  the Timeline, "On this day" and household albums only: no Favorites, no
+  Places, no place in any answer, and More like this without people or
+  places.
+* **Places** follow "Use photo locations" (off by default): towns and "at
+  home" (within 10 km of the Home location, worked out inside the query),
+  never a coordinate; `409` while locations are off. No map view: a map
+  would need map tiles, and none are fetched.
+* **"On this day"** uses a photo's own EXIF date (never the file's time),
+  names the year, a household album and (places on, not a shared screen)
+  the town; never a person. Its Home card is off until an admin turns it
+  on, and is never shown to a guest or on a shared screen.
+* **More like this** runs only while "Understand photos and videos" and the
+  house's AI features are on (the button is hidden otherwise, the route
+  answers `409`). Its signals are the photo's tags and words, the albums
+  the caller may see, people (faces on, not a shared screen), the town
+  (places on, not a shared screen) and the date. Paging sends the ids
+  already shown; a forged list can only hide photos from its own sender.
+* **With "Understand photos and videos" off** (owner, 2026-12-03),
+  everything that needs no AI still runs: the hourly file walk (by
+  `stat()`), the fingerprint (to keep a moved file's albums), the photo's
+  own date and, with locations on, its EXIF position and town, at the
+  same capped read rate. Descriptions, tags, text, faces and More like this
+  wait for the switch.
+* **Removing a file removes it from albums and Favorites**: a delete
+  through Files, or a file gone past the walker's grace. **Excluding a
+  folder** is not a delete: its files' memberships and hearts are kept
+  aside by path (`photo_parked`) and come back when the folder is included
+  again; a file deleted through Files while its folder was excluded drops
+  them for good.
+* **Photos search** (`/api/media/search`, the phones' Timeline and search)
+  no longer lists a file that vanished but is still in its grace period.
 
 ## Faces and people
 

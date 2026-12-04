@@ -23,6 +23,14 @@ lands.
   against computers that don't exist yet. Friends whose house has it show a
   small "Future-proof" badge. Always on; connections from before both sides
   updated stay as they were.
+* **Photos organizing** (Media → Photos): a Timeline by the date each
+  photo was taken with a month jump, Favorites (each person's own, with
+  "Liked by"), Albums kept only in Domovoi (whole household, or "Only me"),
+  Places by town and "at home" (with photo locations on), "On this day"
+  (and, if an admin turns it on, on Home), and "More like this" (with AI
+  on). With "Understand photos and videos" off, everything that needs no
+  AI still works. Photos search no longer lists files that have
+  disappeared but are still kept in case they come back.
 * **Routines** (Tools → Routines): a name, phrases, schedules (time of day,
   days of the week, days of the month), simple if-conditions and up to 20
   steps the house already does. None ship by default. Admins edit; the
