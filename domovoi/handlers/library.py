@@ -232,11 +232,10 @@ class LibraryHandler(Handler):
             return await self._count(ctx, session)
         if action == "enrich":
             return await self._enrich(ctx, session)
-        return Response(
-            text=f"I don't know how to {action} the library.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ─────────────────────────────────────────────
     async def _find_from_match(self, m, ctx, session):

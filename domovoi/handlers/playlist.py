@@ -139,7 +139,7 @@ class PlaylistHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict[str, Any], ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         action = args.get("action")
         name = (args.get("playlist_name") or "").strip()
         if action == "play":
@@ -154,7 +154,10 @@ class PlaylistHandler(Handler):
             return await self._create_playlist(name, ctx, session)
         if action == "add_current":
             return await self._add_current_to_named(name, ctx, session)
-        return self._reply(ctx, f"I don't know how to {action} a playlist.")
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ─────────────────────────────────────────────
 

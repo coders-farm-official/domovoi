@@ -825,18 +825,22 @@ async def _persist_turn(
 def tool_action_offered(handler: Any, args: Any) -> bool:
     """Whether a tool call's ``action`` is one its schema lists (or one of
     the handler's ``tool_action_aliases``). A tool without an ``action``
-    enum takes anything; a call with no action is left to the handler (it
-    has its own default); so is a plugin's tool, whose handler may take
-    spellings its schema doesn't list."""
+    enum takes anything; so does a plugin's tool, whose handler may take
+    spellings its schema doesn't list. A call with no action is left to the
+    handler only when its schema doesn't require one; where it is required,
+    an empty one is declined like an unknown one (LLM-01: "explain what a
+    domovoi is" reached the memory tool with action "" and was answered
+    "I don't know how to  a memory.")."""
     if getattr(handler, "plugin_slug", None) is not None:
         return True
-    props = ((getattr(handler, "tool_schema", None) or {}).get("parameters") or {}).get("properties") or {}
+    params = (getattr(handler, "tool_schema", None) or {}).get("parameters") or {}
+    props = params.get("properties") or {}
     enum = (props.get("action") or {}).get("enum")
     if not isinstance(enum, list) or not enum:
         return True
     action = (args or {}).get("action") if isinstance(args, dict) else None
-    if action is None or action == "":
-        return True
+    if action is None or not str(action).strip():
+        return "action" not in (params.get("required") or [])
     allowed = {str(a).lower() for a in enum} | {str(a).lower() for a in getattr(handler, "tool_action_aliases", ())}
     return str(action).strip().lower() in allowed
 
