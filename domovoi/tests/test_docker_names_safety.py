@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -658,3 +659,33 @@ def test_uninstall_on_a_one_house_docker_removes_an_older_plugins_objects(tmp_pa
                  "volume rm domovoi-jellyfin-config", f"volume rm domovoi-mpd-office-data-{SFX_A}"):
         assert f"docker {gone}" in calls, gone
     assert "someone-else" not in calls.replace("ps -a", "")
+
+
+def test_a_symlinked_home_whose_docker_reports_the_real_path_is_ours(tmp_path) -> None:
+    """The house's folder is reached through a symlink (a moved home linked
+    back); Docker reports the resolved path. Still ours: adopted, never a
+    copy."""
+    real_home = tmp_path / "disk2" / "alex"
+    (real_home / ".domovoi" / "friend-houses" / "tor" / "data").mkdir(parents=True)
+    link = tmp_path / "home-alex"
+    try:
+        os.symlink(real_home, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("can't make a symlink here")
+    folder = link / ".domovoi" / "friend-houses"                 # what the core sees
+    reported = str(real_home / ".domovoi" / "friend-houses" / "tor" / "data")   # what Docker says
+    assert dn.under(reported, folder)
+    assert dn.classify(reported, folder) == "ours"
+    # And the other way round: Docker reports the link, the core the real path.
+    assert dn.under(str(folder / "tor" / "data"), real_home / ".domovoi" / "friend-houses")
+
+
+def test_resolved_paths_are_compared_where_symlinks_cant_be_made(monkeypatch) -> None:
+    """The same check without a real symlink (Windows): the house's folder
+    resolves to where Docker says it is."""
+    links = {"/home/alex/.domovoi/friend-houses": "/disk2/alex/.domovoi/friend-houses"}
+    monkeypatch.setattr(dn, "_real", lambda path: links.get(str(path).replace("\\", "/")))
+    folder = "/home/alex/.domovoi/friend-houses"
+    reported = "/disk2/alex/.domovoi/friend-houses/tor/data"
+    assert dn.under(reported, folder) and dn.classify(reported, folder) == "ours"
+    assert dn.classify("/home/sam/.domovoi/friend-houses/tor/data", folder) == "other"

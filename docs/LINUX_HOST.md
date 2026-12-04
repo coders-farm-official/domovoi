@@ -3102,6 +3102,14 @@ Either way your media folders, Docker, Ollama and its models, other
 packages and the service account itself stay; the script's last lines say
 how to remove those by hand.
 
+**Two houses on one machine (1.6.0).** Since 1.6.0 each house's containers
+and volumes carry its own label (`org.domovoi.house`), and the script
+removes only its own house's, never another house's labelled ones. Two
+houses from before 1.6.0 on one machine carry no labels, so it can't tell
+them apart: it removes both houses' unlabelled `domovoi-*` containers and
+volumes, as it always did. Upgrade both to 1.6.0 first, or uninstall
+carefully (`--dry-run` lists what it would remove).
+
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &
 updates → **Download house identity backup** (an admin, with the password

@@ -487,11 +487,38 @@ def opaque(path: str | Path) -> bool:
     return not host_path(raw) or raw.startswith(_OPAQUE_PREFIXES)
 
 
+def _real(path: str | Path) -> str | None:
+    """``path`` with its links resolved, when it is a local path that exists
+    (None otherwise)."""
+    try:
+        raw = str(path or "")
+        if raw and os.path.exists(raw):
+            return os.path.realpath(raw)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _under_plain(p: str, f: str) -> bool:
+    return bool(p and f) and (p == f or p.startswith(f.rstrip("/") + "/"))
+
+
 def under(path: str, folder: str | Path) -> bool:
+    """``path`` (a bind source as Docker reports it) is ``folder`` or inside
+    it. Both are also compared with their links resolved: a home that is a
+    symlink, or was moved and linked back, whose Docker reports the resolved
+    path still reads as this house's folder."""
     if opaque(path):
         return False
-    p, f = host_path(path), host_path(folder)
-    return bool(p and f) and (p == f or p.startswith(f.rstrip("/") + "/"))
+    paths = {host_path(path)}
+    real_path = _real(path)
+    if real_path:
+        paths.add(host_path(real_path))
+    folders = {host_path(folder)}
+    real_folder = _real(folder)
+    if real_folder:
+        folders.add(host_path(real_folder))
+    return any(_under_plain(p, f) for p in paths for f in folders)
 
 
 Mounts = list[tuple[str, str]]

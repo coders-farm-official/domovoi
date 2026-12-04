@@ -139,7 +139,10 @@ helper (SearXNG) through compose, and point it at a database other than the
 compose one on 6432, so its container guard doesn't claim the house's
 compose containers either. Ports are not shared out: give the second core
 its own (`DOMOVOI_*_PORT`, the music players' port bases) where the house's
-are taken.
+are taken. Two houses from before 1.6.0 on one Docker carry no labels: the
+Linux `uninstall.sh` can't tell them apart and removes both houses'
+unlabelled `domovoi-*` objects, as it always did (upgrade both first;
+docs/LINUX_HOST.md).
 
 ---
 
