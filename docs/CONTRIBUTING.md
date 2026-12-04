@@ -121,6 +121,26 @@ domovoi plugin pack <path>               # validate + build the installable zip
 python -m web.scripts.dump_openapi       # regenerate web/openapi.json after endpoint changes
 ```
 
+### A second core on the same machine
+
+A dev or test core can run beside an installed house on one Docker (the
+Windows installer's distro next to your checkout, say). Each house has its
+own Docker identity (`domovoi/docker_names.py`): the containers, volumes,
+compose projects and networks it makes carry its own suffix and the label
+`org.domovoi.house=<suffix>`, and its container guard, plugin uninstalls and
+purges never touch the other house's. Give the second core its own database
+(the identity lives there) and its own `~/.domovoi` (a copy of the identity
+lives there too).
+
+The compose stack (the database, the search helper) is the installed
+house's and stays under its bare names. Start the second core with
+`DOMOVOI_MANAGE_SEARXNG=0` so it never starts or stops the house's search
+helper (SearXNG) through compose, and point it at a database other than the
+compose one on 6432, so its container guard doesn't claim the house's
+compose containers either. Ports are not shared out: give the second core
+its own (`DOMOVOI_*_PORT`, the music players' port bases) where the house's
+are taken.
+
 ---
 
 ## Running the tests
