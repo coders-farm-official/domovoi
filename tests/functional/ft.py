@@ -656,6 +656,11 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         "SATELLITE_ADOPTION_ADVERTISE_URL": advertised_core_url(),
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Untold, the core believes it serves on the live house's core port:
+        # the player relay URLs it hands a room's MPD container and the chat
+        # tool callback follow these. Name THIS throwaway core instead.
+        "CORE_PORT": str(CORE_PORT),
+        "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
         # The fixture feed server is on loopback, which the product's
         # outbound-URL gate refuses by design (domovoi/net_safety.py). The
         # product ships this allowlist EMPTY; a throwaway run names its own
