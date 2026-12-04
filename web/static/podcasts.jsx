@@ -31,8 +31,11 @@
 const usePodcastsInternet = () => (
   typeof useInternetPolicy === 'function' ? useInternetPolicy() : { off: false }
 );
+// The server's plain reason when it gave one ("That address isn't a
+// podcast feed…"), else ``fallback`` (components.jsx refusalText).
 const podcastsFailText = (e, fallback) => (
-  typeof isInternetOffError === 'function' && isInternetOffError(e) ? INTERNET_OFF_MESSAGE : fallback
+  typeof refusalText === 'function' ? refusalText(e, fallback)
+    : (typeof isInternetOffError === 'function' && isInternetOffError(e) ? INTERNET_OFF_MESSAGE : fallback)
 );
 /* The "poll now" toast: the counts, then any show whose feed couldn't be
    read, by name, with the server's plain-words reason (POST
