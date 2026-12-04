@@ -4748,6 +4748,14 @@ class StreamSession:
             self._spec_history = []
             self._spec_on = False
             self._pause_detector = None
+            if handover is None and ctrl.get("exit_reason") == "no_speech_after_wake":
+                # SAT-23: the satellite heard no speech at all after the
+                # wake word (`[listen] wake_pre_speech_timeout`): a false
+                # wake. No turn, no transcription of the silence (speech
+                # recognition can make words up from it): end it quietly
+                # and bring back the music the wake word stopped.
+                await self._end_false_wake(trigger, audio_bytes=len(pcm))
+                return
             # The Pi flags turns where it played a wake greeting; if so we
             # strip a bled-in greeting (past the AEC) from the transcript
             # before routing, or drop a turn that is nothing but the
@@ -5960,6 +5968,29 @@ class StreamSession:
             "ignored": True,
         })
         await self._resume_music_after_failed_turn(trigger)
+
+    async def _end_false_wake(self, trigger: str | None, *, audio_bytes: int) -> None:
+        """A capture that ended with no speech after its wake word (SAT-23):
+        released like a blank capture (`_clean_transcript`) — no turn, no DB
+        row — and its music restored."""
+        log.info(
+            "false wake in room=%s (trigger=%s): no speech in %.1f s after the "
+            "wake word; ending quietly", self.room_id, trigger, audio_bytes / (16_000 * 2),
+        )
+        if self._wake_fired:
+            log.info("stream %s: the false wake was %r", self.room_id, self._wake_fired)
+        await self._safe_send_text({
+            "type": "response_end",
+            # As for a blank capture: the immediate-release path.
+            "interrupted": True,
+            "expect_followup": False,
+        })
+        await self._resume_music_after_failed_turn(trigger)
+        if self.room_id not in (getattr(self.ws.app.state, "resumable_music", None) or {}):
+            # Music held silent on the room's synced playout for the
+            # capture (no resume entry): it comes back now, as at a turn's
+            # end.
+            room_sound.unduck(self.ws.app, self.room_id)
 
     async def _resume_music_after_failed_turn(self, trigger: str | None) -> None:
         """A turn that ends with no routed reply — dropped (a blank capture,

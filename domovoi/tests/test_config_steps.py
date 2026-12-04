@@ -139,6 +139,7 @@ SLIDER_SKIPS = {
     "dropin_silence_timeout_sec": "0 means 'never end a quiet call', the opposite of its neighbour 5",
     "listen.response_deadline_sec": "0 turns the deadline off, the opposite of its neighbour 5",
     "listen.response_backstop_sec": "0 turns the backstop off, the opposite of its neighbour 5",
+    "listen.wake_pre_speech_timeout": "0 turns the false-wake end off, the opposite of its neighbour 1",
 }
 
 

@@ -203,6 +203,14 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         slider_labels=("waits less", "waits longer"),
     ),
     FieldSpec(
+        "listen.wake_pre_speech_timeout", "Wake word wait", "Listening",
+        "After the wake word, how long to wait for you to start talking. "
+        "If nobody says anything in that time it was a false wake: the room "
+        "stops listening and its music comes back, instead of listening on "
+        "for the whole max command length. Default 5; 0 turns it off.",
+        "float", min=0.0, max=20.0, unit="sec", step=1,
+    ),
+    FieldSpec(
         "listen.early_commit", "Stop listening early on a whole command",
         "Listening",
         "On by default: when what the server has heard so far is a whole "

@@ -331,6 +331,12 @@ max_record_seconds = 30
 # the full max_record_seconds.
 followup_pre_speech_timeout = 8.0
 
+# After the wake word, how long to wait for speech to start. Nothing said in
+# that time is a false wake: the capture ends, the server ends the turn
+# quietly and the music comes back, instead of listening on (music off) for
+# the full max_record_seconds. 0 turns it off. 0-20.
+# wake_pre_speech_timeout = 5
+
 # Let the core stop listening as soon as what it has heard is a whole
 # command ("pause the music", "set a timer for ten minutes") — after a short
 # pause instead of the full silence_timeout — so it answers sooner. Anything

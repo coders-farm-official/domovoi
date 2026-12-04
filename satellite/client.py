@@ -159,6 +159,16 @@ RESPONSE_DEADLINE_SEC_MAX = 600.0
 # `working`.
 RESPONSE_BACKSTOP_SEC_DEFAULT = 240.0
 RESPONSE_BACKSTOP_SEC_MAX = 900.0
+# `[listen] wake_pre_speech_timeout` (SAT-23): a capture opened by the wake
+# word (or a wake word over a reply) that hears no speech at all within
+# this many seconds is a false wake. It ends there — its utterance_end says
+# `exit_reason: "no_speech_after_wake"`, and the core ends the turn quietly
+# and brings the music back — instead of running to max_record_seconds
+# (30 s) with the room's music off. The follow-up capture has its own,
+# `followup_pre_speech_timeout` (8 s): the person is answering a question
+# and may think first; after a wake word they already know what to say.
+WAKE_PRE_SPEECH_SEC_DEFAULT = 5.0
+WAKE_PRE_SPEECH_SEC_MAX = 20.0
 # How long the error ring shows when the deadline fires and there is no
 # clip to play (the clip, when there is one, holds it while it plays).
 REPLY_DEADLINE_ERROR_HOLD_SEC = 1.5
@@ -1122,6 +1132,10 @@ class Config:
     response_deadline_sec: float = RESPONSE_DEADLINE_SEC_DEFAULT
     # [listen] response_backstop_sec: see RESPONSE_BACKSTOP_SEC_DEFAULT.
     response_backstop_sec: float = RESPONSE_BACKSTOP_SEC_DEFAULT
+    # [listen] wake_pre_speech_timeout: see WAKE_PRE_SPEECH_SEC_DEFAULT.
+    # 0 turns it off (the capture waits for speech up to
+    # max_record_seconds, as before).
+    wake_pre_speech_timeout: float = WAKE_PRE_SPEECH_SEC_DEFAULT
     # [wake] patience_frames / cooldown_sec: how many 80 ms chunks in a row
     # the score must be over the threshold, and how long after a turn no
     # wake counts (satellite/wake_gate.py). Defaulted so a Config built
@@ -1494,6 +1508,10 @@ class Config:
             response_backstop_sec=_seconds_setting(
                 listen.get("response_backstop_sec"), "response_backstop_sec",
                 RESPONSE_BACKSTOP_SEC_DEFAULT, RESPONSE_BACKSTOP_SEC_MAX,
+            ),
+            wake_pre_speech_timeout=_seconds_setting(
+                listen.get("wake_pre_speech_timeout"), "wake_pre_speech_timeout",
+                WAKE_PRE_SPEECH_SEC_DEFAULT, WAKE_PRE_SPEECH_SEC_MAX,
             ),
             wake_patience_frames=wake_gate.patience_setting(wake.get("patience_frames")),
             wake_cooldown_sec=wake_gate.cooldown_setting(wake.get("cooldown_sec")),
@@ -5905,6 +5923,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
             "listen.speech_pause_ms": c.speech_pause_ms,
             "listen.response_deadline_sec": c.response_deadline_sec,
             "listen.response_backstop_sec": c.response_backstop_sec,
+            "listen.wake_pre_speech_timeout": c.wake_pre_speech_timeout,
             "greeting.funny_chance": c.greeting_funny_chance,
             "sounds.sync_enabled": c.sounds_sync_enabled,
             "playback.tts_prebuffer_sec": c.tts_prebuffer_sec,
@@ -7326,6 +7345,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self,
         prefix_frames: list[bytes],
         pre_speech_timeout_sec: float | None = None,
+        *,
+        wake_no_speech_sec: float | None = None,
     ) -> bool:
         """Stream PCM until VAD silence-timeout. Emits utterance_end on exit.
 
@@ -7364,7 +7385,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._capture_utt = self._utt_seq
             self._end_capture.clear()
         try:
-            return self._capture(prefix_frames, pre_speech_timeout_sec)
+            return self._capture(
+                prefix_frames, pre_speech_timeout_sec, wake_no_speech_sec=wake_no_speech_sec,
+            )
         finally:
             self._turn_capturing = False
             with self._capture_lock:
@@ -7451,8 +7474,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self,
         prefix_frames: list[bytes],
         pre_speech_timeout_sec: float | None,
+        *,
+        wake_no_speech_sec: float | None = None,
     ) -> bool:
-        """The capture loop itself; see `_stream_capture`."""
+        """The capture loop itself; see `_stream_capture`.
+
+        ``wake_no_speech_sec`` (a capture after a wake word, SAT-23): no
+        speech at all within that many seconds ends the capture as a false
+        wake (`exit_reason` "no_speech_after_wake"), with an utterance_end
+        all the same so the core ends the turn and restores the music."""
         self._leds.set_state("listening")
         vad = webrtcvad.Vad(self.cfg.vad_aggressiveness)
         speaking = bool(prefix_frames)
@@ -7465,6 +7495,11 @@ class Satellite(pc_engine.SpareDeviceEngine):
             else None
         )
         pre_speech_silent = 0
+        wake_no_speech_limit = (
+            int(wake_no_speech_sec * 1000 / FRAME_MS)
+            if wake_no_speech_sec and not prefix_frames
+            else None
+        )
         sent = 0
         # What this turn's wake acknowledgement tells the core, taken once:
         # only this capture reports it, however it ends (a follow-up or a
@@ -7599,6 +7634,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     )
                     self._rest_ring()
                     return False
+            elif wake_no_speech_limit is not None and sent >= wake_no_speech_limit:
+                # A false wake (SAT-23): the wake word fired and nobody has
+                # said anything since. End here rather than at
+                # max_record_seconds — the room's music is off meanwhile.
+                exit_reason = "no_speech_after_wake"
+                log.info(
+                    "false wake: no speech within %.1f s of the wake word; "
+                    "ending the capture", wake_no_speech_sec,
+                )
+                break
         if self.shutdown_event.is_set():
             exit_reason = "shutdown"
         if exit_reason == "max_record_seconds":
@@ -8891,7 +8936,15 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 self.expect_followup.clear()
                 self._barge_prefix = []
 
-                if not self._stream_capture(prefix, pre_speech_timeout_sec=pre_speech_timeout):
+                if not self._stream_capture(
+                    prefix, pre_speech_timeout_sec=pre_speech_timeout,
+                    # A capture the wake word opened (not a follow-up,
+                    # which has its own wait): a false wake ends early.
+                    wake_no_speech_sec=(
+                        getattr(self.cfg, "wake_pre_speech_timeout", WAKE_PRE_SPEECH_SEC_DEFAULT)
+                        if pre_speech_timeout is None else None
+                    ),
+                ):
                     if self.shutdown_event.is_set():
                         return
                     # Follow-up timeout (user didn't reply), or the core was
