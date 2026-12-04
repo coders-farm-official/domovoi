@@ -430,6 +430,12 @@ class ContainerGuard:
             image_refs=expected.image_refs(),
         )
         self._last_listed = set(view.listed) if view.ok else self._last_listed
+        if view.ok:
+            # Docker answers: the house's names may be settled now rather
+            # than at the next retry (domovoi/docker_names.py).
+            from domovoi import docker_names
+
+            docker_names.docker_answered()
         if view.ok and not self._docker_was_ok:
             holds.hold("docker", cfg.docker_recover_sec, "Docker just came back")
         self._docker_was_ok = view.ok or view.cli_missing
