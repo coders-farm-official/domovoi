@@ -25,6 +25,7 @@ demand on a development machine, never against a real house.
     python ft.py room --room ft-bench --seconds 120   # hello-first WS satellite session on :6394
     python ft.py up --with-core --internet always     # internet answer (default never)
     python ft.py internet on|off|status               # change/show it on the current run
+    python ft.py down --clean-env                     # + delete domovoi/.env if this run created it
 
 Second lane: FT_LANE=mobile runs a separate instance on its own ports,
 container names and run folder (web 6690, core 6694, Postgres 6636), so a
@@ -70,6 +71,13 @@ Isolation model (nothing here touches a real install):
     INTERNET_ACCESS inherited from the shell is dropped; `--env
     INTERNET_ACCESS=...` pins it on purpose. Without a core the web's
     environment carries it, fixed for the run.
+  * Settings file: the core's Settings env_file is fixed to
+    <checkout>/domovoi/.env and every dashboard or admin save writes there
+    (the internet answer included), so `up` refuses to boot over an
+    existing one and names its keys (never values); --allow-existing-env
+    boots anyway. `down` warns when the run created it and deletes it only
+    with --clean-env. ft.py never edits or deletes a .env it did not see a
+    run create. One checkout per concurrent throwaway.
   * Advertised address: the URL a satellite, a spare laptop's install
     command, a room-mode QR code or a USB-adopted Pi is told to dial is
     SATELLITE_ADOPTION_ADVERTISE_URL. Its product default ("auto") is
@@ -110,6 +118,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _env_guard  # noqa: E402
 import _internet  # noqa: E402
 import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
@@ -117,6 +126,7 @@ import _safety  # noqa: E402
 # DOMOVOI_REPO lets a run serve another checkout (an integration worktree).
 REPO = Path(os.environ.get("DOMOVOI_REPO") or Path(__file__).resolve().parents[2]).resolve()
 MIGRATIONS = REPO / "domovoi" / "db" / "migrations"
+TOOL = "ft.py"
 
 # Port lanes, so a browser run, a phone-app run and the board agents coexist.
 #
@@ -919,6 +929,12 @@ def cmd_up(args) -> None:
     _safety.check_url(args.ollama_url, "--ollama-url")
     if load_current():
         raise SystemExit(f"a run is already recorded in {CURRENT} - run `ft.py down` (or `reset`) first")
+    # The checkout's domovoi/.env is the core's AND the web's settings file:
+    # refuse to boot over one (keys named, values never read).
+    repo_env = _env_guard.check_env_at_up(REPO, bool(getattr(args, "allow_existing_env", False)), TOOL, RUNS)
+    if repo_env["existed_at_up"]:
+        say(f"WARNING: --allow-existing-env: booting over {repo_env['path']} "
+            f"(keys: {', '.join(repo_env['keys_at_up']) or 'none'}); this run's saves land in it")
     if not docker_ready():
         raise SystemExit("docker daemon is not reachable - start Docker first")
     if not MIGRATIONS.is_dir():
@@ -1128,6 +1144,8 @@ def cmd_up(args) -> None:
         "listen_pids": {str(port): sorted(owners)
                         for port, owners in listening_pids(LANE_PROCESS_PORTS).items()},
         "env_overrides": env_overrides,
+        # The checkout's domovoi/.env as `up` found it (`down` compares).
+        "repo_env": repo_env,
         # The internet answer: `ft.py internet on|off|status` (--with-core runs).
         "internet": plan_internet(internet, internet_pin, with_core),
         # What enrolment commands / QR codes / USB adoption tell a device to dial.
@@ -1211,7 +1229,7 @@ def cmd_up(args) -> None:
         "- this run's core")
 
 
-def cmd_down(_args) -> None:
+def cmd_down(args) -> None:
     cur = load_current()
     if cur:
         say(f"stopping web pid {cur.get('web_pid')} and feed pid {cur.get('feed_pid')}"
@@ -1226,6 +1244,14 @@ def cmd_down(_args) -> None:
     if container_state():
         say(f"removing container {PG_CONTAINER} (tmpfs data dies with it)")
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
+    # The checkout's domovoi/.env, after the processes are gone (nothing
+    # writes it any more). Never touched unless this run created it AND
+    # --clean-env was given.
+    if not cur or cur.get("repo_env") is not None:
+        for note in _env_guard.check_env_at_down(
+                cur.get("repo_env") if cur else None, REPO, RUNS,
+                bool(getattr(args, "clean_env", False)), TOOL, cur.get("stamp") if cur else None):
+            say(note)
     if cur:
         run_dir = Path(cur["run_dir"])
         logs = run_dir / "logs"
@@ -1874,13 +1900,23 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--usb-gadget", action="store_true",
                        help="write <run>/usb-gadget/device-info.json and point "
                             "SATELLITE_ADOPTION_SCAN_DIRS at it (the USB adoption flow without hardware)")
+        p.add_argument("--allow-existing-env", action="store_true",
+                       help="boot even though the checkout has a domovoi/.env (the core's settings file; "
+                            "this run's saves land in it). Default: refuse and name its keys")
+        if name == "reset":
+            p.add_argument("--clean-env", action="store_true",
+                           help="the down half: delete the checkout's domovoi/.env if the old run created it")
         p.add_argument("--internet", choices=_internet.INTERNET_CHOICES, default=_internet.INTERNET_DEFAULT,
                        help="the run's internet answer (default never: no internet). --with-core sets it "
                             "through the admin config API after the admin claim, so `ft.py internet on|off` "
                             "can change it; without a core it rides in the web's environment, fixed for "
                             "the run. unset leaves the question unanswered")
         p.set_defaults(fn=fn)
-    sub.add_parser("down").set_defaults(fn=cmd_down)
+    p = sub.add_parser("down")
+    p.add_argument("--clean-env", action="store_true",
+                   help="delete the checkout's domovoi/.env, but only if this run created it "
+                        "(never one that was there before `up`)")
+    p.set_defaults(fn=cmd_down)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     p = sub.add_parser("logs")
     p.add_argument("--tail", type=int, default=60)

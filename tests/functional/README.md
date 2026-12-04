@@ -33,6 +33,33 @@ and evidence. Do not commit them. The admin password is never stored.
 The tools find the repo from their own location. `DOMOVOI_REPO` points
 them at another checkout, such as a worktree.
 
+### One checkout per concurrent throwaway
+
+The core's settings file is fixed to `<checkout>/domovoi/.env`
+(`domovoi/config.py`, `_ENV_FILE`), and every dashboard or admin save
+writes into it, including the internet answer ft.py sets at `up`. A
+throwaway therefore writes into the checkout it boots from. Two throwaways
+on one checkout share that file, so one run's saves leak into the other
+and into the next run. Give each concurrent throwaway (each ft.py lane,
+vt.py) its own checkout or worktree, through `DOMOVOI_REPO`.
+
+ft.py and vt.py guard this:
+
+- `up` refuses to start when `domovoi/.env` exists, and names its keys
+  (never its values). `--allow-existing-env` starts anyway; the run's saves
+  then land in that file, and `down` warns if the run changed it.
+- `down` warns when the run created the file, naming its keys. `down
+  --clean-env` deletes it, but only when this run created it. Without the
+  flag, `down` remembers the file (`created-env.json` in the runs folder),
+  so a later `down --clean-env` with no run up still deletes it as long as
+  nothing changed it since.
+- The tools never edit or delete a `.env` that was there before `up`:
+  `DOMOVOI_REPO` may name a developer checkout with a real one.
+
+With `--with-core`, ft.py's own internet answer creates the file on every
+run, so end a run with `ft.py down --clean-env` (or `reset --clean-env`)
+before the next `up` from the same checkout.
+
 ## ft.py: the web dashboard
 
 A throwaway dashboard with fixtures: two audiobooks, a podcast and two news
@@ -50,7 +77,8 @@ hand-written RSS), so a run does not need the internet.
 Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`,
 `internet`.
 
-`down` stops the processes `up` recorded, then whatever still listens on
+`down` (`--clean-env`: see "One checkout per concurrent throwaway" above)
+stops the processes `up` recorded, then whatever still listens on
 the lane's own web, feed and core ports, until they are free. Under a venv
 on Windows the recorded pid is the venv's `Scripts\python.exe` launcher and
 the real interpreter is its child, which could outlive it. Only this lane's
@@ -75,6 +103,8 @@ also records the real listeners under `listen_pids`.
 - `--skip-fixture pictures|videos|documents`, `--bind HOST`, `--usb-gadget`.
 - `--internet never|always|unset` (default `never`): the run's internet
   answer. See "Internet off by default" below.
+- `--allow-existing-env` boots over an existing `domovoi/.env` (see "One
+  checkout per concurrent throwaway" above).
 
 `seed RECIPE` writes deterministic rows straight into the run's database:
 `person`, `voice-profile`, `denylist`, `offline-room`, `files-block`,
@@ -204,7 +234,8 @@ Commands:
 - `up` (flags: `--whisper-model` default `small`, `--whisper-device`,
   `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
   a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
-  `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`), `down`, `status`.
+  `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`,
+  `--allow-existing-env`), `down [--clean-env]`, `status`.
 - `say TEXT` posts a transcript to `/v1/intent` (everything but speech
   recognition).
 - `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,
