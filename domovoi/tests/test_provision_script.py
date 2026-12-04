@@ -308,15 +308,15 @@ def test_the_cores_number_is_kept_once_the_helper_has_applied_one(tmp_path):
     it out again, so it never flips the core's choice back."""
     state = tmp_path / "applied.json"
     point = f"OLLAMA_PARALLEL_STATE='{state.as_posix()}'"
-    # No state: the tier's number, as before.
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+    # No state: the tier's number, as before (4096 windows: 2 on 24 GB).
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
     state.write_text('{\n "applied": 1,\n "error": null,\n "requested": 1\n}\n', encoding="utf-8", newline="\n")
     assert _parallel(_unit_for(tmp_path, mem_mib=64000, tier="standard", had=None, after=point)) == 1
     assert _parallel(_unit_for(tmp_path, mem_mib=15800, tier="floor", had=3, after=point)) == 3
     # A state without a number (the helper refused a request before any
     # took): the tier's number still.
     state.write_text('{\n "applied": null,\n "error": "no request"\n}\n', encoding="utf-8", newline="\n")
-    assert _parallel(_unit_for(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+    assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
 
 
 def test_units_come_from_the_shipped_files():
