@@ -173,10 +173,7 @@ struct PersonThisPhoneSection: View {
                     refusalText(refused.message)
                     if model.refusalOffersKeyAsk {
                         // Claimed before keys: its key needs a yes first.
-                        Button(ClaimStrings.askDevices(person.name)) { model.askForKey(person) }
-                            .font(.subheadline)
-                            .frame(minHeight: 44)
-                            .disabled(model.busy)
+                        keyAskButton
                     } else if model.refusalOffersDashboard, let url = model.dashboardURL {
                         // Only where this phone can't sign in as admin itself.
                         Button(ListeningStrings.openTheDashboard) { openURL(url) }
@@ -205,7 +202,16 @@ struct PersonThisPhoneSection: View {
         switch help {
         case .signInAsAdmin:
             refusalText(refused.message)
-            adminButton
+            if model.refusalOffersKeyAsk {
+                // Claimed before keys: its key needs a yes first, from the
+                // person's devices, or an admin does it here.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { keyAskButton; adminButton }
+                    VStack(alignment: .leading, spacing: 8) { keyAskButton; adminButton }
+                }
+            } else {
+                adminButton
+            }
         case .keyUnreadable:
             refusalText(ClaimHelpStrings.keyUnreadable)
             Button(ClaimHelpStrings.tryAgain) { model.tryAgain(person, onPeopleChanged: onPeopleChanged) }
@@ -235,6 +241,15 @@ struct PersonThisPhoneSection: View {
                 .frame(minHeight: 44)
         }
         if model.offersAdminSignIn { adminButton }
+    }
+
+    /// "Ask <Name>'s devices": the device-key ask for a phone whose key
+    /// needs a yes (`claim_needs_approval`).
+    private var keyAskButton: some View {
+        Button(ClaimStrings.askDevices(person.name)) { model.askForKey(person) }
+            .font(.subheadline)
+            .frame(minHeight: 44)
+            .disabled(model.busy)
     }
 
     private var adminButton: some View {

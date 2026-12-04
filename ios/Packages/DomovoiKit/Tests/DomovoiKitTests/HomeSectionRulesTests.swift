@@ -1135,8 +1135,37 @@ final class HomeSectionRulesTests: XCTestCase {
             "k, last known, last seen 1m ago",
             spokenRoom(online, stale: true, elapsedSec: 0, nowMs: noon, timerLeftSec: nil)
         )
-        // Nothing known at all: still `quiet` rather than "never connected".
-        XCTAssertEqual(.quiet, roomSecondLine(HomeRoom(roomID: "k", status: "online"), stale: true))
+        // Nothing known at all: "not heard from yet", neither `quiet` (which
+        // says it is online now) nor "never connected" (Android the same).
+        let unheard = HomeRoom(roomID: "k", status: "online")
+        XCTAssertEqual(.notHeardFromYet, roomSecondLine(unheard, stale: true))
+        XCTAssertEqual("not heard from yet", roomSecondLine(unheard, stale: true).text)
+        XCTAssertEqual(.quiet, roomSecondLine(unheard), "the core answering: online now, quiet")
+        XCTAssertEqual(.neverConnected, roomSecondLine(HomeRoom(roomID: "k", status: "offline"), stale: true))
+        XCTAssertEqual(
+            "k, last known, not heard from yet",
+            spokenRoom(unheard, stale: true, elapsedSec: 0, nowMs: noon, timerLeftSec: nil)
+        )
+    }
+
+    /// A kept read (the last one failed): every card says the clock time of
+    /// that read, `as of 2:14pm`, not an age (Android's `roomQuietText`).
+    func testAHeldCardSaysAsOfTheReadsTime() {
+        let seen = iso(noon - 60_000)
+        for room in [
+            HomeRoom(roomID: "k", status: "online", lastSeenAt: seen),
+            HomeRoom(roomID: "k", status: "online"),
+            HomeRoom(roomID: "k", status: "offline", lastSeenAt: seen),
+            HomeRoom(roomID: "k", status: "offline"),
+        ] {
+            XCTAssertEqual(.asOf("2:14pm"), roomSecondLine(room, stale: true, heldAsOf: "2:14pm"))
+        }
+        XCTAssertEqual("as of 2:14pm", RoomSecondLine.asOf("2:14pm").text)
+        XCTAssertEqual(
+            "k, last known, as of 2:14pm",
+            spokenRoom(HomeRoom(roomID: "k", status: "online", lastSeenAt: seen), stale: true, elapsedSec: 0,
+                       nowMs: noon, timerLeftSec: nil, heldAsOf: "2:14pm")
+        )
     }
 
     /// The healthcheck's offline row carries the time the room was last
@@ -1211,6 +1240,19 @@ final class HomeSectionRulesTests: XCTestCase {
         XCTAssertFalse(announceSendEnabled(message: "tea", onlineCount: 1, sending: true))
         XCTAssertEqual("no rooms online", HomeAnnounceStrings.noRoomsOnline)
         XCTAssertEqual("3 online", HomeAnnounceStrings.onlinePill(3))
+    }
+
+    /// The pill while the core is down says so, not "no rooms online": which
+    /// rooms are online is unknown then (Main's review, item 4; Android's
+    /// `HomeAnnounce`).
+    func testTheAnnouncePillSaysTheServerIsNotAnswering() {
+        XCTAssertEqual("server not answering", announcePill(onlineCount: 0, coreDown: true).label)
+        XCTAssertFalse(announcePill(onlineCount: 0, coreDown: true).live)
+        XCTAssertEqual("server not answering", announcePill(onlineCount: 3, coreDown: true).label)
+        XCTAssertEqual("no rooms online", announcePill(onlineCount: 0, coreDown: false).label)
+        XCTAssertFalse(announcePill(onlineCount: 0, coreDown: false).live)
+        XCTAssertEqual("2 online", announcePill(onlineCount: 2, coreDown: false).label)
+        XCTAssertTrue(announcePill(onlineCount: 2, coreDown: false).live)
     }
 
     /// The empty message is checked **before** the online count, so a person

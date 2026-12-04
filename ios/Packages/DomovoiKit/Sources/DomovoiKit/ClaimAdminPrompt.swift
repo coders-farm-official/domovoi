@@ -73,12 +73,19 @@ public func claimRefusalHelp(
         // "lost" (the key may well be there) and never "update" (this app
         // is the one that sends it).
         if case .failed = keyHolding { return .keyUnreadable }
-        // The house already said it doesn't know this phone's key.
-        if keyLost { return .keyLost }
+        // The house already said it doesn't know this phone's key, or this
+        // phone holds none for the house (the Keychain answered, empty: a
+        // wiped key on a current app, not an old app), as Android's
+        // `!keyHeld` (`DeviceRegistry.kt` `claimKeyCause`).
+        if keyLost || keyHolding == .none { return .keyLost }
         // Otherwise the house's reading: an app too old to send its key.
         if refusal == .keyMissing && updateApp { return .updateApp }
         return adminOffered ? .signInAsAdmin : nil
-    case .needsAdmin?, .cantProve?:
+    case .needsAdmin?, .cantProve?, .takenByAnother?, .needsApproval?:
+        // An admin may set any device's person (`devices.py`
+        // `claim_decision`), so each of these is one an admin gets past, as
+        // Android's `claimAdminFixes`. Another device's person and a key
+        // that needs a yes keep their own ask beside it.
         return adminOffered ? .signInAsAdmin : nil
     default:
         return nil

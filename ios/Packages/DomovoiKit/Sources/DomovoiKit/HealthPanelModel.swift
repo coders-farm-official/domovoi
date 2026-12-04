@@ -236,7 +236,7 @@ public final class HealthPanelModel {
             // path. Stamped with when Home last saw each room online, so the
             // offline row's time is when the room was last heard from.
             rooms: rooms.data.map {
-                container.roomsSeenOnline.applied(to: $0, server: container.store.serverURL)
+                container.roomsSeenOnline.applied(to: $0, readFrom: rooms.dataBase, active: container.store.serverURL)
             },
             plugins: plugins.data,
             acq: acquisitions.data,

@@ -74,6 +74,23 @@ public final class RoomsSeenOnline: Sendable {
         return seen.withLock { $0[key]?[roomID] }
     }
 
+    /// ``record(_:server:atMs:)`` for a read that came from `readFrom` (the
+    /// read's ``ApiRead/dataBase``), only while that is still the `active`
+    /// server: a rooms answer from house A that lands just after a switch to
+    /// house B is A's, and is never written down as B's.
+    public func record(_ rooms: [HomeRoom], readFrom: String?, active: String, atMs: Int64) {
+        guard let readFrom, Self.same(readFrom, active) else { return }
+        record(rooms, server: readFrom, atMs: atMs)
+    }
+
+    /// ``applied(to:server:)`` for rooms read from `readFrom`, only while
+    /// that is the `active` server; otherwise the rooms as they are (another
+    /// house's times are never stamped onto them).
+    public func applied(to rooms: [HomeRoom], readFrom: String?, active: String) -> [HomeRoom] {
+        guard let readFrom, Self.same(readFrom, active) else { return rooms }
+        return applied(to: rooms, server: readFrom)
+    }
+
     /// The rooms with ``HomeRoom/seenOnlineAt`` stamped from this memory.
     public func applied(to rooms: [HomeRoom], server: String) -> [HomeRoom] {
         let key = Self.key(server)
@@ -87,6 +104,10 @@ public final class RoomsSeenOnline: Sendable {
 
     private static func key(_ server: String) -> String {
         AppContainer.serverKey(server) ?? server
+    }
+
+    private static func same(_ one: String, _ other: String) -> Bool {
+        !ServerCredentials.isBlank(one) && key(one) == key(other)
     }
 }
 

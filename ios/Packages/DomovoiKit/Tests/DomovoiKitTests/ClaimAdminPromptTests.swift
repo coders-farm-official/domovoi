@@ -154,7 +154,6 @@ final class ClaimAdminPromptTests: XCTestCase {
         XCTAssertTrue(model.refused?.updateApp == true)
         XCTAssertEqual(.updateApp, model.refusalHelp)
         XCTAssertTrue(model.offersAdminSignIn)
-        XCTAssertEqual("Update the Domovoi app to do this.", ClaimHelpStrings.updateApp)
     }
 
     /// The same refusal without `update_app` (the house thinks it is a
@@ -252,8 +251,13 @@ final class ClaimAdminPromptTests: XCTestCase {
         XCTAssertEqual(.keyUnreadable, help(.notThisDevice, key: .failed, lost: true))
         XCTAssertEqual(.keyLost, help(.notThisDevice, lost: true))
         XCTAssertEqual(.keyLost, help(.notThisDevice, lost: true, admin: false))
-        XCTAssertEqual(.signInAsAdmin, help(.notThisDevice, key: .none),
-                       "no key and no word from the house that it's lost: not said to be lost")
+        // No key held for the house (the Keychain answered, empty): lost, as
+        // Android's `!keyHeld`, whatever the house's `update_app` says, as
+        // this is a current app whose key was wiped (Main's review, item 2).
+        XCTAssertEqual(.keyLost, help(.notThisDevice, key: .none))
+        XCTAssertEqual(.keyLost, help(.keyMissing, update: true, key: .none),
+                       "an empty Keychain is not an old app: never 'update the app'")
+        XCTAssertEqual(.keyLost, help(.keyMissing, update: true, key: .none, admin: false))
         // `device_key_missing` (server 83ec2ddf2): what the app knows about
         // its own key first, then the house's `update_app`.
         XCTAssertEqual(.updateApp, help(.keyMissing, update: true))
@@ -271,11 +275,14 @@ final class ClaimAdminPromptTests: XCTestCase {
         XCTAssertEqual(.updateApp, help(.other, code: "app_update_required"))
         XCTAssertEqual(.updateApp, help(.notThisDevice, code: "client_update_required", key: .failed))
         // An admin's own refusals.
-        XCTAssertEqual(.signInAsAdmin, help(.needsAdmin))
-        XCTAssertEqual(.signInAsAdmin, help(.cantProve))
-        XCTAssertNil(help(.needsAdmin, admin: false))
-        // Handled elsewhere, or nothing an admin changes.
-        for other: ClaimRefusal? in [.takenByAnother, .needsApproval, .sharedScreen, .gone, .other, nil] {
+        // Every refusal an admin gets past, as Android's `claimAdminFixes`:
+        // another device's person and a key that needs a yes included.
+        for fixable: ClaimRefusal in [.needsAdmin, .cantProve, .takenByAnother, .needsApproval] {
+            XCTAssertEqual(.signInAsAdmin, help(fixable), "\(fixable)")
+            XCTAssertNil(help(fixable, admin: false), "\(fixable): no admin sign-in here")
+        }
+        // Nothing an admin changes.
+        for other: ClaimRefusal? in [.sharedScreen, .gone, .other, nil] {
             XCTAssertNil(help(other), "\(String(describing: other))")
         }
     }
@@ -294,6 +301,17 @@ final class ClaimAdminPromptTests: XCTestCase {
             personID: 7, name: "Sam", owner: nil, shared: true, keyHeld: false, nowMs: now, adminOffered: true
         ) else { return XCTFail("allowed") }
         XCTAssertEqual([.openDashboard], shared)
+    }
+
+    /// The admin clear goes only to the house its ask was worked out for
+    /// (Main's review, item 3; Android's `requireSameServer`).
+    func testAnAdminCallGoesOnlyToTheServerItWasAskedFor() {
+        XCTAssertNoThrow(try requireSameServer(server, server))
+        XCTAssertNoThrow(try requireSameServer(server + "/", server), "the same server, however spelled")
+        XCTAssertThrowsError(try requireSameServer("http://192.168.1.21:6369", server)) {
+            XCTAssertEqual(.unreachable(DomovoiClient.serverChanged), $0 as? DomovoiError)
+        }
+        XCTAssertThrowsError(try requireSameServer("", ""), "no server: nothing is sent")
     }
 
     /// A refused action waits for the sign-in at its own house, and not for

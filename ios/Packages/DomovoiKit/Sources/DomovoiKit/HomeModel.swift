@@ -615,18 +615,25 @@ public final class HomeModel {
         withSeenOnline(homeRooms(read: rooms.data, readAtMs: roomsReadAtMs ?? 0, push: wifiPush))
     }
 
-    /// ``AppContainer/roomsSeenOnline`` stamped onto `list`, for this server.
+    /// ``AppContainer/roomsSeenOnline`` stamped onto `list`: the times kept
+    /// for the server the rooms were read from, and only while that is the
+    /// active one.
     private func withSeenOnline(_ list: [HomeRoom]) -> [HomeRoom] {
-        container.roomsSeenOnline.applied(to: list, server: container.store.serverURL)
+        container.roomsSeenOnline.applied(to: list, readFrom: rooms.dataBase, active: container.store.serverURL)
     }
 
     /// Note the rooms the read says are online, at the read's time — only
     /// when the core answered (the web's `HOME_SEEN_ONLINE`): with it down
     /// the server reads every room as offline. Run when the rooms read or
     /// the health read lands.
+    ///
+    /// Under the address the answer came from (``ApiRead/dataBase``), never
+    /// whichever server is active by the time it lands, and not at all when
+    /// that is another server now: house A's answer landing just after a
+    /// switch to house B would otherwise give B's kitchen A's "last seen".
     private func noteRoomsSeenOnline() {
         guard !coreDown, let list = rooms.data, let at = roomsReadAtMs else { return }
-        container.roomsSeenOnline.record(list, server: container.store.serverURL, atMs: at)
+        container.roomsSeenOnline.record(list, readFrom: rooms.dataBase, active: container.store.serverURL, atMs: at)
     }
 
     /// Rooms online, for the announce pill and
@@ -655,8 +662,18 @@ public final class HomeModel {
             coreDown: coreDown,
             active: active,
             nowMs: now,
-            heldAsOf: roomsHeld ? roomsReadAtMs.map { homeAsOf(ms: $0, nowMs: now, timeZone: timeZone) } : nil
+            heldAsOf: heldAsOf(nowMs: now)
         )
+    }
+
+    /// When the rooms on screen were read, while they are an earlier read
+    /// kept after the last one failed (``roomsHeld``): `2:14pm`, for the
+    /// header's `last known as of …` and each card's `as of …`
+    /// (``roomSecondLine(_:stale:heldAsOf:)``). Nil otherwise.
+    public var roomsHeldAsOf: String? { heldAsOf(nowMs: nowMs) }
+
+    private func heldAsOf(nowMs now: Int64) -> String? {
+        roomsHeld ? roomsReadAtMs.map { homeAsOf(ms: $0, nowMs: now, timeZone: timeZone) } : nil
     }
 
     /// All four of ``homeFirstRun(rooms:timers:activeTimers:events:)``'s

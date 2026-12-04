@@ -230,6 +230,10 @@ public enum HomeAnnounceStrings {
     /// The header pill with no room online (`HomeSections.kt:859`).
     public static let noRoomsOnline = "no rooms online"
 
+    /// The header pill while the core isn't answering: which rooms are
+    /// online is unknown then, so no count (`HomeSections.kt` `HomeAnnounce`).
+    public static let serverNotAnswering = "server not answering"
+
     /// …and with some: a count plus ``HomeStatusStrings/onlineSuffix``.
     public static func onlinePill(_ count: Int) -> String {
         "\(count)\(HomeStatusStrings.onlineSuffix)"
@@ -254,6 +258,15 @@ public enum HomeAnnounceStrings {
 /// rule, already applied in the Kotlin.
 public func announceOnlineCount(onlineRooms: Int, coreDown: Bool) -> Int {
     coreDown ? 0 : onlineRooms
+}
+
+/// The announce card's pill: `server not answering` while the core is
+/// down, `no rooms online`, or `<n> online`; and whether it is the brand
+/// (live) tone. Android's `HomeAnnounce` pill, word for word.
+public func announcePill(onlineCount: Int, coreDown: Bool) -> (label: String, live: Bool) {
+    if coreDown { return (HomeAnnounceStrings.serverNotAnswering, false) }
+    if onlineCount == 0 { return (HomeAnnounceStrings.noRoomsOnline, false) }
+    return (HomeAnnounceStrings.onlinePill(onlineCount), true)
 }
 
 /// `enabled = msg.isNotBlank() && !none && !sending` (`HomeSections.kt:881`).

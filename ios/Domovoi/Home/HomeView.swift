@@ -366,6 +366,7 @@ struct HomeView: View {
             hasData: home.rooms.data != nil,
             dbDown: home.dbDown,
             stale: home.roomsLastKnown,
+            heldAsOf: home.roomsHeldAsOf,
             sinceReadSec: home.sinceRoomsReadSec,
             nowMs: home.nowMs,
             // On the **server's** clock, because a room's chip shows a timer.
@@ -386,6 +387,7 @@ struct HomeView: View {
 
         HomeAnnounceView(
             onlineCount: announceOnline,
+            coreDown: home.coreDown,
             message: $announceDraft,
             sending: announcing,
             onSend: { announce(onlineCount: announceOnline) }

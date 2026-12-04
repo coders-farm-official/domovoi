@@ -67,6 +67,10 @@ struct HomeRoomsView: View {
     /// what the server said last, not what is true now.
     let stale: Bool
 
+    /// ``HomeModel/roomsHeldAsOf``: the rooms are a kept read, from this
+    /// clock time, and each card says `as of …`.
+    let heldAsOf: String?
+
     /// Seconds since the rooms read landed
     /// (``HomeModel/sinceRoomsReadSec``), which is what advances a playing
     /// room's position between reads.
@@ -411,7 +415,8 @@ struct HomeRoomsView: View {
                 elapsedSec: roomElapsedSec(room, stale: stale, sinceReadSec: sinceReadSec),
                 nowMs: nowMs,
                 timerLeftSec: timerLeft[room.roomID],
-                name: roomDisplayName(room.roomID, rooms: houseRooms)
+                name: roomDisplayName(room.roomID, rooms: houseRooms),
+                heldAsOf: heldAsOf
             )
         )
     }
@@ -432,7 +437,7 @@ struct HomeRoomsView: View {
     /// The song, or one of the four words.
     @ViewBuilder
     private func secondLine(_ room: HomeRoom) -> some View {
-        switch roomSecondLine(room, stale: stale) {
+        switch roomSecondLine(room, stale: stale, heldAsOf: heldAsOf) {
         case .song(let song):
             songLines(room, song: song)
         case .lastSeen(let iso):
@@ -445,8 +450,8 @@ struct HomeRoomsView: View {
                 .foregroundStyle(Color.fgMuted)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
-        case .quiet, .notConnectedYet, .neverConnected:
-            if let text = roomSecondLine(room, stale: stale).text {
+        case .quiet, .notConnectedYet, .neverConnected, .notHeardFromYet, .asOf:
+            if let text = roomSecondLine(room, stale: stale, heldAsOf: heldAsOf).text {
                 Text(text)
                     .font(.footnote)
                     .foregroundStyle(Color.fgMuted)

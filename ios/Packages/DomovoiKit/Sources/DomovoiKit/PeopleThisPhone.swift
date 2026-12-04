@@ -501,12 +501,18 @@ public final class PeopleThisPhoneModel {
             if asked.asAdmin {
                 // As the admin signed in here: its Bearer, to its own house.
                 do {
-                    let n = try await admin.act { headers, server in
-                        try await clearListeningHistoryAsAdmin(
+                    let n: Int = try await admin.act { headers, server in
+                        // Only to the house the ask was worked out for: the
+                        // admin session's server must be that one (Android's
+                        // `requireSameServer`), else nothing is sent.
+                        try requireSameServer(server, at)
+                        return try await clearListeningHistoryAsAdmin(
                             client: client, server: server, personID: person.id, headers: headers
                         )
                     }
                     said = ListeningStrings.cleared(person.name, n)
+                } catch DomovoiError.unreachable(DomovoiClient.serverChanged) {
+                    refusedText = ListeningStrings.clearNotSentServerChanged
                 } catch let error as DomovoiError {
                     refusedText = claimDetail(error) ?? failureText("clear", error)
                 } catch {

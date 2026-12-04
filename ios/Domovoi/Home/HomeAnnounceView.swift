@@ -37,6 +37,10 @@ struct HomeAnnounceView: View {
     /// room count: zero while the core is down.
     let onlineCount: Int
 
+    /// The core isn't answering: the pill says so rather than a count
+    /// (``announcePill(onlineCount:coreDown:)``).
+    let coreDown: Bool
+
     @Binding var message: String
 
     let sending: Bool
@@ -72,7 +76,8 @@ struct HomeAnnounceView: View {
         }
     }
 
-    /// The header pill: `no rooms online` (idle) or `<n> online` (brand).
+    /// The header pill: `server not answering` or `no rooms online` (idle),
+    /// or `<n> online` (brand): ``announcePill(onlineCount:coreDown:)``.
     ///
     /// It is in the card's body rather than in ``HomeCard``'s header slot
     /// because that slot is a link, and this is a status. Android puts it in
@@ -80,12 +85,8 @@ struct HomeAnnounceView: View {
     /// in the shared card.
     private var pill: some View {
         HStack {
-            HomeTonePill(
-                label: onlineCount == 0
-                    ? HomeAnnounceStrings.noRoomsOnline
-                    : HomeAnnounceStrings.onlinePill(onlineCount),
-                tone: onlineCount == 0 ? .idle : .brand
-            )
+            let shown = announcePill(onlineCount: onlineCount, coreDown: coreDown)
+            HomeTonePill(label: shown.label, tone: shown.live ? .brand : .idle)
             Spacer(minLength: 0)
         }
     }

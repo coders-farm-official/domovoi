@@ -260,6 +260,17 @@ public func clearCheck(
     )
 }
 
+/// An admin call's server (`server`, the live session's at call time) is
+/// the one `captured` before it, or nothing is sent:
+/// ``DomovoiClient/serverChanged``. Android's `requireSameServer`
+/// (`ClaimApproval.kt`).
+func requireSameServer(_ server: String, _ captured: String) throws(DomovoiError) {
+    let one = ServerCredentials.normalize(server)
+    guard !one.isEmpty, one == ServerCredentials.normalize(captured) else {
+        throw DomovoiError.unreachable(DomovoiClient.serverChanged)
+    }
+}
+
 /// The same DELETE as the admin signed in on this phone (1.5.1): `headers`
 /// are ``AdminSession/act(_:)``'s, sent only to `server`, the admin's house.
 public func clearListeningHistoryAsAdmin(

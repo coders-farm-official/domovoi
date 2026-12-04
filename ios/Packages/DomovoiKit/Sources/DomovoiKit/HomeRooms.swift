@@ -404,6 +404,13 @@ public enum RoomSecondLine: Equatable, Sendable {
     case notConnectedYet
     case lastSeen(String)
     case neverConnected
+    /// Last said online, but whether it is now is unknown and it has never
+    /// been heard from (no time at all): `not heard from yet`.
+    case notHeardFromYet
+    /// The rooms are an earlier read kept after the last one failed: the
+    /// clock time of that read (``homeAsOf(ms:nowMs:timeZone:)``), `as of
+    /// 2:14pm`, never an age that would say the room was away that long.
+    case asOf(String)
 
     /// The static text, for every case but the song and the time.
     public var text: String? {
@@ -413,6 +420,8 @@ public enum RoomSecondLine: Equatable, Sendable {
         case .notConnectedYet: return HomeRoomStrings.notConnectedYet
         case .lastSeen: return nil
         case .neverConnected: return HomeRoomStrings.neverConnected
+        case .notHeardFromYet: return HomeRoomStrings.notHeardFromYet
+        case .asOf(let clock): return HomeRoomStrings.asOfPrefix + clock
         }
     }
 }
@@ -428,13 +437,22 @@ public enum RoomSecondLine: Equatable, Sendable {
 /// then), so the card says only when it was last heard from. And that time is
 /// ``HomeRoom/lastHeardAt``, never `last_connected_at` alone: that moves only
 /// when the room's MPD row is (re)allocated, so a room connected for weeks
-/// read "last seen 37d ago" (owner, 2026-12-02).
-public func roomSecondLine(_ room: HomeRoom, stale: Bool = false) -> RoomSecondLine {
+/// read "last seen 37d ago" (owner, 2026-12-02). A room last said online
+/// with no time at all is `not heard from yet` then, not `quiet` (which
+/// says it is online now) and not `never connected` (Main's review, item 4;
+/// Android the same).
+///
+/// **`heldAsOf`**: the rooms are an earlier read kept after the last one
+/// failed (``HomeModel/roomsHeldAsOf``): every card says `as of <clock
+/// time>`, the time of that read, as Android's `roomQuietText` does.
+public func roomSecondLine(_ room: HomeRoom, stale: Bool = false, heldAsOf: String? = nil) -> RoomSecondLine {
     if let song = roomSong(room) { return .song(song) }
+    if let heldAsOf { return .asOf(heldAsOf) }
     let heard = room.lastHeardAt
-    if room.online && (!stale || heard == nil) { return .quiet }
+    if room.online && !stale { return .quiet }
     if room.status == "waiting" { return .notConnectedYet }
     if let heard { return .lastSeen(heard) }
+    if room.online { return .notHeardFromYet }
     return .neverConnected
 }
 
@@ -551,11 +569,12 @@ public func spokenRoom(
     elapsedSec: Double,
     nowMs: Int64,
     timerLeftSec: Int64?,
-    name: String? = nil
+    name: String? = nil,
+    heldAsOf: String? = nil
 ) -> String {
     var parts = [name ?? room.roomID]
     if let pill = roomPill(room, stale: stale) { parts.append(pill.label) }
-    switch roomSecondLine(room, stale: stale) {
+    switch roomSecondLine(room, stale: stale, heldAsOf: heldAsOf) {
     case .song(let song):
         parts.append(songLine(song))
         parts.append(roomClock(elapsedSec: elapsedSec, song: song))
@@ -700,6 +719,13 @@ public enum HomeRoomStrings {
     public static let lastSeenPrefix = "last seen "
 
     public static let neverConnected = "never connected"
+
+    /// A room last said online, with the core down and no time it was last
+    /// heard from.
+    public static let notHeardFromYet = "not heard from yet"
+
+    /// Before the time of a kept read, on each card: `as of 2:14pm`.
+    public static let asOfPrefix = "as of "
 
     /// The song-title fallback (`HomeModels.kt:488`).
     public static let unknownSong = "unknown"

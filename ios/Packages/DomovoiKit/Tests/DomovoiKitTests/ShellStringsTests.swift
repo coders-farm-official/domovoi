@@ -1430,6 +1430,7 @@ final class ShellStringsTests: XCTestCase {
     func testTheOtherHomeSectionsSayWhatTheKotlinSays() {
         assertKotlinSaysWhole(HomeAnnounceStrings.title)
         assertKotlinSaysWhole(HomeAnnounceStrings.noRoomsOnline)
+        assertKotlinSaysWhole(HomeAnnounceStrings.serverNotAnswering)
         assertKotlinSaysWhole(HomeAnnounceStrings.placeholder)
         assertKotlinSaysWhole(HomeAnnounceStrings.send)
         assertKotlinSaysWhole(HomeAnnounceStrings.announceInEveryRoom)

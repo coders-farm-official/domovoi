@@ -1049,6 +1049,30 @@ extension HomeModelTests {
         )
     }
 
+    /// A rooms answer is noted under the address it came from, and only
+    /// while that is still the active server: house A's answer landing just
+    /// after a switch to house B is never B's (Main's review, item 1).
+    func testARoomsAnswerIsNotedUnderTheServerItCameFrom() {
+        let a = "http://192.168.1.20:6369"
+        let b = "http://192.168.1.30:6369"
+        let seen = RoomsSeenOnline()
+        let kitchen = [HomeRoom(roomID: "kitchen", status: "online")]
+        seen.record(kitchen, readFrom: a, active: b, atMs: 5_000)
+        XCTAssertNil(seen.lastOnlineMs(server: a, roomID: "kitchen"), "A's answer, after the switch: dropped")
+        XCTAssertNil(seen.lastOnlineMs(server: b, roomID: "kitchen"), "and never filed as B's")
+        seen.record(kitchen, readFrom: nil, active: b, atMs: 5_000)
+        XCTAssertNil(seen.lastOnlineMs(server: b, roomID: "kitchen"), "no address: nothing noted")
+        seen.record(kitchen, readFrom: b + "/", active: b, atMs: 6_000)
+        XCTAssertEqual(6_000, seen.lastOnlineMs(server: b, roomID: "kitchen"), "the same server, however spelled")
+
+        // Stamped only onto rooms read from the active server.
+        let room = [HomeRoom(roomID: "kitchen")]
+        XCTAssertEqual(isoStamp(ms: 6_000), seen.applied(to: room, readFrom: b, active: b).first?.seenOnlineAt)
+        XCTAssertNil(seen.applied(to: room, readFrom: a, active: b).first?.seenOnlineAt)
+        XCTAssertNil(seen.applied(to: room, readFrom: b, active: a).first?.seenOnlineAt)
+        XCTAssertNil(seen.applied(to: room, readFrom: nil, active: b).first?.seenOnlineAt)
+    }
+
     /// A rooms read kept after a newer one failed says when it is from.
     func testAHeldRoomsReadSaysLastKnownAsOfItsTime() async {
         let down = Shared(false)
@@ -1070,5 +1094,10 @@ extension HomeModelTests {
 
         XCTAssertTrue(model.roomsLastKnown)
         XCTAssertEqual(["last known as of 12:26pm", "1 room"], model.counts(active: []))
+        // Each card says the same time, not an age.
+        XCTAssertEqual("12:26pm", model.roomsHeldAsOf)
+        let kitchen = model.roomsForDisplay.first!
+        XCTAssertEqual("as of 12:26pm",
+                       roomSecondLine(kitchen, stale: model.roomsLastKnown, heldAsOf: model.roomsHeldAsOf).text)
     }
 }
