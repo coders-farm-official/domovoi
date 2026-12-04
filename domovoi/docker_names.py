@@ -167,6 +167,9 @@ class _State:
     room_holds: dict[str, str] = field(default_factory=dict)
     room_hold_names: dict[str, str] = field(default_factory=dict)
     room_retry: Any = None
+    # When `new-identity` ran (epoch): an older player started after it was
+    # started by the other copy of the house, which still uses it.
+    former_at: float | None = None
     # This house's home stamp and data folder (None: not known: tests, tools).
     home: str | None = None
     home_dir: str | None = None
@@ -430,6 +433,11 @@ def read_home(path: Path | None = None) -> tuple[str | None, str | None, float |
                 pass
         elif key == "former_suffix" and re.fullmatch(r"[0-9a-f]{%d}" % SUFFIX_LEN, value):
             _STATE.former_suffix = value
+        elif key == "former_at":
+            try:
+                _STATE.former_at = float(value)
+            except ValueError:
+                pass
     return salt, folder, since
 
 
@@ -545,7 +553,8 @@ def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None)
             f"instance_id {iid}\nsuffix {suffix()}\n"
             + (f"home_salt {_STATE.home_salt}\nhome_dir {_STATE.home_dir}\n"
                f"home_since {_STATE.home_since:.0f}\n" if _STATE.home_salt else "")
-            + (f"former_suffix {_STATE.former_suffix}\n" if _STATE.former_suffix else "")
+            + (f"former_suffix {_STATE.former_suffix}\nformer_at {_STATE.former_at or 0:.0f}\n"
+               if _STATE.former_suffix else "")
             + "".join(f"own {n}\n" for n in own))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -766,9 +775,17 @@ async def _docker(*args: str, timeout: float = 20.0) -> tuple[int, str, str]:
             "docker", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, **kwargs,
         )
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except (OSError, asyncio.TimeoutError) as e:
+    except OSError as e:
         raise DockerUnavailable(f"docker {args[0]}: {e}") from None
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=10.0)
+        except asyncio.TimeoutError:
+            pass
+        raise DockerUnavailable(f"docker {args[0]} took longer than {int(timeout)} s") from None
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
 
 
@@ -1022,6 +1039,7 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
         _STATE.decisions = {}
         if former:
             _STATE.former_suffix = former
+            _STATE.former_at = float(int(time.time()))
     _EXTRA_OWN.clear()
     # What this process remembers of the rooms' players named them for the
     # old identity: forgotten, so nothing starts an old player.
@@ -1415,7 +1433,18 @@ async def new_identity_cli(argv: list[str] | None = None, *, file: Path | None =
             continue
         target = mpd_provisioner.derived_volume_name(room, after)
         try:
+            stopped = await look(now)
+            if stopped is not None and stopped.get("running"):
+                raise DockerUnavailable(f"{now} didn't stop")
             await (copy or copy_volume)(volume, target, house=new_sfx)
+            again = await look(now)
+            if again is not None and (again.get("running") or str(again.get("started_at") or "")
+                                      != str((stopped or {}).get("started_at") or "")):
+                # Started again during the copy (the other copy of this
+                # house): the copy is discarded, never used.
+                await _docker("volume", "rm", "--", target, timeout=60.0)
+                raise DockerUnavailable(f"{now} was started again during the copy (the other copy "
+                                        "of this house uses it); the copy was discarded")
         except DockerUnavailable as e:
             out(f"  {room}: its data couldn't be copied ({e}); the room stays off, its old player "
                 "stopped and its data untouched, and the next start tries again (Health says so).")
@@ -1438,13 +1467,16 @@ Inspected = Callable[[str], Awaitable["dict[str, Any] | None"]]
 async def docker_player(name: str) -> dict[str, Any] | None:
     """``{"labels": {...}, "volume": <its /var/lib/mpd volume>}`` of a
     container (None: no such container). Raises :class:`DockerUnavailable`."""
-    rc, out, err = await _docker("inspect", "--type", "container", "-f",
-                                 "{{json .Config.Labels}}|{{json .Mounts}}", "--", name)
+    rc, out, err = await _docker(
+        "inspect", "--type", "container", "-f",
+        "{{json .Config.Labels}}|{{json .Mounts}}|{{.State.Running}}|{{.State.StartedAt}}", "--", name)
     if rc != 0:
         if "No such" in err:
             return None
         raise DockerUnavailable(err.strip()[:200] or f"docker inspect exited {rc}")
-    labels_raw, _, mounts_raw = out.strip().partition("|")
+    labels_raw, _, rest = out.strip().partition("|")
+    mounts_raw, _, rest = rest.partition("|")
+    running_raw, _, started = rest.partition("|")
     try:
         labels = json.loads(labels_raw or "{}") or {}
         mounts = json.loads(mounts_raw or "[]") or []
@@ -1453,7 +1485,8 @@ async def docker_player(name: str) -> dict[str, Any] | None:
     volume = next((str(m.get("Name")) for m in mounts if isinstance(m, dict)
                    and m.get("Type") == "volume" and m.get("Destination") == "/var/lib/mpd"
                    and m.get("Name")), None)
-    return {"labels": labels if isinstance(labels, dict) else {}, "volume": volume}
+    return {"labels": labels if isinstance(labels, dict) else {}, "volume": volume,
+            "running": running_raw.strip() == "true", "started_at": started.strip()}
 
 
 def classify_player(info: dict[str, Any]) -> tuple[str, str]:
@@ -1510,8 +1543,21 @@ async def copy_volume(old: str, new: str, *, house: str, image: str | None = Non
     rc, _, err = await _docker("volume", "create", "--label", f"{HOUSE_LABEL}={house}", new, timeout=30.0)
     if rc != 0:
         raise DockerUnavailable(f"creating the volume {new} failed: {err.strip()[:200]}")
-    rc, _, err = await _docker(
-        "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0",
+    cname = f"domovoi-mpd-volcopy-{house or 'x'}-{uuid.uuid4().hex[:8]}"
+    try:
+        rc, _, err = await _copy_run(cname, old, new, house, img)
+    except DockerUnavailable:
+        # Timed out: the copy may still be running; never two on one volume.
+        await _docker("rm", "-f", "--", cname, timeout=60.0)
+        raise
+    if rc != 0:
+        await _docker("rm", "-f", "--", cname, timeout=60.0)
+        raise DockerUnavailable(f"copying the volume {old} into {new} failed: {err.strip()[:200]}")
+
+
+async def _copy_run(cname: str, old: str, new: str, house: str, img: str) -> tuple[int, str, str]:
+    return await _docker(
+        "run", "--rm", "--name", cname, "--pull", "never", "--network", "none", "--user", "0:0",
         "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
         "--security-opt", "no-new-privileges", "--memory", "128m", "--pids-limit", "32",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=room-player-volume-copy",
@@ -1520,14 +1566,48 @@ async def copy_volume(old: str, new: str, *, house: str, image: str | None = Non
         "--entrypoint", "cp", img, "-a", "/from/.", "/to/",
         timeout=600.0,
     )
-    if rc != 0:
-        raise DockerUnavailable(f"copying the volume {old} into {new} failed: {err.strip()[:200]}")
 
 
 def held_containers() -> set[str]:
     """The current player names of rooms held back (:func:`settle_room_players`):
     the music provisioner makes none of them until the hold is lifted."""
     return set(_STATE.room_hold_names.values())
+
+
+def _hold(room: str, current: str, why: str, *, say: bool = True) -> None:
+    """Hold a room: none of its players is made or started until lifted."""
+    _STATE.room_hold_names[room] = current
+    _STATE.room_holds[room] = why
+    if say:
+        _say(f"room-hold:{room}:{why[:40]}", "%s", why)
+
+
+def _lift(room: str) -> bool:
+    was = room in _STATE.room_hold_names
+    _STATE.room_hold_names.pop(room, None)
+    _STATE.room_holds.pop(room, None)
+    return was
+
+
+def _copy_command(src: str, target: str) -> str:
+    from domovoi.config import settings
+
+    return (f"docker run --rm --network none -v {src}:/from:ro -v {target}:/to "
+            f"--entrypoint cp {settings.mpd_image_tag} -a /from/. /to/")
+
+
+def _started_epoch(started: str) -> float | None:
+    from datetime import datetime
+
+    m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", started or "")
+    if not m or started.startswith("0001-"):
+        return None
+    try:
+        from datetime import timezone
+
+        return datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
 
 
 async def settle_room_players(
@@ -1538,117 +1618,123 @@ async def settle_room_players(
     copy: Callable[..., Awaitable[None]] | None = None,
 ) -> dict[str, list[tuple[str, str]]]:
     """At boot (and again until every room is settled), before the rooms'
-    players start: a room's older players (its bare name, or another
-    suffix: what is left after a new identity) are dealt with BEFORE the new
-    player binds the room's ports, room by room (one room's Docker error
-    never skips the rest):
+    players start: a room's older players of THIS house (what is left after
+    ``new-identity``) are dealt with before the new player binds the room's
+    ports. A room with no older player of this house is never inspected,
+    held or touched by this step: the owner's house, with its bare players
+    and no new identity, goes on exactly as before.
 
-    * this house's own (:func:`classify_player`): its data is COPIED into the
-      room's volume under the current name (never shared: the other copy of
-      the house keeps the old volume), the room's volume is recorded in
-      ``mpd_rooms.volume_name``, and the old player is removed. A current
-      player already made on another volume (an earlier failed step) is
-      removed too, so the next start makes it on the recorded one. (Not a
-      ``docker rename``: labels can't change.) The data is copied only from
-      a player of this house's former suffix, or when the room's volume
-      doesn't exist yet;
-    * another copy's: left alone;
-    * one it can't place: left alone, and an exact line on Health.
+    For a room with one: the room is HELD first (none of its players is
+    made or started, :func:`held_containers`), then the older player is
+    stopped, its data COPIED into the room's volume under the current name
+    (the other copy of the house keeps the old volume), the volume recorded
+    in ``mpd_rooms.volume_name``, the older player removed, and the hold
+    lifted: only then is the room warmed. Anything unexpected keeps the hold
+    (a Health line, retried with the backoff):
 
-    A room whose step fails is HELD: none of its players is made
-    (:func:`held_containers`), Health says why, and the step is tried again
-    (:func:`_room_retry_loop`); a room counts as settled only once its data
-    is on its recorded volume. Returns ``{"ours"|"other"|"unclear"|"held":
-    [(room, container)]}``."""
+    * the copy fails, or Docker doesn't answer;
+    * the older player runs again, or started after ``new-identity`` (the
+      other copy of the house uses it: never fought over);
+    * no older player of the former suffix and the room's volume already
+      exists (a partial earlier copy: never recorded as done).
+
+    Another copy's older players are left alone; one that can't be placed
+    is left alone with a Health line. Returns ``{"ours"|"other"|"unclear"|
+    "held": [(room, container)]}``."""
     from sqlalchemy import text
 
     from domovoi import mpd_provisioner
+    from domovoi.config import settings
 
     factory = session_factory or _session
     names = list_names or docker_names_where
     look = inspect or docker_player
     do_copy = copy or copy_volume
+    found: dict[str, list[tuple[str, str]]] = {"ours": [], "other": [], "unclear": [], "held": []}
     async with factory() as s:
         rows = (await s.execute(text(
             "SELECT room_id, container_name, volume_name, control_port, http_port "
             "FROM mpd_rooms ORDER BY room_id"))).all()
     bares = {mpd_provisioner._bare_container_name(str(r[0])) for r in rows}
-    found: dict[str, list[tuple[str, str]]] = {"ours": [], "other": [], "unclear": [], "held": []}
+    former = _STATE.former_suffix
+    try:
+        listed = await names([f"name=^/?{re.escape(settings.mpd_container_prefix)}"])
+    except DockerUnavailable as e:
+        # Nothing can be told now. Rooms that may still wait for their data
+        # after a new identity (one with no recorded volume) are held; every
+        # other room, and every room of a house that never took a new
+        # identity, goes on as before.
+        for row in rows:
+            if former and not row[2]:
+                _hold(str(row[0]), str(row[1] or ""),
+                      f"The music player for the room {row[0]} waits: after this house took a new "
+                      f"Docker identity its data may still be on its older player's volume, and "
+                      f"Docker isn't answering ({str(e)[:120]}), so nothing is made yet. Check that "
+                      "Docker is running; Domovoi tries again by itself.")
+                found["held"].append((str(row[0]), str(row[1] or "")))
+        if _STATE.room_holds:
+            _start_room_retry()
+        return found
     problems_now: dict[str, str] = {}
     released: list[tuple[str, int, int, str]] = []
     for row in rows:
         room, current, recorded = str(row[0]), str(row[1] or ""), (str(row[2]) if row[2] else None)
         ctrl, http = int(row[3] or 0), int(row[4] or 0)
         bare = mpd_provisioner._bare_container_name(room)
-        try:
-            olds = _room_olds(await names([f"name=^/?{re.escape(bare)}"]), bare, current, bares)
-            infos = {old: await look(old) for old in olds}
-            infos = {k: v for k, v in infos.items() if v is not None}
-            kinds = {old: classify_player(info) for old, info in infos.items()}
-            ours = [old for old, (kind, _) in kinds.items() if kind == "ours"]
-            for old, (kind, why) in kinds.items():
-                found[kind].append((room, old))
-                if kind == "other":
-                    log.info("docker names: room %s's older player %s is left alone: %s", room, old, why)
-                elif kind == "unclear":
-                    problems_now[room] = (
-                        f"An older music player for the room {room}, {old}, is still on this "
-                        f"machine, and Domovoi can't tell whose it is ({why}), so it left it alone. "
-                        f"While it runs it may hold the room's ports, and the room's player {current} "
-                        f"can't take them. If it is this house's (check with docker inspect {old}), "
-                        f"remove it: docker rm -f {old}.")
-            target = recorded or mpd_provisioner.derived_volume_name(room, current)
-            cur = await look(current) if current else None
-            if ours and not recorded:
-                src_old = next((o for o in ours if str((infos[o].get("labels") or {}).get(HOUSE_LABEL))
-                                == (_STATE.former_suffix or "")), None)
-                target_exists = await _volume_exists(target)
-                if src_old is None and not target_exists:
-                    src_old = ours[0]
-                src = infos[src_old].get("volume") if src_old else None
-                if cur is not None:
-                    # Made on the wrong (empty) volume by an earlier failed
-                    # step: removed, made again on the recorded one.
-                    await _docker("stop", "-t", "10", "--", current, timeout=40.0)
-                    await _docker("rm", "-f", "--", current, timeout=60.0)
-                    cur = None
-                for old in ours:
-                    await _docker("stop", "-t", "10", "--", old, timeout=40.0)
-                if src and src != target:
-                    await do_copy(src, target, house=suffix() or "")
-                async with factory() as s:
-                    await s.execute(text(
-                        "UPDATE mpd_rooms SET volume_name = :v WHERE room_id = :r"),
-                        {"v": target, "r": room})
-                recorded = target
-                mpd_provisioner.note_volume(room, target)
-            for old in ours:
-                rc, _, err = await _docker("rm", "-f", "--", old, timeout=60.0)
-                if rc != 0 and "No such" not in err:
-                    raise DockerUnavailable(f"removing {old} failed: {err.strip()[:160]}")
-                log.warning("docker names: room %s's older player %s was this house's: removed; "
-                            "its data is on %s", room, old, recorded)
-            if cur is not None and recorded and cur.get("volume") and cur.get("volume") != recorded \
-                    and classify_player(cur)[0] == "ours":
-                await _docker("stop", "-t", "10", "--", current, timeout=40.0)
-                await _docker("rm", "-f", "--", current, timeout=60.0)
-                log.warning("docker names: room %s's player %s was on %s, not its volume %s: "
-                            "made again on its volume", room, current, cur.get("volume"), recorded)
-            if room in _STATE.room_holds:
-                del _STATE.room_holds[room]
-                _STATE.room_hold_names.pop(room, None)
+        olds = _room_olds(listed, bare, current, bares)
+        if not olds:
+            if _lift(room):
                 released.append((room, ctrl, http, current))
-        except Exception as e:  # noqa: BLE001 — this room is held; the others go on
-            why = str(e).strip()[:240] or type(e).__name__
-            _STATE.room_holds[room] = (
-                f"The music player for the room {room} is held back: Domovoi couldn't settle its "
-                f"older player after this house took a new Docker identity ({why}). Its data stays "
-                "where it is, and no new, empty player is made in the meantime; Domovoi tries "
-                "again by itself. If it keeps failing, check Docker, or remove the room's older "
-                f"player by hand (docker ps -a --filter name={bare}).")
-            _STATE.room_hold_names[room] = current
+            continue
+        ours: list[tuple[str, dict[str, Any]]] = []
+        for old in olds:
+            try:
+                info = await look(old)
+            except DockerUnavailable as e:
+                if former and old.endswith("-" + former):
+                    _hold(room, current,
+                          f"The music player for the room {room} waits: its older player {old} "
+                          f"(this house's, before its new Docker identity) can't be looked at "
+                          f"({str(e)[:120]}). Check that Docker is running; Domovoi tries again "
+                          "by itself.")
+                    found["held"].append((room, current))
+                continue
+            if info is None:
+                continue
+            kind, why = classify_player(info)
+            found[kind].append((room, old))
+            if kind == "ours":
+                ours.append((old, info))
+            elif kind == "other":
+                log.info("docker names: room %s's older player %s is left alone: %s", room, old, why)
+            else:
+                problems_now[room] = (
+                    f"An older music player for the room {room}, {old}, is still on this "
+                    f"machine, and Domovoi can't tell whose it is ({why}), so it left it alone. "
+                    f"While it runs it may hold the room's ports, and the room's player {current} "
+                    f"can't take them. If it is this house's (check with docker inspect {old}), "
+                    f"remove it: docker rm -f {old}.")
+        if not ours:
+            if room not in _STATE.room_holds or not (former and any(o.endswith("-" + former) for o in olds)):
+                if _lift(room):
+                    released.append((room, ctrl, http, current))
+            continue
+        # From here the room is HELD until everything below succeeds.
+        _hold(room, current, f"The music player for the room {room} is being moved to its new "
+              "volume.", say=False)
+        try:
+            outcome = await _settle_one(room, current, recorded, ours, former=former, look=look,
+                                        do_copy=do_copy, factory=factory)
+        except Exception as e:  # noqa: BLE001 — held; the other rooms go on
+            outcome = (f"The music player for the room {room} waits: its data couldn't be moved to "
+                       f"its new volume ({str(e).strip()[:160] or type(e).__name__}). Check that "
+                       "Docker is running and has room; Domovoi tries again by itself.")
+        if outcome is None:
+            _lift(room)
+            released.append((room, ctrl, http, current))
+        else:
+            _hold(room, current, outcome)
             found["held"].append((room, current))
-            _say(f"room-hold:{room}", "%s", _STATE.room_holds[room])
     _STATE.room_problems = problems_now
     for text_ in problems_now.values():
         _say(f"room-old:{text_[:60]}", "%s", text_)
@@ -1657,6 +1743,79 @@ async def settle_room_players(
     if _STATE.room_holds:
         _start_room_retry()
     return found
+
+
+async def _settle_one(room: str, current: str, recorded: str | None,
+                      ours: list[tuple[str, dict[str, Any]]], *, former: str | None,
+                      look: Inspected, do_copy: Callable[..., Awaitable[None]],
+                      factory: Callable[[], Any]) -> str | None:
+    """One held room with older players of this house: None when settled
+    (the hold may be lifted), else the Health line it stays held with."""
+    from sqlalchemy import text
+
+    from domovoi import mpd_provisioner
+
+    target = recorded or mpd_provisioner.derived_volume_name(room, current)
+    if not recorded:
+        src_old = next((o for o, info in ours
+                        if former and (info.get("labels") or {}).get(HOUSE_LABEL) == former), None)
+        if src_old is None:
+            if await _volume_exists(target):
+                return (f"The music player for the room {room} waits: its older player "
+                        f"{ours[0][0]} isn't of this house's former name, and the room's volume "
+                        f"{target} already exists (perhaps from an earlier copy that didn't "
+                        "finish), so Domovoi won't guess which holds the room's data. To use the "
+                        f"older player's data, run: {_copy_command(str(ours[0][1].get('volume')), target)} "
+                        "then restart Domovoi.")
+            src_old = ours[0][0]
+        info = dict(ours)[src_old]
+        src = info.get("volume")
+        started_before = _started_epoch(str(info.get("started_at") or ""))
+        if info.get("running") and _STATE.former_at and started_before \
+                and started_before > _STATE.former_at:
+            # Started again after the new identity: the other copy of this
+            # house uses it. Never stopped from here.
+            return (f"The music player for the room {room} waits: its older player {src_old} was "
+                    "started again after this house took its new Docker identity, so the other "
+                    "copy of this house is using it, and Domovoi won't stop it. Stop that copy's "
+                    f"core, then restart this one; or copy the room's data by hand: "
+                    f"{_copy_command(str(src), target)}")
+        cur = await look(current) if current else None
+        if cur is not None:
+            # Made on the wrong (empty) volume by an earlier failed step.
+            await _docker("stop", "-t", "10", "--", current, timeout=40.0)
+            await _docker("rm", "-f", "--", current, timeout=60.0)
+        await _docker("stop", "-t", "10", "--", src_old, timeout=40.0)
+        after_stop = await look(src_old)
+        if after_stop is not None and after_stop.get("running"):
+            return (f"The music player for the room {room} waits: its older player {src_old} "
+                    "didn't stop, so its data can't be copied safely. Check Docker; Domovoi tries "
+                    "again by itself.")
+        stopped_at = str((after_stop or {}).get("started_at") or "")
+        if src and src != target:
+            await do_copy(src, target, house=suffix() or "")
+            again = await look(src_old)
+            if again is not None and (again.get("running")
+                                      or str(again.get("started_at") or "") != stopped_at):
+                # Started again during the copy (the other copy of this
+                # house): the copy is discarded, never recorded.
+                await _docker("volume", "rm", "--", target, timeout=60.0)
+                return (f"The music player for the room {room} waits: its older player {src_old} "
+                        "was started again while its data was being copied, so the other copy of "
+                        "this house is using it; the copy was discarded. Stop that copy's core, "
+                        "then restart this one.")
+        async with factory() as s:
+            await s.execute(text("UPDATE mpd_rooms SET volume_name = :v WHERE room_id = :r"),
+                            {"v": target, "r": room})
+        mpd_provisioner.note_volume(room, target)
+        recorded = target
+    for old, _info in ours:
+        rc, _, err = await _docker("rm", "-f", "--", old, timeout=60.0)
+        if rc != 0 and "No such" not in err:
+            raise DockerUnavailable(f"removing {old} failed: {err.strip()[:160]}")
+        log.warning("docker names: room %s's older player %s was this house's: removed; its data "
+                    "is on %s", room, old, recorded)
+    return None
 
 
 async def _volume_exists(name: str) -> bool:
@@ -1756,6 +1915,7 @@ def set_for_tests(instance: str | None,
     _STATE.former_suffix = None
     _STATE.room_holds = {}
     _STATE.room_hold_names = {}
+    _STATE.former_at = None
     if _STATE.room_retry is not None and not _STATE.room_retry.done():
         _STATE.room_retry.cancel()
     _STATE.room_retry = None
