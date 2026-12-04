@@ -476,7 +476,14 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
             # The town is not a model's words: EXIF GPS and the offline town
             # list (stored only while locations are on). Matched from the
             # place field, never from the search column the captions share.
-            town = "to_tsvector('english', coalesce(m.place_name, ''))"
+            # Its words are place_words(): as written and without accents, so
+            # "Reykjavik" finds "Reykjavík" here as the understood search does.
+            pl_names, pl_words = await _place_words_by_name(s)
+            params["pl_names"] = pl_names
+            params["pl_words"] = pl_words
+            place_join = ("LEFT JOIN unnest(CAST(:pl_names AS text[]), CAST(:pl_words AS text[])) "
+                          "AS pl(name, words) ON pl.name = m.place_name ")
+            town = "to_tsvector('english', coalesce(pl.words, m.place_name, ''))"
             where.append(f"((numnode(q.tsq) > 0 AND m.place_name <> '' AND {town} @@ q.tsq) OR {name_cond})")
             score = (f"(CASE WHEN numnode(q.tsq) > 0 AND m.place_name <> '' "
                      f"THEN coalesce(ts_rank_cd({town}, q.tsq), 0) ELSE 0 END + {name_score})")

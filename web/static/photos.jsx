@@ -499,10 +499,12 @@ const PhotosNotReady = ({ mu, admin }) => {
 const PhotosProgressLine = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
   const t = photosTotals(mu);
+  // A shared screen never matches towns (search drops place words there).
+  const shared = useSharedScreen();
   if (!s.enabled) {
     return (
       <div className="photos-progress" role="status">
-        <span>Understanding is off: these are listed by date, and found by their file names{s.places ? ' and towns' : ''}.</span>
+        <span>Understanding is off: these are listed by date, and found by their file names{s.places && !shared ? ' and towns' : ''}.</span>
         {admin ? <>{' '}<PhotosSettingsLink/></> : <span> An admin turns it on in Settings.</span>}
       </div>
     );
