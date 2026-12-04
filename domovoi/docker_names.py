@@ -9,7 +9,12 @@ fixed, machine-wide name (``domovoi-tor``, ``domovoi-mpd-kitchen``,
 
 **The house's identity.** A uuid4 ``instance_id`` in ``house_identity``
 (V106), made once on the first boot that finds none and never changed. Its
-first :data:`SUFFIX_LEN` hex digits are the house's *suffix*.
+first :data:`SUFFIX_LEN` hex digits are the house's *suffix*. A copy lives
+in the house's data folder (:func:`identity_file`): a database that lost
+the row (a pre-1.6.0 dump restored) gets the same identity back from it,
+and a database whose identity differs from the copy is said on Settings →
+System → Health. The same file lists the bare names this house owns, for
+``scripts/linux/uninstall.sh``.
 
 **Names.** :func:`docker_name` turns a base into ``<base>-<suffix>``, for a
 container, a volume, a compose project or a network alike. Every Docker
@@ -20,29 +25,38 @@ object the core creates also carries the label ``org.domovoi.house=<suffix>``
 **Adoption on upgrade.** An existing house keeps every object it has, as it
 is: nothing is renamed, recreated or moved. Bare-named objects that are
 demonstrably this house's are *adopted*: their bases keep the bare name for
-good (until the user recreates them), and :func:`docker_name` answers the
-bare name for them. One decision per group, recorded once in
-``docker_adoptions`` and never changed:
+good, and :func:`docker_name` answers the bare name for them. One decision
+per group, recorded once in ``docker_adoptions`` and never changed:
 
 * the core's own Friend Houses containers (Tor, listener, fast transfer):
-  ours when one of them mounts this house's ``friend-houses`` folder
-  (:func:`adopt_core_legacy`, at boot, before anything starts a container);
-* a plugin's groups: the plugin decides (``ctx.adopt_legacy(bases, ours)``),
-  one call per group (RomM's container + compose project + volumes
-  together), before it creates anything.
+  ours when one of them mounts this house's ``friend-houses`` folder;
+  declined only when every one there clearly mounts another folder; when a
+  mount's source can't be read (Docker Desktop's WSL bind-mount form)
+  nothing is recorded and Friend Houses stays stopped, with a Health line
+  (:func:`adopt_core_legacy`);
+* a plugin's groups: the plugin decides (``ctx.adopt_legacy(bases, ours)``).
 
-The music players need no record: ``mpd_rooms.container_name`` already
-names each room's container, so an existing room keeps its bare name and a
-new room gets a suffixed one (domovoi/mpd_provisioner.py).
+The music players need no record: ``mpd_rooms.container_name`` names each
+room's container (domovoi/mpd_provisioner.py).
+
+**A copy of a house.** A backup restored on the same machine as the house it
+came from has that house's identity. At boot, a container labelled with this
+house's suffix that mounts ANOTHER house's ``friend-houses`` folder means
+this house is the copy: it takes a new identity before it creates anything
+(:func:`check_copy`), drops the copied adoption decisions, renames its
+rooms' players to the new suffix, and says so.
 
 **Ownership.** The container guard, plugin uninstall and purge act only on
 objects that carry this house's label or whose names this house adopted
-(:func:`owns`). Docker can't relabel an existing container or volume, so
-the adopted ones stay unlabelled; the record is what makes them ours.
+(:func:`owns`).
 
-Before :func:`load` has run (a test, a tool, a core whose database never
-answered) there is no suffix: :func:`docker_name` answers the bare base,
-exactly the names before 1.6.0, and :func:`labels` is empty.
+**Unknown identity: fail closed.** In the running core (:func:`boot`) the
+identity is *required*: until it is read and checked, :func:`docker_name`,
+:func:`labels`, :func:`decide` raise :class:`IdentityUnknown` and
+:func:`owns` says no, so nothing is created, adopted, stopped or purged
+under a guessed name; the boot keeps retrying and Health says why. Outside
+the core (tests, tools, stub mode) nothing is required: with no identity
+the names are the bare bases, as before 1.6.0.
 """
 
 from __future__ import annotations
@@ -50,9 +64,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import posixpath
 import re
+import shutil
 import sys
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +83,8 @@ HOUSE_LABEL = "org.domovoi.house"
 CORE = "core"
 #: Hex digits of the instance id that make the suffix.
 SUFFIX_LEN = 8
+#: The copy of the identity in the house's data folder.
+IDENTITY_FILE_NAME = "docker-names.txt"
 
 #: The core's Friend Houses containers: one group (one decision).
 FH_GROUP = "friend-houses"
@@ -78,10 +97,26 @@ FH_MOUNT_PREFIX = "/var/lib/fh"
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,110}\Z")
 _GROUP_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\Z")
 _SLUG_OWNER_RE = re.compile(r"^plugin:[a-z0-9][a-z0-9_-]{0,63}\Z")
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+_SUFFIXED_RE = re.compile(r"-[0-9a-f]{%d}\Z" % SUFFIX_LEN)
+# Docker Desktop's WSL bind mounts report an opaque source
+# (/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/<distro>/<hash>):
+# which folder it is can't be told from it.
+_OPAQUE_PREFIXES = ("/run/desktop/mnt/host/wsl/",)
+
+RETRY_FIRST_SEC = 10.0
+RETRY_MAX_SEC = 300.0
+PROBLEM_EVERY_SEC = 3600.0
+ADOPT_WAIT_SEC = 30.0
 
 
 class DockerUnavailable(RuntimeError):
     """Docker didn't answer, so whether a legacy object exists is unknown."""
+
+
+class IdentityUnknown(RuntimeError):
+    """The house's identity isn't known yet: no Docker object may be named,
+    created, adopted, stopped or purged (the message says why)."""
 
 
 @dataclass
@@ -89,6 +124,14 @@ class _State:
     instance_id: str | None = None
     # (owner, group) -> (adopted, bases)
     decisions: dict[tuple[str, str], tuple[bool, tuple[str, ...]]] = field(default_factory=dict)
+    # The running core needs the identity before any Docker work.
+    required: bool = False
+    # The copy check ran (or there is no Docker to check).
+    verified: bool = False
+    problem: str | None = None
+    fh_problem: str | None = None
+    retry: Any = None
+    last_said: dict[str, float] = field(default_factory=dict)
 
 
 _STATE = _State()
@@ -102,10 +145,29 @@ def _lock() -> asyncio.Lock:
     return _LOCK
 
 
+def _say(key: str, message: str, *args: Any) -> None:
+    """An ERROR (so a line on Health's recent problems), at most hourly."""
+    now = time.monotonic()
+    if now - _STATE.last_said.get(key, -PROBLEM_EVERY_SEC) >= PROBLEM_EVERY_SEC:
+        _STATE.last_said[key] = now
+        log.error(message, *args)
+
+
 # ─── reading (sync, cheap: the guard's resolvers call these) ──────────────
 
 def loaded() -> bool:
     return _STATE.instance_id is not None
+
+
+def ready() -> bool:
+    """The identity is known and checked: Docker work may go on."""
+    return loaded() and (_STATE.verified or not _STATE.required)
+
+
+def problem() -> str | None:
+    """What keeps the house's Docker names from being known, in plain words
+    (None: nothing)."""
+    return _STATE.problem if _STATE.required and not ready() else _STATE.fh_problem
 
 
 def instance_id() -> str | None:
@@ -116,6 +178,14 @@ def suffix() -> str | None:
     """The house's suffix (8 hex digits), or None before :func:`load`."""
     iid = _STATE.instance_id
     return iid.replace("-", "")[:SUFFIX_LEN] if iid else None
+
+
+def require() -> str | None:
+    """The suffix; raises :class:`IdentityUnknown` in the running core while
+    it isn't known. None only where nothing is required (tests, tools)."""
+    if _STATE.required and not ready():
+        raise IdentityUnknown(_STATE.problem or "this house's Docker identity isn't known yet")
+    return suffix()
 
 
 def valid_base(base: Any) -> bool:
@@ -131,7 +201,7 @@ def adopted_bases(owner: str | None = None) -> frozenset[str]:
 
 
 def decision(owner: str, group: str) -> bool | None:
-    """True adopted, False declined, None not decided yet."""
+    """True adopted, False declined, None not decided yet (or unknown)."""
     d = _STATE.decisions.get((owner, group))
     return None if d is None else d[0]
 
@@ -143,10 +213,12 @@ def recorded_bases(owner: str) -> frozenset[str]:
 
 def docker_name(base: str, owner: str = CORE) -> str:
     """The name this house uses for ``base``: the bare base when ``owner``
-    adopted it (or before :func:`load`), else ``<base>-<suffix>``."""
+    adopted it, else ``<base>-<suffix>``. Raises :class:`IdentityUnknown`
+    while the running core doesn't know its identity; the bare base where
+    nothing requires one (tests, tools)."""
     if not valid_base(base):
         raise ValueError(f"not a Docker name: {base!r}")
-    sfx = suffix()
+    sfx = require()
     if sfx is None or base in adopted_bases(owner):
         return base
     if base.endswith("-" + sfx):
@@ -155,8 +227,9 @@ def docker_name(base: str, owner: str = CORE) -> str:
 
 
 def labels() -> dict[str, str]:
-    """``{org.domovoi.house: <suffix>}`` (empty before :func:`load`)."""
-    sfx = suffix()
+    """``{org.domovoi.house: <suffix>}``; raises like :func:`docker_name`
+    (empty where nothing requires an identity)."""
+    sfx = require()
     return {HOUSE_LABEL: sfx} if sfx else {}
 
 
@@ -169,8 +242,9 @@ def owns(name: str, object_labels: dict[str, str] | None = None, *, owner: str |
     """Whether a Docker object is this house's to stop, remove or judge: it
     carries this house's label, or its name is one ``owner`` adopted (None:
     any owner). An object labelled for another house is never ours, even
-    under an adopted name. Before :func:`load`: only the adopted names (none)
-    and nothing labelled."""
+    under an adopted name; nothing is ours while the identity is unknown."""
+    if _STATE.required and not ready():
+        return False
     house = (object_labels or {}).get(HOUSE_LABEL)
     sfx = suffix()
     if house:
@@ -183,6 +257,12 @@ def foreign(object_labels: dict[str, str] | None) -> bool:
     house = (object_labels or {}).get(HOUSE_LABEL)
     sfx = suffix()
     return bool(house) and sfx is not None and house != sfx
+
+
+def strip_suffix(name: str) -> str:
+    """``name`` without this house's ``-<suffix>`` (for showing a room)."""
+    sfx = suffix()
+    return name[: -len(sfx) - 1] if sfx and name.endswith("-" + sfx) else name
 
 
 def plugin_owner(slug: str) -> str:
@@ -200,6 +280,60 @@ def plugin_declared_name(slug: str, base: str) -> str:
     return docker_name(base, owner)
 
 
+# ─── the identity file in the house's data folder ────────────────────────
+
+def identity_file() -> Path:
+    from domovoi.admin_auth import CONFIG_DIR
+
+    return CONFIG_DIR / IDENTITY_FILE_NAME
+
+
+def read_identity_file(path: Path | None = None) -> tuple[str | None, list[str]]:
+    """``(instance_id, own names)`` from the file (``(None, [])`` without one)."""
+    p = path or identity_file()
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None, []
+    iid, own = None, []
+    for line in lines:
+        key, _, value = line.strip().partition(" ")
+        if key == "instance_id" and _UUID_RE.match(value.strip()):
+            iid = value.strip()
+        elif key == "own" and valid_base(value.strip()):
+            own.append(value.strip())
+    return iid, own
+
+
+def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None) -> None:
+    """Write the identity and every bare name this house owns (adopted
+    bases, its rooms' older players and volumes). Best effort, atomic."""
+    iid = _STATE.instance_id
+    if iid is None or (path is None and not _STATE.required):
+        return
+    p = path or identity_file()
+    own = sorted(set(adopted_bases()) | {n for n in extra_own if valid_base(n)})
+    text = ("# This house's Docker identity and the bare-named Docker objects it owns\n"
+            "# (domovoi/docker_names.py). Written by the core; read by uninstall.sh.\n"
+            f"instance_id {iid}\nsuffix {suffix()}\n" + "".join(f"own {n}\n" for n in own))
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(tmp, p)
+    except OSError as e:
+        log.warning("docker names: %s not written: %s", p, e)
+
+
+_EXTRA_OWN: set[str] = set()
+
+
+def note_own(names: Iterable[str]) -> None:
+    """Bare names this house owns without a decision (its rooms' older
+    players and volumes), for the identity file."""
+    _EXTRA_OWN.update(n for n in names if valid_base(n))
+
+
 # ─── the database ─────────────────────────────────────────────────────────
 
 def _session() -> Any:
@@ -208,23 +342,40 @@ def _session() -> Any:
     return session_scope()
 
 
-async def load(session_factory: Callable[[], Any] | None = None) -> str:
-    """Read (on the first boot: make) the instance id, and every recorded
-    decision. Returns the suffix. Raises when the database can't be read."""
+async def load(session_factory: Callable[[], Any] | None = None, *,
+               file: Path | None = None) -> str:
+    """Read the instance id and every recorded decision. With no row: the
+    data folder's copy when there is one (a database that lost the row),
+    else a new uuid4. Returns the suffix. Raises when the database can't be
+    read."""
     from sqlalchemy import text
 
     factory = session_factory or _session
+    # The data folder's copy: the running core's (or a file a test names);
+    # never the developer's own folder from a test run.
+    file_iid = read_identity_file(file)[0] if (file is not None or _STATE.required) else None
     async with _lock():
         async with factory() as s:
-            await s.execute(
-                text("INSERT INTO house_identity (id, instance_id) VALUES (1, :iid) "
-                     "ON CONFLICT (id) DO NOTHING"),
-                {"iid": str(uuid.uuid4())},
-            )
+            had = (await s.execute(text("SELECT instance_id FROM house_identity WHERE id = 1"))).scalar()
+            if had is None:
+                await s.execute(
+                    text("INSERT INTO house_identity (id, instance_id) VALUES (1, :iid) "
+                         "ON CONFLICT (id) DO NOTHING"),
+                    {"iid": file_iid or str(uuid.uuid4())},
+                )
             iid = (await s.execute(text("SELECT instance_id FROM house_identity WHERE id = 1"))).scalar()
             rows = (await s.execute(text("SELECT owner, grp, adopted, bases FROM docker_adoptions"))).all()
         _STATE.instance_id = str(iid)
         _STATE.decisions = {(str(o), str(g)): (bool(a), tuple(b or ())) for o, g, a, b in rows}
+    if had is None and file_iid and str(iid) == file_iid:
+        log.warning("docker names: the database had no house identity; %s's copy (%s) was put back",
+                    file or identity_file(), suffix())
+    elif had is not None and file_iid and str(had) != file_iid:
+        _say("mismatch", "This house's Docker identity (%s) is not the one its data folder "
+             "remembers (%s): its database may come from another house or an older backup. "
+             "Containers named for the other one are not this house's any more.",
+             suffix(), file_iid.replace("-", "")[:SUFFIX_LEN])
+    write_identity_file(_EXTRA_OWN, file)
     sfx = suffix()
     assert sfx is not None
     return sfx
@@ -239,7 +390,8 @@ async def ensure_loaded(session_factory: Callable[[], Any] | None = None) -> str
 async def decide(owner: str, group: str, bases: Iterable[str], adopted: bool,
                  session_factory: Callable[[], Any] | None = None) -> bool:
     """Record ``owner``'s decision about ``group`` once; returns the decision
-    that stands (an earlier one wins: a decision is never changed)."""
+    that stands (an earlier one wins: a decision is never changed). Raises
+    :class:`IdentityUnknown` while the identity isn't known."""
     from sqlalchemy import text
 
     if owner != CORE and not _SLUG_OWNER_RE.match(owner or ""):
@@ -249,6 +401,7 @@ async def decide(owner: str, group: str, bases: Iterable[str], adopted: bool,
     names = tuple(dict.fromkeys(bases))
     if not names or not all(valid_base(b) for b in names):
         raise ValueError("adopt_legacy needs one or more Docker names")
+    require()
     known = _STATE.decisions.get((owner, group))
     if known is not None:
         return known[0]
@@ -268,7 +421,17 @@ async def decide(owner: str, group: str, bases: Iterable[str], adopted: bool,
         _STATE.decisions[(owner, group)] = stored
     if stored[0]:
         log.info("docker names: %s adopted %s as they are (%s)", owner, group, ", ".join(stored[1]))
+        write_identity_file(_EXTRA_OWN)
     return stored[0]
+
+
+async def wait_ready(timeout: float | None = None) -> None:
+    """Wait (at most ``timeout``, default :data:`ADOPT_WAIT_SEC`) for the
+    identity; raises :class:`IdentityUnknown` if it still isn't known."""
+    deadline = time.monotonic() + (ADOPT_WAIT_SEC if timeout is None else timeout)
+    while _STATE.required and not ready() and time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+    require()
 
 
 async def forget_owner(owner: str, session_factory: Callable[[], Any] | None = None) -> None:
@@ -278,15 +441,17 @@ async def forget_owner(owner: str, session_factory: Callable[[], Any] | None = N
 
     if owner == CORE:
         raise ValueError("the core's decisions are never forgotten")
+    require()
     factory = session_factory or _session
     async with _lock():
         async with factory() as s:
             await s.execute(text("DELETE FROM docker_adoptions WHERE owner = :o"), {"o": owner})
         for key in [k for k in _STATE.decisions if k[0] == owner]:
             del _STATE.decisions[key]
+    write_identity_file(_EXTRA_OWN)
 
 
-# ─── the core's own legacy objects ────────────────────────────────────────
+# ─── Docker (read-only looks, and one removal) ────────────────────────────
 
 def host_path(path: str | Path) -> str:
     """A bind source as one comparable form: forward slashes, lower case on
@@ -304,19 +469,27 @@ def host_path(path: str | Path) -> str:
     return posixpath.normpath(raw)
 
 
-def under(path: str, folder: str) -> bool:
+def opaque(path: str | Path) -> bool:
+    """A bind source whose host folder can't be told (Docker Desktop's WSL
+    bind-mount form, or not a path at all)."""
+    raw = str(path or "").strip().replace("\\", "/")
+    return not host_path(raw) or raw.startswith(_OPAQUE_PREFIXES)
+
+
+def under(path: str, folder: str | Path) -> bool:
+    if opaque(path):
+        return False
     p, f = host_path(path), host_path(folder)
     return bool(p and f) and (p == f or p.startswith(f.rstrip("/") + "/"))
 
 
 Mounts = list[tuple[str, str]]
 InspectMounts = Callable[[str], Awaitable["Mounts | None"]]
+ListNames = Callable[[list[str]], Awaitable[list[str]]]
+Remove = Callable[[str], Awaitable[None]]
 
 
-async def docker_mounts(name: str) -> Mounts | None:
-    """``[(source, destination)]`` of container ``name``'s mounts; None when
-    there is no such container. Raises :class:`DockerUnavailable` when
-    Docker doesn't answer (then nothing may be decided)."""
+async def _docker(*args: str, timeout: float = 20.0) -> tuple[int, str, str]:
     kwargs: dict = {}
     if sys.platform == "win32":  # pragma: no cover
         import subprocess
@@ -324,24 +497,47 @@ async def docker_mounts(name: str) -> Mounts | None:
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         proc = await asyncio.create_subprocess_exec(
-            "docker", "inspect", "--type", "container", "-f", "{{json .Mounts}}", "--", name,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            "docker", *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, **kwargs,
         )
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except (OSError, asyncio.TimeoutError) as e:
-        raise DockerUnavailable(f"docker inspect: {e}") from None
-    if proc.returncode != 0:
-        text = err.decode(errors="replace")
-        if "No such" in text:
+        raise DockerUnavailable(f"docker {args[0]}: {e}") from None
+    return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+
+
+async def docker_mounts(name: str) -> Mounts | None:
+    """``[(source, destination)]`` of container ``name``'s mounts; None when
+    there is no such container. Raises :class:`DockerUnavailable` when
+    Docker doesn't answer (then nothing may be decided)."""
+    rc, out, err = await _docker("inspect", "--type", "container", "-f", "{{json .Mounts}}", "--", name)
+    if rc != 0:
+        if "No such" in err:
             return None
-        raise DockerUnavailable(text.strip()[:200] or f"docker inspect exited {proc.returncode}")
+        raise DockerUnavailable(err.strip()[:200] or f"docker inspect exited {rc}")
     try:
-        mounts = json.loads(out.decode(errors="replace") or "[]") or []
+        mounts = json.loads(out or "[]") or []
     except ValueError:
         raise DockerUnavailable("docker inspect gave no readable answer") from None
     return [(str(m.get("Source") or ""), str(m.get("Destination") or ""))
             for m in mounts if isinstance(m, dict)]
+
+
+async def docker_names_where(filters: list[str]) -> list[str]:
+    """Names of the containers ``docker ps -a`` lists with these filters."""
+    args = ["ps", "-a"]
+    for f in filters:
+        args += ["--filter", f]
+    rc, out, err = await _docker(*args, "--format", "{{.Names}}")
+    if rc != 0:
+        raise DockerUnavailable(err.strip()[:200] or f"docker ps exited {rc}")
+    return [n.strip() for n in out.splitlines() if valid_base(n.strip())]
+
+
+async def docker_remove(name: str) -> None:
+    rc, _, err = await _docker("rm", "-f", "--", name, timeout=60.0)
+    if rc != 0 and "No such" not in err:
+        raise DockerUnavailable(err.strip()[:200] or f"docker rm exited {rc}")
 
 
 def fh_root() -> Path:
@@ -350,6 +546,12 @@ def fh_root() -> Path:
     return CONFIG_DIR / "friend-houses"
 
 
+def _fh_mounts(mounts: Mounts | None) -> Mounts:
+    return [(s, d) for s, d in (mounts or []) if d.startswith(FH_MOUNT_PREFIX)]
+
+
+# ─── the core's own legacy objects ────────────────────────────────────────
+
 async def adopt_core_legacy(
     *,
     inspect: InspectMounts | None = None,
@@ -357,78 +559,264 @@ async def adopt_core_legacy(
     session_factory: Callable[[], Any] | None = None,
 ) -> str:
     """Decide, once, whether the bare-named Friend Houses containers an older
-    core made are this house's: one of them mounts this house's
-    ``friend-houses`` folder at ``/var/lib/fh...``. Then all three keep their
-    bare names (the Tor keys, in that folder, are untouched either way).
-    None of them there (a fresh install, or Friend Houses never used), or
-    only ones mounting another folder (another house's): declined, suffixed
-    names from now on. Docker not answering: nothing is recorded, and the
-    next call (the next boot, or Friend Houses' next start) tries again.
+    core made are this house's:
 
-    Returns ``"adopted"``, ``"declined"``, ``"decided"`` (already) or
-    ``"unknown"`` (Docker didn't answer)."""
+    * one of them mounts this house's ``friend-houses`` folder at
+      ``/var/lib/fh...``: adopted, all three keep their bare names;
+    * none there, or every one there clearly mounts another folder:
+      declined, suffixed names from now on (the Tor keys, in the folder,
+      are untouched either way);
+    * one mounts a folder whose source can't be read (Docker Desktop's WSL
+      bind-mount form): nothing is recorded, Friend Houses stays stopped
+      and Health says what to do (never a second Tor on the same keys);
+    * Docker doesn't answer: nothing is recorded; tried again later.
+
+    Returns ``"adopted"``, ``"declined"``, ``"decided"`` (already),
+    ``"uncertain"`` or ``"unknown"``."""
     if decision(CORE, FH_GROUP) is not None:
         return "decided"
     look = inspect or docker_mounts
     folder = root or fh_root()
     ours = False
+    uncertain: list[str] = []
     try:
         for base in FH_BASES:
-            mounts = await look(base)
-            if not mounts:
-                continue
-            if any(dest.startswith(FH_MOUNT_PREFIX) and under(src, folder) for src, dest in mounts):
+            fh = _fh_mounts(await look(base))
+            if any(under(src, folder) for src, _ in fh):
                 ours = True
                 break
+            if any(opaque(src) for src, _ in fh):
+                uncertain.append(base)
     except DockerUnavailable as e:
         log.warning("docker names: Friend Houses' containers not checked yet (%s); "
                     "tried again before they start", e)
         return "unknown"
+    if not ours and uncertain:
+        _STATE.fh_problem = (
+            f"An older Friend Houses container ({', '.join(uncertain)}) is on this machine, but "
+            "Docker doesn't say which folder it uses, so Domovoi can't tell whether it is this "
+            "house's. Friend Houses stays off until that's settled. If this machine runs only one "
+            f"Domovoi, remove it (docker rm -f {' '.join(uncertain)}): its keys are kept in this "
+            "house's own folder, and Domovoi makes a new one.")
+        _say("fh-uncertain", "%s", _STATE.fh_problem)
+        return "uncertain"
+    _STATE.fh_problem = None
     stood = await decide(CORE, FH_GROUP, FH_BASES, ours, session_factory)
     return "adopted" if stood else "declined"
 
 
+async def remove_fh_orphans(
+    *,
+    list_names: ListNames | None = None,
+    inspect: InspectMounts | None = None,
+    remove: Remove | None = None,
+    root: Path | None = None,
+) -> list[str]:
+    """Friend Houses containers named for ANOTHER suffix that mount this
+    house's folder: left by this house under an identity it no longer has
+    (a lost row, an old dump). They use this house's keys, so they are this
+    house's: removed, so a second Tor never runs on the same keys. Returns
+    the names removed. Raises :class:`DockerUnavailable`."""
+    sfx = suffix()
+    if sfx is None:
+        return []
+    names = list_names or docker_names_where
+    look = inspect or docker_mounts
+    rm = remove or docker_remove
+    folder = root or fh_root()
+    removed: list[str] = []
+    for base in FH_BASES:
+        for name in await names([f"name=^/?{base}-"]):
+            rest = name[len(base):]
+            if not _SUFFIXED_RE.fullmatch(rest) or rest == f"-{sfx}":
+                continue
+            if any(under(src, folder) for src, _ in _fh_mounts(await look(name))):
+                await rm(name)
+                removed.append(name)
+                log.warning("docker names: removed %s, this house's container from an earlier "
+                            "identity (it used this house's Friend Houses keys)", name)
+    return removed
+
+
+async def check_copy(
+    *,
+    list_names: ListNames | None = None,
+    inspect: InspectMounts | None = None,
+    root: Path | None = None,
+    session_factory: Callable[[], Any] | None = None,
+    file: Path | None = None,
+) -> bool:
+    """Whether this house is a copy of another on the same machine (a backup
+    restored next to the house it came from): a container labelled with this
+    house's suffix mounts another house's ``friend-houses`` folder. Then a new
+    identity is taken before anything is created (:func:`reidentify`).
+    Returns True when it took one. Raises :class:`DockerUnavailable`."""
+    sfx = suffix()
+    if sfx is None:
+        return False
+    names = list_names or docker_names_where
+    look = inspect or docker_mounts
+    folder = root or fh_root()
+    for name in await names([f"label={HOUSE_LABEL}={sfx}"]):
+        for src, _ in _fh_mounts(await look(name)):
+            if not opaque(src) and not under(src, folder):
+                old = sfx
+                await reidentify(session_factory, file=file)
+                _say("copy", "This house is a copy of another Domovoi on this machine (its "
+                     "container %s belongs to the house whose files are in %s). It now has a "
+                     "Docker identity of its own (%s, was %s), so the two never share a "
+                     "container; its rooms' music players and Friend Houses are made anew.",
+                     name, src, suffix(), old)
+                return True
+    return False
+
+
+async def reidentify(session_factory: Callable[[], Any] | None = None, *,
+                     file: Path | None = None) -> str:
+    """A new identity for a copy: a new uuid, no adoption decisions (they
+    named the original's objects), and every room's player named for the new
+    suffix (the rows named the original's). Returns the new suffix."""
+    from sqlalchemy import text
+
+    factory = session_factory or _session
+    new = str(uuid.uuid4())
+    new_sfx = new.replace("-", "")[:SUFFIX_LEN]
+    async with _lock():
+        async with factory() as s:
+            await s.execute(text("UPDATE house_identity SET instance_id = :iid WHERE id = 1"),
+                            {"iid": new})
+            await s.execute(text("DELETE FROM docker_adoptions"))
+            rooms = [str(r[0]) for r in (await s.execute(text("SELECT room_id FROM mpd_rooms"))).all()]
+            if rooms:
+                from domovoi import mpd_provisioner
+
+                for room in rooms:
+                    await s.execute(
+                        text("UPDATE mpd_rooms SET container_name = :n WHERE room_id = :r"),
+                        {"n": f"{mpd_provisioner._bare_container_name(room)}-{new_sfx}", "r": room},
+                    )
+        _STATE.instance_id = new
+        _STATE.decisions = {}
+    _EXTRA_OWN.clear()
+    write_identity_file((), file)
+    return new_sfx
+
+
+async def _note_room_names(session_factory: Callable[[], Any] | None = None) -> None:
+    """The rooms' players (and volumes) made by an older core, under bare
+    names: this house's, for the identity file (the uninstall)."""
+    from sqlalchemy import text
+
+    from domovoi import mpd_provisioner
+
+    factory = session_factory or _session
+    async with factory() as s:
+        rows = (await s.execute(text("SELECT room_id, container_name FROM mpd_rooms"))).all()
+    sfx = suffix()
+    for room, container in rows:
+        if container and not (sfx and str(container).endswith("-" + sfx)):
+            note_own([str(container), mpd_provisioner._volume_name(str(room), str(container))])
+
+
 async def fh_ready() -> None:
-    """Before Friend Houses creates or starts a container: the house knows
-    whether its legacy containers are adopted, so it never makes a second
-    Tor on the same keys under a new name. Decides now when the boot
-    couldn't (Docker wasn't answering then); raises
-    :class:`DockerUnavailable` while it still can't. Before :func:`load`
-    (tests, tools): nothing to decide, the bare names stand."""
-    if not loaded() or decision(CORE, FH_GROUP) is not None:
+    """Before Friend Houses creates, starts, stops or asks about a
+    container: the house knows its identity and whether its legacy
+    containers are adopted, so it never makes a second Tor on the same keys
+    and never reports "stopped" for a container it didn't look at. Raises
+    :class:`IdentityUnknown` or :class:`DockerUnavailable` while it can't
+    know. Where nothing is required (tests, tools): nothing to wait for."""
+    if not _STATE.required and not loaded():
         return
-    if await adopt_core_legacy() == "unknown":
+    require()
+    if decision(CORE, FH_GROUP) is not None:
+        return
+    outcome = await adopt_core_legacy()
+    if outcome == "unknown":
         raise DockerUnavailable("Docker isn't answering, so the Friend Houses containers' names "
                                 "aren't known yet")
+    if outcome == "uncertain":
+        raise DockerUnavailable(_STATE.fh_problem or "the Friend Houses containers' names aren't known")
+
+
+# ─── boot ─────────────────────────────────────────────────────────────────
+
+def _docker_present() -> bool:
+    return shutil.which("docker") is not None
+
+
+async def settle(*, use_docker: bool) -> bool:
+    """One go at knowing the house's names: read the identity, check this
+    house isn't a copy, decide about the core's legacy containers, write the
+    identity file. True when the identity is known and checked."""
+    if not loaded():
+        try:
+            await load()
+        except Exception as e:  # noqa: BLE001 — retried
+            _STATE.problem = ("Domovoi can't read this house's Docker identity from its database "
+                              f"({str(e)[:160]}), so it makes, starts or removes no container until "
+                              "it can. It keeps trying.")
+            _say("load", "%s", _STATE.problem)
+            return False
+    if not _STATE.verified:
+        if use_docker and _docker_present():
+            try:
+                await check_copy()
+            except DockerUnavailable as e:
+                _STATE.problem = ("Docker isn't answering, so Domovoi can't yet check this house's "
+                                  f"containers ({str(e)[:160]}); it makes none until it can.")
+                _say("verify", "%s", _STATE.problem)
+                return False
+        _STATE.verified = True
+    _STATE.problem = None
+    if use_docker and _docker_present():
+        try:
+            await adopt_core_legacy()
+            await remove_fh_orphans()
+        except Exception as e:  # noqa: BLE001 — tried again before Friend Houses starts
+            log.warning("docker names: the core's legacy containers not settled yet: %s", e)
+    try:
+        await _note_room_names()
+    except Exception as e:  # noqa: BLE001
+        log.warning("docker names: the rooms' older names not read: %s", e)
+    write_identity_file(_EXTRA_OWN)
+    return True
+
+
+async def _retry_loop(use_docker: bool) -> None:
+    delay = RETRY_FIRST_SEC
+    while not await settle(use_docker=use_docker):
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, RETRY_MAX_SEC)
+    log.info("docker names: this house's suffix is %s", suffix())
 
 
 async def boot(*, use_docker: bool) -> None:
     """At the core's start, before the music players warm, Friend Houses
-    reconciles or any plugin loads: read the identity and the recorded
-    decisions, then (with Docker) decide about the core's own legacy
-    objects. Never raises; a failure is logged and retried on first use."""
-    try:
-        sfx = await load()
-        log.info("docker names: this house's suffix is %s", sfx)
-    except Exception as e:  # noqa: BLE001 — retried by ensure_loaded
-        log.error("docker names: the house identity couldn't be read (%s); "
-                  "Docker objects keep their bare names until it can", e)
+    reconciles or any plugin loads. From here the identity is REQUIRED:
+    until it is known and checked no Docker object is named. Never raises;
+    retries in the background while it can't (Health says why)."""
+    _STATE.required = True
+    if await settle(use_docker=use_docker):
+        log.info("docker names: this house's suffix is %s", suffix())
         return
-    if not use_docker:
-        return
-    try:
-        await adopt_core_legacy()
-    except Exception as e:  # noqa: BLE001
-        log.warning("docker names: deciding about the core's legacy containers failed: %s", e)
+    if _STATE.retry is None or _STATE.retry.done():
+        _STATE.retry = asyncio.get_running_loop().create_task(_retry_loop(use_docker))
 
 
 # ─── tests ────────────────────────────────────────────────────────────────
 
 def set_for_tests(instance: str | None,
-                  decisions: dict[tuple[str, str], tuple[bool, tuple[str, ...]]] | None = None) -> None:
+                  decisions: dict[tuple[str, str], tuple[bool, tuple[str, ...]]] | None = None,
+                  *, required: bool = False, verified: bool = True) -> None:
     """Set the identity (None: unloaded) and decisions without a database."""
     _STATE.instance_id = instance
     _STATE.decisions = dict(decisions or {})
+    _STATE.required = required
+    _STATE.verified = verified
+    _STATE.problem = None
+    _STATE.fh_problem = None
+    _STATE.last_said = {}
+    _EXTRA_OWN.clear()
 
 
 def reset_for_tests() -> None:

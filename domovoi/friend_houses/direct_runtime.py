@@ -100,7 +100,7 @@ async def _names_ready() -> None:
 
     try:
         await docker_names.fh_ready()
-    except docker_names.DockerUnavailable as e:
+    except (docker_names.DockerUnavailable, docker_names.IdentityUnknown) as e:
         raise DockerFailed(str(e)) from None
 
 

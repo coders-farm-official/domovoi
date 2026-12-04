@@ -2864,6 +2864,17 @@ base. Report the real name from your resolver
 resolver, the guard expects `ctx.docker_name(base)` once you recorded a
 decision naming that base, and the bare base before.
 
+**While the house doesn't know its identity.** The core reads its identity
+at boot, before any plugin loads, and checks it against Docker. If it can't
+(its database or Docker not answering), it creates, adopts, stops and
+removes nothing until it can, keeps trying, and says why on Settings →
+System → Health. Your calls then fail closed: `ctx.docker_name` and
+`ctx.docker_labels` raise `domovoi.docker_names.IdentityUnknown`,
+`ctx.adopt_legacy` waits up to 30 seconds and then raises it (nothing is
+recorded), `ctx.house_suffix` and `ctx.legacy_decision` are None, and
+`ctx.docker_owned` is False. Catch it, create nothing, and try again on your
+next pass (a worker's next tick, or your next request).
+
 **Older plugins and older cores.** On a core before SDK 1.27,
 `hasattr(ctx, "docker_name")` is False: keep the bare names. A plugin
 written before 1.27 on a newer core never calls any of this: its bare

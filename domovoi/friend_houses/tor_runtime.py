@@ -80,7 +80,7 @@ async def _names_ready() -> None:
 
     try:
         await docker_names.fh_ready()
-    except docker_names.DockerUnavailable as e:
+    except (docker_names.DockerUnavailable, docker_names.IdentityUnknown) as e:
         raise DockerFailed(str(e)) from None
 
 
@@ -293,7 +293,10 @@ def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> lis
 
 
 async def state() -> str:
-    """``running``, ``stopped`` (exists, not running) or ``absent``."""
+    """``running``, ``stopped`` (exists, not running) or ``absent``. Raises
+    DockerFailed while the house doesn't know which name its Tor has (never
+    "absent" for a container it didn't look at)."""
+    await _names_ready()
     rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", container(), timeout=15.0)
     if rc != 0:
         return "absent"
@@ -330,12 +333,18 @@ async def start(*, data: Path, run: Path) -> None:
 
 
 async def stop() -> None:
+    """Stop Tor. While the house doesn't know its Tor's name (Docker slow at
+    boot, an older container it can't place) this raises, so the caller
+    retries: a stop is never reported done for a container it didn't stop
+    (going dark depends on it)."""
+    await _names_ready()
     rc, _, err = await _docker("stop", "-t", "10", container(), timeout=40.0)
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def restart() -> None:
+    await _names_ready()
     rc, _, err = await _docker("restart", "-t", "10", container(), timeout=60.0)
     if rc != 0:
         raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
@@ -343,10 +352,12 @@ async def restart() -> None:
 
 async def reload() -> None:
     """SIGHUP: tor re-reads its config and key files (no control port)."""
+    await _names_ready()
     rc, _, err = await _docker("kill", "-s", "HUP", container(), timeout=15.0)
     if rc != 0:
         raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def remove() -> None:
+    await _names_ready()
     await _docker("rm", "-f", container(), timeout=40.0)

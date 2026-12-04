@@ -419,7 +419,7 @@ def trainer_env(timeout: int, pronunciations: str = "", synth_ipa: str = "", *,
     # training. A name set by hand (process environment or .env) wins.
     from domovoi import docker_names
 
-    sfx = docker_names.suffix()
+    sfx = docker_names.require()      # raises while the running core doesn't know it
     if sfx:
         env.setdefault("WAKE_TRAINER_CONTAINER", docker_names.docker_name("domovoi-wake-train"))
         env.setdefault("WAKE_TRAINER_PREVIEW_CONTAINER", docker_names.docker_name("domovoi-wake-preview"))

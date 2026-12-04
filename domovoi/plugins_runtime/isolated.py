@@ -1659,7 +1659,13 @@ async def forget(slug: str) -> None:
     """The plugin was uninstalled: its containers and image go."""
     await stop_for(slug)
     failed = False
-    for name in container_names(slug):
+    try:
+        names = container_names(slug)
+    except Exception as e:  # noqa: BLE001 — the house's identity isn't known yet
+        log.warning("plugin %s: its decoder containers weren't removed: %s", slug, e)
+        failed = True
+        names = []
+    for name in names:
         try:
             await remove_container(name)
         except (DockerFailed, OSError) as e:

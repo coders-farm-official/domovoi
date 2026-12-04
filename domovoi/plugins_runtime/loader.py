@@ -213,7 +213,10 @@ class PluginContext:
         project or network): ``<base>-<house suffix>``, or the bare ``base``
         when this plugin adopted it (:meth:`adopt_legacy`). Call
         :meth:`adopt_legacy` for the group first, so an existing house's
-        objects are never named anew."""
+        objects are never named anew. Raises
+        ``domovoi.docker_names.IdentityUnknown`` while the house doesn't know
+        its identity yet (its database unreadable at boot): create nothing
+        then, and try again later."""
         from domovoi import docker_names
 
         return docker_names.docker_name(base, docker_names.plugin_owner(self.slug))
@@ -221,17 +224,21 @@ class PluginContext:
     def docker_labels(self) -> dict[str, str]:
         """The labels every Docker object this plugin creates should carry
         (``{"org.domovoi.house": <suffix>}``; compose ``labels:`` on each
-        service and volume, ``--label`` on ``docker run``). Empty before the
-        house knows its identity."""
+        service and volume, ``--label`` on ``docker run``). Raises
+        ``IdentityUnknown`` like :meth:`docker_name`."""
         from domovoi import docker_names
 
         return docker_names.labels()
 
     @property
     def house_suffix(self) -> str | None:
+        """The house's suffix; None while it isn't known (or before 1.6.0)."""
         from domovoi import docker_names
 
-        return docker_names.suffix()
+        try:
+            return docker_names.require()
+        except docker_names.IdentityUnknown:
+            return None
 
     async def adopt_legacy(self, bases: list[str] | tuple[str, ...], ours: bool, *,
                            group: str | None = None) -> bool:
@@ -243,20 +250,28 @@ class PluginContext:
         decision (default: the first base). The first decision stands:
         returns it, whatever ``ours`` says on a later call. Call it before
         creating or reconciling anything, even on a fresh install (with
-        ``ours=False``)."""
+        ``ours=False``). While the house doesn't know its identity it waits
+        up to 30 seconds, then raises ``IdentityUnknown`` (nothing is
+        recorded)."""
         from domovoi import docker_names
 
         if isinstance(bases, str) or not bases:
             raise ValueError("adopt_legacy needs a list of Docker names")
+        await docker_names.wait_ready()
         return await docker_names.decide(
             docker_names.plugin_owner(self.slug), group or bases[0], bases, bool(ours),
         )
 
     def legacy_decision(self, group: str) -> bool | None:
         """The recorded :meth:`adopt_legacy` decision for ``group`` (None:
-        not decided yet), so a plugin can skip looking at Docker again."""
+        not decided yet, or the house's identity isn't known yet), so a
+        plugin can skip looking at Docker again."""
         from domovoi import docker_names
 
+        try:
+            docker_names.require()
+        except docker_names.IdentityUnknown:
+            return None
         return docker_names.decision(docker_names.plugin_owner(self.slug), group)
 
     def docker_owned(self, name: str, labels: dict[str, str] | None = None) -> bool:
@@ -264,7 +279,8 @@ class PluginContext:
         uninstall, a purge, a clean-up): it carries this house's label, or
         it is a name this plugin adopted. ``labels``: the object's labels as
         Docker reports them (``docker inspect`` / ``docker volume
-        inspect``). Never true for another house's object."""
+        inspect``). Never true for another house's object, nor for anything
+        while the house doesn't know its identity."""
         from domovoi import docker_names
 
         return docker_names.owns(name, labels, owner=docker_names.plugin_owner(self.slug))
