@@ -3138,6 +3138,11 @@ that folder: if a copy on the same machine is upgraded to 1.6.0 before its
 original, the original may be the one that takes a new identity. Both
 still end up with identities of their own, but the original's music
 players are made anew (their settings, in the database, stay).
+Moving a house's data folder is not a copy: the old folder is gone, and
+`docker-names.txt` travels with the house and keeps its salt (the stamp
+already hashes the folder's real path, so no copy in another folder can
+match it either way). Its containers are made again for the new folder,
+said as information in the log, not as a problem.
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &

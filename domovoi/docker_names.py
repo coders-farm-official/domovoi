@@ -392,20 +392,59 @@ def home_stamp(home_dir: str, salt: str) -> str:
     return hashlib.sha256(f"{home_dir}\n{salt}".encode("utf-8")).hexdigest()[:HOME_STAMP_LEN]
 
 
-def _set_home(file: Path | None) -> None:
+def _set_home(file: Path | None, *, old_folder: str = "other") -> None:
     """This house's data folder (resolved) and stamp; the salt from the
-    identity file, or a new one (written with it)."""
+    identity file, or a new one (written with it).
+
+    The file records the folder it was written in. Found in another folder:
+
+    * ``old_folder="gone"`` (that folder no longer exists): the house MOVED,
+      the file travelled with it. The salt and ``home_since`` are kept: the
+      salt only has to be this install's own, and the stamp already hashes
+      the folder's real path, so a copy made into any other folder never
+      matches this house's stamp whatever the salt; keeping it means a move
+      changes nothing but the folder part, and lets the next check tell the
+      old folder's containers for this house's own (:func:`check_home_copy`).
+    * anything else (the old folder still exists: the original of a copy, or
+      something that can't be placed): a new salt and ``home_since`` from
+      now, so the original's containers count as made before this one."""
     p = file or identity_file()
     here = os.path.realpath(str(p.parent))
     salt, folder, since = read_home(p)
-    if not salt or folder != here or since is None:
-        # A new house here, or a file that came from another folder (a
-        # restored backup): a stamp of its own, from now.
+    moved = bool(salt) and since is not None and folder not in (None, here) and old_folder == "gone"
+    if moved:
+        log.info("docker names: the data folder moved from %s to %s; the room players are "
+                 "being remade for the new folder", folder, here)
+    elif not salt or folder != here or since is None:
+        # A new house here, or a file from a folder that is still there (a
+        # restored copy): a stamp of its own, from now.
         salt, since = uuid.uuid4().hex, float(int(time.time()))
     _STATE.home_dir = here
     _STATE.home_salt = salt
     _STATE.home_since = since
     _STATE.home = home_stamp(here, salt)
+
+
+async def _old_folder_state(file: Path | None) -> str:
+    """Where the identity file says it was written: ``"here"``, ``"gone"``
+    (no such folder any more: a move), ``"ours"`` (it exists and holds this
+    house's identity: the original of a copy), or ``"other"``."""
+    p = file or identity_file()
+    _, folder, _ = read_home(p)
+    here = os.path.realpath(str(p.parent))
+    if not folder or folder == here:
+        return "here"
+    try:
+        exists = await asyncio.wait_for(asyncio.to_thread(os.path.exists, folder),
+                                        timeout=OTHER_FILE_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        return "other"
+    if not exists:
+        return "gone"
+    if (_real(folder) or folder) == here:
+        return "here"
+    old_iid = await read_other_identity(Path(folder) / IDENTITY_FILE_NAME)
+    return "ours" if old_iid is not None and old_iid == _STATE.instance_id else "other"
 
 
 #: The most of another folder's docker-names.txt that is read.
@@ -501,8 +540,6 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
     # The data folder's copy: the running core's (or a file a test names);
     # never the developer's own folder from a test run.
     file_iid = read_identity_file(file)[0] if (file is not None or _STATE.required) else None
-    if file is not None or _STATE.required:
-        _set_home(file)
     async with _lock():
         async with factory() as s:
             had = (await s.execute(text("SELECT instance_id FROM house_identity WHERE id = 1"))).scalar()
@@ -516,6 +553,8 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
             rows = (await s.execute(text("SELECT owner, grp, adopted, bases FROM docker_adoptions"))).all()
         _STATE.instance_id = str(iid)
         _STATE.decisions = {(str(o), str(g)): (bool(a), tuple(b or ())) for o, g, a, b in rows}
+    if file is not None or _STATE.required:
+        _set_home(file, old_folder=await _old_folder_state(file))
     if had is None and file_iid and str(iid) == file_iid:
         log.warning("docker names: the database had no house identity; %s's copy (%s) was put back",
                     file or identity_file(), suffix())
@@ -1073,6 +1112,7 @@ async def check_home_copy(
     mine = host_path(_STATE.home_dir)
     own_stamped = any(stamp == _STATE.home for _, stamp, _, _ in rows)
     since = _STATE.home_since
+    moved: tuple[str, str] | None = None
     for name, stamp, home_dir, created in rows:
         if not stamp or stamp == _STATE.home:
             continue                      # unstamped, or made here
@@ -1086,6 +1126,13 @@ async def check_home_copy(
         older = created is not None and since is not None and created < since
         if other_iid is not None and other_iid == _STATE.instance_id and older and not own_stamped:
             clear = clear or (name, other)
+        elif (other_iid is None and _STATE.home_salt
+              and stamp == home_stamp(home_dir, _STATE.home_salt)
+              and not await asyncio.to_thread(os.path.exists, home_dir)):
+            # This house's own stamp for a folder that is gone: the data
+            # folder moved (the salt travelled with it). The container is
+            # made again for the new folder; nothing to tell anyone.
+            moved = moved or (name, home_dir)
         else:
             unsure = unsure or (name, home_dir)
     if clear:
@@ -1099,6 +1146,9 @@ async def check_home_copy(
              "share a container; its rooms' music players are made anew.",
              name, other, suffix(), old)
         return True
+    if moved and not unsure:
+        log.info("docker names: the data folder moved from %s to %s; the room players are being "
+                 "remade for the new folder (%s first)", moved[1], _STATE.home_dir, moved[0])
     if unsure:
         name, where = unsure
         _STATE.home_problem = (
