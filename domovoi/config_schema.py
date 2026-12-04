@@ -355,7 +355,9 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "load. Bigger remembers more of a conversation but uses more memory "
         "while the model is loaded. If one model serves "
         "both roles, set this and the tool-routing window to the same value, "
-        "or Ollama reloads the model every time it switches. Applies "
+        "or Ollama reloads the model every time it switches. On a 24 GB "
+        "server without a graphics card, setting both windows to 4096 leaves "
+        "room for two requests at once (8192 gives one). Applies "
         "immediately to voice; the text chat picks it up when the dashboard "
         "restarts.",
         "int", tier="reapply", min=0, max=262144, step=1024,
@@ -370,7 +372,9 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "gets worse as plugins are added, try a bigger window. If one model "
         "serves both roles, set this and the Q&A context window to the same "
         "value, or Ollama reloads the model every time it switches. Uses more "
-        "memory while the model is loaded. Applies immediately.",
+        "memory while the model is loaded: on a 24 GB server without a "
+        "graphics card, setting both windows to 4096 leaves room for two "
+        "requests at once (8192 gives one). Applies immediately.",
         "int", tier="reapply", min=0, max=262144, step=1024,
     ),
     FieldSpec(
