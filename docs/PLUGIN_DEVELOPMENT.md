@@ -2828,6 +2828,17 @@ that has volumes; and run every compose call with nothing on its standard
 input (`subprocess.run(..., stdin=subprocess.DEVNULL)`), so it can never
 stop on a question. The core does the same for its own.
 
+**An adopted volume keeps no `labels:`.** A volume your group adopted
+(`ctx.adopt_legacy(..., ours=True)`: the older version's bare-named volume)
+was made with no labels, and a label can't be added to it now. Leave
+`labels:` off it in your compose file, or compose asks to recreate it (the
+question above). Only a NEW volume, made under its suffixed
+`ctx.docker_name`, gets `ctx.docker_volume_labels()`. A plugin that put
+`ctx.docker_labels()` (with the home stamp) on a volume before 1.27's final
+form should switch to `ctx.docker_volume_labels()` for new volumes; the
+volumes it already made keep the labels they have, and compose must not be
+handed different ones for them.
+
 The house label is how this house (its container guard, your uninstall)
 tells its objects from another house's. Both sets are empty, and
 `ctx.docker_name` answers the bare base, only on a core that hasn't read
