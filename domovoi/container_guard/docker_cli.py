@@ -202,6 +202,11 @@ class Claimer:
             return True
         if self.compose_project and c.compose_project == self.compose_project:
             return True
+        if self.house and not c.house:
+            # With a house identity, a name under a prefix is claimed only
+            # with this house's label: an unlabelled one is an older house's
+            # (this house's own older rooms are expected by name).
+            return False
         return any(c.name.startswith(p) for p in self.prefixes)
 
 
