@@ -2708,6 +2708,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # when this capture's closing frame goes out).
         self._reply_wait_since = None
         self._reply_heard = False
+        self._reply_dropped = False
         self._reply_activity_at = None
         self._turn_progress_at = self._utt_started
         msg: dict[str, Any] = {
@@ -7865,7 +7866,20 @@ class Satellite(pc_engine.SpareDeviceEngine):
             return 0.0
         return round(max(0.0, now - since), 1)
 
-    def _reply_deadline_expired(self, oww, *, backstop: bool = False) -> str:
+    def _take_reply_dropped(self) -> bool:
+        """Whether the session ended while this capture's reply was still
+        to start (`_on_session_ended`), cleared as it is read. TURN-28: a
+        core that stops running (suspended, wedged) answers no keepalive
+        ping either, so `websockets` closes the session (1011) 20-40 s in,
+        and with `[listen] response_deadline_sec` above that the deadline
+        never fired: the person heard nothing. A dropped session is as
+        sure a sign as the deadline that no answer is coming."""
+        dropped = bool(getattr(self, "_reply_dropped", False))
+        self._reply_dropped = False
+        return dropped
+
+    def _reply_deadline_expired(self, oww, *, backstop: bool = False,
+                                dropped: bool = False) -> str:
         """The core never answered this capture (or, `backstop`, stopped
         part-way through answering it): give the turn up, say so, and go
         back to listening for the wake word. Mic thread only; returns
@@ -7882,7 +7896,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
         since = self._reply_wait_since
         now = time.monotonic()
         waited = now - since if since is not None else 0.0
-        if backstop:
+        if dropped:
+            log.warning(
+                "the session with the server ended %.0fs after the end of the "
+                "request, before any reply: giving up on this turn and "
+                "listening for the wake word again", waited,
+            )
+        elif backstop:
             last = self._reply_activity_at
             log.warning(
                 "the server stopped part-way through a turn: nothing more from "
@@ -7952,6 +7972,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
         while not self.shutdown_event.is_set():
             if self.response_done.is_set():
+                if self._take_reply_dropped():
+                    return self._reply_deadline_expired(oww, dropped=True)
                 log.debug("response_done set; returning to wake-word listen")
                 return "done"
             if self._reply_deadline_due():
@@ -8043,6 +8065,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
         while not self.shutdown_event.is_set():
             if self.response_done.is_set():
+                if self._take_reply_dropped():
+                    return self._reply_deadline_expired(oww, dropped=True)
                 return "done"
             if self._reply_deadline_due():
                 return self._reply_deadline_expired(oww)
@@ -10258,6 +10282,16 @@ class Satellite(pc_engine.SpareDeviceEngine):
         in `__init__`) rather than piling into a queue nothing drains.
         """
         log.info("session ended; signaling mic thread to drop back to wake-word listen")
+        # A capture closed and waiting for its reply, none of which has
+        # started (no response_start since the capture opened): the mic
+        # thread says sorry as the reply deadline would (TURN-28,
+        # `_take_reply_dropped`). Read before the reply counters reset.
+        self._reply_dropped = (
+            getattr(self, "_reply_wait_since", None) is not None
+            # Still waiting: no response_end (or deadline) has released it.
+            and not self.response_done.is_set()
+            and getattr(self, "_response_starts", 0) == getattr(self, "_turn_mark", 0)
+        )
         # Whether a session the core accepted (`ready`) is what ended. Not
         # `_conn_state`: that is the spare PC's tray state, and `_set_conn`
         # does nothing on a Pi, so there it read "connecting" for ever and
