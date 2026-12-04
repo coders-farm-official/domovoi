@@ -130,13 +130,16 @@ const HeadphonesDomovoi = ({ size = 96 }) => (
 
 /* ---- Status dot (with optional live pulse) ------------------ */
 const StatusDot = ({ tone = 'idle', live = false }) => {
+  // 'live' is the brand colour, as Pill draws it (news.jsx's valid feed
+  // read grey: NEWS-04/08, F-029).
   const colorVar = {
     ok: 'var(--ok)', warn: 'var(--warn)', err: 'var(--err)',
-    idle: 'var(--idle)', brand: 'var(--brand)'
+    idle: 'var(--idle)', brand: 'var(--brand)', live: 'var(--brand)'
   }[tone] || 'var(--idle)';
   const haloVar = {
     ok:    'oklch(0.72 0.17 145 / 0.30)',
     brand: 'var(--brand-halo)',
+    live:  'var(--brand-halo)',
     warn:  'oklch(0.80 0.16 60 / 0.30)',
     err:   'oklch(0.62 0.21 25 / 0.30)',
   }[tone] || 'transparent';
@@ -670,8 +673,11 @@ const Button = ({ variant = 'secondary', icon, children, ...rest }) => (
     {children}
   </button>
 );
-const IconButton = ({ name, ...rest }) => (
-  <button className="btn btn-ghost btn-icon" {...rest}>
+// type="button" unless the caller says otherwise: an icon button inside a
+// form (a row's remove, a "hear it" play) must never submit it, which a
+// bare <button> does (Routines' editor, Testing's web board, 2026-12-04).
+const IconButton = ({ name, type = 'button', ...rest }) => (
+  <button type={type} className="btn btn-ghost btn-icon" {...rest}>
     <Icon name={name} size={14}/>
   </button>
 );

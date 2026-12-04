@@ -165,11 +165,28 @@ async def get_event(event_id: int) -> CalendarEvent:
     return _row_to_event(result)
 
 
+#: Said when an event would end before it starts (CAL-06, F-030).
+END_BEFORE_START = "The event ends before it starts. Pick an end time after the start."
+
+
+def _as_utc(value: datetime) -> datetime:
+    """A naive time is read as UTC, so a naive and an aware one compare."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _refuse_end_before_start(starts_at: datetime | None, ends_at: datetime | None) -> None:
+    """422 when ``ends_at`` is before ``starts_at`` (an event that starts
+    and ends at the same moment is allowed)."""
+    if starts_at is not None and ends_at is not None and _as_utc(ends_at) < _as_utc(starts_at):
+        raise HTTPException(status_code=422, detail=END_BEFORE_START)
+
+
 @router.post(
     "/events", response_model=CalendarEvent, status_code=201,
     dependencies=DEVICE,
 )
 async def create_event(payload: CalendarEventCreate) -> CalendarEvent:
+    _refuse_end_before_start(payload.starts_at, payload.ends_at)
     async with session_scope() as s:
         row = await s.execute(
             text(
@@ -219,6 +236,17 @@ async def patch_event(event_id: int, payload: CalendarEventPatch) -> CalendarEve
 
     async with session_scope() as s:
         await _refuse_read_only(s, event_id)
+        if "starts_at" in updates or "ends_at" in updates:
+            # One end changed: checked against the other as it is stored.
+            stored = (await s.execute(
+                text("SELECT starts_at, ends_at FROM calendar_events WHERE id = :id"),
+                {"id": event_id},
+            )).first()
+            if stored is not None:
+                _refuse_end_before_start(
+                    updates["starts_at"] if "starts_at" in updates else stored[0],
+                    updates["ends_at"] if "ends_at" in updates else stored[1],
+                )
         row = await s.execute(
             text(
                 f"""

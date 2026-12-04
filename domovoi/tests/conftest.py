@@ -631,6 +631,18 @@ async def _empty_what_was_written(conn) -> None:
             await conn.execute(text(f"ALTER SEQUENCE {q} RESTART"))
 
 
+@pytest.fixture(autouse=True)
+def _no_podcast_feed_precheck(monkeypatch):
+    """A podcast subscribe reads the feed first (POD-07), which here would
+    reach for the internet; the tests that pin it turn it back on with the
+    fetch stubbed (test_web_board_fixes.py)."""
+    try:
+        from web.backend.api import podcasts
+    except Exception:  # noqa: BLE001 — no web backend in this run
+        return
+    monkeypatch.setattr(podcasts, "FEED_PRECHECK", False)
+
+
 @pytest_asyncio.fixture
 async def db_session():
     """Fresh session per test: what an earlier test wrote is emptied first
