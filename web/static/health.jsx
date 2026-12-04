@@ -711,14 +711,19 @@ const HEALTH_MEMORY_USE_CHOICES = [
     text: 'AI models are freed a couple of minutes after each answer, and Domovoi can use a smaller model. Answers after a pause start more slowly.' },
 ];
 
-const healthMemoryUseHours = (d) => (d.learned
-  ? `Ready ${d.hours_text}.`
-  : `Still learning your household’s hours: using ${d.hours_text} for now.`);
+const healthMemoryUseHours = (d) => {
+  if (!d.learned) return `Still learning your household’s hours: using ${d.hours_text} for now.`;
+  if (!(d.hours || []).length) {
+    return 'Your household has no regular talking hours yet, so the AI models are freed after each quiet spell.';
+  }
+  return `Ready ${d.hours_text}.`;
+};
 
 const healthMemoryUseNumbers = (n) => {
   if (!n || !n.available) return null;
   return {
-    head: `Using ${healthSize(n.in_use_bytes)} now, up to ${healthSize(n.up_to_bytes)}.`,
+    head: `Using ${healthSize(n.in_use_bytes)} now, up to ${healthSize(n.up_to_bytes)}`
+      + (n.pending_gb ? ` (${n.pending_gb} GB after the next restart).` : '.'),
     parts: `AI models ${healthSize(n.models_bytes)} (loaded now) · file cache ${healthSize(n.cache_bytes)} · the rest ${healthSize(n.rest_bytes)}`,
   };
 };

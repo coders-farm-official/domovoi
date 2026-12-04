@@ -351,6 +351,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from web.backend.domovoi_client import get_cached_snapshot
 
     smart_memory.set_mode_reader(lambda: (get_cached_snapshot() or {}).get("memory_use"))
+    # ... and never counts the talking hours itself: it doesn't hear voice
+    # history being deleted, so it uses the default hours (the core counts).
+    smart_memory.set_counts_hours(False)
 
     # The short address (web/backend/short_address.py): port 80 hands a
     # browser over to this port, when port 80 is free and the admin's

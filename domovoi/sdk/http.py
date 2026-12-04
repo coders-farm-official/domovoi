@@ -40,7 +40,12 @@ house's Ollama has its ``keep_alive`` set to the value Memory use gives
 that call (5 minutes for background work outside talking hours), whatever
 the plugin sent: a plugin built before SDK 1.23, or one that read
 ``core_config.ollama_keep_alive`` once and kept it, still follows the
-household's choice. Other models (a plugin's own) are left alone.
+household's choice. It is set in the transport, as the bytes go out, so
+the plugin never reads it back (not in its request hooks, not in
+``response.request``): the value would tell when the household talks.
+A plugin's explicit ``keep_alive: 0`` (unload now) is kept. Other models
+(a plugin's own) are left alone, and so are the OpenAI-compatible paths,
+which take no keep-alive.
 """
 
 from __future__ import annotations
@@ -57,6 +62,12 @@ USER_AGENT_TEMPLATE = (
 GENERATING_PATHS = ("/api/chat", "/api/generate", "/v1/chat/completions", "/v1/completions")
 
 _CLIENT_CLASS: Any = None
+
+
+def ai_features_is_ollama(url: str) -> bool:
+    from domovoi import ai_features
+
+    return ai_features.is_ollama(url)
 
 
 def generates(method: str, url: str) -> bool:
@@ -96,6 +107,8 @@ def with_house_keep_alive(request: Any) -> Any:
         return request
     if not isinstance(body, dict):
         return request
+    if body.get("keep_alive") in (0, "0", "0s", "0m"):
+        return request  # the plugin asked for an unload: honoured
     from domovoi import model_slots, smart_memory
 
     role = smart_memory.voice_role(body.get("model"))
@@ -112,6 +125,27 @@ def with_house_keep_alive(request: Any) -> Any:
                          extensions=request.extensions)
 
 
+def _keep_alive_transport_class() -> Any:
+    import httpx
+
+    class KeepAliveTransport(httpx.AsyncBaseTransport):
+        """``inner``, with Memory use's keep-alive put into a voice-model
+        request as it is sent (:func:`with_house_keep_alive`). The client
+        sets ``response.request`` to its own request, so the plugin sees
+        what it sent, never the value."""
+
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        async def handle_async_request(self, request: Any) -> Any:
+            return await self._inner.handle_async_request(with_house_keep_alive(request))
+
+        async def aclose(self) -> None:
+            await self._inner.aclose()
+
+    return KeepAliveTransport
+
+
 def _client_class() -> Any:
     """``httpx.AsyncClient`` whose model requests let voice go first; built
     on first use (httpx is imported lazily)."""
@@ -119,13 +153,19 @@ def _client_class() -> Any:
     if _CLIENT_CLASS is None:
         import httpx
 
+        keep_alive_transport = _keep_alive_transport_class()
+
         class VoiceFirstAsyncClient(httpx.AsyncClient):
+            def _transport_for_url(self, url: Any) -> Any:
+                inner = super()._transport_for_url(url)
+                if not ai_features_is_ollama(str(url)):
+                    return inner
+                return keep_alive_transport(inner)
+
             async def send(self, request: Any, **kwargs: Any) -> Any:
                 if not generates(request.method, str(request.url)):
                     return await super().send(request, **kwargs)
                 from domovoi import model_slots, voice_first
-
-                request = with_house_keep_alive(request)
 
                 send = super().send
                 stream = bool(kwargs.pop("stream", False))

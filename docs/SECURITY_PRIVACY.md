@@ -4480,9 +4480,19 @@ are **derived personal data**: they say when people are home.
 - **Who sees it**: an admin only (`GET /v1/admin/memory-use`, admin read at
   both hops). Not household members, guests or shared screens, not the
   snapshot every paired device reads (it carries the choice alone), not
-  plugins (`core_config` has no such field; a plugin's keep-alive is a
-  duration that changes per call), not the phone apps, Friend Houses or the
-  away bridge. The keep-alive values sent to Ollama stay on this server.
+  the phone apps, Friend Houses or the away bridge. Not plugins either:
+  `core_config.ollama_keep_alive` is the Always ready value (or Lowest
+  memory's fixed 2 minutes), which doesn't depend on the hours, and the
+  SDK's HTTP layer sets each call's real keep-alive in its transport, as the
+  bytes go out, so a plugin can't read it back from its request hooks or
+  `response.request`. Only the core counts the hours; the web process uses
+  the default ones.
+- **What still shows it**: the keep-alive values go to Ollama, and Ollama's
+  own `GET /api/ps` reports when each loaded model expires (`expires_at`),
+  which follows the talking hours. Anything that can reach this server's
+  Ollama (port 11434, on 127.0.0.1 by default: the core, the web process,
+  and a plugin that asks it directly) can read that. Whether a model is
+  loaded at all is visible the same way.
 - **How it is forgotten**: it follows voice history. "Keep voice history"
   (30 days at least) bounds what it is counted from; "Delete all voice
   history", "forget me" and People → delete person drop the learned hours at

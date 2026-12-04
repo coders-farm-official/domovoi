@@ -492,12 +492,20 @@ def test_the_text_chat_follows_memory_use(monkeypatch):
 # ─── plugins (SDK 1.23) ─────────────────────────────────────────────────────
 
 
-def test_core_config_keep_alive_is_read_per_call(monkeypatch):
+def test_core_config_keep_alive_never_depends_on_the_hours(monkeypatch):
+    """A plugin polling core_config.ollama_keep_alive must not be able to
+    rebuild the talking hours from it (review M1)."""
+    from domovoi import household_time
     from domovoi.sdk.coreconfig import CoreConfigView
 
     view = CoreConfigView()
-    monkeypatch.setattr(settings, "memory_use", "always_ready")
-    assert view.ollama_keep_alive == "24h"
+    smart_memory.set_hours_for_tests(frozenset({8}), history_days=30)
+    seen = set()
+    for hour in (3, 7, 8, 12, 23):
+        at = datetime(2026, 12, 7, hour, 10, tzinfo=timezone.utc)
+        with household_time.use_zone(timezone.utc, lambda at=at: at):
+            seen.add(view.ollama_keep_alive)
+    assert seen == {"24h"}
     monkeypatch.setattr(settings, "memory_use", "lowest")
     assert view.ollama_keep_alive == "2m"
     monkeypatch.setattr(settings, "memory_use", "always_ready")
@@ -524,10 +532,102 @@ def test_sdk_http_rewrites_keep_alive_for_the_house_voice_models(monkeypatch):
     r = sdk_http.with_house_keep_alive(_req(f"{base}/api/generate", {"model": "qwen3:8b", "prompt": "x"}))
     assert json.loads(r.content)["keep_alive"] == "2m"
     # a plugin's own model, another host, the OpenAI-compatible path: left alone
+    # a plugin's deliberate unload is honoured
+    for zero in (0, "0", "0s"):
+        req = _req(f"{base}/api/chat", {"model": "llama3.2:3b", "keep_alive": zero})
+        assert sdk_http.with_house_keep_alive(req) is req
     for req in (_req(f"{base}/api/chat", {"model": "mistral:7b", "keep_alive": "24h"}),
                 _req("http://example.invalid:8443/api/chat", {"model": "llama3.2:3b", "keep_alive": "24h"}),
                 _req(f"{base}/v1/chat/completions", {"model": "llama3.2:3b"})):
         assert sdk_http.with_house_keep_alive(req) is req
+
+
+@pytest.mark.asyncio
+async def test_the_plugin_never_reads_the_real_keep_alive_back(monkeypatch):
+    """The SDK puts the real keep-alive in as the bytes go out (its
+    transport): the plugin's request hooks and response.request show what
+    the plugin sent (review M1)."""
+    from domovoi.sdk.http import HttpFactory
+
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "memory_use", "lowest")
+    monkeypatch.setattr(ai_features, "turned_off", lambda: False)
+    wire: list[dict] = []
+    hooked: list[dict] = []
+
+    def handler(request):
+        wire.append(json.loads(request.content))
+        return httpx.Response(200, json={"done": True})
+
+    async def hook(request):
+        hooked.append(json.loads(request.content))
+
+    url = settings.ollama_url.rstrip("/") + "/api/generate"
+    async with HttpFactory().client(transport=httpx.MockTransport(handler),
+                                    event_hooks={"request": [hook]}) as c:
+        r = await c.post(url, json={"model": "llama3.2:3b", "prompt": "x", "keep_alive": "24h"})
+    assert wire == [{"model": "llama3.2:3b", "prompt": "x", "keep_alive": "2m"}]
+    assert hooked[-1]["keep_alive"] == "24h"
+    assert json.loads(r.request.content)["keep_alive"] == "24h"
+
+
+def test_a_blank_setting_still_keeps_a_cpu_router():
+    assert _p("smart", "tool", at=MON.replace(hour=3), hours=frozenset(), always=None, gpu=False) == -1
+    assert _p("always_ready", "tool", at=MON.replace(hour=3), always=None, gpu=False) is None
+
+
+# ─── the web process: default hours; a forget voids a count in flight ──────
+
+
+@pytest.mark.asyncio
+async def test_the_web_process_never_counts_the_hours():
+    smart_memory.set_hours_for_tests(frozenset({8}), history_days=30)
+    smart_memory.set_counts_hours(False)
+    hours, learned = smart_memory.talking_hours()
+    assert learned is False and hours == smart_memory.default_hours()
+    assert await smart_memory.refresh_hours() is None
+
+
+@pytest.mark.asyncio
+async def test_a_forget_during_a_count_throws_the_count_away(monkeypatch):
+    import contextlib
+
+    from domovoi import household_time
+    from domovoi.db import session as session_mod
+
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    rows = [(datetime(2026, 12, 7, 8, tzinfo=timezone.utc), 1), (datetime(2026, 11, 30, 8, tzinfo=timezone.utc), 1)]
+
+    class _Result:
+        def __init__(self, value):
+            self.value = value
+
+        def all(self):
+            return self.value
+
+        def scalar(self):
+            return self.value
+
+    class _S:
+        forget_next = True
+
+        async def execute(self, q, params=None):
+            if params and "since" in params:
+                if _S.forget_next:
+                    _S.forget_next = False
+                    smart_memory.forget()      # voice history deleted mid-count
+                return _Result(rows)
+            return _Result(now - timedelta(days=40))
+
+    @contextlib.asynccontextmanager
+    async def fake_scope():
+        yield _S()
+
+    monkeypatch.setattr(session_mod, "session_scope", fake_scope)
+    with household_time.use_zone(timezone.utc, lambda: now):
+        assert await smart_memory.refresh_hours() is None
+        assert smart_memory.talking_hours()[1] is False
+        assert await smart_memory.refresh_hours() == frozenset({8})
 
 
 # ─── the admin-only route ───────────────────────────────────────────────────
@@ -623,6 +723,21 @@ def test_the_doorbell_is_never_rung_under_stubs_or_off_linux(tmp_path, monkeypat
     assert smart_memory.ring_cache_trim("import") is False
 
 
+def test_a_stopped_doorbell_unit_comes_back():
+    """Past its trigger limit the path unit fails; the timed trim starts a
+    FAILED one again (never one an operator turned off)."""
+    svc = (REPO / "scripts/linux/units/domovoi-cache-trim.service").read_text(encoding="utf-8")
+    line = next(x for x in svc.splitlines() if x.startswith("ExecStartPost="))
+    assert line.startswith("ExecStartPost=-")                       # never fails the trim
+    assert "is-failed --quiet domovoi-cache-trim-now.path" in line
+    assert line.index("is-failed") < line.index("reset-failed") < line.index("start domovoi-cache-trim-now.path")
+    unit = (REPO / "scripts/linux/units/domovoi-cache-trim-now.path").read_text(encoding="utf-8")
+    burst = int(re.search(r"TriggerLimitBurst=(\d+)", unit).group(1))
+    assert burst >= 60 / smart_memory.RING_EVERY_SEC * 4
+    uninstall = (REPO / "scripts/linux/uninstall.sh").read_text(encoding="utf-8")
+    assert "/var/lib/domovoi-cache-trim)" in uninstall
+
+
 def test_the_path_unit_watches_the_doorbell():
     unit = (REPO / "scripts/linux/units/domovoi-cache-trim-now.path").read_text(encoding="utf-8")
     assert f"PathChanged={smart_memory.DOORBELL.as_posix()}" in unit
@@ -668,28 +783,74 @@ async def test_understanding_rings_when_its_queue_runs_dry(monkeypatch):
     assert list(smart_memory.RINGS) == ["photo and video understanding"]
 
 
-@pytest.mark.asyncio
-async def test_wake_word_training_borrows_then_rings(monkeypatch):
-    from domovoi import wake_trainer_setup
+@pytest.fixture
+def trainer(monkeypatch):
+    from domovoi import llm_warmup, wake_trainer_setup
     from domovoi.workers import wake_word_trainer as wwt
 
     monkeypatch.setattr(settings, "wake_word_trainer_enabled", True)
     monkeypatch.setattr(wake_trainer_setup, "job_running", lambda: False)
-    seen = []
-    left = iter([1, 0])
+    log: list[str] = []
 
     async def no_sweep(self):
         return None
 
-    async def train_one(self):
-        seen.append(smart_memory.borrowed())
-        return next(left)
+    async def rearm(reason="x"):
+        log.append(f"rearm borrowed={smart_memory.borrowed()} {smart_memory.keep_alive('qa', kind=BACKGROUND)}")
+        return []
 
     monkeypatch.setattr(wwt.WakeWordTrainer, "_sweep_orphans", no_sweep)
-    monkeypatch.setattr(wwt.WakeWordTrainer, "_train_one", train_one)
-    assert await wwt.WakeWordTrainer().tick() == 1
-    assert seen == [True, True] and smart_memory.borrowed() is False
+    monkeypatch.setattr(smart_memory, "rearm_loaded", rearm)
+    monkeypatch.setattr(llm_warmup, "schedule_warm_up", lambda reason: log.append(f"warm {reason}"))
+    smart_memory.set_hours_for_tests(EVERY_DAY_7_TO_22, history_days=30)
+    return SimpleNamespace(wwt=wwt, log=log)
+
+
+@pytest.mark.asyncio
+async def test_training_borrows_once_a_job_is_claimed_and_reloads_after(trainer, monkeypatch):
+    left = iter([1, 1, 0])
+    seen = []
+
+    async def train_one(self):
+        n = next(left)
+        if n:
+            await self._begin_borrow()          # what _train_one does once a row is claimed
+        seen.append(smart_memory.borrowed())
+        return n
+
+    monkeypatch.setattr(trainer.wwt.WakeWordTrainer, "_train_one", train_one)
+    smart_memory.set_placement_for_tests(False)     # a CPU host: Smart reloads its router
+    assert await trainer.wwt.WakeWordTrainer().tick() == 2
+    assert seen == [True, True, True] and smart_memory.borrowed() is False
+    assert trainer.log[0] == "rearm borrowed=True 5m"           # the loaded models make room at once
+    assert trainer.log[1:] == ["warm wake-word training finished"]
     assert list(smart_memory.RINGS) == ["wake-word training"]
+
+
+@pytest.mark.asyncio
+async def test_an_idle_look_at_the_queue_borrows_nothing(trainer, monkeypatch):
+    async def train_one(self):
+        return 0
+
+    monkeypatch.setattr(trainer.wwt.WakeWordTrainer, "_train_one", train_one)
+    assert await trainer.wwt.WakeWordTrainer().tick() == 0
+    assert trainer.log == [] and list(smart_memory.RINGS) == []
+
+
+def test_the_trainer_borrows_right_after_the_claim():
+    import inspect
+
+    from domovoi.workers import wake_word_trainer as wwt
+
+    src = inspect.getsource(wwt.WakeWordTrainer._train_one)
+    assert src.index("if row is None:") < src.index("await self._begin_borrow()") < src.index("wake_word_id = ")
+
+
+def test_no_reload_after_training_in_lowest_memory(trainer, monkeypatch):
+    monkeypatch.setattr(settings, "memory_use", "lowest")
+    smart_memory._BORROW.count = 1
+    smart_memory.borrow_end("wake-word training")
+    assert trainer.log == [] and list(smart_memory.RINGS) == ["wake-word training"]
 
 
 def test_the_scan_and_the_import_ring_when_they_end():
@@ -701,6 +862,39 @@ def test_the_scan_and_the_import_ring_when_they_end():
     assert 'smart_memory.ring_cache_trim("library scan")' in inspect.getsource(library_indexer.index_music_dir)
     src = inspect.getsource(files.import_media)
     assert src.index("_confined_copytree(") < src.index('smart_memory.ring_cache_trim("import")')
+
+
+# ─── honest numbers ─────────────────────────────────────────────────────────
+
+_MEM = {"available": True, "total_bytes": 16 * 2**30, "free_bytes": 6 * 2**30, "cache_bytes": 3 * 2**30}
+
+
+def test_up_to_is_what_runs_now_and_a_pending_limit_is_said_plainly():
+    n = smart_memory.numbers_from(_MEM, None, [])
+    assert n["in_use_bytes"] == 10 * 2**30 and n["up_to_bytes"] == 16 * 2**30
+    assert n["ceiling"] == "system" and n["pending_gb"] is None
+    pending = {"available": True, "pending": True, "requested": {"memory_gb": 10, "processors": None},
+               "memory_gb": {"in_file": 10, "default": 16}}
+    n = smart_memory.numbers_from(_MEM, pending, [])
+    assert n["up_to_bytes"] == 16 * 2**30 and n["ceiling"] == "windows" and n["pending_gb"] == 10
+    settled = {**pending, "pending": False}
+    assert smart_memory.numbers_from(_MEM, settled, [])["pending_gb"] is None
+    jsx = (REPO / "web/static/health.jsx").read_text(encoding="utf-8")
+    assert "GB after the next restart" in jsx
+
+
+def test_the_models_figure_is_what_sits_in_this_memory():
+    rows = [{"name": "qwen3:8b", "size": 6 * 2**30, "size_vram": 6 * 2**30},      # all on the card
+            {"name": "llama3.2:3b", "size": 3 * 2**30, "size_vram": 2**30}]        # partly
+    n = smart_memory.numbers_from(_MEM, None, rows)
+    assert n["models_bytes"] == 2 * 2**30
+    assert n["cache_bytes"] == 3 * 2**30 and n["rest_bytes"] == 5 * 2**30
+
+
+def test_no_regular_hours_reads_as_words():
+    jsx = (REPO / "web/static/health.jsx").read_text(encoding="utf-8")
+    fn = jsx[jsx.index("const healthMemoryUseHours"):jsx.index("const healthMemoryUseNumbers")]
+    assert "no regular talking hours yet" in fn and "(d.hours || []).length" in fn
 
 
 # ─── what Lowest memory offers (owner, 2026-12-04) ──────────────────────────

@@ -88,6 +88,10 @@ QUIET_SPELL_MIN = 20
 #: runs on a graphics card. On a processor-only host it stays loaded
 #: (owner, 2026-12-04: :func:`router_on_gpu`).
 ROUTER_QUIET_SPELL_MIN = 20
+#: What a processor-only host's router is kept for under Smart when the
+#: Always ready value is blank: forever (until Ollama restarts or the
+#: choice changes), never the Ollama server's own 5 minutes.
+CPU_ROUTER_KEEP: int = -1
 #: Overnight, background work outside talking hours, the wake preload, and
 #: every call while wake-word training borrows the memory.
 SHORT_MIN = 5
@@ -257,15 +261,31 @@ class _Hours:
     history_days: float = 0.0
     refreshed_at: float = 0.0     # time.monotonic(); 0 = never / forgotten
     task: asyncio.Task | None = None
+    # Bumped by every forget(): a count that started before it is thrown away.
+    generation: int = 0
+    # Only the core counts. The web process never hears the forget event,
+    # so it uses the default hours (web/backend/main.py turns this off).
+    counts: bool = True
 
 
 _HOURS = _Hours()
 
 
+def set_counts_hours(on: bool) -> None:
+    """Whether this process counts the talking hours (the core) or uses the
+    default ones (the web process: it never hears voice history deleted)."""
+    _HOURS.counts = bool(on)
+    if not on:
+        _HOURS.learned, _HOURS.history_days = None, 0.0
+
+
 def talking_hours() -> tuple[frozenset[int], bool]:
     """(hours, learned): the learned talking hours, or the default ones
-    while still learning (``learned`` False). Kicks off a recount in the
-    background when the last one is over an hour old."""
+    while still learning (``learned`` False), and always in a process that
+    doesn't count them. Kicks off a recount in the background when the
+    last one is over an hour old."""
+    if not _HOURS.counts:
+        return default_hours(), False
     _refresh_soon()
     if _HOURS.learned is None:
         return default_hours(), False
@@ -288,6 +308,9 @@ async def refresh_hours() -> frozenset[int] | None:
     from domovoi import household_time
     from domovoi.db.session import session_scope
 
+    if not _HOURS.counts:
+        return None
+    generation = _HOURS.generation
     utc_now = household_time.utc_now()
     try:
         async with session_scope() as s:
@@ -301,6 +324,10 @@ async def refresh_hours() -> frozenset[int] | None:
     now = household_time.to_local(utc_now)
     turns = [(household_time.to_local(r[0]), int(r[1])) for r in rows if r[0] is not None]
     first_local = household_time.to_local(first) if first is not None else None
+    if generation != _HOURS.generation:
+        # Voice history was deleted while this count ran: its answer may
+        # hold what was deleted. The next count starts afresh.
+        return None
     _HOURS.learned = learn_hours(turns, now=now, first_turn=first_local)
     _HOURS.history_days = ((now - first_local).total_seconds() / 86400.0) if first_local else 0.0
     _HOURS.refreshed_at = time.monotonic()
@@ -308,7 +335,7 @@ async def refresh_hours() -> frozenset[int] | None:
 
 
 def _refresh_soon() -> None:
-    if settings.use_stubs:
+    if settings.use_stubs or not _HOURS.counts:
         return
     if _HOURS.refreshed_at and time.monotonic() - _HOURS.refreshed_at < REFRESH_SEC:
         return
@@ -324,9 +351,13 @@ def _refresh_soon() -> None:
 def forget() -> None:
     """Voice history was deleted: drop what was learned from it now (the
     default hours hold until the next count, which runs soon)."""
+    _HOURS.generation += 1
     _HOURS.learned = None
     _HOURS.history_days = 0.0
     _HOURS.refreshed_at = 0.0
+    task, _HOURS.task = _HOURS.task, None
+    if task is not None and not task.done():
+        task.cancel()
     _refresh_soon()
 
 
@@ -351,6 +382,7 @@ def set_hours_for_tests(learned: frozenset[int] | None, history_days: float = 0.
 def reset_for_tests() -> None:
     global _preload_task, _preload_done_at, _mode_reader, _last_ready
     _HOURS.learned, _HOURS.history_days, _HOURS.refreshed_at, _HOURS.task = None, 0.0, 0.0, None
+    _HOURS.generation, _HOURS.counts = 0, True
     _preload_task, _preload_done_at, _mode_reader, _last_ready = None, 0.0, None, None
     _PLACEMENT.gpu = None
     _BORROW.count = 0
@@ -456,6 +488,32 @@ def borrowed() -> bool:
     return _BORROW.count > 0
 
 
+async def borrow_begin(what: str = "wake-word training") -> None:
+    """A training job was claimed: the voice models make room now (the
+    loaded ones are re-armed with the short keep-alive, so Ollama frees them
+    within minutes), not only at their next call."""
+    _BORROW.count += 1
+    log.info("smart memory: %s borrows the memory; the AI models make room", what)
+    try:
+        await rearm_loaded(what)
+    except Exception as e:  # noqa: BLE001 - the next call sets it anyway
+        log.info("smart memory: re-arm for %s failed: %s", what, type(e).__name__)
+
+
+def borrow_end(what: str = "wake-word training") -> None:
+    """The job ended: give the memory back (the file-cache trim) and load
+    the models again when the choice wants them loaded now (a CPU host's
+    router under Smart, talking hours, Always ready)."""
+    _BORROW.count = max(0, _BORROW.count - 1)
+    if _BORROW.count:
+        return
+    ring_cache_trim(what)
+    from domovoi.llm_warmup import schedule_warm_up
+
+    if warm_up_allowed():
+        schedule_warm_up(f"{what} finished")
+
+
 def policy(
     mode_: str,
     role: str,
@@ -479,7 +537,7 @@ def policy(
     if mode_ == "always_ready":
         return always
     if mode_ == "smart" and role == "tool" and not gpu and not training:
-        return always
+        return CPU_ROUTER_KEEP if always is None else always
     if mode_ == "lowest":
         value: float = LOWEST_MIN
     else:
@@ -560,6 +618,18 @@ def keep_alive(
         training=borrowed(),
         gpu=router_on_gpu(),
     )
+
+
+def plugin_keep_alive() -> str:
+    """What ``core_config.ollama_keep_alive`` tells a plugin: a value that
+    says nothing about the household's talking hours (they say when people
+    are home). The Always ready value, or Lowest memory's fixed one; the
+    SDK's HTTP layer then sets each call's real keep-alive as it is sent
+    (sdk/http.py), out of the plugin's sight. "" means send none."""
+    if mode() == "lowest":
+        return _minutes(LOWEST_MIN)
+    value = always_value("qa")
+    return "" if value is None else str(value)
 
 
 def keep_alive_for_model(model: Any, *, priority: str | None = None) -> str | int | float | None:
@@ -901,35 +971,54 @@ async def numbers() -> dict[str, Any]:
     mem = await host_memory.cached_snapshot()
     if not mem.get("available"):
         return {"available": False}
-    total = int(mem.get("total_bytes") or 0)
-    in_use = max(0, total - int(mem.get("free_bytes") or 0))
-    up_to, ceiling = total, "system"
     try:
-        report = await asyncio.to_thread(host_limits.read_report)
+        limits = await asyncio.to_thread(host_limits.status)
     except Exception:  # noqa: BLE001 - the system total stands
-        report = None
-    if report:
-        lim = report.get("memory_gb") or {}
-        gb = lim.get("in_file") or lim.get("chosen") or lim.get("default")
-        if isinstance(gb, int) and gb > 0:
-            up_to, ceiling = gb * _GIB, "windows"
-    models = 0
+        limits = None
+    rows: list[Any] = []
     if not settings.use_stubs:
         from domovoi.clients.ollama import _ps_or_none
 
         rows = await _ps_or_none(settings.ollama_url, 2.0) or []
         note_placement(rows)
-        for entry in rows:
-            size = entry.get("size") if isinstance(entry, dict) else None
-            if isinstance(size, int) and not isinstance(size, bool) and size > 0:
-                models += size
+    return numbers_from(mem, limits, rows)
+
+
+def numbers_from(mem: dict[str, Any], limits: dict[str, Any] | None, ps_rows: list[Any]) -> dict[str, Any]:
+    """:func:`numbers` from its three readings (pure: the tests'). Y is
+    what the system runs on NOW (its MemTotal, which on Windows is the
+    ``.wslconfig`` cap the VM started with); a saved Windows limit the VM
+    hasn't started with yet is ``pending_gb`` ("10 GB after the next
+    restart"), never shown as today's ceiling. The AI models are what
+    Ollama holds in this memory: each model's ``size`` less the part in a
+    graphics card's own memory (``size_vram``)."""
+    total = int(mem.get("total_bytes") or 0)
+    in_use = max(0, total - int(mem.get("free_bytes") or 0))
+    ceiling, pending = "system", None
+    if limits and limits.get("available"):
+        ceiling = "windows"
+        if limits.get("pending"):
+            lim = limits.get("memory_gb") or {}
+            req = (limits.get("requested") or {}).get("memory_gb")
+            gb = req or lim.get("in_file") or lim.get("default")
+            pending = gb if isinstance(gb, int) and gb > 0 else None
+    models = 0
+    for entry in ps_rows or []:
+        if not isinstance(entry, dict):
+            continue
+        size, vram = entry.get("size"), entry.get("size_vram")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            continue
+        vram = vram if isinstance(vram, int) and not isinstance(vram, bool) and vram > 0 else 0
+        models += max(0, size - vram)
     models = min(models, in_use)
     cache = max(0, min(int(mem.get("cache_bytes") or 0), in_use - models))
     return {
         "available": True,
         "in_use_bytes": in_use,
-        "up_to_bytes": up_to,
+        "up_to_bytes": total,
         "ceiling": ceiling,
+        "pending_gb": pending,
         "models_bytes": models,
         "cache_bytes": cache,
         "rest_bytes": max(0, in_use - models - cache),

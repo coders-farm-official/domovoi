@@ -592,20 +592,24 @@ class WakeWordTrainer(Worker):
         from domovoi import smart_memory
 
         processed = 0
+        # Training borrows the memory while a job runs (Memory use,
+        # domovoi/smart_memory.py): from the moment one is claimed (see
+        # `_train_one`; never around an idle look at the queue) the loaded
+        # voice models get the short keep-alive, so Ollama frees them; the
+        # wake preload still works. When the queue is done the file cache is
+        # handed back and the models load again if the choice wants them.
+        self._in_tick, self._borrowed = True, False
         try:
-            # Training borrows the memory while it runs: the voice models
-            # get the short keep-alive so they make room (Memory use,
-            # domovoi/smart_memory.py); the wake preload still works.
-            with smart_memory.borrowing("wake-word training"):
-                while True:
-                    n = await self._train_one()
-                    processed += n
-                    if not n or not settings.wake_word_trainer_enabled:
-                        return processed
+            while True:
+                n = await self._train_one()
+                processed += n
+                if not n or not settings.wake_word_trainer_enabled:
+                    return processed
         finally:
-            if processed:
-                # ... and gives it back when it ends: the file cache too.
-                smart_memory.ring_cache_trim("wake-word training")
+            self._in_tick = False
+            if self._borrowed:
+                self._borrowed = False
+                smart_memory.borrow_end("wake-word training")
 
     async def _sweep_orphans(self) -> None:
         """Once per process: remove a training container a previous core
@@ -631,6 +635,15 @@ class WakeWordTrainer(Worker):
         args = ["--stop"] + (["--keep-only", keep] if keep is not None else [])
         await asyncio.to_thread(run_wrapper_maintenance, *args)
 
+    async def _begin_borrow(self) -> None:
+        """A job was claimed inside :meth:`tick`: the AI models make room
+        now (once per tick; :meth:`tick` gives the memory back)."""
+        if getattr(self, "_in_tick", False) and not getattr(self, "_borrowed", False):
+            from domovoi import smart_memory
+
+            self._borrowed = True
+            await smart_memory.borrow_begin("wake-word training")
+
     async def _train_one(self) -> int:
         """Train (or fail) the oldest queued wake word. Returns 1 if a row was
         processed, 0 if the queue was empty (or the core is stopping)."""
@@ -643,6 +656,8 @@ class WakeWordTrainer(Worker):
             row = await repo.next_training()
             if row is None:
                 return 0
+
+        await self._begin_borrow()
 
         wake_word_id = int(row["id"])
         slug = row["slug"]

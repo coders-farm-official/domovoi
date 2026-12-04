@@ -12,10 +12,12 @@ Description=Domovoi file-cache trim, when the core asks after a big job
 [Path]
 PathChanged=/var/lib/domovoi-cache-trim/request/now
 Unit=domovoi-cache-trim.service
-# The core rings at most once a minute; a doorbell rung faster than this
-# (a core gone wrong) stops this unit, never the 2-minute timer.
+# The core rings at most once a minute (domovoi/smart_memory.py); a
+# doorbell rung faster than this (a core gone wrong) stops this unit, never
+# the 2-minute timer, and domovoi-cache-trim.service starts it again after
+# its next timed run (its ExecStartPost), so it never stays off.
 TriggerLimitIntervalSec=1min
-TriggerLimitBurst=4
+TriggerLimitBurst=10
 
 [Install]
 WantedBy=paths.target
