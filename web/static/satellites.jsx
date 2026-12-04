@@ -2890,8 +2890,13 @@ const announceReadBack = (words) => {
  * Escape (anywhere in it) cancels. */
 const AnnounceConfirm = ({ words, onSend, onCancel, busy }) => {
   const sendRef = React.useRef(null);
+  // Focus moves to Send once the key event that opened this is over, never
+  // inside it (the browser's Enter activation would press the button).
   React.useEffect(() => {
-    try { if (sendRef.current && sendRef.current.focus) sendRef.current.focus(); } catch { /* no focus here */ }
+    const t = setTimeout(() => {
+      try { if (sendRef.current && sendRef.current.focus) sendRef.current.focus(); } catch { /* no focus here */ }
+    }, 0);
+    return () => clearTimeout(t);
   }, [words]);
   const rb = announceReadBack(words);
   return (
@@ -2935,6 +2940,17 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
     return true;
   };
   const ask = () => { if (ready()) setHeld(msg.trim()); };
+  // Enter opens the read-back and nothing else: its default action is
+  // stopped here. React renders the confirm and moves focus to its Send
+  // within this same key event, and the browser's own Enter activation then
+  // landed on that focused button and sent at once (HOME-01, Testing's web
+  // board, 2026-12-04: "supper in five" + Enter spoke in every room).
+  const askOnEnter = (e) => {
+    if (e.key !== 'Enter') return;
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    ask();
+  };
   const cancel = () => setHeld(null);
   const send = async () => {
     const words = held;
@@ -2976,7 +2992,7 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
             phone the label hides and the megaphone button is the send. */}
         <div className="broadcast-compact" style={{ display: 'flex', gap: 8, padding: '6px 16px 10px' }}>
           <input value={msg} onChange={e => { setMsg(e.target.value); setHeld(null); }}
-                 onKeyDown={e => { if (e.key === 'Enter') ask(); }}
+                 onKeyDown={askOnEnter}
                  aria-label="announcement"
                  placeholder="say something in every room" disabled={none}
                  style={{ flex: 1, minWidth: 0, font: 'inherit', fontSize: 13, padding: '0 12px',
@@ -3008,7 +3024,7 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <input value={msg} onChange={e => { setMsg(e.target.value); setHeld(null); }}
-                 onKeyDown={e => { if (e.key === 'Enter') ask(); }}
+                 onKeyDown={askOnEnter}
                  placeholder="dinner's ready" disabled={onlineCount === 0}
                  style={{ flex: 1, minWidth: 0, font: 'inherit', fontSize: 14, height: 38, padding: '0 12px',
                           borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
