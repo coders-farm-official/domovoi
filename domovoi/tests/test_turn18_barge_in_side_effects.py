@@ -99,20 +99,32 @@ def _say(ws) -> None:
     ws.send_text(json.dumps({"type": "utterance_end"}))
 
 
+# Frames a room may get beside the turn's (the household's default wake
+# word pushed after a hello, the slow-turn beat): not what these tests
+# are about.
+_ASIDE = {"set_wake_word", "working"}
+
+
 def _until_audio(ws) -> None:
     """Through the transcript and response_start to the reply's first
     audio chunk — the moment a barge-in lands in the report."""
-    assert ws.receive_json()["type"] == "transcript"
-    assert ws.receive_json()["type"] == "response_start"
-    assert isinstance(ws.receive_bytes(), bytes)
+    assert _next_json(ws)["type"] == "transcript"
+    assert _next_json(ws)["type"] == "response_start"
+    while True:
+        msg = ws.receive()
+        if msg.get("bytes") is not None:
+            return
+        assert json.loads(msg["text"])["type"] in _ASIDE, msg
 
 
 def _next_json(ws) -> dict:
-    """The next text frame, skipping any audio still queued."""
+    """The next text frame of the turn, skipping any audio still queued."""
     while True:
         msg = ws.receive()
         if msg.get("text") is not None:
-            return json.loads(msg["text"])
+            frame = json.loads(msg["text"])
+            if frame.get("type") not in _ASIDE:
+                return frame
 
 
 def _wifi() -> Response:
