@@ -33,15 +33,18 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # The snapshot service is HTTPS-only, so the CA bundle comes first from the
 # image's own archive; it only decides which TLS certificates are trusted.
+# APT::Update::Error-Mode=any (apt since Ubuntu 21.04): an index that
+# fails to download fails the update itself, so the log says which file
+# answered 5xx instead of a later "Unable to locate package".
 # Acquire::Retries: the snapshot service answers 5xx in bursts (a whole
 # day of them on 2026-12-04); a retry fetches the same pinned files, so
 # nothing about what is installed changes.
 RUN set -eu; \
-    apt-get -o Acquire::Retries=5 update -qq; \
+    apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update -qq; \
     apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends ca-certificates >/dev/null; \
     sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/20261030T000000Z/#" \
       /etc/apt/sources.list.d/ubuntu.sources; \
-    apt-get -o Acquire::Retries=5 update -qq; \
+    apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update -qq; \
     apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends \
       curl=8.5.0-2ubuntu10.16 \
       unzip=6.0-28ubuntu4.1 \
