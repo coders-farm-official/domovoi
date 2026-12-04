@@ -7,7 +7,8 @@ demand on a development machine, never against a real house.
 
     python ft.py up        # fresh Postgres + fixtures + web on :6390
     python ft.py status    # what's running, health, urls
-    python ft.py down      # kill web + feed server, drop container, delete run dir
+    python ft.py down      # kill web + feed server (and anything left listening on this
+                           # lane's own ports), drop container, delete run dir
     python ft.py reset     # down then up
     python ft.py logs      # tail the web log
     python ft.py sql "select count(*) from calendar_events"
@@ -96,30 +97,45 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
 
 # DOMOVOI_REPO lets a run serve another checkout (an integration worktree).
 REPO = Path(os.environ.get("DOMOVOI_REPO") or Path(__file__).resolve().parents[2]).resolve()
 MIGRATIONS = REPO / "domovoi" / "db" / "migrations"
 
-# Two port lanes, so a browser run and a phone-app run can coexist.
+# Port lanes, so a browser run, a phone-app run and the board agents coexist.
+#
+#   lane    web  feed core  pg    MPD ctrl/http   plugin ports
+#   web     6390 6391 6394  6435  6760 / 8160     7370-7379
+#   mobile  6690 6691 6694  6636  6780 / 8180     7380-7389
+#   lN      7300+10i .. +5  (i = N-3)  6900+50i / 8300+50i   7390+10i .. +9
+#
+# "plugin ports" is the lane's band for plugin SERVICE ports (a RomM, a Kiwix
+# reader): every plugin --plugin installs has its port settings moved into
+# it before the plugin starts (_plugin_guard.py), so a throwaway plugin never
+# dials the real service on its default port. The bands (7370-7459) sit
+# above every lane's web-side ports (7300-7365) and below every live port.
 LANES = {
     "web": {"runs": "runs", "pg_container": "domovoi-ft-pg", "pg_port": 6435, "web_port": 6390,
             "feed_port": 6391, "core_port": 6394, "mpd_prefix": "domovoi-ft-mpd-",
-            "mpd_ctrl": 6760, "mpd_http": 8160},
+            "mpd_ctrl": 6760, "mpd_http": 8160, "plugin_ports": 7370},
     "mobile": {"runs": "runs-mobile", "pg_container": "domovoi-mob-pg", "pg_port": 6636,
                "web_port": 6690, "feed_port": 6691, "core_port": 6694,
-               "mpd_prefix": "domovoi-mob-mpd-", "mpd_ctrl": 6780, "mpd_http": 8180},
+               "mpd_prefix": "domovoi-mob-mpd-", "mpd_ctrl": 6780, "mpd_http": 8180,
+               "plugin_ports": 7380},
 }
 # Numbered lanes l3..l9 for parallel board agents (owner, 2026-12-04): each
-# gets 10 web-side ports from 7300 and a 50-wide MPD band from 6900 / 8300,
-# clear of the web, mobile and vt.py bands and of every live port.
+# gets 10 web-side ports from 7300, a 50-wide MPD band from 6900 / 8300 and a
+# 10-wide plugin-port band from 7390, clear of the web, mobile and vt.py bands
+# and of every live port.
 for _n in range(3, 10):
     _i = _n - 3
     LANES[f"l{_n}"] = {
         "runs": f"runs-l{_n}", "pg_container": f"domovoi-l{_n}-pg", "pg_port": 7305 + _i * 10,
         "web_port": 7300 + _i * 10, "feed_port": 7301 + _i * 10, "core_port": 7304 + _i * 10,
-        "mpd_prefix": f"domovoi-l{_n}-mpd-", "mpd_ctrl": 6900 + _i * 50, "mpd_http": 8300 + _i * 50}
+        "mpd_prefix": f"domovoi-l{_n}-mpd-", "mpd_ctrl": 6900 + _i * 50, "mpd_http": 8300 + _i * 50,
+        "plugin_ports": 7390 + _i * 10}
 LANE_NAME = os.environ.get("FT_LANE", "web")
 if LANE_NAME not in LANES:
     raise SystemExit(f"FT_LANE must be one of {', '.join(LANES)} (got {LANE_NAME!r})")
@@ -153,7 +169,10 @@ MPD_PREFIX = LANE["mpd_prefix"]
 MPD_CTRL_BASE = LANE["mpd_ctrl"]
 MPD_HTTP_BASE = LANE["mpd_http"]
 
-_safety.check_ports([PG_PORT, WEB_PORT, FEED_PORT, CORE_PORT], "an ft.py default port")
+PLUGIN_PORT_BAND = _plugin_guard.lane_band(LANE["plugin_ports"])
+
+_safety.check_ports([PG_PORT, WEB_PORT, FEED_PORT, CORE_PORT, *PLUGIN_PORT_BAND],
+                    "an ft.py default port")
 
 
 def lan_ipv4() -> str | None:
@@ -319,6 +338,80 @@ def kill_tree(pid: int | None) -> None:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+
+
+# The ports this lane's own processes listen on. `down` stops whatever
+# listens on them, never anything else: no process is ever chosen by name.
+LANE_PROCESS_PORTS = (WEB_PORT, FEED_PORT, CORE_PORT)
+_NEVER_KILL = {0, 4}          # Windows' idle and System processes
+
+
+def parse_netstat_listeners(text: str, ports) -> dict[int, set[int]]:
+    """``netstat -ano -p TCP`` (Windows) -> {port: {pid, ...}} for the
+    LISTENING sockets on ``ports``. A listening socket is the one whose
+    foreign address is ``*:0``, which keeps this independent of the
+    localised state column."""
+    wanted = {int(p) for p in ports}
+    out: dict[int, set[int]] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[0].upper() != "TCP":
+            continue
+        local, foreign, pid = parts[1], parts[2], parts[-1]
+        if not (foreign.endswith(":0") or foreign.endswith(":*")):
+            continue
+        try:
+            port, number = int(local.rsplit(":", 1)[1]), int(pid)
+        except (IndexError, ValueError):
+            continue
+        if port in wanted and number not in _NEVER_KILL:
+            out.setdefault(port, set()).add(number)
+    return out
+
+
+def listening_pids(ports) -> dict[int, set[int]]:
+    """{port: pids} for the processes listening on ``ports`` right now."""
+    ports = [_safety.check_port(p, "a lane port") for p in ports]
+    if os.name == "nt":
+        r = sh(["netstat", "-ano", "-p", "TCP"], check=False)
+        return parse_netstat_listeners(r.stdout, ports)
+    out: dict[int, set[int]] = {}
+    if not shutil.which("lsof"):
+        return out
+    for port in ports:
+        r = sh(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False)
+        pids = {int(x) for x in r.stdout.split() if x.isdigit()} - _NEVER_KILL
+        if pids:
+            out[port] = pids
+    return out
+
+
+def stop_lane_processes(pids, ports=LANE_PROCESS_PORTS, timeout: float = 15.0) -> list[int]:
+    """Stop this run's processes for sure.
+
+    ``pids`` are what start_detached recorded. Under a venv on Windows that
+    is the venv's ``Scripts\\python.exe`` launcher, and the real interpreter
+    is its child, which can outlive a kill of the launcher. So after the
+    recorded trees, whatever still LISTENS on this lane's own ports (and
+    only those) is the run's real process: its tree is killed too, until
+    the ports are free. Returns the ports still held after ``timeout``."""
+    for pid in pids:
+        kill_tree(pid)
+    me = os.getpid()
+    deadline = time.time() + timeout
+    while True:
+        held = {port: pids_ - {me} for port, pids_ in listening_pids(ports).items() if pids_ - {me}}
+        if not held:
+            return []
+        if time.time() >= deadline:
+            for port, owners in sorted(held.items()):
+                say(f"WARNING: port {port} still held by pid(s) {sorted(owners)}")
+            return sorted(held)
+        for port, owners in sorted(held.items()):
+            for pid in sorted(owners):
+                say(f"stopping pid {pid} still listening on lane port {port}")
+                kill_tree(pid)
+        time.sleep(0.5)
 
 
 def http_ok(url: str, timeout: float = 2.0, device: bool = True) -> tuple[bool, str]:
@@ -682,6 +775,60 @@ def install_plugin(zip_path: Path, token: str) -> dict:
     return {"zip": str(zip_path), "slug": slug, "staged_id": staged_id, "confirm": confirmed}
 
 
+def guard_plugin_ports(zips: list[Path], home: Path, pins: dict[str, str], ollama_url: str,
+                       alloc: "_plugin_guard.PortAllocator") -> dict[str, dict]:
+    """Before any plugin is installed (its install confirm loads and starts
+    it): move every plugin service-port setting into this lane's band by
+    seeding <home>/.domovoi/plugins/<slug>.env, the file the core's config
+    bridge reads when the plugin registers its settings. Refuses (SystemExit,
+    naming plugin, setting and port) a plugin whose port can't be moved
+    while something answers on it. ``pins`` is the environment the core will
+    see (OS env shadows the .env file)."""
+    plans: dict[str, dict] = {}
+    for z in zips:
+        found = _plugin_guard.scan_zip(z)
+        p = _plugin_guard.plan(found, alloc, pins, DEAD_URL, ollama_url, LANE_NAME)
+        env_file = home / ".domovoi" / "plugins" / f"{found.slug}.env"
+        _plugin_guard.write_env_file(env_file, p.env_file_values)
+        for name, (old, new) in p.moved.items():
+            say(f"plugin guard: {found.slug}.{name} {old!r} -> {new!r}")
+        if not found.ports():
+            say(f"plugin guard: {found.slug} declares no service-port settings")
+        plans[found.slug] = {"ports": dict(p.ports), "moved": {k: list(v) for k, v in p.moved.items()}}
+    return plans
+
+
+def backstop_plugin_ports(slug: str, token: str, planned: dict[str, int],
+                          alloc: "_plugin_guard.PortAllocator") -> dict[str, int]:
+    """After install: read the plugin's rows from /v1/admin/config and
+    re-point (POST /v1/admin/config) any port setting the zip scan missed.
+    One that can't be re-pointed while its port answers is refused: the
+    plugin is disabled and ft.py exits non-zero."""
+    headers = {"authorization": f"Bearer {token}"}
+    status, text = _request("GET", f"{CORE_URL}/v1/admin/config", headers=headers)
+    if status != 200:
+        say(f"WARNING: plugin guard could not read /v1/admin/config ({status}); zip scan only")
+        return {}
+    rows = [r for r in (json.loads(text).get("plugin_fields") or []) if r.get("plugin") == slug]
+
+    def repoint(name: str, port: int) -> bool:
+        st, body = _post_json(f"{CORE_URL}/v1/admin/config",
+                              {"plugin": slug, "changes": {name: port}}, token)
+        ok = st == 200 and name in (json.loads(body).get("applied") or [])
+        if not ok and st == 200 and name in (json.loads(body).get("restart_required") or []):
+            ok = True
+        say(f"plugin guard: {slug}.{name} re-pointed to {port} through /v1/admin/config"
+            if ok else f"plugin guard: {slug}.{name} -> {port} rejected ({st}): {body[:200]}")
+        return ok
+
+    try:
+        return _plugin_guard.check_rows(slug, rows, planned, PLUGIN_PORT_BAND, repoint, alloc)
+    except _plugin_guard.PluginPortRefused:
+        _post_json(f"{CORE_URL}/v1/plugins/{slug}/disable", {}, token, timeout=300.0)
+        say(f"plugin guard: {slug} disabled")
+        raise
+
+
 async def run_sql(query: str) -> None:
     conn = await _connect(retries=3)
     try:
@@ -735,6 +882,17 @@ def cmd_up(args) -> None:
         (home / sub).mkdir(parents=True, exist_ok=True)
     logs = run_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
+    # Plugin service ports, before anything starts: a refusal leaves nothing behind.
+    port_alloc = _plugin_guard.PortAllocator(PLUGIN_PORT_BAND)
+    plugin_guard: dict[str, dict] = {}
+    if plugin_zips:
+        pins = {k.upper(): v for k, v in os.environ.items()}
+        pins.update(env_overrides)
+        try:
+            plugin_guard = guard_plugin_ports(plugin_zips, home, pins, args.ollama_url, port_alloc)
+        except SystemExit:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
     say(f"run dir {run_dir} (lane {LANE_NAME})" + ("  (--with-core)" if with_core else "")
         + (f"  bind {bind}" if bind != CORE_BIND_DEFAULT else "")
         + (f"  env overrides {sorted(env_overrides)}" if env_overrides else "")
@@ -800,8 +958,7 @@ def cmd_up(args) -> None:
             wait_for(core_healthy, 420, "core health", interval=3.0)
         except SystemExit:
             tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
-            kill_tree(core_pid)
-            kill_tree(feed_pid)
+            stop_lane_processes([core_pid, feed_pid])
             _mpd_cleanup()
             sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
             raise SystemExit(f"core never became healthy. Last log:\n{tail}")
@@ -862,9 +1019,7 @@ def cmd_up(args) -> None:
         wait_for(lambda: http_ok(f"{WEB_URL}/", timeout=5.0)[0], 90, "web index")
     except SystemExit:
         tail = (logs / "web.out.log").read_text(encoding="utf-8", errors="replace")[-3000:]
-        kill_tree(web_pid)
-        kill_tree(feed_pid)
-        kill_tree(core_pid)
+        stop_lane_processes([web_pid, feed_pid, core_pid])
         if with_core:
             _mpd_cleanup()
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
@@ -899,6 +1054,10 @@ def cmd_up(args) -> None:
         "feed_url": FEED_URL,
         "person_id": info["person_id"],
         "started_at": datetime.now().isoformat(timespec="seconds"),
+        # The processes really listening on the lane's ports (under a venv on
+        # Windows these are the launchers' children, not web_pid/core_pid).
+        "listen_pids": {str(port): sorted(owners)
+                        for port, owners in listening_pids(LANE_PROCESS_PORTS).items()},
         "env_overrides": env_overrides,
         # What enrolment commands / QR codes / USB adoption tell a device to dial.
         "advertised_core_url": env.get("SATELLITE_ADOPTION_ADVERTISE_URL"),
@@ -934,11 +1093,20 @@ def cmd_up(args) -> None:
         CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         say("device token re-read after the admin claim (rotated by setup)")
         installed = []
+        state["plugin_ports"] = plugin_guard
         for z in plugin_zips:
             say(f"installing plugin {z.name} ...")
             rec = install_plugin(z, token)
             installed.append(rec)
             say(f"  {rec['slug']}: {rec['confirm'].get('status')}  (staged {rec['staged_id']})")
+            if rec["slug"]:
+                guard = plugin_guard.setdefault(rec["slug"], {"ports": {}, "moved": {}})
+                try:
+                    guard["ports"].update(
+                        backstop_plugin_ports(rec["slug"], token, guard["ports"], port_alloc))
+                finally:
+                    state["plugins"] = installed
+                    CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         state["plugins"] = installed
         CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         if installed:
@@ -965,9 +1133,12 @@ def cmd_down(_args) -> None:
     if cur:
         say(f"stopping web pid {cur.get('web_pid')} and feed pid {cur.get('feed_pid')}"
             + (f" and core pid {cur.get('core_pid')}" if cur.get("core_pid") else ""))
-        kill_tree(cur.get("web_pid"))
-        kill_tree(cur.get("feed_pid"))
-        kill_tree(cur.get("core_pid"))
+    # Recorded pids first, then whatever still listens on this lane's ports
+    # (the venv launcher's real child, an orphan from a crashed `up`).
+    held = stop_lane_processes([cur.get("web_pid"), cur.get("feed_pid"), cur.get("core_pid")]
+                               if cur else [])
+    if held:
+        say(f"WARNING: lane port(s) {held} are still held; stop those processes by hand")
     _mpd_cleanup()
     if container_state():
         say(f"removing container {PG_CONTAINER} (tmpfs data dies with it)")

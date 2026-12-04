@@ -14,6 +14,8 @@ by hand or from a script on a development machine.
   **6369** (web dashboard), **6370** (core voice API), **6432** (an
   install's Postgres) and **11434** (Ollama). The check lives in
   `_safety.py`; `domovoi/tests/test_functional_suite_safety.py` tests it.
+  They also refuse **7676**, where the owner's RomM answers: a plugin's
+  own service is just as live as the house (`LIVE_SERVICE_PORTS`).
 
 Run folders (`runs/`, `voice-runs/`, `rs-runs/`, `android-runs/`, `cache/`)
 are git-ignored. They hold logs, the run's admin bearer and device token,
@@ -47,6 +49,13 @@ hand-written RSS), so a run does not need the internet.
 
 Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
 
+`down` stops the processes `up` recorded, then whatever still listens on
+the lane's own web, feed and core ports, until they are free. Under a venv
+on Windows the recorded pid is the venv's `Scripts\python.exe` launcher and
+the real interpreter is its child, which could outlive it. Only this lane's
+ports and pids are touched, never a process chosen by name. `current.json`
+also records the real listeners under `listen_pids`.
+
 `up` flags:
 
 - `--with-core` also starts a real core on the same database and unstubs
@@ -55,7 +64,8 @@ Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
   dashboard by hand), else random; it is never written to disk. Only the
   bearer it mints is kept, in `runs/current.json`.
 - `--plugin ZIP` (repeatable, needs `--with-core`) installs and enables a
-  plugin zip through the core's staged install.
+  plugin zip through the core's staged install. The plugin port guard
+  (below) runs first.
 - `--whisper-model`, `--whisper-device cpu|cuda`, `--whisper-compute-type`.
 - `--ollama-url` (default: a dead port, so the core sees Ollama as down;
   point it at a throwaway Ollama on another port), `--ollama-model`,
@@ -72,9 +82,74 @@ idempotent.
 first, acks `music_start` and `ping`), so "play in a room" works without a
 satellite.
 
-Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, or `mobile` for a second
-instance on ports 6690/6691/6694/6636 that can run at the same time),
-`FT_RUNS_DIR`, `FT_WAKE`.
+Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, `mobile`, or `l3`..`l9`;
+see the lanes table below), `FT_RUNS_DIR`, `FT_WAKE`.
+
+### Lanes
+
+Each lane is a separate instance with its own ports, containers and run
+folder, so several can be up at the same time. The `LANES` table in ft.py
+is the source; `domovoi/tests/test_functional_suite_safety.py` and
+`test_functional_plugin_guard.py` check that no two lanes share a port.
+
+| Lane | web | feed | core | Postgres | MPD ctrl / http | plugin ports |
+|---|---|---|---|---|---|---|
+| `web` | 6390 | 6391 | 6394 | 6435 | 6760 / 8160 | 7370-7379 |
+| `mobile` | 6690 | 6691 | 6694 | 6636 | 6780 / 8180 | 7380-7389 |
+| `lN` (i = N-3) | 7300+10i | 7301+10i | 7304+10i | 7305+10i | 6900+50i / 8300+50i | 7390+10i .. 7399+10i |
+
+So `l3` has plugin ports 7390-7399 and `l9` has 7450-7459.
+
+### Plugin port guard
+
+A plugin can run a service of its own (RomM, a Kiwix reader) on a port from
+its settings, and its code calls that port. Left at its default, a
+throwaway's plugin would call the owner's real service on this PC. So
+before any `--plugin` zip is installed (the install confirm loads and
+starts it), ft.py (`_plugin_guard.py`):
+
+1. Reads the plugin's settings from the zip without running it: the
+   `[config].env_prefix` in `domovoi-plugin.toml`, any settings table a
+   manifest declares, and the fields of every pydantic `*Settings` class
+   in its Python files (parsed with `ast`).
+2. Picks the service-port settings: an integer setting whose key ends in
+   `port` (`port`, `http_port`, ...), or one the schema marks as a port
+   (`kind`, `type` or `format` = `port`).
+3. Gives each one a port from the lane's plugin-port band, skipping any
+   port that already answers on 127.0.0.1 (it is someone else's), and
+   writes `<PREFIX><NAME>=<port>` into `<run home>/.domovoi/plugins/<slug>.env`,
+   the file the core reads when the plugin registers its settings.
+4. Also moves a text setting whose default names a refused port, or a
+   loopback URL on a port that already answers, to a dead URL (an Ollama
+   URL goes to the run's `--ollama-url`), and suffixes a `container_name`
+   setting with `-ft-<lane>`.
+5. **Refuses** a plugin whose port can't be moved (the band is full, or
+   ft.py's own environment pins `<PREFIX><NAME>`) while something answers
+   on that port or it is a refused port: ft.py exits non-zero, naming the
+   plugin, the setting and the port, before anything starts.
+
+After the install, ft.py reads the plugin's rows back from
+`GET /v1/admin/config` and re-points any port setting the zip scan missed
+with `POST /v1/admin/config`. One the core won't take while its port
+answers is refused the same way: the plugin is disabled and ft.py exits
+non-zero (run `ft.py down`). `current.json` records the ports under
+`plugin_ports`.
+
+Not covered: a plugin that hard-codes a port in its code rather than its
+settings, and a container name that is not a setting (the romm plugin's
+`domovoi-romm` stack).
+
+### Tiny ZIM fixture
+
+`fixtures/tiny.zim` (under 2 KB) is a ZIM archive for the Kiwix plugin's
+cards: a main page and two articles ("Red panda", "Sourdough") plus the
+metadata a Kiwix library lists. `fixtures/tiny_zim.py` writes it with the
+standard library only (no libzim, which is GPL) and rewrites the same bytes
+on every run; `domovoi/tests/test_functional_tiny_zim.py` reads it back.
+It has no full-text index, so a lookup goes through Kiwix's title
+suggestions. Licence: the code and the article text were written for this
+repository and are MIT, like the rest of it. Copy it into the plugin's
+archive folder (`KIWIX_ZIM_DIR`, default `~/Kiwix/zims` in the run home).
 
 Sample flow:
 
