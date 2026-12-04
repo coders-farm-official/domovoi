@@ -49,6 +49,10 @@ CONFIRM_PHRASE="remove everything"
 # is removed; empty for a house from before 1.6.0.
 HOUSE_SFX=""
 HOUSE_OWN=" "
+# 1 when some container or volume on this Docker is labelled for ANOTHER
+# house: then the unlabelled domovoi-... ones may be that house's too, and
+# only those this house owns are removed.
+OTHER_HOUSE=0
 
 # Domovoi's own units (scripts/linux/units, install-update-unit.sh, the
 # vm guard), the order they are stopped in.
@@ -207,12 +211,26 @@ read_house() {
   return 0
 }
 
+# Whether any container or volume here is labelled for another house.
+find_other_house() {
+  local n h p
+  command -v docker >/dev/null 2>&1 || return 0
+  while IFS='|' read -r n h p; do
+    h=${h%$'\r'}
+    if [ -n "$h" ] && [ "$h" != "$HOUSE_SFX" ]; then OTHER_HOUSE=1; fi
+  done < <(as_svc docker ps -a --format '{{.Names}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null
+           as_svc docker volume ls --format '{{.Name}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null)
+  return 0
+}
+
 # Whether a container or volume is THIS house's: NAME, its org.domovoi.house
 # label, its compose project. Labelled: only with this house's suffix (never
-# another house's on the same Docker). Unlabelled: the compose project
-# "domovoi" (the database, the search helper), or a domovoi-... name this
-# house recorded as its own; with no identity file (a house from before
-# 1.6.0, the only one on its Docker), every unlabelled domovoi-... name.
+# another house's on the same Docker). Unlabelled domovoi-... names: every
+# one while no other house is labelled on this Docker (this house is the
+# only one: its older plugins' objects too, as before 1.6.0), or with no
+# identity file (a house from before 1.6.0); otherwise only the compose
+# project "domovoi" (the database, the search helper) and the names this
+# house recorded as its own.
 ours() {
   local name=$1 house=$2 project=$3
   if [ -n "$house" ]; then
@@ -222,6 +240,7 @@ ours() {
   [[ $name =~ ^domovoi[-_] ]] || return 1
   [ "$project" = domovoi ] && return 0
   [ -z "$HOUSE_SFX" ] && return 0
+  [ "$OTHER_HOUSE" = 0 ] && return 0
   case $HOUSE_OWN in *" $name "*) return 0 ;; esac
   return 1
 }
@@ -255,6 +274,7 @@ check_system() {
     die "the home of $SVC_USER ($SVC_HOME) is not a plain path; remove Domovoi by hand (docs/LINUX_HOST.md)"
   fi
   read_house
+  find_other_house
   case $CHECKOUT in
     /|/opt|/usr|/usr/*|/etc|/etc/*|/home|/root|/var|/bin|/sbin|/lib|/lib64|/boot) die "--checkout-dir $CHECKOUT is not a Domovoi program folder" ;;
   esac
