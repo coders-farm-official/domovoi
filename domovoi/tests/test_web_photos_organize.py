@@ -173,6 +173,11 @@ def driven(tmp_path_factory) -> dict:
         "look_only_albums": _sc("PhotosOrgPage", look_only, _snap(), hash_="photos/albums"),
         "look_only_album": _sc("PhotosOrgPage", look_only, _snap(), hash_="photos/album/3"),
         "look_only_timeline": _sc("PhotosOrgPage", look_only, _snap()),
+        "places": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True),
+                                        "GET /api/photos/places": {"places": [{"name": "Portland", "count": 1, "cover": None},
+                                                                              {"name": "Paris", "count": 3, "cover": None}],
+                                                                   "at_home": {"count": 1}, "no_town": 1}},
+                      _snap(), hash_="photos/places"),
         "places_shared": _sc("PhotosOrgPage", BASE, _snap(), shared=True, hash_="photos/places"),
     }, tmp_path_factory.mktemp("photos_org"))
 
@@ -272,3 +277,15 @@ def test_look_only_devices_get_no_album_controls(driven) -> None:
     assert "Snow day" in driven["look_only_album"]["blob"]
     assert not [x for x in driven["details_unlinked"]["buttons"] if "Add to album" in x]
     assert [x for x in driven["details"]["buttons"] if "Add to album" in x]
+
+
+def test_counts_say_photo_or_photos(driven) -> None:
+    """The "No town found" tile read "1 photos"."""
+    b = driven["places"]["blob"]
+    assert "1 photos" not in b and b.count("1 photo") >= 3 and "3 photos" in b
+
+
+def test_more_like_this_footer_says_the_300_closest_not_a_total(driven) -> None:
+    b = driven["similar"]["blob"]
+    assert "showing 2 photos · More like this shows at most the 300 closest" in b
+    assert "showing 2 of" not in b

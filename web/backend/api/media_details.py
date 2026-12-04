@@ -54,6 +54,10 @@ MEDIA-UNDERSTANDING §6, §8, §9).
   (false: a suggestion), ``group_id``, and for a video ``at_s`` /
   ``end_s`` (the appearance). Never an embedding, a centroid or a box.
 
+While "Understand photos and videos" is off (owner, 2026-12-03) the words
+worked out before are hidden: ``might_show``, ``tags`` and ``text`` empty,
+a video's frames, transcript and summary empty, no faces.
+
 ``favorite`` (the caller's own heart; false for a phone or browser that
 isn't anyone's), ``can_like`` (this phone or browser may heart: it is
 someone's and not a shared screen), ``can_organize`` (it may add the photo
@@ -178,7 +182,11 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
         shared = bool(device is not None and device.trusted and device.shared_screen)
         admin = await devices_api.caller_is_admin(request)
         places_shown = bool(sw["places"]) and not shared
-        faces_shown = bool(sw["faces"]) and not shared
+        # Understanding off (owner, 2026-12-03): what a model, OCR or
+        # speech recognition worked out before is hidden, not shown stale;
+        # faces too. The file, its date and its place stay.
+        understood = bool(sw["enabled"])
+        faces_shown = bool(sw["faces"]) and not shared and understood
 
         stages = (await s.execute(text(
             "SELECT analyser, state, error_code, pass_kind, capped FROM media_item_stages "
@@ -267,4 +275,9 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
             out["summary"] = ({"text": _cut(summ["summary"], SUMMARY_MAX)[0] or "",
                                "suggested_title": summ["suggested_title"], "model": summ["model"]}
                               if summ is not None and (summ["summary"] or summ["suggested_title"]) else None)
+    if not understood:
+        out.update(might_show=None, tags=[], text=None, text_cut=False)
+        if out["kind"] == "video":
+            out.update(frames=[], frames_page=_page(0, frames_limit, 0), transcript=[],
+                       transcript_page=_page(0, segments_limit, 0), summary=None)
     return out

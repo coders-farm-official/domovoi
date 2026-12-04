@@ -424,7 +424,7 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
  * opens. `list` is a usePagedList whose items are already in the tile
  * shape. A video's tile plays it; its Info button (on the tile and in the
  * player) opens its details, whose moments play it from there. */
-const PhotosGrid = ({ list, noun = 'photos and videos', sel = null }) => {
+const PhotosGrid = ({ list, noun = 'photos and videos', sel = null, footer = undefined }) => {
   const [open, setOpen] = React.useState(null);
   const [playing, setPlaying] = React.useState(null);
   const asVideo = (item) => ({ library_id: item.library_id, rel: item.path, name: item.name });
@@ -448,7 +448,7 @@ const PhotosGrid = ({ list, noun = 'photos and videos', sel = null }) => {
                       selecting={!!(sel && sel.selecting)} selected={!!(sel && sel.selected.has(it.id))}/>
         ))}
       </div>
-      <PagedListFooter list={list} noun={noun}/>
+      {footer !== undefined ? footer : <PagedListFooter list={list} noun={noun}/>}
       {open && <PhotosDetails item={open} onClose={() => setOpen(null)}
                               onPlayAt={open.kind === 'video' && canPlay ? playAt(open) : null}/>}
       {playing && canPlay && (
@@ -502,7 +502,7 @@ const PhotosProgressLine = ({ mu, admin }) => {
   if (!s.enabled) {
     return (
       <div className="photos-progress" role="status">
-        <span>Understanding is off: these are listed by date, and found by their file names.</span>
+        <span>Understanding is off: these are listed by date, and found by their file names{s.places ? ' and towns' : ''}.</span>
         {admin ? <>{' '}<PhotosSettingsLink/></> : <span> An admin turns it on in Settings.</span>}
       </div>
     );
