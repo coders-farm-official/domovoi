@@ -244,9 +244,12 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
         log.debug("ollama /api/ps skipped: the server refused a connection moments ago")
         return None
     try:
-        # The connect gets the shared limit even past `timeout`, so a
-        # refusal is told from a timeout (`_is_connect_failure`).
-        limits = httpx.Timeout(timeout, connect=OLLAMA_CONNECT_TIMEOUT_SEC)
+        # The whole check stays inside its own `timeout` (the warmth check
+        # must not hold up a turn for longer than it says). Where a refused
+        # connect takes longer than that to come back (Windows, ~2 s), it
+        # reads as a timeout here and opens no fail-fast window; the next
+        # Ollama request, with the full connect limit, sees the refusal.
+        limits = httpx.Timeout(timeout, connect=min(timeout, OLLAMA_CONNECT_TIMEOUT_SEC))
         async with httpx.AsyncClient(timeout=limits) as c:
             resp = await c.get(url)
             resp.raise_for_status()

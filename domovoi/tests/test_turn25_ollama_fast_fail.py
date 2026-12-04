@@ -124,29 +124,42 @@ def test_client_connect_limit_is_short_and_separate_from_read() -> None:
 
 
 async def test_dead_server_turn_calls_fail_well_inside_the_interim_delay() -> None:
-    """Against a port nothing listens on: the warmth check, the routing
-    call and the answer (with its retry) together stay well under
-    INTERIM_AFTER_SEC, where they used to take ~6 s."""
+    """Against a port nothing listens on: once one request has seen the
+    refusal, the rest of the turn's calls (the warmth check, the routing
+    call, the answer and its retry) fail at once, where each used to pay for its own
+    refused connect (~2 s apiece on Windows)."""
     c = ollama_mod.RealOllamaClient(url=DEAD, qa_model="qa", tool_model="tool")
     t0 = time.monotonic()
-    assert await c.cold_models("tool") is None
-    first = time.monotonic() - t0     # the one refused connect the turn pays
+    with pytest.raises(Exception):
+        async for _chunk in c.stream_qa("fix the wifi"):
+            pass
+    # The first call pays for the refusal: nothing on Linux; on Windows
+    # ~2 s for the refused connect, and up to as much again for the short
+    # /api/version check before it, whose own 2 s limit reads a ~2 s
+    # refusal as a timeout (which opens no window).
+    first = time.monotonic() - t0
+    assert first < 2 * ollama_mod.OLLAMA_CONNECT_TIMEOUT_SEC + 0.5, first
     assert ollama_mod.known_unreachable(DEAD)
     t1 = time.monotonic()
-    try:
-        await c.route("fix the wifi", [])  # answers nothing (or raises)
-    except Exception:  # noqa: BLE001
-        pass
     assert await c.cold_models("qa") is None
+    try:
+        await c.route("what time is it", [{"type": "function", "function": {"name": "clock"}}])
+    except Exception:  # noqa: BLE001 — answers nothing, or raises
+        pass
     for _ in range(2):
         with pytest.raises(Exception):
             async for _chunk in c.stream_qa("tell me a joke"):
                 pass
-    # One refused connect (instant on Linux, ~2 s on Windows); every
-    # call after it fails at once.
-    assert first < interim.INTERIM_AFTER_SEC, first
     rest = time.monotonic() - t1
     assert rest < 0.5, rest
+
+
+async def test_the_warmth_check_stays_inside_its_own_limit() -> None:
+    """/api/ps is asked with a 2 s limit: the connect gets no more than
+    that, even though other requests may take 2.5 s to connect."""
+    t0 = time.monotonic()
+    assert await ollama_mod._ps_or_none(DEAD, 2.0) is None
+    assert time.monotonic() - t0 < 2.5
 
 
 def _ctx(said: list[str]) -> types.SimpleNamespace:
