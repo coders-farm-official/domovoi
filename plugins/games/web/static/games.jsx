@@ -7,9 +7,10 @@
  * PROFILES ARE DEVICE-ONLY. They live in this browser's localStorage and
  * travel to the server only inside the live connection's `hello`, with the
  * profile's KEY: a secret made with it that proves this device is that
- * player (the profile id is told to every tablemate; the key never is). The
- * server forgets them when the player leaves. One profile is loaded at a
- * time; the most recently used one loads on the next visit. Download /
+ * player (tablemates see a per-table seat id, never the profile id, and the
+ * key goes nowhere but the hello). The server forgets them when the player
+ * leaves. One profile is loaded at a time; the most recently used one loads
+ * on the next visit. Download /
  * Upload move a profile between devices as a small JSON file.
  *
  * The live connection is the core's device-tier websocket
@@ -435,6 +436,53 @@ function CreatorModal({ creator, character, onSave, onClose }) {
   );
 }
 
+/* ── back to where the person came from ──────────────────────────────
+ * A page that sends someone here to make a profile can say where to come
+ * back to: #household-games?return=<its route, encodeURIComponent'd>
+ * (e.g. #household-games?return=ranch). Saving the profile then goes
+ * straight back there. Without one, the route the person was on inside
+ * the dashboard before Play (remembered from the shell's hash changes
+ * since this script loaded) is offered as a "back to …" button once the
+ * profile is saved. Only a dashboard route is ever followed: a hash, so
+ * it can't leave the dashboard. */
+const PLAY_ROUTE = 'household-games';
+const RETURN_ROUTE_OK = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_.~-]+)*$/;
+const cleanReturn = (raw) => {
+  let r = String(raw || '').trim();
+  if (r.charAt(0) === '#') r = r.slice(1);
+  if (!RETURN_ROUTE_OK.test(r) || r.length > 200) return null;
+  return r.split('/')[0].toLowerCase() === PLAY_ROUTE ? null : r;
+};
+const routeOf = (url) => {
+  try { return String(new URL(url).hash || '').replace(/^#/, ''); } catch (_) { return ''; }
+};
+const askedReturn = () => {
+  const m = /[?&]return=([^&]*)/.exec(routeOf(window.location.href));
+  if (!m) return null;
+  try { return cleanReturn(decodeURIComponent(m[1])); } catch (_) { return null; }
+};
+let cameFrom = null;
+try {
+  window.addEventListener('hashchange', (e) => {
+    const to = routeOf(e.newURL).split(/[/?]/)[0].toLowerCase();
+    const from = cleanReturn(routeOf(e.oldURL).split('?')[0]);
+    if (to === PLAY_ROUTE && from) cameFrom = from;
+  });
+} catch (_) { /* no window events: no back button */ }
+/* What a route is called in the nav: a plugin page's nav label, else its
+ * first segment ("settings" → "Settings"). */
+const routeLabel = (route) => {
+  const first = String(route).split('/')[0].toLowerCase();
+  let m = null;
+  try { m = window.DomovoiPluginManifest; } catch (_) { m = null; }
+  for (const pl of (m && m.plugins) || []) {
+    for (const pg of pl.pages || []) {
+      if (pg.route === first && pg.nav_label) return pg.nav_label;
+    }
+  }
+  return first.charAt(0).toUpperCase() + first.slice(1).replace(/[-_]+/g, ' ');
+};
+
 function ProfileEditor({ profiles, onDone }) {
   const cur = profiles.current;
   const [draft, setDraft] = React.useState(cur || newProfile(''));
@@ -468,7 +516,7 @@ function ProfileEditor({ profiles, onDone }) {
       <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <Avatar p={draft} size={56} />
-          <input className="input" value={draft.name} maxLength={24} placeholder="Name"
+          <input className="cal-inp" value={draft.name} maxLength={24} placeholder="Name"
                  aria-label="profile name" onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                  style={{ flex: '1 1 0', minWidth: 0, width: '100%', boxSizing: 'border-box' }} />
         </div>
@@ -651,7 +699,7 @@ function Lobby({ hub }) {
       {hub.online && <Invites hub={hub} />}
       <Card title="join a room" padded>
         <Row style={{ marginBottom: 12 }}>
-          <input className="input" value={code} maxLength={4} placeholder="CODE" aria-label="room code"
+          <input className="cal-inp" value={code} maxLength={4} placeholder="CODE" aria-label="room code"
                  onChange={(e) => setCode(e.target.value.toUpperCase())} style={{ width: 96, letterSpacing: 2, fontFamily: 'var(--ff-mono, monospace)' }} />
           <Button onClick={() => code && hub.send({ t: 'join', code })}>join</Button>
         </Row>
@@ -729,7 +777,7 @@ function RoomView({ hub }) {
             {g.options.map((o) => (
               <label key={o.key} style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
                 {o.label}{' '}
-                <select className="input" disabled={!isHost} value={String(room.options[o.key])}
+                <select className="cal-inp" disabled={!isHost} value={String(room.options[o.key])}
                         onChange={(e) => {
                           const v = o.choices.find((c) => String(c) === e.target.value);
                           hub.send({ t: 'options', options: { ...room.options, [o.key]: v } });
@@ -759,6 +807,19 @@ function RoomView({ hub }) {
 function GamesPage() {
   const profiles = useProfiles();
   const [editing, setEditing] = React.useState(!profiles.current);
+  // Where to go back to once a profile is made (see cleanReturn above):
+  // read when the page opens, so the address can change under it.
+  // Only for the person's FIRST profile here: editing one later stays on Play.
+  const [sentFrom] = React.useState(askedReturn);
+  const [firstProfile, setFirstProfile] = React.useState(!profiles.current);
+  const [backTo, setBackTo] = React.useState(null);
+  const profileSaved = () => {
+    setEditing(false);
+    if (!firstProfile) return;
+    setFirstProfile(false);
+    if (sentFrom) { window.location.hash = '#' + sentFrom; return; }
+    if (cameFrom) setBackTo(cameFrom);
+  };
   // The hub says another device holds this profile (its id is bound to
   // that device's key): stop connecting and ask, never start over silently.
   const [taken, setTaken] = React.useState(null);
@@ -776,6 +837,18 @@ function GamesPage() {
     <div className="page" style={{ maxWidth: 960 }}>
       <PageHeader title="Play" sub={cur && !editing ? `playing as ${cur.name}` : 'make a profile to play'}
         actions={cur && !editing ? <Button onClick={() => setEditing(true)}>profile</Button> : null} />
+      {backTo && !editing && (
+        <div role="status" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8, background: 'var(--brand-soft)',
+             fontSize: 13, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+          <span>Profile saved. Pick a game below, or go back.</span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            <Button icon="arrow-left" onClick={() => { const to = backTo; setBackTo(null); window.location.hash = '#' + to; }}>
+              back to {routeLabel(backTo)}
+            </Button>
+            <Button onClick={() => setBackTo(null)}>stay</Button>
+          </span>
+        </div>
+      )}
       {hub.notice && !hub.error && (
         <div role="status" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8,
              background: 'var(--brand-soft)', fontSize: 13 }}>{hub.notice}</div>
@@ -796,7 +869,7 @@ function GamesPage() {
           </div>
         </div>
       ) : editing || !cur ? (
-        <ProfileEditor profiles={profiles} onDone={() => setEditing(false)} />
+        <ProfileEditor profiles={profiles} onDone={profileSaved} />
       ) : hub.status === 'refused' ? (
         <Empty title="can't reach the games server"
                sub={hub.token ? 'the core service may be down, or it did not accept this browser\'s household token (pair it again in Settings) — retrying'
