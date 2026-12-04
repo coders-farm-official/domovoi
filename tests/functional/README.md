@@ -33,6 +33,25 @@ and evidence. Do not commit them. The admin password is never stored.
 The tools find the repo from their own location. `DOMOVOI_REPO` points
 them at another checkout, such as a worktree.
 
+### Sound clip cache and the health wait
+
+A core's first boot on an empty sounds folder renders about 150 clips in
+the run's Piper voice (canned lines, the sample, the greeting bank;
+`domovoi/canned_sounds.py`) before `/v1/health` answers. ft.py
+(`--with-core`) and vt.py keep what a finished boot rendered in
+`%USERPROFILE%\.domovoi-ft-cache\sounds-<key>` and copy it into each new
+run's `SOUNDS_DIR` before the core starts (`_sounds_cache.py`). `<key>`
+hashes what changes the clips: `domovoi/canned_sounds.py`,
+`domovoi/phonemizer/`, the migrations that seed voices or greetings, the
+Piper voice files and `BOT_NAME` / `TTS_ENGINE` / `TTS_PIPER_VOICE`. A
+stale cache is harmless: the core re-renders any clip whose sidecar does
+not match. The cache is written once per key, whole, so parallel lanes
+share it safely. `FT_CACHE_DIR` moves it; deleting the folder is always
+safe.
+
+`up` waits up to 15 minutes for the core's health and prints a progress
+line every minute (clips rendered so far, the core log's last line).
+
 ### One checkout per concurrent throwaway
 
 The core's settings file is fixed to `<checkout>/domovoi/.env`

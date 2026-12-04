@@ -88,9 +88,10 @@ import _env_guard  # noqa: E402
 import _internet  # noqa: E402
 import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
+import _sounds_cache  # noqa: E402
 from ft import (  # noqa: E402
-    FT_VOICE, PIPER_CACHE, REPO, docker_ready, ensure_ft_voice, http_ok, kill_tree, pid_alive,
-    seed_run_voices, sh, start_detached, wait_for,
+    CORE_HEALTH_TIMEOUT, FT_VOICE, FT_VOICE_FILES, PIPER_CACHE, REPO, core_boot_progress, docker_ready,
+    ensure_ft_voice, http_ok, kill_tree, pid_alive, seed_run_voices, sh, start_detached, wait_for,
 )
 
 MIGRATIONS = REPO / "domovoi" / "db" / "migrations"
@@ -575,6 +576,12 @@ def cmd_up(args) -> None:
     probe = subprocess.run([sys.executable, "-c", "import domovoi; print(domovoi.__file__)"],
                            cwd=REPO, env=env, capture_output=True, text=True)
     say(f"core imports {probe.stdout.strip() or probe.stderr.strip()[-300:]}")
+    sounds_dir = home / ".domovoi" / "sounds"
+    sounds_key = _sounds_cache.cache_key(REPO, FT_VOICE_FILES, env)
+    seeded = _sounds_cache.seed(sounds_dir, sounds_key)
+    say(f"sound clips: {seeded} seeded from {_sounds_cache.cache_dir(sounds_key)}" if seeded
+        else f"sound clips: no cache yet ({_sounds_cache.cache_dir(sounds_key)}); the first boot "
+             "renders them (several minutes)")
     chat_callback = _chat_callback.new_secret()
     core_pid = start_detached([sys.executable, "-c", CORE_BOOT], cwd=REPO,
                               env={**env, _chat_callback.ENV_KEY: chat_callback},
@@ -587,13 +594,16 @@ def cmd_up(args) -> None:
         return ok and '"status":"ok"' in body.replace(" ", "")
 
     try:
-        wait_for(healthy, 420, "core health", interval=3.0)
+        wait_for(healthy, CORE_HEALTH_TIMEOUT, "core health", interval=3.0,
+                 progress=core_boot_progress(sounds_dir, logs / "core.out.log"), log=say)
     except SystemExit:
         tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
         kill_tree(core_pid)
         kill_tree(stream_pid)
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
         raise SystemExit(f"core never became healthy. Last log:\n{tail}")
+    if _sounds_cache.save(sounds_dir, sounds_key):
+        say(f"sound clips cached in {_sounds_cache.cache_dir(sounds_key)} for the next run")
 
     # 4. Index the fixture library and seed radio stations (plugin schema exists now).
     #    The core wrote its household device token at boot; read it now and use

@@ -125,6 +125,7 @@ import _env_guard  # noqa: E402
 import _internet  # noqa: E402
 import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
+import _sounds_cache  # noqa: E402
 
 # DOMOVOI_REPO lets a run serve another checkout (an integration worktree).
 REPO = Path(os.environ.get("DOMOVOI_REPO") or Path(__file__).resolve().parents[2]).resolve()
@@ -460,14 +461,49 @@ def http_ok(url: str, timeout: float = 2.0, device: bool = True) -> tuple[bool, 
         return False, str(e)
 
 
-def wait_for(pred, timeout: float, what: str, interval: float = 1.0):
+def wait_for(pred, timeout: float, what: str, interval: float = 1.0, progress=None,
+             progress_every: float = 60.0, log=None):
+    """Poll ``pred`` until it is truthy or ``timeout`` passes. With
+    ``progress`` (a callable returning a short status), print a line every
+    ``progress_every`` seconds (through ``log``, default :func:`say`) so a
+    long wait is visibly alive."""
     t0 = time.time()
+    next_note = t0 + progress_every
     while time.time() - t0 < timeout:
         ok = pred()
         if ok:
             return ok
+        if progress is not None and time.time() >= next_note:
+            next_note += progress_every
+            try:
+                note = progress()
+            except Exception as e:  # noqa: BLE001 - a progress line never stops the wait
+                note = f"({type(e).__name__})"
+            (log or say)(f"still waiting for {what}: {time.time() - t0:.0f}s of {timeout:.0f}s; {note}")
         time.sleep(interval)
     raise SystemExit(f"timed out after {timeout:.0f}s waiting for {what}")
+
+
+#: How long `up` waits for the core's /v1/health. A first boot on an empty
+#: sounds dir renders ~150 Piper clips before it answers (_sounds_cache.py).
+CORE_HEALTH_TIMEOUT = 900.0
+
+
+def core_boot_progress(sounds_dir: Path, log_path: Path):
+    """The progress line for a core health wait: clips rendered so far
+    and the core log's last line."""
+    def note() -> str:
+        last = ""
+        try:
+            with open(log_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 4096))
+                lines = f.read().decode("utf-8", "replace").strip().splitlines()
+            last = lines[-1][:160] if lines else ""
+        except OSError:
+            pass
+        return f"{_sounds_cache.clip_count(sounds_dir)} sound clips rendered; last log: {last}"
+    return note
 
 
 def start_detached(cmd: list[str], cwd: Path, env: dict, log_path: Path) -> int:
@@ -1081,6 +1117,12 @@ def cmd_up(args) -> None:
     if with_core:
         cenv = core_env(home, args, env_overrides)
         cenv[_chat_callback.ENV_KEY] = chat_callback
+        sounds_dir = home / ".domovoi" / "sounds"
+        sounds_key = _sounds_cache.cache_key(REPO, FT_VOICE_FILES, cenv)
+        seeded = _sounds_cache.seed(sounds_dir, sounds_key)
+        say(f"sound clips: {seeded} seeded from {_sounds_cache.cache_dir(sounds_key)}" if seeded
+            else f"sound clips: no cache yet ({_sounds_cache.cache_dir(sounds_key)}); the first boot "
+                 "renders them (several minutes)")
         core_pid = start_detached([sys.executable, "-c", core_boot(bind)], cwd=REPO,
                                   env=cenv, log_path=logs / "core.out.log")
         say(f"core pid {core_pid} (bind {bind}); loading whisper {args.whisper_model} - waiting for {CORE_URL}/v1/health")
@@ -1090,13 +1132,16 @@ def cmd_up(args) -> None:
             return ok and '"status":"ok"' in body.replace(" ", "")
 
         try:
-            wait_for(core_healthy, 420, "core health", interval=3.0)
+            wait_for(core_healthy, CORE_HEALTH_TIMEOUT, "core health", interval=3.0,
+                     progress=core_boot_progress(sounds_dir, logs / "core.out.log"))
         except SystemExit:
             tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
             stop_lane_processes([core_pid, feed_pid])
             _mpd_cleanup()
             sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
             raise SystemExit(f"core never became healthy. Last log:\n{tail}")
+        if _sounds_cache.save(sounds_dir, sounds_key):
+            say(f"sound clips cached in {_sounds_cache.cache_dir(sounds_key)} for the next run")
 
     # 5. The web backend, fully sandboxed via env.
     dom = home / ".domovoi"
