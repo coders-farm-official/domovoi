@@ -287,6 +287,7 @@ class Hub:
         self.paused: dict[str, dict] = {}
         self._ids = itertools.count(1)
         self.link: Any = None                  # Play Online (link/link.py), when Friend Houses is there
+        self._games_sent: list | None = None   # the game list pages were last sent
 
     def attach_link(self, link: Any) -> None:
         self.link = link
@@ -407,6 +408,20 @@ class Hub:
             if c.player:
                 c.put(msg)
 
+    def games_list(self) -> list[dict]:
+        return [self.describe(g) for g in self.game_types().values()]
+
+    def push_games_if_changed(self) -> bool:
+        """Send every page the game list when it differs from the one last
+        seen: a game plugin was switched on or off (CRD-W02). The first
+        call only records it. True when it was sent."""
+        games = self.games_list()
+        before, self._games_sent = self._games_sent, games
+        if before is None or before == games:
+            return False
+        self._broadcast({"t": "games", "games": games})
+        return True
+
     def push_invites(self) -> None:
         if self.link is not None:
             self._broadcast({"t": "invites", "invites": self.link.invites_view()})
@@ -446,8 +461,7 @@ class Hub:
             raise GameError("say hello with your profile first")
         pid = conn.player
         if t == "games":
-            self._reply(conn, {"t": "games", "games": [
-                self.describe(g) for g in self.game_types().values()]})
+            self._reply(conn, {"t": "games", "games": self.games_list()})
         elif t == "rooms":
             self._reply(conn, {"t": "rooms", "rooms": self.room_list()})
         elif t == "create":

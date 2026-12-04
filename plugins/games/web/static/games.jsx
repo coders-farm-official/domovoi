@@ -13,9 +13,12 @@
  * Upload move a profile between devices as a small JSON file.
  *
  * The live connection is the core's device-tier websocket
- * (ws://<this host>:<core port>/v1/plugins/games/live?token=<household token>;
- * the core port is the one the dashboard's own server names in its plugin
- * manifest, 6370 only when it names none).
+ * (ws://<this host>:<core port>/v1/plugins/games/live; the core port is the
+ * one the dashboard's own server names in its plugin manifest, 6370 only
+ * when it names none). The household token goes in the handshake as the
+ * domovoi.device-token-b64.<base64url> subprotocol (liveProtocols), never
+ * in the URL: a URL is printed in the console when a socket fails, and
+ * lands in any proxy's log (SDK 1.26).
  *
  * Games render themselves: each game plugin exports a component at
  * window.DomovoiPlugins[<plugin>].games[<game id>] taking
@@ -182,11 +185,21 @@ const coreHost = () => {
     return { secure: window.location.protocol === 'https:', host: window.location.hostname };
   }
 };
-const liveUrl = (token) => {
+const liveUrl = () => {
   const { secure, host } = coreHost();
-  const q = token ? `?token=${encodeURIComponent(token)}` : '';
   const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;   // an IPv6 literal
-  return `${secure ? 'wss' : 'ws'}://${h}:${corePort()}/v1/plugins/games/live${q}`;
+  return `${secure ? 'wss' : 'ws'}://${h}:${corePort()}/v1/plugins/games/live`;
+};
+/* The token as the subprotocol the core reads (only the base64url form:
+ * it is a legal subprotocol whatever the token holds, so the constructor
+ * can't throw with the token in its message). */
+const liveProtocols = (token) => {
+  if (!token) return [];
+  const bytes = new TextEncoder().encode(token);
+  let bin = '';
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return [`domovoi.device-token-b64.${b64}`];
 };
 
 /* The hub sends each big picture once per connection and then
@@ -234,7 +247,7 @@ function useHub(profile, onTaken) {
     let closed = false; let retry = 0; let timer = null;
     const open = () => {
       setState((s) => ({ ...s, status: 'connecting' }));
-      const ws = new WebSocket(liveUrl(token));
+      const ws = new WebSocket(liveUrl(), liveProtocols(token));
       let opened = false;
       wsRef.current = ws;
       ws.onopen = () => {

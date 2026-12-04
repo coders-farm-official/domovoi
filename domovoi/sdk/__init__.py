@@ -102,7 +102,10 @@ from __future__ import annotations
 # 1.25.0: sdk.rooms: rooms(), resolve(spoken, here_room_id=) by the core's
 #         own rules (names in any case, "the", plurals, word order, here,
 #         everywhere, named groups), spoken(room_id, name).
-API_VERSION = "1.25.0"
+# 1.26.0: a plugin websocket opens with the household token as the
+#         domovoi.device-token-b64.<base64url> subprotocol (no ?token= in
+#         the URL); the core echoes it on the plugin's accept().
+API_VERSION = "1.26.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,
