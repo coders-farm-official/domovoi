@@ -742,3 +742,31 @@ async def test_a_member_rooms_card_is_its_hosts_song(monkeypatch) -> None:
     assert card.stream_url.endswith(":8051")
     assert card.group is not None and card.group.host_room == "garage"
     assert card.group.name == "Upstairs"
+
+
+# INT-68: "shuffle X everywhere" answered "I couldn't play that" — no fast
+# path takes "shuffle weezer", and the here-step never tried "play weezer".
+
+async def test_shuffle_x_everywhere_plays_and_every_room_hears_it(house) -> None:
+    resp = await _say("shuffle weezer everywhere", _ctx(), FakeDB())
+    assert resp.text == "Playing Weezer everywhere, shuffled."
+    assert resp.music_action == "start"
+    sh = music_groups.share_of("dining_room")
+    assert sh is not None and sh.host == "dining_room" and sh.everywhere
+
+
+async def test_shuffle_x_in_a_named_group_plays_and_the_group_hears_it(house) -> None:
+    _group(1, "Upstairs", ("dining_room", "garage", "jordan_office"))
+    resp = await _say("shuffle weezer upstairs", _ctx(), FakeDB())
+    assert resp.text == "Playing Weezer upstairs, shuffled."
+    assert resp.music_action == "start"
+    sh = music_groups.share_of("dining_room")
+    assert sh.group_id == 1 and set(sh.members) == {"garage", "jordan_office"}
+
+
+async def test_shuffle_x_in_a_group_from_outside_it(house) -> None:
+    _group(1, "The north wing", ("garage", "jordan_office"))
+    resp = await _say("shuffle weezer in the north wing", _ctx(), FakeDB())
+    assert resp.text == "Playing Weezer in the north wing, shuffled."
+    sh = music_groups.share_of("garage")
+    assert sh is not None and set(sh.rooms) == {"garage", "jordan_office"}
