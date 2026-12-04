@@ -68,7 +68,8 @@ Isolation model (nothing here touches a real install):
 
 Environment:
   DOMOVOI_REPO   the checkout to serve (default: the repo this file is in)
-  FT_LANE        web (default) or mobile: which port/container set to use
+  FT_LANE        web (default), mobile, or l3..l9 (parallel board agents):
+                 which port/container set to use
   FT_RUNS_DIR    where run folders and current.json go (default: <here>/runs)
   FT_WAKE        the wake word `ft.py room` announces in its hello frame
 """
@@ -110,6 +111,15 @@ LANES = {
                "web_port": 6690, "feed_port": 6691, "core_port": 6694,
                "mpd_prefix": "domovoi-mob-mpd-", "mpd_ctrl": 6780, "mpd_http": 8180},
 }
+# Numbered lanes l3..l9 for parallel board agents (owner, 2026-12-04): each
+# gets 10 web-side ports from 7300 and a 50-wide MPD band from 6900 / 8300,
+# clear of the web, mobile and vt.py bands and of every live port.
+for _n in range(3, 10):
+    _i = _n - 3
+    LANES[f"l{_n}"] = {
+        "runs": f"runs-l{_n}", "pg_container": f"domovoi-l{_n}-pg", "pg_port": 7305 + _i * 10,
+        "web_port": 7300 + _i * 10, "feed_port": 7301 + _i * 10, "core_port": 7304 + _i * 10,
+        "mpd_prefix": f"domovoi-l{_n}-mpd-", "mpd_ctrl": 6900 + _i * 50, "mpd_http": 8300 + _i * 50}
 LANE_NAME = os.environ.get("FT_LANE", "web")
 if LANE_NAME not in LANES:
     raise SystemExit(f"FT_LANE must be one of {', '.join(LANES)} (got {LANE_NAME!r})")
