@@ -413,6 +413,17 @@ def trainer_env(timeout: int, pronunciations: str = "", synth_ipa: str = "", *,
             env[key] = value
         else:
             env.pop(key, None)
+    # This house's training and preview containers (domovoi/docker_names.py):
+    # suffixed names and the house label, and the wrapper's clean-up stops
+    # only containers with this house's label, never another house's
+    # training. A name set by hand (process environment or .env) wins.
+    from domovoi import docker_names
+
+    sfx = docker_names.suffix()
+    if sfx:
+        env.setdefault("WAKE_TRAINER_CONTAINER", docker_names.docker_name("domovoi-wake-train"))
+        env.setdefault("WAKE_TRAINER_PREVIEW_CONTAINER", docker_names.docker_name("domovoi-wake-preview"))
+        env["WAKE_TRAINER_HOUSE"] = sfx
     return env
 
 

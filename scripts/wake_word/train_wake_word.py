@@ -168,6 +168,21 @@ LABEL = "org.domovoi.wake-train"
 PREVIEW_CONTAINER = os.environ.get("WAKE_TRAINER_PREVIEW_CONTAINER", "domovoi-wake-preview")
 PREVIEW_LABEL = "org.domovoi.wake-preview"
 PREVIEW_MEMORY = "4g"
+# The house this run belongs to (the core sets it: its Docker suffix,
+# domovoi/docker_names.py). Set, every container gets the label
+# org.domovoi.house=<it> and --stop / the preview clean-up touch only
+# containers with it, never another house's training on the same Docker.
+# Unset (by hand): every container with the training label, as before.
+HOUSE = os.environ.get("WAKE_TRAINER_HOUSE", "")
+HOUSE_LABEL = "org.domovoi.house"
+
+
+def house_labels() -> list[str]:
+    return ["--label", f"{HOUSE_LABEL}={HOUSE}"] if HOUSE else []
+
+
+def house_filter() -> list[str]:
+    return ["--filter", f"label={HOUSE_LABEL}={HOUSE}"] if HOUSE else []
 
 _CPUSET_RE = re.compile(r"^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*\Z")
 _MEMORY_RE = re.compile(r"^[0-9]+(\.[0-9]+)?[bkmg]?\Z", re.IGNORECASE)
@@ -304,7 +319,7 @@ def gpu_runtime_available() -> bool:
     """
     try:
         r = subprocess.run(
-            [*docker_argv(), "run", "--rm", "--label", f"{LABEL}=probe", "--gpus", "all",
+            [*docker_argv(), "run", "--rm", "--label", f"{LABEL}=probe", *house_labels(), "--gpus", "all",
              "--entrypoint", "python", IMAGE,
              "-c", "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)"],
             capture_output=True, text=True, timeout=180,
@@ -436,6 +451,7 @@ def build_run_argv(
         # the label --stop and the next run look for.
         "--name", CONTAINER,
         "--label", f"{LABEL}={slug}",
+        *house_labels(),
         # The training DataLoader uses multiprocessing workers that pass tensor
         # batches through /dev/shm. Docker's default shm is only 64 MB, which
         # overflows mid-train ("RuntimeError: No space left on device" on a
@@ -498,7 +514,7 @@ def remove_training_containers(reason: str) -> int:
     ``STOP_GRACE_SEC`` to remove its copies of the recorded clips, then
     ``docker rm -f``; then :func:`scrub_cache` for whatever a killed run
     left. Returns how many containers it removed. Never raises."""
-    r = _docker(["ps", "-aq", "--filter", f"label={LABEL}"], 30)
+    r = _docker(["ps", "-aq", "--filter", f"label={LABEL}", *house_filter()], 30)
     ids = r.stdout.split() if r is not None and r.returncode == 0 else []
     if ids:
         _docker(["stop", "-t", str(STOP_GRACE_SEC), *ids], 30 + STOP_GRACE_SEC)
@@ -526,7 +542,7 @@ def scrub_cache(script: str, what: str) -> bool:
     if r is None or r.returncode != 0:
         log(f"no {IMAGE} image to remove {what} with")
         return False
-    r = _docker(["run", "--rm", "--label", f"{LABEL}-clean=1", "-v", f"{CACHE_VOLUME}:/data/cache",
+    r = _docker(["run", "--rm", "--label", f"{LABEL}-clean=1", *house_labels(), "-v", f"{CACHE_VOLUME}:/data/cache",
                  "--entrypoint", "sh", IMAGE, "-c", f"mkdir -p /data/cache/runs && {script}"], 300)
     ok = r is not None and r.returncode == 0
     if not ok:
@@ -628,7 +644,7 @@ def _reap(proc: subprocess.Popen) -> None:
 
 def remove_preview_containers(reason: str) -> int:
     """Remove every preview container (never a training one). Never raises."""
-    r = _docker(["ps", "-aq", "--filter", f"label={PREVIEW_LABEL}"], 30)
+    r = _docker(["ps", "-aq", "--filter", f"label={PREVIEW_LABEL}", *house_filter()], 30)
     ids = r.stdout.split() if r is not None and r.returncode == 0 else []
     if ids:
         _docker(["rm", "-f", *ids], 60)
@@ -647,6 +663,7 @@ def build_preview_argv(out_src: str, phrase: str, count: int,
         *docker_argv(), "run", "--rm", "--init",
         "--name", PREVIEW_CONTAINER,
         "--label", f"{PREVIEW_LABEL}=1",
+        *house_labels(),
         "--network", "none",
         *limits,
         "-v", f"{out_src}:/data/preview",

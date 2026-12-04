@@ -94,12 +94,71 @@ def _safe_segment(room_id: str) -> str:
     return cleaned or "unknown"
 
 
-def _container_name(room_id: str) -> str:
+# room_id -> the container name its mpd_rooms row holds. A room keeps the
+# name it was made with: an older core's bare ``domovoi-mpd-<room>`` (the
+# row is the record that adopts it, domovoi/docker_names.py) or, for a room
+# made since 1.6.0, ``domovoi-mpd-<room>-<house suffix>``.
+_room_containers: dict[str, str] = {}
+
+
+def _bare_container_name(room_id: str) -> str:
     return f"{settings.mpd_container_prefix}{_safe_segment(room_id)}"
 
 
-def _volume_name(room_id: str) -> str:
-    return f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
+def _container_name(room_id: str) -> str:
+    """The room's container: the name its row holds when this process has
+    read it, else the name a NEW room gets (suffixed with the house's)."""
+    known = _room_containers.get(room_id)
+    if known:
+        return known
+    from domovoi import docker_names
+
+    return docker_names.docker_name(_bare_container_name(room_id))
+
+
+def _note_container(room_id: str, container: str | None) -> None:
+    if container:
+        _room_containers[str(room_id)] = str(container)
+
+
+def _volume_name(room_id: str, container: str | None = None) -> str:
+    """The room's data volume. A room whose container has the house's
+    suffix (made since 1.6.0) has a suffixed volume too; one an older core
+    made keeps its bare volume, so its playlists and state stay where they
+    are. ``container`` None: the room's known container (or a new one's)."""
+    from domovoi import docker_names
+
+    bare = f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
+    name = container or _container_name(room_id)
+    sfx = docker_names.suffix()
+    if sfx and name.endswith("-" + sfx):
+        return docker_names.docker_name(bare)
+    return bare
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
+async def _label_new_volume(volume_name: str) -> None:
+    """Create a new room's suffixed volume with the house's label before
+    the first ``-v`` creates it bare. An existing volume is left exactly as
+    it is (``volume create`` of an existing name changes nothing); a refusal
+    is logged, never raised (the run below still makes it)."""
+    from domovoi import docker_names
+
+    sfx = docker_names.suffix()
+    if not sfx or not volume_name.endswith("-" + sfx):
+        return
+    try:
+        rc, _, err = await _run_docker("volume", "create", *_house_labels(), volume_name, timeout=30.0)
+    except Exception as e:  # noqa: BLE001
+        rc, err = 1, str(e)
+    if rc != 0:
+        log.warning("music player volume %s not created with the house label: %s",
+                    volume_name, err.strip()[:200])
 
 
 # ─── Docker subprocess helpers ────────────────────────────────────────────
@@ -393,6 +452,7 @@ async def _own_data_volume(image: str, volume_name: str, user: str) -> None:
         "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
         "--read-only", "--memory", "64m", "--pids-limit", "16",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=room-player-volume",
+        *_house_labels(),
         "-v", f"{volume_name}:/var/lib/mpd",
         "--entrypoint", "chown",
         image, "-R", "-h", user, "/var/lib/mpd",
@@ -423,6 +483,7 @@ async def _create_container(
         extra_mounts += ["-v", f"{host_path.as_posix()}:/music/{container_sub}:ro"]
 
     user = run_user()
+    await _label_new_volume(volume_name)
     await _own_data_volume(image, volume_name, user)
     rc, _, err = await _run_docker(
         "run", "-d",
@@ -445,6 +506,7 @@ async def _create_container(
         # Which mpd.conf this container was made with: a later change to
         # the file makes it again (_conf_verdict).
         "--label", f"{CONF_LABEL}={conf_fingerprint()}",
+        *_house_labels(),
         image,
         timeout=60.0,
     )
@@ -753,7 +815,7 @@ async def retry_conf_pending() -> str | None:
                 await _ensure_container(
                     name=container, image=settings.mpd_image_tag, control_port=ctrl,
                     http_port=http, music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id), room_id=room_id, check_conf=True,
+                    volume_name=_volume_name(room_id, container), room_id=room_id, check_conf=True,
                     conf_overdue=overdue,
                 )
             if room_id not in _conf_pending:
@@ -856,7 +918,7 @@ async def recreate_rooms(why: str) -> list[dict]:
                     raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
                 await _ensure_container(
                     name=container, image=settings.mpd_image_tag, control_port=int(ctrl), http_port=int(http),
-                    music_dir=settings.music_dir, volume_name=_volume_name(room_id),
+                    music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
                     room_id=room_id,
                 )
         except Exception as e:  # noqa: BLE001 - the other rooms still move
@@ -1042,7 +1104,7 @@ async def rebuild_image() -> dict:
                         entry["recreated"] = True
                     await _ensure_container(
                         name=container, image=tag, control_port=int(ctrl), http_port=int(http),
-                        music_dir=settings.music_dir, volume_name=_volume_name(room_id),
+                        music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
                         room_id=room_id,
                     )
                 except Exception as e:  # noqa: BLE001 — the other rooms still move
@@ -1080,6 +1142,7 @@ async def warm_known_rooms() -> int:
     failed: list[tuple[str, int, int, str]] = []
     for room_id, ctrl, http, container in rows:
         mpd_module._room_ports[room_id] = (int(ctrl), int(http))
+        _note_container(room_id, container)
         try:
             with _room_hold(room_id, "starting"):
                 await _ensure_container(
@@ -1088,7 +1151,7 @@ async def warm_known_rooms() -> int:
                     control_port=int(ctrl),
                     http_port=int(http),
                     music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id),
+                    volume_name=_volume_name(room_id, container),
                     check_music_mount=True,
                     room_id=room_id,
                     check_conf=True,
@@ -1360,7 +1423,7 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
             await _create_container(
                 name=container, image=settings.mpd_image_tag, control_port=ctrl,
                 http_port=http, music_dir=settings.music_dir,
-                volume_name=_volume_name(room_id),
+                volume_name=_volume_name(room_id, container),
             )
         await _after_start(room_id, ctrl)
         return "created"
@@ -1493,6 +1556,15 @@ async def remove_room(room_id: str) -> dict[str, bool]:
 
     removed_container = False
     name = _container_name(room_id)
+    try:
+        async with session_scope() as s:
+            stored = (await s.execute(
+                text("SELECT container_name FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
+            )).scalar()
+        if stored:
+            name = str(stored)
+    except Exception as e:  # noqa: BLE001 - the docker half is best-effort
+        log.warning("mpd: room %s's container name not read: %s", room_id, e)
     with _room_hold(room_id, "being removed"):
         try:
             state = await _container_state(name)
@@ -1516,6 +1588,7 @@ async def remove_room(room_id: str) -> dict[str, bool]:
 
         mpd_module._room_ports.pop(room_id, None)
         mpd_module._clients.pop(room_id, None)
+        _room_containers.pop(room_id, None)
         _conf_pending.pop(room_id, None)
         _conf_quiet_since.pop(room_id, None)
         _conf_pending_since.pop(room_id, None)
@@ -1552,7 +1625,7 @@ async def _ensure_room(room_id: str) -> tuple[int, int]:
     cached = mpd_module._room_ports.get(room_id)
     container = _container_name(room_id)
     music_dir = settings.music_dir
-    volume = _volume_name(room_id)
+    volume = _volume_name(room_id, container)
 
     if cached is not None:
         ctrl, http = cached
@@ -1579,13 +1652,18 @@ async def _ensure_room(room_id: str) -> tuple[int, int]:
         )
         existing = (await session.execute(
             text(
-                "SELECT control_port, http_port "
+                "SELECT control_port, http_port, container_name "
                 "FROM mpd_rooms WHERE room_id = :r"
             ),
             {"r": room_id},
         )).first()
         if existing is not None:
             ctrl, http = int(existing[0]), int(existing[1])
+            if len(existing) > 2 and existing[2]:
+                # The room keeps the name it was made with (an older
+                # core's bare one included): never renamed.
+                container = str(existing[2])
+                volume = _volume_name(room_id, container)
             await session.execute(
                 text(
                     "UPDATE mpd_rooms "
@@ -1643,4 +1721,5 @@ async def _ensure_room(room_id: str) -> tuple[int, int]:
         )
 
     mpd_module._room_ports[room_id] = (ctrl, http)
+    _note_container(room_id, container)
     return ctrl, http

@@ -352,8 +352,12 @@ _DOCKER_ENV = ("PATH", "LANG", "LC_ALL", "TZ", "HOME", "XDG_RUNTIME_DIR",
 
 
 def container_name(slug: str, slot: int) -> str:
-    """A decoder container's name: one slot per live friend container."""
-    return f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}"
+    """A decoder container's name: one slot per live friend container,
+    with this house's suffix (domovoi/docker_names.py; the containers run
+    with ``--rm``, so none is left from an older core to adopt)."""
+    from domovoi import docker_names
+
+    return docker_names.docker_name(f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}")
 
 
 def container_names(slug: str) -> list[str]:
@@ -583,8 +587,15 @@ def run_args(slug: str, slot: int, image_id: str) -> list[str]:
         "--log-driver", "none",
         "--label", "org.domovoi.owner=core", "--label", f"org.domovoi.role={ROLE}",
         "--label", f"org.domovoi.plugin={slug}",
+        *_house_labels(),
         image_id,
     ]
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
 
 
 def docker_env() -> dict[str, str]:

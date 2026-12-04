@@ -224,7 +224,7 @@ def container_label(name: str, *, mpd_prefix: str, guard_labels: dict[str, str])
         return _plain(guard_labels[name])
     if mpd_prefix and name.startswith(mpd_prefix) and len(name) > len(mpd_prefix):
         return f"music player for {name[len(mpd_prefix):]}"
-    if name in WAKE_TRAINER_CONTAINERS:
+    if name in WAKE_TRAINER_CONTAINERS or name.startswith(tuple(f"{c}-" for c in WAKE_TRAINER_CONTAINERS)):
         return "wake-word trainer"
     low = name.lower()
     if re.search(r"(^|[-_])postgres([-_]\d+)?$", low):

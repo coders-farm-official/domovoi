@@ -767,7 +767,8 @@ def _probe_gpu() -> tuple[bool, str]:
     """(torch sees a GPU through --gpus all, its name)."""
     _progress("gpu", 0.0, "Checking that the trainer can use the GPU")
     try:
-        r = _run(["docker", "run", "--rm", "--label", f"{WARM_LABEL}=probe", "--gpus", "all",
+        r = _run(["docker", "run", "--rm", "--label", f"{WARM_LABEL}=probe", *_house_labels(),
+                  "--gpus", "all",
                   "--entrypoint", "python", settings.wake_trainer_image, "-c",
                   "import torch,sys\n"
                   "ok = torch.cuda.is_available()\n"
@@ -783,9 +784,23 @@ def _probe_gpu() -> tuple[bool, str]:
     return False, (err[-1][:300] if err else f"exit {r.returncode}")
 
 
+def _warm_container() -> str:
+    """The data download's container, with this house's suffix
+    (domovoi/docker_names.py): a ``--rm`` run, so nothing to adopt."""
+    from domovoi import docker_names
+
+    return docker_names.docker_name(WARM_CONTAINER)
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
 def _remove_warm() -> None:
     try:
-        _run(["docker", "rm", "-f", WARM_CONTAINER], 60)
+        _run(["docker", "rm", "-f", _warm_container()], 60)
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -804,7 +819,8 @@ def _warm() -> bool:
                       f"{DATA_BYTES / 1e9:.0f} GB")
 
     rc, tail = _stream(
-        ["docker", "run", "--rm", "--name", WARM_CONTAINER, "--label", f"{WARM_LABEL}=warm",
+        ["docker", "run", "--rm", "--name", _warm_container(), "--label", f"{WARM_LABEL}=warm",
+         *_house_labels(),
          "--cpu-shares", "128", "-v", f"{settings.wake_trainer_cache_volume}:/data/cache",
          settings.wake_trainer_image, "--warm"],
         WARM_TIMEOUT_SEC, line, on_cancel=_remove_warm,

@@ -59,6 +59,31 @@ class DockerFailed(RuntimeError):
     """A docker command failed; the message is safe to show an admin."""
 
 
+def container() -> str:
+    """This house's name for the container (domovoi/docker_names.py): the
+    bare ``domovoi-tor`` when the house adopted it from an older core, else
+    ``domovoi-tor-<suffix>``."""
+    from domovoi import docker_names
+
+    return docker_names.docker_name(CONTAINER)
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
+async def _names_ready() -> None:
+    """The house knows these containers' names (adopted or suffixed)."""
+    from domovoi import docker_names
+
+    try:
+        await docker_names.fh_ready()
+    except docker_names.DockerUnavailable as e:
+        raise DockerFailed(str(e)) from None
+
+
 async def _docker(*args: str, timeout: float = 60.0, stdin: bytes | None = None) -> tuple[int, str, str]:
     kwargs: dict = {}
     if sys.platform == "win32":  # pragma: no cover
@@ -254,13 +279,14 @@ async def ensure_network() -> None:
 def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> list[str]:
     """The ``docker run`` arguments. A pure function so tests pin them."""
     return [
-        "run", "-d", "--name", CONTAINER,
+        "run", "-d", "--name", container(),
         "--network", NETWORK,
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "256m", "--pids-limit", "128", "--cpus", "0.5",
         "--restart", "on-failure:5",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-tor",
+        *_house_labels(),
         "-v", f"{data}:/var/lib/fh", "-v", f"{run}:/run/fh",
         image_id,
     ]
@@ -268,7 +294,7 @@ def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> lis
 
 async def state() -> str:
     """``running``, ``stopped`` (exists, not running) or ``absent``."""
-    rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", CONTAINER, timeout=15.0)
+    rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", container(), timeout=15.0)
     if rc != 0:
         return "absent"
     return "running" if out.strip() == "true" else "stopped"
@@ -279,21 +305,22 @@ async def image_current() -> bool:
     would run now (building it first when needed, as start does). False
     means a start would recreate it, so it reads its config afresh."""
     image_id = await ensure_image()
-    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", CONTAINER, timeout=15.0)
+    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
     return rc == 0 and out.strip() == image_id
 
 
 async def start(*, data: Path, run: Path) -> None:
     """Start the daemon on the current image, recreating the container when
     it was made from another one."""
+    await _names_ready()
     image_id = await ensure_image()
     await ensure_network()
-    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", CONTAINER, timeout=15.0)
+    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
     if rc == 0 and out.strip() != image_id:
         await remove()
         rc = 1
     if rc == 0:
-        rc, _, err = await _docker("start", CONTAINER, timeout=60.0)
+        rc, _, err = await _docker("start", container(), timeout=60.0)
     else:
         uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
         rc, _, err = await _docker(*run_args(image_id=image_id, data=data, run=run, uid=uid, gid=gid),
@@ -303,23 +330,23 @@ async def start(*, data: Path, run: Path) -> None:
 
 
 async def stop() -> None:
-    rc, _, err = await _docker("stop", "-t", "10", CONTAINER, timeout=40.0)
+    rc, _, err = await _docker("stop", "-t", "10", container(), timeout=40.0)
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def restart() -> None:
-    rc, _, err = await _docker("restart", "-t", "10", CONTAINER, timeout=60.0)
+    rc, _, err = await _docker("restart", "-t", "10", container(), timeout=60.0)
     if rc != 0:
         raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def reload() -> None:
     """SIGHUP: tor re-reads its config and key files (no control port)."""
-    rc, _, err = await _docker("kill", "-s", "HUP", CONTAINER, timeout=15.0)
+    rc, _, err = await _docker("kill", "-s", "HUP", container(), timeout=15.0)
     if rc != 0:
         raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def remove() -> None:
-    await _docker("rm", "-f", CONTAINER, timeout=40.0)
+    await _docker("rm", "-f", container(), timeout=40.0)
