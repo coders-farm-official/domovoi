@@ -22,6 +22,13 @@ itself keeps:
   (:mod:`domovoi.friend_houses.presence`).
 * **backup** — a slot: "not set up" until a backup module registers its
   status with :func:`set_backup_source`.
+* **docker names** — only when there is something to say: what
+  :func:`domovoi.docker_names.problems` holds (the house's Docker identity
+  not known yet and why, a copy of this house found or unclear, Friend
+  Houses' older container that can't be placed, the names file that can't
+  be written, a moved data folder, a room's older player left alone, a room
+  player that can't take its ports). The paths and container names are an
+  admin's; everyone else hears that Domovoi's containers need attention.
 
 **Who sees what.** The route is the device tier's read (a paired phone or
 browser, or an admin); a guest gets nothing. Everyone with that read gets
@@ -74,6 +81,7 @@ FIX = {
     "update": "#settings/about",
     "friend_houses": "#settings/friend-houses",
     "backup": "#settings/backup",
+    "docker_names": "#settings/health/containers",
 }
 FIX_LABEL = {
     "server": "about & updates",
@@ -84,6 +92,7 @@ FIX_LABEL = {
     "update": "about & updates",
     "friend_houses": "Friend Houses",
     "backup": "backup & move",
+    "docker_names": "containers",
 }
 
 
@@ -397,6 +406,29 @@ async def check_backup() -> Check:
                  problem=st.get("problem") if tone in PROBLEM_TONES else None, at=st.get("at"))
 
 
+async def check_docker_names(*, admin: bool) -> Check | None:
+    """The house's Docker names (domovoi/docker_names.py): None while there
+    is nothing to say."""
+    from domovoi import docker_names
+
+    found = docker_names.problems()
+    if not found:
+        return None
+    label = "Domovoi's Docker names"
+    tone = ERR if any(t == "err" for t, _ in found) else WARN
+    if admin:
+        text = " ".join(t for _, t in found)
+    elif tone == ERR:
+        text = "Domovoi's containers need an admin's attention (Settings → System → Health)."
+    else:
+        text = "Domovoi is sorting out its containers' names; an admin can see the details."
+    problem = ("Domovoi's containers need attention" if tone == ERR
+               else "Domovoi is sorting out its containers")
+    return Check("docker_names", label, tone, text,
+                 say="Domovoi's containers need attention; an admin can see why in Health."
+                 if tone == ERR else None, problem=problem)
+
+
 async def _bounded(key: str, label: str, coro: Awaitable[Check | None]) -> Check | None:
     try:
         return await asyncio.wait_for(coro, CHECK_TIMEOUT_SEC)
@@ -493,6 +525,7 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("update", "updates", check_update()),
         _bounded("friend_houses", "Friend Houses", check_friend_houses(admin=admin)),
         _bounded("backup", "last backup", check_backup()),
+        _bounded("docker_names", "Domovoi's Docker names", check_docker_names(admin=admin)),
     )
     return [c for c in results if c is not None]
 

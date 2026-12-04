@@ -154,6 +154,14 @@ class _State:
     # moved away from remain: (old folder, its stamp, the note).
     move_note: tuple[str, str, str] | None = None
     move_watch: Any = None
+    # The identity file couldn't be written (its path and why).
+    write_problem: str | None = None
+    # This house took a new identity this run (a copy of another): said.
+    notice: str | None = None
+    # Older players of this house's rooms it couldn't place (room -> line).
+    room_problems: dict[str, str] = field(default_factory=dict)
+    # The suffix this house had before `new-identity` (from the file).
+    former_suffix: str | None = None
     # This house's home stamp and data folder (None: not known: tests, tools).
     home: str | None = None
     home_dir: str | None = None
@@ -196,13 +204,38 @@ def ready() -> bool:
     return loaded() and (_STATE.verified or not _STATE.required)
 
 
-def problem() -> str | None:
-    """What keeps the house's Docker names from being known, in plain words
-    (None: nothing)."""
+def problems() -> list[tuple[str, str]]:
+    """Every line this house's Docker names put on Health, as ``(tone,
+    text)``: ``"err"`` needs attention, ``"warn"`` is a soft line (a moved
+    data folder, a player that can't be placed). Read by the house check
+    (domovoi/house_check.py, ``/v1/house-check``: Settings → System → Health,
+    Home's card, the voice)."""
+    out: list[tuple[str, str]] = []
     if _STATE.required and not ready():
-        return _STATE.problem
-    return (_STATE.fh_problem or _STATE.copy_problem or _STATE.home_problem
-            or (_STATE.move_note[2] if _STATE.move_note else None))
+        out.append(("err", _STATE.problem or "Domovoi doesn't know this house's Docker identity "
+                    "yet, so it makes, starts or removes no container until it does."))
+    for text in (_STATE.fh_problem, _STATE.copy_problem, _STATE.home_problem, _STATE.write_problem):
+        if text:
+            out.append(("err", text))
+    if _STATE.notice:
+        out.append(("warn", _STATE.notice))
+    for text in _STATE.room_problems.values():
+        out.append(("warn", text))
+    try:
+        from domovoi import mpd_provisioner
+
+        out += [("err", text) for text in mpd_provisioner.port_problems()]
+    except Exception:  # noqa: BLE001 — Health never fails on this
+        pass
+    if _STATE.move_note:
+        out.append(("warn", _STATE.move_note[2]))
+    return out
+
+
+def problem() -> str | None:
+    """The first of :func:`problems` (None: nothing)."""
+    found = problems()
+    return found[0][1] if found else None
 
 
 def instance_id() -> str | None:
@@ -388,6 +421,8 @@ def read_home(path: Path | None = None) -> tuple[str | None, str | None, float |
                 since = float(value)
             except ValueError:
                 pass
+        elif key == "former_suffix" and re.fullmatch(r"[0-9a-f]{%d}" % SUFFIX_LEN, value):
+            _STATE.former_suffix = value
     return salt, folder, since
 
 
@@ -503,17 +538,21 @@ def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None)
             f"instance_id {iid}\nsuffix {suffix()}\n"
             + (f"home_salt {_STATE.home_salt}\nhome_dir {_STATE.home_dir}\n"
                f"home_since {_STATE.home_since:.0f}\n" if _STATE.home_salt else "")
+            + (f"former_suffix {_STATE.former_suffix}\n" if _STATE.former_suffix else "")
             + "".join(f"own {n}\n" for n in own))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".tmp")
         tmp.write_text(text, encoding="utf-8", newline="\n")
         os.replace(tmp, p)
+        _STATE.write_problem = None
     except OSError as e:
-        # Once, as an ERROR (a line on Health): without the file the home
-        # stamp's salt changes every boot, and so would every stamped object.
-        _say(f"write:{p}", "This house's Docker names file %s can't be written (%s): its home "
-             "stamp changes on every start until it can.", p, e)
+        # Once, as an ERROR, and on Health while it lasts: without the file
+        # the home stamp's salt changes every boot, and so would every
+        # stamped object.
+        _STATE.write_problem = (f"This house's Docker names file {p} can't be written ({e}): its "
+                                "home stamp changes on every start until it can.")
+        _say(f"write:{p}", "%s", _STATE.write_problem)
 
 
 _EXTRA_OWN: set[str] = set()
@@ -927,6 +966,9 @@ async def check_copy(
     old = sfx
     await reidentify(session_factory, file=file)
     _STATE.copy_problem = None
+    _STATE.notice = (f"This house was a copy of the Domovoi whose files are in {src}, so it took a "
+                     f"Docker identity of its own ({suffix()}); its rooms' music players are made "
+                     "anew.")
     _say("copy", "This house is a copy of another Domovoi on this machine (its container %s "
          "belongs to the house whose files are in %s). It now has a Docker identity of its "
          "own (%s, was %s), so the two never share a container; its rooms' music players "
@@ -935,13 +977,21 @@ async def check_copy(
 
 
 async def reidentify(session_factory: Callable[[], Any] | None = None, *,
-                     file: Path | None = None, new: str | None = None) -> str:
-    """A new identity for a copy: a new uuid (``new``: this one), no
-    adoption decisions (they named the original's objects), and every room's
-    player named for the new suffix (the rows named the original's). Returns
-    the new suffix."""
+                     file: Path | None = None, new: str | None = None,
+                     keep_volumes: dict[str, str] | None = None,
+                     former: str | None = None) -> str:
+    """A new identity: a new uuid (``new``: this one), no adoption decisions
+    (they named the old identity's objects), and every room's player named
+    for the new suffix. ``keep_volumes`` (room -> volume): rooms whose old
+    player was this house's own keep its volume (recorded in
+    ``mpd_rooms.volume_name``; a volume can't be renamed); every other room
+    gets the new suffix's volume (a copy never takes the original's).
+    ``former``: the suffix before (``new-identity``), kept in the identity
+    file so an unstamped player under it is never taken for another
+    house's. Returns the new suffix."""
     from sqlalchemy import text
 
+    keep = dict(keep_volumes or {})
     factory = session_factory or _session
     new = new or str(uuid.uuid4())
     new_sfx = new.replace("-", "")[:SUFFIX_LEN]
@@ -956,17 +1006,23 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
 
                 for room in rooms:
                     await s.execute(
-                        text("UPDATE mpd_rooms SET container_name = :n WHERE room_id = :r"),
-                        {"n": f"{mpd_provisioner._bare_container_name(room)}-{new_sfx}", "r": room},
+                        text("UPDATE mpd_rooms SET container_name = :n, volume_name = :v "
+                             "WHERE room_id = :r"),
+                        {"n": f"{mpd_provisioner._bare_container_name(room)}-{new_sfx}",
+                         "v": keep.get(room), "r": room},
                     )
         _STATE.instance_id = new
         _STATE.decisions = {}
+        if former:
+            _STATE.former_suffix = former
     _EXTRA_OWN.clear()
     # What this process remembers of the rooms' players named them for the
-    # original house: forgotten, so nothing starts the original's player.
+    # old identity: forgotten, so nothing starts an old player.
     from domovoi import mpd_provisioner
 
     mpd_provisioner.forget_container_names()
+    for room, volume in keep.items():
+        mpd_provisioner.note_volume(room, volume)
     write_identity_file((), file)
     return new_sfx
 
@@ -1044,6 +1100,10 @@ async def settle(*, use_docker: bool) -> bool:
             await remove_fh_orphans()
         except Exception as e:  # noqa: BLE001 — tried again before Friend Houses starts
             log.warning("docker names: the core's legacy containers not settled yet: %s", e)
+        try:
+            await settle_room_players()
+        except Exception as e:  # noqa: BLE001 — the warm still goes on; said below if it can't bind
+            log.warning("docker names: the rooms' older players not settled: %s", e)
     try:
         await _note_room_names()
     except Exception as e:  # noqa: BLE001
@@ -1146,6 +1206,9 @@ async def check_home_copy(
         old = sfx
         await reidentify(session_factory, file=file)
         _STATE.home_problem = None
+        _STATE.notice = (f"This house was a copy of the Domovoi in {other} (same identity), so it "
+                         f"took a Docker identity of its own ({suffix()}); its rooms' music "
+                         "players are made anew.")
         _say("home-copy", "This house is a copy of another Domovoi on this machine: its "
              "container %s was made by the house whose files are in %s, which has this house's "
              "identity. It now has a Docker identity of its own (%s, was %s), so the two never "
@@ -1243,7 +1306,8 @@ async def _room_renames(new_sfx: str) -> list[tuple[str, str, str]]:
 
 async def new_identity_cli(argv: list[str] | None = None, *, file: Path | None = None,
                            port: int | None = None, stdin: Any = None,
-                           out: Callable[[str], None] = print) -> int:
+                           out: Callable[[str], None] = print,
+                           inspect: Inspected | None = None) -> int:
     """``python -m domovoi.docker_names new-identity [--yes] [--core-is-stopped]``:
     give THIS house a new Docker identity (two copies of one house running:
     run it on one of them). Its rooms' players are renamed for the new suffix
@@ -1279,13 +1343,40 @@ async def new_identity_cli(argv: list[str] | None = None, *, file: Path | None =
     new = str(uuid.uuid4())
     new_sfx = new.replace("-", "")[:SUFFIX_LEN]
     rooms = await _room_renames(new_sfx)
+    look = inspect or docker_player
+    plan: list[tuple[str, str, str, str, str | None]] = []   # room, now, after, kind, volume
+    docker_ok = True
+    for room, now, after in rooms:
+        try:
+            info = await look(now)
+        except DockerUnavailable:
+            docker_ok = False
+            info = None
+        if info is None:
+            plan.append((room, now, after, "absent" if docker_ok else "unknown", None))
+            continue
+        kind, _why = classify_player(info)
+        plan.append((room, now, after, kind, info.get("volume")))
     out(f"This house's Docker identity goes from {old} to {new_sfx}.")
-    if rooms:
-        out("Its room players are renamed (made anew at the core's next start):")
-        for room, now, after in rooms:
-            out(f"  {room}: {now} -> {after}")
-    else:
-        out("It has no room players to rename.")
+    if not plan:
+        out("It has no room players.")
+    for room, now, after, kind, volume in plan:
+        if kind == "ours":
+            out(f"  {room}: its player {now} is this house's: stopped and removed now; at the next "
+                f"start a new player {after} is made on the same volume ({volume or 'its volume'}), "
+                "so the room keeps its queue and playlists.")
+        elif kind == "other":
+            out(f"  {room}: {now} belongs to another copy of this house: left alone. At the next "
+                f"start a new player {after} is made, with a new, empty volume.")
+        elif kind == "unclear":
+            out(f"  {room}: Domovoi can't tell whose {now} is: left alone (Health says so). A new "
+                f"player {after} is made at the next start, but it can't take the room's ports "
+                f"while {now} runs.")
+        elif kind == "absent":
+            out(f"  {room}: no player now; a new one, {after}, is made at the next start.")
+        else:
+            out(f"  {room}: Docker isn't answering, so {now} is looked at at the next start "
+                f"(this house's: removed, keeping its volume; otherwise left alone).")
     out("The other house's containers are left alone.")
     if not ns.yes:
         stream = stdin if stdin is not None else sys.stdin
@@ -1293,12 +1384,160 @@ async def new_identity_cli(argv: list[str] | None = None, *, file: Path | None =
             out("Refused: there is no terminal to confirm at. Run it again with --yes.")
             return 2
         out("Type yes to go on: ")
-        if (stream.readline() or "").strip().lower() != "yes":
+        answer = stream.readline()
+        if not answer:
+            # End of input at once (Windows counts NUL as a terminal): no
+            # one to ask.
+            out("Refused: there is no terminal to confirm at (no answer could be read). Run it "
+                "again with --yes.")
+            return 2
+        if answer.strip().lower() != "yes":
             out("Stopped; nothing was changed.")
             return 1
-    await reidentify(file=p, new=new)
+    keep: dict[str, str] = {}
+    for room, now, _after, kind, volume in plan:
+        if kind != "ours":
+            continue
+        await _docker("stop", "-t", "10", "--", now, timeout=40.0)
+        rc, _, err = await _docker("rm", "-f", "--", now, timeout=60.0)
+        if rc != 0 and "No such" not in err:
+            out(f"  {room}: {now} couldn't be removed ({err.strip()[:120]}); it is looked at again at "
+                "the next start.")
+        if volume:
+            keep[room] = volume
+    await reidentify(file=p, new=new, keep_volumes=keep, former=old)
     out(f"Done: this house's new Docker suffix is {new_sfx}. Start its core again.")
     return 0
+
+
+# ─── a room's older players (after a new identity) ───────────────────────
+
+Inspected = Callable[[str], Awaitable["dict[str, Any] | None"]]
+
+
+async def docker_player(name: str) -> dict[str, Any] | None:
+    """``{"labels": {...}, "volume": <its /var/lib/mpd volume>}`` of a
+    container (None: no such container). Raises :class:`DockerUnavailable`."""
+    rc, out, err = await _docker("inspect", "--type", "container", "-f",
+                                 "{{json .Config.Labels}}|{{json .Mounts}}", "--", name)
+    if rc != 0:
+        if "No such" in err:
+            return None
+        raise DockerUnavailable(err.strip()[:200] or f"docker inspect exited {rc}")
+    labels_raw, _, mounts_raw = out.strip().partition("|")
+    try:
+        labels = json.loads(labels_raw or "{}") or {}
+        mounts = json.loads(mounts_raw or "[]") or []
+    except ValueError:
+        raise DockerUnavailable("docker inspect gave no readable answer") from None
+    volume = next((str(m.get("Name")) for m in mounts if isinstance(m, dict)
+                   and m.get("Type") == "volume" and m.get("Destination") == "/var/lib/mpd"
+                   and m.get("Name")), None)
+    return {"labels": labels if isinstance(labels, dict) else {}, "volume": volume}
+
+
+def classify_player(info: dict[str, Any]) -> tuple[str, str]:
+    """Whose an older player of one of this house's rooms is: ``("ours",
+    why)`` (stamped for this house's own data folder), ``("other", why)``
+    (stamped for another folder, or labelled for another house that isn't
+    this house's former self), or ``("unclear", why)``."""
+    labels = info.get("labels") or {}
+    stamp = str(labels.get(HOME_LABEL) or "")
+    home_dir = str(labels.get(HOME_DIR_LABEL) or "")
+    house = str(labels.get(HOUSE_LABEL) or "")
+    if stamp and _STATE.home and stamp == _STATE.home:
+        return "ours", "it carries this house's home stamp"
+    if home_dir and _STATE.home_dir and not opaque(home_dir):
+        resolved = _real(home_dir) or home_dir
+        if host_path(resolved) == host_path(_STATE.home_dir):
+            return "ours", "it was made for this house's data folder"
+        return "other", f"it was made for another data folder ({home_dir})"
+    if house and house != suffix() and house != _STATE.former_suffix:
+        return "other", f"it is labelled for another house ({house})"
+    if not house:
+        return "unclear", "it carries no house label (made before 1.6.0)"
+    return "unclear", "it carries no home stamp to tell which copy of this house made it"
+
+
+async def settle_room_players(
+    *,
+    list_names: ListNames | None = None,
+    inspect: Inspected | None = None,
+    session_factory: Callable[[], Any] | None = None,
+) -> dict[str, list[tuple[str, str]]]:
+    """At boot, before the rooms' players start: an older player of one of
+    this house's rooms (the bare name, or another suffix: what is left after
+    a new identity) is dealt with BEFORE the new one binds the room's ports:
+
+    * this house's own (:func:`classify_player`): stopped and removed (its
+      root is read-only; everything it keeps is in its volume), and the room
+      keeps that volume (recorded in ``mpd_rooms.volume_name``), so the new
+      player, made under the new name, has the room's queue and playlists.
+      (Not ``docker rename``: a container's labels can't change, and one
+      labelled with the old suffix would read as another house's to the
+      guard and the uninstall.)
+    * another copy's: left alone.
+    * one it can't place: left alone, and an exact line on Health.
+
+    Returns ``{"ours"|"other"|"unclear": [(room, container)]}``. Raises
+    :class:`DockerUnavailable`."""
+    from sqlalchemy import text
+
+    from domovoi import mpd_provisioner
+
+    factory = session_factory or _session
+    names = list_names or docker_names_where
+    look = inspect or docker_player
+    async with factory() as s:
+        rows = (await s.execute(text(
+            "SELECT room_id, container_name, volume_name FROM mpd_rooms ORDER BY room_id"))).all()
+    found: dict[str, list[tuple[str, str]]] = {"ours": [], "other": [], "unclear": []}
+    problems_now: dict[str, str] = {}
+    for room, current, recorded in rows:
+        room, current = str(room), str(current or "")
+        bare = mpd_provisioner._bare_container_name(room)
+        olds = [n for n in await names([f"name=^/?{re.escape(bare)}"])
+                if n != current and (n == bare or _SUFFIXED_RE.fullmatch(n[len(bare):] or "x")
+                                     and n.startswith(bare))]
+        if olds and current and await look(current) is not None:
+            # The room's player is there already: an older one is no longer
+            # in its way, and its volume never replaces the room's.
+            continue
+        for old in olds:
+            info = await look(old)
+            if info is None:
+                continue
+            kind, why = classify_player(info)
+            found[kind].append((room, old))
+            if kind == "ours":
+                volume = info.get("volume")
+                await _docker("stop", "-t", "10", "--", old, timeout=40.0)
+                rc, _, err = await _docker("rm", "-f", "--", old, timeout=60.0)
+                if rc != 0 and "No such" not in err:
+                    raise DockerUnavailable(err.strip()[:200] or f"docker rm exited {rc}")
+                if volume and not recorded:
+                    async with factory() as s:
+                        await s.execute(text(
+                            "UPDATE mpd_rooms SET volume_name = :v WHERE room_id = :r "
+                            "AND volume_name IS NULL"), {"v": volume, "r": room})
+                    mpd_provisioner.note_volume(room, volume)
+                    recorded = volume
+                log.warning("docker names: room %s's older player %s was this house's (%s): "
+                            "removed; its new player %s keeps the volume %s", room, old, why,
+                            current, recorded or volume)
+            elif kind == "other":
+                log.info("docker names: room %s's older player %s is left alone: %s", room, old, why)
+            else:
+                problems_now[room] = (
+                    f"An older music player for the room {room}, {old}, is still on this machine, "
+                    f"and Domovoi can't tell whose it is ({why}), so it left it alone. While it runs "
+                    f"it may hold the room's ports, and the room's player {current} can't take them. "
+                    f"If it is this house's (check with docker inspect {old}), remove it: "
+                    f"docker rm -f {old}.")
+    _STATE.room_problems = problems_now
+    for text_ in problems_now.values():
+        _say(f"room-old:{text_[:60]}", "%s", text_)
+    return found
 
 
 def next_delay(delay: float) -> float:
@@ -1363,6 +1602,10 @@ def set_for_tests(instance: str | None,
     _STATE.home_salt = None
     _STATE.home_since = None
     _STATE.move_note = None
+    _STATE.write_problem = None
+    _STATE.notice = None
+    _STATE.room_problems = {}
+    _STATE.former_suffix = None
     if _STATE.move_watch is not None and not _STATE.move_watch.done():
         _STATE.move_watch.cancel()
     _STATE.move_watch = None
