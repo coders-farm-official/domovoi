@@ -685,6 +685,10 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         "SATELLITE_ADOPTION_ADVERTISE_URL": advertised_core_url(),
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Machine-wide container names stay off (the core would otherwise
+        # stop the real `domovoi-searxng` at boot under "never"):
+        # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
+        **_plugin_guard.CORE_FIXED_CONTAINER_DEFAULTS,
         # Untold, the core believes it serves on the live house's core port:
         # the player relay URLs it hands a room's MPD container and the chat
         # tool callback follow these. Name THIS throwaway core instead.
@@ -992,6 +996,14 @@ def cmd_up(args) -> None:
     bind = getattr(args, "bind", None) or CORE_BIND_DEFAULT
     if bind != CORE_BIND_DEFAULT and not with_core:
         raise SystemExit("--bind only applies to the core (add --with-core)")
+    # Machine-wide container names (a plugin's fixed ones, a core feature's),
+    # before anything starts: refused unless --allow-fixed-containers.
+    allow_fixed = bool(getattr(args, "allow_fixed_containers", False))
+    if with_core:
+        for note in (_plugin_guard.check_plugin_fixed_containers(plugin_zips, allow_fixed)
+                     + _plugin_guard.check_core_fixed_containers(
+                         _plugin_guard.fixed_container_env(os.environ, env_overrides), allow_fixed, TOOL)):
+            say(note)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = RUNS / stamp
@@ -1972,6 +1984,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--allow-existing-env", action="store_true",
                        help="boot even though the checkout has a domovoi/.env (the core's settings file; "
                             "this run's saves land in it). Default: refuse and name its keys")
+        p.add_argument("--allow-fixed-containers", action="store_true",
+                       help="install a plugin whose code fixes a container name (romm's domovoi-romm), or "
+                            "turn on a core feature that runs one (--env FRIEND_HOUSES_ENABLED=true, "
+                            "WAKE_WORD_TRAINER_ENABLED=true, DOMOVOI_MANAGE_SEARXNG=1). Those names are "
+                            "machine-wide: only when no real install runs on this PC. Default: refuse")
         if name == "reset":
             p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
                            help="the down half: delete the checkout's domovoi/.env if the old run created it")

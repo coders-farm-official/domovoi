@@ -105,6 +105,8 @@ also records the real listeners under `listen_pids`.
   answer. See "Internet off by default" below.
 - `--allow-existing-env` boots over an existing `domovoi/.env` (see "One
   checkout per concurrent throwaway" above).
+- `--allow-fixed-containers` lets a plugin or core feature with a
+  machine-wide container name through (see "Fixed container names" below).
 
 `seed RECIPE` writes deterministic rows straight into the run's database:
 `person`, `voice-profile`, `denylist`, `offline-room`, `files-block`,
@@ -224,8 +226,44 @@ matches containers by pattern, so the owner's `domovoi-kiwix` is never
 touched.
 
 Not covered: a plugin that hard-codes a port in its code rather than its
-settings, and a container name that is not a setting (the romm plugin's
-`domovoi-romm` stack).
+settings.
+
+### Fixed container names
+
+Some containers have a name that is the same on every install: the romm
+plugin's `domovoi-romm` and `domovoi-romm-db`, and the core's own
+`domovoi-tor`, `domovoi-fh-listener`, `domovoi-wake-warm` and
+`domovoi-searxng`. The owner's real house uses those names on this PC, so
+a throwaway that runs one would start, stop or replace the real container.
+ft.py and vt.py refuse, before anything starts:
+
+- **A plugin whose code fixes a container name** (`--plugin ZIP`). The
+  guard reads the zip's Python files with `ast` (never runs them) and
+  looks for a module- or class-level string constant named like
+  `CONTAINER`, `APP_CONTAINER` or `CONTAINER_NAME`, a literal after
+  `"--name"` in a `docker run` list, and `container_name: <literal>` in a
+  compose file written as a string. A name in a `*Settings` field is a
+  setting, which the guard moves to the lane instead (`-ft-<lane>`). A
+  name built at run time is not seen.
+- **A core feature that runs one**, when the core's environment turns it
+  on (`--env`, or the shell): `FRIEND_HOUSES_ENABLED` (`domovoi-tor`,
+  `domovoi-fh-listener`, and the `[isolated]` plugin decoders
+  `domovoi-plugin-dec-<slug>-<n>`) and `WAKE_WORD_TRAINER_ENABLED`
+  (`domovoi-wake-warm`).
+- **The search helper.** The core manages `domovoi-searxng` by default: it
+  stops it at boot when the internet answer is `never` (every throwaway's
+  default) and starts it under `always`. Both tools therefore start their
+  core with `DOMOVOI_MANAGE_SEARXNG=0`, and refuse
+  `--env DOMOVOI_MANAGE_SEARXNG=1`. Settings > Privacy > Internet shows the
+  search helper as "unmanaged" in a throwaway.
+
+`--allow-fixed-containers` (on `ft.py up`/`reset` and `vt.py up`) lets them
+through with a warning. Use it only when no real install runs on the PC.
+The guard reads only the environment: turning Friend Houses or the wake
+word trainer on from the throwaway's dashboard is not caught, so do not do
+that on a PC with a real house. `CORE_FIXED_CONTAINERS` in
+`_plugin_guard.py` is the list; `test_functional_plugin_containers.py`
+fails when the core gains a fixed container name that is not on it.
 
 ### Tiny ZIM fixture
 
@@ -268,7 +306,8 @@ Commands:
   `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
   a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
   `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`,
-  `--allow-existing-env`), `down [--clean-env]`, `status`.
+  `--allow-existing-env`, `--allow-fixed-containers`), `down [--clean-env]`,
+  `status`.
 - `say TEXT` posts a transcript to `/v1/intent` (everything but speech
   recognition).
 - `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,

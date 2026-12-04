@@ -86,6 +86,7 @@ sys.path.insert(0, str(HERE))
 import _chat_callback  # noqa: E402
 import _env_guard  # noqa: E402
 import _internet  # noqa: E402
+import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
 from ft import (  # noqa: E402
     FT_VOICE, PIPER_CACHE, REPO, docker_ready, ensure_ft_voice, http_ok, kill_tree, pid_alive,
@@ -419,6 +420,10 @@ def core_env(home: Path, args) -> dict:
         "SATELLITE_PAIRING_STRICT": "false",
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Machine-wide container names stay off (the core would otherwise
+        # stop the real `domovoi-searxng` at boot under "never"):
+        # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
+        **_plugin_guard.CORE_FIXED_CONTAINER_DEFAULTS,
         # Untold, the core believes it serves on the live house's core port:
         # the player relay URLs it hands a room's MPD container and the chat
         # tool callback follow these. Name THIS throwaway core instead.
@@ -505,6 +510,17 @@ def cmd_up(args) -> None:
         raise SystemExit("docker daemon is not reachable - start Docker first")
     if not MIGRATIONS.is_dir():
         raise SystemExit(f"repo migrations dir missing: {MIGRATIONS} (set DOMOVOI_REPO?)")
+    # A core feature that runs a machine-wide container name, before
+    # anything starts: refused unless --allow-fixed-containers.
+    env_over = {}
+    for kv in args.env or []:
+        key, sep, val = kv.partition("=")
+        if sep and key:
+            env_over[key] = val
+    for note in _plugin_guard.check_core_fixed_containers(
+            _plugin_guard.fixed_container_env(os.environ, env_over),
+            bool(getattr(args, "allow_fixed_containers", False)), TOOL):
+        say(note)
     ensure_ft_voice()
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1372,6 +1388,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="WHISPER_CPU_THREADS for the core")
     p.add_argument("--env", action="append", metavar="KEY=VAL",
                    help="extra core environment, applied last (repeatable), e.g. SPECULATIVE_STT_ENABLED=false")
+    p.add_argument("--allow-fixed-containers", action="store_true",
+                   help="allow --env FRIEND_HOUSES_ENABLED=true, WAKE_WORD_TRAINER_ENABLED=true or "
+                        "DOMOVOI_MANAGE_SEARXNG=1: core features that run machine-wide container names "
+                        "(only when no real install runs on this PC). Default: refuse")
     p.add_argument("--fastlane-model-dir", metavar="DIR",
                    help="a verified fast-lane model directory to copy into the run home (no download)")
     p.set_defaults(fn=cmd_up)
