@@ -168,8 +168,14 @@ class _State:
     room_hold_names: dict[str, str] = field(default_factory=dict)
     room_retry: Any = None
     # When `new-identity` ran (epoch): an older player started after it was
-    # started by the other copy of the house, which still uses it.
+    # started by the other copy of the house, which still uses it. 0 or
+    # None: unknown (an earlier build wrote 0).
     former_at: float | None = None
+    # Rooms whose data still has to be copied after a new identity (room ->
+    # the source volume; None: only an admin can say). Kept in the identity
+    # file: such a room stays held, even once its older player is gone,
+    # until the copy is done and recorded, or an admin releases it.
+    pending_rooms: dict[str, str | None] = field(default_factory=dict)
     # This house's home stamp and data folder (None: not known: tests, tools).
     home: str | None = None
     home_dir: str | None = None
@@ -435,9 +441,13 @@ def read_home(path: Path | None = None) -> tuple[str | None, str | None, float |
             _STATE.former_suffix = value
         elif key == "former_at":
             try:
-                _STATE.former_at = float(value)
+                _STATE.former_at = float(value) or None
             except ValueError:
                 pass
+        elif key == "pending_room":
+            src, _, room = value.partition(" ")
+            if room.strip():
+                _STATE.pending_rooms[room.strip()] = None if src == "-" else src
     return salt, folder, since
 
 
@@ -555,6 +565,8 @@ def write_identity_file(extra_own: Iterable[str] = (), path: Path | None = None)
                f"home_since {_STATE.home_since:.0f}\n" if _STATE.home_salt else "")
             + (f"former_suffix {_STATE.former_suffix}\nformer_at {_STATE.former_at or 0:.0f}\n"
                if _STATE.former_suffix else "")
+            + "".join(f"pending_room {src or '-'} {room}\n"
+                      for room, src in sorted(_STATE.pending_rooms.items()))
             + "".join(f"own {n}\n" for n in own))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1446,6 +1458,7 @@ async def new_identity_cli(argv: list[str] | None = None, *, file: Path | None =
                 raise DockerUnavailable(f"{now} was started again during the copy (the other copy "
                                         "of this house uses it); the copy was discarded")
         except DockerUnavailable as e:
+            _STATE.pending_rooms[room] = volume
             out(f"  {room}: its data couldn't be copied ({e}); the room stays off, its old player "
                 "stopped and its data untouched, and the next start tries again (Health says so).")
             continue
@@ -1682,8 +1695,16 @@ async def settle_room_players(
         ctrl, http = int(row[3] or 0), int(row[4] or 0)
         bare = mpd_provisioner._bare_container_name(room)
         olds = _room_olds(listed, bare, current, bares)
+        pending = room in _STATE.pending_rooms and not recorded
+        if recorded and room in _STATE.pending_rooms:
+            del _STATE.pending_rooms[room]           # done (or released by an admin)
         if not olds:
-            if _lift(room):
+            if pending:
+                if await _settle_pending(room, current, factory=factory, do_copy=do_copy):
+                    released.append((room, ctrl, http, current))
+                else:
+                    found["held"].append((room, current))
+            elif _lift(room):
                 released.append((room, ctrl, http, current))
             continue
         ours: list[tuple[str, dict[str, Any]]] = []
@@ -1715,7 +1736,12 @@ async def settle_room_players(
                     f"can't take them. If it is this house's (check with docker inspect {old}), "
                     f"remove it: docker rm -f {old}.")
         if not ours:
-            if room not in _STATE.room_holds or not (former and any(o.endswith("-" + former) for o in olds)):
+            if pending:
+                if await _settle_pending(room, current, factory=factory, do_copy=do_copy):
+                    released.append((room, ctrl, http, current))
+                else:
+                    found["held"].append((room, current))
+            elif room not in _STATE.room_holds or not (former and any(o.endswith("-" + former) for o in olds)):
                 if _lift(room):
                     released.append((room, ctrl, http, current))
             continue
@@ -1738,11 +1764,110 @@ async def settle_room_players(
     _STATE.room_problems = problems_now
     for text_ in problems_now.values():
         _say(f"room-old:{text_[:60]}", "%s", text_)
+    write_identity_file(_EXTRA_OWN)
     if released:
         mpd_provisioner.schedule_warm_retry(released)
     if _STATE.room_holds:
         _start_room_retry()
     return found
+
+
+async def _settle_pending(room: str, current: str, *, factory: Callable[[], Any],
+                          do_copy: Callable[..., Awaitable[None]]) -> bool:
+    """A room still waiting for its data after a new identity, with no older
+    player of this house left: copy from the recorded source volume when it
+    is there (it is the data), record and lift; else stay held with an exact
+    line. True when released."""
+    from sqlalchemy import text
+
+    from domovoi import mpd_provisioner
+
+    src = _STATE.pending_rooms.get(room)
+    target = mpd_provisioner.derived_volume_name(room, current)
+    release = f"python -m domovoi.docker_names release-room {room}"
+    _hold(room, current, f"The music player for the room {room} is being moved to its new volume.",
+          say=False)
+    try:
+        if src is None:
+            why = (f"The music player for the room {room} waits: Domovoi can't tell where its data "
+                   f"is, so it makes no player for it. If its data is in a volume, copy it: "
+                   f"{_copy_command('<that volume>', target)}; then, with the core stopped, run "
+                   f"{release} (also to start it with an empty volume).")
+        elif not await _volume_exists(src):
+            why = (f"The music player for the room {room} waits: its data was in the volume {src}, "
+                   "which is gone (removed by hand, or by the other copy of this house), so Domovoi "
+                   f"makes no player for it. To start it with an empty volume, stop the core and "
+                   f"run {release}.")
+        else:
+            await do_copy(src, target, house=suffix() or "")
+            async with factory() as s:
+                await s.execute(text("UPDATE mpd_rooms SET volume_name = :v WHERE room_id = :r"),
+                                {"v": target, "r": room})
+            mpd_provisioner.note_volume(room, target)
+            _STATE.pending_rooms.pop(room, None)
+            _lift(room)
+            log.warning("docker names: room %s's data copied from %s to %s", room, src, target)
+            return True
+    except Exception as e:  # noqa: BLE001 — held, tried again
+        why = (f"The music player for the room {room} waits: its data couldn't be copied from {src} "
+               f"({str(e).strip()[:160] or type(e).__name__}). Check that Docker is running and has "
+               "room; Domovoi tries again by itself.")
+    _hold(room, current, why)
+    return False
+
+
+async def release_room_cli(argv: list[str], *, port: int | None = None, stdin: Any = None,
+                           out: Callable[[str], None] = print, file: Path | None = None) -> int:
+    """``python -m domovoi.docker_names release-room ROOM [--yes]
+    [--core-is-stopped]``: an admin's word that a room held after a new
+    identity may start on the volume its name gives (an empty one unless its
+    data was copied there by hand). The core must be stopped."""
+    import argparse
+
+    from sqlalchemy import text
+
+    from domovoi import mpd_provisioner
+
+    ap = argparse.ArgumentParser(prog="python -m domovoi.docker_names")
+    ap.add_argument("command", choices=["release-room"])
+    ap.add_argument("room")
+    ap.add_argument("--yes", action="store_true")
+    ap.add_argument("--core-is-stopped", action="store_true")
+    ns = ap.parse_args(argv)
+    if port is None:
+        from domovoi.config import settings
+
+        port = int(settings.core_port)
+    if not ns.core_is_stopped and core_answers(port):
+        out(f"Refused: this house's core is running (something answers on 127.0.0.1:{port}). Stop it "
+            "first, then run this again.")
+        return 2
+    p = file or identity_file()
+    await load(file=p)
+    async with _session() as s:
+        row = (await s.execute(text("SELECT container_name FROM mpd_rooms WHERE room_id = :r"),
+                               {"r": ns.room})).first()
+    if row is None:
+        out(f"There is no room {ns.room}.")
+        return 2
+    target = mpd_provisioner.derived_volume_name(ns.room, str(row[0]))
+    out(f"The room {ns.room} starts on the volume {target} (empty unless its data was copied there).")
+    if not ns.yes:
+        stream = stdin if stdin is not None else sys.stdin
+        answer = stream.readline() if hasattr(stream, "isatty") and stream.isatty() else ""
+        if not answer:
+            out("Refused: there is no terminal to confirm at. Run it again with --yes.")
+            return 2
+        if answer.strip().lower() != "yes":
+            out("Stopped; nothing was changed.")
+            return 1
+    async with _session() as s:
+        await s.execute(text("UPDATE mpd_rooms SET volume_name = :v WHERE room_id = :r"),
+                        {"v": target, "r": ns.room})
+    _STATE.pending_rooms.pop(ns.room, None)
+    write_identity_file(_EXTRA_OWN, p)
+    out(f"Done: the room {ns.room} is released. Start the core again.")
+    return 0
 
 
 async def _settle_one(room: str, current: str, recorded: str | None,
@@ -1761,6 +1886,7 @@ async def _settle_one(room: str, current: str, recorded: str | None,
                         if former and (info.get("labels") or {}).get(HOUSE_LABEL) == former), None)
         if src_old is None:
             if await _volume_exists(target):
+                _STATE.pending_rooms[room] = None
                 return (f"The music player for the room {room} waits: its older player "
                         f"{ours[0][0]} isn't of this house's former name, and the room's volume "
                         f"{target} already exists (perhaps from an earlier copy that didn't "
@@ -1770,14 +1896,18 @@ async def _settle_one(room: str, current: str, recorded: str | None,
             src_old = ours[0][0]
         info = dict(ours)[src_old]
         src = info.get("volume")
+        # From here, until the copy is recorded, the room waits for this
+        # source, whatever becomes of the older player.
+        _STATE.pending_rooms[room] = str(src) if src else None
         started_before = _started_epoch(str(info.get("started_at") or ""))
-        if info.get("running") and _STATE.former_at and started_before \
-                and started_before > _STATE.former_at:
+        if info.get("running") and (not _STATE.former_at or started_before is None
+                                    or started_before > _STATE.former_at):
             # Started again after the new identity: the other copy of this
             # house uses it. Never stopped from here.
-            return (f"The music player for the room {room} waits: its older player {src_old} was "
-                    "started again after this house took its new Docker identity, so the other "
-                    "copy of this house is using it, and Domovoi won't stop it. Stop that copy's "
+            return (f"The music player for the room {room} waits: its older player {src_old} is "
+                    "running, and was (or may have been) started again after this house took its "
+                    "new Docker identity, so the other copy of this house may be using it, and "
+                    "Domovoi won't stop it. Stop that copy's "
                     f"core, then restart this one; or copy the room's data by hand: "
                     f"{_copy_command(str(src), target)}")
         cur = await look(current) if current else None
@@ -1808,6 +1938,7 @@ async def _settle_one(room: str, current: str, recorded: str | None,
             await s.execute(text("UPDATE mpd_rooms SET volume_name = :v WHERE room_id = :r"),
                             {"v": target, "r": room})
         mpd_provisioner.note_volume(room, target)
+        _STATE.pending_rooms.pop(room, None)
         recorded = target
     for old, _info in ours:
         rc, _, err = await _docker("rm", "-f", "--", old, timeout=60.0)
@@ -1916,6 +2047,7 @@ def set_for_tests(instance: str | None,
     _STATE.room_holds = {}
     _STATE.room_hold_names = {}
     _STATE.former_at = None
+    _STATE.pending_rooms = {}
     if _STATE.room_retry is not None and not _STATE.room_retry.done():
         _STATE.room_retry.cancel()
     _STATE.room_retry = None
@@ -1931,4 +2063,6 @@ def reset_for_tests() -> None:
 
 
 if __name__ == "__main__":  # pragma: no cover — an admin's command
+    if len(sys.argv) > 1 and sys.argv[1] == "release-room":
+        sys.exit(asyncio.run(release_room_cli(sys.argv[1:])))
     sys.exit(asyncio.run(new_identity_cli()))

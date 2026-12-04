@@ -675,7 +675,7 @@ async def test_an_older_player_started_again_during_the_copy_discards_it(db_sess
         stops = len([c for c in docker.calls if c[0] == "stop"])
         await dn.settle_room_players(copy=copy_while_restarted)
         assert len([c for c in docker.calls if c[0] == "stop"]) == stops
-        assert "other copy of this house is using it" in dn._STATE.room_holds["kitchen"]
+        assert "other copy of this house may be using it" in dn._STATE.room_holds["kitchen"]
     finally:
         await _cleanup()
 
@@ -695,3 +695,113 @@ async def test_a_copy_that_times_out_is_removed_before_any_retry(monkeypatch) ->
     run = next(c for c in calls if c[0] == "run")
     name = run[run.index("--name") + 1]
     assert ("rm", "-f", "--", name) in calls and calls.index(("rm", "-f", "--", name)) > calls.index(run)
+
+
+# ─── a held room stays held until its data is recorded ───────────────────
+
+async def _split_with_failed_copy(monkeypatch, tmp_path):
+    f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
+    f.parent.mkdir(parents=True, exist_ok=True)
+    old_sfx = await dn.load(file=f)
+    stamp, home_dir = dn._STATE.home, dn._STATE.home_dir
+    await _room(f"domovoi-mpd-kitchen-{old_sfx}")
+    new_sfx = await dn.reidentify(file=f, former=old_sfx)
+    old = f"domovoi-mpd-kitchen-{old_sfx}"
+    docker = _Docker({old: {"labels": _labels(old_sfx, stamp, home_dir), "volume": "vol-old"}},
+                     copy_fails=True)
+    monkeypatch.setattr(dn, "_docker", docker)
+    found = await dn.settle_room_players()
+    assert found["held"]
+    return docker, old, f"domovoi-mpd-kitchen-{new_sfx}", f"domovoi-mpd-kitchen-data-{new_sfx}", f
+
+
+@requires_db
+async def test_a_held_room_whose_older_player_vanished_stays_held_then_copies(db_session, monkeypatch,
+                                                                               tmp_path, warmed) -> None:
+    try:
+        docker, old, current, target, _ = await _split_with_failed_copy(monkeypatch, tmp_path)
+        del docker.containers[old]                                  # removed by hand
+        await dn.settle_room_players()
+        assert current in dn.held_containers() and (await _row())[1] is None   # NOT released
+        docker.copy_fails = False                                   # the source volume is the data
+        await dn.settle_room_players()
+        assert await _row() == (current, target) and docker.volumes[target] == "data of vol-old"
+        assert not dn.held_containers() and warmed
+    finally:
+        await _cleanup()
+
+
+@requires_db
+async def test_a_held_room_whose_data_is_gone_waits_for_an_admin(db_session, monkeypatch, tmp_path) -> None:
+    try:
+        docker, old, current, target, f = await _split_with_failed_copy(monkeypatch, tmp_path)
+        del docker.containers[old]
+        del docker.volumes["vol-old"]                               # the other copy removed it
+        await dn.settle_room_players()
+        line = dn._STATE.room_holds["kitchen"]
+        assert current in dn.held_containers() and "vol-old" in line and "release-room kitchen" in line
+        assert "docker rm" not in line
+        # Across a restart: still pending (kept in the identity file).
+        dn.write_identity_file((), path=f)
+        assert "pending_room vol-old kitchen" in f.read_text(encoding="utf-8")
+        # The admin's word releases it onto the volume its name gives.
+        lines: list[str] = []
+        rc = await dn.release_room_cli(["release-room", "kitchen", "--yes"], port=_dead_port(),
+                                       out=lines.append, file=f)
+        assert rc == 0 and await _row() == (current, target)
+        assert "pending_room" not in f.read_text(encoding="utf-8")
+    finally:
+        await _cleanup()
+
+
+@requires_db
+async def test_an_unknown_former_time_never_stops_a_running_older_player(db_session, monkeypatch,
+                                                                         tmp_path) -> None:
+    """An earlier build wrote former_at 0: unknown, so a running older player
+    may be the other copy's: held, never stopped."""
+    f = tmp_path / "alex" / ".domovoi" / dn.IDENTITY_FILE_NAME
+    f.parent.mkdir(parents=True)
+    try:
+        old_sfx = await dn.load(file=f)
+        stamp, home_dir = dn._STATE.home, dn._STATE.home_dir
+        await _room(f"domovoi-mpd-kitchen-{old_sfx}")
+        await dn.reidentify(file=f, former=old_sfx)
+        text_ = f.read_text(encoding="utf-8")
+        f.write_text("\n".join(line if not line.startswith("former_at") else "former_at 0"
+                               for line in text_.splitlines()) + "\n", encoding="utf-8")
+        dn.reset_for_tests()
+        await dn.load(file=f)
+        assert dn._STATE.former_suffix == old_sfx and not dn._STATE.former_at
+        old = f"domovoi-mpd-kitchen-{old_sfx}"
+        docker = _Docker({old: {"labels": _labels(old_sfx, stamp, home_dir), "volume": "vol-old",
+                                "running": True, "started_at": "2020-01-01T00:00:00Z"}})
+        monkeypatch.setattr(dn, "_docker", docker)
+        found = await dn.settle_room_players()
+        assert found["held"] and not [c for c in docker.calls if c[0] in ("stop", "rm", "run")]
+        assert "may be using it" in dn._STATE.room_holds["kitchen"]
+    finally:
+        await _cleanup()
+
+
+async def test_a_hold_taken_while_a_player_is_being_made_stops_it_before_docker_run(monkeypatch,
+                                                                                    tmp_path) -> None:
+    from domovoi import mpd_provisioner as mp
+
+    calls: list[tuple[str, ...]] = []
+
+    async def run(*args, timeout=60.0):
+        calls.append(args)
+        return 0, "id\n", ""
+
+    async def own_volume(image, volume_name, user):
+        dn._hold("kitchen", "domovoi-mpd-kitchen-x", "being moved", say=False)   # the settle step
+
+    monkeypatch.setattr(mp, "_run_docker", run)
+    monkeypatch.setattr(mp, "_own_data_volume", own_volume)
+    monkeypatch.setattr(mp, "run_user", lambda: "1000:1000")
+    monkeypatch.setattr(mp, "run_groups", lambda: [])
+    monkeypatch.setattr(mp, "_nested_mountpoints", lambda music_dir: [])
+    with pytest.raises(RuntimeError, match="held back"):
+        await mp._create_container(name="domovoi-mpd-kitchen-x", image="i", control_port=6900,
+                                   http_port=8300, music_dir=str(tmp_path), volume_name="v")
+    assert not [c for c in calls if c[:2] == ("run", "-d")]

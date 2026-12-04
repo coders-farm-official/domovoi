@@ -330,6 +330,10 @@ async def _control_port_host_ip(name: str) -> str | None:
 
 
 async def _start_container(name: str) -> None:
+    from domovoi import docker_names
+
+    if name in docker_names.held_containers():
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     rc, _, err = await _run_docker("start", "--", name, timeout=30.0)
     if rc != 0:
         _note_port_problem(name, err)
@@ -606,6 +610,10 @@ async def _create_container(
     user = run_user()
     await _label_new_volume(volume_name)
     await _own_data_volume(image, volume_name, user)
+    if name in docker_names.held_containers():
+        # Held while the awaits above ran (its room's data is being moved):
+        # checked again right before the player is made.
+        raise RuntimeError(f"{name} is held back until its room's older player is settled")
     rc, _, err = await _run_docker(
         "run", "-d",
         # The image is Domovoi's own local build: never fetch a same-named

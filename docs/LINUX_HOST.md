@@ -3171,7 +3171,10 @@ Docker identity of its own. For each room:
   player is made on the new volume. If the copy fails, nothing is switched:
   the room stays off (its data where it was, no new, empty player), Health
   says so, and the next start (and a retry every minute after it) tries
-  again. (Not a `docker rename`: a container's labels can't change, and one
+  again, from the old volume, even if the older player is gone meanwhile.
+  If the old volume is gone too, the room waits for an admin: with the core
+  stopped, `python -m domovoi.docker_names release-room <room>` starts it on
+  an empty volume (or on whatever was copied into it by hand). (Not a `docker rename`: a container's labels can't change, and one
   labelled with the old suffix would read as another house's.)
 - a player stamped for another folder belongs to the other copy: left
   alone; this house's new player gets a new, empty volume.
