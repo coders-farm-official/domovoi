@@ -65,21 +65,58 @@ async def test_gate_fails_the_next_request_at_once_then_recovers(monkeypatch) ->
     assert not ollama_mod.known_unreachable("http://192.168.1.20:11434")
 
 
-async def test_connect_timeout_counts_as_unreachable() -> None:
+async def test_a_connect_timeout_fails_only_its_own_request() -> None:
+    """A slow accept on a loaded box is not a dead server: the timed-out
+    request fails, the next one still tries."""
     class _Slow(httpx.AsyncBaseTransport):
+        calls = 0
+
         async def handle_async_request(self, request):
-            raise httpx.ConnectTimeout("timed out", request=request)
+            _Slow.calls += 1
+            if _Slow.calls == 1:
+                raise httpx.ConnectTimeout("timed out", request=request)
+            return httpx.Response(200, json={}, request=request)
 
     gate = ollama_mod._reach_gate(_Slow())
+    req = httpx.Request("GET", "http://192.168.1.20:11434/api/ps")
     with pytest.raises(httpx.ConnectTimeout):
-        await gate.handle_async_request(httpx.Request("GET", "http://192.168.1.20:11434/api/ps"))
+        await gate.handle_async_request(req)
+    assert not ollama_mod.known_unreachable("http://192.168.1.20:11434")
+    assert (await gate.handle_async_request(req)).status_code == 200
+    assert _Slow.calls == 2
+
+
+async def test_ps_timeout_does_not_open_the_window(monkeypatch) -> None:
+    class _Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url):
+            raise httpx.ConnectTimeout("timed out", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    assert await ollama_mod._ps_or_none("http://192.168.1.20:11434", 2.0) is None
+    assert not ollama_mod.known_unreachable("http://192.168.1.20:11434")
+
+    class _Refused(_Client):
+        async def get(self, url):
+            raise httpx.ConnectError("refused", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Refused)
+    assert await ollama_mod._ps_or_none("http://192.168.1.20:11434", 2.0) is None
     assert ollama_mod.known_unreachable("http://192.168.1.20:11434")
 
 
 def test_client_connect_limit_is_short_and_separate_from_read() -> None:
     c = ollama_mod.RealOllamaClient(url=DEAD, qa_model="qa", tool_model="tool")
     limits = c._client._client.timeout
-    assert limits.connect == ollama_mod.OLLAMA_CONNECT_TIMEOUT_SEC <= 1.5
+    assert limits.connect == ollama_mod.OLLAMA_CONNECT_TIMEOUT_SEC < interim.INTERIM_AFTER_SEC
     assert limits.read == settings.ollama_timeout_sec
     twin = c.for_cold_start()._client._client.timeout
     assert twin.connect == ollama_mod.OLLAMA_CONNECT_TIMEOUT_SEC
@@ -93,6 +130,9 @@ async def test_dead_server_turn_calls_fail_well_inside_the_interim_delay() -> No
     c = ollama_mod.RealOllamaClient(url=DEAD, qa_model="qa", tool_model="tool")
     t0 = time.monotonic()
     assert await c.cold_models("tool") is None
+    first = time.monotonic() - t0     # the one refused connect the turn pays
+    assert ollama_mod.known_unreachable(DEAD)
+    t1 = time.monotonic()
     try:
         await c.route("fix the wifi", [])  # answers nothing (or raises)
     except Exception:  # noqa: BLE001
@@ -102,8 +142,11 @@ async def test_dead_server_turn_calls_fail_well_inside_the_interim_delay() -> No
         with pytest.raises(Exception):
             async for _chunk in c.stream_qa("tell me a joke"):
                 pass
-    took = time.monotonic() - t0
-    assert took < interim.INTERIM_AFTER_SEC - 1.0, took
+    # One refused connect (instant on Linux, ~2 s on Windows); every
+    # call after it fails at once.
+    assert first < interim.INTERIM_AFTER_SEC, first
+    rest = time.monotonic() - t1
+    assert rest < 0.5, rest
 
 
 def _ctx(said: list[str]) -> types.SimpleNamespace:
@@ -144,3 +187,28 @@ async def test_interim_line_still_said_for_a_slow_live_model(monkeypatch) -> Non
     said: list[str] = []
     assert await router._waiting_for_model(_ctx(said), interim.WARM, slow()) == "ok"
     assert said == [interim.SLOW_TEXT]
+
+
+async def test_streamed_answer_says_no_line_once_the_server_is_known_down(monkeypatch) -> None:
+    """The streamed Q&A path (streaming._speak_streamed_answer): its wait
+    line is read when due, and is silent while the model server is known
+    unreachable — the room hears only the outage line, no "One moment."."""
+    from domovoi.tests.test_interim_lines import _run_turn
+
+    monkeypatch.setattr(settings, "ollama_cold_start_notice", True)
+    monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.1)
+    ollama_mod.note_unreachable(settings.ollama_url)
+    seen, starts, _ = await _run_turn(
+        monkeypatch, [0.4, "The AI isn't answering right now."], interim.SLOW_TEXT,
+    )
+    assert interim.SLOW_TEXT not in seen["synth"]
+    assert [s["text"] for s in starts] == ["The AI isn't answering right now."]
+
+
+async def test_streamed_answer_still_says_the_line_for_a_slow_live_model(monkeypatch) -> None:
+    from domovoi.tests.test_interim_lines import _run_turn
+
+    monkeypatch.setattr(settings, "ollama_cold_start_notice", True)
+    monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.1)
+    seen, starts, _ = await _run_turn(monkeypatch, [0.4, "Ulaanbaatar."], interim.SLOW_TEXT)
+    assert seen["synth"][0] == interim.SLOW_TEXT

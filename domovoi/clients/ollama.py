@@ -71,13 +71,17 @@ def _ollama_base(base_url: str | None) -> str:
 # So: every Ollama request's CONNECT is bounded by its own short limit,
 # separate from the read limit (a local or LAN server accepts in
 # milliseconds; a long generation is the read side's business), and a
-# connect that failed is remembered for UNREACHABLE_HOLD_SEC — every
+# connect that was refused is remembered for UNREACHABLE_HOLD_SEC — every
 # request in that window fails at once with the same httpx.ConnectError,
 # so one turn pays for one failed connect, not five.
 
-#: Connect limit for every request to Ollama.
-OLLAMA_CONNECT_TIMEOUT_SEC = 1.0
-#: How long a failed connect stands for the next requests to the same
+#: Connect limit for every request to Ollama. Past the ~2 s Windows takes
+#: to give up on a refused connect, so a refusal there surfaces as one
+#: (httpx.ConnectError, which opens the fail-fast window below) rather
+#: than as a timeout; on Linux a refusal is immediate. Short beside the
+#: read limit: a reachable server accepts in milliseconds.
+OLLAMA_CONNECT_TIMEOUT_SEC = 2.5
+#: How long a refused connect stands for the next requests to the same
 #: server. Short: one turn's calls, not the next turn's.
 UNREACHABLE_HOLD_SEC = 3.0
 
@@ -116,9 +120,12 @@ def known_unreachable(url: Any = None) -> bool:
 
 
 def _is_connect_failure(exc: BaseException) -> bool:
+    """A REFUSED connection (nothing listening): the only failure that
+    opens the fail-fast window. A connect that timed out may be a slow
+    accept on a loaded box, so it fails its own request and no other."""
     import httpx
 
-    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+    return isinstance(exc, httpx.ConnectError)
 
 
 def _timeout(read: float | None, *, write: float = 10.0, pool: float = 5.0) -> Any:
@@ -237,7 +244,9 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
         log.debug("ollama /api/ps skipped: the server refused a connection moments ago")
         return None
     try:
-        limits = httpx.Timeout(timeout, connect=min(timeout, OLLAMA_CONNECT_TIMEOUT_SEC))
+        # The connect gets the shared limit even past `timeout`, so a
+        # refusal is told from a timeout (`_is_connect_failure`).
+        limits = httpx.Timeout(timeout, connect=OLLAMA_CONNECT_TIMEOUT_SEC)
         async with httpx.AsyncClient(timeout=limits) as c:
             resp = await c.get(url)
             resp.raise_for_status()
