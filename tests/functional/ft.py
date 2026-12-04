@@ -25,6 +25,7 @@ demand on a development machine, never against a real house.
     python ft.py room --room ft-bench --seconds 120   # hello-first WS satellite session on :6394
     python ft.py up --with-core --internet always     # internet answer (default never)
     python ft.py internet on|off|status               # change/show it on the current run
+    python ft.py chat-tool '{"tool": "...", "args": {}}'   # POST /v1/admin/chat-tool with the run's secret
     python ft.py down --clean-env                     # + delete domovoi/.env if this run created it
 
 Second lane: FT_LANE=mobile runs a separate instance on its own ports,
@@ -118,6 +119,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _chat_callback  # noqa: E402
 import _env_guard  # noqa: E402
 import _internet  # noqa: E402
 import _plugin_guard  # noqa: E402
@@ -612,9 +614,11 @@ async def migrate_and_seed(with_test_db: bool = False) -> dict:
 def core_boot(bind: str) -> str:
     """The `python -c` body that boots the core. `bind` is the uvicorn host:
     127.0.0.1 by default; 0.0.0.0 when a Docker-network client must reach
-    ws://host.docker.internal:<core port>."""
+    ws://host.docker.internal:<core port>. It seeds the run's chat-callback
+    secret first (_chat_callback.py)."""
     return (
-        "import uvicorn; from domovoi.config import settings; "
+        _chat_callback.boot_prefix()
+        + "import uvicorn; from domovoi.config import settings; "
         f"uvicorn.run('domovoi.main:app', host='{bind}', port={CORE_PORT}, "
         "log_level=settings.log_level.lower(), ws_ping_interval=settings.ws_ping_interval_sec, "
         "ws_ping_timeout=settings.ws_ping_timeout_sec)"
@@ -1026,9 +1030,12 @@ def cmd_up(args) -> None:
     # 4b. --with-core: a real core on the same database, booted BEFORE the
     # web so the dashboard's first /api/health already sees it.
     core_pid = None
+    chat_callback = _chat_callback.new_secret() if with_core else None
     if with_core:
+        cenv = core_env(home, args, env_overrides)
+        cenv[_chat_callback.ENV_KEY] = chat_callback
         core_pid = start_detached([sys.executable, "-c", core_boot(bind)], cwd=REPO,
-                                  env=core_env(home, args, env_overrides), log_path=logs / "core.out.log")
+                                  env=cenv, log_path=logs / "core.out.log")
         say(f"core pid {core_pid} (bind {bind}); loading whisper {args.whisper_model} - waiting for {CORE_URL}/v1/health")
 
         def core_healthy() -> bool:
@@ -1159,7 +1166,10 @@ def cmd_up(args) -> None:
     }
     if with_core:
         state.update({"core_pid": core_pid, "core_url": CORE_URL, "core_bind": bind,
-                      "core_ws_url": f"ws://127.0.0.1:{CORE_PORT}", "mpd_prefix": MPD_PREFIX})
+                      "core_ws_url": f"ws://127.0.0.1:{CORE_PORT}", "mpd_prefix": MPD_PREFIX,
+                      # POST /v1/admin/chat-tool's per-boot secret, seeded by
+                      # the harness (`ft.py chat-tool`).
+                      "chat_callback": chat_callback, "chat_callback_header": _chat_callback.HEADER})
         if bind != CORE_BIND_DEFAULT:
             # What a Docker-network client should dial.
             state["core_url_from_docker"] = f"http://host.docker.internal:{CORE_PORT}"
@@ -1340,6 +1350,22 @@ def cmd_internet(args) -> None:
     cur["internet"] = apply_internet(core_url, token, answer)
     CURRENT.write_text(json.dumps(cur, indent=2), encoding="utf-8")
     say(f"internet answer now {cur['internet']['answer']} (read back from {_internet.INTERNET_PATH})")
+
+
+def cmd_chat_tool(args) -> None:
+    """`ft.py chat-tool '{"tool": ..., "args": {...}}'`: what the chat
+    agent's proxy tool does, POST /v1/admin/chat-tool with this boot's
+    X-Chat-Callback secret. Prints the status and the reply."""
+    cur = load_current()
+    if not cur or not cur.get("core_url"):
+        raise SystemExit(f"no --with-core run recorded ({CURRENT}) - `ft.py up --with-core` first")
+    body = _chat_callback.parse_body(args.body)
+    url = _safety.check_url(cur["core_url"], "the recorded core") + _chat_callback.PATH
+    status, text = _request("POST", url, json.dumps(body).encode("utf-8"),
+                            _chat_callback.headers(cur.get("chat_callback")), timeout=args.timeout)
+    print(f"{status} {text}")
+    if status != 200:
+        raise SystemExit(1)
 
 
 def cmd_reset(args) -> None:
@@ -1987,6 +2013,15 @@ def build_parser() -> argparse.ArgumentParser:
                            "--env INTERNET_ACCESS."))
     p.add_argument("action", choices=("on", "off", "status"))
     p.set_defaults(fn=cmd_internet)
+
+    p = sub.add_parser("chat-tool", help="call POST /v1/admin/chat-tool as the chat agent's proxy tool would",
+                       description=(
+                           "Posts {\"tool\": NAME, \"args\": {...}} to the --with-core run's "
+                           "/v1/admin/chat-tool with the run's X-Chat-Callback secret (current.json "
+                           "chat_callback) and prints the status and reply."))
+    p.add_argument("body", help="""JSON, e.g. '{"tool": "play_music", "args": {"query": "ember waltz"}}'""")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(fn=cmd_chat_tool)
     return ap
 
 

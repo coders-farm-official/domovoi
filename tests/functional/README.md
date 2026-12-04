@@ -75,7 +75,7 @@ hand-written RSS), so a run does not need the internet.
 | 6435 | Postgres container |
 
 Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`,
-`internet`.
+`internet`, `chat-tool`.
 
 `down` (`--clean-env`: see "One checkout per concurrent throwaway" above)
 stops the processes `up` recorded, then whatever still listens on
@@ -115,8 +115,34 @@ idempotent.
 first, acks `music_start` and `ping`), so "play in a room" works without a
 satellite.
 
+`chat-tool JSON` calls `POST /v1/admin/chat-tool` the way the chat
+agent's proxy tools do (see "Chat-tool secret" below).
+
 Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, `mobile`, or `l3`..`l9`;
 see the lanes table below), `FT_RUNS_DIR`, `FT_WAKE`.
+
+### Chat-tool secret
+
+`POST /v1/admin/chat-tool` accepts only a request carrying
+`X-Chat-Callback` with the secret the core mints for each boot
+(`domovoi/admin_auth.py`, `chat_callback_secret`). The core keeps it in
+memory only. So ft.py and vt.py pick the secret themselves and seed it
+into the core before the app is imported (`_chat_callback.py`): the
+core's boot body reads it from `FT_CHAT_CALLBACK`, removes that variable
+from its environment, and checks that `chat_callback_secret()` returns
+it. If a product change breaks that, the core refuses to boot. Product
+code is not changed.
+
+The secret is in `current.json` as `chat_callback` (header name in
+`chat_callback_header`). A card script can send it itself, or use:
+
+```bash
+python ft.py chat-tool '{"tool": "play_music", "args": {"query": "ember waltz"}}'
+python vt.py chat-tool '{"tool": "play_music", "args": {}}'
+```
+
+It prints the status and the reply (`{"text": ...}`) and exits non-zero
+on anything but 200.
 
 ### Internet off by default
 
@@ -245,6 +271,8 @@ Commands:
   a Pi and prints timings; `--then` sends follow-ups on the same session.
 - `listen` holds a satellite session open and prints what arrives.
 - `log`, `sql`.
+- `chat-tool JSON` posts to `/v1/admin/chat-tool` with the run's
+  `X-Chat-Callback` secret (see "Chat-tool secret" under ft.py).
 
 Every turn is appended to `voice-runs/turns.jsonl`. Environment:
 `DOMOVOI_REPO`, `VT_RUNS_DIR`.

@@ -26,6 +26,7 @@ Run it on demand on a development machine, never against a real house.
     python vt.py listen [--room kitchen] [--seconds 120]   # hold a satellite session open
     python vt.py log [--room vt-bench] [--n 10]
     python vt.py sql "select count(*) from conversation_log"
+    python vt.py chat-tool '{"tool": "play_music", "args": {}}'   # with the run's X-Chat-Callback
 
 `say` posts a transcript at /v1/intent - the whole pipeline minus STT, and
 it writes the same intents_log + conversation_log rows a spoken turn does.
@@ -82,6 +83,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _chat_callback  # noqa: E402
 import _env_guard  # noqa: E402
 import _internet  # noqa: E402
 import _safety  # noqa: E402
@@ -373,8 +375,10 @@ def build_streams(streams_dir: Path) -> int:
 # --- commands: lifecycle ----------------------------------------------------
 
 
+# Seeds the run's chat-callback secret first (_chat_callback.py).
 CORE_BOOT = (
-    "import uvicorn; from domovoi.config import settings; "
+    _chat_callback.boot_prefix()
+    + "import uvicorn; from domovoi.config import settings; "
     f"uvicorn.run('domovoi.main:app', host='{CORE_HOST}', port={CORE_PORT}, "
     "log_level=settings.log_level.lower(), ws_ping_interval=settings.ws_ping_interval_sec, "
     "ws_ping_timeout=settings.ws_ping_timeout_sec)"
@@ -555,8 +559,10 @@ def cmd_up(args) -> None:
     probe = subprocess.run([sys.executable, "-c", "import domovoi; print(domovoi.__file__)"],
                            cwd=REPO, env=env, capture_output=True, text=True)
     say(f"core imports {probe.stdout.strip() or probe.stderr.strip()[-300:]}")
+    chat_callback = _chat_callback.new_secret()
     core_pid = start_detached([sys.executable, "-c", CORE_BOOT], cwd=REPO,
-                              env=env, log_path=logs / "core.out.log")
+                              env={**env, _chat_callback.ENV_KEY: chat_callback},
+                              log_path=logs / "core.out.log")
     say(f"core pid {core_pid}; loading whisper {args.whisper_model} on {env['WHISPER_DEVICE']}/"
         f"{env['WHISPER_COMPUTE_TYPE']} - waiting for {CORE_URL}/v1/health")
 
@@ -603,6 +609,10 @@ def cmd_up(args) -> None:
         "device_token_header": DEVICE_TOKEN_HEADER,
         "stream_pid": stream_pid,
         "stream_url": STREAM_BASE,
+        # POST /v1/admin/chat-tool's per-boot secret, seeded by the harness
+        # (`vt.py chat-tool`).
+        "chat_callback": chat_callback,
+        "chat_callback_header": _chat_callback.HEADER,
         "whisper_model": args.whisper_model,
         "whisper_device": env["WHISPER_DEVICE"],
         "whisper_compute_type": env["WHISPER_COMPUTE_TYPE"],
@@ -1313,6 +1323,27 @@ async def _run_sql_params(query: str, *params) -> None:
         await conn.close()
 
 
+def cmd_chat_tool(args) -> None:
+    """`vt.py chat-tool JSON`: POST /v1/admin/chat-tool with this boot's
+    X-Chat-Callback secret, as the chat agent's proxy tool would."""
+    cur = load_current()
+    if not cur:
+        raise SystemExit(f"no throwaway core ({CURRENT} missing) - `vt.py up` first")
+    body = _chat_callback.parse_body(args.body)
+    url = core_base() + _chat_callback.PATH
+    _safety.check_url(url, "a core call")
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                 headers=_chat_callback.headers(cur.get("chat_callback")), method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=args.timeout) as r:
+            status, text = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode("utf-8", "replace")
+    print(f"{status} {text}")
+    if status != 200:
+        raise SystemExit(1)
+
+
 def cmd_sql(args) -> None:
     asyncio.run(run_sql(args.query))
 
@@ -1409,6 +1440,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("sql")
     p.add_argument("query")
     p.set_defaults(fn=cmd_sql)
+
+    p = sub.add_parser("chat-tool", help="POST /v1/admin/chat-tool with the run's X-Chat-Callback secret")
+    p.add_argument("body", help="""JSON, e.g. '{"tool": "play_music", "args": {"query": "ember waltz"}}'""")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(fn=cmd_chat_tool)
 
     return ap
 
