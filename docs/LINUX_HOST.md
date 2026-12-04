@@ -3142,7 +3142,20 @@ Moving a house's data folder is not a copy: the old folder is gone, and
 `docker-names.txt` travels with the house and keeps its salt (the stamp
 already hashes the folder's real path, so no copy in another folder can
 match it either way). Its containers are made again for the new folder,
-said as information in the log, not as a problem.
+said as information in the log, plus a soft line on Settings → System →
+Health while any container of the old folder is left ("This house's data
+folder moved from A to B ..."); it clears by itself once they are made
+again. A move and a copy whose original was renamed (or sits on a disk that
+isn't mounted) look the same from the copy, so the line also says what to
+do if two copies of one house run: on ONE of them, stop its core and run
+
+```bash
+sudo -u domovoi /opt/domovoi/.venv/bin/python -m domovoi.docker_names new-identity
+```
+
+then start it again. That house gets a Docker identity of its own; its
+rooms' music players are made anew under its new name at its next start,
+and the other house's containers are left alone.
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &

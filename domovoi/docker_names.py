@@ -150,6 +150,10 @@ class _State:
     fh_problem: str | None = None
     copy_problem: str | None = None
     home_problem: str | None = None
+    # A soft line while containers stamped for a data folder this house
+    # moved away from remain: (old folder, its stamp, the note).
+    move_note: tuple[str, str, str] | None = None
+    move_watch: Any = None
     # This house's home stamp and data folder (None: not known: tests, tools).
     home: str | None = None
     home_dir: str | None = None
@@ -197,7 +201,8 @@ def problem() -> str | None:
     (None: nothing)."""
     if _STATE.required and not ready():
         return _STATE.problem
-    return _STATE.fh_problem or _STATE.copy_problem or _STATE.home_problem
+    return (_STATE.fh_problem or _STATE.copy_problem or _STATE.home_problem
+            or (_STATE.move_note[2] if _STATE.move_note else None))
 
 
 def instance_id() -> str | None:
@@ -1149,6 +1154,18 @@ async def check_home_copy(
     if moved and not unsure:
         log.info("docker names: the data folder moved from %s to %s; the room players are being "
                  "remade for the new folder (%s first)", moved[1], _STATE.home_dir, moved[0])
+        # Also a soft line on Health while the old folder's containers
+        # remain: a plain move clears it within minutes, but a copy of this
+        # house running from another folder (the original renamed, or on a
+        # disk that isn't mounted) looks the same from here, and two houses
+        # with one identity remake each other's players.
+        old_stamp = next((stamp for n, stamp, d, _ in rows if (n, d) == moved), "")
+        _STATE.move_note = (moved[1], old_stamp, (
+            f"This house's data folder moved from {moved[1]} to {_STATE.home_dir}; its room "
+            "players are being remade. If a copy of this house is running from another folder, "
+            "give one of them a new identity (docs/LINUX_HOST.md, \"A copy of a house on the "
+            "same machine\")."))
+        _start_move_watch()
     if unsure:
         name, where = unsure
         _STATE.home_problem = (
@@ -1161,6 +1178,53 @@ async def check_home_copy(
     else:
         _STATE.home_problem = None
     return False
+
+
+MOVE_RECHECK_SEC = 60.0
+
+
+async def recheck_move(list_stamped: ListStamped | None = None) -> bool:
+    """The soft move line: still any container stamped for the old folder?
+    Clears the line when none is left. True while it stays."""
+    note = _STATE.move_note
+    sfx = suffix()
+    if note is None or sfx is None:
+        return False
+    rows = await (list_stamped or docker_stamped)(sfx)
+    if any(stamp == note[1] for _, stamp, _, _ in rows):
+        return True
+    _STATE.move_note = None
+    log.info("docker names: no container of the old data folder %s is left", note[0])
+    return False
+
+
+async def _move_watch_loop() -> None:
+    while _STATE.move_note is not None:
+        await asyncio.sleep(MOVE_RECHECK_SEC)
+        try:
+            await recheck_move()
+        except Exception as e:  # noqa: BLE001 — looked at again next time
+            log.debug("docker names: the old folder's containers not looked at: %s", e)
+
+
+def _start_move_watch() -> None:
+    if _STATE.move_watch is not None and not _STATE.move_watch.done():
+        return
+    try:
+        _STATE.move_watch = asyncio.get_running_loop().create_task(_move_watch_loop())
+    except RuntimeError:
+        pass
+
+
+async def new_identity_cli(file: Path | None = None) -> str:
+    """``python -m domovoi.docker_names new-identity``: give THIS house a
+    new Docker identity (two copies of one house running: run it on one of
+    them, with its core stopped). Its rooms' players are renamed for the
+    new suffix and made anew at its next start; the other house's containers
+    are left alone. Returns the new suffix."""
+    p = file or identity_file()
+    await load(file=p)
+    return await reidentify(file=p)
 
 
 def next_delay(delay: float) -> float:
@@ -1224,9 +1288,23 @@ def set_for_tests(instance: str | None,
     _STATE.home_dir = home_dir
     _STATE.home_salt = None
     _STATE.home_since = None
+    _STATE.move_note = None
+    if _STATE.move_watch is not None and not _STATE.move_watch.done():
+        _STATE.move_watch.cancel()
+    _STATE.move_watch = None
     _STATE.last_said = {}
     _EXTRA_OWN.clear()
 
 
 def reset_for_tests() -> None:
     set_for_tests(None)
+
+
+if __name__ == "__main__":  # pragma: no cover — an admin's command
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m domovoi.docker_names")
+    ap.add_argument("command", choices=["new-identity"],
+                    help="give this house a new Docker identity (stop its core first)")
+    ns = ap.parse_args()
+    print(f"this house's new Docker suffix: {asyncio.run(new_identity_cli())}")
