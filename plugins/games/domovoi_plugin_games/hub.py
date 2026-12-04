@@ -181,7 +181,16 @@ class GameType(Protocol):
     picture references filled in; for any other game they become "").
     A session may also define ``tick(now) ->
     bool`` (True: views changed), ``tick_hz`` (a real-time game: the hub
-    ticks this often while it runs) and ``player_left(player_id)``."""
+    ticks this often while it runs) and ``player_left(player_id)``.
+
+    Player ids and seat ids (R7-KINFIELD-4): a session sees profile ids;
+    players see each other as seat ids. The hub turns ANY string in a move
+    that equals a seat id back into that player's id, free text included,
+    and a view swaps an id back only where it is the same whole string. So
+    echo a player's text unchanged, and keep player ids out of free text:
+    never build a sentence around an id, or cut or re-case one (put the id
+    in its own field and let the page write the name). Otherwise a
+    profile id could show to the table."""
 
     id: str
     name: str
