@@ -55,6 +55,10 @@ from domovoi.models import Context, Intent, Response
 log = logging.getLogger(__name__)
 
 SEND_KIND = "core.friend_houses_send"
+#: "What should I tell the Smiths?" waiting for the message: the next turn
+#: is its words (owner's house, 2026-12-03: the mic didn't reopen and the
+#: answer was lost).
+BODY_KIND = "core.friend_houses_body"
 CONFIRM_TTL_SEC = 120.0
 READ_MAX = 5
 
@@ -94,6 +98,10 @@ _LEAD_IN_RE = re.compile(r"^[\s,:;-]*(?:(?:(?:saying|to say|and say)(?:,?\s+that
 # full stop a speech engine puts after the name ("Send a message to Bassett
 # House. Update your …").
 _SEPARATOR_RE = re.compile(r"^[\s,:;.!?…\-–—]*")
+# The answer to "What should I tell the Smiths?" (BODY_KIND): a bare no or
+# "never mind" sends nothing; "tell them that …", "say …" open the message.
+_NEVER_MIND_RE = re.compile(rf"(?:{asking.COMPLETE_NO_RE.pattern})|^(?:never ?mind|nvm|nothing|cancel|forget it)\Z")
+_BODY_LEAD_RE = re.compile(r"^(?:tell them|say|just say|saying)\b,?\s*(?:that\b,?\s*)?")
 # How long the friend names the patterns below know are trusted before a
 # turn asks for them again (in the background; the turn uses what it has).
 NAMES_TTL_SEC = 60.0
@@ -130,8 +138,10 @@ def _starts_with(said: str, form: str) -> bool:
     return said.startswith(form) and (len(said) == len(form) or said[len(form)] in " ,:;.!?")
 
 
-def split_friend(rest: str, friends: list[Any]) -> tuple[Any, str] | None:
-    """The friend ``rest`` starts with (longest name wins) and what follows."""
+def split_friend(rest: str, friends: list[Any], *, by_sound: bool = True) -> tuple[Any, str] | None:
+    """The friend ``rest`` starts with (longest name wins) and what follows.
+    A name spelled as the household spells it wins first; then (``by_sound``)
+    one that sounds like it (:func:`_split_by_sound`)."""
     said = " ".join((rest or "").lower().replace("'", "").split())
     best: tuple[int, Any, str] | None = None
     for f in friends:
@@ -141,8 +151,131 @@ def split_friend(rest: str, friends: list[Any]) -> tuple[Any, str] | None:
                 if best is None or len(form) > best[0]:
                     best = (len(form), f, _after_name(rest, form) if said != form else "")
     if best is None:
-        return None
+        return _split_by_sound(rest, friends) if by_sound else None
     return best[1], _body(best[2])
+
+
+# ─── A name as a speech engine spells it ──────────────────────────────────
+#
+# The speech engine writes what it hears: "Basset House" for the friend
+# house "Bassett House", "Smyth" for "Smith" (owner's house, 2026-12-03:
+# "Send a message to Basset House saying …" went to the intercom, which
+# knew no such room). So a name the household's spelling doesn't match is
+# compared by how it sounds: doubled letters as one, y as i, ph as f, ck as
+# k, z as s, and a trailing s off each word (:func:`sound_key`). Failing
+# that, one letter off (a name of five letters or more) still counts, but
+# only when exactly one friend house is that close. Neither ever takes a
+# room's or a person's name: a name the house knows as one stays theirs
+# (:func:`_names_someone_here`).
+
+#: The fewest letters a name's sound key has before one letter off counts.
+NEAR_MIN_LEN = 5
+#: The most words read as a name.
+_NAME_MAX_WORDS = 6
+_TRAILING_PUNCT = ",:;.!?…"
+
+
+def _sound_word(word: str) -> str:
+    w = re.sub(r"[^a-z0-9]", "", (word or "").lower())
+    w = w.replace("ph", "f").replace("ck", "k").replace("y", "i").replace("z", "s")
+    w = re.sub(r"(.)\1+", r"\1", w)
+    if len(w) > 3 and w.endswith("s"):
+        w = w[:-1]
+    return w
+
+
+def sound_key(phrase: str) -> str:
+    """How a name sounds, near enough: "Basset House", "the Bassetts'
+    house" and "Bassett House" all read "baset house"."""
+    words = [w for w in (_sound_word(x) for x in (phrase or "").replace("’", "'").split()) if w]
+    if words and words[0] == "the":
+        words = words[1:]
+    return " ".join(words)
+
+
+def _one_letter_off(a: str, b: str) -> bool:
+    """``a`` and ``b`` differ by one letter changed, added or dropped."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return a == b
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _names_someone_here(rest: str) -> bool:
+    """Whether ``rest`` starts with a room's or a person's name the house
+    knows (handlers/shared/house_names.py): such a name is never read as a
+    friend house that only sounds like it."""
+    from domovoi.handlers.shared import house_names
+
+    try:
+        target = house_names.split_known(rest)
+    except Exception:  # noqa: BLE001 — no names known: nothing to protect
+        return False
+    return target is not None and target.kind in ("room", "person")
+
+
+def _heads(rest: str) -> list[tuple[int, str, str]]:
+    """(words, the name as said, what follows) for each way ``rest`` could
+    open with a name, the longest first. A name doesn't run past a comma
+    or a full stop."""
+    text_ = (rest or "").strip()
+    tokens = list(re.finditer(r"\S+", text_))
+    out: list[tuple[int, str, str]] = []
+    for n in range(min(_NAME_MAX_WORDS, len(tokens)), 0, -1):
+        if any(t.group(0)[-1] in _TRAILING_PUNCT for t in tokens[: n - 1]):
+            continue
+        last = tokens[n - 1]
+        end = last.start() + len(last.group(0).rstrip(_TRAILING_PUNCT))
+        out.append((n, text_[: end], text_[end:]))
+    return out
+
+
+def _split_by_sound(rest: str, friends: list[Any]) -> tuple[Any, str] | None:
+    """The friend ``rest`` opens with by sound, then one letter off; None
+    when none does, when two do, or when it names a room or a person."""
+    if not friends:
+        return None
+    keys = {id(f): {sound_key(form) for form in spoken_forms(f.local_name)} for f in friends}
+    heads = [(n, sound_key(head), after) for n, head, after in _heads(rest)]
+    found: tuple[Any, str] | None = None
+    for close in (lambda k, ks: k in ks,
+                  lambda k, ks: len(k) >= NEAR_MIN_LEN and any(
+                      len(x) >= NEAR_MIN_LEN and x[0] == k[0] and _one_letter_off(k, x) for x in ks)):
+        for _n, key, after in heads:
+            if not key:
+                continue
+            hits = [f for f in friends if close(key, keys[id(f)])]
+            if len(hits) > 1:
+                return None  # two friend houses sound alike: neither is guessed
+            if hits:
+                found = (hits[0], after)
+                break
+        if found is not None:
+            break
+    if found is None or _names_someone_here(rest):
+        return None
+    return found[0], _body(found[1])
+
+
+async def match_friend(rest: str, session: AsyncSession,
+                       friends: list[Any] | None = None) -> tuple[Any, str] | None:
+    """:func:`split_friend` with the house's room and people names read
+    fresh first, when only a sound-alike could match (so a room's name is
+    never taken for a friend house's)."""
+    friends = await _friends(session) if friends is None else friends
+    found = split_friend(rest, friends, by_sound=False)
+    if found is not None or not friends:
+        return found
+    from domovoi.handlers.shared import house_names
+
+    try:
+        async with session.begin_nested():
+            await house_names.refresh(session)
+    except Exception as e:  # noqa: BLE001 — the names it had still apply
+        log.debug("Friend Houses: house names unreadable: %s", type(e).__name__)
+    return _split_by_sound(rest, friends)
 
 
 def _after_name(rest: str, form: str) -> str:
@@ -223,8 +356,19 @@ class _FriendLed:
         said = " ".join(m.group("rest").lower().replace("'", "").split())
         forms = _NAMES["forms"]
         if self.exact:
-            return m if said in forms else None
-        return m if any(_starts_with(said, f) for f in forms) else None
+            if said in forms:
+                return m
+        elif any(_starts_with(said, f) for f in forms):
+            return m
+        # Spelled as the speech engine heard it ("text the Basset House …"):
+        # a friend's name by sound, never a room's or a person's.
+        sounds = {sound_key(f) for f in forms}
+        heads = [sound_key(head) for _n, head, _after in _heads(m.group("rest"))]
+        if self.exact:
+            heads = heads[:1] if heads and heads[0] == sound_key(m.group("rest")) else []
+        if any(h and h in sounds for h in heads) and not _names_someone_here(m.group("rest")):
+            return m
+        return None
 
     def match(self, string: str, *args: Any) -> re.Match[str] | None:
         return self._known(self._re.match(string, *args))
@@ -336,7 +480,8 @@ class FriendHousesHandler(Handler):
         "ask the Bassetts if they're coming on Sunday",
     )
     requires_network = "no"  # sending queues; delivery is the outbox's job
-    confirmation_kinds = (SEND_KIND,)
+    confirmation_kinds = (SEND_KIND, BODY_KIND)
+    choice_kinds = (BODY_KIND,)
     tool_schema = {
         "name": "friend_houses",
         "description": "Messages to and from friend houses (other Domovoi homes).",
@@ -374,7 +519,7 @@ class FriendHousesHandler(Handler):
     async def _send(self, m: re.Match[str], ctx: Context, session: AsyncSession) -> Response | None:
         if not _on():
             return None
-        found = split_friend(m.group("rest"), await _friends(session))
+        found = await match_friend(m.group("rest"), session)
         if found is None:
             return None  # not a friend house: route on
         # "ask the Smiths if they're coming": a question for them, read as
@@ -412,7 +557,7 @@ class FriendHousesHandler(Handler):
         """The name, then the message ("send X a message saying …")."""
         if not _on():
             return None
-        found = split_friend(m.group("rest"), await _friends(session))
+        found = await match_friend(m.group("rest"), session)
         if found is None or found[1]:
             return None  # not (only) a friend house's name: route on
         return await self._ask_to_send(found[0], _body(m.group("body")), ctx, session)
@@ -440,8 +585,7 @@ class FriendHousesHandler(Handler):
         # and a stand-in in the chat model's history.
         name = messages.safe_name(friend.local_name, await messages.wake_phrases())
         if not body:
-            return self._reply(ctx, f"What should I tell {name}?",
-                               history_text="I asked what to tell a friend house.")
+            return await self._ask_for_body(friend, name, ctx, session, asked=asked)
         if len(body) > 2000:
             return self._reply(ctx, "That's too long for one message. Try a shorter one.")
         if ctx.session_id is None:
@@ -455,8 +599,64 @@ class FriendHousesHandler(Handler):
         return self._reply(ctx, asking.ask(ctx, prompt), ask=True,
                            history_text=f"I asked whether to send \"{body}\" to a friend house.")
 
+    async def _ask_for_body(self, friend: Any, name: str, ctx: Context, session: AsyncSession,
+                            *, asked: bool = False) -> Response:
+        """"What should I tell the Smiths?", parked so the next turn is the
+        message (BODY_KIND, a choice: the whole reply comes here first). It
+        is then read back and sent only on a yes, as a message said in one
+        go is. No session to park it in: the person is told how to say it
+        in one go."""
+        question = f"What should I tell {name}?"
+        if ctx.session_id is None:
+            return self._reply(ctx, f"{question} Say \"message\", the name, then your message.",
+                               history_text="I asked what to tell a friend house.")
+        await request_confirmation(
+            session, ctx.session_id, kind=BODY_KIND, handler=self.name, prompt=question,
+            data={"friend_id": friend.id, "asked": bool(asked),
+                  "expires_at": time.time() + CONFIRM_TTL_SEC},
+        )
+        # An open question: no "Say yes or no." after it.
+        return self._reply(ctx, question, ask=True,
+                           history_text="I asked what to tell a friend house.")
+
+    async def handle_choice_reply(self, kind: str, data: dict, transcript: str, ctx: Context,
+                                  session: AsyncSession) -> Response | None:
+        """The answer to "What should I tell the Smiths?": the message. A
+        "never mind" (or a bare no) asks nothing more and sends nothing; a
+        bare yes asks again. Too late (the question is CONFIRM_TTL_SEC old):
+        None, and the turn is routed as any other."""
+        if kind != BODY_KIND:
+            return None
+        try:
+            expired = time.time() > float(data.get("expires_at"))
+        except (TypeError, ValueError):
+            expired = True
+        if expired or not _on():
+            return None
+        said = (transcript or "").strip().rstrip(".,!?").strip()
+        if not said:
+            return None
+        if _NEVER_MIND_RE.match(said) or dictation.cancels(said):
+            return self._reply(ctx, "OK, I won't send anything.")
+        friend = next((f for f in await _friends(session) if str(f.id) == str(data.get("friend_id"))), None)
+        if friend is None:
+            return self._reply(ctx, "That friend house isn't on the list anymore, so I didn't send anything.")
+        if asking.COMPLETE_YES_RE.match(said):
+            from domovoi.friend_houses import messages
+
+            name = messages.safe_name(friend.local_name, await messages.wake_phrases())
+            return await self._ask_for_body(friend, name, ctx, session, asked=bool(data.get("asked")))
+        return await self._ask_to_send(friend, _BODY_LEAD_RE.sub("", said), ctx, session,
+                                       asked=bool(data.get("asked")))
+
     async def handle_confirmation(self, kind: str, data: dict, affirmative: bool, ctx: Context,
                                   session: AsyncSession) -> Response:
+        if kind == BODY_KIND:
+            # A bare yes or no to "What should I tell …?" (a choice the
+            # router didn't know was parked, after a restart).
+            return await self.handle_choice_reply(
+                kind, data, "yes" if affirmative else "no", ctx, session,
+            ) or self._reply(ctx, "OK, I won't send anything.")
         if not affirmative:
             return self._reply(ctx, "OK, I won't send it.")
         expires = data.get("expires_at")
@@ -492,7 +692,7 @@ class FriendHousesHandler(Handler):
                     house = bytes.fromhex(c["house"])
                     break
             if house is None:
-                found = split_friend(named, await _friends(session))
+                found = await match_friend(named, session)
                 if found is None or found[1]:
                     return None  # not a friend house: route on
                 return self._reply(
@@ -585,7 +785,7 @@ async def offer_to_friend(target: str, body: str, ctx: Context,
     otherwise None and intercom answers as before."""
     if not _on() or not (target or "").strip():
         return None
-    found = split_friend(target, await _friends(session))
+    found = await match_friend(target, session)
     if found is None or found[1]:
         return None  # not a friend's name (or more than one)
     return await FriendHousesHandler()._ask_to_send(found[0], (body or "").strip(), ctx, session)
