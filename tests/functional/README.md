@@ -154,8 +154,14 @@ from its environment, and checks that `chat_callback_secret()` returns
 it. If a product change breaks that, the core refuses to boot. Product
 code is not changed.
 
-The secret is in `current.json` as `chat_callback` (header name in
-`chat_callback_header`). A card script can send it itself, or use:
+The secret is never written anywhere: not to `current.json`, a file or a log. `up` passes it,
+through the environment only, to the core and to a small relay on
+loopback (`python _chat_callback.py serve`), which keeps it in memory.
+- **Ports:** ft.py lane web port + 6 (6396 on the web lane); vt.py 6395.
+- **Use:** card scripts POST `{"tool": ..., "args": {...}}` to `current.json`'s `chat_tool_url`. The relay adds the header and forwards only to this run's core.
+- **Shutdown:** `down` stops the relay.
+
+Or use:
 
 ```bash
 python ft.py chat-tool '{"tool": "play_music", "args": {"query": "ember waltz"}}'

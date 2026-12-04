@@ -199,7 +199,11 @@ MPD_HTTP_BASE = LANE["mpd_http"]
 
 PLUGIN_PORT_BAND = _plugin_guard.lane_band(LANE["plugin_ports"])
 
-_safety.check_ports([PG_PORT, WEB_PORT, FEED_PORT, CORE_PORT, *PLUGIN_PORT_BAND],
+# The loopback relay that holds this run's chat-callback secret in memory
+# (_chat_callback.py): never written to current.json.
+CHAT_RELAY_PORT = LANE.get("chat_relay_port", WEB_PORT + 6)
+
+_safety.check_ports([PG_PORT, WEB_PORT, FEED_PORT, CORE_PORT, CHAT_RELAY_PORT, *PLUGIN_PORT_BAND],
                     "an ft.py default port")
 
 
@@ -370,7 +374,7 @@ def kill_tree(pid: int | None) -> None:
 
 # The ports this lane's own processes listen on. `down` stops whatever
 # listens on them, never anything else: no process is ever chosen by name.
-LANE_PROCESS_PORTS = (WEB_PORT, FEED_PORT, CORE_PORT)
+LANE_PROCESS_PORTS = (WEB_PORT, FEED_PORT, CORE_PORT, CHAT_RELAY_PORT)
 _NEVER_KILL = {0, 4}          # Windows' idle and System processes
 
 
@@ -1125,6 +1129,12 @@ def cmd_up(args) -> None:
                  "renders them (several minutes)")
         core_pid = start_detached([sys.executable, "-c", core_boot(bind)], cwd=REPO,
                                   env=cenv, log_path=logs / "core.out.log")
+        # The secret goes to the relay through its environment only; it is
+        # never written to disk (current.json records the relay's URL).
+        chat_relay_pid = start_detached(_chat_callback.relay_cmd(CHAT_RELAY_PORT, CORE_URL), cwd=HERE,
+                                        env={**os.environ, _chat_callback.ENV_KEY: chat_callback},
+                                        log_path=logs / "chat-relay.log")
+        chat_callback = None
         say(f"core pid {core_pid} (bind {bind}); loading whisper {args.whisper_model} - waiting for {CORE_URL}/v1/health")
 
         def core_healthy() -> bool:
@@ -1262,9 +1272,10 @@ def cmd_up(args) -> None:
     if with_core:
         state.update({"core_pid": core_pid, "core_url": CORE_URL, "core_bind": bind,
                       "core_ws_url": f"ws://127.0.0.1:{CORE_PORT}", "mpd_prefix": MPD_PREFIX,
-                      # POST /v1/admin/chat-tool's per-boot secret, seeded by
-                      # the harness (`ft.py chat-tool`).
-                      "chat_callback": chat_callback, "chat_callback_header": _chat_callback.HEADER})
+                      # POST /v1/admin/chat-tool goes through the loopback
+                      # relay that holds the per-boot secret (`ft.py chat-tool`).
+                      "chat_tool_url": _chat_callback.relay_url(CHAT_RELAY_PORT),
+                      "chat_relay_pid": chat_relay_pid})
         if bind != CORE_BIND_DEFAULT:
             # What a Docker-network client should dial.
             state["core_url_from_docker"] = f"http://host.docker.internal:{CORE_PORT}"
@@ -1345,7 +1356,8 @@ def cmd_down(args) -> None:
             + (f" and core pid {cur.get('core_pid')}" if cur.get("core_pid") else ""))
     # Recorded pids first, then whatever still listens on this lane's ports
     # (the venv launcher's real child, an orphan from a crashed `up`).
-    held = stop_lane_processes([cur.get("web_pid"), cur.get("feed_pid"), cur.get("core_pid")]
+    held = stop_lane_processes([cur.get("web_pid"), cur.get("feed_pid"), cur.get("core_pid"),
+                                cur.get("chat_relay_pid")]
                                if cur else [])
     if held:
         say(f"WARNING: lane port(s) {held} are still held; stop those processes by hand")
@@ -1456,9 +1468,7 @@ def cmd_chat_tool(args) -> None:
     if not cur or not cur.get("core_url"):
         raise SystemExit(f"no --with-core run recorded ({CURRENT}) - `ft.py up --with-core` first")
     body = _chat_callback.parse_body(args.body)
-    url = _safety.check_url(cur["core_url"], "the recorded core") + _chat_callback.PATH
-    status, text = _request("POST", url, json.dumps(body).encode("utf-8"),
-                            _chat_callback.headers(cur.get("chat_callback")), timeout=args.timeout)
+    status, text = _chat_callback.post_via_relay(cur.get("chat_tool_url"), body, timeout=args.timeout)
     print(f"{status} {text}")
     if status != 200:
         raise SystemExit(1)
@@ -2118,8 +2128,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("chat-tool", help="call POST /v1/admin/chat-tool as the chat agent's proxy tool would",
                        description=(
                            "Posts {\"tool\": NAME, \"args\": {...}} to the --with-core run's "
-                           "/v1/admin/chat-tool with the run's X-Chat-Callback secret (current.json "
-                           "chat_callback) and prints the status and reply."))
+                           "/v1/admin/chat-tool through the run's loopback relay, which holds the "
+                           "X-Chat-Callback secret in memory (current.json chat_tool_url), and prints "
+                           "the status and reply."))
     p.add_argument("body", help="""JSON, e.g. '{"tool": "play_music", "args": {"query": "ember waltz"}}'""")
     p.add_argument("--timeout", type=float, default=60.0)
     p.set_defaults(fn=cmd_chat_tool)
