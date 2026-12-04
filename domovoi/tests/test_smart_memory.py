@@ -162,6 +162,24 @@ def test_keep_alive_reads_placement_and_mode_live(monkeypatch):
     assert smart_memory.keep_alive("qa", kind=FOREGROUND, now=at) == "24h"
 
 
+def test_one_model_in_both_roles_keeps_the_routers_value(monkeypatch):
+    # Ollama keeps one timer per model and the last call sets it: a Q&A call
+    # must not shorten a shared model below the router's (Testing MEM-7).
+    smart_memory.set_hours_for_tests(frozenset(), history_days=30)
+    at = MON.replace(hour=12)
+    smart_memory.set_placement_for_tests(False)
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "qwen3:8b")
+    assert smart_memory.keep_alive("qa", kind=FOREGROUND, now=at) == "20m"   # two models: its own
+    assert smart_memory.voice_role("llama3.2:3b") == "qa"
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+    assert smart_memory.voice_role("llama3.2:3b") == "tool"
+    assert smart_memory.keep_alive("qa", kind=FOREGROUND, now=at) == "24h"   # shared: the router's
+    assert smart_memory.keep_alive_for_model("llama3.2:3b") == smart_memory.keep_alive("tool")
+    monkeypatch.setattr(settings, "memory_use", "lowest")
+    assert smart_memory.keep_alive("qa", kind=FOREGROUND, now=at) == "2m"    # Lowest still unloads it
+
+
 def test_warm_up_ahead_of_time(monkeypatch):
     smart_memory.set_hours_for_tests(frozenset(), history_days=30)
     smart_memory.set_placement_for_tests(True)
