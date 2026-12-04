@@ -108,6 +108,13 @@ struct PersonThisPhoneSection: View {
                         request(claim: true)
                     }
                 }
+                // An admin can clear it (1.5.1): sign in here, then the
+                // usual confirm, as the admin.
+                if offers.contains(.signInAsAdmin) {
+                    Button(model.adminLive ? ClaimHelpStrings.clearAsAdmin : ClaimStrings.signInAsAdmin) {
+                        model.signInToClear(person)
+                    }
+                }
                 Button(ListeningStrings.cancel, role: .cancel) { model.dismissAsk() }
             }
         } message: { ask in
@@ -143,45 +150,98 @@ struct PersonThisPhoneSection: View {
             // The house doesn't recognise this phone's key (core-0131): a
             // plain state, pointing to an admin. "Start fresh" lives in
             // Settings → Phones & browsers, behind its confirm.
-            if model.needsAdminToReconnect {
+            if model.needsAdminToReconnect, model.refusalHelp != .keyLost {
                 Text(ShellStrings.needsAdminToReconnect)
                     .font(.footnote)
                     .foregroundStyle(Color.errInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let refused = model.refused {
-                // The server's own sentence for a refusal — a 403 or 409 is
-                // shown, never swallowed (the offer below shows it itself).
-                if model.offer(for: person) == nil {
-                    Text(refused.message)
-                        .font(.footnote)
-                        .foregroundStyle(Color.errInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if let offer = model.offer(for: person) {
                     // Claim approval (1.5.0): ask their devices, or sign in
-                    // as admin where this phone has it.
+                    // as admin where this phone has it (then the claim again).
                     ClaimOfferView(
                         offer: offer, busy: model.busy, showsAdmin: model.offersAdminSignIn,
                         onAsk: { model.askDevices(offer) },
-                        onAdmin: { model.claimAsAdmin(offer, onPeopleChanged: onPeopleChanged) }
+                        onAdmin: { model.retryAsAdmin(person, onPeopleChanged: onPeopleChanged) }
                     )
-                } else if model.refusalOffersKeyAsk {
-                    // Claimed before keys: its key needs a yes first.
-                    Button(ClaimStrings.askDevices(person.name)) { model.askForKey(person) }
-                        .font(.subheadline)
-                        .frame(minHeight: 44)
-                        .disabled(model.busy)
-                } else if model.refusalOffersDashboard, let url = model.dashboardURL {
-                    Button(ListeningStrings.openTheDashboard) { openURL(url) }
-                        .font(.subheadline)
-                        .foregroundStyle(Color.brandInk)
-                        .frame(minHeight: 44)
+                } else if let help = model.refusalHelp {
+                    refusalHelp(help, refused: refused)
+                } else {
+                    // The server's own sentence for a refusal — a 403 or 409
+                    // is shown, never swallowed.
+                    refusalText(refused.message)
+                    if model.refusalOffersKeyAsk {
+                        // Claimed before keys: its key needs a yes first.
+                        Button(ClaimStrings.askDevices(person.name)) { model.askForKey(person) }
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
+                            .disabled(model.busy)
+                    } else if model.refusalOffersDashboard, let url = model.dashboardURL {
+                        // Only where this phone can't sign in as admin itself.
+                        Button(ListeningStrings.openTheDashboard) { openURL(url) }
+                            .font(.subheadline)
+                            .foregroundStyle(Color.brandInk)
+                            .frame(minHeight: 44)
+                    }
                 }
             }
             // This phone's ask, waiting or answered (it outlives the page).
             ClaimAskStatusView(claims: model.claims)
         }
+    }
+
+    private func refusalText(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(Color.errInk)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A refusal with something to do about it in place (1.5.1, core-0204):
+    /// the admin sign-in, or the key's own trouble in its own words.
+    @ViewBuilder
+    private func refusalHelp(_ help: ClaimRefusalHelp, refused: ClaimOutcome) -> some View {
+        switch help {
+        case .signInAsAdmin:
+            refusalText(refused.message)
+            adminButton
+        case .keyUnreadable:
+            refusalText(ClaimHelpStrings.keyUnreadable)
+            Button(ClaimHelpStrings.tryAgain) { model.tryAgain(person, onPeopleChanged: onPeopleChanged) }
+                .buttonStyle(.bordered)
+                .disabled(model.busy)
+                .frame(minHeight: 44)
+        case .keyLost:
+            refusalText(ClaimHelpStrings.keyLost)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { keyLostButtons }
+                VStack(alignment: .leading, spacing: 8) { keyLostButtons }
+            }
+        case .updateApp:
+            // No link: this app has no update page to open (it is built
+            // from the repository, not installed from a store). An admin
+            // can still confirm this phone.
+            refusalText(ClaimHelpStrings.updateApp)
+            if model.offersAdminSignIn { adminButton }
+        }
+    }
+
+    @ViewBuilder private var keyLostButtons: some View {
+        if model.lostKeyAskOffered {
+            Button(ClaimHelpStrings.askAnAdmin) { model.askAnAdmin() }
+                .buttonStyle(.bordered)
+                .disabled(model.busy)
+                .frame(minHeight: 44)
+        }
+        if model.offersAdminSignIn { adminButton }
+    }
+
+    private var adminButton: some View {
+        Button(ClaimStrings.signInAsAdmin) { model.retryAsAdmin(person, onPeopleChanged: onPeopleChanged) }
+            .buttonStyle(.bordered)
+            .disabled(model.busy)
+            .frame(minHeight: 44)
     }
 
     @ViewBuilder

@@ -415,17 +415,23 @@ class Settings(BaseSettings):
 
     # Context window (Ollama's options.num_ctx) for the Q&A calls above plus
     # the dashboard's text chat, and separately for the tool-routing call.
-    # 0 = don't send it, so the Ollama server's default (OLLAMA_CONTEXT_LENGTH
-    # in its unit, else 4096 on most hosts) governs, which is how every call
-    # has always gone out. The router's prompt carries every handler's tool
-    # schema (~3.4k tokens before plugins), so a 4096 window leaves little
-    # room: set ollama_tool_num_ctx to 8192 if routing degrades as plugins
-    # are added. A bigger window costs memory for as long as the model
-    # stays loaded, and Ollama reloads a model whose num_ctx changes — so
-    # when one model serves both roles, give both settings the same value
-    # or every switch between routing and answering reloads it.
-    ollama_num_ctx: int = 0
-    ollama_tool_num_ctx: int = 0
+    # 8192 by default (owner, 2026-12-03), sent on every call: left to the
+    # server, a newer Ollama picks the window from the machine's total
+    # graphics memory (32768 on a 24-48 GB house), so each voice model held
+    # a 32k cache, the router and the Q&A model couldn't both stay loaded,
+    # and nearly every turn was a cold load ("Just a moment, I'm getting
+    # ready."). 8192 also fits the router's prompt, which carries every
+    # handler's tool schema (~3.4k tokens before plugins, ~3.9k with the
+    # sibling plugins) plus its reply. 0 = don't send it (the Ollama
+    # server's default governs), for anyone who sets that on purpose. A
+    # value saved in .env (the dashboard writes only what was changed) is
+    # kept; an install that never set one gets 8192. A bigger window costs
+    # memory for as long as the model stays loaded, and Ollama reloads a
+    # model whose num_ctx changes, so when one model serves both roles the
+    # two settings must match or every switch between routing and
+    # answering reloads it: the defaults are the same.
+    ollama_num_ctx: int = 8192
+    ollama_tool_num_ctx: int = 8192
 
     # Context window for the text chat's calls that carry pictures (the
     # vision model's). A picture costs ~1.1k tokens at the 1280 px long edge

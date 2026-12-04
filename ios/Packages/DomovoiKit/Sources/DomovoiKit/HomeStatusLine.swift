@@ -32,30 +32,57 @@ import Foundation
 ///
 /// ### The order, which is pinned verbatim on Android
 ///
-/// `last known` first **if the core is down**, then `N online`, then
-/// `N offline` if any, `N waiting` if any, `N playing` if any — and
-/// **`playing` is forced to 0 while the core is down**, because what the
-/// server said last is not evidence that anything is playing now. Then
-/// `N timer`/`N timers` and `N reminder`/`N reminders` off the active list.
+/// `N online`, then `N offline` if any, `N waiting` if any, `N playing` if
+/// any. Then `N timer`/`N timers` and `N reminder`/`N reminders` off the
+/// active list.
+///
+/// ### While the core is down there are no online or offline counts (1.5.1)
+///
+/// The web backend then reads **every** room as offline, so "0 online · 4
+/// offline" was made up (owner, 2026-12-02; the web's `585afef71`). The
+/// parts are `last known`, `N rooms` and `last seen 2m ago`, the newest of
+/// the rooms' ``HomeRoom/lastHeardAt``.
+///
+/// ### A held read says when it is from
+///
+/// `heldAsOf` is set when the rooms on screen are an older read kept after a
+/// newer one failed (``HomeModel/roomsHeld``; on iPhone, for one, while the
+/// phone holds its token because the core can't prove the server). Then the
+/// parts are `last known as of 3:05pm` and `N rooms`: an age would imply the
+/// rooms were offline that long.
 ///
 /// `online` is counted from ``HomeRoom/online`` (`status == "online"`), while
 /// `offline` and `waiting` are counted from `status` **equalling** those
 /// words — so a room with some other status, or none, is in none of the three
 /// counts. That is the Kotlin's arithmetic, and it means the parts need not
 /// add up to the number of rooms.
-public func statusLine(rooms: [HomeRoom]?, coreDown: Bool, active: [HomeTimer]) -> [String] {
+public func statusLine(
+    rooms: [HomeRoom]?,
+    coreDown: Bool,
+    active: [HomeTimer],
+    nowMs: Int64,
+    heldAsOf: String? = nil
+) -> [String] {
     var line: [String] = []
     if let rooms {
         if rooms.isEmpty {
             line.append(HomeRoomStrings.noRoomsYet)
+        } else if let heldAsOf {
+            line.append(HomeStatusStrings.lastKnownAsOf + heldAsOf)
+            line.append(plural(rooms.count, HomeStatusStrings.room))
+        } else if coreDown {
+            line.append(HomeRoomStrings.lastKnown)
+            line.append(plural(rooms.count, HomeStatusStrings.room))
+            if let newest = newestStamp(rooms.map(\.lastHeardAt)) {
+                line.append(lastSeenLine(newest, nowMs: nowMs))
+            }
         } else {
-            if coreDown { line.append(HomeRoomStrings.lastKnown) }
             line.append("\(rooms.filter(\.online).count)\(HomeStatusStrings.onlineSuffix)")
             let off = rooms.filter { $0.status == "offline" }.count
             let waiting = rooms.filter { $0.status == "waiting" }.count
             if off > 0 { line.append("\(off)\(HomeStatusStrings.offlineSuffix)") }
             if waiting > 0 { line.append("\(waiting)\(HomeStatusStrings.waitingSuffix)") }
-            let playing = coreDown ? 0 : rooms.filter { roomRank($0) == 0 }.count
+            let playing = rooms.filter { roomRank($0) == 0 }.count
             if playing > 0 { line.append("\(playing)\(HomeStatusStrings.playingSuffix)") }
         }
     }
@@ -74,6 +101,25 @@ public enum HomeStatusStrings {
     public static let offlineSuffix = " offline"
     public static let waitingSuffix = " waiting"
     public static let playingSuffix = " playing"
+    /// `N room` / `N rooms` while the core is down or the read is held.
+    public static let room = "room"
+    /// Before the time a held read landed: `last known as of 3:05pm`.
+    public static let lastKnownAsOf = "last known as of "
+}
+
+/// When a held rooms read landed, for `last known as of …`: the clock time
+/// (``homeClock(ms:timeZone:)``) on the same day, else the date before it
+/// (`Dec 1, 3:05pm`), so a read from yesterday never reads as today's.
+public func homeAsOf(ms: Int64, nowMs: Int64, timeZone: TimeZone) -> String {
+    let clock = homeClock(ms: ms, timeZone: timeZone)
+    guard dayStartMs(ms: ms, timeZone: timeZone) != dayStartMs(ms: nowMs, timeZone: timeZone) else {
+        return clock
+    }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.timeZone = timeZone
+    format.dateFormat = "MMM d"
+    return format.string(from: Date(timeIntervalSince1970: Double(ms) / 1000)) + ", " + clock
 }
 
 // MARK: - the first-run hint

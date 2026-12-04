@@ -258,9 +258,13 @@ private fun ProfileTab(
         if (held) {
             PersonForget(person, sessionCount, turnCount, onForgotten)
         } else {
-            peopleEditLine(adminState, shared)?.let {
+            peopleEditLine(adminState, shared, com.domovoi.app.net.HouseholdLock.roomModeActive)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
             }
+            // The line's "sign in as admin on this phone", in place (core-0204):
+            // signed in, rename and forget show here. Nothing where the phone
+            // can't sign in as admin.
+            com.domovoi.app.ui.screens.settings.SignInAsAdminButton { }
         }
     }
 }

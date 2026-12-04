@@ -189,7 +189,7 @@ public enum ClearCheck: Equatable, Sendable {
     case notHere(sentence: String, why: String, offers: [ClearOffer])
 }
 
-public enum ClearOffer: Equatable, Sendable { case thisIsMe, openDashboard }
+public enum ClearOffer: Equatable, Sendable { case thisIsMe, signInAsAdmin, openDashboard }
 
 /// Whether a claim made at `claimedAt` (ISO) is still fresh at `nowMs`; an
 /// unknown or unreadable time counts as fresh (the web's rule).
@@ -228,7 +228,8 @@ public func clearCheck(
     owner: DeviceOwner?,
     shared: Bool,
     keyHeld: Bool,
-    nowMs: Int64
+    nowMs: Int64,
+    adminOffered: Bool = false
 ) -> ClearCheck {
     let mine = !shared && owner?.id == personID
     if mine, keyHeld, !claimIsFresh(owner?.claimedAt, nowMs: nowMs) { return .allowed }
@@ -248,12 +249,27 @@ public func clearCheck(
     // already theirs with its key (then only the 10 minutes stand between).
     var offers: [ClearOffer] = []
     if !shared && !(mine && keyHeld) { offers.append(.thisIsMe) }
+    // 1.5.1 (core-0204): an admin can clear it, and this phone can sign in
+    // as one, so it offers that in place before pointing to the dashboard.
+    if adminOffered && !shared { offers.append(.signInAsAdmin) }
     offers.append(.openDashboard)
     return .notHere(
         sentence: "Each person clears their own. Only \(name)’s own phone or browser, or an admin, can clear it.",
         why: why,
         offers: offers
     )
+}
+
+/// The same DELETE as the admin signed in on this phone (1.5.1): `headers`
+/// are ``AdminSession/act(_:)``'s, sent only to `server`, the admin's house.
+public func clearListeningHistoryAsAdmin(
+    client: DomovoiClient, server: String, personID: Int, headers: [String: String]
+) async throws(DomovoiError) -> Int {
+    let data = try await client.raw(
+        method: "DELETE", path: "/api/music/listens/people/\(personID)", headers: headers, onlyTo: server
+    )
+    let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    return (said?["deleted"] as? NSNumber)?.intValue ?? 0
 }
 
 /// `DELETE /api/music/listens/people/{personID}` from this phone at

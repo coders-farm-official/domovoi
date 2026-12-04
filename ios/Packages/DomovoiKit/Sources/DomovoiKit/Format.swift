@@ -4,7 +4,7 @@ import Foundation
 /// `android/.../ui/components/Format.kt` (read at `df658c2b`).
 ///
 /// ``relTime(_:nowMs:)`` is here because an attention row carries a time —
-/// `offline · 2h ago` — and `HealthCheck.at` is the `last_connected_at` it
+/// `offline · 2h ago` — and `HealthCheck.at` is the room's last-heard time it
 /// comes from (`HealthChecks.kt:143`). ``fmtDur(_:)`` arrived with the rooms
 /// section, which draws `1:12 / 3:40` under a room's song. `fmtBytes` is
 /// still not here: nothing on Home shows a size.

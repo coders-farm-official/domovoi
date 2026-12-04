@@ -3637,6 +3637,58 @@ class Satellite(pc_engine.SpareDeviceEngine):
             has_mic=lambda: bool(self.cfg.mic_enabled),
         )
         self._room_player.start()
+        threading.Thread(target=self._watch_resting_ring, daemon=True,
+                         name="ring-watch").start()
+
+    # ── The resting ring follows the room's player (1.5.1) ────────────────
+    #
+    # Music the core starts outside a turn reaches a synced room as audio on
+    # the playout, with no music_start frame (streaming.send_music_start ->
+    # room_sound.start_music): a plugin's play (Sleep's Storytime, through
+    # sdk.playback.play_url + dispatch from its worker), a dashboard cast, a
+    # story's next passage. The ring was only ever matched to the player at
+    # the end of a turn, so the garage's story (2026-12-03, #1374) played
+    # under an idle ring (OFF on an XVF3800) when it began after "Okay, a
+    # bedtime story…" had ended. This watch matches the RESTING ring (idle,
+    # music) to the player every RING_WATCH_SEC: music shows at once, and
+    # goes only once nothing has played for RING_WATCH_OFF_SEC (the gap
+    # between two passages is not the end). Any other state (a turn, a
+    # call, the no-server colour) belongs to its owner and is never touched.
+
+    #: How often the watch looks, and how long the music must be gone before
+    #: the ring goes back to idle.
+    RING_WATCH_SEC = 1.0
+    RING_WATCH_OFF_SEC = 4.0
+    _ring_music_gone_since: float | None = None
+
+    def _ring_watch_step(self, now: float) -> None:
+        """One look: the resting ring matched to the player (see above).
+
+        Not while no session is open (`send_q` is None): the no-server
+        colour is drawn onto the ring once and must stay through the outage
+        (an "idle" written now would cover it, and on an XVF3800 idle is
+        OFF); the reconnect's `_repaint_ring` matches the ring again. Not
+        while the room's playout is speaking either (an announcement, a
+        timer, another device's reply over the music): `music_playing`
+        can't tell music under speech, and the look would flap off and on."""
+        if getattr(self, "send_q", None) is None or self._room_speech_playing():
+            self._ring_music_gone_since = None
+            return
+        if self._music_holds_ring():
+            self._ring_music_gone_since = None
+            self._leds.set_state_if("idle", "music")
+            return
+        if self._ring_music_gone_since is None:
+            self._ring_music_gone_since = now
+        if now - self._ring_music_gone_since >= self.RING_WATCH_OFF_SEC:
+            self._leds.set_state_if("music", "idle")
+
+    def _watch_resting_ring(self) -> None:
+        while not self.shutdown_event.wait(self.RING_WATCH_SEC):
+            try:
+                self._ring_watch_step(time.monotonic())
+            except Exception:  # noqa: BLE001 — a ring decision, never fatal
+                log.debug("ring watch: look failed", exc_info=True)
 
     def _stop_music(self, *, by_core: bool = False) -> None:
         with self._music_lock:

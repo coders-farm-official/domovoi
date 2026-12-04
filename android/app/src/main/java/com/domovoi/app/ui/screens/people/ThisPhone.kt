@@ -73,6 +73,9 @@ internal data class ClaimOutcome(
     val offer: com.domovoi.app.net.ElsewhereOffer? = null,
     /** The on-phone chats answer given before the claim, for the ask that may follow. */
     val deleteChats: Boolean = false,
+    /** Why this phone couldn't prove it is itself, when that is why it was
+     *  refused (core-0204/0205): the words and the way out follow it. */
+    val cause: com.domovoi.app.net.ClaimKeyCause? = null,
 )
 
 /**
@@ -125,9 +128,21 @@ private suspend fun claimNow(app: AppContainer, server: String, personId: Long?,
     } catch (e: ApiException) {
         val detail = apiDetail(e)
         val offer = personId?.let { com.domovoi.app.net.claimedElsewhere(e.status, e.body, it, personName) }
+        val code = com.domovoi.app.net.refusalCode(e.body)
+        val refusal = claimRefusal(e.status, detail, code)
+        // "Only that phone or browser itself, or an admin": the claim carried
+        // this phone's device key if it held one, so say what is wrong with
+        // the key rather than the house's general sentence.
+        val cause = com.domovoi.app.net.claimKeyCause(
+            refusal, code,
+            unreadable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.prefs.deviceKeysUnreadable() },
+            keyHeld = app.prefs.holdsDeviceKey(server),
+            reconnectNeeded = app.prefs.reconnectNeededAt(server),
+            updateApp = com.domovoi.app.net.refusalUpdateApp(e.body),
+        )
         ClaimOutcome(
-            false, detail ?: failureText("claim", e),
-            claimRefusal(e.status, detail, com.domovoi.app.net.refusalCode(e.body)), offer,
+            false, com.domovoi.app.net.claimKeyCauseText(cause) ?: detail ?: failureText("claim", e),
+            refusal, offer, cause = cause,
         )
     } catch (e: Exception) {
         ClaimOutcome(false, failureText("claim", e))
@@ -174,6 +189,11 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
     val (owner, shared, keyHeld) = rememberThisPhone()
     var busy by remember(person.id) { mutableStateOf(false) }
     var refused by remember(person.id) { mutableStateOf<ClaimOutcome?>(null) }
+    /** Who the refused press asked for (null: "not me"), for doing it again. */
+    var refusedPid by remember(person.id) { mutableStateOf<Long?>(null) }
+    val adminHere = rememberAdminHere()
+    val phoneAdmin = com.domovoi.app.ui.screens.settings.rememberPhoneAdminAvailable()
+    val keyPendings by app.prefs.keyPending.collectAsState()
     // The freshest answer about whose this phone is (an admin may have
     // changed it from the dashboard since the last registration).
     LaunchedEffect(server, deviceToken) { if (!deviceToken.isNullOrBlank()) registerDevice(app) }
@@ -194,8 +214,24 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
         app.scope.launch {
             val out = claimHere(app, pid, deleteChats, if (pid == person.id) person.name else "")
             busy = false
-            if (out.ok) toast(out.message) else refused = out
+            if (out.ok) toast(out.message) else { refused = out; refusedPid = pid }
             if (out.ok || out.refusal == ClaimRefusal.Gone || out.refusal == ClaimRefusal.TakenByAnother) onPeopleChanged()
+        }
+    }
+
+    /** The refused change again, as an admin (signed in just now, or before). */
+    fun asAdmin(pid: Long?, deleteChats: Boolean) {
+        busy = true
+        app.scope.launch {
+            val out = adminClaimHere(app, pid, deleteChats)
+            busy = false
+            if (out.ok) {
+                refused = null
+                toast(out.message)
+                onPeopleChanged()
+            } else {
+                refused = out
+            }
         }
     }
 
@@ -241,13 +277,42 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
                 // "Ask <Name>'s devices" when they can say yes, the admin
                 // route where this phone has one.
                 ClaimOfferBlock(offer, r.deleteChats) { refused = null }
-                if (!offer.available && !rememberAdminHere()) {
+                if (!offer.available && !phoneAdmin) {
                     TextButton(onClick = {
                         if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")
                     }) { Text("open the dashboard", color = Domovoi.colors.brand) }
                 }
             } else {
                 Text(r.message, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.err)
+                val at = ServerCredentials.normalize(server)
+                when (r.cause) {
+                    // The vault couldn't be read: the same press again.
+                    com.domovoi.app.net.ClaimKeyCause.Unreadable ->
+                        OutlinedButton(enabled = !busy, onClick = { press(refusedPid, r.deleteChats) }) { Text("Try again") }
+                    // The lost-key route; the note above has it already when
+                    // the house said how this phone gets a key back.
+                    com.domovoi.app.net.ClaimKeyCause.Lost -> if (keyPendings[at] == null) {
+                        OutlinedButton(onClick = {
+                            refused = null
+                            startAsk(app, toast) { app.claimAsk.askDeviceKey(at, "") }
+                        }) { Text("Ask an admin") }
+                    }
+                    com.domovoi.app.net.ClaimKeyCause.UpdateApp -> com.domovoi.app.update.UpdateTheAppLink()
+                    null -> {}
+                }
+                // An admin can make the change: in place, where this phone can
+                // sign in as admin (core-0204), the dashboard where it can't.
+                val adminFixes = com.domovoi.app.net.claimAdminFixes(r.refusal)
+                if (adminFixes && phoneAdmin) {
+                    com.domovoi.app.ui.screens.settings.SignInAsAdminButton(
+                        enabled = !busy,
+                        label = when {
+                            !adminHere -> com.domovoi.app.ui.screens.settings.SIGN_IN_AS_ADMIN
+                            refusedPid == null -> "do it as admin"
+                            else -> "make it ${person.name}’s as admin"
+                        },
+                    ) { asAdmin(refusedPid, r.deleteChats) }
+                }
                 if (r.refusal == ClaimRefusal.NeedsApproval) {
                     // Claimed before keys, and its key needs a yes first.
                     OutlinedButton(onClick = {
@@ -255,8 +320,8 @@ internal fun ThisPhoneSection(person: Person, onPeopleChanged: () -> Unit) {
                         val at = ServerCredentials.normalize(server)
                         startAsk(app, toast) { app.claimAsk.askDeviceKey(at, person.name) }
                     }) { Text(askDevicesLabel(person.name)) }
-                } else if (r.refusal == ClaimRefusal.TakenByAnother || r.refusal == ClaimRefusal.CantProve ||
-                    r.refusal == ClaimRefusal.NeedsAdmin
+                } else if (!phoneAdmin && (r.refusal == ClaimRefusal.TakenByAnother || r.refusal == ClaimRefusal.CantProve ||
+                        r.refusal == ClaimRefusal.NeedsAdmin)
                 ) {
                     TextButton(onClick = {
                         if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")
@@ -282,6 +347,9 @@ internal fun ListeningHistorySection(person: Person) {
     var refusedText by remember(person.id) { mutableStateOf<String?>(null) }
     /** "this is me" on someone else's phone: warned like "not me". */
     var ownerAsk by remember(person.id) { mutableStateOf<OwnerChangeRequest?>(null) }
+    /** The clear goes as an admin: this phone signed in for it (core-0204). */
+    var asAdmin by remember(person.id) { mutableStateOf(false) }
+    val adminHere = rememberAdminHere()
     val data = summary.data
     val count = data?.countFor(person.id) ?: 0
 
@@ -301,6 +369,7 @@ internal fun ListeningHistorySection(person: Person) {
                 enabled = !busy,
                 onClick = {
                     refusedText = null
+                    asAdmin = false
                     ask = clearCheck(person.id, person.name, owner, shared, keyHeld, System.currentTimeMillis())
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.errSoft, contentColor = Domovoi.colors.err),
@@ -335,17 +404,29 @@ internal fun ListeningHistorySection(person: Person) {
                         val at = ServerCredentials.normalize(server)
                         scope.launch {
                             try {
-                                val n = clearListeningHistory(app.api, at, app.prefs.deviceId, app.prefs.claimKeyFor(at), person.id)
+                                val n = if (asAdmin) {
+                                    app.admin.act { h, srv ->
+                                        com.domovoi.app.net.requireSameServer(srv, at)
+                                        com.domovoi.app.listens.clearListeningHistoryAsAdmin(app.api, srv, h, person.id)
+                                    }
+                                } else {
+                                    clearListeningHistory(app.api, at, app.prefs.deviceId, app.prefs.claimKeyFor(at), person.id)
+                                }
                                 toast("cleared ${person.name}’s listening history (${songsWord(n)})")
                                 summary.refresh()
                             } catch (e: ApiException) {
                                 // A 403 says why in its own words.
                                 refusedText = apiDetail(e) ?: failureText("clear", e)
+                            } catch (e: com.domovoi.app.net.AdminSession.AdminUnavailable) {
+                                refusedText = e.message ?: "admin isn’t available"
+                            } catch (e: com.domovoi.app.net.AdminSession.NotSignedIn) {
+                                refusedText = "the admin sign-in ended; sign in as admin again"
                             } catch (e: Exception) {
                                 refusedText = failureText("clear", e)
                             } finally {
                                 busy = false
                                 ask = null
+                                asAdmin = false
                             }
                         }
                     },
@@ -366,7 +447,15 @@ internal fun ListeningHistorySection(person: Person) {
             },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
-                    if (ClearOffer.OpenDashboard in a.offers) {
+                    // An admin can clear anyone's: in place where this phone can
+                    // sign in as admin (core-0204), then the usual confirm.
+                    com.domovoi.app.ui.screens.settings.SignInAsAdminButton(
+                        label = if (adminHere) "clear as admin" else com.domovoi.app.ui.screens.settings.SIGN_IN_AS_ADMIN,
+                    ) {
+                        asAdmin = true
+                        ask = ClearCheck.Allowed
+                    }
+                    if (ClearOffer.OpenDashboard in a.offers && !com.domovoi.app.ui.screens.settings.rememberPhoneAdminAvailable()) {
                         TextButton(onClick = {
                             ask = null
                             if (!openInBrowser(context, dashboardSettingsUrl(server, "people"))) toast("no browser found to open the dashboard")

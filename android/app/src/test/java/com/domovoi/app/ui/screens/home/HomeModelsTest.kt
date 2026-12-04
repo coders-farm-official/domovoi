@@ -582,11 +582,67 @@ class HomeModelsTest {
             listOf("2 online", "1 offline", "1 waiting", "1 playing", "2 timers", "1 reminder"),
             statusLine(rooms, coreDown = false, active = timers),
         )
-        // The core down: what it said last, and nothing is "playing".
-        assertEquals(listOf("last known", "2 online", "1 offline", "1 waiting"), statusLine(rooms, true, emptyList()))
+        // The core down: no online/offline counts (the server reads every
+        // room as offline then) and nothing is "playing" (owner, 2026-12-02).
+        assertEquals(listOf("last known", "4 rooms"), statusLine(rooms, true, emptyList()))
         assertEquals(listOf("no rooms yet", "1 timer"), statusLine(emptyList(), false, listOf(HomeTimer(1))))
         // Rooms not read yet: the timers still count on their own.
         assertEquals(listOf("1 reminder"), statusLine(null, false, listOf(HomeTimer(1, is_reminder = true))))
+    }
+
+    @Test fun aDownCoreSaysWhenTheRoomsWereLastHeardNotWhoIsOffline() {
+        // Owner, 2026-12-02: "0 online · 4 offline" and "last seen 37d ago"
+        // for rooms heard moments before the core stalled.
+        val now = Instant.now()
+        val twoMin = now.minusSeconds(120).toString()
+        val rooms = listOf(
+            HomeRoom("kitchen", status = "offline", last_connected_at = now.minusSeconds(37 * 86_400L).toString(),
+                last_seen_at = twoMin),
+            HomeRoom("den", status = "offline", last_connected_at = now.minusSeconds(37 * 86_400L).toString()),
+        )
+        assertEquals(listOf("last known", "2 rooms", "last seen 2m ago"), statusLine(rooms, true, emptyList()))
+        // The newest of the three times wins: here, when this phone saw the den online.
+        val seen = mapOf("den" to now.minusSeconds(60).toEpochMilli())
+        assertEquals(
+            listOf("last known", "2 rooms", "last seen 1m ago"),
+            statusLine(rooms, true, emptyList(), lastSeen = { homeLastSeenIso(it, seen[it.room_id]) }),
+        )
+        // A kept read says when it was read, with no ages at all.
+        assertEquals(
+            listOf("last known as of 2:14pm", "2 rooms", "1 timer"),
+            statusLine(rooms, false, listOf(HomeTimer(1)), heldAsOf = "2:14pm"),
+        )
+    }
+
+    @Test fun lastSeenIsTheNewestOfTheServersTimesAndThisPhones() {
+        val r = HomeRoom("kitchen", last_connected_at = "2026-10-26T10:00:00Z", last_seen_at = "2026-12-02T21:58:00+00:00")
+        assertEquals("2026-12-02T21:58:00Z", homeLastSeenIso(r))
+        // An older server sends no last_seen_at: the connect time is all there is.
+        assertEquals("2026-10-26T10:00:00Z", homeLastSeenIso(r.copy(last_seen_at = null)))
+        // This phone saw it online after the server's last sample.
+        val later = Instant.parse("2026-12-02T22:01:00Z").toEpochMilli()
+        assertEquals("2026-12-02T22:01:00Z", homeLastSeenIso(r, later))
+        // An older sighting doesn't pull it back.
+        assertEquals("2026-12-02T21:58:00Z", homeLastSeenIso(r, Instant.parse("2026-12-01T00:00:00Z").toEpochMilli()))
+        assertNull(homeLastSeenIso(HomeRoom("new")))
+    }
+
+    @Test fun aRoomsQuietLineNeverClaimsOnlineWhileStale() {
+        val now = Instant.now()
+        val on = HomeRoom("kitchen", status = "online")
+        assertEquals("quiet", roomQuietText(on, stale = false, lastSeen = null))
+        // The core down: an "online" row is the last known word, not a fact.
+        assertEquals("last seen 3m ago", roomQuietText(on, stale = true, lastSeen = now.minusSeconds(180).toString()))
+        assertEquals("never connected", roomQuietText(HomeRoom("x", status = "offline"), true, null))
+        assertEquals("set up, not connected yet", roomQuietText(HomeRoom("x", status = "waiting"), false, null))
+        // A kept read: the time it was read, never an age.
+        assertEquals("as of 2:14pm", roomQuietText(on, true, now.minusSeconds(86_400).toString(), heldAsOf = "2:14pm"))
+    }
+
+    @Test fun aKeptReadIsDatedByItsClockOrItsDay() {
+        val read = Instant.parse("2026-12-02T20:14:00Z").toEpochMilli() // 2:14pm in Chicago
+        assertEquals("2:14pm", heldAsOfText(read, read + 3_600_000L, zone))
+        assertEquals("wed 2 dec, 2:14pm", heldAsOfText(read, read + 2 * 86_400_000L, zone))
     }
 
     // ─── stop all ────────────────────────────────────────────────────────

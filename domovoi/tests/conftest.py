@@ -203,6 +203,12 @@ TABLES_TO_TRUNCATE = [
     "friend_houses_direct_attempts",
     "friend_houses_direct_usage",
     "timers",
+    # The fires ledger (V018). A fire one test left in a room made the next
+    # test's "cancel the timer" there an acknowledgement ("Okay.", nothing
+    # deleted: test_cancel_removes_row in CI, 2026-12-04).
+    "timer_fire_deliveries",
+    "timer_fires",
+    "timer_own_only_rooms",
     # The owner's "say it like" changes (V027); the defaults are a data file.
     "pronunciations",
     "pronunciations_changed",
@@ -672,6 +678,18 @@ async def _empty_what_was_written(conn) -> None:
         ), {"seqs": all_seqs})).scalars().all()
         for q in used:
             await conn.execute(text(f"ALTER SEQUENCE {q} RESTART"))
+
+
+@pytest.fixture(autouse=True)
+def _no_podcast_feed_precheck(monkeypatch):
+    """A podcast subscribe reads the feed first (POD-07), which here would
+    reach for the internet; the tests that pin it turn it back on with the
+    fetch stubbed (test_web_board_fixes.py)."""
+    try:
+        from web.backend.api import podcasts
+    except Exception:  # noqa: BLE001 — no web backend in this run
+        return
+    monkeypatch.setattr(podcasts, "FEED_PRECHECK", False)
 
 
 @pytest_asyncio.fixture

@@ -4592,8 +4592,9 @@ do_env() {
 # "Answers at once"). Each extra slot costs one more context window of
 # working memory (KV cache) for every loaded model: about 144 KiB a token
 # for the routing model (qwen3) and a bit less for the Q&A model, so one
-# slot for both is (Q&A window + routing window) x 144 KiB: 1152 MiB at
-# Ollama's default 4096 each, 1728 MiB with an 8192 routing window.
+# slot for both is (Q&A window + routing window) x 144 KiB: 2304 MiB at
+# Domovoi's default 8192 each (ollama_num_ctx / ollama_tool_num_ctx, sent
+# on every call since 1.5.1), 1152 MiB with both set to 4096.
 #   below the standard tier (MemTotal under tier_standard_min_mem_mib): 1
 #   the standard tier: 2;  MemTotal of 44 GiB or more (a 48 GB box): 3
 #   NVIDIA GPUs whose memory, less a reserve per card, holds the tier's
@@ -4617,7 +4618,8 @@ do_env() {
 # re-provision never flips the core's choice back (and restarts Ollama).
 OLLAMA_PARALLEL_3_MIN_MEM_MIB=45056
 OLLAMA_KV_KIB_PER_TOKEN=144
-OLLAMA_DEFAULT_CTX=4096
+# The window Domovoi sends when .env sets none (domovoi/config.py).
+OLLAMA_DEFAULT_CTX=8192
 # The standard tier's three models (router, Q&A, pictures), as loaded.
 OLLAMA_GPU_WEIGHTS_MIB=9400
 # Kept back on every card, whatever else it runs.

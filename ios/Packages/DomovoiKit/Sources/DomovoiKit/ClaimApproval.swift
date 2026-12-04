@@ -695,6 +695,10 @@ public final class ClaimModel {
     /// The house ``roster`` was read from.
     private var peopleServer: String?
     public private(set) var cardOffer: ClaimOffer?
+
+    /// An action refused for want of an admin, done again once this phone
+    /// signs in as admin at the same house (1.5.1, ``signInThenRetry(_:)``).
+    @ObservationIgnored private var adminRetry: AdminRetry?
     public private(set) var cardDuplicate: ClaimDuplicate?
     public private(set) var cardMessage: String?
     public private(set) var cardBusy = false
@@ -1477,9 +1481,36 @@ public final class ClaimModel {
     /// Admin on this phone started or ended: the cards and the count are
     /// read again (the admin's list, or the line).
     func adminChanged() async {
+        // A refused action waiting on this sign-in goes first, once, and
+        // only at the house it was refused at.
+        if adminLive, let pending = adminRetry {
+            adminRetry = nil
+            if pending.due(server: server, nowMs: nowMs) { await pending.run() }
+        }
         await refreshApprovals()
         await refreshWaiting()
     }
+
+    /// "Sign in as admin" for an action the house refused for want of an
+    /// admin (1.5.1, core-0204), then the action again, like the dashboard's
+    /// prompt. Signed in already: at once. Today's grant kept: Face ID, then
+    /// at once. Otherwise Settings → Admin on this phone for the password,
+    /// and `retry` runs once that sign-in lands at this same house (within
+    /// ten minutes). Nothing on a phone that can't sign in as admin.
+    public func signInThenRetry(_ retry: @escaping @MainActor () async -> Void) async {
+        guard let shell, offersAdminSignIn else { return }
+        if !adminLive, case .kept = shell.admin.state { _ = await shell.admin.resume() }
+        if adminLive {
+            adminRetry = nil
+            await retry()
+            return
+        }
+        adminRetry = AdminRetry(server: server, askedAtMs: nowMs, run: retry)
+        shell.openSettingsTab("admin-on-phone")
+    }
+
+    /// Whether an action waits on the admin sign-in (for a test).
+    var adminRetryPending: Bool { adminRetry != nil }
 
     // MARK: - the device key that needs a yes
 
@@ -1595,7 +1626,25 @@ public final class ClaimModel {
         } else if let offer = out.offer(for: person) {
             cardOffer = offer
         } else {
-            cardMessage = out.message
+            // 1.5.1: a refusal an admin could get past offers the admin
+            // sign-in in place (the offer, with no ask), and the key's own
+            // troubles are said in their own words.
+            switch refusalHelp(out) {
+            case .signInAsAdmin?:
+                cardOffer = ClaimOffer(personID: person.id, personName: person.name, detail: out.message,
+                                       approvalAvailable: false)
+            case .keyUnreadable?: cardMessage = ClaimHelpStrings.keyUnreadable
+            case .keyLost?: cardMessage = ClaimHelpStrings.keyLost
+            case .updateApp?:
+                // The words, and the admin sign-in where this phone has it.
+                if offersAdminSignIn {
+                    cardOffer = ClaimOffer(personID: person.id, personName: person.name,
+                                           detail: ClaimHelpStrings.updateApp, approvalAvailable: false)
+                } else {
+                    cardMessage = ClaimHelpStrings.updateApp
+                }
+            case nil: cardMessage = out.message
+            }
         }
     }
 
@@ -1641,24 +1690,62 @@ public final class ClaimModel {
     /// "Sign in as admin": with admin live (or kept today, after Face ID) the
     /// claim goes as the admin, the house's bypass; otherwise Settings → Admin
     /// on this phone opens to sign in. Answers what to say, or nil.
+    ///
+    /// 1.5.1: signed out, the claim is done again once the sign-in in
+    /// Settings lands (``signInThenRetry(_:)``); its answer is then said as a
+    /// toast, and this answers nil.
     public func claimAsAdmin(_ offer: ClaimOffer) async -> ClaimOutcome? {
-        guard let shell else { return nil }
-        let signed: (headers: [String: String], server: String)
-        do {
-            // The block's server too: the session's house, proved by act().
-            signed = try await shell.container.admin.act { headers, server in (headers, server) }
-        } catch {
-            shell.openSettingsTab("admin-on-phone")
-            return nil
+        let box = LandedBox()
+        await claimAsAdmin(personID: offer.personID) { [weak self] out in
+            // After the sign-in, nobody is waiting for the answer: a refusal
+            // is said as a toast (a yes already was).
+            if box.returned {
+                if !out.ok { self?.shell?.showToast(out.message) }
+            } else {
+                box.out = out
+            }
         }
-        // The admin's Bearer goes only to the house it belongs to: claimHere
-        // refuses when the active house moved meanwhile (R7F-IOS-ID-2).
-        let out = await claimHere(shell, personID: offer.personID, admin: signed.headers, onlyAt: signed.server)
-        if out.ok {
-            cardOffer = nil
-            shell.showToast(out.message)
+        box.returned = true
+        return box.out
+    }
+
+    /// The answer of a claim that may land now or after a sign-in.
+    @MainActor private final class LandedBox {
+        var out: ClaimOutcome?
+        var returned = false
+    }
+
+    /// The claim (`personID`, or nil for nobody) as the admin
+    /// (``signInThenRetry(_:)``): `landed` gets the house's answer, at once
+    /// or after the sign-in. A yes is said as a toast here; a refusal is the
+    /// caller's to show.
+    public func claimAsAdmin(
+        personID: Int?, phoneChats: PhoneChatsChoice = .keep,
+        landed: @escaping @MainActor (ClaimOutcome) -> Void
+    ) async {
+        guard shell != nil else { return }
+        await signInThenRetry { [weak self] in
+            guard let self, let shell = self.shell else { return }
+            let signed: (headers: [String: String], server: String)
+            do {
+                // The block's server too: the session's house, proved by act().
+                signed = try await shell.container.admin.act { headers, server in (headers, server) }
+            } catch {
+                landed(ClaimOutcome(ok: false, message: ClaimHelpStrings.adminNotSignedIn))
+                return
+            }
+            // The admin's Bearer goes only to the house it belongs to:
+            // claimHere refuses when the active house moved meanwhile
+            // (R7F-IOS-ID-2).
+            let out = await claimHere(
+                shell, personID: personID, phoneChats: phoneChats, admin: signed.headers, onlyAt: signed.server
+            )
+            if out.ok {
+                self.cardOffer = nil
+                shell.showToast(out.message)
+            }
+            landed(out)
         }
-        return out
     }
 
     /// "This is a shared screen": an admin's (`PATCH
@@ -1693,6 +1780,20 @@ public final class ClaimModel {
     }
 
     public func dismissOffer() { cardOffer = nil }
+
+    /// What a refused claim from this phone offers (``claimRefusalHelp``),
+    /// read against this phone's key at the active house now.
+    public func refusalHelp(_ out: ClaimOutcome) -> ClaimRefusalHelp? {
+        guard let shell, !out.ok else { return nil }
+        let at = shell.container.store.serverURL
+        let keys = shell.container.deviceKeys
+        return claimRefusalHelp(
+            refusal: out.refusal, code: out.code, updateApp: out.updateApp,
+            keyHolding: ServerCredentials.isBlank(at) ? .none : keys.keyHolding(at: at),
+            keyLost: !ServerCredentials.isBlank(at) && keys.keyLost(at: at),
+            adminOffered: offersAdminSignIn
+        )
+    }
 
     // MARK: - People → the person → Devices
 

@@ -56,6 +56,9 @@ import com.domovoi.app.ui.screens.home.AttentionView
 import com.domovoi.app.ui.screens.home.HealthCheck
 import com.domovoi.app.ui.screens.home.HealthPart
 import com.domovoi.app.ui.screens.home.HomeApi
+import com.domovoi.app.ui.screens.home.HomeRoom
+import com.domovoi.app.ui.screens.home.homeLastSeenIso
+import com.domovoi.app.ui.screens.satellites.RoomsSeenOnline
 import com.domovoi.app.ui.screens.home.HomeTarget
 import com.domovoi.app.ui.screens.home.attentionRows
 import com.domovoi.app.ui.screens.home.attentionView
@@ -197,10 +200,13 @@ fun HealthPanel(navigate: (Route) -> Unit) {
     val plugins = rememberApi(eventTypes = setOf("plugins.changed")) { HomeApi.plugins(it.api) }
     val acq = rememberApi(eventTypes = setOf("acquisitions.changed")) { HomeApi.acquisitions(it.api) }
 
-    val checks = healthChecks(health.data, sats.data, plugins.data, acq.data, state)
+    // An offline room's "last seen": the server's last_seen_at, or when
+    // Home last saw it online (satellites/RoomLastSeen.kt).
+    val lastSeen: (HomeRoom) -> String? = { r -> homeLastSeenIso(r, RoomsSeenOnline.at(serverUrl, r.room_id)) }
+    val checks = healthChecks(health.data, sats.data, plugins.data, acq.data, state, lastSeen = lastSeen)
     val problems = checks.filter { it.problem }
     val settingKnown = !cfg.loading
-    val view = attentionView(attentionRows(health.data, sats.data, plugins.data, acq.data, state),
+    val view = attentionView(attentionRows(health.data, sats.data, plugins.data, acq.data, state, lastSeen = lastSeen),
         cfg.data?.home_problems_visibility, shared, settingKnown)
     val open: (HomeTarget) -> Unit = { t ->
         when (t) {
