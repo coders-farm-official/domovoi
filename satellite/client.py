@@ -7925,7 +7925,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
         self._reply_wait_since = None
         # No reply: the next wake waits out the cooldown.
         self._quiet_next_wake = True
-        self._abandoned_mark = getattr(self, "_response_starts", 0)
+        if not dropped:
+            # A late response_end for this turn will be ignored. Not after a
+            # dropped session: nothing of the old session can arrive on the
+            # next, whose reply counters restarted (`_on_session_ended`) —
+            # a mark taken from them would swallow that session's first
+            # bare response_end (a blank capture, a false wake).
+            self._abandoned_mark = getattr(self, "_response_starts", 0)
         self.stop_playback.set()
         self._drain_playback_q()
         self.playback_active.clear()
@@ -10286,7 +10292,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # started (no response_start since the capture opened): the mic
         # thread says sorry as the reply deadline would (TURN-28,
         # `_take_reply_dropped`). Read before the reply counters reset.
-        self._reply_dropped = (
+        # Kept when already set: a failed reconnect runs this again before
+        # the mic thread has read it, and must not clear it.
+        self._reply_dropped = bool(getattr(self, "_reply_dropped", False)) or (
             getattr(self, "_reply_wait_since", None) is not None
             # Still waiting: no response_end (or deadline) has released it.
             and not self.response_done.is_set()

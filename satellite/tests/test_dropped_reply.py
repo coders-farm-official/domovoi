@@ -17,6 +17,7 @@ from satellite.tests.test_reply_deadline import (  # noqa: F401 — fixtures
     turn_sat,
     wait_in_thread,
 )
+from satellite.tests.test_announce_delivery import _end, receive
 from satellite.tests.test_send_queue_lifecycle import client
 
 
@@ -63,4 +64,40 @@ def test_a_new_capture_clears_a_stale_drop(loop):
     sat = turn_sat(loop)
     sat._reply_dropped = True
     sat._begin_utterance("wake_word")
+    assert sat._reply_dropped is False
+
+
+def test_after_a_dropped_session_the_next_sessions_bare_end_is_honoured(loop):
+    """The apology for a dropped session leaves no abandoned mark: the new
+    session's reply counters restarted, so a mark taken from them would
+    swallow its first bare response_end (a blank capture, a false wake) and
+    keep the room on "thinking", mic closed, for the whole deadline."""
+    sat = turn_sat(loop, deadline=60.0)
+    start_turn(sat)
+    th, out = wait_in_thread(sat)
+    time.sleep(0.2)
+    sat._on_session_ended()
+    th.join(5.0)
+    assert out["outcome"] == "done"
+    assert sat._abandoned_mark is None
+    sat.send_q = asyncio.Queue()                  # a new session is accepted
+    start_turn(sat)
+    receive(sat, [_end(interrupted=True)])        # its blank capture's end
+    assert sat.response_done.is_set(), "the mic reopens"
+    t0 = time.monotonic()
+    assert sat._await_response_with_barge(None) == "done"
+    assert time.monotonic() - t0 < 1.0
+    assert sat._played == [], "no second apology"
+
+
+def test_a_failed_reconnect_keeps_the_drop_for_the_mic_thread(loop):
+    """`_on_session_ended` runs again on each failed reconnect, maybe before
+    the mic thread has looked: the drop it found stands."""
+    sat = turn_sat(loop, deadline=60.0)
+    start_turn(sat)
+    sat._on_session_ended()
+    assert sat._reply_dropped is True
+    sat._on_session_ended()                       # a failed reconnect
+    assert sat._reply_dropped is True
+    assert sat._await_response_with_barge(None) == "done"
     assert sat._reply_dropped is False
