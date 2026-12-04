@@ -53,6 +53,25 @@ def test_the_ram_database_is_throwaway_and_never_on_a_house_port() -> None:
         assert "6436" in src and "migrate" in src
         # The same images as the compose file and CI, by digest.
         assert "postgres:16.15-trixie@sha256:" in src and "flyway/flyway:10.22.0@sha256:" in src
+        # Said plainly: its data goes when the container stops.
+        assert "THROWN AWAY when the container stops" in src, name
+        # `replace` swaps a durable one only while nothing is connected,
+        # and names the old volume without removing it (no prune either).
+        assert "replace" in src and "pg_stat_activity" in src and "client backend" in src, name
+        for line in src.splitlines():
+            code = line.strip()
+            if code.startswith("#") or "echo" in code or "Write-Output" in code:
+                continue
+            assert "volume rm" not in code and "prune" not in code, (name, line)
+
+
+def test_the_bash_ram_database_migrates_under_git_bash_too() -> None:
+    """Git Bash rewrote "/flyway/sql" into a Windows path: Flyway saw no
+    migrations and "succeeded" with an empty schema. The script stops path
+    rewriting and checks that migrations were really applied."""
+    src = (REPO / "scripts" / "dev" / "test-db.sh").read_text(encoding="utf-8")
+    assert "MSYS_NO_PATHCONV=1" in src and "pwd -W" in src
+    assert "SELECT count(*) FROM flyway_schema_history WHERE success" in src
 
 
 # ─── scripts/dev/leftovers.py ────────────────────────────────────────────

@@ -308,6 +308,18 @@ on the same machine, your editor) stops answering. So:
   6436; it never takes a house's port). `stop` removes it and its data.
   Durability off is only safe because the data is thrown away: the
   compose file's Postgres stays the one for running a dev house.
+  **Its data is thrown away whenever the container stops**: `stop`, a
+  `docker restart`, Docker or the computer restarting. That loses nothing
+  that matters: run `start` again and it comes back empty and is migrated
+  again, and the tests build the rest. Databases you made in it yourself
+  (one per worktree, say) are gone too; make them again. If you already
+  run a test Postgres on a Docker volume, `replace` swaps it for this one
+  under the same name (`DOMOVOI_TEST_DB_NAME`, `DOMOVOI_TEST_DB_PORT`):
+  it refuses while anything is connected, and prints the
+  `docker volume rm` for the old anonymous volume for you to run. Holding
+  many databases? Raise `DOMOVOI_TEST_DB_RAMDISK` (one migrated database
+  is about 20 MB) and keep `DOMOVOI_TEST_DB_MEMORY` a gigabyte or two
+  above it: the RAM disk counts against the memory cap.
 * **`-n 2`.** See "In parallel" above.
 * **Run what your change touches.** `python scripts/dev/affected_tests.py`
   lists the test files that name what you changed (since `origin/main`,

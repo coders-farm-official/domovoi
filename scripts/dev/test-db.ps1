@@ -2,13 +2,19 @@
 # (dev disk load, 2026-12-03: design-notes DEV-DISK-LOAD.md item 2).
 # The Windows twin of scripts/dev/test-db.sh: read that file for why.
 #
-#   .\scripts\dev\test-db.ps1 start   # start it, create + migrate domovoi_test, print the URL
-#   .\scripts\dev\test-db.ps1 url     # print the TEST_DATABASE_URL to use
-#   .\scripts\dev\test-db.ps1 stop    # remove it (its data goes with it)
+# EVERYTHING IN IT IS THROWN AWAY WHEN THE CONTAINER STOPS: `stop`, a
+# `docker restart`, Docker or the computer restarting. Run `start` again
+# and it comes back empty and is migrated again; databases you made in it
+# by hand (a lane per worktree, say) must be made again.
+#
+#   .\scripts\dev\test-db.ps1 start     # start it, create + migrate domovoi_test, print the URL
+#   .\scripts\dev\test-db.ps1 url       # print the TEST_DATABASE_URL to use
+#   .\scripts\dev\test-db.ps1 stop      # remove it (its data goes with it)
+#   .\scripts\dev\test-db.ps1 replace   # swap a durable test Postgres of this name for this one
 #
 # Then:  $env:TEST_DATABASE_URL = '...' ; pytest -n 2 ...
 # Settings: the same DOMOVOI_TEST_DB_* environment variables as test-db.sh.
-param([ValidateSet('start', 'url', 'stop')][string]$Command = 'start')
+param([ValidateSet('start', 'url', 'stop', 'replace')][string]$Command = 'start')
 # Continue, not Stop: Windows PowerShell 5.1 turns a native command's stderr
 # (docker's "no such object") into an error even when redirected. Exit codes
 # are checked instead, and a real failure throws.
@@ -43,18 +49,12 @@ function Test-Ready {
     return ($LASTEXITCODE -eq 0)
 }
 
-switch ($Command) {
-    'url' { Write-Output $url }
-    'stop' {
-        & docker rm -f $name *> $null
-        if ($LASTEXITCODE -eq 0) { Write-Output "test-db: $name removed" } else { Write-Output "test-db: no $name" }
-    }
-    'start' {
+function Start-TestDb {
         if (Test-Running) {
             Write-Output "test-db: $name is already running"
         } else {
             & docker rm $name *> $null   # a stopped one of ours (only this name)
-            & docker run -d --name $name --label org.domovoi.dev=test-db --memory $memory `
+            & docker run -d --name $name --label org.domovoi.dev=test-db --memory $memory --shm-size 256m `
                 --tmpfs "/var/lib/postgresql/data:rw,size=$ramdisk" `
                 -p "127.0.0.1:${port}:5432" `
                 -e POSTGRES_USER=domovoi -e POSTGRES_PASSWORD=domovoi -e POSTGRES_DB=domovoi_test `
@@ -71,7 +71,47 @@ switch ($Command) {
             -url=jdbc:postgresql://127.0.0.1:5432/domovoi_test -user=domovoi -password=domovoi `
             -connectRetries=20 -q migrate
         if ($LASTEXITCODE -ne 0) { throw "test-db: the migration failed" }
-        Write-Output "test-db: ready (data in RAM; it goes when the container stops)"
+        Write-Output "test-db: ready. Its data is in RAM and is THROWN AWAY when the container stops or restarts;"
+        Write-Output "test-db: run '.\scripts\dev\test-db.ps1 start' again then (it comes back empty and is migrated again)."
         Write-Output "`$env:TEST_DATABASE_URL = '$url'"
+}
+
+# A durable test Postgres of this name (one on a Docker volume) swapped for
+# this one: only while nothing is connected to it. Its anonymous volume is
+# named, never removed here.
+function Switch-TestDb {
+    $vols = @()
+    & docker inspect $name *> $null
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-Running) {
+            $sql = "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"
+            $busy = (& docker exec $name psql -U domovoi -d postgres -Atc $sql 2>$null)
+            if ($LASTEXITCODE -ne 0 -or "$busy".Trim() -ne '0') {
+                throw "test-db: connection(s) to ${name}: a test run may be using it. Nothing changed; try again when it's done."
+            }
+        }
+        $vols = @((& docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' $name) -split '\s+' |
+            Where-Object { $_ })
+        & docker rm -f $name *> $null
+        if ($LASTEXITCODE -ne 0) { throw "test-db: couldn't remove the old $name" }
+        Write-Output "test-db: removed the old $name"
     }
+    Start-TestDb
+    foreach ($v in $vols) {
+        if ($v -match '^[0-9a-f]{64}$') {
+            Write-Output "test-db: the old data is in anonymous volume $v; remove it with: docker volume rm $v"
+        } else {
+            Write-Output "test-db: the old $name used the named volume $v; it was left as it is"
+        }
+    }
+}
+
+switch ($Command) {
+    'url' { Write-Output $url }
+    'stop' {
+        & docker rm -f $name *> $null
+        if ($LASTEXITCODE -eq 0) { Write-Output "test-db: $name removed" } else { Write-Output "test-db: no $name" }
+    }
+    'start' { Start-TestDb }
+    'replace' { Switch-TestDb }
 }
