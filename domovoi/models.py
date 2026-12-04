@@ -433,3 +433,8 @@ class HandlerInfo(BaseModel):
     # (handlers/base.py example_phrases_of) — what the web manual page,
     # Home's hint and "what can you do" render from (design §12).
     example_phrases: list[str] = Field(default_factory=list)
+    # Whether chat mode offers it as a tool (Handler.chat_exposed). A
+    # plugin's is its manifest's [[handlers]] chat_exposed, which the
+    # loader cross-checks against its code (contracts.py): LC-13, F-P014
+    # read the tool schema with no way to tell.
+    chat_exposed: bool = False

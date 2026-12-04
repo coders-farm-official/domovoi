@@ -1112,6 +1112,10 @@ def _collect_marked_endpoints(
     try:
         marked = collect_marked_endpoints(stage_dir / manifest.package_name)
     except OpenEndpointScanError as e:
+        if getattr(e, "timed_out", False):
+            # The house was busy, not the plugin wrong: say so, and that
+            # trying again shortly is the fix.
+            raise InstallError("open_endpoint_scan_busy", str(e))
         raise InstallError("open_endpoint_scan_failed", str(e))
     if marked["conflicts"]:
         where = "; ".join(
