@@ -532,8 +532,11 @@ class StatePollLoop:
                 # Photo and video results on a room's screen (1.5.0,
                 # domovoi/room_media.py): a digest, {room: results id},
                 # never a caption. The kiosk page reads its room's results
-                # from GET /api/satellites/{room}/media on it.
-                ("satellites.media", room_media_digest(snapshot)),
+                # from GET /api/satellites/{room}/media on it. Its own topic:
+                # it shared "satellites.media" with the SD-card build jobs
+                # (a list), so every poll compared [] with {} and pushed a
+                # change every ~3 s on an idle house (satellite board).
+                ("satellites.room_media", room_media_digest(snapshot)),
                 # Support sessions open now (1.5.0, domovoi/support_sessions.py):
                 # ids, the satellite and when it ends. Every page's banner
                 # rides `support_sessions.changed`.
