@@ -2055,6 +2055,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # capture notes this count to tell its own reply from the last one
         # (`_reply_may_be_playing`).
         self._response_starts = 0
+        # How many times a barge-in has cut a reply here: a `pi_action`
+        # waiting for its reply to drain is dropped when the count moved
+        # (`_deferred_pi_action`, TURN-18).
+        self._barge_count = 0
         # The count above when the current capture began (`_begin_utterance`)
         # and whether that capture's utterance_end is still to go
         # (`_turn_capturing`). A `response_end` that arrives while it is,
@@ -6402,10 +6406,23 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # caller will set "listening" again on the next attempt.
             self._settle_ring()
 
-    def _deferred_pi_action(self, action: str, arg: str | None = None) -> None:
+    def _note_barge(self) -> None:
+        """A barge-in is cutting the reply playing here."""
+        self._barge_count = getattr(self, "_barge_count", 0) + 1
+
+    def _deferred_pi_action(
+        self, action: str, arg: str | None = None, barges_at: int | None = None,
+    ) -> None:
         """Wait for TTS playback to drain, then run the requested
         Pi-local action. Called from the receiver loop's response_end
         handler in a daemon thread so the asyncio loop isn't blocked.
+
+        ``barges_at``: the barge-in count when the reply's response_end
+        arrived. A short reply's response_end (and its action) comes
+        before its first word plays; a barge-in over it after that drains
+        the speaker just the same, so the action is dropped when the
+        count has moved by then — the person never heard "OK, reconnecting
+        now" (TURN-18).
         """
         if not self._playback_idle.wait(timeout=10.0):
             log.warning(
@@ -6413,6 +6430,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 "running action anyway",
                 action,
             )
+        if barges_at is not None and getattr(self, "_barge_count", 0) != barges_at:
+            log.info("pi_action=%s: the reply was talked over; not running it", action)
+            return
         if action == "reassociate_wifi":
             log.info("pi_action: voice-triggered wifi reassociate")
             self._reassociate_wifi()
@@ -7924,6 +7944,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 if voiced >= required:
                     log.info("barge-in detected")
                     self._emit_text({"type": "barge_in"})
+                    self._note_barge()
                     self.stop_playback.set()
                     self._drain_playback_q()
                     # A music_start that came with the reply is waiting for
@@ -8027,6 +8048,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                         # frame; the core stops the answer on every speaker.
                         return self._claim_barge(hit, pred, list(levels))
                     self._emit_text({"type": "barge_in"})
+                    self._note_barge()
                     self.stop_playback.set()
                     self._drain_playback_q()
                     # Cancels a music_start waiting for the speaker (see the
@@ -8049,6 +8071,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         except (TypeError, ValueError):
             score = None
         claim, decision = self._claim_wake(word, score, levels, barge_in=True)
+        self._note_barge()
         self.stop_playback.set()
         self._drain_playback_q()
         self._stop_music()
@@ -9389,7 +9412,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 pi_action_arg = payload.get("pi_action_arg")
                 threading.Thread(
                     target=self._deferred_pi_action,
-                    args=(str(pi_action), pi_action_arg),
+                    args=(str(pi_action), pi_action_arg, getattr(self, "_barge_count", 0)),
                     daemon=True,
                     name=f"pi-action-{pi_action}",
                 ).start()
