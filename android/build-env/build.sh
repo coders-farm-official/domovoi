@@ -70,8 +70,16 @@ image="domovoi-android-build-env:${tree:0:12}"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   echo "build.sh: building the image $image (once per android/build-env)…" >&2
   # No line-ending conversion: the image's scripts run in Linux.
-  git -c core.autocrlf=false archive --format=tar "$sha:android/build-env" | docker build -q -t "$image" - >/dev/null \
-    || die "building the image failed"
+  # Quiet when it works; when it fails, the build's own log (a failed apt
+  # step at a flaky snapshot shows its errors, not just "failed").
+  build_log=$(mktemp)
+  if ! git -c core.autocrlf=false archive --format=tar "$sha:android/build-env" \
+      | docker build --progress=plain -t "$image" - >"$build_log" 2>&1; then
+    cat "$build_log" >&2
+    rm -f "$build_log"
+    die "building the image failed (its log is above)"
+  fi
+  rm -f "$build_log"
 fi
 if [ "$image_only" = 1 ]; then echo "$image"; exit 0; fi
 
