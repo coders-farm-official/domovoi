@@ -18,12 +18,23 @@ public struct ClaimOutcome: Equatable, Sendable {
     /// `claimed_elsewhere`'s `approval.available` (claim approval, 1.5.0):
     /// one of the person's own devices can say yes to this phone.
     public let approvalAvailable: Bool
+    /// The refusal's `code`, as the house sent it (nil from an older house,
+    /// or for a refusal that has none).
+    public let code: String?
+    /// `device_key_missing`'s `update_app` (1.5.1): the house says an app
+    /// too old to send its key is the likely cause.
+    public let updateApp: Bool
 
-    public init(ok: Bool, message: String, refusal: ClaimRefusal? = nil, approvalAvailable: Bool = false) {
+    public init(
+        ok: Bool, message: String, refusal: ClaimRefusal? = nil, approvalAvailable: Bool = false,
+        code: String? = nil, updateApp: Bool = false
+    ) {
         self.ok = ok
         self.message = message
         self.refusal = refusal
         self.approvalAvailable = approvalAvailable
+        self.code = code
+        self.updateApp = updateApp
     }
 }
 
@@ -102,11 +113,14 @@ public func claimHere(
         // Refused: whose the phone is did not move, and nothing is cleared.
         if blocking { await shell.finishOwnerChange(changed: false) }
         let detail = claimDetail(error)
+        let code = claimCode(error)
         return ClaimOutcome(
             ok: false,
             message: detail ?? failureText("claim", error),
-            refusal: error.failure.map { claimRefusal(status: $0.status, detail: detail, code: claimCode(error)) },
-            approvalAvailable: claimApprovalAvailable(error)
+            refusal: error.failure.map { claimRefusal(status: $0.status, detail: detail, code: code) },
+            approvalAvailable: claimApprovalAvailable(error),
+            code: code,
+            updateApp: claimUpdateApp(error)
         )
     }
 }
@@ -135,6 +149,11 @@ public final class PeopleThisPhoneModel {
     /// The last refused claim: the server's sentence, and what it offers.
     public private(set) var refused: ClaimOutcome?
 
+    /// The press that was refused: a claim ("this is me", "it's theirs
+    /// instead") or "not me", and the chats answer given at its warning,
+    /// for doing it again (as the admin, or "Try again").
+    private var refusedPress: (claim: Bool, phoneChats: PhoneChatsChoice)?
+
     /// What a press of "clear" came to; nil while nothing is asked.
     public private(set) var ask: ClearAsk?
 
@@ -144,6 +163,9 @@ public final class PeopleThisPhoneModel {
         public let check: ClearCheck
         public let server: String
         public let personID: Int
+        /// The clear goes as the admin signed in on this phone (1.5.1): the
+        /// not-here answer's "Sign in as admin", then this confirm.
+        public var asAdmin: Bool = false
     }
 
     /// A refused DELETE: the server's sentence.
@@ -273,6 +295,7 @@ public final class PeopleThisPhoneModel {
         guard !busy else { return }
         busy = true
         refused = nil
+        refusedPress = (claim, phoneChats)
         let mine = generation
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -314,6 +337,67 @@ public final class PeopleThisPhoneModel {
     /// "Sign in as admin" where this phone has it.
     public func offer(for person: Person) -> ClaimOffer? {
         refused?.offer(for: person)
+    }
+
+    /// What the refusal under the block offers in place of the house's bare
+    /// sentence (1.5.1, core-0204/0205, ``claimRefusalHelp``): "Sign in as
+    /// admin" for one an admin can get past, or the key's own trouble in its
+    /// own words. Nil for the offer above and for the rest.
+    public var refusalHelp: ClaimRefusalHelp? {
+        guard let refused, refused.refusal != .takenByAnother else { return nil }
+        return shell.claims.refusalHelp(refused)
+    }
+
+    /// "Sign in as admin" under a refusal: the same press again, as the
+    /// admin, once signed in (Face ID for today's grant, else Settings →
+    /// Admin on this phone, then it goes). Its answer replaces the refusal,
+    /// or is a toast on another person's page.
+    public func retryAsAdmin(_ person: Person, onPeopleChanged: @escaping @MainActor () -> Void = {}) {
+        guard !busy, let press = refusedPress else { return }
+        busy = true
+        let mine = generation
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.shell.claims.claimAsAdmin(
+                personID: press.claim ? person.id : nil, phoneChats: press.phoneChats
+            ) { [weak self] out in
+                guard let self else { return }
+                if out.ok || out.refusal == .gone || out.refusal == .takenByAnother { onPeopleChanged() }
+                if out.ok {
+                    if self.generation == mine { self.refused = nil }
+                    return
+                }
+                if self.generation == mine { self.refused = out } else { self.shell.showToast(out.message) }
+            }
+            self.busy = false
+        }
+    }
+
+    /// "Try again" after the Keychain didn't answer: the same press again.
+    public func tryAgain(_ person: Person, onPeopleChanged: @escaping @MainActor () -> Void = {}) {
+        guard let last = refusedPress else { return }
+        press(person, claim: last.claim, phoneChats: last.phoneChats, onPeopleChanged: onPeopleChanged)
+    }
+
+    /// Whether the lost-key route can be offered here: the house said this
+    /// phone's key needs a yes (``ClaimModel/keyRequestOffered``).
+    public var lostKeyAskOffered: Bool { shell.claims.keyRequestOffered }
+
+    /// "Ask an admin" for a lost key: the device-key ask (to an admin, or
+    /// the person's devices), its line Settings' and the notices'.
+    public func askAnAdmin() {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let out = await self.shell.claims.askForKey()
+            self.busy = false
+            switch out {
+            case .asked: self.refused = nil
+            case .refused(let said): self.shell.showToast(said)
+            case .personExists(let dup): self.shell.showToast(dup.detail)
+            }
+        }
     }
 
     /// Claim approval's state (the ask outlives this page).
@@ -362,11 +446,30 @@ public final class PeopleThisPhoneModel {
         ask = ClearAsk(
             check: clearCheck(
                 personID: person.id, name: person.name, owner: owner, shared: shared,
-                keyHeld: keyHeld, nowMs: nowMs
+                keyHeld: keyHeld, nowMs: nowMs, adminOffered: shell.claims.offersAdminSignIn
             ),
             server: server,
             personID: person.id
         )
+    }
+
+    /// Whether admin is signed in here now: the not-here answer's offer
+    /// then reads "Clear as admin" rather than "Sign in as admin".
+    public var adminLive: Bool { shell.claims.adminLive }
+
+    /// The not-here answer's "Sign in as admin" (1.5.1): once signed in, the
+    /// clear is asked again as the admin, with the usual "can't be undone"
+    /// confirm; nothing is deleted before that yes.
+    public func signInToClear(_ person: Person) {
+        guard let asked = ask, asked.personID == person.id else { return }
+        ask = nil
+        Task { @MainActor [weak self] in
+            await self?.shell.claims.signInThenRetry { [weak self] in
+                guard let self, self.personID == person.id else { return }
+                self.clearRefused = nil
+                self.ask = ClearAsk(check: .allowed, server: asked.server, personID: person.id, asAdmin: true)
+            }
+        }
     }
 
     public func dismissAsk() { ask = nil }
@@ -391,17 +494,34 @@ public final class PeopleThisPhoneModel {
         let at = asked.server
         let client = shell.container.client
         let book = shell.owners
+        let admin = shell.container.admin
         Task { @MainActor [weak self] in
             var said: String?
             var refusedText: String?
-            do throws(DomovoiError) {
-                let n = try await clearListeningHistory(
-                    client: client, book: book, server: at, deviceID: deviceID, personID: person.id
-                )
-                said = ListeningStrings.cleared(person.name, n)
-            } catch {
-                // A 403 says why in its own words.
-                refusedText = claimDetail(error) ?? failureText("clear", error)
+            if asked.asAdmin {
+                // As the admin signed in here: its Bearer, to its own house.
+                do {
+                    let n = try await admin.act { headers, server in
+                        try await clearListeningHistoryAsAdmin(
+                            client: client, server: server, personID: person.id, headers: headers
+                        )
+                    }
+                    said = ListeningStrings.cleared(person.name, n)
+                } catch let error as DomovoiError {
+                    refusedText = claimDetail(error) ?? failureText("clear", error)
+                } catch {
+                    refusedText = ClaimHelpStrings.adminNotSignedIn
+                }
+            } else {
+                do throws(DomovoiError) {
+                    let n = try await clearListeningHistory(
+                        client: client, book: book, server: at, deviceID: deviceID, personID: person.id
+                    )
+                    said = ListeningStrings.cleared(person.name, n)
+                } catch {
+                    // A 403 says why in its own words.
+                    refusedText = claimDetail(error) ?? failureText("clear", error)
+                }
             }
             guard let self else { return }
             self.clearing = false

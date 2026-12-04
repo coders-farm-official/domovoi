@@ -63,7 +63,8 @@ struct HomeRoomsView: View {
     /// texts.
     let dbDown: Bool
 
-    /// `coreDown` — what the server said last, not what is true now.
+    /// ``HomeModel/roomsLastKnown`` — the core is down or the read is held:
+    /// what the server said last, not what is true now.
     let stale: Bool
 
     /// Seconds since the rooms read landed
@@ -431,7 +432,7 @@ struct HomeRoomsView: View {
     /// The song, or one of the four words.
     @ViewBuilder
     private func secondLine(_ room: HomeRoom) -> some View {
-        switch roomSecondLine(room) {
+        switch roomSecondLine(room, stale: stale) {
         case .song(let song):
             songLines(room, song: song)
         case .lastSeen(let iso):
@@ -445,7 +446,7 @@ struct HomeRoomsView: View {
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
         case .quiet, .notConnectedYet, .neverConnected:
-            if let text = roomSecondLine(room).text {
+            if let text = roomSecondLine(room, stale: stale).text {
                 Text(text)
                     .font(.footnote)
                     .foregroundStyle(Color.fgMuted)

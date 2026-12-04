@@ -48,6 +48,17 @@ object ClaimCodes {
     const val NOT_NEEDED = "claim_not_needed"
     const val PERSON_EXISTS = "person_exists"
     const val SHARED_SCREEN = "shared_screen"
+
+    /** A keyed device named itself without the device key its row holds
+     *  (1.5.1, devices.py `_own_key_missing`): `{detail, code, update_app}`,
+     *  `update_app` true for a phone (an app too old to send it), false for
+     *  a browser (its key cookie gone). */
+    const val DEVICE_KEY_MISSING = "device_key_missing"
+
+    /** Proposed for the house (core-0205), not sent by any server yet: a
+     *  refusal because the app is too old to prove it holds its device key.
+     *  The app then says "Update the Domovoi app to do this". */
+    const val APP_UPDATE_REQUIRED = "app_update_required"
 }
 
 /** The refusal's detail phrase older servers (and older apps) know it by:

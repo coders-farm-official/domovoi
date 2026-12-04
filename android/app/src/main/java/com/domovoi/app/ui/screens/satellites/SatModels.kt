@@ -120,7 +120,11 @@ data class SatMpdPorts(
 data class Satellite(
     val room_id: String = "",
     val status: String? = null,
+    // When the MPD row was last (re)allocated, NOT when the room was last
+    // heard: only a fallback for an older server ([satLastSeenIso]).
     val last_connected_at: String? = null,
+    // When the room was last heard from (health samples, the paired hello).
+    val last_seen_at: String? = null,
     val now_playing: SatNowPlaying? = null,
     val wifi: SatWifi? = null,
     val mpd_ports: SatMpdPorts? = null,

@@ -145,3 +145,39 @@ internal fun AboutAppUpdate(line: String, link: String?, onOpen: (String) -> Uni
 internal fun openInBrowser(context: Context, url: String): Boolean = runCatching {
     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }.isSuccess
+
+/**
+ * Where "Update the Domovoi app" leads (core-0205), the way the update
+ * notices do: Google Play for a Play install (the store page), the house's
+ * own app page when it holds a newer APK for this phone, and otherwise
+ * Settings → About & updates, in words. Null: no link to give.
+ */
+fun updateLinkFor(state: UpdateState, packageName: String): String? = when (state) {
+    is UpdateState.StoreManaged -> if (state.store == "Google Play") "https://play.google.com/store/apps/details?id=$packageName" else null
+    is UpdateState.Available -> state.link
+    else -> null
+}
+
+/** The words under "Update the Domovoi app to do this" when there is no
+ *  link to give. */
+fun updateHintFor(state: UpdateState): String = when (state) {
+    is UpdateState.StoreManaged -> "Update it from ${state.store}."
+    else -> "Settings → About & updates says where this phone's updates come from."
+}
+
+/** "Get the update" (the store or the house's app page), or where to look. */
+@Composable
+fun UpdateTheAppLink() {
+    val context = LocalContext.current
+    val toast = LocalToast.current
+    val install = remember { InstallFacts.read(context) }
+    val asks = !AppUpdate.isStoreManaged(install.installer) && !install.debuggable
+    val offer = rememberApi(asks) { a -> if (asks) AppUpdates.offer(a.api, a.prefs.serverUrl.value) else null }
+    val state = AppUpdate.decide(install, offer.data)
+    val link = updateLinkFor(state, context.packageName)
+    if (link != null) {
+        UpdateLink("get the update") { if (!openInBrowser(context, link)) toast("no browser found to open the page") }
+    } else {
+        Text(updateHintFor(state), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+    }
+}
