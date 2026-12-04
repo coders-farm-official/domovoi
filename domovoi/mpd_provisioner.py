@@ -123,6 +123,7 @@ def forget_container_names() -> None:
     that would start one."""
     global _warm_retry_task
     _room_containers.clear()
+    _room_volumes.clear()
     _conf_pending.clear()
     _conf_pending_since.clear()
     _conf_quiet_since.clear()
@@ -137,6 +138,35 @@ def _note_container(room_id: str, container: str | None) -> None:
         _room_containers[str(room_id)] = str(container)
 
 
+# room_id -> the data volume its mpd_rooms row records (V107), when it isn't
+# the one the player's name gives: a room whose player was made again under
+# this house's new Docker identity keeps its old volume (a volume can't be
+# renamed), and with it its queue, playlists and database.
+_room_volumes: dict[str, str] = {}
+
+
+def note_volume(room_id: str, volume: str | None) -> None:
+    if volume:
+        _room_volumes[str(room_id)] = str(volume)
+
+
+async def _load_room_volumes() -> None:
+    """Read every recorded room volume (best effort: a database without the
+    column, or a test's stand-in, leaves the derived names)."""
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            rows = (await s.execute(text(
+                "SELECT room_id, volume_name FROM mpd_rooms WHERE volume_name IS NOT NULL"))).all()
+        for row in rows:
+            room, volume = row[0], row[1]
+            if isinstance(room, str) and isinstance(volume, str):
+                note_volume(room, volume)
+    except Exception as e:  # noqa: BLE001
+        log.debug("mpd: recorded room volumes not read: %s", e)
+
+
 def _volume_name(room_id: str, container: str | None = None) -> str:
     """The room's data volume. A room whose container has the house's
     suffix (made since 1.6.0) has a suffixed volume too; one an older core
@@ -144,6 +174,9 @@ def _volume_name(room_id: str, container: str | None = None) -> str:
     are. ``container`` None: the room's known container (or a new one's)."""
     from domovoi import docker_names
 
+    recorded = _room_volumes.get(str(room_id))
+    if recorded:
+        return recorded
     bare = f"{settings.mpd_volume_prefix}{_safe_segment(room_id)}-data"
     name = container or _container_name(room_id)
     sfx = docker_names.suffix()
@@ -290,7 +323,56 @@ async def _control_port_host_ip(name: str) -> str | None:
 async def _start_container(name: str) -> None:
     rc, _, err = await _run_docker("start", "--", name, timeout=30.0)
     if rc != 0:
+        _note_port_problem(name, err)
         raise RuntimeError(f"docker start {name}: {err.strip()[:200]}")
+    await _check_ports(name)
+
+
+# container -> why its room's ports aren't published, for Health
+# (docker_names.problems()). A player running without its ports is never
+# left so: it is stopped and said.
+_port_problems: dict[str, str] = {}
+
+
+def port_problems() -> list[str]:
+    return list(_port_problems.values())
+
+
+def _note_port_problem(name: str, err: str) -> None:
+    if "port is already allocated" in err or "address already in use" in err.lower():
+        m = re.search(r"Bind for ([0-9.\[\]:]+:\d+)", err)
+        where = m.group(1) if m else "one of its ports"
+        _port_problems[name] = (
+            f"The music player {name} can't start: {where} is already taken (often by an older "
+            "player of the same room still running). Find it with docker ps, and remove the one "
+            "that isn't this house's current player.")
+        log.error("%s", _port_problems[name])
+
+
+async def _check_ports(name: str) -> None:
+    """After a start: every port the player asks for is published. One that
+    runs without them (Docker started it but couldn't bind) is stopped and
+    said on Health, never left silently unreachable."""
+    rc, out, _ = await _run_docker("inspect", "-f", "{{json .NetworkSettings.Ports}}", "--", name,
+                                   timeout=15.0)
+    try:
+        ports = json.loads(out) if rc == 0 else None
+    except ValueError:
+        ports = None
+    if not isinstance(ports, dict):
+        return                                  # can't tell: as before
+    missing = sorted(k for k, v in ports.items() if not v)
+    if not missing:
+        _port_problems.pop(name, None)
+        return
+    await _run_docker("stop", "-t", "10", "--", name, timeout=40.0)
+    _port_problems[name] = (
+        f"The music player {name} started without its ports ({', '.join(missing)} not published: "
+        "another container probably holds them), so it was stopped again. Find the container "
+        "holding the room's ports with docker ps, and remove it if it isn't this house's current "
+        "player.")
+    log.error("%s", _port_problems[name])
+    raise RuntimeError(f"{name} started without its ports ({', '.join(missing)})")
 
 
 async def _pin_startup_volume(control_port: int) -> None:
@@ -535,7 +617,13 @@ async def _create_container(
         timeout=60.0,
     )
     if rc != 0:
+        # Docker may leave the container made but not started (a port that
+        # couldn't be bound): remove it, so nothing starts it later without
+        # its ports.
+        _note_port_problem(name, err)
+        await _run_docker("rm", "-f", "--", name, timeout=30.0)
         raise RuntimeError(f"docker run {name}: {err.strip()[:500]}")
+    await _check_ports(name)
 
 
 async def _ensure_container(
@@ -1154,6 +1242,7 @@ async def warm_known_rooms() -> int:
     from domovoi.db.session import session_scope
 
     rooms_warmed = 0
+    await _load_room_volumes()
     async with session_scope() as session:
         result = await session.execute(
             text(

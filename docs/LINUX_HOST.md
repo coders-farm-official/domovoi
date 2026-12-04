@@ -3155,14 +3155,30 @@ sudo -u domovoi /opt/domovoi/.venv/bin/python -m domovoi.docker_names new-identi
 sudo systemctl start domovoi-core
 ```
 
-It says what it will do (the old and new suffix, each room player's old and
-new name) and asks you to type `yes` (`--yes` skips the question; with no
-terminal it needs `--yes`). It refuses while that house's core answers on
-its port, since a running core would keep the old name and strand its
-players; `--core-is-stopped` skips that check when another program holds
-the port. That house gets a Docker identity of its own; its rooms' music
-players are made anew under its new name at its next start, and the other
-house's containers are left alone.
+It says what it will do (the old and new suffix, and for each room what
+happens to its player) and asks you to type `yes` (`--yes` skips the
+question; with no terminal, or no answer to read, it refuses with exit code
+2). It refuses while that house's core answers on its port, since a running
+core would keep the old name and strand its players; `--core-is-stopped`
+skips that check when another program holds the port. That house gets a
+Docker identity of its own. For each room:
+
+- a player stamped for THIS house's data folder is this house's: it is
+  stopped and removed right away (freeing the room's ports), and the room
+  keeps its volume (queue, playlists, database), recorded for the room; at
+  the next start a new player is made under the new name on that volume.
+  (Not a `docker rename`: a container's labels can't change, and one
+  labelled with the old suffix would read as another house's.)
+- a player stamped for another folder belongs to the other copy: left
+  alone; this house's new player gets a new, empty volume.
+- one Domovoi can't place (no stamp) is left alone, and Health says which
+  container it is and how to remove it if it is this house's. The next
+  start looks again, and does the same for a player the command couldn't
+  look at (Docker not answering).
+
+A room player that can't take its ports (another container holds them) is
+never left running without them: it is removed or stopped again, and
+Health says which port is taken.
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &
