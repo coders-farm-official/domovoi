@@ -1,0 +1,269 @@
+import DomovoiKit
+import SwiftUI
+import UIKit
+
+/// Decoded thumbnails, so a redraw doesn't decode a tile's bytes again.
+/// Bounded explicitly, as ``PhotoThumbStore`` is: at most ``countLimit``
+/// pictures and ``costLimit`` bytes of decoded pixels, and the system may
+/// drop them sooner under memory pressure (`NSCache`).
+@MainActor
+enum PhotoImageCache {
+    static let countLimit = 300
+    static let costLimit = 64 * 1024 * 1024
+
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = countLimit
+        c.totalCostLimit = costLimit
+        return c
+    }()
+
+    /// The picture for `path`'s `data`, decoded once.
+    static func image(_ path: String, _ data: Data) -> UIImage? {
+        let key = "\(path)#\(data.count)" as NSString
+        if let held = cache.object(forKey: key) { return held }
+        guard let made = UIImage(data: data) else { return nil }
+        let cost = Int(made.size.width * made.scale * made.size.height * made.scale * 4)
+        cache.setObject(made, forKey: key, cost: cost)
+        return made
+    }
+}
+
+/// One thumbnail (a photo's at `size`, a video's poster), asked for when it
+/// is laid out (a lazy grid lays out only what is near the screen). A
+/// thumbnail the house hasn't made yet shows a quiet placeholder until the
+/// thumbnail worker's push says it is saved (``PhotoThumbStore``).
+struct PhotoThumbView: View {
+    let libraryID: String
+    let path: String
+    let video: Bool
+    var size = "m"
+    var fit = false
+    let thumbs: PhotoThumbStore
+
+    private var thumbPath: String {
+        PhotosRules.thumbPath(libraryID: libraryID, path: path, video: video, size: size)
+    }
+
+    var body: some View {
+        ZStack {
+            Color(.secondarySystemBackground)
+            switch thumbs.thumb(thumbPath) {
+            case .image(let data):
+                if let picture = PhotoImageCache.image(thumbPath, data) {
+                    if fit {
+                        Image(uiImage: picture).resizable().scaledToFit()
+                    } else {
+                        Image(uiImage: picture).resizable().scaledToFill()
+                    }
+                } else {
+                    placeholder
+                }
+            case .waiting, .failed:
+                placeholder
+            case .loading, nil:
+                EmptyView()
+            }
+        }
+        .clipped()
+        .onAppear {
+            thumbs.want(thumbPath, ident: PhotosRules.thumbIdent(libraryID: libraryID, path: path, video: video, size: size))
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var placeholder: some View {
+        Image(systemName: video ? "film" : "photo")
+            .font(.title3)
+            .foregroundStyle(Color.fgMuted.opacity(0.6))
+    }
+}
+
+/// One tile of a grid: the picture, a video's play badge (and the moment a
+/// search matched), and the line for a photo Domovoi hasn't looked at yet.
+/// A tap opens it (a photo's details, a video plays); a video's Info, and a
+/// long press on any tile, opens its details, as on the dashboard.
+struct PhotoTileView: View {
+    let item: PhotoItem
+    let thumbs: PhotoThumbStore
+    let onOpen: (PhotoItem) -> Void
+    let onInfo: (PhotoItem) -> Void
+
+    var body: some View {
+        Button { onOpen(item) } label: {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { PhotoThumbView(libraryID: item.libraryID, path: item.path, video: item.video, thumbs: thumbs) }
+                .overlay(alignment: .bottomLeading) { badge }
+                .overlay(alignment: .bottom) { stateLine }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            if item.video {
+                Button { onInfo(item) } label: {
+                    Image(systemName: "info.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.45))
+                        .font(.body)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: "info about \(item.name)"))
+            }
+        }
+        .contextMenu {
+            Button { onInfo(item) } label: { Label("info", systemImage: "info.circle") }
+        }
+        .accessibilityLabel(Text(verbatim: "\(item.video ? "play" : "open") \(item.name)"))
+        .accessibilityAction(named: Text("info")) { onInfo(item) }
+    }
+
+    @ViewBuilder private var badge: some View {
+        if item.video {
+            HStack(spacing: 2) {
+                Image(systemName: "play.fill").font(.caption2)
+                if let at = item.atS { Text(verbatim: fmtDur(at)).font(.caption2) }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+            .padding(4)
+        }
+    }
+
+    @ViewBuilder private var stateLine: some View {
+        if let state = PhotosRules.tileState(item) {
+            Text(verbatim: state)
+                .font(.caption2)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.black.opacity(0.5))
+        }
+    }
+}
+
+/// One face, cut from its photo's thumbnail by its box with a margin round it
+/// (``PhotosRules/faceCrop(_:)``); a face in a video shows the video's poster
+/// (no frame to cut from). Nil: an empty circle while the face is read.
+struct PhotoFaceView: View {
+    let face: FaceRow?
+    let size: CGFloat
+    let thumbs: PhotoThumbStore
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color(.secondarySystemBackground)
+            if let face {
+                if face.kind == "video" {
+                    PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: true, thumbs: thumbs)
+                        .frame(width: size, height: size)
+                } else {
+                    let crop = PhotosRules.faceCrop(face.box)
+                    PhotoThumbView(libraryID: face.libraryID, path: face.relPath, video: false, size: "l", thumbs: thumbs)
+                        .frame(width: size * crop.scaleX, height: size * crop.scaleY)
+                        .offset(x: -crop.offsetX * size, y: -crop.offsetY * size)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityLabel(Text("a face"))
+    }
+}
+
+/// The grids' columns: as many 104-point tiles as fit.
+let photoGridColumns = [GridItem(.adaptive(minimum: 104), spacing: 4)]
+
+/// A muted line of plain text (a model's or the house's words: never
+/// Markdown).
+struct PhotoMuted: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(verbatim: text)
+            .font(.footnote)
+            .foregroundStyle(Color.fgMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A heading, as a header to VoiceOver.
+struct PhotoHeading: View {
+    let text: String
+    var sub: String?
+    init(_ text: String, sub: String? = nil) { self.text = text; self.sub = sub }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: text)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if let sub { PhotoMuted(sub) }
+        }
+        .padding(.top, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Why a list is empty: a title and its line.
+struct PhotoEmpty: View {
+    let title: String
+    let line: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title).font(.subheadline.weight(.semibold))
+            PhotoMuted(line)
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A paged list's foot: loading, the failure with a way to try again, or
+/// nothing.
+struct PhotoPagedFoot<Row: PagedRow>: View {
+    let state: PagedState<Row>
+    let retry: () -> Void
+
+    var body: some View {
+        if state.loading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if let error = state.error {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: error)
+                    .font(.footnote)
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                HomeLink("try again", action: retry)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The back row of a page inside a tab.
+struct PhotoBackRow: View {
+    let label: String
+    let onBack: () -> Void
+    var body: some View {
+        Button(action: onBack) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left")
+                Text(verbatim: label).lineLimit(1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.brandInk)
+        .accessibilityLabel(Text(verbatim: "back: \(label)"))
+    }
+}

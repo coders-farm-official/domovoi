@@ -41,7 +41,7 @@ final class NavGroupsTests: XCTestCase {
         XCTAssertEqual(
             [
                 .item(.chat),
-                .group(media, [.music, .podcasts, .audiobooks, .videos, .stations, .images]),
+                .group(media, [.music, .podcasts, .audiobooks, .videos, .photos, .stations, .images]),
                 .group(tools, [.news, .calendar, .lists, .files]),
             ],
             navTree(visible(both, shared: false))
@@ -52,16 +52,16 @@ final class NavGroupsTests: XCTestCase {
         XCTAssertFalse(tools.openByDefault)
     }
 
-    /// `withoutThePluginsMediaHoldsTheCoreFour`
-    func testWithoutThePluginsMediaHoldsTheCoreFour() throws {
+    /// `withoutThePluginsMediaHoldsTheCoreFive`
+    func testWithoutThePluginsMediaHoldsTheCoreFive() throws {
         XCTAssertEqual(
-            [.music, .podcasts, .audiobooks, .videos],
+            [.music, .podcasts, .audiobooks, .videos, .photos],
             try XCTUnwrap(group(navTree(visible(.empty, shared: false)), "media")).routes
         )
         // The plugin pages' groups are data, a parameter of the resolver.
         XCTAssertEqual([.stations: "media", .images: "media"], pluginNavGroups)
         let tree = navTree(visible(both, shared: false), pluginGroups: [.stations: "tools"])
-        // Members keep the default order: Stations (position 5) leads News (7).
+        // Members keep the default order: Stations (position 6) leads News (8).
         XCTAssertEqual([.stations, .news, .calendar, .lists, .files], try XCTUnwrap(group(tree, "tools")).routes)
         // A page whose group no group is: top level, at its position.
         XCTAssertTrue(tree.contains(.item(.images)))
@@ -76,7 +76,7 @@ final class NavGroupsTests: XCTestCase {
         XCTAssertEqual(
             [
                 .item(.chat),
-                .group(media, [.music, .podcasts, .audiobooks, .videos, .images]),
+                .group(media, [.music, .podcasts, .audiobooks, .videos, .photos, .images]),
                 .item(.stations),
                 .group(tools, [.news, .calendar, .lists, .files]),
             ],
@@ -97,7 +97,7 @@ final class NavGroupsTests: XCTestCase {
         let tools = try XCTUnwrap(info("tools"))
         XCTAssertEqual(
             [
-                .group(media, [.music, .podcasts, .audiobooks, .videos, .stations, .images]),
+                .group(media, [.music, .podcasts, .audiobooks, .videos, .photos, .stations, .images]),
                 // Tools keeps Calendar and Lists (the kitchen tablet's
                 // shopping list is the point of it) — `RoutesTest.kt`, 3a3b6422.
                 .group(tools, [.calendar, .lists]),
@@ -118,7 +118,7 @@ final class NavGroupsTests: XCTestCase {
         XCTAssertEqual("Watch & listen", renamed.info.label)
         // Listed first, in the listed order; the unmentioned members after.
         XCTAssertEqual(
-            [.files, .music, .podcasts, .audiobooks, .videos, .stations, .images],
+            [.files, .music, .podcasts, .audiobooks, .videos, .photos, .stations, .images],
             renamed.routes
         )
         // Keeps the default group's symbol and open-by-default.
@@ -148,11 +148,11 @@ final class NavGroupsTests: XCTestCase {
         XCTAssertEqual([.videos, .stations], kids.routes)
         // Music's first mention (Media) wins over top.
         let media = try XCTUnwrap(group(tree, "media"))
-        XCTAssertEqual([.music, .podcasts, .audiobooks, .images], media.routes)
+        XCTAssertEqual([.music, .podcasts, .audiobooks, .photos, .images], media.routes)
         let tools = try XCTUnwrap(group(tree, "tools"))
         XCTAssertEqual([.news, .lists, .files], tools.routes)
         // Sorted by default position: chat 0, media (music 1), kids
-        // (videos 4), tools (news 7), calendar 8.
+        // (videos 4), tools (news 8), calendar 9.
         XCTAssertEqual(
             [
                 .item(.chat),
@@ -175,7 +175,7 @@ final class NavGroupsTests: XCTestCase {
         XCTAssertEqual(
             [
                 .item(.chat),
-                .group(media, [.music, .podcasts, .audiobooks, .videos, .stations, .images]),
+                .group(media, [.music, .podcasts, .audiobooks, .videos, .photos, .stations, .images]),
                 .item(.news), .item(.calendar), .item(.lists), .item(.files),
             ],
             navTree(visible(both, shared: false), override: override)
@@ -314,13 +314,13 @@ final class NavGroupsTests: XCTestCase {
         let media = try XCTUnwrap(info("media"))
         let tools = try XCTUnwrap(info("tools"))
         // The default bar takes Music and Videos (and Chat): Media keeps
-        // Podcasts and Audiobooks under its heading, Tools keeps all three;
+        // Podcasts, Audiobooks and Photos under its heading, Tools keeps all three;
         // Settings and the manual close it, unheaded.
         let seen = RouteVisibility(capabilities: .empty, sharedScreen: false, phoneCanChat: true)
         let tiles = everythingTiles(seen, bar: PhoneBar.routes(saved: nil, visibility: seen))
         XCTAssertEqual(
             [
-                TileRun(group: media, routes: [.podcasts, .audiobooks]),
+                TileRun(group: media, routes: [.podcasts, .audiobooks, .photos]),
                 TileRun(group: tools, routes: [.news, .calendar, .lists, .files]),
                 TileRun(group: nil, routes: [.settings, .manual]),
             ],
@@ -343,8 +343,23 @@ final class NavGroupsTests: XCTestCase {
     func testTheGridHasNoPeopleTile() {
         let seen = RouteVisibility(capabilities: .empty, sharedScreen: false, phoneCanChat: true)
         XCTAssertEqual(
-            [.podcasts, .audiobooks, .news, .calendar, .lists, .files, .settings, .manual],
+            [.podcasts, .audiobooks, .photos, .news, .calendar, .lists, .files, .settings, .manual],
             everythingTiles(seen, bar: PhoneBar.routes(saved: nil, visibility: seen))
         )
+    }
+
+    // MARK: - Photos (1.6.0, Android 1ff2f0d7 `photosIsInMediaAfterVideos`)
+
+    func testPhotosIsInMediaAfterVideos() {
+        XCTAssertEqual("photos", navKeys[.photos])
+        XCTAssertEqual(.photos, routeForNavKey("photos"))
+        XCTAssertEqual("media", defaultNav.groupOf[.photos])
+        XCTAssertEqual(workspaceRoutes.firstIndex(of: .videos)! + 1, workspaceRoutes.firstIndex(of: .photos))
+        // Core: ungated, and on a shared screen too (its people are not).
+        XCTAssertNil(Route.photos.requiredCapability)
+        XCTAssertTrue(everythingRoutes.contains(.photos))
+        XCTAssertNil(settingsTabFor(.photos))
+        let shared = RouteVisibility(capabilities: .empty, sharedScreen: true, phoneCanChat: true)
+        XCTAssertTrue(Route.photos.visibleOn(shared))
     }
 }
