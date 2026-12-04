@@ -83,6 +83,15 @@ const ICONS = {
     {eyes(31, 5, 2.2)}<path d="M28.5 36 q3.5 3 7 0" stroke={INK} strokeWidth="1.5" fill="none" strokeLinecap="round" /></g>,
 };
 const ICON_IDS = Object.keys(ICONS);
+/* A key the object itself holds: never one it inherits ("constructor",
+ * "__proto__", "toString"). Every lookup by a string a player, a friend
+ * house or a stored file chose goes through it (security F). */
+const own = (obj, key) => (obj != null && typeof key === 'string'
+  && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
+const iconOf = (p) => {
+  const draw = own(ICONS, p && p.icon);
+  return typeof draw === 'function' ? draw : null;
+};
 
 /* ── device-only profile storage ─────────────────────────────────── */
 const loadStore = () => {
@@ -125,12 +134,13 @@ const newProfile = (name) => ({
   icon: ICON_IDS[Math.floor(Math.random() * ICON_IDS.length)], character: null, version: 1,
 });
 const validProfile = (p) => p && typeof p === 'object' && /^[A-Za-z0-9_-]{8,64}$/.test(p.id || '')
+  && !own(Object.prototype, p.id) && p.id !== '__proto__'
   && typeof p.name === 'string' && p.name.trim();
 
 function useProfiles() {
   const [store, setStore] = React.useState(loadStore);
   const update = (fn) => setStore((s) => { const n = fn({ ...s, profiles: { ...s.profiles } }); saveStore(n); return n; });
-  const current = store.current && store.profiles[store.current];
+  const current = (store.current && own(store.profiles, store.current)) || null;
   return {
     current,
     all: Object.values(store.profiles),
@@ -307,11 +317,11 @@ const portraitOf = (p) => {
   const src = p && p.character && p.character.portrait;
   return typeof src === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(src) ? src : null;
 };
-const Avatar = ({ p, size = 32 }) => (!portraitOf(p) && ICONS[p.icon]) ? (
+const Avatar = ({ p, size = 32 }) => (!portraitOf(p) && iconOf(p)) ? (
   <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true"
        style={{ flex: 'none', borderRadius: '50%', opacity: p.connected === false ? 0.45 : 1 }}>
     <circle cx="32" cy="32" r="32" fill={p.color || '#888'} />
-    {ICONS[p.icon]()}
+    {iconOf(p)()}
   </svg>
 ) : portraitOf(p) ? (
   <img src={portraitOf(p)} alt="" width={size} height={size}
@@ -724,7 +734,7 @@ class GameBoundary extends React.Component {
   render() {
     if (this.state.failed) {
       return <Card padded><Row style={{ justifyContent: 'space-between' }}>
-        <div style={{ color: 'var(--fg-muted)' }}>This game couldn't be shown.</div>
+        <div style={{ color: 'var(--fg-muted)' }}>{this.props.what || "This game couldn't be shown."}</div>
         <Button onClick={() => this.setState({ failed: false })}>try again</Button>
       </Row></Card>;
     }
@@ -777,7 +787,7 @@ function RoomView({ hub }) {
             {g.options.map((o) => (
               <label key={o.key} style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
                 {o.label}{' '}
-                <select className="cal-inp" disabled={!isHost} value={String(room.options[o.key])}
+                <select className="cal-inp" disabled={!isHost} value={String(own(room.options, o.key))}
                         onChange={(e) => {
                           const v = o.choices.find((c) => String(c) === e.target.value);
                           hub.send({ t: 'options', options: { ...room.options, [o.key]: v } });
@@ -877,7 +887,10 @@ function GamesPage() {
       ) : hub.status !== 'online' ? (
         <Empty title="connecting…" sub="the games server runs on the core service" />
       ) : hub.room ? (
-        <RoomView hub={hub} />
+        // One bad player (or a friend house's odd room) can't blank the page.
+        <GameBoundary resetKey={hub.room.where || hub.room.code} what="This table couldn't be shown.">
+          <RoomView hub={hub} />
+        </GameBoundary>
       ) : (
         <Lobby hub={hub} />
       )}
@@ -886,7 +899,7 @@ function GamesPage() {
 }
 
 /* Shared helpers for game plugins' renderers (cards, draw, …). */
-const GameKit = { Avatar, Row, PALETTE, ICONS, ICON_IDS, UnityHost, fetchBuild };
+const GameKit = { Avatar, Row, PALETTE, ICONS, ICON_IDS, iconOf, UnityHost, fetchBuild };
 
 window.DomovoiPlugins = window.DomovoiPlugins || {};
 window.DomovoiPlugins.games = window.DomovoiPlugins.games || {};

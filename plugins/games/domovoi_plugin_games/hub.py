@@ -86,7 +86,18 @@ CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ"   # no vowels: no accidental words
 NAME_MAX = 24
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}\Z")
-ICON_RE = re.compile(r"^[a-z_]{2,16}\Z")       # one of the page's cartoon pictures (games.jsx ICONS)
+# The page's cartoon pictures: the keys of games.jsx ICONS, in order (kit.ICON_IDS;
+# test_icons.py keeps the two lists the same). Any other icon is dropped, not
+# refused, so an old profile still loads: "constructor" or "__proto__" looked
+# up in a plain object broke every other player's room page (security F).
+ICON_IDS = ("cat", "fox", "owl", "bear", "frog", "bunny", "penguin", "panda",
+            "mouse", "dog", "robot", "ghost", "octopus", "bee", "dragon", "star")
+_ICON_SET = frozenset(ICON_IDS)
+
+
+def clean_icon(raw: Any) -> str | None:
+    """One of the kit's icon ids, or None (the page draws the initial)."""
+    return raw if isinstance(raw, str) and raw in _ICON_SET else None
 CHARACTER_MAX = 192 * 1024       # the character data (creator JSON + a small portrait)
 SEAT_ID_PREFIX = "s-"            # an opaque per-table seat id: "s-" + 12 hex (never a profile id: no "s-" ids are minted)
 SEAT_ID_RE = re.compile(r"^s-[0-9a-f]{12}\Z")
@@ -263,9 +274,7 @@ def clean_profile(raw: Any) -> Profile:
 
         if len(json.dumps(character)) > CHARACTER_MAX:
             raise GameError("character data is too large")
-    icon = raw.get("icon")
-    icon = icon if isinstance(icon, str) and ICON_RE.match(icon) else None
-    return Profile(pid, name, color, character, icon)
+    return Profile(pid, name, color, character, clean_icon(raw.get("icon")))
 
 
 def secrets_token() -> str:
@@ -1083,10 +1092,9 @@ class Hub:
             if isinstance(seat.get("key"), str) and not _is_remote(seat["id"]):
                 self.keys.setdefault(seat["id"], seat["key"])
             if seat["id"] not in self.profiles:
-                icon = seat.get("icon")
                 self.profiles[seat["id"]] = Profile(seat["id"], seat.get("name") or "Player",
                                                     seat.get("color") or "#888888",
-                                                    icon=icon if isinstance(icon, str) and ICON_RE.match(icon) else None)
+                                                    icon=clean_icon(seat.get("icon")))
         room = Room(code, game, row["host"], [x["id"] for x in row.get("seats") or []],
                     dict(row.get("options") or {}), mode="mail")
         room.last_change_wall = float(row.get("last_change_wall") or self.wall())
