@@ -463,6 +463,15 @@ const AlsoCalledSection = ({ track, fire }) => {
   );
 };
 
+/* Why Smart matching is off, in words that say what turns it on (MUS-20:
+ * it read "switched off in Settings → System → Advanced", where there is
+ * no switch). Song recognition follows the internet answer and turns on
+ * with an AcoustID key (set in Settings → System → Advanced) or the
+ * Shazam add-on; never while the internet is turned off. */
+const smartMatchingOffText = (m) => (m && m.internet_allowed === false
+  ? "song recognition looks songs up online, and this Domovoi's internet is turned off (Settings → Privacy → Internet)"
+  : 'song recognition turns on with an AcoustID key (Settings → System → Advanced → AcoustID key) or the Shazam add-on');
+
 /* The Stats tab's card: how many names, and where the opt-in MusicBrainz
  * lookup is (GET /api/music/aliases/status). */
 const AlsoCalledFetchLine = (f) => {
@@ -2639,7 +2648,7 @@ const MusicPage = () => {
     useApiObject('/api/music/library/stats', { eventTypes: ['library.indexer.changed'] });
   // Smart matching (song recognition): its tab shows only while it is
   // switched on; the summary is counts only, read by everyone.
-  const { data: matching } =
+  const { data: matching, refresh: refreshMatching } =
     useApiObject('/api/music/library/matching', { eventTypes: ['library.indexer.changed'], quiet: true });
   const matchingOn = !!(matching && matching.enabled);
   const { data: acqData, loading: acqLoading, refresh: refreshAcquisitions } =
@@ -3189,9 +3198,10 @@ const MusicPage = () => {
           ? <LibraryToolsTab fire={fire}/>
           : <Empty glyph="sleeping" title="sign in as admin" sub="the library tools move and change files, so they need the admin sign-in"/>)}
         {tab === 'matching'  && (matchingOn
-          ? <SmartMatchingTab summary={matching} admin={adminSignedIn} fire={fire} libraryTotal={libraryTotal}/>
+          ? <SmartMatchingTab summary={matching} admin={adminSignedIn} fire={fire} libraryTotal={libraryTotal}
+                              onChanged={refreshMatching}/>
           : <Empty glyph="sleeping" title="smart matching is off"
-                   sub="song recognition is switched off in Settings → System → Advanced"/>)}
+                   sub={smartMatchingOffText(matching)}/>)}
         {tab === 'jobs'      && <JobsTab jobs={acquisitions} availability={acqData} loading={acqLoading} rooms={rooms} onCancel={onCancelAcquisition} fire={fire} refresh={refreshAcquisitions}/>}
       </Card>
       </div>
