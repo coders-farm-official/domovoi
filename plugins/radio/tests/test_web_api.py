@@ -526,3 +526,76 @@ def test_favorites_filter_matches_name_call_sign_or_city(web_client) -> None:
     assert q("knkx") == ["Jazz24"]               # call sign
     assert q("tacoma") == ["Jazz24"]             # market city
     assert q("nothinghere") == []
+
+
+# ─── RAD-W03: a new stream address starts the ICY probe again ───────────
+
+
+def _icy_state(sid: int):
+    async def _read():
+        async with SessionLocal() as s:
+            return (
+                await s.execute(
+                    text(
+                        "SELECT icy_supported, last_icy_poll_at, now_playing, "
+                        "now_playing_updated_at FROM plugin_radio.radio_stations "
+                        "WHERE id = :id"
+                    ),
+                    {"id": sid},
+                )
+            ).first()
+
+    return asyncio.run(_read())
+
+
+def _mark_no_icy(sid: int) -> None:
+    async def _write():
+        async with SessionLocal() as s:
+            async with s.begin():
+                await s.execute(
+                    text(
+                        "UPDATE plugin_radio.radio_stations SET icy_supported = FALSE, "
+                        "last_icy_poll_at = NOW(), now_playing = 'Old Song', "
+                        "now_playing_updated_at = NOW() WHERE id = :id"
+                    ),
+                    {"id": sid},
+                )
+
+    asyncio.run(_write())
+
+
+def test_a_new_stream_url_clears_what_the_poller_knew(web_client) -> None:
+    st = _seed_station(web_client)
+    _mark_no_icy(st["id"])
+    resp = web_client.patch(
+        f"/api/plugins/radio/stations/{st['id']}",
+        json={"stream_url": "http://kexp.example/new-stream.mp3"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["icy_supported"] is None and body["now_playing"] is None
+    state = _icy_state(st["id"])
+    assert state.icy_supported is None and state.last_icy_poll_at is None
+    assert state.now_playing is None and state.now_playing_updated_at is None
+
+
+def test_the_same_stream_url_keeps_what_the_poller_knew(web_client) -> None:
+    st = _seed_station(web_client)
+    _mark_no_icy(st["id"])
+    resp = web_client.patch(
+        f"/api/plugins/radio/stations/{st['id']}",
+        json={"stream_url": st["stream_url"], "sample_interval_sec": 120},
+    )
+    assert resp.status_code == 200, resp.text
+    state = _icy_state(st["id"])
+    assert state.icy_supported is False and state.now_playing == "Old Song"
+    assert state.last_icy_poll_at is not None
+
+
+def test_other_fields_keep_what_the_poller_knew(web_client) -> None:
+    st = _seed_station(web_client)
+    _mark_no_icy(st["id"])
+    assert web_client.patch(
+        f"/api/plugins/radio/stations/{st['id']}", json={"favorited": False},
+    ).status_code == 200
+    assert _icy_state(st["id"]).icy_supported is False

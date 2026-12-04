@@ -74,6 +74,12 @@ _RECENT_LIMIT = 10
 
 # The full station column list, shared by every read endpoint AND the
 # snapshot so a schema change can't drift between them.
+# What the ICY poller knows about a station's stream (workers/icy_poller.py),
+# cleared when its address changes.
+_ICY_STATE_COLUMNS = (
+    "icy_supported", "last_icy_poll_at", "now_playing", "now_playing_updated_at",
+)
+
 _STATION_COLUMNS = """
     id, name, source, stream_url, frequency_mhz,
     market_city, market_state, call_sign, external_id,
@@ -637,6 +643,19 @@ def build_router(ctx: Any) -> APIRouter:
             await _check_stream_url(updates["stream_url"])
         set_fragments = [f"{k} = :{k}" for k in updates]
         set_fragments.append("updated_at = NOW()")
+        if updates.get("stream_url") is not None:
+            # A new address is a new stream: what the ICY poller learned
+            # about the old one (no metadata there, its last title, when it
+            # last looked) says nothing about it. Cleared, the poller probes
+            # the new stream on its next pass (RAD-W03: a station once
+            # marked "no ICY" stayed that way after its URL was fixed, and
+            # last_icy_poll_at never moved). Postgres reads the old row on
+            # the right-hand side, so an unchanged URL keeps everything.
+            for col in _ICY_STATE_COLUMNS:
+                set_fragments.append(
+                    f"{col} = CASE WHEN stream_url IS DISTINCT FROM :stream_url "
+                    f"THEN NULL ELSE {col} END"
+                )
         if updates.get("favorited") is True:
             # Same promotion as the idempotent-favorite path in POST
             # /stations: once starred, the Recent trim can't reclaim it.

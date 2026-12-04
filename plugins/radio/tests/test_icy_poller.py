@@ -255,3 +255,33 @@ async def test_supported_but_empty_title_keeps_cache(
     state = await _station_state(db_session, sid)
     assert state.now_playing == "Radiohead - Creep"   # prior cache stays
     assert state.icy_supported is True
+
+
+async def test_a_new_stream_url_starts_the_miss_count_again(
+    radio_sdk, db_session
+) -> None:
+    """RAD-W03: misses counted against the old address don't count
+    against the new one, so one miss on it can't mark it "no ICY"."""
+    sid = await _insert_station(db_session)
+    poller = _poller_with(radio_sdk, IcyPollResult(supported=False))
+
+    async def _repoll():
+        await db_session.execute(
+            text("UPDATE plugin_radio.radio_stations SET last_icy_poll_at = NULL WHERE id = :id"),
+            {"id": sid},
+        )
+        await db_session.commit()
+        await poller.tick()
+
+    for _ in range(MISSES_BEFORE_UNSUPPORTED - 1):
+        await _repoll()
+    assert poller._misses.get(sid) == MISSES_BEFORE_UNSUPPORTED - 1
+
+    await db_session.execute(
+        text("UPDATE plugin_radio.radio_stations SET stream_url = :u WHERE id = :id"),
+        {"id": sid, "u": "http://kexp.example/new-stream.mp3"},
+    )
+    await db_session.commit()
+    await _repoll()
+    assert poller._misses.get(sid) == 1
+    assert (await _station_state(db_session, sid)).icy_supported is None   # still probing
