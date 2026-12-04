@@ -220,7 +220,9 @@ jobs:
           # verification-metadata.xml.
           DOMOVOI_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
         run: |
-          docker build -q -t domovoi-android-build-env android/build-env >/dev/null
+          # The whole build log, so a failed step shows its own errors
+          # (a quiet build only said "failed to solve" for the apt step).
+          docker build --progress=plain -t domovoi-android-build-env android/build-env
           mkdir -p "$RUNNER_TEMP/out"
           docker run --rm -e DOMOVOI_MAVEN_MIRROR -v "$PWD:/build/domovoi" -v "$RUNNER_TEMP/out:/out" \
             domovoi-android-build-env bash /build/domovoi/android/build-env/build-apks.sh /build/domovoi /out
