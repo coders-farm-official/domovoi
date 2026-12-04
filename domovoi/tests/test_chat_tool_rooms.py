@@ -108,7 +108,7 @@ async def test_no_room_to_choose_asks_which_in_words(monkeypatch) -> None:
     _house(monkeypatch, TWO_ROOMS)
     _tool(monkeypatch)
     said = await letta_tools._dispatch_handler("radio", {"action": "stream"}, app=_app())
-    assert said == "Which room should I play that station in? Tell me the room's name."
+    assert said == "Which room should I play that station in?"
     assert "trying to radio" not in said
 
 

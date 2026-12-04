@@ -352,7 +352,7 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
         log.warning("chat-mode handler dispatch failed (%s): %s", name, e)
         if room_id is None:
             # Most likely it needed a room and had none: ask, in words.
-            return f"Which room should I {phrase} in? Tell me the room's name."
+            return f"Which room should I {phrase} in?"
         return f"I ran into a problem trying to {phrase}."
 
     if response is None:  # the tool declined the call
