@@ -31,6 +31,7 @@ storing a URL resolves nothing.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -73,6 +74,40 @@ async def _checked_feed_url(url: str) -> str:
             status_code=400, detail=f"refusing this feed URL — {reason}"
         )
     return url
+
+
+#: Said when the address answers with something that isn't a podcast feed
+#: (POD-07): nothing is subscribed.
+NOT_A_FEED = ("That address isn't a podcast feed. Use the show's RSS feed address "
+              "(the podcast's page usually links it as RSS), or search by the show's name.")
+
+
+#: Whether a subscribe reads the feed first (the test suite turns it off:
+#: domovoi/tests/conftest.py), and the longest it waits for that read
+#: before subscribing anyway (a slow feed never holds the person up).
+FEED_PRECHECK = True
+FEED_PRECHECK_SEC = 6.0
+
+
+async def _refuse_what_is_not_a_feed(feed_url: str) -> None:
+    """Read the feed once before it is stored, when the internet may be
+    used: an address that answers with a web page (or anything else that
+    isn't RSS or Atom) is refused with 422 and no row (POD-07: it used to be
+    stored untitled, and every poll then passed over it in silence). A feed
+    that can't be reached right now is still subscribed (offline, its
+    server down): the poll reports it later."""
+    if not FEED_PRECHECK or egress.internet_turned_off():
+        return
+    try:
+        from domovoi.workers import podcast_feed_poller as poller
+
+        await asyncio.wait_for(asyncio.to_thread(poller._parse_feed_blocking, feed_url),
+                               timeout=FEED_PRECHECK_SEC)
+    except Exception as e:  # noqa: BLE001 — only "not a feed" refuses
+        if getattr(e, "reason", None) == "not_a_feed":
+            raise HTTPException(status_code=422, detail=NOT_A_FEED) from None
+        log.info("podcast subscribe: couldn't check the feed now (%s); subscribing anyway",
+                 type(e).__name__)
 
 
 def _safe_episode_path(file_path: str) -> Path:
@@ -259,6 +294,7 @@ async def subscribe(req: SubscribeRequest) -> dict[str, Any]:
     if not feed_url:
         raise HTTPException(status_code=400, detail="feed_url or query required")
     feed_url = await _checked_feed_url(feed_url)
+    await _refuse_what_is_not_a_feed(feed_url)
     if artwork is None:
         artwork = podcast_artwork.discovered_artwork_for(feed_url)
 

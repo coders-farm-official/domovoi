@@ -326,6 +326,11 @@ def _parse_feed_blocking(feed_url: str) -> Any:
     feed = getattr(parsed, "feed", {}) or {}
     if not entries and not feed.get("title") and getattr(parsed, "bozo", False):
         raise FeedUnreadable("not_a_feed", "the document is not a feed")
+    if not entries and not getattr(parsed, "version", ""):
+        # A well-formed web page (POD-07): feedparser reads it without a
+        # complaint, finds no RSS or Atom in it and no episodes. A real feed
+        # with no episodes yet still has its version ("rss20", "atom10").
+        raise FeedUnreadable("not_a_feed", "the document is not an RSS or Atom feed")
     if doc.truncated:
         if _lists_oldest_first(entries):
             log.warning(
