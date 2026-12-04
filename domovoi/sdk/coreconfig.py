@@ -45,6 +45,15 @@ CORE_CONFIG_WHITELIST: tuple[str, ...] = (
     # live. A plugin that keeps anything tied to a person keeps it no
     # longer than this, and deletes it on core.voice_history_deleted.
     "voice_history_keep",
+    # The Q&A model's keep-alive and context window (SDK 1.23), for a
+    # plugin that calls ollama_model itself (Storytime, Kiwix summaries).
+    # Send the same values with every such call: a call without them made
+    # Ollama load the model again at the server's own window (32k on a big
+    # graphics card) and change how long it stays, so the next voice turn
+    # waited for it to load. A num_ctx of 0, or a blank keep-alive, means
+    # send nothing (the server's default), as the core does.
+    "ollama_keep_alive",
+    "ollama_num_ctx",
 )
 
 

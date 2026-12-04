@@ -93,7 +93,10 @@ from __future__ import annotations
 #         keep, purge): a plugin cleans up what it runs outside the core
 #         (its containers) when it is uninstalled, enabled or disabled, and
 #         the uninstall confirm says what happens to its server and data.
-API_VERSION = "1.22.0"
+# 1.23.0: core_config.ollama_keep_alive and core_config.ollama_num_ctx: a
+#         plugin calling the Q&A model sends the core's own keep-alive and
+#         context window, so it never reloads the model the voice turns use.
+API_VERSION = "1.23.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,

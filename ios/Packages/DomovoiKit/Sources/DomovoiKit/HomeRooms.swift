@@ -80,6 +80,8 @@ extension HomeRoom {
             roomID: roomID,
             status: status,
             lastConnectedAt: lastConnectedAt,
+            lastSeenAt: lastSeenAt,
+            seenOnlineAt: seenOnlineAt,
             nowPlaying: nowPlaying,
             wifi: wifi,
             inCallWith: inCallWith,
@@ -419,12 +421,20 @@ public enum RoomSecondLine: Equatable, Sendable {
 ///
 /// The branch order is the Kotlin's: `online` → `quiet` comes **before** the
 /// waiting and last-seen branches, so a room that is online now reads `quiet`
-/// whatever its `status` field or its last-connected time says.
-public func roomSecondLine(_ room: HomeRoom) -> RoomSecondLine {
+/// whatever its `status` field or its last-heard time says.
+///
+/// **`stale` (1.5.1, the web's `585afef71`):** with the core down whether a
+/// room is online now is unknown (the server reads every room as offline
+/// then), so the card says only when it was last heard from. And that time is
+/// ``HomeRoom/lastHeardAt``, never `last_connected_at` alone: that moves only
+/// when the room's MPD row is (re)allocated, so a room connected for weeks
+/// read "last seen 37d ago" (owner, 2026-12-02).
+public func roomSecondLine(_ room: HomeRoom, stale: Bool = false) -> RoomSecondLine {
     if let song = roomSong(room) { return .song(song) }
-    if room.online { return .quiet }
+    let heard = room.lastHeardAt
+    if room.online && (!stale || heard == nil) { return .quiet }
     if room.status == "waiting" { return .notConnectedYet }
-    if let at = room.lastConnectedAt { return .lastSeen(at) }
+    if let heard { return .lastSeen(heard) }
     return .neverConnected
 }
 
@@ -545,7 +555,7 @@ public func spokenRoom(
 ) -> String {
     var parts = [name ?? room.roomID]
     if let pill = roomPill(room, stale: stale) { parts.append(pill.label) }
-    switch roomSecondLine(room) {
+    switch roomSecondLine(room, stale: stale) {
     case .song(let song):
         parts.append(songLine(song))
         parts.append(roomClock(elapsedSec: elapsedSec, song: song))

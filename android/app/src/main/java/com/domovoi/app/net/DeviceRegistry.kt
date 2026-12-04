@@ -433,7 +433,9 @@ enum class ClaimRefusal {
     /** This phone said "this is me" before claims had keys and can't prove
      *  it yet: confirm its device key first (`claim_needs_approval`). */
     NeedsApproval,
-    /** The id in the path isn't this phone: a bug. */
+    /** The house can't tell the caller is this phone: it named itself
+     *  without the device key its row holds ("only that phone or browser
+     *  itself, or an admin"; `device_key_missing` since 1.5.1). */
     NotThisDevice,
     /** No claim key, or the wrong one: drop it, offer "this is me". */
     CantProve,
@@ -459,6 +461,8 @@ fun claimRefusal(status: Int, detail: String?, code: String? = null): ClaimRefus
         ClaimCodes.SHARED_SCREEN -> return ClaimRefusal.SharedScreen
         ClaimCodes.KEY_REQUIRED -> return ClaimRefusal.CantProve
         ClaimCodes.NEEDS_ADMIN -> return ClaimRefusal.NeedsAdmin
+        // The keyed device's refusal, saying why (1.5.1): this phone, unproven.
+        ClaimCodes.DEVICE_KEY_MISSING -> return ClaimRefusal.NotThisDevice
         null -> Unit
         else -> return if (status == 404) ClaimRefusal.Gone else ClaimRefusal.Other
     }
@@ -473,6 +477,82 @@ fun claimRefusal(status: Int, detail: String?, code: String? = null): ClaimRefus
         else -> ClaimRefusal.Other
     }
 }
+
+/**
+ * Why this phone couldn't prove it is itself when the house refused its
+ * claim as another device's ("only that phone or browser itself, or an
+ * admin, can change whose it is", core-0204/0205). The claim always
+ * carries this phone's device key when it holds one (DeviceKeyRoutes has
+ * `/api/devices`), so that refusal means the key wasn't there to send, or
+ * the house no longer takes it, or (by the house's own word) the app is
+ * too old to prove it.
+ *
+ * Since 1.5.1 the house says `device_key_missing` with `update_app` (true
+ * for any phone row). What this phone knows about its own key comes first:
+ * an up-to-date app with an unreadable vault or a lost key is not helped by
+ * "update the app". Only when it holds a readable key the house still
+ * didn't get is the house's `update_app` taken at its word.
+ */
+enum class ClaimKeyCause {
+    /** The key vault can't be read right now: try again. */
+    Unreadable,
+    /** No key for this house, or one the house no longer takes: the
+     *  lost-key route (an admin confirms a new one). */
+    Lost,
+    /** The house says this app is too old to prove it ([ClaimCodes.APP_UPDATE_REQUIRED]). */
+    UpdateApp,
+}
+
+/** [ClaimKeyCause] for a refused claim, or null when it says nothing about
+ *  the key. [keyHeld]: a device key is held for the house; [reconnectNeeded]:
+ *  the house last answered the registration `device_key_ok: false`. */
+fun claimKeyCause(
+    refusal: ClaimRefusal,
+    code: String?,
+    unreadable: Boolean,
+    keyHeld: Boolean,
+    reconnectNeeded: Boolean,
+    /** The refusal's `update_app` (`device_key_missing`). */
+    updateApp: Boolean = false,
+): ClaimKeyCause? = when {
+    code == ClaimCodes.APP_UPDATE_REQUIRED -> ClaimKeyCause.UpdateApp
+    refusal != ClaimRefusal.NotThisDevice -> null
+    unreadable -> ClaimKeyCause.Unreadable
+    !keyHeld || reconnectNeeded -> ClaimKeyCause.Lost
+    code == ClaimCodes.DEVICE_KEY_MISSING && updateApp -> ClaimKeyCause.UpdateApp
+    else -> null
+}
+
+/** The refusal's `update_app` (`device_key_missing`, 1.5.1): true only when
+ *  the house said so. */
+fun refusalUpdateApp(body: String?): Boolean =
+    (refusalBody(body)?.get("update_app") as? kotlinx.serialization.json.JsonPrimitive)
+        ?.let { if (it.isString) null else it.content.toBooleanStrictOrNull() } == true
+
+const val CLAIM_KEY_UNREADABLE =
+    "This phone can’t read its saved key right now, so the house can’t tell it’s this phone. Try again in a moment."
+const val CLAIM_KEY_LOST =
+    "This phone has lost its key for this house, so the house can’t tell it’s this phone. An admin can confirm it."
+const val CLAIM_UPDATE_APP = "Update the Domovoi app to do this."
+
+/** What to say for [cause], or null to say the house's own sentence. */
+fun claimKeyCauseText(cause: ClaimKeyCause?): String? = when (cause) {
+    ClaimKeyCause.Unreadable -> CLAIM_KEY_UNREADABLE
+    ClaimKeyCause.Lost -> CLAIM_KEY_LOST
+    ClaimKeyCause.UpdateApp -> CLAIM_UPDATE_APP
+    null -> null
+}
+
+/** Whether an admin's sign-in on this phone gets past [refusal]: the
+ *  house lets an admin set any device's person (devices.py claim_decision),
+ *  except on a shared screen. */
+fun claimAdminFixes(refusal: ClaimRefusal?): Boolean = refusal in setOf(
+    ClaimRefusal.NotThisDevice,
+    ClaimRefusal.NeedsAdmin,
+    ClaimRefusal.CantProve,
+    ClaimRefusal.TakenByAnother,
+    ClaimRefusal.NeedsApproval,
+)
 
 /** The `detail` sentence of a refusal, or null. */
 fun apiDetail(e: ApiException): String? = runCatching {

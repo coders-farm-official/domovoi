@@ -267,9 +267,13 @@ text chat still sends no `think` flag.
 
 ### Context window
 
-Domovoi sends no `num_ctx` unless you set one, so every call gets the
-Ollama server's default window: 4096 tokens on most hosts, or whatever
-`OLLAMA_CONTEXT_LENGTH` says in Ollama's unit. The routing prompt is
+Domovoi sends `num_ctx` 8192 on every call unless you set another
+window (since 1.5.1). Left to the server, a newer Ollama picks the window
+from the machine's total graphics memory, 32768 tokens on a 24-48 GB
+house, so each voice model holds a huge cache, the two can't stay loaded
+together, and nearly every turn waits for one to load ("Just a moment,
+I'm getting ready."). On a CPU host the server's own default is usually
+4096, which is too small for the router with plugins (below). The routing prompt is
 about 3,340 tokens with the stock tools (core plus the bundled radio
 plugin) and grows with every plugin that brings a tool: with the five
 sibling plugins that do (jellyfin, kiwix, romm, sleep and the
@@ -278,15 +282,15 @@ media-acquisition plugin) it is about
 may reason first — see above) has to fit on top, so with those plugins a
 4096 window is already too small: Ollama cuts the prompt (tools drop out
 of the router's sight) or, on a long reply, shifts it out of its cache
-(the next routed turn re-reads all of it, ~45 s on a CPU). **Raise
-`ollama_tool_num_ctx` to 8192 once you add plugins with tools.** The
-boot warm-up checks: `The tool router's prompt is N tokens ... Set
-ollama_tool_num_ctx to 8192 or more` in the core's log means it doesn't
-fit. `ollama_tool_num_ctx` (the router) and `ollama_num_ctx` (Q&A
-and the dashboard's text chat) set it per role, under dashboard →
-**Models**; 8192 is a sensible first step. Voice picks a change up at
-once; the text chat runs in the dashboard's process and picks it up when
-the dashboard restarts. A blank value or 0 sends nothing. A bigger window
+(the next routed turn re-reads all of it, ~45 s on a CPU). The default
+8192 leaves room for that. The boot warm-up checks: `The tool router's
+prompt is N tokens ... Set ollama_tool_num_ctx to N or more` in the
+core's log means it doesn't fit. `ollama_tool_num_ctx` (the router) and
+`ollama_num_ctx` (Q&A and the dashboard's text chat) set it per role,
+under dashboard → **Models**. Voice picks a change up at once; the text
+chat runs in the dashboard's process and picks it up when the dashboard
+restarts. 0 sends nothing and lets Ollama choose (see above). A value you
+saved is kept; an install that never set one gets 8192. A bigger window
 costs memory for as long as the model stays loaded, and Ollama reloads a
 model whenever its window changes, so if one model serves both roles,
 give both the same value.
@@ -733,8 +737,8 @@ argument for the 7B.
 
 The context window is part of each model's footprint while it is loaded:
 at 32k tokens `llama3.2:3b` alone is ~6 GB and `qwen3:8b` ~10 GB, so leave
-`ollama_num_ctx` / `ollama_tool_num_ctx` (and the server's
-`OLLAMA_CONTEXT_LENGTH`) at 4–8k on a 24 GB box. And a third model — the
+`ollama_num_ctx` / `ollama_tool_num_ctx` at their 8192 default (and the
+server's `OLLAMA_CONTEXT_LENGTH` at 4-8k) on a 24 GB box. And a third model — the
 dashboard's vision model, or Letta's — needs its own room: loading it is
 what makes Ollama unload a voice model whatever `keep_alive` says. The
 default vision model, `qwen3-vl:2b-instruct-q4_K_M`, took ~3.2 GB while
@@ -824,9 +828,10 @@ through at once.
 
 Each extra slot costs one more context window of working memory for
 every loaded model: about 144 KB a token, so with the Q&A and routing
-models loaded at Ollama's default 4096-token windows a slot is roughly
-**1.1-1.2 GB**, and about **1.7 GB with an 8192 routing window**
-(`ollama_tool_num_ctx`). On a CPU, two answers at once also share the
+models loaded at Domovoi's default 8192-token windows a slot is roughly
+**2.3 GB** (about **1.1-1.2 GB** with both set to 4096). So a 24 GB box
+gets one answer at a time with the defaults and two with both windows at
+4096; 32 GB gets two either way. On a CPU, two answers at once also share the
 processor, so each comes a little slower while both run; a voice turn
 still starts at once instead of waiting.
 
