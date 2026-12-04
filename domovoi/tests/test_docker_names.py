@@ -355,8 +355,7 @@ def test_the_trainer_stops_only_this_houses_training(monkeypatch) -> None:
     monkeypatch.setattr(mod, "_docker", fake)
     monkeypatch.setattr(mod, "scrub_cache", lambda *a, **k: False)
     mod.remove_training_containers("test")
-    assert seen[0][:2] == ["ps", "-aq"]
-    assert f"label=org.domovoi.house={SFX_A}" in seen[0]
+    assert seen[0][:2] == ["ps", "-a"] and "label=org.domovoi.wake-train" in seen[0]
     assert mod.house_labels() == ["--label", f"org.domovoi.house={SFX_A}"]
 
 
