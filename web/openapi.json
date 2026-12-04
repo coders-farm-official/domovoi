@@ -27997,7 +27997,7 @@
           "models"
         ],
         "summary": "Cancel Pull",
-        "description": "Request cancellation of an in-flight pull. Cooperative: the streaming\ntask checks the cancel flag between progress lines, aborts the transfer,\nand marks the job ``cancelled``. Admin tier, like the pull it stops.",
+        "description": "Request cancellation of an in-flight pull. Cooperative: the streaming\ntask checks the cancel flag between progress lines, aborts the transfer,\nand marks the job ``cancelled``. Admin tier, like the pull it stops.\n``404`` for a job id there is no pull for (F-045: it answered 200\n``{cancelled: N}`` for any number); a pull that already ended answers\n``{cancelled: null, status}``: nothing was stopped.",
         "operationId": "cancel_pull_api_models_pull__job_id__cancel_post",
         "parameters": [
           {
