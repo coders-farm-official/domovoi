@@ -31245,6 +31245,64 @@
         }
       }
     },
+    "/api/models/memory-use": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Get Memory Use",
+        "description": "Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):\nthe choice, the household's learned talking hours, what each voice\nmodel is kept loaded for now, the smaller tool model, and \"using X GB\nnow, up to Y GB\". Admins only at both hops: the talking hours say when\npeople are home. Proxied from the core's ``/v1/admin/memory-use``.",
+        "operationId": "get_memory_use_api_models_memory_use_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Set Memory Use",
+        "description": "Save Memory use (``memory_use``: smart, always_ready or lowest)\nthrough the core's config path, a security-tier admin write like every\nsettings save. The loaded models take the new choice at once.",
+        "operationId": "set_memory_use_api_models_memory_use_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryUseBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/host-limits": {
       "get": {
         "tags": [
@@ -38659,6 +38717,24 @@
         },
         "type": "object",
         "title": "MemoryPatch"
+      },
+      "MemoryUseBody": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "smart",
+              "always_ready",
+              "lowest"
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "MemoryUseBody"
       },
       "MergeRooms": {
         "properties": {

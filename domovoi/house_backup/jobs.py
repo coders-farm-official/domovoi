@@ -171,6 +171,11 @@ def _start(kind: str, work: Callable[[Job], None]) -> Job:
             log.exception("house backup %s failed: %s", job.kind, type(e).__name__)
         finally:
             job.finished = time.time()
+            # A backup, verify or restore read (or wrote) the whole house:
+            # hand the file cache back now (Memory use, domovoi/smart_memory.py).
+            from domovoi import smart_memory
+
+            smart_memory.ring_cache_trim(f"house {job.kind}")
             if job.kind == "backup" and job.state == "failed":
                 _record(ok=False, size=None, label=job.result.get("location") or "", name=None,
                         encrypted=bool(job.result.get("encrypted")),

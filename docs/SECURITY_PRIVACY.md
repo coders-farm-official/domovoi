@@ -4465,6 +4465,37 @@ there would need a root-side record and a root-side freeze check before
 root acts (as the music player image's root-owned record is), which
 Domovoi doesn't have for the freeze.
 
+## Memory use: the household's talking hours
+
+Memory use "Smart" (1.6.0, `domovoi/smart_memory.py`) keeps the AI models
+loaded during the hours the household usually talks to Domovoi. Those hours
+are **derived personal data**: they say when people are home.
+
+- **What it is**: an hour of the week counts when there were voice turns in
+  it (`conversation_log` rows with a wake word or push-to-talk trigger) in
+  at least 2 of the last 4 weeks. House-wide counts only: no person, no
+  room, no words are read. Typed chat isn't counted.
+- **Where it lives**: in the core's memory only, counted again about once an
+  hour. Nothing new is stored; there is no table or file of them.
+- **Who sees it**: an admin only (`GET /v1/admin/memory-use`, admin read at
+  both hops). Not household members, guests or shared screens, not the
+  snapshot every paired device reads (it carries the choice alone), not
+  plugins (`core_config` has no such field; a plugin's keep-alive is a
+  duration that changes per call), not the phone apps, Friend Houses or the
+  away bridge. The keep-alive values sent to Ollama stay on this server.
+- **How it is forgotten**: it follows voice history. "Keep voice history"
+  (30 days at least) bounds what it is counted from; "Delete all voice
+  history", "forget me" and People → delete person drop the learned hours at
+  once (`core.voice_history_deleted`) and they are counted again from what
+  is left. Under 14 days of history the default hours (outside the quiet
+  hours) are used, which say nothing about the household.
+
+Memory use's offers in Lowest memory change nothing on their own: the smaller
+tool model is downloaded only after an admin says yes to a question that
+names its size (the Models page's own download, `POST /api/models/pull`),
+and the 10 GB Windows ceiling only after an admin says yes (the This PC
+card's own request, applied when Domovoi's Linux system next starts).
+
 ## The file-cache trim and the Windows ceiling
 
 Two features added on 2026-11-10, and Ollama's answers at once (1.5.0),
@@ -4498,6 +4529,16 @@ its timer.
   change it**: there is no dashboard setting and no file the service user
   can write that the trim reads (owner decision 2026-11-10: the defaults are
   meant to need none). Nothing it reads reaches a shell.
+- **When the core may start it** (1.6.0, Memory use): after a big job (a
+  library scan, photo and video understanding, a backup or restore, an
+  import, wake-word training) the core touches
+  `/var/lib/domovoi-cache-trim/request/now`, in the one folder there the
+  service user may write, and `domovoi-cache-trim-now.path` starts the same
+  trim. The file is a doorbell: its content is never read. The core can make
+  the trim run sooner, nothing more: the same limit, the same skips (an
+  update running, a trim under 100 s ago), and at most 4 rings a minute
+  (`TriggerLimitBurst`; past it the path unit stops and the 2-minute timer
+  carries on).
 - **What it tells the core** is `/var/lib/domovoi-cache-trim/status.json`
   (root's, 0644): the cache size, the limit and the last trim. Numbers only;
   the core checks each field before Health shows it.

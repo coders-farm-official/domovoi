@@ -9,9 +9,11 @@ Three entry points:
   - stream_qa(...)                    → async generator yielding token chunks
                                          (for sentence-level TTS streaming)
 
-Every real chat call carries ``keep_alive`` (``settings.ollama_keep_alive``)
-so Ollama doesn't unload the models between sporadic turns — see
-``RealOllamaClient._chat`` for why that matters on a CPU host. Two more
+Every real chat call carries ``keep_alive``, set per call by "Memory use"
+(domovoi/smart_memory.py: the household's talking hours in Smart,
+``settings.ollama_keep_alive`` in Always ready) so Ollama keeps the models
+loaded between the household's questions and frees them at other times —
+see ``RealOllamaClient._chat`` for why that matters on a CPU host. Two more
 knobs ride along only when set, per role: ``think`` (``ollama_tool_think``
 for routing, ``ollama_qa_think`` for the QA-model calls) and
 ``options.num_ctx`` (``ollama_tool_num_ctx`` / ``ollama_num_ctx``).
@@ -29,7 +31,7 @@ from typing import Any, AsyncIterator, Protocol
 # Module level, not lazy: the web process (which streams the typed chat
 # through chat_stream) refuses a NEW domovoi.* import after boot
 # (web/backend/plugin_host.py), and this module is preloaded there.
-from domovoi import llm_activity, model_slots
+from domovoi import llm_activity, model_slots, smart_memory
 from domovoi.config import normalize_think_setting, settings
 from domovoi.log_privacy import said
 
@@ -198,22 +200,16 @@ def _model_key(name: str | None) -> str:
     return n if ":" in n or not n else n + ":latest"
 
 
-def _keep_alive_for_model(model: str) -> str | int | float | None:
+def _keep_alive_for_model(model: str, priority: str | None = None) -> str | int | float | None:
     """The ``keep_alive`` the voice pipeline sends for ``model``, for a
     caller outside the voice client — the dashboard's text chat — so a chat
-    turn on the Q&A model doesn't hand it back to Ollama's 5-minute
-    default (Ollama keeps a model for whatever its latest request asked).
-    None for any other model, a vision model included: that one unloads on
-    the Ollama server's own schedule instead of crowding the voice models
-    out of memory."""
-    key = _model_key(model)
-    general = _normalize_keep_alive(settings.ollama_keep_alive)
-    if key == _model_key(settings.ollama_model):
-        return general
-    if key == _model_key(settings.ollama_tool_model):
-        tool = _normalize_keep_alive(settings.ollama_tool_keep_alive)
-        return general if tool is None else tool
-    return None
+    turn on the Q&A model follows "Memory use" (domovoi/smart_memory.py)
+    rather than Ollama's 5-minute default (Ollama keeps a model for
+    whatever its latest request asked). ``priority`` is the call's
+    (a typed turn or background work). None for any other model, a vision
+    model included: that one unloads on the Ollama server's own schedule
+    instead of crowding the voice models out of memory."""
+    return smart_memory.keep_alive_for_model(model, priority=priority)
 
 
 async def delete_model(name: str, base_url: str | None = None, timeout: float = 30.0) -> None:
@@ -335,7 +331,7 @@ async def chat_stream(
     if format is not None:
         body["format"] = format
     # And the same keep_alive when this is one of the voice models.
-    keep_alive = _keep_alive_for_model(model)
+    keep_alive = _keep_alive_for_model(model, priority)
     if keep_alive is not None:
         body["keep_alive"] = keep_alive
     timeout = httpx.Timeout(connect=connect_timeout, read=None, write=30.0, pool=connect_timeout)
@@ -1263,14 +1259,12 @@ class RealOllamaClient:
         # rejects it for this model — see `route`.
         self._tool_think = settings.ollama_tool_think
         self._send_think = _client_accepts_think()
-        # keep_alive is bound and degrades the same way — see `_chat`. A blank
-        # setting means never send it (the Ollama server's default governs).
-        # The tool model can have its own (`_keep_alive_for`).
+        # keep_alive degrades the same way — see `_chat`. Its value is set
+        # per call by "Memory use" (`_keep_alive_for`); these two are the
+        # Always ready values (a blank one sends none in Always ready).
         self._keep_alive = _normalize_keep_alive(settings.ollama_keep_alive)
         self._tool_keep_alive = _normalize_keep_alive(settings.ollama_tool_keep_alive)
-        self._send_keep_alive = (
-            self._keep_alive is not None or self._tool_keep_alive is not None
-        ) and _client_accepts_keep_alive()
+        self._send_keep_alive = _client_accepts_keep_alive()
         # The QA-model calls' `think`. None (the default) leaves the field
         # out, as every QA call always has. Otherwise it's sent and degrades
         # exactly like the router's, on a latch of its own: the QA model
@@ -1532,17 +1526,17 @@ class RealOllamaClient:
         self._send_keep_alive = False
 
     def _keep_alive_for(self, model: Any) -> str | int | float | None:
-        """``ollama_tool_keep_alive`` for the tool model when it has one and
-        the tool model is not also the QA model (Ollama keeps a model for
-        whatever its latest request asked, so one model can't have two);
-        ``ollama_keep_alive`` otherwise."""
-        if (
-            self._tool_keep_alive is not None
-            and model == self._tool_model
-            and model != self._qa_model
-        ):
-            return self._tool_keep_alive
-        return self._keep_alive
+        """This call's keep_alive from "Memory use" (domovoi/smart_memory.py):
+        the tool model's role when ``model`` is the tool model and not also
+        the QA model (Ollama keeps a model for whatever its latest request
+        asked, so one model can't have two), the QA role otherwise. In
+        Always ready that is ``ollama_tool_keep_alive`` for the tool model
+        when it has one, ``ollama_keep_alive`` otherwise; that value also
+        caps Smart and Lowest memory."""
+        if model == self._tool_model and model != self._qa_model:
+            always = self._tool_keep_alive if self._tool_keep_alive is not None else self._keep_alive
+            return smart_memory.keep_alive("tool", always=always)
+        return smart_memory.keep_alive("qa", always=self._keep_alive)
 
     async def _chat(self, **kwargs: Any) -> Any:
         """Every Ollama chat call funnels through here so ``keep_alive`` rides
@@ -1915,6 +1909,31 @@ class RealOllamaClient:
             await self._check_router_context(reply)
             if self._tool_model in cold:
                 loaded.append(self._tool_model)
+        if self._qa_model in cold and self._qa_model not in loaded:
+            await twin._warm_qa_model()
+            loaded.append(self._qa_model)
+        return loaded
+
+    async def preload(self, tool_schemas: list[dict[str, Any]]) -> list[str] | None:
+        """The wake-word preload (domovoi/smart_memory.py): load whichever
+        voice model isn't loaded, the router first (it is always a turn's
+        first model call), then the Q&A model — each exactly as
+        :meth:`warm_up` loads it, the router's prompt and tools included, so
+        Ollama never loads one twice and reading the prompt starts during
+        the wake window too. Unlike :meth:`warm_up`, a model already
+        loaded is left alone. Returns the models loaded; None when Ollama
+        couldn't be asked."""
+        cold = await self.cold_models("tool", "qa")
+        if cold is None:
+            return None
+        if not cold:
+            return []
+        await self._route_streams()
+        twin = self.for_cold_start()
+        loaded: list[str] = []
+        if self._tool_model in cold and tool_schemas:
+            await twin._warm_tool_model(tool_schemas)
+            loaded.append(self._tool_model)
         if self._qa_model in cold and self._qa_model not in loaded:
             await twin._warm_qa_model()
             loaded.append(self._qa_model)

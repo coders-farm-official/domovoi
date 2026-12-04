@@ -75,6 +75,17 @@ lands.
   the tray shows "Memory: using A of B GB · change". The default is
   unchanged.
 * **Releases** carry an iPhone parts list (SBOM) beside Android's.
+* **Memory use: Smart** (Settings → System → Health, admins): the AI models
+  stay loaded during the hours your household usually talks to Domovoi,
+  learned from voice history (admins only see them; forgotten with it), and
+  are freed after a quiet spell and overnight. On a server without a
+  graphics card the model that chooses what to do stays loaded. The models
+  start loading at the wake word; the file cache is handed back right after
+  a scan, photo understanding, a backup, an import or wake-word training.
+  **Always ready** keeps today's behaviour; **Lowest memory** frees them
+  after each answer and offers a smaller model and, on Windows, a 10 GB
+  limit, each only after you say yes. Health and Setup say "using X GB now,
+  up to Y GB". Plugins follow the choice too.
 
 ### Operator notes
 
@@ -83,6 +94,10 @@ lands.
 * The guest Wi-Fi password is sealed with `~/.domovoi/secret-box.key`; the
   whole-house backup includes it.
 * Satellites need "Upgrade satellite" for the kids' room light.
+* Memory use: a new root path unit, `domovoi-cache-trim-now.path`, and the
+  service user's `/var/lib/domovoi-cache-trim/request/` folder (installed by
+  the update). `ollama_keep_alive` is now the Always ready value and the
+  most Smart ever asks for; a pinned `OLLAMA_KEEP_ALIVE` still caps it.
 
 ## 2026-11-30 — 1.5.0
 

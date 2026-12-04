@@ -632,7 +632,7 @@ from domovoi import ai_features, asking, command_captures, join_problems, lan_ad
 from domovoi import fast_lane
 from domovoi import room_ids
 from domovoi.interim import while_waiting as _interim_while_waiting
-from domovoi import voice_activity
+from domovoi import smart_memory, voice_activity
 from domovoi.admin_auth import TRUSTED_PROXIES, SlidingWindowLimiter, token_sha256
 from domovoi.clients.letta import get_letta_client
 from domovoi.clients.tts import get_tts_client
@@ -4477,6 +4477,10 @@ class StreamSession:
                 if grant.get("role") == "owner":
                     # The room's synced music falls silent for the turn.
                     room_sound.turn_started(self.ws.app, self.room_id)
+                    # The models start loading now, if they aren't, beside
+                    # the listening (Memory use, domovoi/smart_memory.py):
+                    # once per house; a quiet claim never preloads.
+                    smart_memory.preload("wake word")
             return
         if t == "quiet_end":
             wake_claims.arbiter(self.ws.app).on_quiet_end(self, ctrl)
@@ -4521,6 +4525,11 @@ class StreamSession:
             # watched in chat) holds off: this capture counts as voice
             # activity while it is live (domovoi/voice_activity.py).
             voice_activity.watch_capture(self)
+            # A device that doesn't claim: the models start loading here,
+            # if they aren't (domovoi/smart_memory.py; joins a preload a
+            # claim already started). Never for a duplicate capture.
+            if ctrl.get("trigger") in ("wake_word", "push_to_talk", "barge_in"):
+                smart_memory.preload("capture start")
             self.dropped_overflow = False
             self.audio_buf.clear()
             # Latch the trigger now; utterance_end reads it to decide

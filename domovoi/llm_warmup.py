@@ -89,9 +89,17 @@ def schedule_warm_up(reason: str) -> asyncio.Task | None:
     """Start :func:`warm_up_models` in the background, replacing a warm-up
     still in flight (it was loading what the settings no longer ask for).
     None when warm-up is off, AI features are off (nothing may load a
-    language model), under stubs, or with no running loop."""
+    language model), under stubs, with no running loop, or when "Memory
+    use" doesn't want the models loaded ahead of time now (Smart outside
+    the household's talking hours, Lowest memory: domovoi/smart_memory.py)."""
     global _task
     if settings.use_stubs or not settings.ollama_warmup or ai_features.turned_off():
+        return None
+    from domovoi import smart_memory
+
+    if not smart_memory.warm_up_allowed():
+        log.info("LLM warm-up (%s) skipped: memory use %s doesn't load the models now",
+                 reason, smart_memory.mode())
         return None
     try:
         loop = asyncio.get_running_loop()

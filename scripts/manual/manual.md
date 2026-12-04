@@ -180,7 +180,9 @@ On a Windows PC:
   at once, and larger AI models may not fit. Task Manager shows it as
   **VmmemWSL**. Change it later with the tray icon's **Memory** item, or
   in [Settings → System → Health](#settings/health) → **This PC**. A new
-  size applies when Domovoi restarts.
+  size applies when Domovoi restarts. The limit isn't taken up front: at
+  rest Domovoi usually uses much less, because the AI models are loaded
+  only while your household talks to it (see **Memory use** below).
 
 A graphics card is optional everywhere. [More detail](docs/WINDOWS_HOST.md#which-pcs)
 
@@ -2771,6 +2773,27 @@ details. Who sees the problems follows the same setting as Home's rows.
   by **Problems on Home** in [Settings → System →
   Advanced](#settings/advanced), under **show the settings**), may see
   only how many things need attention.
+- *(admin)* **Memory use** says "using X GB now, up to Y GB" (the AI
+  models loaded now, the file cache and the rest) and how long the AI
+  models stay loaded:
+  - **Smart (recommended)**: ready during the hours your household usually
+    talks to Domovoi, freed at other times. The first answer after a quiet
+    spell can take a few seconds longer. Domovoi learns the hours from
+    voice history (an hour counts when people talked in it in 2 of the
+    last 4 weeks; 7 to 22 until it has two weeks of it). Only admins see
+    them, and deleting voice history forgets them. On a server without a
+    graphics card, the model that chooses what to do stays loaded.
+  - **Always ready**: the models stay loaded all the time. Fastest
+    answers; uses the most memory.
+  - **Lowest memory**: the models are freed a couple of minutes after
+    each answer. It offers a smaller model for choosing what to do (it
+    asks first and says the download size) and, on a Windows PC, a 10 GB
+    limit from Domovoi's next start (wake-word training and bigger models
+    need more).
+  Domovoi also starts loading the models the moment a room hears its wake
+  word, and hands file cache back right after a scan, a backup or an
+  import. Training a wake word borrows memory while it runs and gives it
+  back when it's done.
 
 **Try saying**
 

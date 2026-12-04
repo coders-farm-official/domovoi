@@ -176,6 +176,9 @@ _WEB_BACKEND_CORE_IMPORTS = (
     # Capabilities, Files and the satellite surfaces ask what kind of host
     # this is (WSL sees no removable drives).
     "domovoi.host_kind",
+    # Memory use (1.6.0): the import route rings its cache-trim doorbell,
+    # and the SDK's model requests ask it for their keep-alive, lazily.
+    "domovoi.smart_memory",
     # The music room-cast path resolves MPD_HTTP_BASE=auto lazily
     # (``from domovoi import lan_address`` inside the handler). It only
     # worked because satellite_adoption happened to import it first.

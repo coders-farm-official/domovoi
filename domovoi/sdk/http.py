@@ -33,6 +33,14 @@ handler, called inside the turn, is never held up.
 Each such request also takes a slot in the core's model queue
 (:mod:`domovoi.model_slots`): at background priority, or voice inside a
 voice turn, from before it is sent until its body is closed.
+
+Memory use (1.6.0, :mod:`domovoi.smart_memory`): a native ``/api/chat`` or
+``/api/generate`` request to one of the house's two voice models on the
+house's Ollama has its ``keep_alive`` set to the value Memory use gives
+that call (5 minutes for background work outside talking hours), whatever
+the plugin sent: a plugin built before SDK 1.23, or one that read
+``core_config.ollama_keep_alive`` once and kept it, still follows the
+household's choice. Other models (a plugin's own) are left alone.
 """
 
 from __future__ import annotations
@@ -66,6 +74,44 @@ def generates(method: str, url: str) -> bool:
     return path.rstrip("/").endswith(GENERATING_PATHS)
 
 
+#: The native paths whose JSON body carries ``keep_alive``.
+_KEEP_ALIVE_PATHS = ("/api/chat", "/api/generate")
+
+
+def with_house_keep_alive(request: Any) -> Any:
+    """``request`` with its JSON body's ``keep_alive`` set by Memory use when
+    it asks one of the house's voice models on the house's Ollama to
+    generate (:func:`generates`); otherwise ``request`` unchanged. Never
+    raises: a body it can't read goes out as it was."""
+    import json
+
+    import httpx
+
+    try:
+        path = urlsplit(str(request.url)).path.rstrip("/")
+        if not path.endswith(_KEEP_ALIVE_PATHS) or not generates(request.method, str(request.url)):
+            return request
+        body = json.loads(request.content)
+    except Exception:  # noqa: BLE001 - a streamed or non-JSON body
+        return request
+    if not isinstance(body, dict):
+        return request
+    from domovoi import model_slots, smart_memory
+
+    role = smart_memory.voice_role(body.get("model"))
+    if role is None:
+        return request
+    value = smart_memory.keep_alive(role, priority=model_slots.background_unless_tagged())
+    if value is None or body.get("keep_alive") == value:
+        return request
+    body["keep_alive"] = value
+    content = json.dumps(body).encode("utf-8")
+    headers = httpx.Headers(request.headers)
+    headers["Content-Length"] = str(len(content))
+    return httpx.Request(request.method, request.url, headers=headers, content=content,
+                         extensions=request.extensions)
+
+
 def _client_class() -> Any:
     """``httpx.AsyncClient`` whose model requests let voice go first; built
     on first use (httpx is imported lazily)."""
@@ -78,6 +124,8 @@ def _client_class() -> Any:
                 if not generates(request.method, str(request.url)):
                     return await super().send(request, **kwargs)
                 from domovoi import model_slots, voice_first
+
+                request = with_house_keep_alive(request)
 
                 send = super().send
                 stream = bool(kwargs.pop("stream", False))

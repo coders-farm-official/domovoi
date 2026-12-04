@@ -3597,6 +3597,11 @@ case_cache_trim_installed() {
   check "the service unit" cmp -s "$ROOT/etc/systemd/system/domovoi-cache-trim.service" "$REAL_REPO/scripts/linux/units/domovoi-cache-trim.service"
   check "the timer unit" cmp -s "$ROOT/etc/systemd/system/domovoi-cache-trim.timer" "$REAL_REPO/scripts/linux/units/domovoi-cache-trim.timer"
   check "the timer enabled" called "systemctl enable --now domovoi-cache-trim.timer"
+  # Memory use (1.6.0): the trim right after a big job.
+  check "the path unit" cmp -s "$ROOT/etc/systemd/system/domovoi-cache-trim-now.path" "$REAL_REPO/scripts/linux/units/domovoi-cache-trim-now.path"
+  check "the path unit enabled" called "systemctl enable --now domovoi-cache-trim-now.path"
+  check "the doorbell folder" test -d "$ROOT/var/lib/domovoi-cache-trim/request"
+  check "given to the service user" called "chown domovoi: $ROOT/var/lib/domovoi-cache-trim/request"
   check "said so" said "installed the file-cache trim"
   run_prov "${wsl_args[@]}" --skip-models
   check "second run: units skipped" eq "$(state_of units)" skip

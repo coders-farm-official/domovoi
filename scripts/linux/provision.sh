@@ -6372,8 +6372,14 @@ manage_journal() {
 # installs the same files (apply-update.sh, reconcile_cache_trim), so an
 # install from before it gets them there. DOMOVOI_MANAGE_CACHE_TRIM=0 (or
 # false/no/off) in /etc/default/domovoi-update leaves them alone.
+# Memory use (1.6.0): also domovoi-cache-trim-now.path (enabled), which runs
+# the same trim when the core touches /var/lib/domovoi-cache-trim/request/now
+# after a big job; that request/ folder is the service user's, its parent
+# root's (0755), never a link.
 CACHE_TRIM_LIB=$ROOT/usr/local/lib/domovoi-cache-trim/cache-trim.py
-CACHE_TRIM_UNITS=(domovoi-cache-trim.service domovoi-cache-trim.timer)
+CACHE_TRIM_UNITS=(domovoi-cache-trim.service domovoi-cache-trim.timer domovoi-cache-trim-now.path)
+CACHE_TRIM_PATH_UNIT=domovoi-cache-trim-now.path
+CACHE_TRIM_DIR=$ROOT/var/lib/domovoi-cache-trim
 manage_cache_trim() {
   local v
   v=$(update_default DOMOVOI_MANAGE_CACHE_TRIM)
@@ -6385,13 +6391,19 @@ cache_trim_inputs() {
   if ! manage_cache_trim; then echo "cache trim: left alone"; return 0; fi
   cat "$(src_file scripts/linux/cache-trim.py)" 2>/dev/null
   for u in "${CACHE_TRIM_UNITS[@]}"; do cat "$(src_file "scripts/linux/units/$u")" 2>/dev/null; done
+  echo "request folder: $SVC_USER"
 }
 cache_trim_in_place() {
   local u
   manage_cache_trim || return 0
   cmp -s "$(src_file scripts/linux/cache-trim.py)" "$CACHE_TRIM_LIB" || return 1
   for u in "${CACHE_TRIM_UNITS[@]}"; do cmp -s "$(src_file "scripts/linux/units/$u")" "$UNIT_DIR/$u" || return 1; done
-  if systemd_running; then systemctl is-enabled --quiet domovoi-cache-trim.timer 2>/dev/null || return 1; fi
+  [ -d "$CACHE_TRIM_DIR/request" ] && [ ! -L "$CACHE_TRIM_DIR/request" ] || return 1
+  as_svc test -O "$CACHE_TRIM_DIR/request" 2>/dev/null || return 1
+  if systemd_running; then
+    systemctl is-enabled --quiet domovoi-cache-trim.timer 2>/dev/null || return 1
+    systemctl is-enabled --quiet "$CACHE_TRIM_PATH_UNIT" 2>/dev/null || return 1
+  fi
 }
 install_cache_trim() {
   local u src changed=0
@@ -6406,13 +6418,26 @@ install_cache_trim() {
     [ -f "$(src_file "scripts/linux/units/$u")" ] || die "the checkout has no scripts/linux/units/$u"
     if write_if_changed "$UNIT_DIR/$u" 0644 <"$(src_file "scripts/linux/units/$u")"; then changed=1; fi
   done
+  # The state folder root's; the doorbell's request/ folder in it the
+  # service user's (never a link: a link there is taken away first).
+  install -d -m 0755 "$CACHE_TRIM_DIR" || die "can't create $CACHE_TRIM_DIR"
+  chmod 0755 "$CACHE_TRIM_DIR" && chown root:root "$CACHE_TRIM_DIR" || die "can't make $CACHE_TRIM_DIR root's"
+  if [ -L "$CACHE_TRIM_DIR/request" ]; then rm -f "$CACHE_TRIM_DIR/request"; fi
+  install -d -m 0755 "$CACHE_TRIM_DIR/request" || die "can't create $CACHE_TRIM_DIR/request"
+  chown "$SVC_USER:" "$CACHE_TRIM_DIR/request" && chmod 0755 "$CACHE_TRIM_DIR/request" \
+    || die "can't give $CACHE_TRIM_DIR/request to $SVC_USER"
   if [ "$changed" = 1 ]; then
-    log "installed the file-cache trim (/usr/local/lib/domovoi-cache-trim/cache-trim.py, domovoi-cache-trim.timer)"
+    log "installed the file-cache trim (/usr/local/lib/domovoi-cache-trim/cache-trim.py, domovoi-cache-trim.timer, $CACHE_TRIM_PATH_UNIT)"
   fi
   # Enabled whenever it isn't, not only when a file changed.
   if systemd_running && { [ "$changed" = 1 ] || ! systemctl is-enabled --quiet domovoi-cache-trim.timer 2>/dev/null; }; then
     { systemctl daemon-reload && systemctl enable --now domovoi-cache-trim.timer; } \
       || warn "domovoi-cache-trim.timer could not be enabled; the file cache is not trimmed until it is"
+  fi
+  if systemd_running && { [ "$changed" = 1 ] || ! systemctl is-enabled --quiet "$CACHE_TRIM_PATH_UNIT" 2>/dev/null; }; then
+    systemctl reset-failed "$CACHE_TRIM_PATH_UNIT" >/dev/null 2>&1 || true
+    { systemctl daemon-reload && systemctl enable --now "$CACHE_TRIM_PATH_UNIT"; } \
+      || warn "$CACHE_TRIM_PATH_UNIT could not be enabled; the file cache is trimmed every 2 minutes only"
   fi
 }
 
@@ -6592,7 +6617,7 @@ plan_units() {
   fi
   if manage_journal; then echo "/etc/systemd/journald.conf.d/50-domovoi.conf (the journal on disk), then restart systemd-journald"
   else echo "the journal left as it is (DOMOVOI_MANAGE_JOURNAL in /etc/default/domovoi-update)"; fi
-  if manage_cache_trim; then echo "/usr/local/lib/domovoi-cache-trim/cache-trim.py and domovoi-cache-trim.{service,timer} (the file-cache trim), the timer enabled"
+  if manage_cache_trim; then echo "/usr/local/lib/domovoi-cache-trim/cache-trim.py and domovoi-cache-trim.{service,timer} (the file-cache trim), the timer enabled; domovoi-cache-trim-now.path (the trim after a big job) enabled, and /var/lib/domovoi-cache-trim/request ($SVC_USER's)"
   else echo "the file-cache trim left as it is (DOMOVOI_MANAGE_CACHE_TRIM in /etc/default/domovoi-update)"; fi
   if manage_fh_firewall; then echo "/usr/local/lib/domovoi-fh-firewall/fh-firewall.sh and $FH_FIREWALL_UNIT (Friend Houses' firewall), enabled and started"
   else echo "Friend Houses' firewall left as it is (DOMOVOI_MANAGE_FH_FIREWALL in /etc/default/domovoi-update)"; fi

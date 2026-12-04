@@ -258,6 +258,11 @@ def _register_core_reapply_hooks() -> None:
         "ollama_tool_keep_alive", "ollama_num_ctx", "ollama_tool_num_ctx",
     ):
         reapply.on_reapply(field, schedule_llm_warmup)
+    # Memory use (domovoi/smart_memory.py): the loaded models get the new
+    # choice's keep-alive at once, and load now when it wants them ready.
+    from domovoi import smart_memory as _smart_memory
+
+    reapply.on_reapply("memory_use", _smart_memory.on_mode_change)
     reapply.on_reapply("log_level", _reapply_log_level)
     # The AI switch (domovoi/ai_features.py): settings takes the value the
     # save left in .env, where both processes read it (a failed write
@@ -882,7 +887,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     #   command_capture_pruner → support_session_pruner →
     #   acquisition_budget_sweeper → guests_seen_pruner →
     #   printer_status → print_jobs →
-    #   print_history → voice_history_pruner → container_guard →
+    #   print_history → voice_history_pruner → smart_memory → container_guard →
     #   media_catalog → media_understanding → scan_reader →
     #   listenbrainz_fetch →
     #   library_alias_fetch → lyrics_scan → lyrics_fetch →
@@ -992,6 +997,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.workers.voice_history_pruner import VoiceHistoryPruner
 
     WORKERS.add_worker(VoiceHistoryPruner(), owner="core")
+    # Memory use: Smart (1.6.0): the talking hours counted again, and the
+    # models loaded as a block of them begins (domovoi/smart_memory.py).
+    from domovoi.workers.smart_memory import SmartMemoryWorker
+
+    WORKERS.add_worker(SmartMemoryWorker(), owner="core")
     # The container guard's checks (domovoi/container_guard/): failures and
     # signs of tampering in the containers Domovoi expects.
     from domovoi.workers.container_guard import ContainerGuardWorker
@@ -1165,9 +1175,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Load the voice models into Ollama in the background, now that plugin
     # handlers are registered and the router's tool list is final — so the
     # first question after a restart doesn't pay the cold start. Never
-    # blocks boot (domovoi/llm_warmup.py).
+    # blocks boot (domovoi/llm_warmup.py). Memory use (1.6.0,
+    # domovoi/smart_memory.py) decides whether: inside the household's
+    # talking hours or in Always ready, so they are counted first; and
+    # they are forgotten whenever voice history is deleted.
+    from domovoi import smart_memory as _smart_memory
     from domovoi.llm_warmup import cancel_warm_up, schedule_warm_up
 
+    _smart_memory.subscribe_forgets()
+    if not settings.use_stubs:
+        await _smart_memory.refresh_hours()
     schedule_warm_up("boot")
     # The model queue (voice first) and how many answers at once, checked
     # again every few minutes (domovoi/model_slots.py). Not under stubs:
@@ -3636,6 +3653,10 @@ async def admin_snapshot() -> dict[str, Any]:
         # its 1.5 s poll, so the change reaches every open page without a
         # restart. Carries nothing else from the config.
         "home_problems_visibility": settings.home_problems_visibility,
+        # "Memory use" (smart / always_ready / lowest), for the web's own
+        # model calls (the text chat, a plugin's): its settings copy goes
+        # stale on a save. The choice only, never the learned hours.
+        "memory_use": settings.memory_use,
         # Whether a guest (no household credential) may use a playing
         # room's queue and transport (domovoi/guest_queue.py). Live here for the same
         # reason: the web hop refuses a guest itself while it is off, and
@@ -10248,6 +10269,33 @@ async def admin_memory() -> dict[str, Any]:
     from domovoi import host_memory
 
     return await host_memory.cached_snapshot()
+
+
+@app.get(
+    "/v1/admin/memory-use",
+    # Admin READ: the learned talking hours say when people are home
+    # (docs/SECURITY_PRIVACY.md), so no member, guest, shared screen,
+    # plugin or phone sees them. The choice is saved through the config
+    # write path (POST /v1/admin/config, admin security).
+    dependencies=[Depends(require_admin_read)],
+)
+async def admin_memory_use() -> dict[str, Any]:
+    """Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):
+    the choice, the learned talking hours (or "still learning"), what each
+    voice model is kept for now, the smaller tool model Lowest memory can
+    use (offered for download only after an admin says yes), the Windows
+    ceiling Lowest memory offers, and "using X GB now, up to Y GB"."""
+    from domovoi import host_limits, smart_memory
+
+    out = smart_memory.status()
+    out["numbers"] = await smart_memory.numbers()
+    out["smaller_model"] = await smart_memory.smaller_model()
+    try:
+        limits = await asyncio.to_thread(host_limits.status)
+    except Exception:  # noqa: BLE001 - no offer without the Windows report
+        limits = None
+    out["ceiling_offer"] = smart_memory.ceiling_offer(limits)
+    return out
 
 
 class HostLimitsBody(BaseModel):

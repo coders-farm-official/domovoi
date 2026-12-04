@@ -600,6 +600,10 @@ class Runner(VoiceFirst):
             await sweep_at_boot()
         except Exception as e:  # noqa: BLE001
             log.warning("media understanding: the chat-video boot sweep failed: %s", type(e).__name__)
+        # Whether work was done since the queue last ran dry: when it does,
+        # the file cache those photos and videos filled is handed back
+        # (Memory use, domovoi/smart_memory.py).
+        worked = False
         while not shutdown.is_set():
             task = asyncio.ensure_future(self.step())
             stop = asyncio.ensure_future(shutdown.wait())
@@ -618,6 +622,13 @@ class Runner(VoiceFirst):
             except Exception as e:  # noqa: BLE001 — the next round tries again
                 log.warning("media understanding: the runner stumbled: %s", type(e).__name__)
                 did = False
+            if did:
+                worked = True
+            elif worked:
+                worked = False
+                from domovoi import smart_memory
+
+                smart_memory.ring_cache_trim("photo and video understanding")
             if not did:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(shutdown.wait(), timeout=IDLE_POLL_S)

@@ -589,12 +589,23 @@ class WakeWordTrainer(Worker):
         if wake_trainer_setup.job_running():
             return 0   # the image may be rebuilding under us
         await self._sweep_orphans()
+        from domovoi import smart_memory
+
         processed = 0
-        while True:
-            n = await self._train_one()
-            processed += n
-            if not n or not settings.wake_word_trainer_enabled:
-                return processed
+        try:
+            # Training borrows the memory while it runs: the voice models
+            # get the short keep-alive so they make room (Memory use,
+            # domovoi/smart_memory.py); the wake preload still works.
+            with smart_memory.borrowing("wake-word training"):
+                while True:
+                    n = await self._train_one()
+                    processed += n
+                    if not n or not settings.wake_word_trainer_enabled:
+                        return processed
+        finally:
+            if processed:
+                # ... and gives it back when it ends: the file cache too.
+                smart_memory.ring_cache_trim("wake-word training")
 
     async def _sweep_orphans(self) -> None:
         """Once per process: remove a training container a previous core

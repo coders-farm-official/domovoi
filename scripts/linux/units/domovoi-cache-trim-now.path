@@ -1,0 +1,21 @@
+[Unit]
+# Installed by scripts/linux/provision.sh and scripts/linux/apply-update.sh
+# (docs/LINUX_HOST.md, "The file-cache trim"). Memory use (1.6.0,
+# domovoi/smart_memory.py): when a big job ends (a library scan, photo and
+# video understanding, a backup or restore, an import, wake-word training)
+# the core touches the doorbell file, and this starts the same trim the
+# timer starts every 2 minutes, now. The file's content is ignored: it is a
+# doorbell, not input. The trim keeps its own limit and skips (an update
+# running, a trim under 100 s ago), and only trims inside WSL.
+Description=Domovoi file-cache trim, when the core asks after a big job
+
+[Path]
+PathChanged=/var/lib/domovoi-cache-trim/request/now
+Unit=domovoi-cache-trim.service
+# The core rings at most once a minute; a doorbell rung faster than this
+# (a core gone wrong) stops this unit, never the 2-minute timer.
+TriggerLimitIntervalSec=1min
+TriggerLimitBurst=4
+
+[Install]
+WantedBy=paths.target

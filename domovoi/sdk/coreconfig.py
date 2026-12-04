@@ -52,6 +52,8 @@ CORE_CONFIG_WHITELIST: tuple[str, ...] = (
     # graphics card) and change how long it stays, so the next voice turn
     # waited for it to load. A num_ctx of 0, or a blank keep-alive, means
     # send nothing (the server's default), as the core does.
+    # Since 1.6.0 the keep-alive is Memory use's value for this call, read
+    # NOW (domovoi/smart_memory.py): read it per call, never once at load.
     "ollama_keep_alive",
     "ollama_num_ctx",
 )
@@ -81,6 +83,14 @@ class CoreConfigView:
             from domovoi.config import normalize_voice_history_keep
 
             return normalize_voice_history_keep(settings.voice_history_keep)
+        if name == "ollama_keep_alive":
+            # Memory use (1.6.0): the Q&A model's keep-alive for a call made
+            # now: a background call outside talking hours gets 5 minutes,
+            # a call inside a voice turn the turn's value. "" sends none.
+            from domovoi import model_slots, smart_memory
+
+            value = smart_memory.keep_alive("qa", priority=model_slots.background_unless_tagged())
+            return "" if value is None else str(value)
         return getattr(settings, name)
 
     def __setattr__(self, name: str, value: Any) -> None:

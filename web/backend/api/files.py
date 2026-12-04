@@ -1829,6 +1829,11 @@ async def import_media(request: Request, req: ImportRequest) -> ImportResponse:
         raise HTTPException(status_code=500, detail=os_error_detail("copy failed", e))
 
     listing_cache.invalidate(target.id)
+    # The copy filled the file cache: hand it back now (Memory use,
+    # domovoi/smart_memory.py).
+    from domovoi import smart_memory
+
+    smart_memory.ring_cache_trim("import")
     reindex_triggered = False
     if target.reindex_kind in INDEXED_KINDS:
         reindex_triggered = await _trigger_reindex(target.reindex_kind, request)

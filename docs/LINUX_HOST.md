@@ -1541,9 +1541,18 @@ root, `/usr/bin/python3 -I -S
    is trimmed automatically above 6.3 GB · last trimmed 3m ago (freed 22
    GB)*, or that it isn't trimmed here.
 
+**Right after a big job** (1.6.0, Memory use): when a library scan, photo
+and video understanding, a house backup or restore, an import from a
+removable drive or a wake-word training ends, the core touches
+`/var/lib/domovoi-cache-trim/request/now` (a folder the service user owns;
+the content is ignored) and `domovoi-cache-trim-now.path` starts the same
+trim at once instead of within 2 minutes. Same limit, same skips; at most
+once a minute from the core.
+
 `provision.sh` (the units step) and every update run install the script
-and the two units, and enable the timer whenever it isn't enabled, so an
-older install gets it with its next update. There is no
+and the three units (the service, the timer and the path unit) and the
+request folder, and enable the timer and the path unit whenever they aren't,
+so an older install gets them with its next update. There is no
 dashboard setting: the defaults are meant to need none.
 
 **For an operator**, `/etc/domovoi/cache-trim.conf` (root's, not writable

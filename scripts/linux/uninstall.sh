@@ -47,7 +47,7 @@ CONFIRM_PHRASE="remove everything"
 # Domovoi's own units (scripts/linux/units, install-update-unit.sh, the
 # vm guard), the order they are stopped in.
 UNITS=(domovoi-web.service domovoi-core.service domovoi-db.service domovoi-update.service
-  domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-vm-guard.service
+  domovoi-cache-trim-now.path domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-vm-guard.service
   domovoi-ollama-parallel.path domovoi-ollama-parallel.service)
 # Files that only wire Domovoi into the system: removed either way. The
 # answers-at-once helper's request and state (/var/lib/domovoi-ollama-parallel)
