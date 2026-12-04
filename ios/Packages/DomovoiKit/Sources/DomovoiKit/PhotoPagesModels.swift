@@ -2,23 +2,23 @@ import Foundation
 import Observation
 
 // ---------------------------------------------------------------------------
-// Photos' inner pages (1.6.0, Android 1ff2f0d7): an album
-// (`PhotoAlbums.kt`), the people overview, a person and a group
+// Photos' inner pages (1.6.0, Android 1ff2f0d7): a folder
+// (`PhotoFolders.kt`), the people overview, a person and a group
 // (`PhotoFaces.kt`), and one photo's details (`PhotoDetails.kt`).
 // ---------------------------------------------------------------------------
 
-// MARK: - Albums: the folders in Pictures
+// MARK: - Folders: the folders in Pictures
 
-/// One album: a folder in the Pictures library, as Files lists it
-/// (`GET /api/files/browse`, newest first, a page at a time). The dashboard
-/// has no albums of its own; a folder is how a house already groups its
-/// pictures (a trip, a year, phone backups). Its folders first, then its
-/// photos and videos.
+/// One folder in the Pictures library, as Files lists it
+/// (`GET /api/files/browse`, newest first, a page at a time). A folder is how
+/// a house already groups its pictures on disk (a trip, a year, phone
+/// backups); albums (``PhotoAlbumPageModel``) are Domovoi's own hand-picked
+/// sets and never move a file. Its folders first, then its photos and videos.
 @MainActor
 @Observable
-public final class PhotoAlbumModel {
+public final class PhotoFolderModel {
     public let path: String
-    public let entries: Pager<AlbumEntry, String>
+    public let entries: Pager<FolderEntry, String>
 
     /// Files' own push: a file moved, came or went.
     public static let events: Set<String> = ["files.changed"]
@@ -26,24 +26,23 @@ public final class PhotoAlbumModel {
     public init(path: String, deviceID: String?, in container: AppContainer) {
         self.path = path
         let client = container.client
-        let base = PhotosRules.albumPath(path, deviceID: deviceID)
+        let base = PhotosRules.folderPath(path, deviceID: deviceID)
         entries = Pager(in: container, eventTypes: Self.events, pageSize: PhotosConfig.pageSize, keyOf: { $0.rel }) { request in
             let body = try await client.raw(method: "GET", path: Paging.path(base, request))
-            return try DomovoiClient.decode(body, as: Page<AlbumEntry>.self)
+            return try DomovoiClient.decode(body, as: Page<FolderEntry>.self)
         }
     }
 
-    public var shown: [AlbumEntry] { entries.state.items.filter(\.inAlbum) }
-    public var folders: [AlbumEntry] { shown.filter(\.isDir) }
+    public var shown: [FolderEntry] { entries.state.items.filter(\.inFolder) }
+    public var folders: [FolderEntry] { shown.filter(\.isDir) }
     public var files: [PhotoItem] { shown.filter { !$0.isDir }.map { $0.item(libraryID: PhotosConfig.picturesLibrary) } }
 
-    public var title: String { PhotosRules.albumTitle(path) }
+    public var title: String { PhotosRules.folderTitle(path) }
 
     public var empty: (title: String, line: String)? {
         let s = entries.state
         guard s.loaded, shown.isEmpty, !s.hasMore, s.error == nil else { return nil }
-        return (path.isEmpty ? "no albums yet" : "nothing in this album",
-                "Folders in the Pictures library are albums here. Files moves pictures into them.")
+        return (path.isEmpty ? "no folders yet" : "nothing in this folder", PhotosOrganizeRules.foldersEmptyLine)
     }
 
     public func start() {
@@ -402,7 +401,7 @@ public final class PhotoGroupModel {
 @Observable
 public final class PhotoDetailsModel {
     public let item: PhotoItem
-    /// The details, or nil: an album's file the catalogue hasn't got (404
+    /// The details, or nil: a folder's file the catalogue hasn't got (404
     /// "not catalogued yet").
     public let read: ApiRead<MediaDetails?>
     public private(set) var extraFrames: [DetailsFrame] = []
@@ -435,7 +434,49 @@ public final class PhotoDetailsModel {
 
     public var details: MediaDetails? { read.data ?? nil }
 
-    /// An album's file the catalogue hasn't got (404 "not catalogued yet").
+    // MARK: organizing (1.6.0): the heart, who liked it, its albums
+
+    /// The heart as changed here, over the details' own.
+    private var heartNow: (favorite: Bool, likedBy: [LikedBy]?)?
+    /// The albums as read again after an add here.
+    private var albumsNow: [AlbumRef]?
+
+    public var favorite: Bool { heartNow?.favorite ?? details?.favorite ?? false }
+    public var likedByLine: String? { PhotosOrganizeRules.likedByLine(heartNow?.likedBy ?? details?.likedBy) }
+    public var albums: [AlbumRef] { albumsNow ?? details?.albums ?? [] }
+
+    /// The heart, only where the server says this phone may (`can_like`).
+    public var offersHeart: Bool { details?.canLike == true && details?.id != nil }
+    /// "add to album", only where the server says so (`can_organize`).
+    public var offersAddToAlbum: Bool { details?.canOrganize == true && details?.id != nil }
+    /// "more like this": a photo, understanding on, the server offering it.
+    public var offersSimilar: Bool { details.map(PhotosOrganizeRules.offersSimilar) ?? false }
+
+    /// Heart it, or take the heart back: what went wrong in words, or nil.
+    public func heart() async -> String? {
+        guard offersHeart, let id = details?.id, !busy else { return nil }
+        busy = true
+        defer { busy = false }
+        do throws(DomovoiError) {
+            let answer = try await PhotosOrganizeApi(client: client).heart(itemID: id, on: !favorite)
+            heartNow = (answer.favorite, answer.likedBy ?? heartNow?.likedBy ?? details?.likedBy)
+            return nil
+        } catch {
+            return PhotosOrganizeRules.failed("Liking it", error)
+        }
+    }
+
+    /// The albums it is in, read again (after an add).
+    public func albumsChanged() {
+        guard let id = details?.id else { return }
+        let client = client
+        Task { @MainActor [weak self] in
+            guard let fresh = try? await PhotosOrganizeApi(client: client).itemAlbums(itemID: id) else { return }
+            self?.albumsNow = fresh
+        }
+    }
+
+    /// A folder's file the catalogue hasn't got (404 "not catalogued yet").
     public var notCatalogued: Bool {
         if case .some(.none) = read.data { return true }
         return false
@@ -445,6 +486,16 @@ public final class PhotoDetailsModel {
     public var lines: [DetailsLine] { (details?.transcript ?? []) + extraLines }
     public var framesMore: Bool { (framesPage ?? details?.framesPage)?.more == true }
     public var linesMore: Bool { (linesPage ?? details?.transcriptPage)?.more == true }
+
+    /// The caption, tags and text to show: never a blank row, and no tags
+    /// while understanding is off (the server leaves them out then too).
+    public var caption: String? { blankless(details?.mightShow) }
+    public var tagsLine: String? {
+        guard let d = details, d.understandingOn else { return nil }
+        let tags = d.tags.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return tags.isEmpty ? nil : tags.joined(separator: ", ")
+    }
+    public var textLine: String? { blankless(details?.text).map { "Text in it: \($0)" + (details?.textCut == true ? " …" : "") } }
 
     /// Whether the house has looked at it, or has anything to say about it.
     public var analysed: Bool {
@@ -499,14 +550,15 @@ public final class PhotoDetailsModel {
     /// The people in it, shown while faces are shown, once looked at (or
     /// when it has faces anyway).
     public var showsPeople: Bool {
-        guard let d = details, d.facesShown, let faces = d.faces else { return false }
+        // Faces are hidden (not shown empty) while understanding is off.
+        guard let d = details, d.understandingOn, d.facesShown, let faces = d.faces else { return false }
         return analysed || !faces.isEmpty
     }
 
     /// The "a computer's guess" line, under anything a model wrote.
     public var showsGuessLine: Bool {
         guard let d = details else { return false }
-        return d.mightShow != nil || frames.contains { $0.mightShow != nil } || d.summaryText != nil
+        return caption != nil || frames.contains { blankless($0.mightShow) != nil } || d.summaryText != nil
     }
 
     public func start() { read.refresh() }

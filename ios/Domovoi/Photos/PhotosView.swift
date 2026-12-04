@@ -4,13 +4,17 @@ import SwiftUI
 /// Photos (1.6.0): the dashboard's Photos and Faces pages on the phone
 /// (Android 1ff2f0d7 `PhotosScreen.kt`; ``PhotosModel`` has the routes).
 ///
-/// Three tabs: the timeline (every photo and video the house has found,
-/// newest first under month headings, the search and the all / photos /
-/// videos filter), albums (the folders in Pictures), and people (the faces,
-/// only while "Recognize faces" is on and never on a shared screen). A photo
-/// opens its details (open full size, share, delete for an admin); a video
-/// plays in the Videos player from the moment a search matched, and its Info
-/// opens its details. No upload or phone backup here.
+/// Tabs, in the owner's order: timeline (every photo and video by date
+/// taken, newest first under month headings, a month jump, "On this day",
+/// the search and the all / photos / videos filter, select mode to add to an
+/// album), favorites (never on a shared screen), albums (Domovoi's own
+/// hand-picked sets), folders (the folders in Pictures), people (the faces,
+/// only while "Recognize faces" and understanding are on, never on a shared
+/// screen) and places (only while photo locations are on, never on a shared
+/// screen). A photo opens its details (open full size, share, the heart, add
+/// to album, more like this, delete for an admin); a video plays in the
+/// Videos player from the moment a search matched, and its Info opens its
+/// details. No upload or phone backup here.
 struct PhotosView: View {
 
     let model: ShellModel
@@ -88,10 +92,17 @@ struct PhotosView: View {
                     PhotoMuted(PhotosRules.subtitle)
                 }
                 if tabs.count > 1 {
-                    Picker("Photos", selection: Binding(get: { photos.shownTab }, set: { photos.pick(tab: $0) })) {
-                        ForEach(tabs, id: \.self) { Text(verbatim: $0).tag($0) }
+                    // Six tabs at most: a row that scrolls, not a segmented
+                    // control squeezed to unreadable at large type.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(tabs, id: \.self) { name in
+                                PhotoChip(label: name, chosen: photos.shownTab == name) { photos.pick(tab: name) }
+                            }
+                        }
                     }
-                    .pickerStyle(.segmented)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(Text("Photos"))
                 }
                 page(photos)
             }
@@ -113,17 +124,41 @@ struct PhotosView: View {
             PhotoBackRow(label: "all faces") { photos.closeGroup() }
             PhotoGroupPage(groupID: group, photos: photos, model: model)
                 .id("g\(group)")
+        } else if let like = photos.similarOf, photos.understandingOn {
+            // More like this, from a photo's details: hidden with understanding off.
+            PhotoBackRow(label: "back") { photos.closeSimilar() }
+            PhotoHeading(PhotosOrganizeRules.similarTitle)
+            PhotoSimilarPageView(itemID: like, photos: photos, model: model)
+                .id("s\(like)")
+        } else if let album = photos.albumID {
+            // An album, from the Albums tab or a photo's details.
+            PhotoBackRow(label: "all albums") { photos.closeAlbum() }
+            PhotoAlbumPageView(albumID: album, photos: photos, model: model)
+                .id("al\(album)")
         } else {
             switch photos.shownTab {
-            case "people":
+            case PhotosTab.people.label:
                 PhotoPeopleOverview(photos: photos, model: model)
-            case "albums":
-                if let up = PhotosRules.albumUp(photos.albumAt) {
-                    PhotoBackRow(label: PhotosRules.albumTitle(up)) { photos.albumAt = up }
-                    PhotoHeading(PhotosRules.albumTitle(photos.albumAt))
+            case PhotosTab.favorites.label:
+                PhotoFavoritesTab(photos: photos, model: model)
+            case PhotosTab.albums.label:
+                PhotoAlbumsTab(photos: photos, model: model)
+            case PhotosTab.places.label:
+                if let place = photos.place {
+                    PhotoBackRow(label: "all places") { photos.closePlace() }
+                    PhotoHeading(place.title)
+                    PhotoPlacePageView(key: place, photos: photos, model: model)
+                        .id("pl\(place.title)")
+                } else {
+                    PhotoPlacesTab(photos: photos, model: model)
                 }
-                PhotoAlbumPage(path: photos.albumAt, photos: photos, model: model)
-                    .id("a\(photos.albumAt)")
+            case PhotosTab.folders.label:
+                if let up = PhotosRules.folderUp(photos.folderAt) {
+                    PhotoBackRow(label: PhotosRules.folderTitle(up)) { photos.folderAt = up }
+                    PhotoHeading(PhotosRules.folderTitle(photos.folderAt))
+                }
+                PhotoFolderPage(path: photos.folderAt, photos: photos, model: model)
+                    .id("f\(photos.folderAt)")
             default:
                 timeline(photos)
             }
@@ -158,6 +193,20 @@ struct PhotosView: View {
         if let line = photos.progressLine(admin: adminSignedIn) { PhotoMuted(line) }
         searchBox(photos)
         if photos.facesOn { peopleRow(photos) }
+        if photos.asked.isEmpty {
+            PhotoMemoriesStrip(memories: photos.memories, thumbs: photos.thumbs, onOpen: photos.tapped)
+            monthJump(photos)
+        }
+        PhotoSelectBar(
+            selection: photos.selection,
+            canAdd: photos.canAddToAlbums,
+            onAdded: { said in
+                model.showToast(said)
+                photos.selection.stop()
+                photos.albumsChanged()
+            },
+            model: model
+        )
         let state = photos.timeline.state
         let items = photos.items
         if state.loaded, items.isEmpty, state.error == nil {
@@ -174,8 +223,12 @@ struct PhotosView: View {
             }
             LazyVGrid(columns: photoGridColumns, spacing: 4) {
                 ForEach(run.items, id: \.key) { item in
-                    PhotoTileView(item: item, thumbs: photos.thumbs, onOpen: photos.tapped, onInfo: photos.info)
-                        .onAppear { nearEnd(item, photos) }
+                    let selecting = photos.selection.selecting && item.id != nil
+                    PhotoTileView(
+                        item: item, thumbs: photos.thumbs, onOpen: photos.timelineTapped, onInfo: photos.info,
+                        selecting: selecting, selected: selecting && photos.selection.picked(item.id)
+                    )
+                    .onAppear { nearEnd(item, photos) }
                 }
             }
         }
@@ -221,6 +274,29 @@ struct PhotosView: View {
                 ForEach(PhotoKind.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
             }
             .pickerStyle(.segmented)
+        }
+    }
+
+    /// "Jump to": the months that have photos, newest first, and "Newest"
+    /// back to the top.
+    @ViewBuilder
+    private func monthJump(_ photos: PhotosModel) -> some View {
+        let months = photos.monthJump
+        if !months.isEmpty {
+            HStack(spacing: 6) {
+                Text("Jump to").font(.footnote).foregroundStyle(Color.fgMuted)
+                Menu {
+                    Button("Newest") { photos.pick(month: nil) }
+                    ForEach(months, id: \.key) { m in
+                        Button { photos.pick(month: m.key) } label: { Text(verbatim: PhotosOrganizeRules.monthChoice(m)) }
+                    }
+                } label: {
+                    Text(verbatim: photos.month.map { PhotosRules.monthLabel($0) } ?? "Newest")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.brandInk)
+                        .frame(minHeight: 44)
+                }
+            }
         }
     }
 
@@ -275,12 +351,12 @@ struct PhotoFeed: Identifiable {
 // MARK: - Albums
 
 /// One album: its folders, then its photos and videos as the timeline's tiles.
-struct PhotoAlbumPage: View {
+struct PhotoFolderPage: View {
     let path: String
     let photos: PhotosModel
     let model: ShellModel
 
-    @State private var album: PhotoAlbumModel?
+    @State private var album: PhotoFolderModel?
 
     var body: some View {
         Group {
@@ -291,18 +367,18 @@ struct PhotoAlbumPage: View {
             }
         }
         .task {
-            if album == nil { album = PhotoAlbumModel(path: path, deviceID: model.deviceID, in: model.container) }
+            if album == nil { album = PhotoFolderModel(path: path, deviceID: model.deviceID, in: model.container) }
             album?.start()
         }
         .onDisappear { album?.stop() }
     }
 
     @ViewBuilder
-    private func content(_ album: PhotoAlbumModel) -> some View {
+    private func content(_ album: PhotoFolderModel) -> some View {
         let state = album.entries.state
         if !state.loaded && state.loading { ProgressView().frame(maxWidth: .infinity) }
         ForEach(album.folders, id: \.rel) { f in
-            Button { photos.albumAt = f.rel } label: {
+            Button { photos.folderAt = f.rel } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "rectangle.stack").foregroundStyle(Color.brandInk)
                     Text(verbatim: f.name).lineLimit(1)

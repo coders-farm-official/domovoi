@@ -46,6 +46,12 @@ public enum DeviceKeyRoutes {
         "/api/music/up-next",
         "/api/faces",
         "/api/media/search",
+        // Photos organizing (1.6.0): who is asking decides the hearts, the
+        // private albums and who may change an album (photos_organize.py
+        // `viewer`), and a photo's details carry the same flags
+        // (media_details.py: can_like, can_organize, liked_by).
+        "/api/photos",
+        "/api/media/items",
         "/api/devices",
         // Away chat's setup at home (1.5.0): enrol, status, turn off.
         "/api/away",

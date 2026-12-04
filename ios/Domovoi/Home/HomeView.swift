@@ -137,6 +137,11 @@ struct HomeView: View {
     /// at most every ten minutes. Built in `.task` for ``home``'s reason.
     @State private var updates: UpdateNoticeModel?
 
+    /// "On this day" (1.6.0): only when an admin turned it on, for a paired
+    /// phone that isn't a shared screen. Built in `.task` for ``home``'s reason.
+    @State private var memories: PhotoMemoriesModel?
+    @State private var memoryThumbs: PhotoThumbStore?
+
     /// Whether this view is on screen, as `onAppear`/`onDisappear` report it.
     ///
     /// Not a nicety: Home is a `NavigationStack` root, so it is still in the
@@ -186,6 +191,11 @@ struct HomeView: View {
                 updates = UpdateNoticeModel(container: model.container)
             }
             updates?.start(paired: model.isPaired)
+            if memories == nil {
+                memories = PhotoMemoriesModel(in: model.container, homeCard: true)
+                memoryThumbs = PhotoThumbStore(in: model.container)
+            }
+            memories?.start(paired: model.isPaired, shared: shared)
         }
         .onAppear { visible = true }
         // `repeatOnLifecycle(STARTED)` on Android: the loops stop with the
@@ -195,6 +205,7 @@ struct HomeView: View {
             home?.stop()
             groups?.stop()
             updates?.stop()
+            memories?.stop()
             // **The announce send is deliberately NOT cancelled here**, and
             // that is a named divergence: Android's runs in the composable's
             // scope and dies with the screen. The toast it produces is the
@@ -227,7 +238,13 @@ struct HomeView: View {
         // Paired or unpaired while Home is up: the notice is device tier, so
         // it is asked for (or forgotten) then, not on the next visit.
         .onChange(of: model.isPaired) { _, paired in
-            if visible { updates?.start(paired: paired) }
+            if visible {
+                updates?.start(paired: paired)
+                memories?.start(paired: paired, shared: shared)
+            }
+        }
+        .onChange(of: shared) { _, now in
+            if visible { memories?.start(paired: model.isPaired, shared: now) }
         }
         // Same guard, same reason: `LaunchedEffect(live, lifecycle)` does not
         // run for a composable that is gone. A socket change missed while Home
@@ -405,6 +422,10 @@ struct HomeView: View {
             ),
             onOpenCalendar: { model.navigate(.calendar) }
         )
+
+        if let memories, let memoryThumbs {
+            HomeMemoriesView(memories: memories, thumbs: memoryThumbs) { model.navigate(.photos) }
+        }
 
         // **Phones only** (`HomeScreen.kt:497`): the sidebar already lists
         // every screen, so a wide pane would draw the same grid twice.

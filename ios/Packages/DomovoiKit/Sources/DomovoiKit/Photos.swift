@@ -7,7 +7,7 @@ import Foundation
 // rule for rule and word for word:
 //
 //   GET  /api/media-understanding             switches and progress (household)
-//   GET  /api/media/search?q=&kind=&cursor=   the timeline and the search (household)
+//   GET  /api/media/search?q=&kind=&cursor=   the search (household)
 //   GET  /api/media/items/{id}/details        one file's details (household)
 //   GET  /api/media/items/details?library_id=&path=   the same, by its file
 //   GET  /api/faces/status|people             (household; never a shared screen)
@@ -15,7 +15,9 @@ import Foundation
 //   GET  /api/faces/people/{id}/items         a person's photos and videos
 //   POST /api/faces/groups/{id}/name|hide, /face/{id}/confirm|not-this-person,
 //        /split, /people/{id}/forget
-//   GET  /api/files/browse                    Albums: the folders in Pictures
+//   GET  /api/files/browse                    Folders: the folders in Pictures
+//   /api/photos/...                           the Timeline, Favorites, Albums, Places,
+//                                             On this day, More like this (PhotosOrganize.swift)
 //   POST /api/files/delete                    deleting (admin: the Files rule)
 //   Thumbnails: /api/images/thumb (photos), /api/videos/poster (videos).
 //
@@ -35,7 +37,7 @@ public enum PhotosConfig {
     public static let pageSize = 40
     /// The search box's longest query (the server's `Q_MAX`).
     public static let queryMax = 300
-    /// The Pictures library: what Albums lists the folders of.
+    /// The Pictures library: what Folders lists the folders of.
     public static let picturesLibrary = "core:pictures"
     /// The pushes that mean the switches or the progress moved.
     public static let understandingEvents: Set<String> = ["media_understanding.changed"]
@@ -209,7 +211,7 @@ public struct PersonItem: Equatable, Sendable, PagedRow {
 }
 
 /// One file in a Pictures folder (`GET /api/files/browse` `entries`).
-public struct AlbumEntry: Equatable, Sendable, PagedRow {
+public struct FolderEntry: Equatable, Sendable, PagedRow {
     public static var itemsKey: String { "entries" }
 
     public var name = "", rel = ""
@@ -228,11 +230,10 @@ public struct AlbumEntry: Equatable, Sendable, PagedRow {
         kind = c.opt(String.self, .kind) ?? "other"
     }
 
-    /// Whether an album lists this entry: a folder (another album), a photo
-    /// or a video.
-    public var inAlbum: Bool { isDir || kind == "image" || kind == "video" }
+    /// Whether Folders lists this entry: a folder, a photo or a video.
+    public var inFolder: Bool { isDir || kind == "image" || kind == "video" }
 
-    /// An album's file: found by its library and path.
+    /// A folder's file: found by its library and path.
     public func item(libraryID: String) -> PhotoItem {
         PhotoItem(
             key: "f\(libraryID)/\(rel)", id: nil, libraryID: libraryID, path: rel,
@@ -455,6 +456,8 @@ public struct DetailsPage: Equatable, Sendable, Decodable {
 
 /// `GET /api/media/items/{id}/details` (or by library and path).
 public struct MediaDetails: Equatable, Sendable, Decodable {
+    /// The catalogue id (nil from an older server).
+    public var id: Int64?
     public var kind: String?, name: String?, folder: String?, library: String?
     public var sizeBytes: Int64?
     public var durationS: Double?
@@ -475,11 +478,20 @@ public struct MediaDetails: Equatable, Sendable, Decodable {
     public var transcript: [DetailsLine] = []
     public var transcriptPage: DetailsPage?
     public var summaryText: String?, suggestedTitle: String?
+    // Photos organizing (1.6.0): the caller's own heart, whether this phone
+    // may heart it or add it to an album, who liked it (left out on a shared
+    // screen), the albums it is in that the caller may see, and whether More
+    // like this is on offer.
+    public var favorite = false, canLike = false, canOrganize = false
+    public var likedBy: [LikedBy]?
+    public var albums: [AlbumRef] = []
+    public var similar = false
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case kind, name, folder, library, missing, understanding, analysis, tags, text, place, faces, frames, transcript, summary
+        case id, kind, name, folder, library, missing, understanding, analysis, tags, text, place, faces, frames, transcript, summary
+        case favorite, albums, similar, canLike = "can_like", canOrganize = "can_organize", likedBy = "liked_by"
         case sizeBytes = "size_bytes", durationS = "duration_s", takenAt = "taken_at", dateFrom = "date_from"
         case mightShow = "might_show", textCut = "text_cut", framesPage = "frames_page", transcriptPage = "transcript_page"
     }
@@ -492,6 +504,7 @@ public struct MediaDetails: Equatable, Sendable, Decodable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.opt(Int64.self, .id)
         kind = c.opt(String.self, .kind); name = c.opt(String.self, .name)
         folder = c.opt(String.self, .folder); library = c.opt(String.self, .library)
         sizeBytes = c.opt(Int64.self, .sizeBytes); durationS = c.opt(Double.self, .durationS)
@@ -515,13 +528,17 @@ public struct MediaDetails: Equatable, Sendable, Decodable {
         if let s = try? c.nestedContainer(keyedBy: SKeys.self, forKey: .summary) {
             summaryText = s.opt(String.self, .text); suggestedTitle = s.opt(String.self, .suggestedTitle)
         }
+        favorite = c.flag(.favorite); canLike = c.flag(.canLike); canOrganize = c.flag(.canOrganize)
+        likedBy = c.opt([Lenient<LikedBy>].self, .likedBy)?.compactMap(\.value)
+        albums = c.opt([Lenient<AlbumRef>].self, .albums)?.compactMap(\.value) ?? []
+        similar = c.flag(.similar)
     }
 }
 
 // MARK: - one tile, whatever list it came from
 
 /// A photo or video as a tile and its details: from a search hit, a person's
-/// item, or a file in an album. `id` is its catalogue id, nil for an album's
+/// item, or a file in a folder. `id` is its catalogue id, nil for a folder's
 /// file (its details are then found by library and path).
 public struct PhotoItem: Equatable, Sendable {
     public let key: String
@@ -552,7 +569,7 @@ public struct PhotoItem: Equatable, Sendable {
     }
 }
 
-private func blankless(_ s: String?) -> String? {
+func blankless(_ s: String?) -> String? {
     guard let s, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     return s
 }
@@ -674,9 +691,10 @@ public enum PhotosRules {
     /// Why there is nothing to list yet (`PhotosNotReady`): title and line.
     public static func notReady(_ mu: MediaUnderstanding, admin: Bool) -> (title: String, line: String) {
         if !mu.settings.enabled {
-            return ("understanding photos and videos is off",
-                    "Domovoi lists your photos and videos here, and finds them by what is in them, once it is on. "
-                    + "\(admin ? "Turn it on" : "An admin turns it on") in Settings. Your pictures are in Files meanwhile.")
+            return ("no photos or videos found yet",
+                    "Domovoi looks through Pictures, Videos and the other media folders every hour and lists them here by date. "
+                    + "Understanding photos and videos is off, so it doesn’t search by what is in them; "
+                    + "\(admin ? "turn it on" : "an admin turns it on") in Settings. Files shows the folders as they are.")
         }
         return ("no photos or videos found yet",
                 "Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings "
@@ -693,9 +711,9 @@ public enum PhotosRules {
         }
     }
 
-    /// Which tabs show: people only with faces on, and never on a shared screen.
-    public static func tabs(facesOn: Bool, shared: Bool) -> [String] {
-        ["timeline", "albums"] + (facesOn && !shared ? ["people"] : [])
+    /// Which tabs show, in the owner's order (``PhotosOrganizeRules/tabs(facesOn:shared:placesOn:)``).
+    public static func tabs(facesOn: Bool, shared: Bool, placesOn: Bool = false) -> [String] {
+        PhotosOrganizeRules.tabs(facesOn: facesOn, shared: shared, placesOn: placesOn).map(\.label)
     }
 
     // MARK: the timeline
@@ -791,7 +809,7 @@ public enum PhotosRules {
         base + (base.contains("?") ? "&" : "?") + (frames ? "frames_from=\(from)" : "segments_from=\(from)")
     }
 
-    public static func albumPath(_ path: String, deviceID: String?) -> String {
+    public static func folderPath(_ path: String, deviceID: String?) -> String {
         FilePath.browse(libraryID: PhotosConfig.picturesLibrary, path: path, deviceID: deviceID) + "&sort=newest"
     }
 
@@ -808,16 +826,16 @@ public enum PhotosRules {
         "/api/faces/groups/\(groupID)" + (limit.map { "?limit=\($0)" } ?? "")
     }
 
-    // MARK: albums
+    // MARK: folders
 
-    /// The title of the album at `path`: its folder's name, "Pictures" at the top.
-    public static func albumTitle(_ path: String) -> String {
+    /// The title of the folder at `path`: its name, "Pictures" at the top.
+    public static func folderTitle(_ path: String) -> String {
         let name = fileName(path)
         return name.trimmingCharacters(in: .whitespaces).isEmpty ? "Pictures" : name
     }
 
-    /// The album above `path`, or nil at the top.
-    public static func albumUp(_ path: String) -> String? {
+    /// The folder above `path`, or nil at the top.
+    public static func folderUp(_ path: String) -> String? {
         var p = path
         while p.hasSuffix("/") { p.removeLast() }
         if p.trimmingCharacters(in: .whitespaces).isEmpty { return nil }

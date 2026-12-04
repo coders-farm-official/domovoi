@@ -88,6 +88,14 @@ struct PhotoTileView: View {
     let thumbs: PhotoThumbStore
     let onOpen: (PhotoItem) -> Void
     let onInfo: (PhotoItem) -> Void
+    /// Select mode (add to album, remove from album): a tap picks the tile.
+    var selecting = false
+    var selected = false
+
+    private var verb: String {
+        if selecting { return selected ? "unselect" : "select" }
+        return item.video ? "play" : "open"
+    }
 
     var body: some View {
         Button { onOpen(item) } label: {
@@ -96,12 +104,16 @@ struct PhotoTileView: View {
                 .overlay { PhotoThumbView(libraryID: item.libraryID, path: item.path, video: item.video, thumbs: thumbs) }
                 .overlay(alignment: .bottomLeading) { badge }
                 .overlay(alignment: .bottom) { stateLine }
+                .overlay(alignment: .topLeading) { picked }
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    if selected { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.brand, lineWidth: 3) }
+                }
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-            if item.video {
+            if item.video && !selecting {
                 Button { onInfo(item) } label: {
                     Image(systemName: "info.circle.fill")
                         .symbolRenderingMode(.palette)
@@ -117,8 +129,19 @@ struct PhotoTileView: View {
         .contextMenu {
             Button { onInfo(item) } label: { Label("info", systemImage: "info.circle") }
         }
-        .accessibilityLabel(Text(verbatim: "\(item.video ? "play" : "open") \(item.name)"))
+        .accessibilityLabel(Text(verbatim: "\(verb) \(item.name)"))
+        .accessibilityAddTraits(selecting && selected ? .isSelected : [])
         .accessibilityAction(named: Text("info")) { onInfo(item) }
+    }
+
+    @ViewBuilder private var picked: some View {
+        if selecting {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(.white)
+                .background(Circle().fill(.black.opacity(0.35)))
+                .padding(4)
+        }
     }
 
     @ViewBuilder private var badge: some View {

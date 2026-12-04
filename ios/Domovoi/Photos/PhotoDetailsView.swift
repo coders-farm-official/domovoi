@@ -163,10 +163,14 @@ struct PhotoDetailsView: View {
         } else if let d = m.details {
             facts(m)
             if d.missing { PhotoMuted("This file wasn’t there at the last look at the folder.") }
+            // Photos organizing (1.6.0): the heart, who liked it, its albums,
+            // add to album and more like this, each only where the server says so.
+            PhotoOrganizeSection(details: m, photos: photos, model: model)
             if let n = m.note { note(n) }
-            if let s = d.mightShow { plain(PhotosRules.mightShow(s)) }
-            if !d.tags.isEmpty { PhotoMuted(d.tags.joined(separator: ", ")) }
-            if let t = d.text { plain("Text in it: \(t)" + (d.textCut ? " …" : "")) }
+            // Off, the server leaves captions, tags and text out: their rows go too.
+            if let s = m.caption { plain(PhotosRules.mightShow(s)) }
+            if let tags = m.tagsLine { PhotoMuted(tags) }
+            if let t = m.textLine { plain(t) }
             if item.video, d.summaryText != nil || d.suggestedTitle != nil {
                 PhotoHeading("Summary")
                 if let title = d.suggestedTitle { Text(verbatim: title).font(.subheadline.weight(.semibold)) }
@@ -192,7 +196,8 @@ struct PhotoDetailsView: View {
             PhotoMuted(PhotosRules.dayLabel(taken) + (item.dateFrom == "file" ? " (the file’s date)" : ""))
         }
         if let s = item.mightShow { plain(PhotosRules.mightShow(s)) }
-        if !item.tags.isEmpty { PhotoMuted(item.tags.joined(separator: ", ")) }
+        // Tags are hidden while understanding is off.
+        if photos.understandingOn, !item.tags.isEmpty { PhotoMuted(item.tags.joined(separator: ", ")) }
         if let t = item.text { plain("Text in it: \(t)") }
     }
 
@@ -268,8 +273,10 @@ struct PhotoDetailsView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     moment(f.atS)
                     VStack(alignment: .leading, spacing: 2) {
-                        if let s = f.mightShow { plain(PhotosRules.mightShow(s)) }
-                        if !f.tags.isEmpty { PhotoMuted(f.tags.joined(separator: ", ")) }
+                        if let s = f.mightShow, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            plain(PhotosRules.mightShow(s))
+                        }
+                        if photos.understandingOn, !f.tags.isEmpty { PhotoMuted(f.tags.joined(separator: ", ")) }
                         if let t = f.text { plain("Text in it: \(t)") }
                     }
                 }
