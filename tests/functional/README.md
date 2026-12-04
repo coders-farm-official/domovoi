@@ -327,8 +327,16 @@ Commands:
   `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
   a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
   `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`,
-  `--allow-existing-env`, `--allow-fixed-containers`), `down [--clean-env]`,
-  `status`.
+  `--allow-existing-env`, `--allow-fixed-containers`, `--warm-room`),
+  `down [--clean-env]`, `status`.
+- `up` warms the scripted-satellite room (`vt-sat`, `--warm-room ROOM` for
+  another, `--warm-room ""` to skip): it connects once as that room's
+  satellite, with no pairing token (strict pairing is off, so nothing gets
+  paired), and holds the session until `GET /v1/admin/music/queue/<room>`
+  answers 200, up to 10 minutes. The room's MPD container is then running,
+  so the first "play ..." in that room does not wait on a cold
+  `docker run`. A warm-up that fails is a warning; `current.json` records
+  it under `warm_room`.
 - `say TEXT` posts a transcript to `/v1/intent` (everything but speech
   recognition).
 - `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,

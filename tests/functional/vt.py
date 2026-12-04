@@ -692,6 +692,9 @@ def cmd_up(args) -> None:
     CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
     say(f"internet answer: {state['internet']['answer'] or 'unset'} (pinned in the core's environment, "
         f"fixed for the run; read back from {_internet.INTERNET_PATH})")
+    if args.warm_room:
+        state["warm_room"] = warm_room(args.warm_room)
+        CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
     say(f"UP  core {CORE_URL}  (say: python vt.py say \"what time is it\")")
 
 
@@ -1303,6 +1306,91 @@ def cmd_speak(args) -> None:
                           for r in (res.get("turns") or [])]})
 
 
+#: How long `up` waits for the warmed room's MPD container (a cold
+#: `docker run`, plus the image build on a PC that never built it).
+WARM_ROOM_TIMEOUT = 600.0
+
+
+def _queue_status(room: str) -> int | None:
+    """GET /v1/admin/music/queue/<room>: the core ensures the room's MPD
+    container, then asks it for the queue. 200 = the player answers."""
+    url = f"{core_base()}/v1/admin/music/queue/{urllib.parse.quote(room, safe='')}"
+    _safety.check_url(url, "a core call")
+    req = urllib.request.Request(url, headers=device_headers(), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        return None
+
+
+async def _warm_room(room: str, ws_base: str, timeout: float, ws_kwargs: dict | None = None,
+                     queue_status=_queue_status, poll_interval: float = 2.0) -> dict:
+    """Connect once as ``room``'s satellite (hello without a pairing
+    token: strict pairing is off, so nothing is paired and later sessions
+    are unaffected). The accepted hello makes the core start the room's MPD
+    container; hold the session, answering pings, until the room's queue
+    answers 200 or ``timeout`` passes."""
+    import websockets
+
+    out: dict = {"room": room, "ready": False, "ok": False, "status": None, "seconds": None}
+    t0 = time.time()
+    try:
+        async with websockets.connect(f"{ws_base}/v1/stream/{room}", max_size=2**24,
+                                      **(ws_kwargs or {})) as ws:
+            await ws.send(_hello_frame(room, None))
+            for _ in range(8):
+                frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
+                if frame.get("type") == "ready":
+                    out["ready"] = True
+                    break
+            if not out["ready"]:
+                out["error"] = "no ready frame"
+                return out
+            probe = asyncio.create_task(asyncio.to_thread(queue_status, room))
+            while time.time() - t0 < timeout:
+                try:
+                    msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                    if isinstance(msg, str):
+                        f = json.loads(msg)
+                        if f.get("type") == "ping":
+                            await ws.send(json.dumps({"type": "pong"}))
+                        elif f.get("type") == "music_start":
+                            await ws.send(json.dumps({"type": "music_ready"}))
+                except asyncio.TimeoutError:
+                    pass
+                if probe.done():
+                    out["status"] = probe.result()
+                    if out["status"] == 200:
+                        out["ok"] = True
+                        break
+                    await asyncio.sleep(poll_interval)
+                    probe = asyncio.create_task(asyncio.to_thread(queue_status, room))
+            if not probe.done():
+                probe.cancel()
+    except Exception as e:  # noqa: BLE001 - a warm-up failure is reported, never fatal
+        out["error"] = f"{type(e).__name__}: {e}"
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+def warm_room(room: str) -> dict:
+    """`up`: pre-provision ``room``'s MPD container so the first room play
+    doesn't time out on a cold `docker run`. Warns, never fails."""
+    ws_base = core_base().replace("http://", "ws://", 1)
+    say(f"warming room {room!r}: one satellite hello, then waiting for its MPD container "
+        f"(up to {WARM_ROOM_TIMEOUT / 60:.0f} min)")
+    res = asyncio.run(_warm_room(room, ws_base, WARM_ROOM_TIMEOUT, ws_device_kwargs()))
+    if res["ok"]:
+        say(f"room {room!r} player ready in {res['seconds']}s")
+    else:
+        say(f"WARNING: room {room!r} player not ready (status {res['status']}, "
+            f"{res.get('error') or 'timed out'}); the first play may be slow")
+    return res
+
+
 async def _listen(room: str, ws_base: str, seconds: float, token: str | None,
                   half_duplex: bool = False, ws_kwargs: dict | None = None) -> dict:
     """Hold a satellite session open and print every frame that arrives:
@@ -1428,6 +1516,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="allow --env FRIEND_HOUSES_ENABLED=true, WAKE_WORD_TRAINER_ENABLED=true or "
                         "DOMOVOI_MANAGE_SEARXNG=1: core features that run machine-wide container names "
                         "(only when no real install runs on this PC). Default: refuse")
+    p.add_argument("--warm-room", default=DEFAULT_SAT_ROOM, metavar="ROOM",
+                   help=f"connect once as ROOM's satellite at up and wait for its MPD container, so the "
+                        f"first room play is not a cold docker run (default {DEFAULT_SAT_ROOM}; '' skips)")
     p.add_argument("--fastlane-model-dir", metavar="DIR",
                    help="a verified fast-lane model directory to copy into the run home (no download)")
     p.set_defaults(fn=cmd_up)
