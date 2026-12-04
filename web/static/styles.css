@@ -3199,3 +3199,28 @@ span.photos-moment { cursor: default; }
 @media (max-width: 640px) {
   .routines-editor .inp { max-width: 100%; }
 }
+
+/* Photos organizing (photos_organize.jsx, 1.6.0): the tabs, select mode,
+ * albums and places as cards, "On this day". No fixed widths: everything
+ * wraps at a phone's 375px. */
+.photos-org-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+.photos-org-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; min-width: 0; }
+.photos-org-form { display: flex; flex-direction: column; gap: 8px; max-width: 100%; margin: 8px 0; }
+.photos-org-who { display: flex; flex-direction: column; gap: 6px; border: 0; padding: 0; margin: 0; font-size: 13px; }
+.photos-org-who label { display: flex; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; }
+.photos-org-list { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 6px; }
+.photos-org-albums { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.photos-org-album { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--fg); text-decoration: none; font-size: 13px; }
+.photos-org-cover { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 1 / 1;
+  border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--sunken); overflow: hidden; color: var(--fg-muted); }
+.photos-org-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.photos-org-jump { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; position: sticky; top: 0; z-index: 1;
+  padding: 6px 0; background: var(--bg); }
+.photos-org-memories { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.photos-org-strip { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.photos-org-dialog { max-width: min(480px, 100%); }
+.photos-tile-check { position: absolute; right: 6px; top: 6px; display: inline-flex; padding: 2px;
+  border-radius: var(--r-sm); background: var(--card); color: var(--fg); }
+.photos-tile-selected .photos-tile-img { outline: 3px solid var(--brand-ring); outline-offset: -3px; }
+/* end Photos organizing */

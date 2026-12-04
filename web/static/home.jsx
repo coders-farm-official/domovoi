@@ -1388,6 +1388,17 @@ const HomeMediaChip = ({ data }) => {
   );
 };
 
+/* "On this day" (1.6.0, Photos organizing; design PHOTOS-ORGANIZE §6):
+ * photos from this day in earlier years, when an admin turned on "Show 'On
+ * this day' on Home" (off by default), for the household only: never a
+ * guest, never a shared screen. The strip is photos_organize.jsx's; it
+ * draws nothing when there are no memories today. */
+const HomeMemories = ({ on }) => {
+  const Strip = typeof window !== 'undefined' ? window.PhotosOrgMemoriesStrip : null;
+  if (!on || typeof Strip !== 'function') return null;
+  return <div className="home-sec home-sec-memories"><Strip compact/></div>;
+};
+
 /* ---- the page ------------------------------------------------------- */
 
 /* Plugin cards (SDK 1.15, [[web.home_cards]]). A plugin's panel bundle
@@ -1485,6 +1496,8 @@ const HomePage = ({ counts, badges }) => {
   const mediaUnderstanding = useApiObject(mediaHousehold ? '/api/media-understanding' : null,
                                           { eventTypes: ['media_understanding.changed'], quiet: true,
                                             refetchOnAuth: true });
+  // "On this day" on Home: the admin's switch, a household read.
+  const photosHome = useApiObject(mediaHousehold ? '/api/photos/settings' : null, { quiet: true, refetchOnAuth: true });
   // Named groups (V060) for the rooms' "play in upstairs too": a household
   // read, never issued for a guest.
   // The rooms and the satellites in each (1.5.0): each card's satellite
@@ -1874,6 +1887,9 @@ const HomePage = ({ counts, badges }) => {
             </div>
           )}
           {mediaHousehold && <HomeMediaChip data={mediaUnderstanding.data}/>}
+          {mediaHousehold && !guest && (
+            <HomeMemories on={!!(photosHome.data && photosHome.data.memories_on_home)}/>
+          )}
           {window.GuestWifiHomeCard && <window.GuestWifiHomeCard guest={guest} shared={shared}/>}
           <HomePluginCards guest={guest}/>
           {isPhone !== false && <HomeEverything counts={counts} badges={badges} shared={shared}/>}

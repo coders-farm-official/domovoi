@@ -223,7 +223,8 @@ async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
         if not await org.item_exists(s, item_id):
             raise HTTPException(status_code=404, detail="no such photo or video")
         out = {"id": item_id, "albums": await org.item_albums(s, v, item_id),
-               "favorite": await org.is_favorite(s, v.person_id, item_id)}
+               "favorite": await org.is_favorite(s, v.person_id, item_id),
+               "can_like": v.person_id is not None and not v.shared}
         if not v.shared:
             out["liked_by"] = await org.liked_by(s, item_id)
         return out

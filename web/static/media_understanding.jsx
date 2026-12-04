@@ -202,6 +202,8 @@ const MediaUnderstandingPanel = () => {
   const [fire, toastNode] = useToast();
   const { data, refresh } = useApiObject('/api/media-understanding',
                                          { quiet: true, eventTypes: ['media_understanding.changed'] });
+  // Photos organizing (1.6.0): "Show 'On this day' on Home", off by default.
+  const photosHome = useApiObject('/api/photos/settings', { quiet: true });
   const [busy, setBusy] = React.useState(false);
   const [cap, setCap] = React.useState('');
   const [newLib, setNewLib] = React.useState('');
@@ -326,7 +328,7 @@ const MediaUnderstandingPanel = () => {
             {admin && s.enabled && !s.paused && s.run_now && left > 0 && p.phase !== 'working' && (
               <button type="button" className="btn" disabled>Starting soon</button>
             )}
-            {admin && s.enabled && (
+            {admin && (
               <button type="button" className="btn" disabled={busy || p.rescan_requested}
                       onClick={() => call(() => apiPost('/api/media-understanding/rescan', {}), 'looking for new photos and videos')}>
                 {p.rescan_requested ? 'Rescan asked' : 'Rescan'}
@@ -353,14 +355,15 @@ const MediaUnderstandingPanel = () => {
           <MuSwitch checked={s.enabled} disabled={locked}
                     onChange={(on) => save({ enabled: on }, on ? 'understanding photos and videos' : 'understanding off')}
                     label="Understand photos and videos"
-                    sub={data.ai_on
+                    sub={`${data.ai_on
                       ? 'Descriptions, text in pictures, and what is said in videos.'
-                      : 'AI features are off: text in pictures and what is said in videos still work; descriptions wait until AI is on.'}/>
+                      : 'AI features are off: text in pictures and what is said in videos still work; descriptions wait until AI is on.'}`
+                      + ' Off, Photos still lists everything by date, with albums, favorites, places and “On this day”; searching by what is in a picture, faces and “More like this” need it on.'}/>
           <MuSwitch checked={s.faces} disabled={locked || !s.enabled}
                     onChange={(on) => (on ? save({ faces: true }, 'faces on') : turnFacesOff())}
                     label="Recognize faces"
                     sub="Groups the same face across photos and videos so you can name people. Off by default. Turning it off deletes every face."/>
-          <MuSwitch checked={s.places} disabled={locked || !s.enabled}
+          <MuSwitch checked={s.places} disabled={locked}
                     onChange={(on) => (on ? save({ places: true }, 'photo locations on') : turnPlacesOff())}
                     label="Use photo locations"
                     sub="Reads where a photo was taken from the photo itself and names the town on this server, so you can search “photos from Paris” or “at home”. Off by default. Turning it off deletes every location. Town names: GeoNames (CC BY 4.0)."/>
@@ -368,6 +371,14 @@ const MediaUnderstandingPanel = () => {
             <div role="status" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{pl.problem}</div>
           )}
         </div>
+      </Card>
+
+      <Card title="Photos" sub={admin ? undefined : 'An admin can change this.'}>
+        <MuSwitch checked={!!(photosHome.data && photosHome.data.memories_on_home)} disabled={locked || !photosHome.data}
+                  onChange={(on) => call(async () => { await apiPut('/api/photos/settings', { memories_on_home: on }); photosHome.refresh(); },
+                                         on ? '“On this day” shows on Home' : '“On this day” off Home')}
+                  label="Show “On this day” on Home"
+                  sub="Photos from this day in earlier years, on Home for everyone at home (never on a shared screen or for a guest). Photos always shows them above the Timeline."/>
       </Card>
 
       <Card title="Frames per video" sub="How many moments of each video are looked at.">

@@ -18,7 +18,7 @@ MEDIA-UNDERSTANDING §6, §8, §9).
       {"id", "kind", "name", "folder", "library_id", "library", "path",
        "size_bytes", "duration_s", "taken_at", "date_from", "missing",
        "understanding": {"on", "faces_shown", "places_shown"},
-       "favorite", "liked_by"?: [{"id", "name"}], "albums": [{"id", "name", "private"}], "similar",
+       "favorite", "can_like", "liked_by"?: [{"id", "name"}], "albums": [{"id", "name", "private"}], "similar",
        "analysis": {"state", "stage", "error_code", "attempts",
                     "analysed_at", "vision_model", "frame_pass",
                     "stages": [{"analyser", "state", "error_code",
@@ -55,7 +55,8 @@ MEDIA-UNDERSTANDING §6, §8, §9).
   ``end_s`` (the appearance). Never an embedding, a centroid or a box.
 
 ``favorite`` (the caller's own heart; false for a phone or browser that
-isn't anyone's), ``liked_by`` (who at home liked it; left out on a shared
+isn't anyone's), ``can_like`` (this phone or browser may heart: it is
+someone's and not a shared screen), ``liked_by`` (who at home liked it; left out on a shared
 screen), ``albums`` (the albums it is in
 that the caller may see: household ones and the caller's own private
 ones, never another person's) and ``similar`` (More like this is on offer:
@@ -222,6 +223,7 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
 
         who = await org_api.viewer(request, s)
         out["favorite"] = await organize.is_favorite(s, who.person_id, item_id)
+        out["can_like"] = who.person_id is not None and not who.shared
         if not who.shared:
             out["liked_by"] = await organize.liked_by(s, item_id)
         out["albums"] = await organize.item_albums(s, who, item_id)
