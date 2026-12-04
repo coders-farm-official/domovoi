@@ -43,6 +43,12 @@ HARNESS=0
 HAVE_TTY=0
 SVC_HOME=""
 CONFIRM_PHRASE="remove everything"
+# This house's Docker identity (domovoi/docker_names.py, the core writes it
+# to ~/.domovoi/docker-names.txt): its suffix, and the bare-named objects it
+# owns (the ones an older core made, which it adopted). Read before anything
+# is removed; empty for a house from before 1.6.0.
+HOUSE_SFX=""
+HOUSE_OWN=" "
 
 # Domovoi's own units (scripts/linux/units, install-update-unit.sh, the
 # vm guard), the order they are stopped in.
@@ -186,15 +192,58 @@ fingerprint() {
   sed -n 's/^[[:space:]]*"fingerprint":[[:space:]]*"\(SHA256:[A-Za-z0-9+\/]*\)".*$/\1/p' "$1" 2>/dev/null | head -n 1
 }
 
-# Domovoi's containers and volumes (the compose project "domovoi" and the
-# rooms' players, all named domovoi-...). Empty when Docker isn't there.
+read_house() {
+  local f k v
+  [ -n "$SVC_HOME" ] || return 0
+  f="$ROOT$SVC_HOME/.domovoi/docker-names.txt"
+  [ -f "$f" ] || return 0
+  while read -r k v _; do
+    v=${v%$'\r'}
+    case $k in
+      suffix) [[ $v =~ ^[0-9a-f]{8}$ ]] && HOUSE_SFX=$v ;;
+      own) [[ $v =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && HOUSE_OWN+="$v " ;;
+    esac
+  done <"$f"
+  return 0
+}
+
+# Whether a container or volume is THIS house's: NAME, its org.domovoi.house
+# label, its compose project. Labelled: only with this house's suffix (never
+# another house's on the same Docker). Unlabelled: the compose project
+# "domovoi" (the database, the search helper), or a domovoi-... name this
+# house recorded as its own; with no identity file (a house from before
+# 1.6.0, the only one on its Docker), every unlabelled domovoi-... name.
+ours() {
+  local name=$1 house=$2 project=$3
+  if [ -n "$house" ]; then
+    [ -n "$HOUSE_SFX" ] && [ "$house" = "$HOUSE_SFX" ]
+    return
+  fi
+  [[ $name =~ ^domovoi[-_] ]] || return 1
+  [ "$project" = domovoi ] && return 0
+  [ -z "$HOUSE_SFX" ] && return 0
+  case $HOUSE_OWN in *" $name "*) return 0 ;; esac
+  return 1
+}
+
+# This house's containers and volumes (ours). Empty when Docker isn't there.
 containers() {
+  local n h p
   command -v docker >/dev/null 2>&1 || return 0
-  as_svc docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^domovoi[-_]' || true
+  as_svc docker ps -a --format '{{.Names}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null |
+    while IFS='|' read -r n h p; do
+      [ -n "$n" ] && ours "$n" "$h" "$p" && printf '%s\n' "$n"
+    done || true
+  return 0
 }
 volumes() {
+  local n h p
   command -v docker >/dev/null 2>&1 || return 0
-  as_svc docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E '^domovoi[-_]' || true
+  as_svc docker volume ls --format '{{.Name}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null |
+    while IFS='|' read -r n h p; do
+      [ -n "$n" ] && ours "$n" "$h" "$p" && printf '%s\n' "$n"
+    done || true
+  return 0
 }
 
 check_system() {
@@ -205,6 +254,7 @@ check_system() {
   if [ -n "$SVC_HOME" ] && ! [[ $SVC_HOME =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
     die "the home of $SVC_USER ($SVC_HOME) is not a plain path; remove Domovoi by hand (docs/LINUX_HOST.md)"
   fi
+  read_house
   case $CHECKOUT in
     /|/opt|/usr|/usr/*|/etc|/etc/*|/home|/root|/var|/bin|/sbin|/lib|/lib64|/boot) die "--checkout-dir $CHECKOUT is not a Domovoi program folder" ;;
   esac
