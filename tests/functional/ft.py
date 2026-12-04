@@ -747,7 +747,10 @@ def cmd_up(args) -> None:
     if with_core:
         _mpd_cleanup()
     say(f"starting {PG_IMAGE} as {PG_CONTAINER} on 127.0.0.1:{PG_PORT} (tmpfs, --rm)")
-    sh(["docker", "run", "-d", "--rm", "--name", PG_CONTAINER,
+    # Capped: the throwaway shares the PC (and Docker's WSL VM) with a live
+    # house, and the tmpfs data dir counts against --memory.
+    sh(["docker", "run", "-d", "--rm", "--name", PG_CONTAINER, "--cpus", "1",
+        "--memory", "1g", "--memory-swap", "1g",
         "-e", f"POSTGRES_DB={PG_DB}", "-e", f"POSTGRES_USER={PG_USER}", "-e", f"POSTGRES_PASSWORD={PG_PASS}",
         "-p", f"127.0.0.1:{PG_PORT}:5432", "--tmpfs", "/var/lib/postgresql/data", PG_IMAGE])
 
