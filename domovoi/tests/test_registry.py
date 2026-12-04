@@ -232,6 +232,7 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
         },
         "printing": {"core.print_pick", "core.print_printer", "core.printer_pick", "core.scan_more"},
         "lists": {"core.lists_add_which"},
+        "friend_houses": {"core.friend_houses_body"},
         "documents": {
             "core.doc_pick", "core.doc_length", "core.doc_more", "core.doc_paused",
             "core.letter_author", "core.letter_dictation",
@@ -265,7 +266,7 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         "news": {"core.news_fetch", "core.news_fetch_topics", "core.news_read_article"},
         "dropin": {"core.dropin_invite"},
         "house_facts": {"core.house_check_details"},
-        "friend_houses": {"core.friend_houses_send"},
+        "friend_houses": {"core.friend_houses_send", "core.friend_houses_body"},
         "music_alias": {"core.alias_replace", "core.alias_target"},
         "voice": {"core.voice_download"},
         "printing": {

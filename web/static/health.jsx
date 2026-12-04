@@ -150,7 +150,7 @@ const healthGuardCheck = (guard) => {
 /* Every check, in Health's order. `order` is where Home always listed the
  * problem (it ranks err → warn, then by it). `fix` is the page that fixes
  * it; `items` the rooms or plugins a row is about. */
-const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
+const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, pluginErrors, acq,
                         approvals, pending, version, hardware, config, internet, guard, memory, phoneApp }) => {
   const v = viewer || {};
   const out = [];
@@ -342,7 +342,11 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
   const list = Array.isArray(rooms) ? rooms : null;
   // Each room a check names opens the room drawer on it (satellites.jsx
   // roomDrawerTarget finds the room a satellite is in now).
-  const roomItems = (xs) => xs.map((s) => ({ name: s.room_id, href: satDrawerHref(s.room_id) }));
+  // A room is named as everywhere else on the dashboard: its display name
+  // from GET /api/rooms (`roomNames`), the id only when it has none
+  // (components.jsx roomDisplayName; HOME-01 read "ft-kitchen is offline").
+  const nm = (s) => roomDisplayName(s.room_id, roomNames);
+  const roomItems = (xs) => xs.map((s) => ({ name: nm(s), href: satDrawerHref(s.room_id) }));
   const roomCheck = (c, pick, problem, okText) => {
     if (waits) return add(wait(c));
     if (!list) return add(unread(c));
@@ -367,8 +371,8 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
             (off) => (off.length === 1
               ? { tone: 'warn', at: off[0].last_seen_at || off[0].last_connected_at,
                   text: off[0].battery && off[0].battery.probably_out
-                    ? `${off[0].room_id} is offline · probably out of battery`
-                    : `${off[0].room_id} is offline · it can't hear anyone right now` }
+                    ? `${nm(off[0])} is offline · probably out of battery`
+                    : `${nm(off[0])} is offline · it can't hear anyone right now` }
               : { tone: 'warn',
                   text: off.every((s) => s.battery && s.battery.probably_out)
                     ? `${off.length} rooms offline · probably out of battery`
@@ -387,7 +391,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
                 const worst = low.some((s) => s.battery.percent != null && s.battery.percent <= 10);
                 return { tone: worst ? 'err' : 'warn',
                          text: low.length === 1
-                           ? `${low[0].room_id}'s battery is low${pct(low[0])} · plug it in`
+                           ? `${nm(low[0])}'s battery is low${pct(low[0])} · plug it in`
                            : `${low.length} rooms' batteries are low · plug them in` };
               },
               'no phone room is low');
@@ -397,7 +401,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
             (xs) => xs.filter((s) => s.status === 'waiting'),
             (w) => ({ tone: 'warn',
                       text: w.length === 1
-                        ? `${w[0].room_id} was set up but hasn't connected yet`
+                        ? `${nm(w[0])} was set up but hasn't connected yet`
                         : `${w.length} rooms were set up but haven't connected yet` }),
             'none');
   roomCheck({ key: 'kiosk', part: 'rooms', label: 'screens', scope: 'open', order: 7,
@@ -406,7 +410,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
               && s.display && s.display.kiosk_alive === false),
             (dead) => ({ tone: 'warn',
                          text: dead.length === 1
-                           ? `the ${dead[0].room_id} screen stopped showing anything`
+                           ? `the ${nm(dead[0])} screen stopped showing anything`
                            : `${dead.length} screens stopped showing anything` }),
             'every screen is showing');
   {
@@ -418,7 +422,7 @@ const healthChecks = ({ viewer, health, rooms, plugins, pluginErrors, acq,
     else {
       add({ ...c, tone: 'warn', items: roomItems(approvals),
             text: approvals.length === 1
-              ? `${approvals[0].room_id} is waiting for approval`
+              ? `${nm(approvals[0])} is waiting for approval`
               : `${approvals.length} rooms are waiting for approval` });
     }
   }
@@ -976,6 +980,8 @@ const HealthPanel = ({ marks = [] }) => {
   const health = useApiObject('/api/health', HEALTH_QUIET);
   const guest = viewer.known && !viewer.unclaimed && !viewer.paired && !viewer.isAdmin;
   const sats = useApiObject(guest ? null : '/api/satellites', { eventTypes: HEALTH_ROOM_EVENTS, quiet: true });
+  // The rooms' display names (GET /api/rooms), for the rows that name a room.
+  const roomsDoc = useApiObject(guest ? null : '/api/rooms', { eventTypes: HEALTH_ROOM_EVENTS, quiet: true });
   const plugins = useApiObject('/api/plugins', { eventTypes: ['plugins.changed'], quiet: true });
   // A household read since security review round 7: quiet, so a guest's
   // 401 opens nothing.
@@ -1017,7 +1023,8 @@ const HealthPanel = ({ marks = [] }) => {
   }, [admin]);
 
   const checks = healthChecks({
-    viewer, health: health.data, rooms: sats.data, plugins: plugins.data,
+    viewer, health: health.data, rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
+    plugins: plugins.data,
     pluginErrors: (window.DomovoiPluginErrors && window.DomovoiPluginErrors._bySlug) || {},
     acq: acq.data, approvals: approvals.data, pending: pending.data,
     version: version.data, hardware: hardware.data, config: cfg.data, internet: internet.data,

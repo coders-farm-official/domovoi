@@ -191,6 +191,97 @@ python at.py stop
 FT_LANE=mobile python ft.py down
 ```
 
+## inventory.py and board_sync.py: keeping a test board exhaustive
+
+A test board has one card per thing to test. These two tools say what the
+board is missing and what it still tests that the code no longer has.
+Neither one talks to a board or the network: the session dumps the board,
+runs them, and applies the actions it gets back.
+
+1. `python inventory.py -o inventory.json` lists every testable surface of
+   the checkout, each with a stable key, its board and its `file:line`:
+   pages and their tabs (`page:#music/queue`, board `web`), Settings
+   sections (`setting:rooms`, `web`), dashboard and core HTTP routes with
+   their auth tier (`api:GET /api/rooms`, `api:core:POST /v1/...`, board
+   `api`), websockets (`ws:...`, `api`), voice intents
+   (`intent:timer.create`, `voice`), plugin pages, handlers, settings and
+   home cards (`plugin:<slug>:...`, `plugin`), and the phone apps' screens
+   (`app:android:<route>`, `app:ios:<route>`, boards `android` / `ios`).
+   `--plugin-dir DIR` (repeatable) adds plugins kept outside the repo;
+   `--kinds` limits it. Routes come from the two FastAPI apps, built in a
+   child process with a throwaway home and dead database and Ollama
+   addresses; `--static-routes` reads the route decorators instead. A
+   source that moved is a warning on stderr, not a failure.
+2. Dump the board to `board.json`:
+   `{"cards": [{"id", "name", "desc", "list", "closed"}], "lists": [{"id", "name"}]}`
+   (on the API board, each card's `checklists` too; see below).
+3. `python board_sync.py --inventory inventory.json --board board.json --board-name web -o actions.json`.
+4. Apply `actions.json`:
+   - `add`: a drafted card per uncovered key (`PAGE-`, `SETG-`, `API-`,
+     `WS-`, `INT-`, `PLG-`, `AND-`, `IOS-` numbers continue the board's),
+     with its list. `TODO(session):` marks what the session fills in from
+     the code.
+   - `obsolete`: prepend the given `Pile: OBSOLETE ...` line. Never delete.
+   - `reword`: the card's quoted title, search words or auth tier no
+     longer match the code; rewrite it.
+   - `suggest_covers`: keys a hand card seems to test. Low confidence:
+     check before adding a Covers line.
+   - `summary.card`: post it as the run's "Sync <date> @ <sha>" card.
+
+A card covers the keys on its `**Covers:**` line (comma or `·`
+separated). A card without one is a hand card and is never obsoleted.
+
+### The API board: grouped by area
+
+The API board keeps one card per router or area (about a hundred), not
+one per route. `inventory.py` gives every `api:` and `ws:` item an `area`
+(also `details.area`, with `details.area_title`): the router module the
+route is defined in (`web/backend/api/rooms.py` -> `rooms`), or, for
+routes in the core's `domovoi/main.py`, its first two path segments after
+`/v1/` (`core:admin/library`; a path group under 3 routes folds into its
+first segment, then into `core:other`). Core areas start `core:`. An area
+over 40 routes splits by its next path segment (`satellites/{room_id}`).
+It prints the area count. Plugin-mounted routes are not inventoried.
+
+`board_sync.py --board-name api` runs in grouped mode by default
+(`--group-by-area` / `--no-group-by-area` choose it for any board). Dump
+each card's checklists with the board:
+`"checklists": [{"name", "items": [{"id", "name", "state"}]}]`.
+
+An area card is named `API-<AREA-SLUG> · <Area title>`. Its desc has the
+usual header lines and `**Covers:** <every route key in the area>`; when
+that would take the desc over 2048 characters it has
+`**Covers:** area:<slug>` and `**Covers-count:** N` instead, and the
+routes live only in the checklist. It has a checklist named
+`Routes × callers`: one item per route and caller (signed out, paired
+device, member, admin, wrong token; callers the route's auth tier treats
+the same are folded into one item), each
+`<METHOD> <path> · <callers> → expect <status> ⟦<key>⟧`. A `handler` or
+unknown tier says `expect TODO(session):`; read the code and reword it.
+A card covers the keys on its Covers line and in its checklist items
+(the `⟦key⟧` at the end); an item starting `OBSOLETE` covers nothing.
+
+Apply the grouped actions:
+
+- `add`: create the card (`card.name`, `card.list`, `card.desc`), then
+  its checklist `card.checklists[0].name` with each of `items`.
+- `add_items`: add each of `items` to the card's `checklist` (create the
+  checklist if the card has none).
+- `update_covers`: in the card's desc, replace `old_line` with `new_line`
+  (`old_line` empty: add `new_line` above the `---` footer).
+- `obsolete_items`: rename the checklist item `item_id` to `new_text`
+  (`OBSOLETE @ <sha> · ` + the old text). Never delete an item.
+- `reword_items`: rename the item `item_id` to `new_text` (its route's
+  auth tier changed) and untick it.
+- `obsolete`: every route of the card left the code; prepend the given
+  `Pile: OBSOLETE ...` line, as on the other boards.
+- `reword`, `suggest_covers`, `summary.card`: as above. Cards from
+  before grouped mode (a Covers line of route keys, no area) still count
+  as covering their keys and are obsoleted or reworded the per-key way.
+
+Run a route × caller item, then tick it; results still go to the card's
+`Run history`. The other boards keep one card per key.
+
 ## _safety.py
 
 `check_port`, `check_url`, `check_text` and `check_env` raise

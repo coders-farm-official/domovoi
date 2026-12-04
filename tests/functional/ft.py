@@ -1140,8 +1140,13 @@ async def seed_offline_room(conn, args) -> dict:
         raise SystemExit(f"no free mpd port pair below {args.ctrl_port}/{args.http_port}")
     if (ctrl, http) != (args.ctrl_port, args.http_port):
         say(f"offline-room: ports {args.ctrl_port}/{args.http_port} taken by another seeded room; using {ctrl}/{http}")
+    # The room always has a display name (--label, "Kitchen" by default), even
+    # when a nameless row for it already exists: the dashboard shows the name,
+    # and a check that a page names rooms by it (HOME-01) needs one to see.
     await conn.execute(
-        "INSERT INTO rooms (room_id, name) VALUES ($1, $2) ON CONFLICT (room_id) DO NOTHING",
+        "INSERT INTO rooms (room_id, name) VALUES ($1, $2) "
+        "ON CONFLICT (room_id) DO UPDATE SET name = EXCLUDED.name "
+        "WHERE rooms.name IS NULL OR rooms.name = ''",
         room, args.label)
     await conn.execute(
         "INSERT INTO mpd_rooms (room_id, control_port, http_port, container_name, created_at, last_connected_at) "

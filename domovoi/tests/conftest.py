@@ -778,8 +778,9 @@ def pytest_configure(config):
     # IO priority, unless DOMOVOI_TEST_FULL_PRIORITY=1 (machine_slot).
     _machine_slot.lower_priority()
     if _xdist_db.worker_id() is None and not config.option.collectonly:
-        # One pytest run at a time on this machine (machine_slot): waits,
-        # saying who holds the slot, unless DOMOVOI_TEST_SLOT=off or in CI.
+        # With DOMOVOI_TEST_SLOT=on, one pytest run at a time on this
+        # machine (machine_slot): waits, saying who holds the slot. Off by
+        # default, and never in CI.
         _machine_slot.take_slot(say=lambda line: print(line, file=sys.stderr, flush=True))
     if _xdist_db.worker_id() is not None:
         # The controller chose loadgroup below; a worker reads --dist from the

@@ -308,19 +308,43 @@ on the same machine, your editor) stops answering. So:
   6436; it never takes a house's port). `stop` removes it and its data.
   Durability off is only safe because the data is thrown away: the
   compose file's Postgres stays the one for running a dev house.
+  **Its data is thrown away whenever the container stops**: `stop`, a
+  `docker restart`, Docker or the computer restarting. That loses nothing
+  that matters: run `start` again and it comes back empty and is migrated
+  again, and the tests build the rest. Databases you made in it yourself
+  (one per worktree, say) are gone too; make them again. If you already
+  run a test Postgres on a Docker volume, `replace` swaps it for this one
+  under the same name (`DOMOVOI_TEST_DB_NAME`, `DOMOVOI_TEST_DB_PORT`):
+  it refuses while anything is connected, and prints the
+  `docker volume rm` for the old anonymous volume for you to run. Holding
+  many databases? Raise `DOMOVOI_TEST_DB_RAMDISK` (one migrated database
+  is about 20 MB) and keep `DOMOVOI_TEST_DB_MEMORY` a gigabyte or two
+  above it: the RAM disk counts against the memory cap.
 * **`-n 2`.** See "In parallel" above.
 * **Run what your change touches.** `python scripts/dev/affected_tests.py`
   lists the test files that name what you changed (since `origin/main`,
   working tree included). Run those, and leave the full suite to CI. A
   change to the shared test setup (`conftest.py`, `xdist_db.py`,
   `machine_slot.py`) is CI's to check.
-* **One run at a time, at low priority.** Every pytest run takes this
-  machine's test slot first and waits, saying who holds it, while another
-  run has it (`domovoi/tests/machine_slot.py`). It's an OS file lock in a
-  per-user folder, so a run that crashes leaves nothing to clean up. Set
-  `DOMOVOI_TEST_SLOT=off` to run alongside anyway. Every pytest process
-  also lowers its own CPU and IO priority; `DOMOVOI_TEST_FULL_PRIORITY=1`
-  keeps normal priority. CI does neither.
+* **Low priority.** Every pytest process lowers its own CPU and IO
+  priority, so the machine stays usable while tests run;
+  `DOMOVOI_TEST_FULL_PRIORITY=1` keeps normal priority. CI keeps normal
+  priority.
+* **One run at a time, if your machine needs it.** On a small laptop, set
+  `DOMOVOI_TEST_SLOT=on`: every pytest run then takes this machine's test
+  slot first and waits, saying who holds it, while another run has it
+  (`domovoi/tests/machine_slot.py`). It's an OS file lock in a per-user
+  folder, so a run that crashes leaves nothing behind. Off by default;
+  CI never waits.
+* **Leave nothing behind.** `python scripts/dev/leftovers.py` (or
+  `scripts/dev/leftovers.sh`, `.\scripts\dev\leftovers.ps1`) lists what
+  development left on this machine: worktrees whose branch is in
+  `origin/main`, clean and untouched for 48 hours; stopped containers our
+  dev scripts made (`test-db`); per-worker test database copies whose lane
+  is gone; pytest temp folders past its last 3 runs. With `--remove` it
+  asks about each one and removes only on your "y" (worktrees with
+  `git worktree remove`, never forced). Run it when you start working and
+  when you finish.
 * **Leave the repo out of Windows Search.** The indexer reads every file a
   checkout, a worktree or a test run creates. Exclude your clone and
   worktree folders: Settings → Privacy & security → Searching Windows →
