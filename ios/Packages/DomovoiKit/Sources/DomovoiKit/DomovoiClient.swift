@@ -470,12 +470,19 @@ public final class DomovoiClient: Sendable {
     /// Returns the body, the response, and the token the FIRST hop carried
     /// (nil when it carried none), which is what ``TokenHealth`` needs to
     /// know whether an answer is about a token this phone sent.
+    ///
+    /// `sendIf`: asked once more after the last wait before the request goes,
+    /// and nothing is sent when it says no (``heldBack``). A caller whose
+    /// headers stop being good during that wait (an admin's Bearer after a
+    /// sign-out, ``ChatCaller``) says so here rather than before it.
     func perform(
         _ request: URLRequest,
         mode: TokenMode = .scoped,
-        wsUpgrade: Bool = false
+        wsUpgrade: Bool = false,
+        sendIf: (@Sendable () -> Bool)? = nil
     ) async throws(DomovoiError) -> (body: Data, response: HTTPURLResponse, sentToken: String?) {
         let ready = try await prepare(request, mode: mode, wsUpgrade: wsUpgrade)
+        if let sendIf, !sendIf() { throw DomovoiError.unreachable(Self.heldBack) }
         let data: Data
         let response: URLResponse
         do {
@@ -686,15 +693,17 @@ public final class DomovoiClient: Sendable {
         trackPairing: Bool = true,
         timeout: TimeInterval? = nil,
         headers: [String: String] = [:],
-        onlyTo: String? = nil
+        onlyTo: String? = nil,
+        sendIf: (@Sendable () -> Bool)? = nil
     ) async throws(DomovoiError) -> Data {
         try await rawAnswer(
             method: method, path: path, body: body, contentType: contentType,
-            trackPairing: trackPairing, timeout: timeout, headers: headers, onlyTo: onlyTo
+            trackPairing: trackPairing, timeout: timeout, headers: headers, onlyTo: onlyTo,
+            sendIf: sendIf
         ).body
     }
 
-    /// ``raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:)``
+    /// ``raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:sendIf:)``
     /// with the response kept, for a caller that reads a header (a cover's
     /// `ETag`). `alsoAccept` names statuses outside 2xx that are answers
     /// rather than failures here: a `304 Not Modified` to an `If-None-Match`.
@@ -707,7 +716,8 @@ public final class DomovoiClient: Sendable {
         timeout: TimeInterval? = nil,
         headers: [String: String] = [:],
         onlyTo: String? = nil,
-        alsoAccept: Set<Int> = []
+        alsoAccept: Set<Int> = [],
+        sendIf: (@Sendable () -> Bool)? = nil
     ) async throws(DomovoiError) -> (body: Data, response: HTTPURLResponse) {
         // Read ONCE: the `onlyTo` check and the address the request goes to
         // must be the same reading of the active server, or a switch between
@@ -747,7 +757,7 @@ public final class DomovoiClient: Sendable {
         }
         if let timeout { request.timeoutInterval = timeout }
 
-        let (data, response, _) = try await perform(request)
+        let (data, response, _) = try await perform(request, sendIf: sendIf)
         guard (200...299).contains(response.statusCode) || alsoAccept.contains(response.statusCode) else {
             let text = Self.text(data)
             let pairing = isPairingRefusalFromOurServer(status: response.statusCode, body: text)
@@ -799,6 +809,10 @@ public final class DomovoiClient: Sendable {
     /// Why a call made for one server was not sent to another (``raw``'s
     /// `onlyTo`).
     public static let serverChanged = "the server changed; not sent"
+
+    /// Why a call whose `sendIf` said no by the time it would have gone was
+    /// not sent (``perform(_:mode:wsUpgrade:sendIf:)``).
+    public static let heldBack = "no longer allowed to go; not sent"
 
     /// Kotlin's `parse`: a blank body is JSON null, which decodes into an
     /// optional and fails anything else.

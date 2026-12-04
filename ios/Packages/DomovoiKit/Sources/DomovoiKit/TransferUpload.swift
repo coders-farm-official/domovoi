@@ -15,7 +15,7 @@ import Synchronization
 /// so nothing proportional to the file is held. What it needs is a request
 /// that has been through the same machinery as every other one, which is why
 /// this goes through ``DomovoiClient/prepare(_:mode:wsUpgrade:)`` — the one
-/// step ``DomovoiClient/perform(_:mode:wsUpgrade:)`` and
+/// step ``DomovoiClient/perform(_:mode:wsUpgrade:sendIf:)`` and
 /// ``DomovoiClient/events(method:path:body:)`` already share. Its doc comment
 /// says why that half has to be identical for every tail: a request that
 /// built its own token decision would be a second copy of the scope rule, and

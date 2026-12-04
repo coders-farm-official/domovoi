@@ -257,7 +257,6 @@ public final class ChatModel {
         let client = container.client
         let caller = ChatCaller(client: client, admin: container.admin)
         self.caller = caller
-        let admin = container.admin
         let scope = self.scope
         let away = self.awayBox
         // Keyed by who asks, person included: a private chat belongs to the
@@ -266,13 +265,25 @@ public final class ChatModel {
         // the lists at once (``PersonScope``).
         self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
             if let link = away.link { return try await link.threads(archived: false) }
-            let all = ChatPrivacyRules.listAll(adminSignedIn: admin.signedIn, wantAll: scope.showingAll)
-            return try await caller.get(ChatPrivacyRules.threadsPath(archived: false, all: all), as: ChatThreadList.self)
+            // The admin's filter goes only with the admin's Bearer
+            // (``ChatCaller``): signed out on the way, the phone's own list.
+            let wantAll = scope.showingAll
+            return try await caller.get(as: ChatThreadList.self) { asAdmin in
+                ChatPrivacyRules.threadsPath(
+                    archived: false, all: ChatPrivacyRules.listAll(adminSignedIn: asAdmin, wantAll: wantAll)
+                )
+            }
         }
         self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
             if let link = away.link { return try await link.threads(archived: true) }
-            let all = ChatPrivacyRules.listAll(adminSignedIn: admin.signedIn, wantAll: scope.showingAll)
-            return try await caller.get(ChatPrivacyRules.threadsPath(archived: true, all: all), as: ChatThreadList.self)
+            // The admin's filter goes only with the admin's Bearer
+            // (``ChatCaller``): signed out on the way, the phone's own list.
+            let wantAll = scope.showingAll
+            return try await caller.get(as: ChatThreadList.self) { asAdmin in
+                ChatPrivacyRules.threadsPath(
+                    archived: true, all: ChatPrivacyRules.listAll(adminSignedIn: asAdmin, wantAll: wantAll)
+                )
+            }
         }
         // No `eventTypes`: what Ollama has installed does not change because a
         // chat did, and `chat.changed` arrives on every message.
@@ -417,14 +428,19 @@ public final class ChatModel {
         guard awayBox.link == nil else { return }
         let caller = caller
         // The search follows the admin's filter (`scope=all`), as the
-        // dashboard's does (CH-08).
-        let path = ChatRules.threadSearchPath(query: trimmed, all: allChats)
+        // dashboard's does (CH-08), and only with the admin's Bearer
+        // (``ChatCaller``).
+        let wantAll = self.wantAll
         // Another house or asking device by the time it answers: the hits
         // are the old one's (``identityChanged()``), whatever the cancel did.
         let epoch = houseEpoch
         let asked = container.store.serverURL
         do {
-            let found = try await caller.get(path, as: ChatThreadList.self)
+            let found = try await caller.get(as: ChatThreadList.self) { asAdmin in
+                ChatRules.threadSearchPath(
+                    query: trimmed, all: ChatPrivacyRules.listAll(adminSignedIn: asAdmin, wantAll: wantAll)
+                )
+            }
             // **The hits are sorted by date and nothing else.** `?q=` with no
             // `archived` searches the archived threads as well
             // (`chat.py:235`), so running them through `orderChats` would

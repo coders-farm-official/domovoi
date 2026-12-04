@@ -318,8 +318,25 @@ final class ChatPrivacyTests: XCTestCase {
         await settleUntil({ house.asked.current.contains { $0.line == "GET /api/chat/threads/1/messages" } }, "the open")
         XCTAssertEqual(bearer, house.bearers.current.last { $0.line == "GET /api/chat/threads/1/messages" }?.bearer)
         model.delete(model.rows[0])
+        // Closing the open chat (just now) read both lists again, and the
+        // delete does once it is done: as the admin, both times.
+        let afterClose = (model.threads.fetches, model.archivedThreads.fetches)
+        let reread = (Shared(false), Shared(false))
+        model.threads.onValue = { if model.threads.fetches > afterClose.0 { reread.0.set(true) } }
+        model.archivedThreads.onValue = { if model.archivedThreads.fetches > afterClose.1 { reread.1.set(true) } }
         await settleUntil({ house.asked.current.contains { $0.line == "DELETE /api/chat/threads/1" } }, "the delete")
         XCTAssertEqual(bearer, house.bearers.current.last { $0.line == "DELETE /api/chat/threads/1" }?.bearer)
+        // Those reads went before the sign-out below, so they are let land
+        // before the log is emptied: a read already on the wire when the
+        // phone signs out can't be called back, and what is checked after
+        // it is what the phone asks once signed out. The delete's own
+        // re-read cancels the close's (``ApiRead/refresh()``), so once it
+        // has landed nothing read as the admin is still on its way. (Not
+        // waiting for it is wf/160's flaky run: the last re-read landed
+        // after the log was emptied.)
+        await settleUntil({ reread.0.current && reread.1.current }, "the delete's re-reads")
+        model.threads.onValue = nil
+        model.archivedThreads.onValue = nil
 
         // Signed out: no filter, "All chats" left on reads "My chats", and
         // nothing carries a Bearer.
@@ -332,6 +349,98 @@ final class ChatPrivacyTests: XCTestCase {
         await settleUntil({ house.bearers.current.contains { $0.line == "GET /api/chat/threads" } }, "the phone's read")
         XCTAssertFalse(house.bearers.current.contains { $0.line.contains("scope=all") })
         XCTAssertTrue(house.bearers.current.allSatisfy { $0.bearer == nil })
+    }
+
+    /// The admin's filter goes only with the admin's Bearer. A read that
+    /// set out as the admin and finds the session gone on the way (signed
+    /// out on another screen while it waited for the server's proof) asks
+    /// as the phone, for the phone's own list: never `scope=all` without
+    /// the Bearer (CH-08; the race behind wf/160's flaky run).
+    func testASignOutMidReadAsksAsThePhoneWithoutTheScope() async throws {
+        let seen = Shared<[(line: String, bearer: String?)]>([])
+        StubURLProtocol.dispatch { request in
+            guard let url = request.url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            else { return .json("{}", status: 404) }
+            let line = parts.query.map { "\(request.httpMethod ?? "GET") \(parts.path)?\($0)" }
+                ?? "\(request.httpMethod ?? "GET") \(parts.path)"
+            seen.mutate { $0.append((line, request.value(forHTTPHeaderField: "Authorization"))) }
+            if parts.path == "/api/auth/login" {
+                return .json(#"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)
+            }
+            return .json(#"{"threads":[]}"#)
+        }
+        let server = server
+        let client = DomovoiClient(
+            book: ServerBook(activeServer: { server }, tokenForServer: { _ in "household-abc" }),
+            gate: AdmitsAnyServer(),
+            lock: HouseholdLock(),
+            configuration: StubURLProtocol.session(timeout: 5)
+        )
+        // The server's proof, held on demand: the wait in which the phone
+        // signs out.
+        let hold = Shared(false)
+        let waiting = Shared(false)
+        let admin = AdminSession(client: client, prove: { _ in
+            while hold.current {
+                waiting.set(true)
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            return "SHA256:test"
+        })
+        let signedIn = await admin.signIn(password: "right-password", label: "phone")
+        XCTAssertEqual(.ok, signedIn)
+        let caller = ChatCaller(client: client, admin: admin)
+
+        hold.set(true)
+        let read = Task {
+            try await caller.get(as: ChatThreadList.self) { asAdmin in
+                ChatPrivacyRules.threadsPath(archived: false, all: ChatPrivacyRules.listAll(adminSignedIn: asAdmin, wantAll: true))
+            }
+        }
+        for _ in 0..<5_000 where !waiting.current { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertTrue(waiting.current, "the read is waiting for the proof")
+        admin.forget()
+        hold.set(false)
+        _ = try await read.value
+
+        let reads = seen.current.filter { $0.line.hasPrefix("GET /api/chat/threads") }
+        XCTAssertEqual(["GET /api/chat/threads"], reads.map(\.line), "the phone's own list, once")
+        XCTAssertNil(reads.first?.bearer)
+    }
+
+    /// The Bearer is asked about once more just before a request goes: a
+    /// call whose `sendIf` says no sends nothing, and a session's headers
+    /// stop holding the moment it is forgotten.
+    func testABearerIsCheckedAgainJustBeforeItGoes() async throws {
+        StubURLProtocol.dispatch { request in
+            if request.url?.path == "/api/auth/login" {
+                return .json(#"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)
+            }
+            return .json("{}")
+        }
+        let server = server
+        let client = DomovoiClient(
+            book: ServerBook(activeServer: { server }, tokenForServer: { _ in "household-abc" }),
+            gate: AdmitsAnyServer(),
+            lock: HouseholdLock(),
+            configuration: StubURLProtocol.session(timeout: 5)
+        )
+        do throws(DomovoiError) {
+            _ = try await client.raw(method: "GET", path: "/api/chat/threads?scope=all", sendIf: { false })
+            XCTFail("sent")
+        } catch {
+            XCTAssertEqual(error, .unreachable(DomovoiClient.heldBack))
+        }
+        XCTAssertFalse(StubURLProtocol.recorded.contains { $0.url?.path == "/api/chat/threads" }, "nothing went")
+
+        let admin = AdminSession(client: client, prove: { _ in "SHA256:test" })
+        let signedIn = await admin.signIn(password: "right-password", label: "phone")
+        XCTAssertEqual(.ok, signedIn)
+        let headers = try await admin.call { headers, _ in headers }
+        XCTAssertTrue(admin.holds(headers))
+        XCTAssertFalse(admin.holds(["Authorization": "Bearer " + String(repeating: "b", count: 64)]))
+        admin.forget()
+        XCTAssertFalse(admin.holds(headers), "signed out: the Bearer no longer goes")
     }
 
     func testTheSearchPathCarriesTheAdminScope() {
