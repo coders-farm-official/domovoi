@@ -7,7 +7,8 @@ demand on a development machine, never against a real house.
 
     python ft.py up        # fresh Postgres + fixtures + web on :6390
     python ft.py status    # what's running, health, urls
-    python ft.py down      # kill web + feed server, drop container, delete run dir
+    python ft.py down      # kill web + feed server (and anything left listening on this
+                           # lane's own ports), drop container, delete run dir
     python ft.py reset     # down then up
     python ft.py logs      # tail the web log
     python ft.py sql "select count(*) from calendar_events"
@@ -337,6 +338,80 @@ def kill_tree(pid: int | None) -> None:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+
+
+# The ports this lane's own processes listen on. `down` stops whatever
+# listens on them, never anything else: no process is ever chosen by name.
+LANE_PROCESS_PORTS = (WEB_PORT, FEED_PORT, CORE_PORT)
+_NEVER_KILL = {0, 4}          # Windows' idle and System processes
+
+
+def parse_netstat_listeners(text: str, ports) -> dict[int, set[int]]:
+    """``netstat -ano -p TCP`` (Windows) -> {port: {pid, ...}} for the
+    LISTENING sockets on ``ports``. A listening socket is the one whose
+    foreign address is ``*:0``, which keeps this independent of the
+    localised state column."""
+    wanted = {int(p) for p in ports}
+    out: dict[int, set[int]] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[0].upper() != "TCP":
+            continue
+        local, foreign, pid = parts[1], parts[2], parts[-1]
+        if not (foreign.endswith(":0") or foreign.endswith(":*")):
+            continue
+        try:
+            port, number = int(local.rsplit(":", 1)[1]), int(pid)
+        except (IndexError, ValueError):
+            continue
+        if port in wanted and number not in _NEVER_KILL:
+            out.setdefault(port, set()).add(number)
+    return out
+
+
+def listening_pids(ports) -> dict[int, set[int]]:
+    """{port: pids} for the processes listening on ``ports`` right now."""
+    ports = [_safety.check_port(p, "a lane port") for p in ports]
+    if os.name == "nt":
+        r = sh(["netstat", "-ano", "-p", "TCP"], check=False)
+        return parse_netstat_listeners(r.stdout, ports)
+    out: dict[int, set[int]] = {}
+    if not shutil.which("lsof"):
+        return out
+    for port in ports:
+        r = sh(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False)
+        pids = {int(x) for x in r.stdout.split() if x.isdigit()} - _NEVER_KILL
+        if pids:
+            out[port] = pids
+    return out
+
+
+def stop_lane_processes(pids, ports=LANE_PROCESS_PORTS, timeout: float = 15.0) -> list[int]:
+    """Stop this run's processes for sure.
+
+    ``pids`` are what start_detached recorded. Under a venv on Windows that
+    is the venv's ``Scripts\\python.exe`` launcher, and the real interpreter
+    is its child, which can outlive a kill of the launcher. So after the
+    recorded trees, whatever still LISTENS on this lane's own ports (and
+    only those) is the run's real process: its tree is killed too, until
+    the ports are free. Returns the ports still held after ``timeout``."""
+    for pid in pids:
+        kill_tree(pid)
+    me = os.getpid()
+    deadline = time.time() + timeout
+    while True:
+        held = {port: pids_ - {me} for port, pids_ in listening_pids(ports).items() if pids_ - {me}}
+        if not held:
+            return []
+        if time.time() >= deadline:
+            for port, owners in sorted(held.items()):
+                say(f"WARNING: port {port} still held by pid(s) {sorted(owners)}")
+            return sorted(held)
+        for port, owners in sorted(held.items()):
+            for pid in sorted(owners):
+                say(f"stopping pid {pid} still listening on lane port {port}")
+                kill_tree(pid)
+        time.sleep(0.5)
 
 
 def http_ok(url: str, timeout: float = 2.0, device: bool = True) -> tuple[bool, str]:
@@ -883,8 +958,7 @@ def cmd_up(args) -> None:
             wait_for(core_healthy, 420, "core health", interval=3.0)
         except SystemExit:
             tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
-            kill_tree(core_pid)
-            kill_tree(feed_pid)
+            stop_lane_processes([core_pid, feed_pid])
             _mpd_cleanup()
             sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
             raise SystemExit(f"core never became healthy. Last log:\n{tail}")
@@ -945,9 +1019,7 @@ def cmd_up(args) -> None:
         wait_for(lambda: http_ok(f"{WEB_URL}/", timeout=5.0)[0], 90, "web index")
     except SystemExit:
         tail = (logs / "web.out.log").read_text(encoding="utf-8", errors="replace")[-3000:]
-        kill_tree(web_pid)
-        kill_tree(feed_pid)
-        kill_tree(core_pid)
+        stop_lane_processes([web_pid, feed_pid, core_pid])
         if with_core:
             _mpd_cleanup()
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
@@ -982,6 +1054,10 @@ def cmd_up(args) -> None:
         "feed_url": FEED_URL,
         "person_id": info["person_id"],
         "started_at": datetime.now().isoformat(timespec="seconds"),
+        # The processes really listening on the lane's ports (under a venv on
+        # Windows these are the launchers' children, not web_pid/core_pid).
+        "listen_pids": {str(port): sorted(owners)
+                        for port, owners in listening_pids(LANE_PROCESS_PORTS).items()},
         "env_overrides": env_overrides,
         # What enrolment commands / QR codes / USB adoption tell a device to dial.
         "advertised_core_url": env.get("SATELLITE_ADOPTION_ADVERTISE_URL"),
@@ -1057,9 +1133,12 @@ def cmd_down(_args) -> None:
     if cur:
         say(f"stopping web pid {cur.get('web_pid')} and feed pid {cur.get('feed_pid')}"
             + (f" and core pid {cur.get('core_pid')}" if cur.get("core_pid") else ""))
-        kill_tree(cur.get("web_pid"))
-        kill_tree(cur.get("feed_pid"))
-        kill_tree(cur.get("core_pid"))
+    # Recorded pids first, then whatever still listens on this lane's ports
+    # (the venv launcher's real child, an orphan from a crashed `up`).
+    held = stop_lane_processes([cur.get("web_pid"), cur.get("feed_pid"), cur.get("core_pid")]
+                               if cur else [])
+    if held:
+        say(f"WARNING: lane port(s) {held} are still held; stop those processes by hand")
     _mpd_cleanup()
     if container_state():
         say(f"removing container {PG_CONTAINER} (tmpfs data dies with it)")

@@ -49,6 +49,13 @@ hand-written RSS), so a run does not need the internet.
 
 Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`.
 
+`down` stops the processes `up` recorded, then whatever still listens on
+the lane's own web, feed and core ports, until they are free. Under a venv
+on Windows the recorded pid is the venv's `Scripts\python.exe` launcher and
+the real interpreter is its child, which could outlive it. Only this lane's
+ports and pids are touched, never a process chosen by name. `current.json`
+also records the real listeners under `listen_pids`.
+
 `up` flags:
 
 - `--with-core` also starts a real core on the same database and unstubs
