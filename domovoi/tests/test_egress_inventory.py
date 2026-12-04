@@ -91,6 +91,7 @@ NEVER_CONTACTED = frozenset({
     "bztsrc.gitlab.io",        # USBImager (satellite card help)
     "aka.ms",                  # the Visual C++ runtime, named in a satellite error message
     "www.geonames.org",        # the GeoNames credit under Settings → Household → Home location
+    "play.google.com",         # "Update the Domovoi app" on a Play install (AppUpdateUi.kt), opened by a tap
     # Licence, model-card and attribution links, and comments
     "creativecommons.org",
     "launchpad.net",        # the offline kit's licences/README.txt: where Ubuntu's sources are
