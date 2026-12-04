@@ -777,7 +777,7 @@ async def test_months_counts_on_the_household_clock_and_the_month_jump(ph) -> No
         jump = (await _call("GET", "/api/photos/timeline", "ben", params={"month": "2024-02"})).json()
         assert [i["id"] for i in jump["items"]] == [feb, jan]
     assert vid and mar
-    for bad in ("2024-13", "24-01", "2024-1"):
+    for bad in ("2024-13", "24-01", "2024-1", "2024-01\n"):    # CORE-46: no "$" before a newline
         assert (await _call("GET", "/api/photos/timeline", "ben", params={"month": bad})).status_code == 422
 
 

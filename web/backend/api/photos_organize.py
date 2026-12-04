@@ -90,7 +90,7 @@ CHANGE_NEEDS_PERSON = ("albums are changed from people's own phones and browsers
                        "a shared screen or a browser that isn't anyone's can look at them")
 SHARED_EDIT = "albums can't be renamed, changed or deleted on a shared screen"
 
-MONTH = re.compile(r"^(\d{4})-(\d{2})$")
+MONTH = re.compile(r"(\d{4})-(\d{2})")
 KIND = "^(image|video)$"
 
 
@@ -117,7 +117,7 @@ def _bad_cursor(e: org.BadCursor) -> HTTPException:
 def _month(raw: str | None) -> tuple[int, int] | None:
     if not raw:
         return None
-    m = MONTH.match(raw)
+    m = MONTH.fullmatch(raw)
     if not m or not 1 <= int(m.group(2)) <= 12 or not 1 <= int(m.group(1)) <= 9998:
         raise HTTPException(status_code=422, detail="month is YYYY-MM")
     return int(m.group(1)), int(m.group(2))

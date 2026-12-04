@@ -845,11 +845,11 @@ async def similar(s: Any, v: Viewer, item_id: int, *, seen: list[int],
         "AND CAST(:taken AS timestamptz) + make_interval(days => :days)",
     ]
     if people:
-        cand.append(_FACES_SQL.format(cols="f2.item_id"))
+        cand.append(_faces_sql("f2.item_id"))
     if place:
         cand.append("SELECT m.id FROM media_items m WHERE m.place_name = :place")
     people_term = (f"{W_PERSON} * least({MAX_PEOPLE}, (SELECT count(*) FROM ("
-                   + _FACES_SQL.format(cols="DISTINCT coalesce('p' || f1.person_id::text, 'g' || f1.group_id::text)")
+                   + _faces_sql("DISTINCT coalesce('p' || f1.person_id::text, 'g' || f1.group_id::text)")
                    + " AND f2.item_id = c.id) x))") if people else "0"
     place_term = f"CASE WHEN c.place_name = :place THEN {W_PLACE} ELSE 0 END" if place else "0"
     sql = f"""
@@ -898,12 +898,9 @@ SELECT id, score FROM scored WHERE score >= :min ORDER BY score DESC, id DESC LI
             "capped": capped and more}
 
 
-#: Faces in the source and a candidate, by named person or unnamed group;
-#: hidden (strangers') groups never count.
-_FACES_SQL = (
-    "SELECT {cols} FROM media_faces f1 "
-    "JOIN media_faces f2 ON f2.item_id <> f1.item_id AND ((f1.person_id IS NOT NULL AND f2.person_id = f1.person_id) "
-    "OR (f1.person_id IS NULL AND f1.group_id IS NOT NULL AND f2.group_id = f1.group_id)) "
-    "LEFT JOIN face_groups g ON g.id = f1.group_id "
-    "WHERE f1.item_id = :src AND NOT coalesce(g.hidden, false)"
-)
+def _faces_sql(cols: str) -> str:
+    # The face tables are the faces module's alone (test_media_faces.py,
+    # "face tables are touched only by the faces code"): its query.
+    from domovoi.media_understanding import faces
+
+    return faces.shared_people_sql(cols)
