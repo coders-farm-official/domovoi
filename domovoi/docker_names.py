@@ -271,8 +271,26 @@ def labels() -> dict[str, str]:
 
 
 def label_args() -> list[str]:
-    """:func:`labels` as ``docker run`` / ``docker volume create`` flags."""
+    """:func:`labels` as ``docker run`` flags (containers only: see
+    :func:`volume_label_args` for volumes)."""
     return [a for k, v in labels().items() for a in ("--label", f"{k}={v}")]
+
+
+def volume_labels() -> dict[str, str]:
+    """The labels a VOLUME gets: ``{org.domovoi.house: <suffix>}`` only,
+    never anything that can change. A volume's labels can't be changed after
+    it is made, and compose, finding an existing volume whose labels differ
+    from its file, asks to recreate it (data lost; with ``-y`` it deletes
+    it, under a terminal it hangs). The home stamp changes when the data
+    folder moves, so it goes on containers (made again freely), never on a
+    volume. Raises like :func:`labels`."""
+    sfx = require()
+    return {HOUSE_LABEL: sfx} if sfx else {}
+
+
+def volume_label_args() -> list[str]:
+    """:func:`volume_labels` as ``docker volume create`` flags."""
+    return [a for k, v in volume_labels().items() for a in ("--label", f"{k}={v}")]
 
 
 def owns(name: str, object_labels: dict[str, str] | None = None, *, owner: str | None = None) -> bool:

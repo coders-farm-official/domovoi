@@ -1289,7 +1289,7 @@ from domovoi.sdk import (
 | 1.21 | `playback.relay_file(room_id, path)`: a room's music player plays a file from your plugin's own data folder through the core's relay, so your audio never has to live in the music library (§4.5, "Your own audio files") |
 | 1.22 | `ctx.on_uninstall(cb)` and `ctx.cleanup_only`, the manifest's `[uninstall]` table (`hook`, `keep`, `purge`): clean up what your plugin runs outside the core when it is uninstalled, and say so in the uninstall dialog (§3, §4.23) |
 | 1.23 | `core_config.ollama_keep_alive` and `core_config.ollama_num_ctx`: send them with every call you make to `ollama_model`, so your call never makes Ollama reload the model the household's voice turns use (§4.13) |
-| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()`, `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24) |
+| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -1316,7 +1316,7 @@ what makes disable/uninstall a clean teardown:
 | `ctx.add_canned_sounds(sounds)` | Shortcut for `sdk.assets.add_canned_sounds`. |
 | `ctx.add_context_provider(key, fn)` | Contribute a key to the per-turn Context extras (keys are exclusive across plugins). |
 | `ctx.add_container(id, resolve=None)` | SDK 1.5: tell the container guard how to see one of your `[[containers]]` right now (§4.18). |
-| `ctx.docker_name(base)` / `ctx.docker_labels()` / `ctx.adopt_legacy(bases, ours)` / `ctx.docker_owned(name, labels)` | SDK 1.27: this house's Docker names and label, and the once-per-group decision about an older version's bare-named objects (§4.24). |
+| `ctx.docker_name(base)` / `ctx.docker_labels()` / `ctx.docker_volume_labels()` / `ctx.adopt_legacy(bases, ours)` / `ctx.docker_owned(name, labels)` | SDK 1.27: this house's Docker names and labels (containers and volumes apart), and the once-per-group decision about an older version's bare-named objects (§4.24). |
 | `ctx.add_lookup_source(source)` | SDK 1.8: register a lookup source (`search(query)` / `fetch(id)` and a class of local, api or web) that answers lookups from Chat and the phone app (voice "double check" still asks the search helper directly) (§4.19). One per plugin. |
 
 `register` may be sync or async. Do **not** import heavy libraries at module
@@ -2804,11 +2804,32 @@ create with `ctx.docker_name(base)`: `ctx.docker_name("domovoi-romm")` is
 `domovoi-romm-1a2b3c4d`. A compose project name must be lower case; the
 suffix is (hex digits), so a lower-case base stays valid.
 
-**Labels.** Put `ctx.docker_labels()` (`{"org.domovoi.house": "<suffix>"}`)
-on everything you create: `--label org.domovoi.house=<suffix>` on `docker
-run` and `docker volume create`, `labels:` on each compose service and each
-compose volume. The label is how this house (its container guard, your
-uninstall) tells its objects from another house's. It is empty, and
+**Labels.** Two sets, and never the wrong one:
+
+* **Containers:** `ctx.docker_labels()`: `--label` on `docker run`, `labels:`
+  on each compose service. It holds `org.domovoi.house=<suffix>` and the
+  house's home stamp (`org.domovoi.home`, `org.domovoi.home-dir`: how a copy
+  of a house restored next to it is found). The stamp can change (the
+  house's data folder moved), which is fine on a container: it is made again
+  freely, and the next one carries the new value.
+* **Volumes:** `ctx.docker_volume_labels()`: `labels:` on each compose
+  volume, `--label` on `docker volume create`. It holds
+  `org.domovoi.house=<suffix>` only, the same for good.
+
+**The rule: a label that can change must never go on a volume.** A
+volume's labels can't be changed after it is made. Compose, on `up`, finding
+an existing volume whose labels differ from the compose file, asks "Volume …
+doesn't match configuration … Recreate (data will be lost)?": with no
+terminal it answers no and carries on, under a terminal it waits for an
+answer for good, and with `-y` it deletes the volume and the household's
+data with it. So: volume labels from `ctx.docker_volume_labels()` only;
+never `-y`, `--force-recreate` or `--renew-anon-volumes` on a compose call
+that has volumes; and run every compose call with nothing on its standard
+input (`subprocess.run(..., stdin=subprocess.DEVNULL)`), so it can never
+stop on a question. The core does the same for its own.
+
+The house label is how this house (its container guard, your uninstall)
+tells its objects from another house's. Both sets are empty, and
 `ctx.docker_name` answers the bare base, only on a core that hasn't read
 its identity (a test run).
 

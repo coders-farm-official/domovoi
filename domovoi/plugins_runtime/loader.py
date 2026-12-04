@@ -222,13 +222,28 @@ class PluginContext:
         return docker_names.docker_name(base, docker_names.plugin_owner(self.slug))
 
     def docker_labels(self) -> dict[str, str]:
-        """The labels every Docker object this plugin creates should carry
-        (``{"org.domovoi.house": <suffix>}``; compose ``labels:`` on each
-        service and volume, ``--label`` on ``docker run``). Raises
-        ``IdentityUnknown`` like :meth:`docker_name`."""
+        """The labels every CONTAINER this plugin creates should carry
+        (compose ``labels:`` on each service, ``--label`` on ``docker run``):
+        ``org.domovoi.house`` and the house's home stamp (``org.domovoi.home``,
+        ``org.domovoi.home-dir``), which can change when the house's data
+        folder moves: fine on a container, made again freely, but never on a
+        volume (use :meth:`docker_volume_labels`). Raises ``IdentityUnknown``
+        like :meth:`docker_name`."""
         from domovoi import docker_names
 
         return docker_names.labels()
+
+    def docker_volume_labels(self) -> dict[str, str]:
+        """The labels a VOLUME this plugin creates gets (compose ``labels:``
+        on each volume, ``--label`` on ``docker volume create``):
+        ``{"org.domovoi.house": <suffix>}`` only, the same for good. Never put
+        :meth:`docker_labels` on a volume: it carries the home stamp, which
+        changes when the house's data folder moves, and compose, finding a
+        volume whose labels changed, asks to recreate it (the data is lost).
+        Raises ``IdentityUnknown`` like :meth:`docker_name`."""
+        from domovoi import docker_names
+
+        return docker_names.volume_labels()
 
     @property
     def house_suffix(self) -> str | None:

@@ -158,6 +158,14 @@ def _house_labels() -> list[str]:
     return docker_names.label_args()
 
 
+def _volume_labels() -> list[str]:
+    """A volume's labels: the house's only, never the home stamp (a volume's
+    labels can't change, and one that would is never made)."""
+    from domovoi import docker_names
+
+    return docker_names.volume_label_args()
+
+
 async def _label_new_volume(volume_name: str) -> None:
     """Create a new room's suffixed volume with the house's label before
     the first ``-v`` creates it bare. An existing volume is left exactly as
@@ -169,7 +177,7 @@ async def _label_new_volume(volume_name: str) -> None:
     if not sfx or not volume_name.endswith("-" + sfx):
         return
     try:
-        rc, _, err = await _run_docker("volume", "create", *_house_labels(), volume_name, timeout=30.0)
+        rc, _, err = await _run_docker("volume", "create", *_volume_labels(), volume_name, timeout=30.0)
     except Exception as e:  # noqa: BLE001
         rc, err = 1, str(e)
     if rc != 0:
