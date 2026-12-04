@@ -896,12 +896,13 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     from domovoi.plugins_runtime.loader import LOADER
 
     async with guard.session_factory() as s:
-        rooms = [
-            (str(r[0]), str(r[1]))
-            for r in await s.execute(
-                text("SELECT room_id, container_name FROM mpd_rooms ORDER BY room_id")
-            )
-        ]
+        rows = (await s.execute(
+            text("SELECT m.room_id, m.container_name, NULLIF(btrim(r.name), m.room_id) "
+                 "FROM mpd_rooms m LEFT JOIN rooms r ON r.room_id = m.room_id "
+                 "ORDER BY m.room_id")
+        )).all()
+        rooms = [(str(r[0]), str(r[1])) for r in rows]
+        room_names = {str(r[0]): str(r[2]) for r in rows if r[2]}
         baseline = await store.get_baseline(s, MPD_BASELINE_KEY)
         previous = await store.get_baseline(s, MPD_PREVIOUS_KEY)
     exp.mpd_image_id = (baseline or {}).get("value") or None
@@ -910,7 +911,7 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     exp.add(
         mpd_expectations(
             rooms, tag_ref=settings.mpd_image_tag, image_id=exp.mpd_image_id, warm_done=True,
-            image_id_previous=exp.mpd_image_previous,
+            image_id_previous=exp.mpd_image_previous, names=room_names,
         )
     )
     # Friend Houses' Tor daemon: always expected, running or stopped, so a
