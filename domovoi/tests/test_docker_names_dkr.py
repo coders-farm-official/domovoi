@@ -192,7 +192,9 @@ async def test_a_copy_with_only_music_players_takes_its_own_identity(tmp_path, t
     out = await dn.check_home_copy(list_stamped=_rows(
         (f"domovoi-mpd-kitchen-{SFX_A}", ORIG_STAMP, str(orig), now - 3600),   # the original's
     ))
-    assert out is True and took == [True] and dn.problem() is None
+    assert out is True and took == [True]
+    # Said on Health as a soft line: this house was a copy and took its own.
+    assert dn.problems() == [("warn", dn._STATE.notice)] and "was a copy" in dn._STATE.notice
 
 
 async def test_the_original_never_takes_a_new_identity(tmp_path, took) -> None:

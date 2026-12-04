@@ -308,7 +308,7 @@ async def test_a_new_room_gets_a_suffixed_labelled_player_and_volume(monkeypatch
     docker = _FakeMpdDocker(monkeypatch)
     await mp._create_container(name=name, image="domovoi-mpd:latest", control_port=6650,
                                http_port=8050, music_dir=str(tmp_path), volume_name=volume)
-    create, chown, make = docker.calls
+    create, chown, make = [c for c in docker.calls if c[0] != "inspect"]
     assert create == ("volume", "create", "--label", f"org.domovoi.house={SFX_A}", volume)
     assert f"org.domovoi.house={SFX_A}" in chown and f"org.domovoi.house={SFX_A}" in make
     assert make[make.index("--name") + 1] == name
@@ -327,7 +327,7 @@ async def test_an_existing_room_keeps_its_bare_player_and_volume(monkeypatch, tm
                                control_port=6650, http_port=8050, music_dir=str(tmp_path),
                                volume_name="domovoi-mpd-kitchen-data")
     # No volume of its own is made: the old one, with its playlists, is used.
-    assert [c[0] for c in docker.calls] == ["run", "run"]
+    assert [c[0] for c in docker.calls if c[0] != "inspect"] == ["run", "run"]
     assert "domovoi-mpd-kitchen-data:/var/lib/mpd" in docker.calls[1]
 
 
