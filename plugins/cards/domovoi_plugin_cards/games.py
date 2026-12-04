@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from domovoi_plugin_cards import countdown as cd
+from domovoi_plugin_cards import euchre as eu
 from domovoi_plugin_cards import gofish as gf
 from domovoi_plugin_cards import spades as sp
 
@@ -300,11 +301,97 @@ class SpadesGame:
         return SpadesSession(players, options, seed)
 
 
+class EuchreSession(_BotPaced):
+    step_sec = 1.3              # a call or a card onto the table
+
+    def __init__(self, players: list[dict], options: dict, seed: int) -> None:
+        self.looks = _looks(players)
+        seats = _seats(players, 4)
+        if len(players) == 2:
+            # two people with computers: partners across from each other
+            seats[1], seats[2] = seats[2], seats[1]
+        self.engine = eu.Euchre(seats, seed=seed)
+
+    def apply(self, player_id: str, payload: dict) -> None:
+        g = self.engine
+        kind = payload.get("kind")
+        alone = payload.get("alone") is True
+        if kind == "order":
+            g.order(player_id, alone=alone)
+        elif kind == "pass":
+            g.pass_(player_id)
+        elif kind == "discard":
+            g.discard(player_id, str(payload.get("rank")), str(payload.get("suit")))
+        elif kind == "call":
+            g.call(player_id, str(payload.get("suit")), alone=alone)
+        elif kind == "throw_in":
+            g.ask_throw_in(player_id)
+        elif kind == "vote":
+            if not isinstance(payload.get("agree"), bool):
+                raise eu.RuleError("throw it in: yes or no")
+            g.vote(player_id, payload["agree"])
+        elif kind == "play":
+            g.play(player_id, str(payload.get("rank")), str(payload.get("suit")))
+        elif kind == "new_game":
+            g.next_game(player_id)
+            self._next = 0.0
+        else:
+            raise eu.RuleError("unknown move")
+
+    def _bot_step(self) -> bool:
+        return self.engine.bot_act()
+
+    def player_left(self, player_id: str) -> None:
+        for p in self.engine.players:
+            if p.id == player_id:
+                p.bot = True
+
+    def player_returned(self, player_id: str) -> None:
+        for p in self.engine.players:
+            if p.id == player_id:
+                p.bot = False
+
+    def awaiting(self) -> str | None:
+        g = self.engine
+        return None if g.phase == "over" else g.current.id
+
+    def deal_matches(self, view: dict, player_id: str) -> bool | None:
+        """The first view a friend house's player got shows the first
+        deal's fingerprint: does a fresh session deal the same?"""
+        if view.get("game_no") != 1 or view.get("hand_no") != 1 or not view.get("deal_id"):
+            return None
+        return view["deal_id"] == self.engine.deal_id()
+
+    def view(self, player_id: str | None) -> dict:
+        v = self.engine.view(player_id)
+        _dress(v["players"], self.looks)
+        v["log"] = self.engine.log[-16:]
+        v["log_n"] = len(self.engine.log)     # events so far: the page plays out the new ones
+        return v
+
+
+class EuchreGame:
+    # Play Online (the games hub's link): playable with friend houses; bump
+    # online_version whenever a move or a view changes shape.
+    online = True
+    online_version = 1
+    id = "euchre"
+    name = "Euchre"
+    plugin = PLUGIN
+    min_players = 1
+    max_players = 4
+    description = "Partners, five books a hand, pick trump and play to 10; computers fill empty seats"
+    options: list[dict] = []
+
+    def create(self, players: list[dict], options: dict, seed: int) -> EuchreSession:
+        return EuchreSession(players, options, seed)
+
+
 class CardGames:
     """The object registered under ``household-games``."""
 
     def __init__(self) -> None:
-        self._types: list[Any] = [CountdownGame(), GoFishGame(), SpadesGame()]
+        self._types: list[Any] = [CountdownGame(), GoFishGame(), SpadesGame(), EuchreGame()]
 
     def add(self, game_type: Any) -> None:
         self._types.append(game_type)

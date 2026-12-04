@@ -5,7 +5,7 @@
 Games is the household's game room. Its page on the dashboard is **Play**.
 Anyone on the home network can play from a browser or phone: make a
 player profile, start a game, and others join it. The games themselves
-come from game plugins, such as Cards (Countdown, Go Fish, Spades). With
+come from game plugins, such as Cards (Countdown, Go Fish, Spades, Euchre). With
 no game plugin installed, Play says so and has nothing to start. Games
 and Cards come with Domovoi and are on by default.
 

@@ -198,7 +198,7 @@ def test_ghost_hands_need_two_or_three_people() -> None:
 
 # ── sessions through the hub's interface ────────────────────────────
 def test_catalogue_lists_all_three() -> None:
-    assert [g.id for g in CardGames().game_types()] == ["countdown", "gofish", "spades"]
+    assert [g.id for g in CardGames().game_types()] == ["countdown", "gofish", "spades", "euchre"]
 
 
 def test_spades_session_fills_seats_with_bots_and_paces_them() -> None:
