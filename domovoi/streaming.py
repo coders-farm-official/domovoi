@@ -622,7 +622,7 @@ import wave
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from uuid import UUID
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -794,6 +794,45 @@ _pairing_table_warned = False
 # Each runs outside its turn's task so a barge-in can't cancel it; held
 # here until done, because the event loop keeps only weak references.
 _TIMING_WRITES: set[asyncio.Task[None]] = set()
+# How long a closing session waits for the writes it started (its turn's
+# history, timings, recording) before it lets go of them. A turn cancelled
+# by the close starts its own history write as it unwinds (INTERRUPTED),
+# after the close began: without the wait, a loop that ends with the
+# session (a stopping core, a test's loop) closed under a write that was
+# between its UPDATE and its COMMIT. Nothing is cancelled here; the core's
+# stop cancels what is still running (drain_writes, lifespan teardown).
+SESSION_CLOSE_WRITES_SEC = 3.0
+# What a cancelled write gets to roll back and let go of its connection.
+WRITE_CANCEL_GRACE_SEC = 1.0
+
+
+async def drain_writes(
+    tasks: Iterable[asyncio.Task[Any]] | None = None,
+    *,
+    timeout: float,
+    cancel: bool = True,
+) -> int:
+    """Wait up to ``timeout`` for this loop's held writes (``tasks``, or
+    every one in _TIMING_WRITES) to finish; with ``cancel``, cancel what is
+    left and give it WRITE_CANCEL_GRACE_SEC to roll back. Returns how many
+    were still running at the deadline. A write cancelled this way rolls
+    back (db.session.session_scope), so a stopping core never closes its
+    loop under a half-written transaction that holds row locks."""
+    loop = asyncio.get_running_loop()
+    pending = {
+        t for t in (_TIMING_WRITES if tasks is None else tasks)
+        if not t.done() and t.get_loop() is loop and t is not asyncio.current_task()
+    }
+    if not pending:
+        return 0
+    _, late = await asyncio.wait(pending, timeout=max(0.0, timeout))
+    if late and cancel:
+        for t in late:
+            t.cancel()
+        await asyncio.wait(late, timeout=WRITE_CANCEL_GRACE_SEC)
+    return len(late)
+
+
 # How often a turn still being worked out says so to its satellite (the
 # `working` frame; StreamSession._start_working_beat).
 WORKING_EVERY_SEC = 30.0
@@ -2164,6 +2203,9 @@ class StreamSession:
         # for a paired device that declared `room_display`, else None.
         self.room_display: room_display.RoomDisplayFeed | None = None
         self._response_task: asyncio.Task[None] | None = None
+        # The writes this session started in tasks of their own (_hold_write):
+        # its close waits for them (_wait_for_own_writes).
+        self._held_writes: set[asyncio.Task[Any]] = set()
         # ── Out-of-turn announcements (announce(), announce_block) ────
         # `_playout_until`: monotonic estimate of when the audio already
         # sent to this room stops playing (bytes / rate, see
@@ -2649,6 +2691,10 @@ class StreamSession:
                 self.ws.app.state.satellite_display.pop(self.satellite_id, None)
                 # And the mic DSP state — re-reported via mic_dsp_state.
                 getattr(self.ws.app.state, "satellite_mic_dsp", {}).pop(self.satellite_id, None)
+            # Last, with the room already let go: the turn cancelled above
+            # and the writes this session started get to finish
+            # (bounded), so the loop can't end under a half-written one.
+            await self._wait_for_own_writes()
 
     async def _on_audio(self, data: bytes) -> None:
         # Before any early return: announce_block reads it to tell a live
@@ -3391,8 +3437,7 @@ class StreamSession:
             self._write_post_route_timings(row_id, dict(late)),
             name=f"turn-timings-late:{self.room_id}",
         )
-        _TIMING_WRITES.add(write)
-        write.add_done_callback(_TIMING_WRITES.discard)
+        self._hold_write(write)
 
     async def _await_hello(self) -> bool:
         """Block until the client's FIRST frame arrives and is an accepted
@@ -5801,15 +5846,40 @@ class StreamSession:
                 reported_list=getattr(self, "wake_words_reported", None))
 
         task = asyncio.create_task(both(), name=f"wake-default:{self.room_id}")
+        self._hold_write(task)
+
+    def _hold_write(self, task: asyncio.Task[Any]) -> None:
+        """Hold a task of this session's until it is done: in
+        _TIMING_WRITES (the loop keeps only weak references; the core's stop
+        drains them) and in the session's own set, which its close waits
+        for."""
         _TIMING_WRITES.add(task)
         task.add_done_callback(_TIMING_WRITES.discard)
+        own = self.__dict__.setdefault("_held_writes", set())
+        own.add(task)
+        task.add_done_callback(own.discard)
+
+    async def _wait_for_own_writes(self) -> None:
+        """At the socket's close: let the turn the close cancelled unwind
+        (it starts its INTERRUPTED history write as it does), then wait for
+        the writes this session started, all within
+        SESSION_CLOSE_WRITES_SEC. Nothing is cancelled: the loop goes on,
+        and a write still running finishes on its own. What the wait
+        prevents is the loop ending with the session (a stopping core, a
+        test) while a write sits between its UPDATE and its COMMIT."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SESSION_CLOSE_WRITES_SEC
+        turn = getattr(self, "_response_task", None)
+        if turn is not None and not turn.done() and turn is not asyncio.current_task():
+            await asyncio.wait({turn}, timeout=SESSION_CLOSE_WRITES_SEC)
+        own = getattr(self, "_held_writes", None)
+        if own:
+            await drain_writes(set(own), timeout=deadline - loop.time(), cancel=False)
 
     def _track_history_write(self, coro: Any) -> None:
         """Run a history write in a task of its own (a barge-in cancelling
         the turn must not cancel it), held until done."""
-        task = asyncio.create_task(coro, name=f"history:{self.room_id}")
-        _TIMING_WRITES.add(task)
-        task.add_done_callback(_TIMING_WRITES.discard)
+        self._hold_write(asyncio.create_task(coro, name=f"history:{self.room_id}"))
 
     def _close_history_later(
         self,
@@ -7148,8 +7218,7 @@ class StreamSession:
                     ),
                     name=f"qa-answer-record:{self.room_id}",
                 )
-                _TIMING_WRITES.add(recording)
-                recording.add_done_callback(_TIMING_WRITES.discard)
+                self._hold_write(recording)
             return await asyncio.shield(recording)
 
         sentences = streamed.answer.sentences()
@@ -7316,8 +7385,7 @@ class StreamSession:
         )
         # The loop keeps only weak references to tasks; hold this one until
         # it is done, whether or not anyone is still awaiting it.
-        _TIMING_WRITES.add(write)
-        write.add_done_callback(_TIMING_WRITES.discard)
+        self._hold_write(write)
         return write
 
     async def _write_post_route_timings(self, row_id: int, patch: dict[str, int]) -> None:
@@ -8016,8 +8084,7 @@ class StreamSession:
     def _spawn_send(self, frame: dict[str, Any]) -> None:
         """Send a frame from a synchronous path, in a task of its own."""
         task = asyncio.create_task(self._safe_send_text(frame), name=f"send:{self.room_id}")
-        _TIMING_WRITES.add(task)
-        task.add_done_callback(_TIMING_WRITES.discard)
+        self._hold_write(task)
 
     def _undo_late_music_start(self) -> None:
         """A barge-in once the turn had already ended: one that started

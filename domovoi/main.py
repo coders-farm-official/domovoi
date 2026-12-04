@@ -360,6 +360,16 @@ def _warn_if_pairing_lenient() -> bool:
     return True
 
 
+async def _drain_turn_writes(timeout: float) -> None:
+    """The lifespan teardown's "turn writes" step: what is still running
+    after ``timeout`` is cancelled and rolls back (streaming.drain_writes)."""
+    from domovoi import streaming
+
+    late = await streaming.drain_writes(timeout=timeout)
+    if late:
+        log.warning("shutdown: %d turn write(s) still running were cancelled", late)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # A fresh start, then SIGTERM/SIGINT flip the shutdown event the moment
@@ -1248,6 +1258,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # Announcements still in flight stop here; their rows stay
                 # pending/sending and the next boot resumes them.
                 ("timer delivery", app.state.timer_delivery.shutdown, 2.0),
+                # The turns' history, timing and recording writes still in
+                # flight finish, or are cancelled (and roll back): the loop
+                # must not close under one between its UPDATE and its
+                # COMMIT, which left its row locked (domovoi/streaming.py).
+                ("turn writes", lambda: _drain_turn_writes(3.0), 3.0 + 1.5),
                 # Drop the core registrations so a re-entered lifespan (tests
                 # enter it repeatedly in one process) registers a fresh set
                 # instead of accumulating duplicates.
