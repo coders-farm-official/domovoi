@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HolidayVillage
 import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
@@ -54,6 +55,12 @@ enum class Route(val label: String, val icon: ImageVector) {
     Podcasts("Podcasts", Icons.Filled.Podcasts),
     Audiobooks("Audiobooks", Icons.AutoMirrored.Filled.MenuBook),
     Videos("Videos", Icons.Filled.Movie),
+
+    /** The household's photos and videos (1.6.0, the web's #photos and
+     *  #faces): the timeline, albums (the folders in Pictures) and, while
+     *  faces are on and not on a shared screen, the people in them
+     *  (ui/screens/photos/). Core, so ungated. */
+    Photos("Photos", Icons.Filled.PhotoLibrary),
     Images("Images", Icons.Filled.Image),
     News("News", Icons.Filled.Newspaper),
 
@@ -179,7 +186,7 @@ fun settingsTabFor(route: Route): String? = SettingsTabRoutes[route]
  *  [visibleOn] before rendering, then [navTree] for the groups. */
 val WorkspaceRoutes = listOf(
     Route.Chat,
-    Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Stations, Route.Images,
+    Route.Music, Route.Podcasts, Route.Audiobooks, Route.Videos, Route.Photos, Route.Stations, Route.Images,
     Route.News, Route.Calendar, Route.Lists, Route.FriendHouses, Route.Files,
 )
 
@@ -196,6 +203,7 @@ val NavKeys: Map<Route, String> = mapOf(
     Route.Podcasts to "podcasts",
     Route.Audiobooks to "audiobooks",
     Route.Videos to "videos",
+    Route.Photos to "photos",
     Route.Images to "imagegen",
     Route.Stations to "stations",
     Route.News to "news",
@@ -236,6 +244,7 @@ val DefaultNav = NavDefaults(
         Route.Podcasts to "media",
         Route.Audiobooks to "media",
         Route.Videos to "media",
+        Route.Photos to "media",
         Route.News to "tools",
         Route.Calendar to "tools",
         Route.Lists to "tools",

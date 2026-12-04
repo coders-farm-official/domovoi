@@ -6,6 +6,8 @@ import android.os.StrictMode
 import coil.ImageLoader
 import com.domovoi.app.player.CoverArt
 import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.domovoi.app.alerts.HelpNotifier
 import com.domovoi.app.alerts.IncidentNotifier
 import com.domovoi.app.alerts.RoomBatteryNotifier
@@ -98,5 +100,22 @@ class DomovoiApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this).okHttpClient {
             container.api.http.newBuilder().addInterceptor(CoverArt.revalidate).build()
-        }.build()
+        }
+            // Photos (1.6.0) draws thousands of thumbnails a scroll: the
+            // caches are bounded here, not left to the library's defaults.
+            // Decoded pictures: a fifth of the app's memory. On disk: the
+            // folder Coil always used, at most IMAGE_DISK_CACHE_BYTES; the
+            // server's thumbnails carry an ETag, so a kept one is asked
+            // about (304), not fetched again.
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(IMAGE_MEMORY_SHARE).build() }
+            .diskCache { DiskCache.Builder().directory(cacheDir.resolve("image_cache")).maxSizeBytes(IMAGE_DISK_CACHE_BYTES).build() }
+            .build()
+
+    companion object {
+        /** The share of the app's memory decoded pictures may hold. */
+        const val IMAGE_MEMORY_SHARE = 0.20
+
+        /** The most the picture cache keeps on disk. */
+        const val IMAGE_DISK_CACHE_BYTES = 256L * 1024 * 1024
+    }
 }

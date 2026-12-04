@@ -100,6 +100,34 @@ internal object ServerFileTransfer {
         }
     }
 
+    /**
+     * Fetch [path] into the cache and hand it to Android's share menu (a
+     * photo or video from Photos): the file itself, read-only through the
+     * FileProvider, never the server's address.
+     */
+    fun share(context: Context, app: AppContainer, path: String, fileName: String, mime: String, report: (String) -> Unit) {
+        report("getting \"$fileName\" ready to share…")
+        scope.launch {
+            runCatching { fetchToCache(context.applicationContext, app, path, fileName) }
+                .onSuccess { file ->
+                    val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType(mime)
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try {
+                        context.startActivity(
+                            Intent.createChooser(send, fileName)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        report("no app on this phone takes \"$fileName\"")
+                    }
+                }
+                .onFailure { report(failureText("share", it)) }
+        }
+    }
+
     private fun <T> get(app: AppContainer, path: String, body: (InputStream) -> T): T {
         val req = Request.Builder()
             .url(app.api.absolute(path))

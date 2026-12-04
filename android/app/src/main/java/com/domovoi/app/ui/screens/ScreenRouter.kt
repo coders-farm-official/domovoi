@@ -79,6 +79,7 @@ private fun RouteContent(route: Route, navigate: (Route) -> Unit, counts: Sideba
         // (ui/components/PluginFrame.kt): "Uses the <plugin> plugin", its
         // publisher and colour. Reached only while the server runs that
         // plugin (visibleWith above; net/Capabilities.kt AppScreenPlugins).
+        Route.Photos -> com.domovoi.app.ui.screens.photos.PhotosScreen()
         Route.Images -> PluginScreenFrame(CAP_IMAGEGEN, route.icon) { ImagesScreen() }
         Route.News -> NewsScreen()
         Route.People -> PeopleScreen()
