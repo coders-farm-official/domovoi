@@ -109,6 +109,11 @@ APP_MISSING = {"release": {"version_name": "1.2.0"}, "ready": False, "fetch": {"
 APP_DOWNLOADING = {**GREEN, "phoneApp": {**APP_MISSING, "fetch": {"running": True}}}
 APP_NO_RELEASE = {**GREEN, "phoneApp": {"release": None, "ready": False}}
 APP_OLD_SERVER = {**GREEN, "phoneApp": APP_MISSING}
+# The rooms' display names (GET /api/rooms): HOME-01 read "ft-kitchen is
+# offline". The den has no name, so its id stands in.
+NAMED = {**BAD, "roomNames": [{"room_id": "kitchen", "name": "Kitchen", "satellites": []},
+                              {"room_id": "den", "name": None, "satellites": []},
+                              {"room_id": "garage", "name": "Garage", "satellites": []}]}
 
 _CHECKS = r"""
   const w = h.global('window');
@@ -303,6 +308,7 @@ API_GREEN = {
     "GET /api/config": {"internet_access": "always", "home_problems_visibility": "everyone"},
     "GET /api/health": HEALTH_OK,
     "GET /api/satellites": [room("kitchen"), room("office", "offline")],
+    "GET /api/rooms": {"rooms": [{"room_id": "office", "name": "Home Office", "satellites": []}]},
     "GET /api/plugins": {"plugins": []},
     "GET /api/acquisitions?status=pending&limit=100": {"core_reachable": True, "acquisitions": []},
     "GET /api/satellites/approvals": [], "GET /api/satellites/pending": [],
@@ -322,7 +328,8 @@ SCENARIOS: dict[str, dict] = {
                                                    "mem_na": MEM_NA,
                                                    "app_downloading": APP_DOWNLOADING,
                                                    "app_no_release": APP_NO_RELEASE,
-                                                   "app_old_server": APP_OLD_SERVER}) + ";",
+                                                   "app_old_server": APP_OLD_SERVER,
+                                                   "named": NAMED}) + ";",
         "script": _CHECKS,
     },
     "search": {
@@ -688,7 +695,7 @@ def test_the_health_page_has_every_part_and_folds_the_containers_details(driven)
     assert rows["offline"] == "warn" and rows["core"] == "ok" and rows["containers"] == "ok"
     assert o["summary"] == 1
     assert o["behind"] == 1                         # "behind the scenes", folded
-    assert "office is offline" in o["text"] and "open rooms" in o["text"]
+    assert "Home Office is offline" in o["text"] and "open rooms" in o["text"]
     assert "/api/config/version" in o["fetched"] and "/api/config/internet" in o["fetched"]
 
 
@@ -776,3 +783,19 @@ def test_the_home_location_carries_the_old_news_location_keywords() -> None:
     entry = s[s.index("{ id: 'home-location'"):]
     entry = entry[:entry.index("},")]
     assert set("news location town city weather home place".split()) <= set(entry.split("words: '")[1].split("'")[0].split())
+
+
+def test_a_problem_names_the_room_as_the_dashboard_does(driven) -> None:
+    """HOME-01: "ft-kitchen is offline". The rows that name a room use its
+    display name (GET /api/rooms), on Home and on Health; a room with no
+    name keeps its id."""
+    named = driven["checks"]["named"]
+    by_key = {c["key"]: c for c in named["checks"]}
+    assert by_key["offline"]["text"] == "Kitchen is offline · it can't hear anyone right now"
+    assert by_key["offline"]["items"] == ["Kitchen"]
+    assert by_key["waiting"]["text"] == "den was set up but hasn't connected yet"
+    assert by_key["approvals"]["text"] == "Garage is waiting for approval"
+    assert "Kitchen is offline · it can't hear anyone right now" in [r["text"] for r in named["home"]]
+    # Without the names (a guest, or before the read answers): the ids.
+    bad = {c["key"]: c for c in driven["checks"]["bad"]["checks"]}
+    assert bad["offline"]["text"] == "kitchen is offline · it can't hear anyone right now"
