@@ -561,6 +561,34 @@ async def test_end_of_input_at_the_prompt_refuses_with_2(db_session, monkeypatch
     assert dn.suffix() == before
 
 
+class _AnswerTty:
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+
+    def isatty(self) -> bool:
+        return True
+
+    def readline(self) -> str:
+        return self.answer
+
+
+@requires_db
+async def test_release_room_asks_before_it_reads_an_answer(db_session, monkeypatch, tmp_path) -> None:
+    """A real terminal sees the question, not a silent wait (DKR-12)."""
+    try:
+        _, _, _, _, f = await _split_with_failed_copy(monkeypatch, tmp_path)
+        lines: list[str] = []
+        rc = await dn.release_room_cli(["release-room", "kitchen"], port=_dead_port(),
+                                       stdin=_AnswerTty("no\n"), out=lines.append, file=f)
+        assert rc == 1 and "Type yes to go on: " in lines and "nothing was changed" in lines[-1]
+        lines.clear()
+        rc = await dn.release_room_cli(["release-room", "kitchen"], port=_dead_port(),
+                                       stdin=_NulTty(), out=lines.append, file=f)
+        assert rc == 2 and "no terminal" in lines[-1]
+    finally:
+        await _cleanup()
+
+
 # ─── the review's fixes: normal houses untouched, the hold first ────────
 
 @requires_db

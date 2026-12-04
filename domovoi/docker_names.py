@@ -1854,9 +1854,16 @@ async def release_room_cli(argv: list[str], *, port: int | None = None, stdin: A
     out(f"The room {ns.room} starts on the volume {target} (empty unless its data was copied there).")
     if not ns.yes:
         stream = stdin if stdin is not None else sys.stdin
-        answer = stream.readline() if hasattr(stream, "isatty") and stream.isatty() else ""
-        if not answer:
+        if not (hasattr(stream, "isatty") and stream.isatty()):
             out("Refused: there is no terminal to confirm at. Run it again with --yes.")
+            return 2
+        out("Type yes to go on: ")
+        answer = stream.readline()
+        if not answer:
+            # End of input at once (Windows counts NUL as a terminal): no
+            # one to ask.
+            out("Refused: there is no terminal to confirm at (no answer could be read). Run it "
+                "again with --yes.")
             return 2
         if answer.strip().lower() != "yes":
             out("Stopped; nothing was changed.")
