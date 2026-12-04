@@ -310,8 +310,10 @@ python ft.py down
 ## vt.py: the voice path
 
 A throwaway core with real speech recognition and text-to-speech, its own
-Postgres, a six-track music library and four fixture radio stations (served
-on 6393 for the bundled radio plugin).
+Postgres, a six-track music library, ft.py's two audiobooks (a chaptered
+`.m4b` and a folder book, built into the run home's audiobooks folder
+before the core boots, and indexed by it at startup) and four fixture radio
+stations (served on 6393 for the bundled radio plugin).
 
 | Port | What |
 |---|---|

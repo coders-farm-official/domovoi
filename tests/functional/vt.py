@@ -327,6 +327,23 @@ async def library_count() -> int:
         await conn.close()
 
 
+async def audiobook_count() -> int:
+    conn = await _connect(retries=3)
+    try:
+        return await conn.fetchval("SELECT count(*) FROM audiobooks")
+    finally:
+        await conn.close()
+
+
+def build_audiobook_fixtures(home: Path) -> dict:
+    """ft.py's two audiobooks (a chaptered .m4b and a folder book;
+    fixtures/build_fixtures.py) in the run home's AUDIOBOOKS_DIR, built
+    before the core boots: its startup index picks them up."""
+    from build_fixtures import build_audiobooks  # fixtures/ is on sys.path (ft.py)
+
+    return build_audiobooks(home / ".domovoi" / "audiobooks")
+
+
 async def run_sql(query: str) -> None:
     conn = await _connect(retries=3)
     try:
@@ -553,12 +570,14 @@ def cmd_up(args) -> None:
     # The stream server binds every interface because MPD reaches it from a
     # Docker container through host.docker.internal.
     n_tracks = build_music(home / "Music")
+    audiobooks = build_audiobook_fixtures(home)
     n_streams = build_streams(run_dir / "streams")
     stream_pid = start_detached(
         [sys.executable, "-m", "http.server", str(STREAM_PORT), "--bind", "0.0.0.0"],
         cwd=run_dir / "streams", env=os.environ.copy(), log_path=logs / "streams.out.log")
     wait_for(lambda: http_ok(f"http://127.0.0.1:{STREAM_PORT}/hearth-fm.mp3")[0], 20, "stream server")
-    say(f"fixtures: {n_tracks} library tracks, {n_streams} station streams on :{STREAM_PORT} (pid {stream_pid})")
+    say(f"fixtures: {n_tracks} library tracks, {audiobooks['count']} audiobooks, "
+        f"{n_streams} station streams on :{STREAM_PORT} (pid {stream_pid})")
 
     # 3. The core, real clients, sandboxed via env.
     env = core_env(home, args)
@@ -622,6 +641,12 @@ def cmd_up(args) -> None:
         say("WARNING: library index did not reach the fixture count; music tests may be blocked")
     n_st = asyncio.run(seed_stations())
     say(f"library indexed ({asyncio.run(library_count())} tracks); seeded {n_st} radio stations")
+    try:
+        wait_for(lambda: asyncio.run(audiobook_count()) >= audiobooks["count"], 60, "audiobook index",
+                 interval=2.0)
+        say(f"audiobooks indexed ({asyncio.run(audiobook_count())})")
+    except SystemExit:
+        say("WARNING: the audiobook index did not reach the fixture count; audiobook tests may be blocked")
 
     state = {
         "stamp": stamp,
@@ -635,6 +660,7 @@ def cmd_up(args) -> None:
         "device_token_header": DEVICE_TOKEN_HEADER,
         "stream_pid": stream_pid,
         "stream_url": STREAM_BASE,
+        "audiobooks": audiobooks,
         # POST /v1/admin/chat-tool's per-boot secret, seeded by the harness
         # (`vt.py chat-tool`).
         "chat_callback": chat_callback,
