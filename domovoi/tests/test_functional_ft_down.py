@@ -57,7 +57,9 @@ def test_netstat_listeners_are_parsed_for_the_lane_ports_only(ft) -> None:
 
 
 def test_the_lane_process_ports_are_the_lanes_own(ft) -> None:
-    assert set(ft.LANE_PROCESS_PORTS) == {ft.WEB_PORT, ft.FEED_PORT, ft.CORE_PORT}
+    # The chat-tool relay (it holds the run's chat-callback secret in memory)
+    # is a lane process too: `down` stops it.
+    assert set(ft.LANE_PROCESS_PORTS) == {ft.WEB_PORT, ft.FEED_PORT, ft.CORE_PORT, ft.CHAT_RELAY_PORT}
     for port in ft.LANE_PROCESS_PORTS:
         ft._safety.check_port(port)
 

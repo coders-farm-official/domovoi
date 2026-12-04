@@ -650,7 +650,7 @@ class PlaylistHandler(Handler):
             return self._reply(ctx, "Which playlist?")
         if not ctx.room_id:
             # Asked in words (COMM-13): the chat tool can name the room.
-            return self._reply(ctx, "Which room is it playing in? Tell me the room's name.")
+            return self._reply(ctx, "Which room is it playing in?")
         mpd = get_mpd_client_for(ctx.room_id)
         try:
             song = await mpd.current_song()

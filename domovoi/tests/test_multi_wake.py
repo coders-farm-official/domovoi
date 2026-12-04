@@ -145,7 +145,10 @@ async def test_the_hello_keeps_the_device_s_words_and_limit():
     src = inspect.getsource(StreamSession._on_control)
     assert 'wake_default.reported_words(ctrl.get("wake_words"))' in src
     assert 'wake_default.device_max(ctrl.get("wake_words_max"))' in src
-    assert "satellite_wake_max" in src and "satellite_wake_words" in src
+    # The writes live in one helper the hello and a room move share (TURN-23).
+    assert "self._write_wake_facts()" in src or "_hold_wake_facts" in src
+    writes = inspect.getsource(StreamSession._write_wake_facts)
+    assert "satellite_wake_max" in writes and "satellite_wake_words" in writes
 
 
 def test_the_snapshot_carries_the_words_and_limits():

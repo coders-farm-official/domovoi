@@ -129,7 +129,11 @@ MPD_CTRL_BASE = 6750
 MPD_HTTP_BASE = 8150
 DEAD_URL = "http://127.0.0.1:9"         # the discard port: nothing answers
 
-_safety.check_ports([PG_PORT, CORE_PORT, STREAM_PORT], "a vt.py default port")
+# The loopback relay that holds this run's chat-callback secret in memory
+# (_chat_callback.py): never written to current.json.
+CHAT_RELAY_PORT = 6395
+
+_safety.check_ports([PG_PORT, CORE_PORT, STREAM_PORT, CHAT_RELAY_PORT], "a vt.py default port")
 
 DEFAULT_ROOM = "vt-bench"               # /v1/intent room (no satellite needed)
 DEFAULT_SAT_ROOM = "vt-sat"             # scripted-satellite room
@@ -605,6 +609,12 @@ def cmd_up(args) -> None:
     core_pid = start_detached([sys.executable, "-c", CORE_BOOT], cwd=REPO,
                               env={**env, _chat_callback.ENV_KEY: chat_callback},
                               log_path=logs / "core.out.log")
+    # The secret goes to the relay through its environment only; it is never
+    # written to disk (current.json records the relay's URL).
+    chat_relay_pid = start_detached(_chat_callback.relay_cmd(CHAT_RELAY_PORT, CORE_URL), cwd=HERE,
+                                    env={**os.environ, _chat_callback.ENV_KEY: chat_callback},
+                                    log_path=logs / "chat-relay.log")
+    chat_callback = None
     say(f"core pid {core_pid}; loading whisper {args.whisper_model} on {env['WHISPER_DEVICE']}/"
         f"{env['WHISPER_COMPUTE_TYPE']} - waiting for {CORE_URL}/v1/health")
 
@@ -619,6 +629,7 @@ def cmd_up(args) -> None:
         tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
         kill_tree(core_pid)
         kill_tree(stream_pid)
+        kill_tree(chat_relay_pid)
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
         raise SystemExit(f"core never became healthy. Last log:\n{tail}")
     if _sounds_cache.save(sounds_dir, sounds_key):
@@ -661,10 +672,10 @@ def cmd_up(args) -> None:
         "stream_pid": stream_pid,
         "stream_url": STREAM_BASE,
         "audiobooks": audiobooks,
-        # POST /v1/admin/chat-tool's per-boot secret, seeded by the harness
-        # (`vt.py chat-tool`).
-        "chat_callback": chat_callback,
-        "chat_callback_header": _chat_callback.HEADER,
+        # POST /v1/admin/chat-tool goes through the loopback relay that
+        # holds the per-boot secret (`vt.py chat-tool`).
+        "chat_tool_url": _chat_callback.relay_url(CHAT_RELAY_PORT),
+        "chat_relay_pid": chat_relay_pid,
         "whisper_model": args.whisper_model,
         "whisper_device": env["WHISPER_DEVICE"],
         "whisper_compute_type": env["WHISPER_COMPUTE_TYPE"],
@@ -715,6 +726,7 @@ def cmd_down(args) -> None:
         say(f"stopping core pid {cur.get('core_pid')} and stream pid {cur.get('stream_pid')}")
         kill_tree(cur.get("core_pid"))
         kill_tree(cur.get("stream_pid"))
+        kill_tree(cur.get("chat_relay_pid"))
     _mpd_cleanup()
     if container_state(PG_CONTAINER):
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
@@ -1470,15 +1482,7 @@ def cmd_chat_tool(args) -> None:
     if not cur:
         raise SystemExit(f"no throwaway core ({CURRENT} missing) - `vt.py up` first")
     body = _chat_callback.parse_body(args.body)
-    url = core_base() + _chat_callback.PATH
-    _safety.check_url(url, "a core call")
-    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                 headers=_chat_callback.headers(cur.get("chat_callback")), method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=args.timeout) as r:
-            status, text = r.status, r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        status, text = e.code, e.read().decode("utf-8", "replace")
+    status, text = _chat_callback.post_via_relay(cur.get("chat_tool_url"), body, timeout=args.timeout)
     print(f"{status} {text}")
     if status != 200:
         raise SystemExit(1)

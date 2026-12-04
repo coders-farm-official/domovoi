@@ -2,7 +2,8 @@
 
 ``POST /v1/admin/chat-tool`` needs ``X-Chat-Callback`` with the secret the
 core holds in memory for this boot. The harness picks it, seeds it through
-the core's boot body (no product change) and records it in current.json.
+the core's boot body (no product change) and hands it, by environment only,
+to a loopback relay; it is never written to current.json or any file.
 These tests boot nothing: the seed is checked in a bare interpreter that
 imports only ``domovoi.admin_auth``.
 """
@@ -102,10 +103,63 @@ def test_parse_body_refuses(cb, text: str) -> None:
         cb.parse_body(text)
 
 
-def test_headers_need_a_recorded_secret(cb) -> None:
-    with pytest.raises(SystemExit, match="no chat-callback secret"):
-        cb.headers(None)
-    assert cb.headers("abc")[cb.HEADER] == "abc"
+def test_post_via_relay_needs_a_recorded_relay(cb) -> None:
+    with pytest.raises(SystemExit, match="no chat relay"):
+        cb.post_via_relay(None, {"tool": "x", "args": {}})
+    with pytest.raises(SystemExit, match="not loopback"):
+        cb.post_via_relay("http://192.0.2.1:1/chat-tool", {"tool": "x", "args": {}})
+
+
+def test_the_relay_cmd_refuses_a_non_loopback_core(cb) -> None:
+    with pytest.raises(SystemExit, match="not a loopback core"):
+        cb.relay_cmd(1, "http://192.0.2.1:7304")
+    argv = cb.relay_cmd(7306, "http://127.0.0.1:7304")
+    assert argv[-4:] == ["--port", "7306", "--core", "http://127.0.0.1:7304"]
+
+
+def test_the_relay_adds_the_header_and_forwards_to_its_core(cb) -> None:
+    """A fake core on a random loopback port records what the relay sends;
+    a relay handler (in-process) forwards a client body to it."""
+    import http.server
+    import threading
+
+    seen = {}
+
+    class FakeCore(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("content-length") or 0)
+            seen["path"] = self.path
+            seen["header"] = self.headers.get(cb.HEADER)
+            seen["body"] = self.rfile.read(n)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"reply": "ok"}')
+
+    core = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeCore)
+    relay = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), cb.make_handler(f"http://127.0.0.1:{core.server_port}", "s3cr3t"))
+    for srv in (core, relay):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        status, text = cb.post_via_relay(cb.relay_url(relay.server_port),
+                                         {"tool": "t", "args": {"q": 1}}, timeout=10)
+        assert status == 200 and "ok" in text
+        assert seen["path"] == cb.PATH and seen["header"] == "s3cr3t"
+        assert b'"tool": "t"' in seen["body"]
+    finally:
+        core.shutdown()
+        relay.shutdown()
+
+
+def test_no_tool_writes_the_secret_to_current_json() -> None:
+    """The secret reaches the core and the relay by environment only."""
+    for name in ("ft.py", "vt.py"):
+        src = (SUITE / name).read_text(encoding="utf-8")
+        assert '"chat_callback":' not in src, name
+        assert '"chat_tool_url": _chat_callback.relay_url(CHAT_RELAY_PORT)' in src, name
 
 
 def test_both_tools_have_the_subcommand(ft, vt) -> None:
