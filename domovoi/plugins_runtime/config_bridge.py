@@ -44,6 +44,15 @@ class FieldSpec:
     choices: tuple[str, ...] = ()      # kind="select" only
 
 
+class ConfigFieldRejected(ValueError):
+    """One field's value refused (``field``): the admin config endpoint
+    reports it under that field's name, as a core setting's refusal is."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
 @dataclass
 class _PluginConfig:
     slug: str
@@ -193,6 +202,15 @@ class PluginConfigRegistry:
             raise ValueError(
                 f"plugin {slug!r}: unknown config field(s) {sorted(unknown)}"
             )
+
+        # A select's value is one of its choices (WX-W04: weather
+        # units="bogus" was applied; the model's field is a plain str, so
+        # nothing else checks it). The other kinds are typed on the model.
+        for name, value in changes.items():
+            spec = spec_by_name[name]
+            if spec.kind == "select" and str(value) not in spec.choices:
+                raise ConfigFieldRejected(
+                    name, f"must be one of: {', '.join(spec.choices)}")
 
         # Validate through the model: rebuild with merged values so pydantic
         # coercion/validators run; a secret field's value is redacted from

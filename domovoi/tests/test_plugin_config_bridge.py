@@ -162,3 +162,62 @@ def test_unregister_teardown(registry: PluginConfigRegistry) -> None:
     registry.unregister(SLUG)
     assert registry.get(SLUG) is None
     assert registry.dashboard_group(SLUG) == []
+
+
+# ─── WX-W04: a select's value is one of its choices ───────────────────────
+
+
+class UnitsSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="WXTEST_", extra="ignore")
+
+    units: str = "metric"
+    refresh_min: int = 15
+    show_feels_like: bool = True
+
+
+UNITS_SPECS = [
+    FieldSpec(name="units", label="Units", help="Metric or imperial.", group="Display",
+              kind="select", choices=("metric", "imperial")),
+    FieldSpec(name="refresh_min", label="Refresh", help="Minutes.", group="Display", kind="int"),
+    FieldSpec(name="show_feels_like", label="Feels like", help="Show it.", group="Display", kind="bool"),
+]
+
+
+@pytest.fixture
+def units(tmp_path: Path) -> tuple[PluginConfigRegistry, Path]:
+    r = PluginConfigRegistry()
+    env = tmp_path / "wxtest.env"
+    r.register("wxtest", UnitsSettings, UNITS_SPECS, env_file=env)
+    return r, env
+
+
+def test_a_value_outside_a_selects_choices_is_refused_by_name(units) -> None:
+    from domovoi.plugins_runtime.config_bridge import ConfigFieldRejected
+
+    r, env = units
+    with pytest.raises(ConfigFieldRejected) as e:
+        r.write_values("wxtest", {"units": "bogus"})
+    assert e.value.field == "units"
+    assert str(e.value) == "must be one of: metric, imperial"
+    assert r.get("wxtest").units == "metric"          # nothing applied
+    assert not env.exists()                           # nothing persisted
+
+
+def test_a_choice_is_applied(units) -> None:
+    r, env = units
+    assert r.write_values("wxtest", {"units": "imperial"}) == []
+    assert r.get("wxtest").units == "imperial"
+    assert "WXTEST_UNITS" in env.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("field", "value"), [("refresh_min", "soon"), ("show_feels_like", "sometimes")])
+def test_the_other_kinds_are_typed_by_the_model(units, field, value) -> None:
+    r, env = units
+    with pytest.raises(ValueError, match="config rejected"):
+        r.write_values("wxtest", {field: value})
+    assert not env.exists()
+
+
+def test_the_admin_endpoint_names_the_field_it_refused() -> None:
+    src = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert "except ConfigFieldRejected as e:" in src and '"rejected": {e.field: str(e)}' in src

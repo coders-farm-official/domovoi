@@ -9753,7 +9753,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         # Plugin-config write path (§4.6): the config bridge owns
         # validation, live apply, per-plugin .env persistence, and the
         # reapply-hook registry. Secrets never echo in errors.
-        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG
+        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, ConfigFieldRejected
 
         async with app.state.config_apply_lock:
             try:
@@ -9772,6 +9772,13 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                     status_code=404,
                     detail=f"plugin {body.plugin!r} has no registered config",
                 )
+            except ConfigFieldRejected as e:
+                # Under the field's name, as a core setting's refusal is (the
+                # dashboard keeps that edit and shows why); nothing applied.
+                return {
+                    "applied": [], "restart_required": [],
+                    "rejected": {e.field: str(e)},
+                }
             except ValueError as e:
                 return {
                     "applied": [], "restart_required": [],
