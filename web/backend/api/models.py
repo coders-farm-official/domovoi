@@ -50,7 +50,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import ai_features, egress, net_safety, whisper_cache
-from domovoi.admin_auth import require_admin_mutation, require_admin_read
+from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_admin_security
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
 from domovoi.config_schema import EDITABLE_FIELDS
@@ -292,7 +292,11 @@ class SetActiveBody(BaseModel):
     compute_type: str | None = Field(default=None, min_length=1, max_length=40)
 
 
-@router.post("/active")
+# The security tier at this hop too (F-045): the core's config write is
+# that tier, but an anonymous caller here was answered 409 ("not
+# installed") or 401 depending on the model it named, before the core was
+# ever asked.
+@router.post("/active", dependencies=[Depends(require_admin_security)])
 async def set_active(body: SetActiveBody, request: Request):
     """Switch the model in a role slot. Writes the mapped config field through
     the Domovoi server (validate → persist → live-apply where the tier allows).
@@ -555,7 +559,17 @@ async def start_pull(body: PullBody) -> dict[str, Any]:
 async def cancel_pull(job_id: int) -> dict[str, Any]:
     """Request cancellation of an in-flight pull. Cooperative: the streaming
     task checks the cancel flag between progress lines, aborts the transfer,
-    and marks the job ``cancelled``. Admin tier, like the pull it stops."""
+    and marks the job ``cancelled``. Admin tier, like the pull it stops.
+    ``404`` for a job id there is no pull for (F-045: it answered 200
+    ``{cancelled: N}`` for any number); a pull that already ended answers
+    ``{cancelled: null, status}``: nothing was stopped."""
+    async with session_scope() as s:
+        row = (await s.execute(text("SELECT status FROM model_jobs WHERE id = :id"),
+                               {"id": job_id})).first()
+    if row is None and job_id not in _pull_tasks:
+        raise HTTPException(status_code=404, detail=f"no pull {job_id}")
+    if row is not None and row[0] not in ("pending", "running") and job_id not in _pull_tasks:
+        return {"cancelled": None, "status": row[0]}
     _cancelled.add(job_id)
     task = _pull_tasks.get(job_id)
     if task is not None:
