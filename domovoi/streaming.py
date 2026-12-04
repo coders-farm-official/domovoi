@@ -7031,8 +7031,15 @@ class StreamSession:
             # The first sentence, with the turn's interim line said first
             # if the room has waited too long for the model's first word
             # (domovoi/interim.py: once per turn, never early).
+            # Read when due: a model server that has just refused a
+            # connection gets no "One moment." before the outage line
+            # (TURN-25).
+            wait_line = getattr(streamed, "wait_line", "") or ""
+            from domovoi.clients.ollama import known_unreachable
+
             first = await _interim_while_waiting(
-                ctx, _first_or_end(sentences), getattr(streamed, "wait_line", "") or "",
+                ctx, _first_or_end(sentences),
+                lambda: "" if known_unreachable() else wait_line,
                 started=lambda: getattr(streamed.answer, "first_token_at", None) is not None,
             )
             if interim.started and not said:
