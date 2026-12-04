@@ -316,7 +316,12 @@ async def update_recipe(s: AsyncSession, recipe_id: int, fields: dict[str, Any])
         sets.append("name_key = :key")
         params["key"] = name_key(f["title"])
     if "source_url" in f and f["source_url"] is None:
-        sets.append("site_name = NULL")
+        # No link, no site name. If site_name is already being set, null its value
+        # instead of adding a second assignment (Postgres refuses those: PATCH 500).
+        if "site_name" in f:
+            params["site_name"] = None
+        else:
+            sets.append("site_name = NULL")
     sets.append("updated_at = now()")
     await s.execute(text(f"UPDATE recipes SET {', '.join(sets)} WHERE id = :id"), params)
     return await get_recipe(s, recipe_id)

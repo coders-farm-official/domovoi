@@ -202,7 +202,7 @@ async def test_saved_searched_changed_found_and_deleted(db_session):
     b = await store.create_recipe(db_session, {"title": "Pea soup", "ingredients": ["peas", "1 onion"],
                                                "steps": ["Simmer."], "source_url": "https://soup.example/p"},
                                   image=PNG, image_type="image/png")
-    await store.create_recipe(db_session, {"title": "Bad picture", "steps": ["x"]}, image=b"<svg/>",
+    c = await store.create_recipe(db_session, {"title": "Bad picture", "steps": ["x"]}, image=b"<svg/>",
                               image_type="image/svg+xml")
     rows, total = await store.list_recipes(db_session)
     assert total == 3 and {r["title"] for r in rows} == {"Banana bread", "Pea soup", "Bad picture"}
@@ -219,6 +219,13 @@ async def test_saved_searched_changed_found_and_deleted(db_session):
     with pytest.raises(store.RecipeError):
         await store.update_recipe(db_session, a["id"], {"ingredients": [], "steps": []})
     assert await store.update_recipe(db_session, 9999, {"title": "x"}) is None
+    # The web editor sends every field; with no link that is source_url AND site_name
+    # both empty, which once built "site_name = :site_name, site_name = NULL" (PATCH 500).
+    again = await store.update_recipe(db_session, a["id"], {"servings": "3 loaves", "source_url": None,
+                                                            "site_name": None})
+    assert again["servings"] == "3 loaves" and again["site_name"] is None
+    linkless = await store.update_recipe(db_session, c["id"], {"source_url": None, "site_name": "soup.example"})
+    assert linkless["source_url"] is None and linkless["site_name"] is None
     # Names, as voice says them.
     assert [r["id"] for r in await store.find_by_name(db_session, "the best banana bread")] == [a["id"]]
     assert [r["id"] for r in await store.find_by_name(db_session, "banana bread")] == [a["id"]]

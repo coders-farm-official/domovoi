@@ -670,8 +670,10 @@ const Button = ({ variant = 'secondary', icon, children, ...rest }) => (
     {children}
   </button>
 );
+/* type="button" by default: an icon button inside a <form> must never submit it
+ * (a routine's move-step arrows saved the routine mid-edit). Pass type="submit" to opt in. */
 const IconButton = ({ name, ...rest }) => (
-  <button className="btn btn-ghost btn-icon" {...rest}>
+  <button type="button" className="btn btn-ghost btn-icon" {...rest}>
     <Icon name={name} size={14}/>
   </button>
 );
