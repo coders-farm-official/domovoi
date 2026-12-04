@@ -40,8 +40,9 @@ DOMOVOI_URL pointed at it, admin is claimed through /api/auth/setup (a
 password from FT_ADMIN_PASSWORD, else random and never stored; only the
 bearer is kept, in runs/current.json)
 and every --plugin zip goes through the core's staged install -> confirm ->
-enable, exactly like the dashboard flow. `down` removes the core and its
-MPD containers too.
+enable, exactly like the dashboard flow. `down` removes the core, its
+MPD containers and the lane-suffixed plugin containers it recorded
+(current.json plugin_containers) too.
 
 Isolation model (nothing here touches a real install):
   * Postgres: throwaway `postgres:16` container on 127.0.0.1:6435 with a
@@ -869,8 +870,42 @@ def guard_plugin_ports(zips: list[Path], home: Path, pins: dict[str, str], ollam
             say(f"plugin guard: {found.slug}.{name} {old!r} -> {new!r}")
         if not found.ports():
             say(f"plugin guard: {found.slug} declares no service-port settings")
-        plans[found.slug] = {"ports": dict(p.ports), "moved": {k: list(v) for k, v in p.moved.items()}}
+        plans[found.slug] = {"ports": dict(p.ports), "moved": {k: list(v) for k, v in p.moved.items()},
+                             "containers": list(p.containers)}
     return plans
+
+
+def plugin_containers(plans: dict[str, dict]) -> list[str]:
+    """Every lane container name the guard gave a plugin (current.json
+    ``plugin_containers``: what `down` removes)."""
+    names: list[str] = []
+    for plan_ in plans.values():
+        for name in plan_.get("containers") or []:
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def remove_plugin_containers(cur: dict | None) -> None:
+    """`down`: remove the plugin containers this run recorded, each by its
+    exact name, and only names that carry this run's lane suffix
+    (_plugin_guard.containers_to_remove). Never matched by pattern."""
+    if not cur:
+        return
+    lane = cur.get("lane") or LANE_NAME
+    remove, refused = _plugin_guard.containers_to_remove(cur.get("plugin_containers") or [], lane)
+    for name in refused:
+        say(f"WARNING: not removing recorded container {name!r}: it lacks this lane's suffix "
+            f"{_plugin_guard.lane_container_suffix(lane)!r}")
+    for name in remove:
+        r = sh(["docker", "inspect", "-f", "{{.Name}}", name], check=False)
+        if r.returncode != 0:
+            continue                                  # never started, or already gone
+        if r.stdout.strip().lstrip("/") != name:
+            say(f"WARNING: docker answered {r.stdout.strip()!r} for {name!r}; left alone")
+            continue
+        sh(["docker", "rm", "-f", name], check=False)
+        say(f"removed plugin container {name}")
 
 
 def backstop_plugin_ports(slug: str, token: str, planned: dict[str, int],
@@ -1163,6 +1198,9 @@ def cmd_up(args) -> None:
         "advertised_core_url": env.get("SATELLITE_ADOPTION_ADVERTISE_URL"),
         "skipped_fixtures": sorted(skip_fixtures),
         "fixtures": {k: manifest.get(k) for k in ("pictures", "videos", "documents")},
+        # Lane-suffixed container names the plugin guard gave plugins; `down`
+        # removes exactly these.
+        "plugin_containers": plugin_containers(plugin_guard),
     }
     if with_core:
         state.update({"core_pid": core_pid, "core_url": CORE_URL, "core_bind": bind,
@@ -1255,6 +1293,7 @@ def cmd_down(args) -> None:
     if held:
         say(f"WARNING: lane port(s) {held} are still held; stop those processes by hand")
     _mpd_cleanup()
+    remove_plugin_containers(cur)
     if container_state():
         say(f"removing container {PG_CONTAINER} (tmpfs data dies with it)")
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)

@@ -216,6 +216,13 @@ answers is refused the same way: the plugin is disabled and ft.py exits
 non-zero (run `ft.py down`). `current.json` records the ports under
 `plugin_ports`.
 
+The lane container names the guard gives (`<default>-ft-<lane>`, such as
+`domovoi-kiwix-ft-l5`) are recorded in `current.json` under
+`plugin_containers`. `down` removes each of those containers by its exact
+name, and only a name that carries the run's own lane suffix; it never
+matches containers by pattern, so the owner's `domovoi-kiwix` is never
+touched.
+
 Not covered: a plugin that hard-codes a port in its code rather than its
 settings, and a container name that is not a setting (the romm plugin's
 `domovoi-romm` stack).

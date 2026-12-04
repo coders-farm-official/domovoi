@@ -26,7 +26,9 @@ The same pass moves two other things that would reach a live service:
 text settings whose default names a refused port (an Ollama URL, say) or a
 loopback URL on a port that already answers (a ComfyUI, say) go to a dead
 URL or the run's own --ollama-url, and ``container_name`` settings get a
-lane suffix so the throwaway never touches the real container.
+lane suffix so the throwaway never touches the real container. Those
+names are recorded (``GuardPlan.containers``), and ``ft.py down`` removes
+exactly them (:func:`containers_to_remove`).
 
 Stdlib only. Plugin code is read as data: nothing in a zip is executed.
 """
@@ -301,6 +303,7 @@ class GuardPlan:
     env_file_values: dict[str, str] = field(default_factory=dict)
     moved: dict[str, tuple[Any, Any]] = field(default_factory=dict)   # name -> (old, new)
     ports: dict[str, int] = field(default_factory=dict)               # name -> lane port
+    containers: list[str] = field(default_factory=list)               # lane container names
 
 
 def refusal(slug: str, name: str, port: Any, why: str) -> PluginPortRefused:
@@ -355,10 +358,44 @@ def plan(settings: PluginSettings, alloc: PortAllocator, core_env: Mapping[str, 
             out.env_file_values[env_key] = new
             out.moved[name] = (default, new)
         elif pinned in (None, "") and is_container_name_setting(row) and isinstance(default, str) and default:
-            new = f"{default}-ft-{lane}"
+            new = lane_container_name(default, lane)
             out.env_file_values[env_key] = new
             out.moved[name] = (default, new)
+            out.containers.append(new)
     return out
+
+
+def lane_container_name(default: str, lane: str) -> str:
+    """The container name a plugin gets in ``lane``: its default plus
+    ``-ft-<lane>``, so it never names the owner's real container."""
+    return f"{default}{lane_container_suffix(lane)}"
+
+
+def lane_container_suffix(lane: str) -> str:
+    return f"-ft-{lane}"
+
+
+_DOCKER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def containers_to_remove(recorded: Iterable[Any], lane: str) -> tuple[list[str], list[str]]:
+    """``(remove, refused)`` for ``down``: the plugin container names this
+    run recorded in current.json (``plugin_containers``). Only a valid
+    Docker name that carries this lane's suffix is removed; anything else
+    (an edited current.json, a name from another lane) is refused and left
+    alone. Never a pattern: the caller removes each name exactly."""
+    suffix = lane_container_suffix(lane)
+    remove: list[str] = []
+    refused: list[str] = []
+    for name in recorded or []:
+        text = str(name or "")
+        if text in remove or text in refused:
+            continue
+        if _DOCKER_NAME.match(text) and text.endswith(suffix) and len(text) > len(suffix):
+            remove.append(text)
+        else:
+            refused.append(text)
+    return remove, refused
 
 
 def write_env_file(path: Path, values: Mapping[str, str]) -> None:
