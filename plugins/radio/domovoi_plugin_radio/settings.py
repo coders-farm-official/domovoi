@@ -9,9 +9,19 @@ shadow the file (documented core-wide caveat).
 
 from __future__ import annotations
 
+import dataclasses
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from domovoi.sdk import FieldSpec
+
+
+def _range(lo: float | None = None, hi: float | None = None) -> dict:
+    """``min=`` / ``max=`` for a number setting, on a core whose FieldSpec
+    takes them (SDK 1.24: the core refuses a save outside the range). An
+    older core's FieldSpec has neither, and gets nothing."""
+    names = {f.name for f in dataclasses.fields(FieldSpec)}
+    return {k: v for k, v in (("min", lo), ("max", hi)) if v is not None and k in names}
 
 
 class RadioSettings(BaseSettings):
@@ -88,12 +98,14 @@ RADIO_FIELDSPECS: list[FieldSpec] = [
         group="Detection", kind="bool", tier="restart",
     ),
     FieldSpec(
-        name="default_sample_interval_sec", label="Default sample interval",
+        name="default_sample_interval_sec", **_range(30, 86400),
+        label="Default sample interval",
         help="Seconds between samples for newly favorited stations.",
         group="Detection", kind="int",
     ),
     FieldSpec(
-        name="dedup_window_sec", label="Re-detection cooldown",
+        name="dedup_window_sec", **_range(0, 86400),
+        label="Re-detection cooldown",
         help="Ignore a repeat of the same song on the same station within this many seconds.",
         group="Detection", kind="int",
     ),
