@@ -567,18 +567,29 @@ def _call_kind(priority: str | None = None) -> str:
     return BACKGROUND if p == model_slots.BACKGROUND else FOREGROUND
 
 
+def _one_model_both_roles() -> bool:
+    """True when the router and the Q&A model are the same Ollama model."""
+    from domovoi.clients.ollama import _model_key
+
+    qa = _model_key(settings.ollama_model or "")
+    return bool(qa) and qa == _model_key(settings.ollama_tool_model or "")
+
+
 def voice_role(model: Any) -> str | None:
     """``tool`` / ``qa`` when ``model`` is one of the house's voice models
-    (as Ollama names them), else None. One model in both roles is ``qa``."""
+    (as Ollama names them), else None. One model in both roles is ``tool``:
+    Ollama keeps one timer per model and the last call sets it, so a Q&A
+    call must not shorten the router's (a processor-only router stays
+    loaded under Smart; Testing's MEM-7 saw a shared model drop to 5m)."""
     from domovoi.clients.ollama import _model_key
 
     key = _model_key(str(model or ""))
     if not key:
         return None
-    if key == _model_key(settings.ollama_model):
-        return "qa"
     if key == _model_key(settings.ollama_tool_model):
         return "tool"
+    if key == _model_key(settings.ollama_model):
+        return "qa"
     return None
 
 
@@ -604,9 +615,12 @@ def keep_alive(
     now: datetime | None = None,
 ) -> str | int | float | None:
     """The keep_alive a call to the ``role`` voice model sends now, in
-    this process's mode. ``always`` defaults to the live settings' value."""
+    this process's mode. ``always`` defaults to the live settings' value.
+    One model in both roles always gets the router's value (voice_role)."""
     from domovoi import household_time
 
+    if role == "qa" and _one_model_both_roles():
+        role = "tool"
     hours, _learned = talking_hours()
     return policy(
         mode(), role,
