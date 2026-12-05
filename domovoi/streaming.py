@@ -2703,8 +2703,9 @@ class StreamSession:
         previous_audio_at, self._last_audio_at = self._last_audio_at, now
         # 1.5.0: a quiet stream of another device's turn (wake_claims): to
         # the arbiter, which keeps it only until the pick.
-        if self.quiet_stream is not None:
+        if self.quiet_stream is not None and (
             await wake_claims.arbiter(self.ws.app).on_quiet_audio(self, data)
+        ):
             return
         if self._dup_capture:
             return
@@ -5480,11 +5481,18 @@ class StreamSession:
         audio_bytes: int,
         greeting_clip: str | None = None,
         ack_before_capture: bool = False,
+        heard_speech: bool = False,
     ) -> str | None:
         """The clean half of transcription: strip a bled-in greeting and a
         barge-in's own echo, and end a turn with nothing in it — or with
         nothing but the wake greeting. None when the turn has been ended
-        here (the satellite got its response_end)."""
+        here (the satellite got its response_end).
+
+        ``heard_speech``: the satellite ended the capture on the pause after
+        speech (``exit_reason`` "vad_silence_after_speech"). A blank
+        transcript of such a capture is someone the room couldn't make out,
+        not an empty room: it says so ("Sorry, I didn't catch that.")
+        instead of ending in silence, so they know to try again."""
         cleaned, drop = self._screen_transcript(
             transcript, greeting_played=greeting_played, trigger=trigger,
             greeting_clip=greeting_clip, ack_before_capture=ack_before_capture,
@@ -5528,6 +5536,12 @@ class StreamSession:
                 "check its log for the 'capture ended' stats line.",
                 self.room_id, trigger, audio_bytes / (16_000 * 2),
             )
+            if heard_speech and trigger in ("wake_word", "followup", "push_to_talk"):
+                # Someone spoke and nothing came of it: never a silent end.
+                # (Not a barge-in: those blanks are the room's own echo.)
+                if await self._speak_system_line(asking.DIDNT_CATCH, matched_handler="didnt_catch"):
+                    await self._resume_music_after_failed_turn(trigger)
+                    return None
         # End the turn with no speech and no DB row. interrupted=True (not
         # False) because without a response_start this turn the Pi's
         # `_response_audio_received` may still be set from the PREVIOUS
@@ -6316,6 +6330,7 @@ class StreamSession:
                     heard.text, greeting_played=greeting_played, trigger=trigger,
                     audio_bytes=len(stt_pcm), greeting_clip=greeting_clip,
                     ack_before_capture=ack_before_capture,
+                    heard_speech=(capture_meta or {}).get("end_reason") == "vad_silence_after_speech",
                 )
                 if transcript is None:
                     return

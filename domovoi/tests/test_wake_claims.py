@@ -386,6 +386,85 @@ async def test_session_an_older_device_s_duplicate_is_never_heard(turns) -> None
     assert old.ws.sent[-1] == TURNS["duplicate_dropped_response_end"]
 
 
+async def test_session_a_claim_answered_quiet_after_failing_open_leaves_later_turns_heard(turns) -> None:
+    """A live house, 2026-12-04: a device failed open on its claim (no grant
+    in 150 ms), captured as owner, then heard `quiet`. The core had filed a
+    quiet stream for it, which never got a `quiet_end` (the device never
+    streamed quietly), and every later frame of that device's audio went to
+    it: seven turns in a row transcribed nothing and ended in silence."""
+    app = _app()
+    owner, dining = _session(app, "k_sat", "kitchen"), _session(app, "k_dining", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    # The second device's claim is answered quiet, but too late: it has
+    # already failed open and captures as owner of claim 3.
+    await dining._on_control(TURNS["claim_late"])
+    assert dining.ws.sent[-1] == TURNS["grant_quiet"]
+    await dining._on_control({"type": "utterance_start", "trigger": "wake_word", "claim": 3, "utt": 4})
+    assert dining.quiet_stream is None             # its capture is not a quiet stream
+    await dining._on_audio(b"\1\0" * FRAME)
+    await dining._on_control({"type": "utterance_end", "utt": 4})
+    assert dining.ws.sent[-1] == TURNS["duplicate_dropped_response_end"]
+    await owner._on_audio(b"\2\0" * FRAME)
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    assert [who for who, _, _ in turns] == ["k_sat"]
+    # Normal turns after it: each is the device's own and is heard.
+    for n, utt in ((4, 5), (5, 6)):
+        await dining._on_control({**TURNS["claim"], "claim": n})
+        assert dining.ws.sent[-1]["role"] == "owner"
+        await dining._on_control({**TURNS["owner_utterance_start"], "claim": n, "utt": utt})
+        speech = [bytes([utt, 9]) * FRAME for _ in range(5)]
+        for f in speech:
+            await dining._on_audio(f)
+        await dining._on_control({"type": "utterance_end", "utt": utt})
+        await _settle(dining)
+        who, pcm, _ = turns[-1]
+        assert who == "k_dining" and pcm == b"".join(speech)
+    assert len(turns) == 3
+
+
+async def test_a_finished_turn_lets_go_of_a_quiet_stream_that_never_ended() -> None:
+    _, arb, d = _house(("k_sat", "kitchen"), ("k_phone", "kitchen"))
+    await arb.on_claim(d["k_sat"], _claim(1))
+    await arb.on_claim(d["k_phone"], _claim(2))
+    stream = d["k_phone"].quiet_stream
+    assert stream is not None
+    await arb.on_owner_end(d["k_sat"])
+    assert arb.turn_of("kitchen") is None          # done: pruned ...
+    assert d["k_phone"].quiet_stream is None       # ... and its quiet stream let go
+    assert stream.done.is_set()
+    # Audio from a device whose stream's turn is gone is its own again.
+    d["k_phone"].quiet_stream = stream
+    assert await arb.on_quiet_audio(d["k_phone"], b"\0" * 960) is False
+    assert d["k_phone"].quiet_stream is None
+
+
+async def test_a_quiet_grant_before_the_capture_began_leaves_the_next_wake_heard(turns) -> None:
+    """The late `quiet` came after the fail-open but before the device's
+    capture began: it sends nothing at all for that claim (no
+    utterance_start, no audio, no quiet_end). Its next wake is its own."""
+    app = _app()
+    owner, dining = _session(app, "k_sat", "kitchen"), _session(app, "k_dining", "kitchen")
+    await owner._on_control(TURNS["claim"])
+    await owner._on_control(TURNS["owner_utterance_start"])
+    await dining._on_control(TURNS["claim_late"])
+    assert dining.quiet_stream is not None
+    await owner._on_control({"type": "utterance_end", "utt": 1})
+    await _settle(owner)
+    await dining._on_control({**TURNS["claim"], "claim": 4})
+    assert dining.ws.sent[-1]["role"] == "owner"
+    assert dining.quiet_stream is None
+    await dining._on_control({**TURNS["owner_utterance_start"], "claim": 4, "utt": 5})
+    speech = [bytes([5, 9]) * FRAME for _ in range(4)]
+    for f in speech:
+        await dining._on_audio(f)
+    await dining._on_control({"type": "utterance_end", "utt": 5})
+    await _settle(dining)
+    who, pcm, _ = turns[-1]
+    assert who == "k_dining" and pcm == b"".join(speech)
+
+
 class _Sink:
     def __init__(self) -> None:
         self.controls: list[dict] = []

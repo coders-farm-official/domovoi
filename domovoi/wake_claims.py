@@ -223,6 +223,11 @@ class Arbiter:
                 self._release(t)
                 continue
             if not t.capturing and not self.answering(t) and not self._waiting(t):
+                # Done: its quiet streams are let go as well, or a device
+                # whose stream never sent `quiet_end` (one that failed
+                # open, then heard `quiet`) keeps pointing at it and its
+                # next captures' audio is fed to a turn that is gone.
+                self._release(t)
                 continue
             keep.append(t)
         self.turns = keep
@@ -233,12 +238,35 @@ class Arbiter:
         return s is not None and s.quiet and not s.done.is_set()
 
     def _release(self, t: Turn) -> None:
-        for s in t.streams.values():
+        for sid, s in t.streams.items():
             if s.quiet:
-                s.pcm.clear()
+                if sid != t.winner:
+                    # The picked stream's audio stays for its Handover,
+                    # which takes it (and clears it) when it reads it.
+                    s.pcm.clear()
                 s.done.set()
                 if getattr(s.session, "quiet_stream", None) is s:
                     s.session.quiet_stream = None
+
+    @staticmethod
+    def end_quiet_stream(session: Any) -> None:
+        """The device is capturing on its own now (an ``utterance_start``,
+        or a claim it owns): a quiet stream still on file for it is over.
+        A device never sends ``utterance_start`` for a quiet stream, so
+        one left here is a claim answered ``quiet`` after the device
+        failed open and captured as owner instead: it never sends
+        ``quiet_end``, and until now every later frame of audio from it
+        went to that stream (the dining room, 2026-12-04: seven turns in
+        a row heard nothing). Ended and dropped: never picked, never
+        waited for."""
+        s = getattr(session, "quiet_stream", None)
+        if s is None:
+            return
+        session.quiet_stream = None
+        s.ended = True
+        s.dropped = True
+        s.pcm.clear()
+        s.done.set()
 
     def turn_of(self, room_id: str) -> Turn | None:
         self._prune()
@@ -320,6 +348,7 @@ class Arbiter:
         # well as this server's own view of what is playing.
         if t is not None or self._speaking(rooms) or ctrl.get("barge_in") is True:
             await self._barge(t, rooms, barge=ctrl.get("barge_in") is True)
+        self.end_quiet_stream(session)
         t = self._new_turn(session, floor=floor, claim=claim, comparable=floor is not None)
         session.owner_claim = claim
         grant = {"type": "wake_grant", "claim": claim, "turn": t.id, "role": "owner"}
@@ -342,6 +371,7 @@ class Arbiter:
         turn another device owns (an older device, or a claim answered
         quiet after the device failed open)."""
         trigger = ctrl.get("trigger")
+        self.end_quiet_stream(session)
         if trigger == "wake_word" and clean_claim_id(ctrl.get("claim")) is None:
             self.heard_wake(session.room_id)  # a device that doesn't claim
         t = self.turn_of(session.room_id)
@@ -393,19 +423,27 @@ class Arbiter:
         if len(s.levels) >= SCORE_FRAMES and len(t.streams) > 1:
             await self.decide(t)
 
-    async def on_quiet_audio(self, session: Any, data: bytes) -> None:
+    async def on_quiet_audio(self, session: Any, data: bytes) -> bool:
+        """A frame of the session's quiet stream. False when the session
+        has no live quiet stream (it has been let go here): the frame is
+        the device's own audio, for the caller to handle as usual."""
         s: Stream | None = getattr(session, "quiet_stream", None)
-        if s is None or s.dropped:
-            return
+        if s is None:
+            return False
         t = self._turn_with(s)
         if t is None:
-            return
+            # Its turn is gone: nothing will take this stream again.
+            self.end_quiet_stream(session)
+            return False
+        if s.dropped:
+            return True  # not picked: the rest of it, up to quiet_end, goes
         if t.winner is None:
             s.levels.append(pcm_dbfs(data))
         if len(s.pcm) + len(data) <= MAX_STREAM_BYTES:
             s.pcm.extend(data)
         if t.winner is None and len(s.levels) >= SCORE_FRAMES:
             await self.decide(t)
+        return True
 
     def on_quiet_end(self, session: Any, ctrl: dict[str, Any]) -> None:
         s: Stream | None = getattr(session, "quiet_stream", None)
