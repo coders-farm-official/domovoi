@@ -80,28 +80,61 @@ def test_a_barge_prefix_is_speech_already(loop):
 _LOUD = (5000).to_bytes(2, "little") * client.FRAME_SAMPLES   # over the gate, voiced
 
 
-def test_a_talk_through_prefix_is_not_proof_of_speech(loop, caplog):
-    """A false wake whose talk-through window caught a cough or a TV word
-    (`_acknowledge_wake` kept it as the capture's start): nothing voiced
-    follows, so it still ends as a false wake at the limit - the prefix
-    is sent, and counted honestly, but does not switch SAT-23 off."""
+def _talk_through(loop, prefix, *, floor_dbfs: float | None = -60.0, limit_sec=0.6):
+    """A wake capture whose talk-through window (`_acknowledge_wake`) was
+    `prefix`, then silence; the room's pre-wake floor at `floor_dbfs`
+    (None: no pre-wake window, so no floor)."""
     sat = turn_sat(loop)
     sat.cfg.max_record_seconds = 30
+    sat.cfg.noise_gate_dbfs = -50.0
     sat._begin_utterance("wake_word")
-    sat._wake_prefix = [_LOUD] * 12
+    sat._wake_prefix = list(prefix)
     sat._ack_report = {"ack_skipped_talking": True}
-    limit_frames = int(0.6 * 1000 / client.FRAME_MS)
-    for _ in range(limit_frames + 50):
+    sat._pre_wake_dbfs = None if floor_dbfs is None else [floor_dbfs] * 100
+    for _ in range(int(limit_sec * 1000 / client.FRAME_MS) + 50):
         sat.raw_q.put(SILENCE)
-    caplog.set_level(logging.INFO)
-    assert sat._stream_capture([], wake_no_speech_sec=0.6) is True
-    end = [f for f in _frames(sat) if f["type"] == "utterance_end"][-1]
-    assert end["exit_reason"] == "no_speech_after_wake"
-    assert end["frames"] == limit_frames
+    assert sat._stream_capture([], wake_no_speech_sec=limit_sec) is True
+    return [f for f in _frames(sat) if f["type"] == "utterance_end"][-1]
+
+
+def test_a_clearly_spoken_talk_through_start_is_transcribed(loop):
+    """"Domovoi, stop" in one breath: the whole command fits in the window
+    and silence follows. Loud, voiced and well over the room's floor, the
+    start is proof of speech: the capture ends at the silence timeout and
+    is transcribed, not dropped as a false wake."""
+    end = _talk_through(loop, [_LOUD] * 12)
+    assert end["exit_reason"] == "vad_silence_after_speech"
+    silence = int(0.3 * 1000 / client.FRAME_MS)
+    assert end["frames"] == 12 + end["silence_limit_frames"]
+    assert end["trailing_silent_frames"] == end["silence_limit_frames"] == silence
     assert end["ack_skipped_talking"] is True
     # Honest stats: the prefix's voiced frames are counted where they are.
     assert end["voiced_frames"] == 12
     assert (end["first_voiced_frame"], end["last_voiced_frame"]) == (0, 11)
+
+
+def test_a_cough_in_the_window_is_not_proof_of_speech(loop):
+    """3 voiced frames in the deciding 6 (enough to skip the greeting, not
+    enough to be a word): still a false wake at SAT-23's limit."""
+    prefix = [SILENCE] * client._TALK_GUARD_FRAMES + [_LOUD] * 3 + [SILENCE] * 3
+    end = _talk_through(loop, prefix)
+    assert end["exit_reason"] == "no_speech_after_wake"
+    assert end["frames"] == int(0.6 * 1000 / client.FRAME_MS)
+    assert end["voiced_frames"] == 3
+
+
+def test_a_far_off_voice_a_few_db_over_the_room_is_not_proof(loop):
+    """All 6 voiced, but only ~7 dB over a noisy room's floor (a TV across
+    the room): a false wake at the limit."""
+    soft = (410).to_bytes(2, "little") * client.FRAME_SAMPLES   # about -38 dBFS
+    end = _talk_through(loop, [soft] * 12, floor_dbfs=-45.0)
+    assert end["exit_reason"] == "no_speech_after_wake"
+    assert end["voiced_frames"] == 12
+
+
+def test_no_known_floor_is_not_proof(loop):
+    end = _talk_through(loop, [_LOUD] * 12, floor_dbfs=None)
+    assert end["exit_reason"] == "no_speech_after_wake"
 
 
 def test_a_talk_through_prefix_then_speech_is_an_ordinary_capture(loop):

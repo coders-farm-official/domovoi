@@ -137,6 +137,20 @@ _ACK_TAIL_FRAMES = 210 // FRAME_MS
 _TALK_GUARD_FRAMES = 180 // FRAME_MS
 _TALK_WINDOW_FRAMES = 180 // FRAME_MS
 _TALK_MIN_VOICED = 3
+# When a talk-through start counts as speech on its own (`_capture`): it is
+# normally NOT proof of speech, so SAT-23's false-wake limit still ends a
+# capture whose window caught only a cough or a TV word. But "Domovoi,
+# stop" in one breath can fit wholly inside the window, and must not end
+# as a false wake. So the start is proof when it is clearly speech: at
+# least _TALK_PROVEN_VOICED of the 6 deciding frames voiced (120 of the
+# 180 ms, most of it; a cough is 1-3 frames) AND their median
+# level at least _TALK_PROVEN_DB over the room's pre-wake floor (a voice
+# addressed to the device, not a far-off TV a few dB over the room). No
+# known floor (a wake straight after boot): not proof. A proven start that
+# is followed by silence ends at the silence timeout and is transcribed;
+# a blank transcript gets the core's "Sorry, I didn't catch that."
+_TALK_PROVEN_VOICED = 4
+_TALK_PROVEN_DB = 10.0
 # Where the chime is written (satellite/chime.py makes it); under the sound
 # cache dir, beside the synced clips. sound_sync prunes only .mp3 files.
 CHIME_FILE = "chime.wav"
@@ -7397,7 +7411,12 @@ class Satellite(pc_engine.SpareDeviceEngine):
                             # was being stopped): dropped, never judged.
                             self._drain_mic()
                         sound_heard = self._sound_playing_here()
-                        post_wake = self._post_wake_window()
+                        if sound_heard:
+                            # Its echo is no evidence: no window to wait
+                            # for, dropped as before.
+                            self._drain_mic()
+                        else:
+                            post_wake = self._post_wake_window()
                     else:
                         self._drain_mic()
                     # Acknowledge ([wake] ack_mode), then listen: the
@@ -7725,6 +7744,8 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # speech after a command said wholly inside the window would run
         # to max_record_seconds: the prefix counts as speech there, as
         # before.
+        # Otherwise it is proof only when clearly speech (see
+        # _TALK_PROVEN_VOICED), decided once the prefix is judged below.
         talk_unproven = talk and bool(wake_no_speech_sec)
         speaking = bool(prefix_frames) and not talk_unproven
         silent_frames = 0
@@ -7786,6 +7807,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # capture's command began (the log, and `utterance_end`).
         first_voiced: int | None = 0 if prefix_frames and not talk else None
 
+        talk_judged: list[tuple[bool, float]] = []
         for f in prefix_frames:
             self._emit_audio(f)
             sent += 1
@@ -7797,13 +7819,25 @@ class Satellite(pc_engine.SpareDeviceEngine):
             loud = d >= (gate.threshold() if gate is not None else self.cfg.noise_gate_dbfs)
             if loud:
                 gate_pass_count += 1
-            if loud and vad.is_speech(f, SAMPLE_RATE):
+            voiced = loud and bool(vad.is_speech(f, SAMPLE_RATE))
+            talk_judged.append((voiced, d))
+            if voiced:
                 if gate is not None:
                     gate.observe(d, True)
                 voiced_count += 1
                 last_voiced = sent - 1
                 if first_voiced is None:
                     first_voiced = last_voiced
+        if talk_unproven:
+            deciding = talk_judged[_TALK_GUARD_FRAMES:][-_TALK_WINDOW_FRAMES:]
+            levels = sorted(d for v, d in deciding if v)
+            floor = adaptive_gate.pre_wake_floor(pre_wake or [])
+            if (
+                len(levels) >= _TALK_PROVEN_VOICED
+                and floor is not None
+                and levels[len(levels) // 2] >= floor + _TALK_PROVEN_DB
+            ):
+                speaking = True
 
         # Tracks why the capture loop ended; surfaced in the stats log.
         # Default carries through if we exit via the `while` condition

@@ -186,12 +186,42 @@ def test_no_frame_heard_while_the_greeting_plays_reaches_the_capture(monkeypatch
 
 def test_a_wake_while_this_devices_reply_drains_keeps_and_trusts_nothing(monkeypatch, caplog):
     """The reply is still coming out of the speaker (draining) when the
-    wake word fires: its echo would pass the window as talking. No
-    decision on it, no frame kept - the greeting plays as before and the
-    capture hears what follows."""
-    feed = [WAKE] * 3 + [USER] * (N + TAILN) + [USER] * 10 + [SILENCE] * 12
+    wake word fires: its echo would pass the window as talking. No window
+    is read at all (no 360 ms wait for nothing), no frame is kept - the
+    greeting plays as before and the capture hears what follows."""
+    feed = [WAKE] * 3 + [TAIL] * TAILN + [USER] * 10 + [SILENCE] * 12
     sat, loop = _sat(monkeypatch, "greeting", feed)
     sat._playback_idle.clear()
+    with caplog.at_level(logging.INFO, logger="satellite"):
+        audio, controls = _wake_then_capture(sat, loop)
+    assert [p.argv[0] for p in sat.players] == ["mpg123"]
+    ev = sat.events
+    tail_reads = [i for i, e in enumerate(ev) if e == ("read", "tail")]
+    assert len(tail_reads) == TAILN and tail_reads[0] > ev.index(("spawn", "mpg123"))
+    assert audio == ["user"] * 10 + ["silence"] * SILENCE_LIMIT
+    end = _ends(controls)[0]
+    assert "ack_skipped_talking" not in end and end["greeting_played"] is True
+
+
+def test_a_reply_that_starts_mid_window_keeps_and_trusts_nothing(monkeypatch, caplog):
+    """The window was being read (the person talking) when a reply began
+    to play: what follows in the mic may be its echo. Nothing is kept or
+    trusted - the greeting path is taken, and the capture holds only what
+    came after it."""
+    feed = [WAKE] * 3 + [USER] * (N + TAILN) + [USER] * 10 + [SILENCE] * 12
+    sat, loop = _sat(monkeypatch, "greeting", feed)
+    mic_get = sat.raw_q.get
+    users = []
+
+    def get(block=True, timeout=None):
+        frame = mic_get(block, timeout)
+        if frame == USER:
+            users.append(frame)
+            if len(users) == W:            # halfway through the window
+                sat.playback_active.set()
+        return frame
+
+    sat.raw_q.get = get
     with caplog.at_level(logging.INFO, logger="satellite"):
         audio, controls = _wake_then_capture(sat, loop)
     assert [p.argv[0] for p in sat.players] == ["mpg123"]
@@ -204,7 +234,7 @@ def test_a_wake_while_this_devices_reply_drains_keeps_and_trusts_nothing(monkeyp
 def test_room_audio_still_audible_gets_the_chime(monkeypatch):
     """The room player's music is not stopped by `_stop_music`: what the
     mic hears is still music, so it is no evidence of talking."""
-    feed = [WAKE] * 3 + [USER] * (N + TAILN) + [USER] * 10 + [SILENCE] * 12
+    feed = [WAKE] * 3 + [USER] * TAILN + [USER] * 10 + [SILENCE] * 12
     sat, loop = _sat(monkeypatch, "chime", feed)
     sat._room_player = types.SimpleNamespace(
         playing=True, speech_playing=lambda: False, music_playing=lambda: True,
