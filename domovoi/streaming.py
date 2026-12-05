@@ -6027,6 +6027,13 @@ class StreamSession:
                     self.room_id, trigger or "?",
                 )
                 await self.start_music(url)
+            else:
+                # Music held silent on the room's synced playout for the
+                # capture (no resume entry) comes back now, as at a routed
+                # turn's end. Until now only a routed turn and a false wake
+                # did this: a blank, dropped or failed turn left the room
+                # marked ducked for good.
+                room_sound.unduck(self.ws.app, self.room_id)
         except Exception as e:  # noqa: BLE001
             log.warning("stream %s: resuming music after a turn with no reply failed: %s",
                         self.room_id, e)
