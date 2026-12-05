@@ -191,7 +191,7 @@ async def test_hellos_agree_on_games(houses):
     assert a.link.can_play(HB, "spades") is None
     assert b.link.can_play(HA, "countdown") is None
     fv = {f["house"]: f for f in a.link.friends_view()}
-    assert fv[HB]["games"] == {"countdown": True, "gofish": True, "spades": True}
+    assert fv[HB]["games"] == {"countdown": True, "gofish": True, "spades": True, "euchre": True}
 
 
 async def test_a_friend_joins_and_both_play(houses):
