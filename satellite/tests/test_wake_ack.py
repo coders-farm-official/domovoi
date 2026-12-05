@@ -265,10 +265,15 @@ def _wake_then_capture(sat, loop, *, follow_up: bool = False):
     return audio, controls
 
 
-def _feed(tail: int = client._ACK_TAIL_FRAMES, user: int = 10) -> list[bytes]:
-    """The wake word, the room after the acknowledgement, the command, and
+def _feed(
+    tail: int = client._ACK_TAIL_FRAMES, user: int = 10,
+    window: int = client._TALK_WINDOW_FRAMES,
+) -> list[bytes]:
+    """The wake word, a pause after it (the talk-through window the
+    satellite reads before it plays anything: the person stopped, so it
+    acknowledges), the room after the acknowledgement, the command, and
     enough silence (make_sat's 0.3 s silence_timeout) to end it."""
-    return [WAKE] * 3 + [TAIL] * tail + [USER] * user + [SILENCE] * 12
+    return [WAKE] * 3 + [TAIL] * (window + tail) + [USER] * user + [SILENCE] * 12
 
 
 SILENCE_LIMIT = int(0.3 * 1000 / MS)   # make_sat's silence_timeout, in frames
@@ -291,6 +296,10 @@ def test_the_sound_finishes_before_the_capture_starts(monkeypatch, mode, player)
     # The tail is read (and dropped) after the player exits, before the
     # capture's first frame.
     tail_reads = [i for i, e in enumerate(ev) if e == ("read", "tail")]
+    # The first ones are the talk-through window, read before the player.
+    window = tail_reads[: client._TALK_WINDOW_FRAMES]
+    tail_reads = tail_reads[client._TALK_WINDOW_FRAMES:]
+    assert window[-1] < ev.index(("spawn", player))
     assert len(tail_reads) == client._ACK_TAIL_FRAMES
     assert ev.index(("exited", player)) < tail_reads[0] and tail_reads[-1] < first_sent
     # The core hears of the capture only after all of that.
@@ -450,7 +459,9 @@ def test_the_ack_timing_is_logged(monkeypatch, caplog):
         _wake_then_capture(sat, loop)
     line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("wake ack:"))
     assert CLIP in line
-    assert "dropped 25 mic frames under it + 7 tail" in line
+    # The voiced counts (what the person said under it is visible): the
+    # mic heard the loud greeting under it, and the quiet room after.
+    assert "dropped 25 mic frames under it (25 voiced) + 7 tail (0 voiced)" in line
     assert "ms after the wake word" in line
 
 
@@ -495,7 +506,10 @@ def test_a_mode_that_starts_before_the_player_is_registered_still_stops_it(monke
         loop.close()
     assert time.monotonic() - t0 < 5.0
     assert sat.players[0].killed
-    assert ("read", "tail") not in sat.events
+    # Only the talk-through window was read (before the player): no tail.
+    assert sat.events.count(("read", "tail")) == client._TALK_WINDOW_FRAMES
+    assert sat.events.index(("spawn", "mpg123")) > max(
+        i for i, e in enumerate(sat.events) if e == ("read", "tail"))
     assert (sat._greeting_played_this_turn, sat._greeting_clip_name,
             sat._ack_before_capture) == (False, None, False)
     assert sat._ack_proc is None
@@ -572,7 +586,10 @@ def test_a_greeting_turn_reports_the_clip_and_that_it_came_first(monkeypatch):
         "first_voiced_frame": 0,
         "exit_reason": "vad_silence_after_speech", "voiced_frames": 10,
         "trailing_silent_frames": SILENCE_LIMIT, "silence_limit_frames": SILENCE_LIMIT,
+        # The 40 greeting frames the mic heard under it (the fake player's).
+        "ack_voiced_frames": 40,
     }
+    assert "ack_voiced_frames" not in pause
 
 
 def test_a_chime_turn_reports_no_greeting(monkeypatch):
