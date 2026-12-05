@@ -465,6 +465,24 @@ async def test_a_quiet_grant_before_the_capture_began_leaves_the_next_wake_heard
     assert who == "k_dining" and pcm == b"".join(speech)
 
 
+async def test_a_device_racing_its_own_open_turn_owns_the_new_one() -> None:
+    """A device that wakes again while its own turn still captures is never
+    answered `quiet` (no quiet stream is filed for it): `quiet` is only for
+    another device's turn. A stale session of the same device doesn't count
+    either: it isn't live, so its turn is pruned."""
+    app, arb, d = _house(("dining_sat", "dining"), ("k_sat", "kitchen"))
+    first = await arb.on_claim(d["dining_sat"], _claim(5))
+    assert first["role"] == "owner"
+    again = await arb.on_claim(d["dining_sat"], _claim(6))
+    assert again["role"] == "owner" and again["turn"] != first["turn"]
+    assert d["dining_sat"].quiet_stream is None
+    # A reconnect: the new session replaces the old one, whose turn is open.
+    fresh = _Dev("dining_sat", "dining")
+    room_devices.registry(app).register(fresh)
+    grant = await arb.on_claim(fresh, _claim(1))
+    assert grant["role"] == "owner" and fresh.quiet_stream is None
+
+
 class _Sink:
     def __init__(self) -> None:
         self.controls: list[dict] = []
