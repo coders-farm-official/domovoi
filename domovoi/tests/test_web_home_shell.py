@@ -362,7 +362,7 @@ def test_the_phone_strip_shows_only_primary_tabs() -> None:
     # each tab sized to its content (33px in headless Chrome at 375px) and
     # a long label ("Satellites", when it had a tab) spilled into its
     # neighbours.
-    assert ".sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; }" in phone
+    assert ".sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; overflow: visible; margin: 0; padding: 0; }" in phone
     assert 'className="nav-wrap"' in _src("components.jsx")
     # The home row the desktop hides comes back in the strip, AFTER the
     # desktop rule so it wins at equal specificity.

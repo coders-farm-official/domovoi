@@ -45,6 +45,22 @@
   padding: 12px;
   gap: 16px;
   min-width: 0;
+  /* A grid item's min-height is its content by default, so a long nav
+     (every group open, plugin rows, a short window) grew the sidebar
+     past .app's fixed height and .app's overflow:hidden clipped the
+     rows below the fold. With 0 here the page list below scrolls. */
+  min-height: 0;
+}
+/* Only the page list scrolls; the brand row and the footer stay put.
+   The 4px padding (taken back by the negative margin) keeps the focus
+   ring (2px outline, 2px offset) from being cut off by the scroll box. */
+.sidebar .nav-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: -4px;
+  padding: 4px;
 }
 /* The brand row is an <a href="#home">: the desktop way to Home. The
    focus ring is the global one (colors_and_type.css). */
@@ -567,7 +583,7 @@ table.tbl .actions { text-align: right; }
   /* The nav's wrapper must take the strip's whole width, or the tabs size
      to their content and a label like "Satellites" spills into its
      neighbours (measured in headless Chrome: 33px tabs without this). */
-  .sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; }
+  .sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; overflow: visible; margin: 0; padding: 0; }
   .sidebar .nav { flex-direction: row; flex: 1; gap: 0; justify-content: space-around; }
   .sidebar .nav-item { flex: 1; flex-direction: column; gap: 2px; height: 44px; font-size: 10px; padding: 4px 0; justify-content: center; min-width: 0; }
   /* The strip reads in the phone bar's order (home · music · videos · chat

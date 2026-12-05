@@ -452,6 +452,32 @@ def test_the_css_folds_groups_on_a_desktop_and_dissolves_them_on_a_phone() -> No
     assert ".sidebar .nav-item.bar-only.primary { display: flex; }" in phone
 
 
+def _rule(css: str, selector: str) -> str:
+    m = re.search(r"(?m)^" + re.escape(selector) + r" \{([^}]*)\}", css)
+    assert m, selector
+    return m.group(1)
+
+
+def test_the_desktop_page_list_scrolls_when_it_is_taller_than_the_window() -> None:
+    # Owner report 2026-12-04: with the groups open on a short window the
+    # rows below the fold could not be reached. .app is a fixed-height grid
+    # with overflow:hidden, so the sidebar must be allowed to shrink
+    # (min-height: 0) and the page list must scroll inside it, leaving the
+    # brand row and the footer where they are. Checked in a browser at
+    # 1280x600 and 1280x450: the list scrolls, focus on the last row
+    # scrolls it into view, the footer stays at the bottom.
+    css = _src("styles.css")
+    side = _rule(css, ".sidebar")
+    assert "min-height: 0;" in side
+    wrap = _rule(css, ".sidebar .nav-wrap")
+    for decl in ("flex: 1 1 auto;", "min-height: 0;", "overflow-y: auto;"):
+        assert decl in wrap, decl
+    # The phone strip lays the same wrapper out as a row: no scroll box,
+    # no focus-ring padding.
+    phone = _phone_block(css)
+    assert ".sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; overflow: visible; margin: 0; padding: 0; }" in phone
+
+
 # ─── Home's grid ─────────────────────────────────────────────────────────
 
 
