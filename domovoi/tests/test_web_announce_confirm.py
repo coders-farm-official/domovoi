@@ -52,8 +52,16 @@ SCENARIOS = {
     # Enter opens the read-back; nothing is sent; focus is on Send.
     # Focus moves only once the key event is over (a browser's Enter
     # activation pressed a Send focused inside it): not yet right after it.
-    "enter": _scenario(True, f"await h.key({BOX}, 'Enter'); const during = snap();"
-                             " await new Promise((r) => setTimeout(r, 20)); await h.settle();"
+    # "during" is read synchronously, before the event loop turns: h.key()
+    # settles (setImmediate x4), and on a slow CI runner the dialog's
+    # setTimeout(0) focus fired inside that wait, so "during" saw Send
+    # focused (#128 CI, pytest 1/6). The handler is called and the tree
+    # re-rendered with no await in between, which is the "inside the key
+    # event" the browser sees.
+    "enter": _scenario(True, f"const box = h.find({BOX});"
+                             " box.props.onKeyDown({ key: 'Enter', preventDefault: () => {} });"
+                             " h.rerender(); const during = snap();"
+                             " await new Promise((r) => setTimeout(r, 20)); await h.settle(); h.rerender();"
                              " return { ...snap(), during };"),
     # Escape in the read-back cancels; nothing is sent.
     "escape": _scenario(True, f"await h.key({BOX}, 'Enter'); await h.key({DIALOG}, 'Escape'); return snap();"),
