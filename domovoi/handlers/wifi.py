@@ -159,17 +159,16 @@ class WifiHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict, ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         action = args.get("action")
         if action == "reassociate":
             return self._reassociate_response(ctx)
         if action == "status":
             return self._status_response(ctx)
-        return Response(
-            text=f"I don't know how to {action!r} the WiFi.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ───────────────────────────────────────────
     async def _reassociate_from_match(

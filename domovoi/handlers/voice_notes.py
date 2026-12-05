@@ -177,7 +177,7 @@ class VoiceNotesHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict, ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         action = args.get("action")
         if action == "add":
             body = (args.get("body") or "").strip()
@@ -189,11 +189,10 @@ class VoiceNotesHandler(Handler):
             return await self._read_window(window, ctx, session)
         if action == "read_latest":
             return await self._read_latest(ctx, session)
-        return Response(
-            text=f"I don't know how to {action} notes.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ───────────────────────────────────────────
     async def _add_from_match(

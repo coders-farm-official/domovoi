@@ -33,6 +33,25 @@ and evidence. Do not commit them. The admin password is never stored.
 The tools find the repo from their own location. `DOMOVOI_REPO` points
 them at another checkout, such as a worktree.
 
+### Sound clip cache and the health wait
+
+A core's first boot on an empty sounds folder renders about 150 clips in
+the run's Piper voice (canned lines, the sample, the greeting bank;
+`domovoi/canned_sounds.py`) before `/v1/health` answers. ft.py
+(`--with-core`) and vt.py keep what a finished boot rendered in
+`%USERPROFILE%\.domovoi-ft-cache\sounds-<key>` and copy it into each new
+run's `SOUNDS_DIR` before the core starts (`_sounds_cache.py`). `<key>`
+hashes what changes the clips: `domovoi/canned_sounds.py`,
+`domovoi/phonemizer/`, the migrations that seed voices or greetings, the
+Piper voice files and `BOT_NAME` / `TTS_ENGINE` / `TTS_PIPER_VOICE`. A
+stale cache is harmless: the core re-renders any clip whose sidecar does
+not match. The cache is written once per key, whole, so parallel lanes
+share it safely. `FT_CACHE_DIR` moves it; deleting the folder is always
+safe.
+
+`up` waits up to 15 minutes for the core's health and prints a progress
+line every minute (clips rendered so far, the core log's last line).
+
 ### One checkout per concurrent throwaway
 
 The core's settings file is fixed to `<checkout>/domovoi/.env`
@@ -75,7 +94,7 @@ hand-written RSS), so a run does not need the internet.
 | 6435 | Postgres container |
 
 Commands: `up`, `down`, `reset`, `status`, `logs`, `sql`, `seed`, `room`,
-`internet`.
+`internet`, `chat-tool`.
 
 `down` (`--clean-env`: see "One checkout per concurrent throwaway" above)
 stops the processes `up` recorded, then whatever still listens on
@@ -105,6 +124,8 @@ also records the real listeners under `listen_pids`.
   answer. See "Internet off by default" below.
 - `--allow-existing-env` boots over an existing `domovoi/.env` (see "One
   checkout per concurrent throwaway" above).
+- `--allow-fixed-containers` lets a plugin or core feature with a
+  machine-wide container name through (see "Fixed container names" below).
 
 `seed RECIPE` writes deterministic rows straight into the run's database:
 `person`, `voice-profile`, `denylist`, `offline-room`, `files-block`,
@@ -115,8 +136,40 @@ idempotent.
 first, acks `music_start` and `ping`), so "play in a room" works without a
 satellite.
 
+`chat-tool JSON` calls `POST /v1/admin/chat-tool` the way the chat
+agent's proxy tools do (see "Chat-tool secret" below).
+
 Environment: `DOMOVOI_REPO`, `FT_LANE` (`web`, `mobile`, or `l3`..`l9`;
 see the lanes table below), `FT_RUNS_DIR`, `FT_WAKE`.
+
+### Chat-tool secret
+
+`POST /v1/admin/chat-tool` accepts only a request carrying
+`X-Chat-Callback` with the secret the core mints for each boot
+(`domovoi/admin_auth.py`, `chat_callback_secret`). The core keeps it in
+memory only. So ft.py and vt.py pick the secret themselves and seed it
+into the core before the app is imported (`_chat_callback.py`): the
+core's boot body reads it from `FT_CHAT_CALLBACK`, removes that variable
+from its environment, and checks that `chat_callback_secret()` returns
+it. If a product change breaks that, the core refuses to boot. Product
+code is not changed.
+
+The secret is never written anywhere: not to `current.json`, a file or a log. `up` passes it,
+through the environment only, to the core and to a small relay on
+loopback (`python _chat_callback.py serve`), which keeps it in memory.
+- **Ports:** ft.py lane web port + 6 (6396 on the web lane); vt.py 6395.
+- **Use:** card scripts POST `{"tool": ..., "args": {...}}` to `current.json`'s `chat_tool_url`. The relay adds the header and forwards only to this run's core.
+- **Shutdown:** `down` stops the relay.
+
+Or use:
+
+```bash
+python ft.py chat-tool '{"tool": "play_music", "args": {"query": "ember waltz"}}'
+python vt.py chat-tool '{"tool": "play_music", "args": {}}'
+```
+
+It prints the status and the reply (`{"text": ...}`) and exits non-zero
+on anything but 200.
 
 ### Internet off by default
 
@@ -190,9 +243,52 @@ answers is refused the same way: the plugin is disabled and ft.py exits
 non-zero (run `ft.py down`). `current.json` records the ports under
 `plugin_ports`.
 
+The lane container names the guard gives (`<default>-ft-<lane>`, such as
+`domovoi-kiwix-ft-l5`) are recorded in `current.json` under
+`plugin_containers`. `down` removes each of those containers by its exact
+name, and only a name that carries the run's own lane suffix; it never
+matches containers by pattern, so the owner's `domovoi-kiwix` is never
+touched.
+
 Not covered: a plugin that hard-codes a port in its code rather than its
-settings, and a container name that is not a setting (the romm plugin's
-`domovoi-romm` stack).
+settings.
+
+### Fixed container names
+
+Some containers have a name that is the same on every install: the romm
+plugin's `domovoi-romm` and `domovoi-romm-db`, and the core's own
+`domovoi-tor`, `domovoi-fh-listener`, `domovoi-wake-warm` and
+`domovoi-searxng`. The owner's real house uses those names on this PC, so
+a throwaway that runs one would start, stop or replace the real container.
+ft.py and vt.py refuse, before anything starts:
+
+- **A plugin whose code fixes a container name** (`--plugin ZIP`). The
+  guard reads the zip's Python files with `ast` (never runs them) and
+  looks for a module- or class-level string constant named like
+  `CONTAINER`, `APP_CONTAINER` or `CONTAINER_NAME`, a literal after
+  `"--name"` in a `docker run` list, and `container_name: <literal>` in a
+  compose file written as a string. A name in a `*Settings` field is a
+  setting, which the guard moves to the lane instead (`-ft-<lane>`). A
+  name built at run time is not seen.
+- **A core feature that runs one**, when the core's environment turns it
+  on (`--env`, or the shell): `FRIEND_HOUSES_ENABLED` (`domovoi-tor`,
+  `domovoi-fh-listener`, and the `[isolated]` plugin decoders
+  `domovoi-plugin-dec-<slug>-<n>`) and `WAKE_WORD_TRAINER_ENABLED`
+  (`domovoi-wake-warm`).
+- **The search helper.** The core manages `domovoi-searxng` by default: it
+  stops it at boot when the internet answer is `never` (every throwaway's
+  default) and starts it under `always`. Both tools therefore start their
+  core with `DOMOVOI_MANAGE_SEARXNG=0`, and refuse
+  `--env DOMOVOI_MANAGE_SEARXNG=1`. Settings > Privacy > Internet shows the
+  search helper as "unmanaged" in a throwaway.
+
+`--allow-fixed-containers` (on `ft.py up`/`reset` and `vt.py up`) lets them
+through with a warning. Use it only when no real install runs on the PC.
+The guard reads only the environment: turning Friend Houses or the wake
+word trainer on from the throwaway's dashboard is not caught, so do not do
+that on a PC with a real house. `CORE_FIXED_CONTAINERS` in
+`_plugin_guard.py` is the list; `test_functional_plugin_containers.py`
+fails when the core gains a fixed container name that is not on it.
 
 ### Tiny ZIM fixture
 
@@ -220,8 +316,10 @@ python ft.py down
 ## vt.py: the voice path
 
 A throwaway core with real speech recognition and text-to-speech, its own
-Postgres, a six-track music library and four fixture radio stations (served
-on 6393 for the bundled radio plugin).
+Postgres, a six-track music library, ft.py's two audiobooks (a chaptered
+`.m4b` and a folder book, built into the run home's audiobooks folder
+before the core boots, and indexed by it at startup) and four fixture radio
+stations (served on 6393 for the bundled radio plugin).
 
 | Port | What |
 |---|---|
@@ -235,7 +333,16 @@ Commands:
   `--whisper-compute-type`, `--whisper-cpu-threads`, `--ollama-url` default
   a dead port, `--ollama-model`, `--ollama-tool-model`, `--offline`,
   `--env KEY=VAL`, `--fastlane-model-dir`, `--internet`,
-  `--allow-existing-env`), `down [--clean-env]`, `status`.
+  `--allow-existing-env`, `--allow-fixed-containers`, `--warm-room`),
+  `down [--clean-env]`, `status`.
+- `up` warms the scripted-satellite room (`vt-sat`, `--warm-room ROOM` for
+  another, `--warm-room ""` to skip): it connects once as that room's
+  satellite, with no pairing token (strict pairing is off, so nothing gets
+  paired), and holds the session until `GET /v1/admin/music/queue/<room>`
+  answers 200, up to 10 minutes. The room's MPD container is then running,
+  so the first "play ..." in that room does not wait on a cold
+  `docker run`. A warm-up that fails is a warning; `current.json` records
+  it under `warm_room`.
 - `say TEXT` posts a transcript to `/v1/intent` (everything but speech
   recognition).
 - `tts TEXT -o FILE.wav` renders a phrase with the repo's own Piper engine,
@@ -245,6 +352,8 @@ Commands:
   a Pi and prints timings; `--then` sends follow-ups on the same session.
 - `listen` holds a satellite session open and prints what arrives.
 - `log`, `sql`.
+- `chat-tool JSON` posts to `/v1/admin/chat-tool` with the run's
+  `X-Chat-Callback` secret (see "Chat-tool secret" under ft.py).
 
 Every turn is appended to `voice-runs/turns.jsonl`. Environment:
 `DOMOVOI_REPO`, `VT_RUNS_DIR`.

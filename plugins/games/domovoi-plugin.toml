@@ -1,15 +1,16 @@
 [plugin]
 slug = "games"
 name = "Games"
-version = "0.1.12"
+version = "0.1.13"
 publisher = "Coders Farm"
 license = "MIT"
 description = "Household games for everyone on the network: device-only player profiles, a lobby, and live rooms for the game plugins you install."
 homepage = "https://github.com/coders-farm-official/domovoi"
-# 1.11: @device_endpoint websocket routes on the core router; 1.19: sdk.friend_houses (Domovoi 1.5.0).
+# 1.11: @device_endpoint websocket routes on the core router; 1.19: sdk.friend_houses (Domovoi 1.5.0);
+# 1.26: the page sends the household token as a subprotocol, not ?token=.
 # The short help Domovoi's help desk answers from (SDK 1.8).
 help = "HELP.md"
-domovoi_api = ">=1.19,<2.0"
+domovoi_api = ">=1.26,<2.0"
 accent = "#6b3fa0"
 accent_dark = "#b48ae0"
 

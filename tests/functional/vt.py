@@ -26,6 +26,7 @@ Run it on demand on a development machine, never against a real house.
     python vt.py listen [--room kitchen] [--seconds 120]   # hold a satellite session open
     python vt.py log [--room vt-bench] [--n 10]
     python vt.py sql "select count(*) from conversation_log"
+    python vt.py chat-tool '{"tool": "play_music", "args": {}}'   # with the run's X-Chat-Callback
 
 `say` posts a transcript at /v1/intent - the whole pipeline minus STT, and
 it writes the same intents_log + conversation_log rows a spoken turn does.
@@ -82,12 +83,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _chat_callback  # noqa: E402
 import _env_guard  # noqa: E402
 import _internet  # noqa: E402
+import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
+import _sounds_cache  # noqa: E402
 from ft import (  # noqa: E402
-    FT_VOICE, PIPER_CACHE, REPO, docker_ready, ensure_ft_voice, http_ok, kill_tree, pid_alive,
-    seed_run_voices, sh, start_detached, wait_for,
+    CORE_HEALTH_TIMEOUT, FT_VOICE, FT_VOICE_FILES, PIPER_CACHE, REPO, core_boot_progress, docker_ready,
+    ensure_ft_voice, http_ok, kill_tree, pid_alive, seed_run_voices, sh, start_detached, wait_for,
 )
 
 MIGRATIONS = REPO / "domovoi" / "db" / "migrations"
@@ -125,7 +129,11 @@ MPD_CTRL_BASE = 6750
 MPD_HTTP_BASE = 8150
 DEAD_URL = "http://127.0.0.1:9"         # the discard port: nothing answers
 
-_safety.check_ports([PG_PORT, CORE_PORT, STREAM_PORT], "a vt.py default port")
+# The loopback relay that holds this run's chat-callback secret in memory
+# (_chat_callback.py): never written to current.json.
+CHAT_RELAY_PORT = 6395
+
+_safety.check_ports([PG_PORT, CORE_PORT, STREAM_PORT, CHAT_RELAY_PORT], "a vt.py default port")
 
 DEFAULT_ROOM = "vt-bench"               # /v1/intent room (no satellite needed)
 DEFAULT_SAT_ROOM = "vt-sat"             # scripted-satellite room
@@ -323,6 +331,23 @@ async def library_count() -> int:
         await conn.close()
 
 
+async def audiobook_count() -> int:
+    conn = await _connect(retries=3)
+    try:
+        return await conn.fetchval("SELECT count(*) FROM audiobooks")
+    finally:
+        await conn.close()
+
+
+def build_audiobook_fixtures(home: Path) -> dict:
+    """ft.py's two audiobooks (a chaptered .m4b and a folder book;
+    fixtures/build_fixtures.py) in the run home's AUDIOBOOKS_DIR, built
+    before the core boots: its startup index picks them up."""
+    from build_fixtures import build_audiobooks  # fixtures/ is on sys.path (ft.py)
+
+    return build_audiobooks(home / ".domovoi" / "audiobooks")
+
+
 async def run_sql(query: str) -> None:
     conn = await _connect(retries=3)
     try:
@@ -373,8 +398,10 @@ def build_streams(streams_dir: Path) -> int:
 # --- commands: lifecycle ----------------------------------------------------
 
 
+# Seeds the run's chat-callback secret first (_chat_callback.py).
 CORE_BOOT = (
-    "import uvicorn; from domovoi.config import settings; "
+    _chat_callback.boot_prefix()
+    + "import uvicorn; from domovoi.config import settings; "
     f"uvicorn.run('domovoi.main:app', host='{CORE_HOST}', port={CORE_PORT}, "
     "log_level=settings.log_level.lower(), ws_ping_interval=settings.ws_ping_interval_sec, "
     "ws_ping_timeout=settings.ws_ping_timeout_sec)"
@@ -415,6 +442,10 @@ def core_env(home: Path, args) -> dict:
         "SATELLITE_PAIRING_STRICT": "false",
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Machine-wide container names stay off (the core would otherwise
+        # stop the real `domovoi-searxng` at boot under "never"):
+        # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
+        **_plugin_guard.CORE_FIXED_CONTAINER_DEFAULTS,
         # Untold, the core believes it serves on the live house's core port:
         # the player relay URLs it hands a room's MPD container and the chat
         # tool callback follow these. Name THIS throwaway core instead.
@@ -501,6 +532,17 @@ def cmd_up(args) -> None:
         raise SystemExit("docker daemon is not reachable - start Docker first")
     if not MIGRATIONS.is_dir():
         raise SystemExit(f"repo migrations dir missing: {MIGRATIONS} (set DOMOVOI_REPO?)")
+    # A core feature that runs a machine-wide container name, before
+    # anything starts: refused unless --allow-fixed-containers.
+    env_over = {}
+    for kv in args.env or []:
+        key, sep, val = kv.partition("=")
+        if sep and key:
+            env_over[key] = val
+    for note in _plugin_guard.check_core_fixed_containers(
+            _plugin_guard.fixed_container_env(os.environ, env_over),
+            bool(getattr(args, "allow_fixed_containers", False)), TOOL):
+        say(note)
     ensure_ft_voice()
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -532,12 +574,14 @@ def cmd_up(args) -> None:
     # The stream server binds every interface because MPD reaches it from a
     # Docker container through host.docker.internal.
     n_tracks = build_music(home / "Music")
+    audiobooks = build_audiobook_fixtures(home)
     n_streams = build_streams(run_dir / "streams")
     stream_pid = start_detached(
         [sys.executable, "-m", "http.server", str(STREAM_PORT), "--bind", "0.0.0.0"],
         cwd=run_dir / "streams", env=os.environ.copy(), log_path=logs / "streams.out.log")
     wait_for(lambda: http_ok(f"http://127.0.0.1:{STREAM_PORT}/hearth-fm.mp3")[0], 20, "stream server")
-    say(f"fixtures: {n_tracks} library tracks, {n_streams} station streams on :{STREAM_PORT} (pid {stream_pid})")
+    say(f"fixtures: {n_tracks} library tracks, {audiobooks['count']} audiobooks, "
+        f"{n_streams} station streams on :{STREAM_PORT} (pid {stream_pid})")
 
     # 3. The core, real clients, sandboxed via env.
     env = core_env(home, args)
@@ -555,8 +599,22 @@ def cmd_up(args) -> None:
     probe = subprocess.run([sys.executable, "-c", "import domovoi; print(domovoi.__file__)"],
                            cwd=REPO, env=env, capture_output=True, text=True)
     say(f"core imports {probe.stdout.strip() or probe.stderr.strip()[-300:]}")
+    sounds_dir = home / ".domovoi" / "sounds"
+    sounds_key = _sounds_cache.cache_key(REPO, FT_VOICE_FILES, env)
+    seeded = _sounds_cache.seed(sounds_dir, sounds_key)
+    say(f"sound clips: {seeded} seeded from {_sounds_cache.cache_dir(sounds_key)}" if seeded
+        else f"sound clips: no cache yet ({_sounds_cache.cache_dir(sounds_key)}); the first boot "
+             "renders them (several minutes)")
+    chat_callback = _chat_callback.new_secret()
     core_pid = start_detached([sys.executable, "-c", CORE_BOOT], cwd=REPO,
-                              env=env, log_path=logs / "core.out.log")
+                              env={**env, _chat_callback.ENV_KEY: chat_callback},
+                              log_path=logs / "core.out.log")
+    # The secret goes to the relay through its environment only; it is never
+    # written to disk (current.json records the relay's URL).
+    chat_relay_pid = start_detached(_chat_callback.relay_cmd(CHAT_RELAY_PORT, CORE_URL), cwd=HERE,
+                                    env={**os.environ, _chat_callback.ENV_KEY: chat_callback},
+                                    log_path=logs / "chat-relay.log")
+    chat_callback = None
     say(f"core pid {core_pid}; loading whisper {args.whisper_model} on {env['WHISPER_DEVICE']}/"
         f"{env['WHISPER_COMPUTE_TYPE']} - waiting for {CORE_URL}/v1/health")
 
@@ -565,13 +623,17 @@ def cmd_up(args) -> None:
         return ok and '"status":"ok"' in body.replace(" ", "")
 
     try:
-        wait_for(healthy, 420, "core health", interval=3.0)
+        wait_for(healthy, CORE_HEALTH_TIMEOUT, "core health", interval=3.0,
+                 progress=core_boot_progress(sounds_dir, logs / "core.out.log"), log=say)
     except SystemExit:
         tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
         kill_tree(core_pid)
         kill_tree(stream_pid)
+        kill_tree(chat_relay_pid)
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
         raise SystemExit(f"core never became healthy. Last log:\n{tail}")
+    if _sounds_cache.save(sounds_dir, sounds_key):
+        say(f"sound clips cached in {_sounds_cache.cache_dir(sounds_key)} for the next run")
 
     # 4. Index the fixture library and seed radio stations (plugin schema exists now).
     #    The core wrote its household device token at boot; read it now and use
@@ -590,6 +652,12 @@ def cmd_up(args) -> None:
         say("WARNING: library index did not reach the fixture count; music tests may be blocked")
     n_st = asyncio.run(seed_stations())
     say(f"library indexed ({asyncio.run(library_count())} tracks); seeded {n_st} radio stations")
+    try:
+        wait_for(lambda: asyncio.run(audiobook_count()) >= audiobooks["count"], 60, "audiobook index",
+                 interval=2.0)
+        say(f"audiobooks indexed ({asyncio.run(audiobook_count())})")
+    except SystemExit:
+        say("WARNING: the audiobook index did not reach the fixture count; audiobook tests may be blocked")
 
     state = {
         "stamp": stamp,
@@ -603,6 +671,11 @@ def cmd_up(args) -> None:
         "device_token_header": DEVICE_TOKEN_HEADER,
         "stream_pid": stream_pid,
         "stream_url": STREAM_BASE,
+        "audiobooks": audiobooks,
+        # POST /v1/admin/chat-tool goes through the loopback relay that
+        # holds the per-boot secret (`vt.py chat-tool`).
+        "chat_tool_url": _chat_callback.relay_url(CHAT_RELAY_PORT),
+        "chat_relay_pid": chat_relay_pid,
         "whisper_model": args.whisper_model,
         "whisper_device": env["WHISPER_DEVICE"],
         "whisper_compute_type": env["WHISPER_COMPUTE_TYPE"],
@@ -630,6 +703,9 @@ def cmd_up(args) -> None:
     CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
     say(f"internet answer: {state['internet']['answer'] or 'unset'} (pinned in the core's environment, "
         f"fixed for the run; read back from {_internet.INTERNET_PATH})")
+    if args.warm_room:
+        state["warm_room"] = warm_room(args.warm_room)
+        CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
     say(f"UP  core {CORE_URL}  (say: python vt.py say \"what time is it\")")
 
 
@@ -650,6 +726,7 @@ def cmd_down(args) -> None:
         say(f"stopping core pid {cur.get('core_pid')} and stream pid {cur.get('stream_pid')}")
         kill_tree(cur.get("core_pid"))
         kill_tree(cur.get("stream_pid"))
+        kill_tree(cur.get("chat_relay_pid"))
     _mpd_cleanup()
     if container_state(PG_CONTAINER):
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
@@ -1241,6 +1318,91 @@ def cmd_speak(args) -> None:
                           for r in (res.get("turns") or [])]})
 
 
+#: How long `up` waits for the warmed room's MPD container (a cold
+#: `docker run`, plus the image build on a PC that never built it).
+WARM_ROOM_TIMEOUT = 600.0
+
+
+def _queue_status(room: str) -> int | None:
+    """GET /v1/admin/music/queue/<room>: the core ensures the room's MPD
+    container, then asks it for the queue. 200 = the player answers."""
+    url = f"{core_base()}/v1/admin/music/queue/{urllib.parse.quote(room, safe='')}"
+    _safety.check_url(url, "a core call")
+    req = urllib.request.Request(url, headers=device_headers(), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        return None
+
+
+async def _warm_room(room: str, ws_base: str, timeout: float, ws_kwargs: dict | None = None,
+                     queue_status=_queue_status, poll_interval: float = 2.0) -> dict:
+    """Connect once as ``room``'s satellite (hello without a pairing
+    token: strict pairing is off, so nothing is paired and later sessions
+    are unaffected). The accepted hello makes the core start the room's MPD
+    container; hold the session, answering pings, until the room's queue
+    answers 200 or ``timeout`` passes."""
+    import websockets
+
+    out: dict = {"room": room, "ready": False, "ok": False, "status": None, "seconds": None}
+    t0 = time.time()
+    try:
+        async with websockets.connect(f"{ws_base}/v1/stream/{room}", max_size=2**24,
+                                      **(ws_kwargs or {})) as ws:
+            await ws.send(_hello_frame(room, None))
+            for _ in range(8):
+                frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
+                if frame.get("type") == "ready":
+                    out["ready"] = True
+                    break
+            if not out["ready"]:
+                out["error"] = "no ready frame"
+                return out
+            probe = asyncio.create_task(asyncio.to_thread(queue_status, room))
+            while time.time() - t0 < timeout:
+                try:
+                    msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                    if isinstance(msg, str):
+                        f = json.loads(msg)
+                        if f.get("type") == "ping":
+                            await ws.send(json.dumps({"type": "pong"}))
+                        elif f.get("type") == "music_start":
+                            await ws.send(json.dumps({"type": "music_ready"}))
+                except asyncio.TimeoutError:
+                    pass
+                if probe.done():
+                    out["status"] = probe.result()
+                    if out["status"] == 200:
+                        out["ok"] = True
+                        break
+                    await asyncio.sleep(poll_interval)
+                    probe = asyncio.create_task(asyncio.to_thread(queue_status, room))
+            if not probe.done():
+                probe.cancel()
+    except Exception as e:  # noqa: BLE001 - a warm-up failure is reported, never fatal
+        out["error"] = f"{type(e).__name__}: {e}"
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+def warm_room(room: str) -> dict:
+    """`up`: pre-provision ``room``'s MPD container so the first room play
+    doesn't time out on a cold `docker run`. Warns, never fails."""
+    ws_base = core_base().replace("http://", "ws://", 1)
+    say(f"warming room {room!r}: one satellite hello, then waiting for its MPD container "
+        f"(up to {WARM_ROOM_TIMEOUT / 60:.0f} min)")
+    res = asyncio.run(_warm_room(room, ws_base, WARM_ROOM_TIMEOUT, ws_device_kwargs()))
+    if res["ok"]:
+        say(f"room {room!r} player ready in {res['seconds']}s")
+    else:
+        say(f"WARNING: room {room!r} player not ready (status {res['status']}, "
+            f"{res.get('error') or 'timed out'}); the first play may be slow")
+    return res
+
+
 async def _listen(room: str, ws_base: str, seconds: float, token: str | None,
                   half_duplex: bool = False, ws_kwargs: dict | None = None) -> dict:
     """Hold a satellite session open and print every frame that arrives:
@@ -1313,6 +1475,19 @@ async def _run_sql_params(query: str, *params) -> None:
         await conn.close()
 
 
+def cmd_chat_tool(args) -> None:
+    """`vt.py chat-tool JSON`: POST /v1/admin/chat-tool with this boot's
+    X-Chat-Callback secret, as the chat agent's proxy tool would."""
+    cur = load_current()
+    if not cur:
+        raise SystemExit(f"no throwaway core ({CURRENT} missing) - `vt.py up` first")
+    body = _chat_callback.parse_body(args.body)
+    status, text = _chat_callback.post_via_relay(cur.get("chat_tool_url"), body, timeout=args.timeout)
+    print(f"{status} {text}")
+    if status != 200:
+        raise SystemExit(1)
+
+
 def cmd_sql(args) -> None:
     asyncio.run(run_sql(args.query))
 
@@ -1341,6 +1516,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="WHISPER_CPU_THREADS for the core")
     p.add_argument("--env", action="append", metavar="KEY=VAL",
                    help="extra core environment, applied last (repeatable), e.g. SPECULATIVE_STT_ENABLED=false")
+    p.add_argument("--allow-fixed-containers", action="store_true",
+                   help="allow --env FRIEND_HOUSES_ENABLED=true, WAKE_WORD_TRAINER_ENABLED=true or "
+                        "DOMOVOI_MANAGE_SEARXNG=1: core features that run machine-wide container names "
+                        "(only when no real install runs on this PC). Default: refuse")
+    p.add_argument("--warm-room", default=DEFAULT_SAT_ROOM, metavar="ROOM",
+                   help=f"connect once as ROOM's satellite at up and wait for its MPD container, so the "
+                        f"first room play is not a cold docker run (default {DEFAULT_SAT_ROOM}; '' skips)")
     p.add_argument("--fastlane-model-dir", metavar="DIR",
                    help="a verified fast-lane model directory to copy into the run home (no download)")
     p.set_defaults(fn=cmd_up)
@@ -1409,6 +1591,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("sql")
     p.add_argument("query")
     p.set_defaults(fn=cmd_sql)
+
+    p = sub.add_parser("chat-tool", help="POST /v1/admin/chat-tool with the run's X-Chat-Callback secret")
+    p.add_argument("body", help="""JSON, e.g. '{"tool": "play_music", "args": {"query": "ember waltz"}}'""")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(fn=cmd_chat_tool)
 
     return ap
 

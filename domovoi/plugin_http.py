@@ -374,6 +374,7 @@ async def _admit_websocket(slug: str, ws: Any, gone: Any) -> _PluginSocket:
     if sum(1 for s in held if s.source == source) >= WS_MAX_PER_SOURCE:
         raise _refuse_ws(WS_TRY_AGAIN, "too many open sockets from this device")
     sock = _PluginSocket(ws, slug, source, admitted)
+    _echo_offered_subprotocol(ws)
     _limit_messages(sock)
     _open_sockets.setdefault(slug, set()).add(sock)
     sock.watcher = sock.loop.create_task(_watch(sock, gone))
@@ -388,6 +389,23 @@ def _release_socket(sock: _PluginSocket) -> None:
             _open_sockets.pop(sock.slug, None)
     if sock.watcher is not None and not sock.watcher.done():
         sock.watcher.cancel()
+
+
+def _echo_offered_subprotocol(ws: Any) -> None:
+    """A browser that sent the household token as the
+    ``domovoi.device-token-b64.`` subprotocol drops the socket unless the
+    accept names that same subprotocol. The plugin's function calls
+    ``ws.accept()`` without knowing that, so its accept echoes it unless
+    the plugin names a subprotocol of its own."""
+    _token, offered = admin_auth.offered_device_subprotocol(ws)
+    if not offered:
+        return
+    inner = ws.accept
+
+    async def accept(subprotocol: str | None = None, headers: Any = None) -> None:
+        await inner(subprotocol=subprotocol or offered, headers=headers)
+
+    ws.accept = accept
 
 
 def _limit_messages(sock: _PluginSocket) -> None:

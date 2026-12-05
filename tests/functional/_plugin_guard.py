@@ -26,7 +26,9 @@ The same pass moves two other things that would reach a live service:
 text settings whose default names a refused port (an Ollama URL, say) or a
 loopback URL on a port that already answers (a ComfyUI, say) go to a dead
 URL or the run's own --ollama-url, and ``container_name`` settings get a
-lane suffix so the throwaway never touches the real container.
+lane suffix so the throwaway never touches the real container. Those
+names are recorded (``GuardPlan.containers``), and ``ft.py down`` removes
+exactly them (:func:`containers_to_remove`).
 
 Stdlib only. Plugin code is read as data: nothing in a zip is executed.
 """
@@ -235,6 +237,9 @@ class PluginSettings:
     slug: str
     env_prefix: str
     rows: list[dict] = field(default_factory=list)
+    #: Container names fixed in the plugin's code (not a setting), each
+    #: ``{"name", "file", "line", "how"}`` (:func:`fixed_containers_from_source`).
+    fixed_containers: list[dict] = field(default_factory=list)
 
     def ports(self) -> list[dict]:
         return [r for r in self.rows if is_port_setting(r)]
@@ -256,18 +261,175 @@ def scan_zip(zip_path: Path | str | bytes) -> PluginSettings:
             raise SystemExit(f"{MANIFEST_NAME} names no [plugin].slug: cannot check its service ports")
         prefix = str((manifest.get("config") or {}).get("env_prefix") or f"{slug.upper()}_")
         rows = settings_from_manifest(manifest)
+        fixed: list[dict] = []
         for name in names:
             rel = name[len(root):] if name.startswith(root) else name
             if not rel.endswith(".py") or rel.split("/", 1)[0] in {"tests", "test", "scripts"}:
                 continue
-            rows.extend(settings_from_source(zf.read(name).decode("utf-8", "replace"), prefix))
+            source = zf.read(name).decode("utf-8", "replace")
+            rows.extend(settings_from_source(source, prefix))
+            for hit in fixed_containers_from_source(source):
+                fixed.append({**hit, "file": rel})
     seen: set[str] = set()
     unique = []
     for row in rows:
         if row["name"] not in seen:
             seen.add(row["name"])
             unique.append(row)
-    return PluginSettings(slug=slug, env_prefix=prefix, rows=unique)
+    return PluginSettings(slug=slug, env_prefix=prefix, rows=unique, fixed_containers=fixed)
+
+
+# --- container names fixed in code --------------------------------------------
+
+#: A module- or class-level constant that names a container: ``CONTAINER``,
+#: ``APP_CONTAINER``, ``CONTAINER_NAME``, ``TOR_CONTAINER_NAME`` ... (not
+#: ``CONTAINER_ID``, ``CONTAINER_STATES``).
+_CONTAINER_CONST = re.compile(r"^(?:[A-Z0-9_]*_)?CONTAINER(?:_NAME)?$")
+#: ``container_name: <literal>`` inside a compose file written as a string.
+_COMPOSE_NAME = re.compile(r"(?m)^\s*container_name:\s*[\"']?([A-Za-z0-9][A-Za-z0-9_.-]*)[\"']?\s*$")
+
+
+def _docker_name(value: Any) -> str | None:
+    return value if isinstance(value, str) and _DOCKER_NAME.match(value) else None
+
+
+def fixed_containers_from_source(source: str) -> list[dict]:
+    """Container names a plugin's Python file fixes in code (parsed with
+    ``ast``, never run): ``{"name", "line", "how"}`` for each of
+
+    * a module- or class-level string constant whose name says it is a
+      container (``APP_CONTAINER = "domovoi-romm"``), outside ``*Settings``
+      classes (a setting is moved per lane instead);
+    * ``"--name", "<literal>"`` in a list, tuple or call (``docker run``);
+    * ``container_name: <literal>`` in a string literal (a compose file).
+
+    A name built at run time (an f-string, a variable, a setting) is not
+    reported: the guard can't tell it is fixed."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    hits: list[dict] = []
+
+    def add(name: str | None, node: ast.AST, how: str) -> None:
+        if name and not any(h["name"] == name for h in hits):
+            hits.append({"name": name, "line": getattr(node, "lineno", 0), "how": how})
+
+    def constants(body: list[ast.stmt]) -> None:
+        for stmt in body:
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            else:
+                continue
+            if not isinstance(value, ast.Constant):
+                continue
+            for t in targets:
+                if isinstance(t, ast.Name) and _CONTAINER_CONST.match(t.id):
+                    add(_docker_name(value.value), stmt, f"constant {t.id}")
+
+    constants(tree.body)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and not _is_settings_class(node):
+            constants(node.body)
+        seq = None
+        if isinstance(node, (ast.List, ast.Tuple)):
+            seq = node.elts
+        elif isinstance(node, ast.Call):
+            seq = node.args
+        if seq:
+            for a, b in zip(seq, seq[1:]):
+                if (isinstance(a, ast.Constant) and a.value == "--name"
+                        and isinstance(b, ast.Constant)):
+                    add(_docker_name(b.value), b, "docker --name")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "container_name" in node.value:
+            for m in _COMPOSE_NAME.finditer(node.value):
+                add(_docker_name(m.group(1)), node, "compose container_name")
+    return hits
+
+
+class FixedContainerRefused(SystemExit):
+    """A plugin or core feature that would run a machine-wide container name."""
+
+
+def fixed_container_refusal(slug: str, hits: list[dict]) -> FixedContainerRefused:
+    where = "; ".join(f"{h['name']!r} ({h['how']}, {h.get('file', '?')}:{h['line']})" for h in hits)
+    return FixedContainerRefused(
+        f"refusing to install plugin {slug!r}: its code fixes container name(s) {where}, "
+        "not a setting the guard can move to this lane. The owner's real house uses the same "
+        "name on this PC, so the throwaway would start, stop or replace the real container. "
+        "Pass --allow-fixed-containers only when no real install of this plugin runs on this PC.")
+
+
+#: Core settings that make the core run a container with a fixed,
+#: machine-wide name (``domovoi/friend_houses/tor_runtime.py`` and
+#: ``listener_runtime.py``, ``domovoi/wake_trainer_setup.py``,
+#: ``domovoi/searxng_service.py``), and the names. Every one is off in a
+#: throwaway unless ``--allow-fixed-containers``.
+CORE_FIXED_CONTAINERS: dict[str, tuple[str, ...]] = {
+    "FRIEND_HOUSES_ENABLED": ("domovoi-tor", "domovoi-fh-listener", "domovoi-plugin-dec-<slug>-<n>"),
+    "WAKE_WORD_TRAINER_ENABLED": ("domovoi-wake-warm",),
+    "DOMOVOI_MANAGE_SEARXNG": ("domovoi-searxng",),
+}
+#: The harness's own value for each: what keeps it off. DOMOVOI_MANAGE_SEARXNG
+#: is ON unless opted out (the core stops the helper at boot under the
+#: internet answer "never", and starts it under "always"), so the harness
+#: opts every throwaway core out.
+CORE_FIXED_CONTAINER_DEFAULTS: dict[str, str] = {"DOMOVOI_MANAGE_SEARXNG": "0"}
+_OFF = {"", "0", "false", "no", "off"}
+
+
+def fixed_container_env(base: Mapping[str, str], overrides: Mapping[str, str]) -> dict[str, str]:
+    """The core environment as far as :data:`CORE_FIXED_CONTAINERS` goes,
+    before anything starts: ``base`` (the shell's), then the harness's own
+    values, then ``overrides`` (``--env``), keys upper-cased."""
+    env = {str(k).upper(): str(v) for k, v in base.items()}
+    env.update(CORE_FIXED_CONTAINER_DEFAULTS)
+    env.update({str(k).upper(): str(v) for k, v in overrides.items()})
+    return env
+
+
+def check_plugin_fixed_containers(zips: Iterable[Path], allow: bool) -> list[str]:
+    """Refuse (SystemExit) the first plugin zip whose code fixes a
+    container name (:func:`fixed_containers_from_source`), unless
+    ``allow``; with ``allow``, return a warning per plugin."""
+    notes: list[str] = []
+    for z in zips:
+        found = scan_zip(z)
+        if not found.fixed_containers:
+            continue
+        if not allow:
+            raise fixed_container_refusal(found.slug, found.fixed_containers)
+        names = ", ".join(sorted({h["name"] for h in found.fixed_containers}))
+        notes.append(f"WARNING: --allow-fixed-containers: plugin {found.slug!r} runs fixed container(s) {names}")
+    return notes
+
+
+def core_fixed_containers(env: Mapping[str, str]) -> list[tuple[str, str, tuple[str, ...]]]:
+    """``(key, value, names)`` for every core setting in ``env`` (the
+    core's final environment) that turns on a fixed-name container."""
+    out = []
+    for key, names in CORE_FIXED_CONTAINERS.items():
+        value = env.get(key)
+        if value is not None and str(value).strip().lower() not in _OFF:
+            out.append((key, str(value), names))
+    return out
+
+
+def check_core_fixed_containers(env: Mapping[str, str], allow: bool, tool: str = "ft.py") -> list[str]:
+    """Refuse (SystemExit) a core environment that turns on a fixed-name
+    container, unless ``allow``; with ``allow``, return a warning per one."""
+    hits = core_fixed_containers(env)
+    if not hits:
+        return []
+    lines = [f"{key}={value} makes the core run {', '.join(names)}" for key, value, names in hits]
+    if not allow:
+        raise FixedContainerRefused(
+            f"refusing to start: {'; '.join(lines)}. Those names are machine-wide: the owner's real "
+            f"house uses them on this PC, and the throwaway would start, stop or replace its containers. "
+            f"Pass --allow-fixed-containers to {tool} up only when no real install runs on this PC.")
+    return [f"WARNING: --allow-fixed-containers: {line}" for line in lines]
 
 
 def lane_band(start: int, width: int = BAND_WIDTH) -> range:
@@ -301,6 +463,7 @@ class GuardPlan:
     env_file_values: dict[str, str] = field(default_factory=dict)
     moved: dict[str, tuple[Any, Any]] = field(default_factory=dict)   # name -> (old, new)
     ports: dict[str, int] = field(default_factory=dict)               # name -> lane port
+    containers: list[str] = field(default_factory=list)               # lane container names
 
 
 def refusal(slug: str, name: str, port: Any, why: str) -> PluginPortRefused:
@@ -355,10 +518,44 @@ def plan(settings: PluginSettings, alloc: PortAllocator, core_env: Mapping[str, 
             out.env_file_values[env_key] = new
             out.moved[name] = (default, new)
         elif pinned in (None, "") and is_container_name_setting(row) and isinstance(default, str) and default:
-            new = f"{default}-ft-{lane}"
+            new = lane_container_name(default, lane)
             out.env_file_values[env_key] = new
             out.moved[name] = (default, new)
+            out.containers.append(new)
     return out
+
+
+def lane_container_name(default: str, lane: str) -> str:
+    """The container name a plugin gets in ``lane``: its default plus
+    ``-ft-<lane>``, so it never names the owner's real container."""
+    return f"{default}{lane_container_suffix(lane)}"
+
+
+def lane_container_suffix(lane: str) -> str:
+    return f"-ft-{lane}"
+
+
+_DOCKER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def containers_to_remove(recorded: Iterable[Any], lane: str) -> tuple[list[str], list[str]]:
+    """``(remove, refused)`` for ``down``: the plugin container names this
+    run recorded in current.json (``plugin_containers``). Only a valid
+    Docker name that carries this lane's suffix is removed; anything else
+    (an edited current.json, a name from another lane) is refused and left
+    alone. Never a pattern: the caller removes each name exactly."""
+    suffix = lane_container_suffix(lane)
+    remove: list[str] = []
+    refused: list[str] = []
+    for name in recorded or []:
+        text = str(name or "")
+        if text in remove or text in refused:
+            continue
+        if _DOCKER_NAME.match(text) and text.endswith(suffix) and len(text) > len(suffix):
+            remove.append(text)
+        else:
+            refused.append(text)
+    return remove, refused
 
 
 def write_env_file(path: Path, values: Mapping[str, str]) -> None:

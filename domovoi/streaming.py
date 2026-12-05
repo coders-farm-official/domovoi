@@ -948,6 +948,101 @@ ANNOUNCE_FOLLOWUP_HOLD_SEC = 9.0
 # A beat after any playback ends before the next announcement starts.
 ANNOUNCE_SETTLE_SEC = 1.0
 
+# A reply that changes something once it has been said (TURN-18, F-V019:
+# a `pi_action`, the music it starts, an intercom, a drop-in, chat mode)
+# ends its turn only once its audio has played, by the estimate
+# (`_playout_until`) plus this much: the satellite's playback prebuffer
+# (`[playback] tts_prebuffer_sec`, 0.5 s), the barge-in's own detection
+# (`[barge_in] min_speech_ms`, 250 ms) and the network. A barge-in in that
+# wait cancels the turn like one mid-reply, so the change never happens.
+# A short reply used to be all on the socket, its response_end and
+# pi_action with it, before the satellite had played its first word.
+REPLY_EFFECT_GRACE_SEC = 1.0
+# ...never longer than this, whatever the estimate says.
+REPLY_EFFECT_HOLD_MAX_SEC = 30.0
+# A reply shorter than the satellite's prebuffer does not start playing
+# until its response_end arrives: holding that would hold the reply.
+REPLY_EFFECT_MIN_AUDIO_SEC = 0.6
+# A barge-in this soon after a turn that started music ended (the reply's
+# audio outlived the estimate) still undoes that start.
+LATE_BARGE_MUSIC_SEC = 3.0
+
+
+@dataclass
+class _TurnMusicStart:
+    """A voice turn's music start, kept for a barge-in that lands while it
+    is being sent or just after the turn (`_undo_late_music_start`).
+    ``handshake`` is the room's music_ready entry the turn expects to find:
+    while ``sending``, the one that was there before it armed its own;
+    after, its own. ``audio_mark``: the room's `_audio_sent_sec` then — a
+    newer reply or announcement since means a barge-in is over that."""
+
+    url: str
+    handshake: Any
+    sending: bool
+    at: float
+    audio_mark: float
+
+
+def _music_start_undoable(response: Any, had_resume: bool) -> bool:
+    """Whether a barge-in over this turn's reply undoes its music start
+    (TURN-18): a start the turn sends (not one held for a follow-up
+    question), and one that REPLACED the room's queue — or one in a room
+    that had nothing to resume before the turn. Next, previous and resume
+    carry on the queue the person already had; undoing them would lose
+    the room's music."""
+    if response is None or getattr(response, "music_action", None) != "start":
+        return False
+    if not getattr(response, "music_stream_url", None):
+        return False
+    if getattr(response, "expect_followup", False) or getattr(response, "dropin_action", None):
+        return False
+    return bool(getattr(response, "replaced_queue", False)) or not had_resume
+
+
+def forget_room_wake_state(app: Any, room_id: str, *, keep_word: bool) -> None:
+    """Drop a room's in-memory wake facts from its devices' hellos
+    (TURN-23): the words they run (`satellite_wake_words`) and how many
+    they can (`satellite_wake_max`) once nobody speaks for the room, and
+    with ``keep_word`` False the room's last known word too
+    (`satellite_wake_word`, kept past a disconnect) — when the room itself
+    is deleted."""
+    state = getattr(app, "state", None)
+    names = ["satellite_wake_words", "satellite_wake_max", "satellite_wake_holders"]
+    if not keep_word:
+        names.append("satellite_wake_word")
+    for name in names:
+        table = getattr(state, name, None)
+        if isinstance(table, dict):
+            table.pop(room_id, None)
+
+
+def _reply_effects(response: Any) -> list[str]:
+    """What a voice turn's reply changes once it has been said, each skipped
+    when the turn was interrupted: the `pi_action` the satellite runs after
+    playback, the music it starts, the intercom to other rooms, the drop-in,
+    the chat mode's open mic. A music stop is not one — a stop stands even
+    when talked over."""
+    if response is None:
+        return []
+    kinds: list[str] = []
+    if getattr(response, "pi_action", None):
+        kinds.append("pi_action")
+    if (
+        getattr(response, "music_action", None) == "start"
+        and getattr(response, "music_stream_url", None)
+        # Held for a follow-up question: no music_start goes this turn.
+        and not getattr(response, "expect_followup", False)
+    ):
+        kinds.append("music_start")
+    if getattr(response, "announce_to_rooms", None) and getattr(response, "announce_text", None):
+        kinds.append("intercom")
+    if getattr(response, "dropin_action", None):
+        kinds.append("dropin")
+    if getattr(response, "matched_handler", None) == "chat_mode":
+        kinds.append("chat_start")
+    return kinds
+
 # A music_start a room cannot take yet is HELD, not dropped, and sent once
 # the room is free (StreamSession.hold_music_start, music_block): a capture
 # is open, a turn is being answered, a question's follow-up window is open
@@ -2080,6 +2175,20 @@ class StreamSession:
         # time per room (`_announce_lock`); its frame-sending half runs as
         # `_announce_task`, which a new capture cancels like a reply.
         self._playout_until: float = 0.0
+        # Seconds of audio ever sent to this room's speaker: a turn's
+        # reply is the difference across it (`_hold_reply_effects`).
+        self._audio_sent_sec: float = 0.0
+        # The last turn's music start, for a barge-in landing while it is
+        # sent or just after (`_undo_late_music_start`).
+        self._turn_music_start: _TurnMusicStart | None = None
+        # The response task a real barge-in cancelled (not a plain wake
+        # word): only a barge-in undoes a music start (TURN-18).
+        self._barged_task: asyncio.Task[None] | None = None
+        # Marks this session's writes of the room's wake facts, so only the
+        # session that wrote them clears them (TURN-23).
+        self._wake_token = object()
+        # The room whose wake facts this session holds since its hello.
+        self._wake_room: str | None = None
         self._followup_hold_until: float = 0.0
         self._connected_at: float = 0.0
         self._last_audio_at: float = 0.0
@@ -2501,6 +2610,17 @@ class StreamSession:
                 # goes too (re-reported via voice_status on connect; until
                 # then the room falls back to the default).
                 self.ws.app.state.satellite_voice.pop(self.room_id, None)
+            # The words its devices said they run and how many they can
+            # (TURN-23): live device facts, re-reported in the next hello;
+            # offline, the dashboard reads the room's stored copy
+            # (room_wake_words: slugs, device_max). Cleared when the last
+            # session that said hello for the room closes, whichever device
+            # wrote them last; a reconnect's new socket, past its hello but
+            # not registered yet, still holds them. The room's last known
+            # word (`satellite_wake_word`) stays: the user manual and wake
+            # tuning name it for an offline room; it goes when the room is
+            # deleted (forget_room_wake_state).
+            self._release_wake_facts()
             if were_active:
                 log.info("ws %s disconnected; evicted from active_sessions", self.satellite_id)
                 # Drop the cached WiFi reading too — a Pi that's been gone
@@ -2537,8 +2657,9 @@ class StreamSession:
         previous_audio_at, self._last_audio_at = self._last_audio_at, now
         # 1.5.0: a quiet stream of another device's turn (wake_claims): to
         # the arbiter, which keeps it only until the pick.
-        if self.quiet_stream is not None:
+        if self.quiet_stream is not None and (
             await wake_claims.arbiter(self.ws.app).on_quiet_audio(self, data)
+        ):
             return
         if self._dup_capture:
             return
@@ -4118,6 +4239,11 @@ class StreamSession:
         A 1.5.0 client hears a ``room`` frame and carries on; an older one
         is closed 1001 and comes back into its new room on reconnect."""
         if self.knows_rooms:
+            if getattr(self, "_wake_room", None) not in (None, self.room_id):
+                # Its wake facts move with it (TURN-23): the old room's hold
+                # is let go (cleared if it was the last), and the new room
+                # gets the words this device runs. It says no second hello.
+                self._write_wake_facts()
             if not settings.use_stubs:
                 try:
                     from domovoi.mpd_provisioner import ensure_room
@@ -4375,16 +4501,7 @@ class StreamSession:
             # device that doesn't say runs one, and is sent one.
             self.wake_words_reported = wake_default.reported_words(ctrl.get("wake_words"))
             self.wake_max = wake_default.device_max(ctrl.get("wake_words_max"))
-            state = self.ws.app.state
-            if not isinstance(getattr(state, "satellite_wake_words", None), dict):
-                state.satellite_wake_words = {}
-            if not isinstance(getattr(state, "satellite_wake_max", None), dict):
-                state.satellite_wake_max = {}
-            if self.wake_words_reported is not None:
-                state.satellite_wake_words[self.room_id] = self.wake_words_reported
-            else:
-                state.satellite_wake_words.pop(self.room_id, None)
-            state.satellite_wake_max[self.room_id] = self.wake_max
+            self._write_wake_facts()
             self._apply_wake_default(wake)
             # An upgrade the core asked this room for is over: the code
             # version it came back on says how it went
@@ -4497,6 +4614,14 @@ class StreamSession:
                 start_rx=time.perf_counter(),
                 sat_start=_sat_clock(ctrl, "backlog_ms", "wake_ms"),
             )
+            if ctrl.get("trigger") == "barge_in":
+                # Talked over once the turn had sent its music_start (its
+                # last steps may still be running): music it started
+                # moments ago doesn't start after all (TURN-18). A cancel
+                # before that point undoes it inside the turn.
+                self._undo_late_music_start()
+                self._barged_task = self._response_task
+            self._turn_music_start = None
             if self._response_task and not self._response_task.done():
                 self._response_task.cancel()
             self._cut_announcement()
@@ -4614,6 +4739,14 @@ class StreamSession:
             self._spec_history = []
             self._spec_on = False
             self._pause_detector = None
+            if handover is None and ctrl.get("exit_reason") == "no_speech_after_wake":
+                # SAT-23: the satellite heard no speech at all after the
+                # wake word (`[listen] wake_pre_speech_timeout`): a false
+                # wake. No turn, no transcription of the silence (speech
+                # recognition can make words up from it): end it quietly
+                # and bring back the music the wake word stopped.
+                await self._end_false_wake(trigger, audio_bytes=len(pcm))
+                return
             # The Pi flags turns where it played a wake greeting; if so we
             # strip a bled-in greeting (past the AEC) from the transcript
             # before routing, or drop a turn that is nothing but the
@@ -4656,6 +4789,7 @@ class StreamSession:
             )
             return
         if t == "barge_in":
+            self._barged_task = self._response_task
             if self._response_task and not self._response_task.done():
                 self._response_task.cancel()
             self._cut_announcement()
@@ -5302,11 +5436,18 @@ class StreamSession:
         audio_bytes: int,
         greeting_clip: str | None = None,
         ack_before_capture: bool = False,
+        heard_speech: bool = False,
     ) -> str | None:
         """The clean half of transcription: strip a bled-in greeting and a
         barge-in's own echo, and end a turn with nothing in it — or with
         nothing but the wake greeting. None when the turn has been ended
-        here (the satellite got its response_end)."""
+        here (the satellite got its response_end).
+
+        ``heard_speech``: the satellite ended the capture on the pause after
+        speech (``exit_reason`` "vad_silence_after_speech"). A blank
+        transcript of such a capture is someone the room couldn't make out,
+        not an empty room: it says so ("Sorry, I didn't catch that.")
+        instead of ending in silence, so they know to try again."""
         cleaned, drop = self._screen_transcript(
             transcript, greeting_played=greeting_played, trigger=trigger,
             greeting_clip=greeting_clip, ack_before_capture=ack_before_capture,
@@ -5350,6 +5491,12 @@ class StreamSession:
                 "check its log for the 'capture ended' stats line.",
                 self.room_id, trigger, audio_bytes / (16_000 * 2),
             )
+            if heard_speech and trigger in ("wake_word", "followup", "push_to_talk"):
+                # Someone spoke and nothing came of it: never a silent end.
+                # (Not a barge-in: those blanks are the room's own echo.)
+                if await self._speak_system_line(asking.DIDNT_CATCH, matched_handler="didnt_catch"):
+                    await self._resume_music_after_failed_turn(trigger)
+                    return None
         # End the turn with no speech and no DB row. interrupted=True (not
         # False) because without a response_start this turn the Pi's
         # `_response_audio_received` may still be set from the PREVIOUS
@@ -5826,6 +5973,29 @@ class StreamSession:
         })
         await self._resume_music_after_failed_turn(trigger)
 
+    async def _end_false_wake(self, trigger: str | None, *, audio_bytes: int) -> None:
+        """A capture that ended with no speech after its wake word (SAT-23):
+        released like a blank capture (`_clean_transcript`) — no turn, no DB
+        row — and its music restored."""
+        log.info(
+            "false wake in room=%s (trigger=%s): no speech in %.1f s after the "
+            "wake word; ending quietly", self.room_id, trigger, audio_bytes / (16_000 * 2),
+        )
+        if self._wake_fired:
+            log.info("stream %s: the false wake was %r", self.room_id, self._wake_fired)
+        await self._safe_send_text({
+            "type": "response_end",
+            # As for a blank capture: the immediate-release path.
+            "interrupted": True,
+            "expect_followup": False,
+        })
+        await self._resume_music_after_failed_turn(trigger)
+        if self.room_id not in (getattr(self.ws.app.state, "resumable_music", None) or {}):
+            # Music held silent on the room's synced playout for the
+            # capture (no resume entry): it comes back now, as at a turn's
+            # end.
+            room_sound.unduck(self.ws.app, self.room_id)
+
     async def _resume_music_after_failed_turn(self, trigger: str | None) -> None:
         """A turn that ends with no routed reply — dropped (a blank capture,
         the wake greeting or the reply's own echo coming back, background
@@ -5857,6 +6027,13 @@ class StreamSession:
                     self.room_id, trigger or "?",
                 )
                 await self.start_music(url)
+            else:
+                # Music held silent on the room's synced playout for the
+                # capture (no resume entry) comes back now, as at a routed
+                # turn's end. Until now only a routed turn and a false wake
+                # did this: a blank, dropped or failed turn left the room
+                # marked ducked for good.
+                room_sound.unduck(self.ws.app, self.room_id)
         except Exception as e:  # noqa: BLE001
             log.warning("stream %s: resuming music after a turn with no reply failed: %s",
                         self.room_id, e)
@@ -5999,6 +6176,14 @@ class StreamSession:
         # The reply has started going out (`_fail_turn` then doesn't talk
         # over it with the failure line).
         reply_begun = False
+        # The reply's length is the audio sent from here on; the room's
+        # music_ready handshake as routing left it, for undoing a music
+        # start the reply announced if a barge-in cuts it (TURN-18).
+        audio_mark = getattr(self, "_audio_sent_sec", 0.0)
+        music_handshake: Any = None
+        # Whether the room had music to resume before this turn routed
+        # (`_music_start_undoable`).
+        had_resume = False
         transcript = ""
         # What speech recognition hears: the whole capture, or for one cut
         # off at its cap in a loud room, from where its speech began
@@ -6082,6 +6267,7 @@ class StreamSession:
                     heard.text, greeting_played=greeting_played, trigger=trigger,
                     audio_bytes=len(stt_pcm), greeting_clip=greeting_clip,
                     ack_before_capture=ack_before_capture,
+                    heard_speech=(capture_meta or {}).get("end_reason") == "vad_silence_after_speech",
                 )
                 if transcript is None:
                     return
@@ -6335,6 +6521,9 @@ class StreamSession:
                 # outlast all of them; it stays only as the backstop for a
                 # stage that never returns.
                 self._extend_reply_guard(reply_guard)
+                had_resume = self.room_id in (
+                    getattr(self.ws.app.state, "resumable_music", None) or {}
+                )
                 async with session_scope() as s:
                     response = await route(intent, ctx, s)
                     streamed = getattr(response, "qa_stream", None) is not None
@@ -6347,6 +6536,9 @@ class StreamSession:
                             audio_seconds=audio_seconds,
                         )
                 self.session_id = response.session_id
+                music_handshake = getattr(
+                    self.ws.app.state, "pending_music_start", {}
+                ).get(self.room_id)
 
                 reply_begun = True
                 if streamed:
@@ -6365,12 +6557,49 @@ class StreamSession:
                         response, timings=timings, interim=interim,
                         satellite_voice=satellite_voice,
                     )
+            # Outside the reply limit: the reply has been sent, and this is
+            # only the wait for it to be heard before its changes happen.
+            await self._hold_reply_effects(
+                response, getattr(self, "_audio_sent_sec", 0.0) - audio_mark,
+            )
         except asyncio.CancelledError:
             interrupted = True
             # Talked over before an answer was recorded: the history says
             # so (an answer recorded meanwhile wins — a streamed one is
             # recorded even when cut short).
             self._close_history_later(history, turn_history.INTERRUPTED)
+            barged = (
+                getattr(self, "_barged_task", None) is not None
+                and self._barged_task is asyncio.current_task()
+            )
+            if barged:
+                # Read once: the session holds no finished turn's task.
+                self._barged_task = None
+            if self.dropin_peer is not None:
+                pass
+            elif barged and _music_start_undoable(response, had_resume):
+                # The music the reply announced never starts: its handler
+                # only prepared the player, paused (TURN-18).
+                self._undo_music_start(
+                    response.music_stream_url, music_handshake, sent=False,
+                )
+            elif (
+                not barged
+                and getattr(response, "music_action", None) == "start"
+                and getattr(response, "music_stream_url", None)
+                and not getattr(response, "dropin_action", None)
+            ):
+                # A plain wake word (this device's, or a linked room's
+                # device through the wake claims) part-way through the
+                # reply or once it was out: the next command, not a "no".
+                # The handler has already put the new music on the player,
+                # paused, and stamped it as now playing; the room is left
+                # resumable on it, as when the wake lands in the start's
+                # own stream wait — the next turn's end brings it back,
+                # and now-playing stays true to it. (Left alone, the
+                # player sat paused on a song nothing would resume.)
+                self.ws.app.state.resumable_music[self.room_id] = response.music_stream_url
+                note_paused_by_person(self.ws.app, self.room_id, False)
         except (TurnStalled, TimeoutError) as e:
             if isinstance(e, TurnStalled):
                 await self._end_stalled_turn(
@@ -6573,9 +6802,28 @@ class StreamSession:
                     # stream is serving, sends music_start and arms the
                     # music_ready handshake so MPD resumes once the Pi's
                     # mpg123 has primed against the always-on silence stream.
+                    pending_starts = self.ws.app.state.pending_music_start
+                    # For a barge-in landing while the start is on its way
+                    # or just after (`_undo_late_music_start`). Not a plain
+                    # wake word: that is the next command, and the room
+                    # stays resumable for it.
+                    undoable = _music_start_undoable(response, had_resume)
+                    self._turn_music_start = _TurnMusicStart(
+                        url=response.music_stream_url,
+                        handshake=pending_starts.get(self.room_id),
+                        sending=True, at=time.monotonic(),
+                        audio_mark=getattr(self, "_audio_sent_sec", 0.0),
+                    ) if undoable else None
                     await send_music_start(
                         self.ws.app, self, self.room_id, response.music_stream_url,
                     )
+                    # Nothing awaited since the start armed its handshake.
+                    self._turn_music_start = _TurnMusicStart(
+                        url=response.music_stream_url,
+                        handshake=pending_starts.get(self.room_id),
+                        sending=False, at=time.monotonic(),
+                        audio_mark=getattr(self, "_audio_sent_sec", 0.0),
+                    ) if undoable else None
                 else:
                     # No music_start to the satellite now means no
                     # music_ready either. Resume MPD immediately so the next
@@ -6933,8 +7181,15 @@ class StreamSession:
             # The first sentence, with the turn's interim line said first
             # if the room has waited too long for the model's first word
             # (domovoi/interim.py: once per turn, never early).
+            # Read when due: a model server that has just refused a
+            # connection gets no "One moment." before the outage line
+            # (TURN-25).
+            wait_line = getattr(streamed, "wait_line", "") or ""
+            from domovoi.clients.ollama import known_unreachable
+
             first = await _interim_while_waiting(
-                ctx, _first_or_end(sentences), getattr(streamed, "wait_line", "") or "",
+                ctx, _first_or_end(sentences),
+                lambda: "" if known_unreachable() else wait_line,
                 started=lambda: getattr(streamed.answer, "first_token_at", None) is not None,
             )
             if interim.started and not said:
@@ -7664,6 +7919,153 @@ class StreamSession:
         if now is None:
             now = time.monotonic()
         self._playout_until = max(now, self._playout_until) + nbytes / (2 * sample_rate)
+        self._audio_sent_sec = getattr(self, "_audio_sent_sec", 0.0) + nbytes / (2 * sample_rate)
+
+    def _write_wake_facts(self) -> None:
+        """Keep the words this device runs (`wake_words_reported`) and how
+        many it can (`wake_max`) as its room's, and hold them (TURN-23):
+        they are cleared when the last session holding them closes — a
+        reconnect's new socket holds them from its hello on, before it is
+        registered. At the hello, and again when the device is moved to
+        another room (`moved_to`: a 1.5.0 device says no second hello)."""
+        state = self.ws.app.state
+        if not isinstance(getattr(state, "satellite_wake_words", None), dict):
+            state.satellite_wake_words = {}
+        if not isinstance(getattr(state, "satellite_wake_max", None), dict):
+            state.satellite_wake_max = {}
+        if self.wake_words_reported is not None:
+            state.satellite_wake_words[self.room_id] = self.wake_words_reported
+        else:
+            state.satellite_wake_words.pop(self.room_id, None)
+        state.satellite_wake_max[self.room_id] = self.wake_max
+        self._hold_wake_facts(state)
+
+    def _hold_wake_facts(self, state: Any) -> None:
+        """Count this session among those holding its room's wake facts
+        (`_release_wake_facts`). Once per session; a session moved to
+        another room since its hello releases the room it said hello for."""
+        holders = getattr(state, "satellite_wake_holders", None)
+        if not isinstance(holders, dict):
+            holders = state.satellite_wake_holders = {}
+        held = getattr(self, "_wake_room", None)
+        if held is not None and held != self.room_id:
+            self._release_wake_facts()
+        holders.setdefault(self.room_id, set()).add(self._wake_token)
+        self._wake_room = self.room_id
+
+    def _release_wake_facts(self) -> None:
+        """This session no longer holds its room's wake facts; the last
+        one out clears them (TURN-23)."""
+        room = getattr(self, "_wake_room", None)
+        if room is None:
+            return
+        self._wake_room = None
+        holders = getattr(self.ws.app.state, "satellite_wake_holders", None) or {}
+        tokens = holders.get(room)
+        if tokens is None:
+            return
+        tokens.discard(getattr(self, "_wake_token", None))
+        if not tokens:
+            holders.pop(room, None)
+            forget_room_wake_state(self.ws.app, room, keep_word=True)
+
+    def _playout_left(self) -> float:
+        """Seconds until the audio already sent to this room has played, by
+        the estimate: this socket's `_playout_until`, or the room's synced
+        playout for an answer said on every speaker."""
+        left = self._playout_until - time.monotonic()
+        end_us = getattr(self, "_room_play_end_us", 0.0) or 0.0
+        if end_us > 0:
+            from domovoi.room_playout.clock import now_us
+            left = max(left, (end_us - now_us()) / 1_000_000)
+        return left
+
+    async def _hold_reply_effects(self, response: Any, reply_sec: float) -> None:
+        """TURN-18 (F-V019): a reply whose turn changes something once it
+        has been said (`_reply_effects`) waits here, inside the turn, until
+        its audio has played (`REPLY_EFFECT_GRACE_SEC`). A barge-in — or a
+        wake word — in the wait cancels the turn as one mid-reply does:
+        `interrupted` is True, and none of the changes happen. Nothing to
+        hold for a reply with no such change, or one too short to start
+        playing before its response_end (`REPLY_EFFECT_MIN_AUDIO_SEC`)."""
+        kinds = _reply_effects(response)
+        if not kinds or reply_sec < REPLY_EFFECT_MIN_AUDIO_SEC:
+            return
+        wait = min(self._playout_left() + REPLY_EFFECT_GRACE_SEC, REPLY_EFFECT_HOLD_MAX_SEC)
+        if wait <= 0:
+            return
+        log.debug(
+            "stream %s: holding %s %.1f s for the reply to be heard",
+            self.room_id, "+".join(kinds), wait,
+        )
+        await asyncio.sleep(wait)
+
+    def _undo_music_start(self, url: str | None, handshake: Any, *, sent: bool) -> bool:
+        """A barge-in talked over the reply of a turn that started music
+        (TURN-18): that start is undone, so nothing plays. The handler only
+        prepared the room's player paused; the start itself is the
+        music_start, the resume entry and the music_ready handshake.
+
+        Only when nothing has started music in this room since: the room's
+        handshake entry is still the one the turn left (`handshake`, None
+        when it had sent no music_start yet). The resume entry goes (the
+        player's queue is this turn's song now — resuming it is what must
+        not happen), the handshake and its fallback resume are cancelled,
+        now-playing is cleared, and a satellite that was sent the
+        music_start is told to stop. Returns whether it undid anything."""
+        app = self.ws.app
+        pending: dict[str, dict[str, Any]] = app.state.pending_music_start
+        if pending.get(self.room_id) is not handshake:
+            log.info(
+                "stream %s: barge-in over a music start, but other music has "
+                "started since: leaving it", self.room_id,
+            )
+            return False
+        if handshake is not None:
+            pending.pop(self.room_id, None)
+            task = handshake.get("task")
+            if task is not None and not task.done():
+                task.cancel()
+        resumable: dict[str, str] = app.state.resumable_music
+        if url is None or resumable.get(self.room_id, url) == url:
+            resumable.pop(self.room_id, None)
+        NOW_PLAYING.clear(self.room_id)
+        log.info("stream %s: barge-in over a music start: not starting it", self.room_id)
+        if sent:
+            self._spawn_send({"type": "music_stop"})
+        return True
+
+    def _spawn_send(self, frame: dict[str, Any]) -> None:
+        """Send a frame from a synchronous path, in a task of its own."""
+        task = asyncio.create_task(self._safe_send_text(frame), name=f"send:{self.room_id}")
+        _TIMING_WRITES.add(task)
+        task.add_done_callback(_TIMING_WRITES.discard)
+
+    def _undo_late_music_start(self) -> None:
+        """A barge-in once the turn had already ended: one that started
+        music moments ago (`LATE_BARGE_MUSIC_SEC`, the reply's audio
+        outlived the estimate) has that start undone too, while its
+        handshake is still waiting for the satellite (whose own barge
+        cancelled the start it was holding for the speaker)."""
+        last = getattr(self, "_turn_music_start", None)
+        self._turn_music_start = None
+        if last is None:
+            return
+        if getattr(self, "_audio_sent_sec", 0.0) != last.audio_mark:
+            # A newer reply or announcement has started since: the
+            # barge-in is over that, not over this turn's reply.
+            return
+        if last.sending:
+            # Still on its way (the stream wait): the turn is cancelled
+            # right after this; the frame may or may not have gone. Undone
+            # only while the room's handshake is still the one from before
+            # this start (`_undo_music_start` compares): a dashboard play
+            # or an announcement's restart armed since is left alone.
+            self._undo_music_start(last.url, last.handshake, sent=True)
+            return
+        if time.monotonic() - last.at > LATE_BARGE_MUSIC_SEC or last.handshake is None:
+            return
+        self._undo_music_start(last.url, last.handshake, sent=True)
 
     def _note_response_end(self, frame: dict[str, Any]) -> None:
         """A response_end just went out. Interrupted: the satellite has

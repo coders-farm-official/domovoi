@@ -441,3 +441,37 @@ async def test_a_bridged_device_s_music_opt_in_gets_the_plain_stream() -> None:
     await start(h)
     assert h.s["k_bridge"].ws.of("music_start")
     assert not h.s["k_sat"].ws.of("music_start")
+
+
+class _BlankWhisper:
+    async def transcribe(self, pcm_bytes: bytes) -> str:
+        return ""
+
+
+async def test_a_turn_heard_while_music_plays_ducks_it_every_time(monkeypatch) -> None:
+    """A live house, 2026-12-04: rooms went deaf while music played and heard
+    again once it was stopped. A turn that ended with nothing heard left the
+    room marked ducked, so later wakes sent no duck; a speaker whose gain
+    went back to full (a new timeline: a room-audio reconnect) then played
+    the music at full volume under every capture, each came back blank, and
+    the room was never unducked again. Every wake ducks now, and a turn
+    that ends with nothing heard brings the music back."""
+    monkeypatch.setattr(streaming, "get_whisper_client", lambda: _BlankWhisper())
+    h = kitchen()
+    await start(h)
+    h.run(600)
+    sess = h.s["k_sat"]
+    await sess._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    assert h.sinks["k_sat"].of("gain")[-1]["gain"] == room_sound.LISTEN_GAIN
+    # Nothing heard: the turn ends with no reply, and the music comes back.
+    h.app.state.resumable_music.pop("kitchen", None)
+    await sess._process_utterance(b"\x00" * 32_000, trigger="wake_word")
+    assert h.sinks["k_sat"].of("gain")[-1]["gain"] == 1.0
+    assert "kitchen" not in room_sound._ducked(h.app)
+    # A speaker reconnects (its gain is full again on the new timeline),
+    # and the room's mark is somehow still set: the next wake ducks anyway.
+    fresh = type(h.sinks["k_sat"])()
+    h.pl.attach("k_sat", fresh)
+    room_sound._ducked(h.app).add("kitchen")
+    await sess._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 2})
+    assert fresh.of("gain") and fresh.of("gain")[-1]["gain"] == room_sound.LISTEN_GAIN

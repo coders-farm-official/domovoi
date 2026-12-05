@@ -387,7 +387,7 @@ runs in `domovoi plugin dev`, `pack`, and the install pipeline.
 | `publisher` | Shown on the install preview. Bundled radio declares `"Coders Farm"`. |
 | `license` | SPDX-style string. |
 | `description` | One or two sentences — shown on the install preview. |
-| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.25.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
+| `domovoi_api` | A comma-separated specifier set evaluated against the core SDK version (currently `1.26.0`). Supported operators: `>=`, `<=`, `==`, `!=`, `>`, `<`, `~=`. An unsatisfiable range fails the parse with a "targets a different Domovoi release" message. Recommended: `">=1.0,<2.0"`. |
 | `homepage` | Optional URL. |
 | `help` | Optional (SDK 1.8): a short Markdown help file inside the plugin, e.g. `"HELP.md"`. Domovoi's help desk indexes it with the manual (see [your plugin's help file](#your-plugins-help-file-sdk-18)). Optional for third-party plugins; **required for Coders Farm's own**. |
 | `accent` | Optional. Your dashboard page's colour, `"#rrggbb"` (or `"#rgb"`): its primary buttons, links, selection washes and the frame the dashboard draws around it. Checked for contrast at load; see [the frame and your accent](#the-frame-and-your-accent). Without it the page gets the neutral plugin slate. |
@@ -1236,7 +1236,7 @@ from domovoi.sdk import (
 
 `PluginSDK` instances are **injected** — your `register(ctx)` receives a
 `PluginContext` whose `ctx.sdk` is your facade. You never construct one.
-`domovoi.sdk.API_VERSION` (currently `"1.25.0"`) is the semver your
+`domovoi.sdk.API_VERSION` (currently `"1.26.0"`) is the semver your
 `domovoi_api` range is checked against. What each minor version added:
 
 | SDK | Added |
@@ -1264,6 +1264,7 @@ from domovoi.sdk import (
 | 1.23 | `core_config.ollama_keep_alive` and `core_config.ollama_num_ctx`: send them with every call you make to `ollama_model`, so your call never makes Ollama reload the model the household's voice turns use (§4.13) |
 | 1.24 | `FieldSpec(min=, max=)` for `int` and `float` settings, enforced on every save; unset, a `*_port` name is 1-65535 and any other number is never below 0 (§4.13) |
 | 1.25 | `sdk.rooms`: `await rooms()` (every room: `{room_id, name, spoken, online, has_player}`), `await resolve(spoken, here_room_id=None)` (what the words name, by the core's own rules: `{kind, said, rooms}`, `kind` `rooms`/`group`/`here`/`everywhere`/`unknown`/`none`) and `spoken(room_id, name)` ("the living room"). Match rooms with it, never by id alone (§4.13) |
+| 1.26 | A plugin websocket opens with the household token as the `domovoi.device-token-b64.<base64url>` subprotocol, kept out of the URL; the core echoes it on your `accept()` (§4.15) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -2070,8 +2071,14 @@ never runs) when:
   sockets follow; a client that sends no `Origin`, like the phone apps, is
   not a browser);
 * the caller has no household credential: the household token as the
-  `X-Device-Token` header, or as `?token=<household token>` from a browser
-  (which cannot set headers on an upgrade), or an admin `Bearer`. This is
+  `X-Device-Token` header, or from a browser (which cannot set headers on
+  an upgrade) as the subprotocol
+  `domovoi.device-token-b64.<base64url(token), no padding>` (SDK 1.26;
+  data.js's `wsDeviceSubprotocols(token)` builds it, and the core names it
+  on your `ws.accept()` for you, as a browser requires), or an admin
+  `Bearer`. `?token=<household token>` is still read, but a page should
+  not send it: a URL shows up in the browser's console when a socket
+  fails, and in any proxy's log. This is
   the HTTP device tier's rule exactly: the pre-setup grace applies, the
   dashboard cookie alone is refused, and wrong tokens count toward the same
   per-device backoff. `?device_token=` (the media reads' parameter) is not

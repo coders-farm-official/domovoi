@@ -569,7 +569,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
         )
 
-    async def execute_from_tool(self, args: dict, ctx: Context, session: AsyncSession) -> Response:
+    async def execute_from_tool(self, args: dict, ctx: Context, session: AsyncSession) -> Response | None:
         if isinstance(args.get("room"), str) and args["room"].strip():
             # "Play jazz in the garage" as the model read it (music_rooms.py).
             return await self.room_tool_call(args, ctx, session)
@@ -633,11 +633,10 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             return await self._volume_bump(-1, ctx)
         if action == "rescan_library":
             return await self._rescan_library(ctx)
-        return Response(
-            text=f"I don't know how to {action} the music.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ─────────────────────────────────────────────
     async def _lyrics_play_from_match(self, m, ctx, session):
@@ -870,6 +869,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
             data={"song": song},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
         )
 
@@ -1051,6 +1051,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
             data={"song": first, "resolved": resolved},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
         )
 
@@ -1598,6 +1599,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             matched_handler=self.name,
             data={"song": song},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
         )
 

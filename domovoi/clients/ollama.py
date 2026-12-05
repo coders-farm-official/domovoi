@@ -59,6 +59,116 @@ def _ollama_base(base_url: str | None) -> str:
     return (base_url or settings.ollama_url).rstrip("/")
 
 
+# ── A dead Ollama fails fast (TURN-25) ──────────────────────────────────
+# With the model server down, a voice turn used to take ~6 s to reach the
+# outage line, past interim.INTERIM_AFTER_SEC — so the room said "One
+# moment." first. Not one long timeout but several connection attempts in
+# a row (the /api/ps warmth check for the tool model, the routing call,
+# the check for the Q&A model, the answer and its retry), each costing
+# what a refused connect costs on the host: nothing on Linux, ~2 s on
+# Windows, where a refused SYN is retried before it is given up on.
+#
+# So: every Ollama request's CONNECT is bounded by its own short limit,
+# separate from the read limit (a local or LAN server accepts in
+# milliseconds; a long generation is the read side's business), and a
+# connect that was refused is remembered for UNREACHABLE_HOLD_SEC — every
+# request in that window fails at once with the same httpx.ConnectError,
+# so one turn pays for one failed connect, not five.
+
+#: Connect limit for every request to Ollama. Past the ~2 s Windows takes
+#: to give up on a refused connect, so a refusal there surfaces as one
+#: (httpx.ConnectError, which opens the fail-fast window below) rather
+#: than as a timeout; on Linux a refusal is immediate. Short beside the
+#: read limit: a reachable server accepts in milliseconds.
+OLLAMA_CONNECT_TIMEOUT_SEC = 2.5
+#: How long a refused connect stands for the next requests to the same
+#: server. Short: one turn's calls, not the next turn's.
+UNREACHABLE_HOLD_SEC = 3.0
+
+_unreachable_until: dict[str, float] = {}
+
+
+def _origin(url: Any) -> str:
+    """``host:port`` of a URL (an httpx.URL or a string)."""
+    import httpx
+
+    u = url if isinstance(url, httpx.URL) else httpx.URL(str(url))
+    port = u.port or (443 if u.scheme == "https" else 80)
+    return f"{u.host}:{port}"
+
+
+def note_unreachable(url: Any) -> None:
+    import time
+
+    _unreachable_until[_origin(url)] = time.monotonic() + UNREACHABLE_HOLD_SEC
+
+
+def note_reachable(url: Any) -> None:
+    _unreachable_until.pop(_origin(url), None)
+
+
+def known_unreachable(url: Any = None) -> bool:
+    """Whether a connect to this Ollama (default: the configured one)
+    failed in the last UNREACHABLE_HOLD_SEC."""
+    import time
+
+    try:
+        until = _unreachable_until.get(_origin(_ollama_base(url) if url is None else url))
+    except Exception:  # noqa: BLE001 — a malformed URL is not an outage
+        return False
+    return until is not None and time.monotonic() < until
+
+
+def _is_connect_failure(exc: BaseException) -> bool:
+    """A REFUSED connection (nothing listening): the only failure that
+    opens the fail-fast window. A connect that timed out may be a slow
+    accept on a loaded box, so it fails its own request and no other."""
+    import httpx
+
+    return isinstance(exc, httpx.ConnectError)
+
+
+def _timeout(read: float | None, *, write: float = 10.0, pool: float = 5.0) -> Any:
+    """httpx limits for an Ollama request: the short connect limit, then
+    ``read`` between bytes."""
+    import httpx
+
+    return httpx.Timeout(connect=OLLAMA_CONNECT_TIMEOUT_SEC, read=read, write=write, pool=pool)
+
+
+def _reach_gate(inner: Any) -> Any:
+    """``inner`` (an httpx async transport; None: httpx's own) behind the
+    fail-fast gate. Innermost, under the model slot and the counter."""
+    import httpx
+
+    if inner is None:
+        inner = httpx.AsyncHTTPTransport()
+
+    class _ReachGate(httpx.AsyncBaseTransport):
+        def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+            self._inner = inner
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if known_unreachable(request.url):
+                raise httpx.ConnectError(
+                    "ollama refused a connection moments ago; not retrying yet",
+                    request=request,
+                )
+            try:
+                response = await self._inner.handle_async_request(request)
+            except BaseException as e:
+                if _is_connect_failure(e):
+                    note_unreachable(request.url)
+                raise
+            note_reachable(request.url)
+            return response
+
+        async def aclose(self) -> None:
+            await self._inner.aclose()
+
+    return _ReachGate(inner)
+
+
 def _positive_int(value: Any) -> int | None:
     """``value`` as a positive int, else None. 0 (the setting default),
     negatives and junk all mean "not set"."""
@@ -129,12 +239,25 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
     import httpx
 
     url = f"{_ollama_base(base_url)}/api/ps"
+    if known_unreachable(url):
+        # A connect failed moments ago (TURN-25): don't pay for another.
+        log.debug("ollama /api/ps skipped: the server refused a connection moments ago")
+        return None
     try:
-        async with httpx.AsyncClient(timeout=timeout) as c:
+        # The whole check stays inside its own `timeout` (the warmth check
+        # must not hold up a turn for longer than it says). Where a refused
+        # connect takes longer than that to come back (Windows, ~2 s), it
+        # reads as a timeout here and opens no fail-fast window; the next
+        # Ollama request, with the full connect limit, sees the refusal.
+        limits = httpx.Timeout(timeout, connect=min(timeout, OLLAMA_CONNECT_TIMEOUT_SEC))
+        async with httpx.AsyncClient(timeout=limits) as c:
             resp = await c.get(url)
             resp.raise_for_status()
             payload = resp.json()
+        note_reachable(url)
     except Exception as e:
+        if _is_connect_failure(e):
+            note_unreachable(url)
         log.warning("ollama /api/ps failed: %s", e)
         return None
     models = payload.get("models") if isinstance(payload, dict) else None
@@ -1230,7 +1353,6 @@ class RealOllamaClient:
         qa_model: str,
         tool_model: str,
     ) -> None:
-        import httpx
         from ollama import AsyncClient
 
         # Bound every request so a stalled Ollama (model loading, GPU hang)
@@ -1239,18 +1361,18 @@ class RealOllamaClient:
         # fine; a truly hung server raises and the turn degrades gracefully.
         self._client = AsyncClient(
             host=url,
-            timeout=httpx.Timeout(
-                connect=5.0,
-                read=settings.ollama_timeout_sec,
-                write=10.0,
-                pool=5.0,
-            ),
+            # The connect has its own short limit, and a failed one fails
+            # the next requests at once for a moment (`_reach_gate`,
+            # TURN-25): a dead Ollama reaches the outage line fast.
+            timeout=_timeout(settings.ollama_timeout_sec),
             # Counts each generation in flight (domovoi/llm_activity.py):
             # on a Mac the speech service hears a turn on the processor
             # instead while the shared graphics chip is busy here.
             # ...and each one first takes a slot in the core's queue, where
             # a voice turn goes first (domovoi/model_slots.py).
-            transport=model_slots.SlotTransport(llm_activity.TrackingTransport()),
+            transport=model_slots.SlotTransport(
+                llm_activity.TrackingTransport(_reach_gate(None))
+            ),
         )
         self._url = url
         # See `cold_models`; shared with the cold-start twin (a shallow copy).
@@ -1870,19 +1992,17 @@ class RealOllamaClient:
         if self._cold_twin is None:
             import copy
 
-            import httpx
             from ollama import AsyncClient
 
             twin = copy.copy(self)
             twin._client = AsyncClient(
                 host=self._url,
-                timeout=httpx.Timeout(
-                    connect=5.0,
-                    read=max(settings.ollama_timeout_sec, settings.ollama_load_timeout_sec),
-                    write=10.0,
-                    pool=5.0,
+                timeout=_timeout(
+                    max(settings.ollama_timeout_sec, settings.ollama_load_timeout_sec),
                 ),
-                transport=model_slots.SlotTransport(llm_activity.TrackingTransport()),
+                transport=model_slots.SlotTransport(
+                    llm_activity.TrackingTransport(_reach_gate(None))
+                ),
             )
             twin._cold_twin = twin
             self._cold_twin = twin

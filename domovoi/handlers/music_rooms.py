@@ -594,15 +594,21 @@ class MusicRoomsMixin(RoomCommandsMixin):
                 return await self._play_random(ctx, session)  # type: ignore[attr-defined]
             from domovoi.router import first_fast_path, run_fast_path
 
-            head = ask.head if ask.verb in ("play", "shuffle") else f"play {ask.obj}"
-            hit = first_fast_path(head)
-            if hit is not None and hit[0].name == self.name:  # type: ignore[attr-defined]
-                own = self._own_path(head)
-                hit = (self, own[0], own[1]) if own is not None else None
-            if hit is not None:
-                response = await run_fast_path(hit[0], hit[1], hit[2], ctx, session)
-                if response is not None:
-                    return response
+            # As _play_there: the command as said, then as a "play". No fast
+            # path takes "shuffle weezer" (only a bare "shuffle"), so
+            # "shuffle weezer everywhere" / "... upstairs" answered "I couldn't
+            # play that" (INT-68) while "... in the garage" played.
+            heads = [ask.head] if ask.verb in ("play", "shuffle") else []
+            heads.append(f"play {ask.obj}")
+            for head in dict.fromkeys(heads):
+                hit = first_fast_path(head)
+                if hit is not None and hit[0].name == self.name:  # type: ignore[attr-defined]
+                    own = self._own_path(head)
+                    hit = (self, own[0], own[1]) if own is not None else None
+                if hit is not None:
+                    response = await run_fast_path(hit[0], hit[1], hit[2], ctx, session)
+                    if response is not None:
+                        return response
             return await self._as_without_place(transcript, ctx, session)
         head = CONTROL_ALIASES.get(ask.head, ask.head)
         hit = self._own_path(head)
