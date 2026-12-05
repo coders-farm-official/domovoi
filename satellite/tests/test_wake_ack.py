@@ -211,6 +211,9 @@ def _sat(
     sat.cfg.wake_cooldown_sec = 0.0
     sat._ack_lock = threading.Lock()
     sat._ack_proc = None
+    # No reply is playing (the talk-through check asks).
+    sat._playback_idle = threading.Event()
+    sat._playback_idle.set()
     sat._greeting_clip_name = None
     sat._ack_before_capture = False
     sat._music_lock = threading.Lock()
@@ -267,7 +270,7 @@ def _wake_then_capture(sat, loop, *, follow_up: bool = False):
 
 def _feed(
     tail: int = client._ACK_TAIL_FRAMES, user: int = 10,
-    window: int = client._TALK_WINDOW_FRAMES,
+    window: int = client._TALK_GUARD_FRAMES + client._TALK_WINDOW_FRAMES,
 ) -> list[bytes]:
     """The wake word, a pause after it (the talk-through window the
     satellite reads before it plays anything: the person stopped, so it
@@ -297,8 +300,9 @@ def test_the_sound_finishes_before_the_capture_starts(monkeypatch, mode, player)
     # capture's first frame.
     tail_reads = [i for i, e in enumerate(ev) if e == ("read", "tail")]
     # The first ones are the talk-through window, read before the player.
-    window = tail_reads[: client._TALK_WINDOW_FRAMES]
-    tail_reads = tail_reads[client._TALK_WINDOW_FRAMES:]
+    n = client._TALK_GUARD_FRAMES + client._TALK_WINDOW_FRAMES
+    window = tail_reads[:n]
+    tail_reads = tail_reads[n:]
     assert window[-1] < ev.index(("spawn", player))
     assert len(tail_reads) == client._ACK_TAIL_FRAMES
     assert ev.index(("exited", player)) < tail_reads[0] and tail_reads[-1] < first_sent
@@ -507,7 +511,8 @@ def test_a_mode_that_starts_before_the_player_is_registered_still_stops_it(monke
     assert time.monotonic() - t0 < 5.0
     assert sat.players[0].killed
     # Only the talk-through window was read (before the player): no tail.
-    assert sat.events.count(("read", "tail")) == client._TALK_WINDOW_FRAMES
+    assert sat.events.count(("read", "tail")) == (
+        client._TALK_GUARD_FRAMES + client._TALK_WINDOW_FRAMES)
     assert sat.events.index(("spawn", "mpg123")) > max(
         i for i, e in enumerate(sat.events) if e == ("read", "tail"))
     assert (sat._greeting_played_this_turn, sat._greeting_clip_name,

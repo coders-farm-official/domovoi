@@ -815,14 +815,19 @@ chime is not); follow-up, barge-in, chat, drop-in and wake-clip captures
 never have one.
 
 Before it plays anything the Pi looks at what its mic heard since the wake
-word: what was already queued, topped up from the mic to 180 ms. If at
-least 3 of the last 6 frames (90 of 180 ms) pass the capture's own speech
+word: what was already queued, topped up from the mic to 360 ms. The first
+180 ms are a guard (the wake word's own last syllable and echo); if at
+least 3 of the next 6 frames (90 of 180 ms) pass the capture's own speech
 test, the person is talking straight through ("Domovoi, play X" in one
 breath): nothing plays, not even the chime, and the capture opens at once
-with those frames as its start, reporting `ack_skipped_talking: true` and
-no `ack_before_capture`. Frames heard while music was still playing are
-never kept: the capture then starts with the next frame. A pause (a breath,
-silence, a 300 ms gap — longer than the window) gets the acknowledgement
+with all those frames as its start, reporting `ack_skipped_talking: true`
+and no `ack_before_capture`. Such a start is not proof of speech: the
+capture's false-wake limit (`exit_reason: "no_speech_after_wake"`) still
+applies until the person says something after it. While this device's
+reply or the room's audio is still playing no decision is made (its echo
+is no evidence) and the acknowledgement plays as above. After local music
+the decision uses only frames read after the music stopped, and none is
+kept. A pause (a breath, silence, a 300 ms gap) gets the acknowledgement
 as above. Nothing is recorded while a sound plays.
 
 What the capture reports about it, on `speech_pause` and `utterance_end`:

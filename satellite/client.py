@@ -114,18 +114,27 @@ _ACK_TAIL_FRAMES = 210 // FRAME_MS
 # least _TALK_MIN_VOICED frames the capture's own speech test (its gate and
 # VAD) calls speech among the last _TALK_WINDOW_FRAMES of that window:
 # 3 of 6 (90 of 180 ms). A word in progress is voiced for most of 180 ms,
-# stop consonants and all; a breath, a click or the last 30-60 ms of the
-# wake word's own echo is not 90 ms of voice. The window is at least
-# _TALK_WINDOW_FRAMES long: the frames already queued (the wake loop's
-# unscored remainder, what piled up during a claim wait) topped up from the
-# mic if there are fewer, so a satellite with no claim wait still has
-# 180 ms to look at; that top-up is the most this adds before a greeting.
+# stop consonants and all; a breath or a click is not 90 ms of voice.
+# Those 6 frames come AFTER a guard of _TALK_GUARD_FRAMES (180 ms, a little
+# over two 80 ms wake-model chunks) counted from the frame after the chunk
+# that fired. The model fires while the wake word is still ending - its
+# score crosses the threshold on the chunk that holds the word's last
+# syllable, so the rest of that syllable and the room's echo of it follow
+# in the next 1-2 chunks; with patience above 1 it fires later, inside
+# the guard as well. Without the guard someone who says "Domovoi" and
+# waits would be judged "still talking" on their own wake word. Guard
+# frames are kept in the capture's start when the person IS talking (they
+# may hold its first syllable). The window is the frames already queued
+# (a claim wait) topped up from the mic to guard + 6 frames, so a
+# satellite with no claim wait still has them; that top-up (at most
+# 360 ms) is the most this adds before a greeting.
 # Someone who stops for ~300 ms after the wake word and then talks is
-# "paused": 180 ms of silence is all the window sees, and they get the
-# greeting, with what they say under it dropped and the capture hearing
-# what follows, as before. Seeing past a 300 ms pause would mean holding
-# every greeting back that long, which lands it on top of the people who
-# wait for it.
+# "paused": the 6 deciding frames (180-360 ms after the fire) are mostly
+# silence, and they get the greeting, with what they say under it
+# dropped and the capture hearing what follows, as before. Seeing past a
+# 300 ms pause would mean holding every greeting back longer still, which
+# lands it on top of the people who wait for it.
+_TALK_GUARD_FRAMES = 180 // FRAME_MS
 _TALK_WINDOW_FRAMES = 180 // FRAME_MS
 _TALK_MIN_VOICED = 3
 # Where the chime is written (satellite/chime.py makes it); under the sound
@@ -3858,7 +3867,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
 
     def _acknowledge_wake(
         self, music_was_playing: bool, woke_at: float,
-        post_wake: list[bytes] | None = None,
+        post_wake: list[bytes] | None = None, *, sound_heard: bool = False,
     ) -> None:
         """Acknowledge the wake word the way `cfg.wake_ack_mode` says, and
         return once the capture may start. Blocking: a greeting or chime
@@ -3871,10 +3880,18 @@ class Satellite(pc_engine.SpareDeviceEngine):
         in it (see _TALK_WINDOW_FRAMES) nothing plays - no greeting, no
         chime - and those frames become the start of the capture
         (`_wake_prefix`), so "Domovoi, play X" in one breath keeps its
-        "play X". Frames heard while music was still playing (or the room
-        was speaking) are never kept: the capture then opens at once
-        without them. A pause gets the acknowledgement as before, and the
+        "play X". A pause gets the acknowledgement as before, and the
         window is dropped with everything under it.
+
+        Nothing heard while a sound plays is ever kept or trusted.
+        `sound_heard` (this device's reply still playing or draining, or
+        the room player's output open, when the window was read): its
+        echo could pass for talking, so no decision is made on it and the
+        acknowledgement plays as before. After local music
+        (`music_was_playing`, stopped before the window was read) the
+        decision is made on frames read after the stop, and a "talking"
+        verdict skips the chime but keeps no frames - the capture opens
+        at once with the next one.
 
         When music was playing (checked before `_stop_music`), a spoken
         greeting is skipped — a line on top of just-stopped music is an
@@ -3896,22 +3913,26 @@ class Satellite(pc_engine.SpareDeviceEngine):
             log.info("wake ack: greeting skipped (music was playing); listening at once")
             return
         window_note = ""
-        if post_wake:
+        sound_heard = sound_heard or self._sound_playing_here()
+        if post_wake and sound_heard:
+            window_note = "; no talk-through check (a sound was playing)"
+        elif post_wake:
             heard = self._voiced_counter()
             flags = [heard(f) for f in post_wake]
-            recent = flags[-_TALK_WINDOW_FRAMES:]
+            # The deciding frames: those after the guard (the wake word's
+            # own tail), never the guard itself.
+            recent = flags[_TALK_GUARD_FRAMES:][-_TALK_WINDOW_FRAMES:]
             if sum(recent) >= _TALK_MIN_VOICED:
                 # Still talking: play nothing, listen now. Nothing plays, so
                 # nothing is recorded over a sound.
                 self._ack_report = {"ack_skipped_talking": True}
-                under_sound = music_was_playing or self._room_speech_playing()
-                if not under_sound:
+                if not music_was_playing:
                     self._wake_prefix = list(post_wake)
                 log.info(
                     "wake ack: skipped, still talking after the wake word (%d of the "
                     "last %d frames voiced); listening at once %s",
                     sum(recent), len(recent),
-                    "without them (heard while music played)" if under_sound
+                    "without them (music was playing)" if music_was_playing
                     else f"with the {len(post_wake)} frames heard since the wake word",
                 )
                 return
@@ -4007,37 +4028,24 @@ class Satellite(pc_engine.SpareDeviceEngine):
             gate.threshold() if gate is not None else self.cfg.noise_gate_dbfs,
         )
 
-    def _post_wake_window(self, pending: Any) -> list[bytes]:
+    def _post_wake_window(self) -> list[bytes]:
         """What the mic heard after the wake word fired, for the
-        talk-through check (see _TALK_WINDOW_FRAMES): the whole frames
-        still in the wake loop's unscored remainder (`pending`, int16
-        samples that end on a frame boundary, so its last whole frames are
-        mic frames as read), then every frame queued since (a claim wait,
-        the music stop), then - if that is under _TALK_WINDOW_FRAMES -
-        frames read from the mic until it isn't (bounded: a stalled mic
-        gives up after the window's length plus 0.2 s). The remainder's
-        frames sit right against the chunk that fired, where the wake
-        word's own last syllable or echo may be: they are kept with the
-        rest but do not count toward the window, so the speech decision
-        (the last _TALK_WINDOW_FRAMES) is made on what came after them
-        whenever the mic delivers. These are taken
-        off the queue: the caller hands them to `_acknowledge_wake`, which
-        keeps them as the capture's start or drops them."""
+        talk-through check (see _TALK_GUARD_FRAMES / _TALK_WINDOW_FRAMES):
+        every frame queued since (a claim wait), then frames read from the
+        mic until there are guard + window frames (bounded: a stalled mic
+        gives up after that long plus 0.2 s). The wake loop's unscored
+        remainder is under one frame (80 ms chunks of 30 ms frames leave
+        less than 480 samples) and is not used. These are taken off the
+        queue: the caller hands them to `_acknowledge_wake`, which keeps
+        them as the capture's start or drops them."""
         frames: list[bytes] = []
-        whole = int(getattr(pending, "size", 0)) // FRAME_SAMPLES
-        if whole:
-            rest = pending[pending.size - whole * FRAME_SAMPLES:]
-            frames = [
-                rest[i * FRAME_SAMPLES:(i + 1) * FRAME_SAMPLES].tobytes()
-                for i in range(whole)
-            ]
         try:
             while True:
                 frames.append(self.raw_q.get_nowait())
         except queue.Empty:
             pass
-        wanted = whole + _TALK_WINDOW_FRAMES
-        deadline = time.monotonic() + _TALK_WINDOW_FRAMES * FRAME_MS / 1000 + 0.2
+        wanted = _TALK_GUARD_FRAMES + _TALK_WINDOW_FRAMES
+        deadline = time.monotonic() + wanted * FRAME_MS / 1000 + 0.2
         while len(frames) < wanted and not self.shutdown_event.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
@@ -4047,6 +4055,19 @@ class Satellite(pc_engine.SpareDeviceEngine):
             except queue.Empty:
                 continue
         return frames
+
+    def _sound_playing_here(self) -> bool:
+        """Something this device is playing could be in the mic: its own
+        reply (playing or draining) or the room's speech
+        (`_reply_playing_here`), or the room player's output open (room
+        music is not stopped by `_stop_music`)."""
+        if self._reply_playing_here():
+            return True
+        rp = getattr(self, "_room_player", None)
+        try:
+            return bool(rp is not None and rp.playing)
+        except Exception:  # noqa: BLE001 - a hint only
+            return False
 
     def _ack_would_sound(self, music_was_playing: bool) -> bool:
         """Whether `_acknowledge_wake` means to play something, and so
@@ -7369,8 +7390,14 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     # (it becomes the capture's start if they are still
                     # talking), dropped otherwise, as it always was.
                     post_wake: list[bytes] | None = None
+                    sound_heard = False
                     if self._ack_would_sound(music_was_playing):
-                        post_wake = self._post_wake_window(pending)
+                        if music_was_playing:
+                            # Queued while the music played (and while it
+                            # was being stopped): dropped, never judged.
+                            self._drain_mic()
+                        sound_heard = self._sound_playing_here()
+                        post_wake = self._post_wake_window()
                     else:
                         self._drain_mic()
                     # Acknowledge ([wake] ack_mode), then listen: the
@@ -7380,7 +7407,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
                     # _stop_music so its player doesn't race the music one
                     # for the output device.
                     try:
-                        self._acknowledge_wake(music_was_playing, woke_at, post_wake)
+                        self._acknowledge_wake(
+                            music_was_playing, woke_at, post_wake, sound_heard=sound_heard,
+                        )
                     except Exception:
                         # Best-effort, like the sound itself: whatever went
                         # wrong in it, the wake still gets its capture. Left
@@ -7679,15 +7708,25 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # Talking through the wake word (`_acknowledge_wake`): the frames
         # heard after it open this capture, taken once like the ack fields.
         # They were taken off the mic queue, so the loop below reads on from
-        # the frame after them: none is sent twice or skipped. They are
-        # speech by construction, so - like a barge-in prefix - the capture
-        # starts `speaking` with them as its first voiced frames.
+        # the frame after them: none is sent twice or skipped. Unlike a
+        # barge-in prefix they are NOT taken as proof of speech: each is
+        # judged like a loop frame (counts, first/last voiced, the gate),
+        # but `speaking` waits for a voiced frame in the loop, and SAT-23's
+        # false-wake limit still applies - a false wake whose window caught
+        # a cough or a TV word still ends as no_speech_after_wake.
         talk_prefix = getattr(self, "_wake_prefix", None) or []
         ack_report = getattr(self, "_ack_report", None) or {}
         self._wake_prefix, self._ack_report = [], {}
-        if talk_prefix and not prefix_frames:
+        talk = bool(talk_prefix) and not prefix_frames
+        if talk:
             prefix_frames = talk_prefix
-        speaking = bool(prefix_frames)
+        # With SAT-23 off ([listen] wake_pre_speech_timeout = 0) there is no
+        # false-wake limit to keep, and a capture that waited for more
+        # speech after a command said wholly inside the window would run
+        # to max_record_seconds: the prefix counts as speech there, as
+        # before.
+        talk_unproven = talk and bool(wake_no_speech_sec)
+        speaking = bool(prefix_frames) and not talk_unproven
         silent_frames = 0
         silence_limit = int(self.cfg.silence_timeout * 1000 / FRAME_MS)
         max_frames = int(self.cfg.max_record_seconds * 1000 / FRAME_MS)
@@ -7699,7 +7738,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         pre_speech_silent = 0
         wake_no_speech_limit = (
             int(wake_no_speech_sec * 1000 / FRAME_MS)
-            if wake_no_speech_sec and not prefix_frames
+            if wake_no_speech_sec and (talk or not prefix_frames)
             else None
         )
         sent = 0
@@ -7734,14 +7773,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
         started = self._utt_started
         # Replies that start after this are this capture's (`_listen_after_end`).
         reply_mark = getattr(self, "_response_starts", 0)
-        last_voiced = len(prefix_frames) - 1
+        last_voiced = -1 if talk else len(prefix_frames) - 1
         pause_reported = False
         pause_frames = self._speech_pause_frames()
-
-        for f in prefix_frames:
-            self._emit_audio(f)
-            sent += 1
-            capture_dbfs.append(_frame_dbfs(f))
 
         # Noisy rooms, stage 1 (satellite/adaptive_gate.py): this capture's
         # own gate, from the room's level just before the wake word and
@@ -7750,7 +7784,26 @@ class Satellite(pc_engine.SpareDeviceEngine):
         gate = self._capture_gate(pre_wake)
         # The first frame the detector called speech: where a capped
         # capture's command began (the log, and `utterance_end`).
-        first_voiced: int | None = 0 if prefix_frames else None
+        first_voiced: int | None = 0 if prefix_frames and not talk else None
+
+        for f in prefix_frames:
+            self._emit_audio(f)
+            sent += 1
+            d = _frame_dbfs(f)
+            capture_dbfs.append(d)
+            if not talk:
+                continue
+            # A talk-through prefix is judged like any loop frame.
+            loud = d >= (gate.threshold() if gate is not None else self.cfg.noise_gate_dbfs)
+            if loud:
+                gate_pass_count += 1
+            if loud and vad.is_speech(f, SAMPLE_RATE):
+                if gate is not None:
+                    gate.observe(d, True)
+                voiced_count += 1
+                last_voiced = sent - 1
+                if first_voiced is None:
+                    first_voiced = last_voiced
 
         # Tracks why the capture loop ended; surfaced in the stats log.
         # Default carries through if we exit via the `while` condition

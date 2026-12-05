@@ -77,6 +77,48 @@ def test_a_barge_prefix_is_speech_already(loop):
     assert end["exit_reason"] != "no_speech_after_wake"
 
 
+_LOUD = (5000).to_bytes(2, "little") * client.FRAME_SAMPLES   # over the gate, voiced
+
+
+def test_a_talk_through_prefix_is_not_proof_of_speech(loop, caplog):
+    """A false wake whose talk-through window caught a cough or a TV word
+    (`_acknowledge_wake` kept it as the capture's start): nothing voiced
+    follows, so it still ends as a false wake at the limit - the prefix
+    is sent, and counted honestly, but does not switch SAT-23 off."""
+    sat = turn_sat(loop)
+    sat.cfg.max_record_seconds = 30
+    sat._begin_utterance("wake_word")
+    sat._wake_prefix = [_LOUD] * 12
+    sat._ack_report = {"ack_skipped_talking": True}
+    limit_frames = int(0.6 * 1000 / client.FRAME_MS)
+    for _ in range(limit_frames + 50):
+        sat.raw_q.put(SILENCE)
+    caplog.set_level(logging.INFO)
+    assert sat._stream_capture([], wake_no_speech_sec=0.6) is True
+    end = [f for f in _frames(sat) if f["type"] == "utterance_end"][-1]
+    assert end["exit_reason"] == "no_speech_after_wake"
+    assert end["frames"] == limit_frames
+    assert end["ack_skipped_talking"] is True
+    # Honest stats: the prefix's voiced frames are counted where they are.
+    assert end["voiced_frames"] == 12
+    assert (end["first_voiced_frame"], end["last_voiced_frame"]) == (0, 11)
+
+
+def test_a_talk_through_prefix_then_speech_is_an_ordinary_capture(loop):
+    sat = turn_sat(loop)
+    sat._begin_utterance("wake_word")
+    sat._wake_prefix = [SILENCE] * 6 + [_LOUD] * 6
+    for _ in range(5):
+        sat.raw_q.put(_LOUD)
+    for _ in range(int(sat.cfg.silence_timeout * 1000 / client.FRAME_MS) + 5):
+        sat.raw_q.put(SILENCE)
+    assert sat._stream_capture([], wake_no_speech_sec=0.4) is True
+    end = [f for f in _frames(sat) if f["type"] == "utterance_end"][-1]
+    assert end["exit_reason"] == "vad_silence_after_speech"
+    assert end["voiced_frames"] == 11
+    assert (end["first_voiced_frame"], end["last_voiced_frame"]) == (6, 16)
+
+
 def _cfg(**listen):
     doc = {"satellite": {"room_id": "den", "domovoi_url": "ws://x:6370"}}
     if listen:
