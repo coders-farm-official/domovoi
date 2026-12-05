@@ -281,6 +281,7 @@ PHRASES: dict[str, tuple] = {
     # Groups (1.3.0, music_rooms.py): rooms sharing one queue.
     "play some music everywhere": ("music", "fast", {}),
     "play this in the office too": ("music", "fast", {}),
+    "play this in the garage": ("music", "fast", {}),
     "play jazz upstairs": ("music", "fast", {}),
     "join the kitchen": ("music", "fast", {}),
     "leave the group": ("music", "fast", {}),

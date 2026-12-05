@@ -298,6 +298,7 @@ it.
 - "what's playing in the office"
 - "play some music everywhere" · "play this in the office too" (the rooms
   play the same music together)
+- "play this in the garage" (what's playing here plays there as well)
 - "play jazz upstairs" (a group of rooms you named in Settings →
   Household → Rooms)
 - "join the kitchen" · "leave the group" · "which rooms are playing this"

@@ -1369,6 +1369,12 @@
        "note": "the rooms play the same music together"
       },
       {
+       "text": "play this in the garage",
+       "handler": "music",
+       "path": "fast",
+       "note": "what's playing here plays there as well"
+      },
+      {
        "text": "play jazz upstairs",
        "handler": "music",
        "path": "fast",
