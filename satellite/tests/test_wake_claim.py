@@ -281,6 +281,10 @@ def test_a_quiet_listener_streams_at_most_stream_ms_then_quiet_end(monkeypatch):
     # 300 ms = 10 frames of the command, then back to listening: the next
     # wake word (after the cooldown) is a claim of its own, answered owner.
     upcoming = W + [USER] * 15 + [*W2, USER]
+    # W2's wake frames run on past the chunk that fires, which the
+    # talk-through check (test_wake_talk_through.py) would rightly call
+    # still talking, with no chime. Not what is tested here: off.
+    monkeypatch.setattr(client, "_TALK_MIN_VOICED", 10**6)
     sat, loop = _claiming(monkeypatch, upcoming, [_quiet(300), OWNER], music=True)
     out = _wake_and_start(sat, loop)
     first, second = _texts(out, "wake_claim")

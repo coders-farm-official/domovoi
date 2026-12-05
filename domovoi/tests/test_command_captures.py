@@ -150,6 +150,11 @@ def test_the_utterance_end_fields_are_cleaned() -> None:
     # An old satellite: none of the fields.
     old = cc.capture_meta({"greeting_played": False}, in_call=False)
     assert old["end_reason"] is None and old["capture"] is None
+    # The wake acknowledgement's count is kept; the talk-through flag (a
+    # bool, not a count) is not.
+    ack = cc.capture_meta({"frames": 50, "ack_voiced_frames": 12,
+                           "ack_skipped_talking": True}, in_call=False)
+    assert ack["capture"] == {"frames": 50, "ack_voiced_frames": 12}
 
 
 def test_the_sidecar_carries_the_turn_and_nobody_s_identity() -> None:
