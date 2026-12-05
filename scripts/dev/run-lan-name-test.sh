@@ -51,7 +51,12 @@ TAG=$(tr -d '\r' <"$DOCKERFILE" | sha256sum | cut -c1-12)
 IMAGE=domovoi-lan-name-harness:$TAG
 if [ "$REBUILD" = 1 ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "building $IMAGE ..." >&2
-  tr -d '\r' <"$DOCKERFILE" | docker build -q -t "$IMAGE" - >/dev/null || { echo "image build failed" >&2; exit 2; }
+  # The build's log is printed when it fails (a failed apt step shows why).
+  BUILD_LOG=$(mktemp)
+  if ! tr -d '\r' <"$DOCKERFILE" | docker build --progress=plain -t "$IMAGE" - >"$BUILD_LOG" 2>&1; then
+    cat "$BUILD_LOG" >&2; rm -f "$BUILD_LOG"; echo "image build failed" >&2; exit 2
+  fi
+  rm -f "$BUILD_LOG"
 fi
 
 WORK=$(mktemp -d)

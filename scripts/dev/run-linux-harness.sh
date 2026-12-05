@@ -113,8 +113,16 @@ image_for() {
     echo "run-linux-harness: building $image (once per Dockerfile change)..." >&2
     # The Dockerfile goes in on stdin: no build context, nothing of the tree
     # is sent to the builder.
-    tr -d '\r' <"$dockerfile" | docker build -q -t "$image" - >/dev/null \
-      || die "building $image failed (rerun with --rebuild after fixing; docker build output above)"
+    # The build's own log is kept and printed when it fails, so a failed
+    # step (apt at a flaky snapshot) shows its errors, not just "failed".
+    local log
+    log=$(mktemp)
+    if ! tr -d '\r' <"$dockerfile" | docker build --progress=plain -t "$image" - >"$log" 2>&1; then
+      cat "$log" >&2
+      rm -f "$log"
+      die "building $image failed (rerun with --rebuild after fixing; docker build output above)"
+    fi
+    rm -f "$log"
   fi
   echo "$image"
 }
