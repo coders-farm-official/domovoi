@@ -735,7 +735,7 @@ def _routes_from_import(repo: Path) -> dict | None:
 
 # Static fallback: the route decorators, read without importing.
 _ROUTE_FILES = {"web": ("web/backend/*.py", "web/backend/api/*.py", "web/backend/collab/*.py"),
-                "core": ("domovoi/*.py", "domovoi/*/*routes*.py", "domovoi/*/api*.py")}
+                "core": ("domovoi/**/*.py",)}
 _VERBS = {"get", "post", "put", "patch", "delete", "websocket", "api_route"}
 
 
