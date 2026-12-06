@@ -3,8 +3,8 @@
 Owner design:
 
 * the desktop sidebar is Home (the brand row) · Chat · **Media ▸** (Music,
-  Podcasts, Audiobooks, Videos, Photos, Faces while faces are on (never on
-  a shared screen), and plugin pages that ask for it, such as
+  Podcasts, Audiobooks, Videos, Photos (Faces is its People tab since
+  2026-12-06, on no launcher), and plugin pages that ask for it, such as
   the radio plugin's Stations) · **Tools ▸** (News, Calendar, Lists, Files) ·
   Plugins; a plugin page with no group is a top-level row, as before
   (Lists joined Tools on 2026-11-11);
@@ -141,6 +141,11 @@ SCENARIOS = {
     "r_shared": _resolve([_STATIONS], None, shared=True),
     "r_faces_on": _resolve([], None, faces=True),
     "r_shared_faces_on": _resolve([_STATIONS], None, shared=True, faces=True),
+    # a household layout saved while Faces was a page still names it
+    "r_layout_names_faces": _resolve([], {
+        "groups": [{"id": "media", "label": "Media", "items": ["photos", "faces", "music"]},
+                   {"id": "tools", "label": "Tools", "items": []}],
+        "top": ["faces"]}, faces=True),
     "r_shared_one_tool": _resolve([_STATIONS], {
         "groups": [{"id": "media", "label": "Media", "items": []},
                    {"id": "tools", "label": "Tools", "items": []}],
@@ -181,6 +186,20 @@ SCENARIOS = {
             " return h.findAll((e) => cls(e) === 'home-grid-block').map((b) => ({"
             " head: (h.findAll((x) => h.ancestors(x).includes(b) && cls(x) === 'home-grid-head')[0] || {}).text || null,"
             " tiles: h.findAll((x) => h.ancestors(x).includes(b) && cls(x) === 'home-tile').map((t) => t.props.href) }));"
+        ),
+    },
+    # the same grid with "Recognize faces" on (the store has said yes)
+    "grid_faces_on": {
+        "files": [COMPONENTS, HOME], "component": "HomeEverything",
+        "props": {"counts": {}, "badges": {}},
+        "api": {"GET /api/faces/status": {"enabled": True}},
+        "setup": _setup() + " window.DomovoiPluginManifest = " + json.dumps({"plugins": [_STATIONS]}) + ";",
+        "script": (
+            "await h.global('window').FacesPageStore.ask(); await h.settle();"
+            " const on = h.global('window').facesPageOn();"
+            " h.render(); await h.settle(); h.rerender(); const cls = (e) => String((e.props && e.props.className) || '');"
+            " return { on, hrefs: h.findAll((x) => cls(x) === 'home-tile').map((t) => t.props.href),"
+            " text: h.text().join(' ') };"
         ),
     },
     # ── Settings ────────────────────────────────────────────────────────
@@ -268,7 +287,8 @@ def test_one_table_names_the_groups_and_the_manifest_allows_the_same_ids() -> No
     block = block[:block.index("];")]
     assert re.findall(r"id: '(\w+)'", block) == list(NAV_GROUPS) == ["media", "tools"]
     assert re.findall(r"label: '([^']+)'", block) == ["Media", "Tools"]
-    assert "routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos', 'faces']" in block
+    assert "routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos']" in block
+    assert "'faces'" not in block
     assert "routes: ['news', 'calendar', 'lists', 'files']" in block
     # Media starts open, so Music is one click from a cold load.
     assert re.search(r"id: 'media'[^}]*open: true", block)
@@ -278,8 +298,8 @@ def test_one_table_names_the_groups_and_the_manifest_allows_the_same_ids() -> No
 
 # ─── the resolver ────────────────────────────────────────────────────────
 
-# Photos (1.5.0) is in Media; Faces only while faces are on, which they
-# aren't unless a scenario says so.
+# Photos (1.5.0) is in Media; Faces is on no launcher (Photos ▸ People
+# since 2026-12-06), faces on or off.
 MEDIA = {"group": "media", "label": "Media", "open": True,
          "items": ["music", "podcasts", "audiobooks", "videos", "photos"]}
 TOOLS = {"group": "tools", "label": "Tools", "open": False, "items": ["news", "calendar", "lists", "files"]}
@@ -298,15 +318,20 @@ def test_an_unknown_group_is_top_level(driven) -> None:
     assert driven["r_lone_plugin_group"] == ["chat", MEDIA, TOOLS, "games", "plugins"]
 
 
-def test_faces_joins_media_while_faces_are_on(driven) -> None:
-    media = {**MEDIA, "items": MEDIA["items"] + ["faces"]}
-    assert driven["r_faces_on"] == ["chat", media, TOOLS, "plugins"]
+def test_faces_is_gone_from_media_even_with_faces_on(driven) -> None:
+    assert driven["r_faces_on"] == ["chat", MEDIA, TOOLS, "plugins"]
 
 
 def test_a_shared_screen_never_lists_faces(driven) -> None:
     # Photos stays (search there drops people and places); Faces doesn't.
     media = {**MEDIA, "items": MEDIA["items"] + ["stations"]}
     assert driven["r_shared_faces_on"][0] == media
+
+
+def test_a_saved_layout_that_names_faces_drops_it(driven) -> None:
+    tree = driven["r_layout_names_faces"]
+    assert "faces" not in json.dumps(tree)
+    assert tree[1]["group"] == "media" and tree[1]["items"][:2] == ["photos", "music"]
 
 
 def test_a_shared_screen_keeps_calendar_and_lists_in_tools(driven) -> None:
@@ -479,6 +504,15 @@ def test_the_desktop_page_list_scrolls_when_it_is_taller_than_the_window() -> No
 
 
 # ─── Home's grid ─────────────────────────────────────────────────────────
+
+
+def test_faces_is_not_on_homes_grid_even_with_faces_on(driven) -> None:
+    """Faces is Photos ▸ People since 2026-12-06: no tile, whatever the
+    switch says; Photos is the way in."""
+    o = driven["grid_faces_on"]
+    assert o["on"] is True
+    assert "#faces" not in o["hrefs"] and "#photos" in o["hrefs"]
+    assert "Faces" not in o["text"]
 
 
 def test_the_grid_has_the_same_groups(driven) -> None:

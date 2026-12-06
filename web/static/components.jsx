@@ -501,13 +501,23 @@ const currentRoute = () => {
  * Household → People since 2026-11-09 (#people/… keeps what follows). */
 const SETTINGS_TAB_ROUTES = { satellites: ['rooms'], containers: ['health', 'containers'], people: ['people'] };
 
+/* Pages that became a part of another page (not Settings), by their old
+ * route → where they are now. Faces is Photos ▸ People since 2026-12-06:
+ * #faces is #photos/people, and #faces/person/7 is #photos/people/person/7. */
+const PAGE_ROUTE_MOVES = { faces: ['photos', 'people'] };
+
 /* The route an address means, tidied: no '#', no empty segments, lower
  * case; an old route of a Settings tab (#satellites, and anything after
- * it) is that tab's address, #settings/<tab>. Pure: nothing is written. */
+ * it) is that tab's address, #settings/<tab>, and an old page's route
+ * (#faces) is where it lives now (PAGE_ROUTE_MOVES). Pure: nothing is
+ * written. */
 const resolveRoute = (route) => {
   const parts = routeParts(route);
-  const tab = parts.length ? SETTINGS_TAB_ROUTES[parts[0]] : null;
-  return (tab ? ['settings', ...tab, ...parts.slice(1)] : parts).join('/');
+  const own = (table) => (parts.length && Object.prototype.hasOwnProperty.call(table, parts[0]) ? table[parts[0]] : null);
+  const tab = own(SETTINGS_TAB_ROUTES);
+  if (tab) return ['settings', ...tab, ...parts.slice(1)].join('/');
+  const moved = own(PAGE_ROUTE_MOVES);
+  return (moved ? [...moved, ...parts.slice(1)] : parts).join('/');
 };
 
 /* The route the shell shows for `route` (resolveRoute). When that is not
@@ -2128,11 +2138,11 @@ const CORE_NAV_ITEMS = [
   { route: 'videos',     icon: 'film',        label: 'Videos',     order: 15 },
   // order 16 is deliberately free — the Image Generation plugin's Images
   // page slots there (nav_order 16 in its manifest) when installed.
-  // Photos and Faces (1.5.0, photos.jsx): what is in the photos and videos,
-  // and the people in them. Faces is on a launcher only while faces are on
-  // (navItemsFor); 18 belongs to News, in Tools.
+  // Photos (1.5.0, photos.jsx): the photos, by what is in them, and the
+  // people in them (its People tab while faces are on; no page of its own
+  // since 2026-12-06: #faces lands there, PAGE_ROUTE_MOVES). 18 belongs to
+  // News, in Tools.
   { route: 'photos',     icon: 'images',      label: 'Photos',     order: 17 },
-  { route: 'faces',      icon: 'scan-face',   label: 'Faces',      order: 19 },
   { route: 'news',       icon: 'newspaper',   label: 'News',       order: 18 },
   // A Settings section since 2026-11-09, on no launcher but the phone bar,
   // and there only when someone here picked it (Settings → App layout):
@@ -2155,7 +2165,7 @@ const CORE_NAV_ITEMS = [
  * groups and a household's own layout into what every launcher draws. */
 const NAV_GROUPS = [
   { id: 'media', label: 'Media', icon: 'circle-play', open: true,
-    routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos', 'faces'] },
+    routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos'] },
   { id: 'tools', label: 'Tools', icon: 'wrench', open: false,
     routes: ['news', 'calendar', 'lists', 'files'] },
 ];
@@ -2582,16 +2592,16 @@ const useAiFeatures = () => {
   return on;
 };
 
-/* The Faces page (1.5.0, photos.jsx; design MEDIA-UNDERSTANDING §6/§8) is
- * on a launcher only while "Recognize faces" is on, and never for a guest
- * or on a shared screen: no misleading controls, and the household's faces
- * are nobody else's. GET /api/faces/status decides. It is the household
+/* Photos ▸ People (1.5.0, photos.jsx; design MEDIA-UNDERSTANDING §6/§8;
+ * a tab of Photos since 2026-12-06, the Faces page before) is there only
+ * while "Recognize faces" is on, and never for a guest or on a shared
+ * screen: no misleading controls, and the household's faces are nobody
+ * else's. GET /api/faces/status decides. It is the household
  * tier and refuses a shared screen (403) and a guest (401), so a refusal
  * means "not here"; a guest isn't asked at all. Unknown (not answered yet)
  * is hidden. Asked again when a credential changes, the tab comes back
  * into view, or `media_understanding.changed` arrives (the switch), at
  * most once every few seconds (progress fires that event often). */
-const FACES_ROUTE = 'faces';
 const FACES_ASK_GAP_MS = 5000;
 const FacesPageStore = (() => {
   let on = null;
@@ -2656,13 +2666,11 @@ const useFacesPage = () => {
 
 // buildNavItems as a launcher shows it: on a shared screen, without the
 // SHARED_SCREEN_HIDDEN pages; with the household's AI features off,
-// without AI_ONLY_ROUTES (`ai`: the caller's useAiFeatures(), so it re-renders);
-// Faces only while faces are on here (`faces`: FacesPageStore, which the
-// caller's useFacesPage() keeps current), and never on a shared screen.
-const navItemsFor = (manifest, { shared = false, ai = aiFeaturesOn(), faces = facesPageOn() } = {}) =>
+// without AI_ONLY_ROUTES (`ai`: the caller's useAiFeatures(), so it re-renders).
+// Faces is on no launcher: it is Photos ▸ People (photos.jsx) since 2026-12-06.
+const navItemsFor = (manifest, { shared = false, ai = aiFeaturesOn() } = {}) =>
   buildNavItems(manifest).filter((it) => !(shared && SHARED_SCREEN_HIDDEN.has(it.route))
-    && !(!ai && AI_ONLY_ROUTES.has(it.route))
-    && !(it.route === FACES_ROUTE && (shared || !faces)));
+    && !(!ai && AI_ONLY_ROUTES.has(it.route)));
 
 /* ---- the phone bar ----------------------------------------------------
  * The tabs along the bottom of a phone-width screen (760px and below).
@@ -3002,7 +3010,6 @@ const Sidebar = ({ route, setRoute, counts, manifest, badges: given }) => {
   const badges = given || own;
   const shared = useSharedScreen();
   const ai = useAiFeatures();
-  useFacesPage();   // re-renders when Faces comes and goes (navItemsFor reads it)
   const items = navItemsFor(manifest, { shared, ai });
   const strip = phoneBarRoutes(items, usePhoneBar());
   const primaryRoutes = new Set(strip);
@@ -5774,7 +5781,7 @@ Object.assign(window, {
   PluginPageFrame, pluginAccentStyle, ToastNotice,
   SHARED_SCREEN_HIDDEN, useSharedScreen,
   PHONE_BAR_DEFAULT, PHONE_BAR_MAX, PHONE_BAR_MIN, PhoneBarStore, usePhoneBar, phoneBarRoutes, phoneBarEdit,
-  SETTINGS_TAB_ROUTES, settingsTabRoute, resolveRoute, routeParts, routePage, currentRoute,
+  SETTINGS_TAB_ROUTES, PAGE_ROUTE_MOVES, settingsTabRoute, resolveRoute, routeParts, routePage, currentRoute,
   readRouteTab, useRouteTab, tabSlug, settingsTabHref, openSettingsTab, SETUP_ROUTE, ACOUSTID_KEY_ROUTE,
   SetupCodeWhere, useHostKind,
   relTime, fmtDur, webHref, LoginModal, PairModal, AuthModalHost,
