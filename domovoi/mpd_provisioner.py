@@ -809,11 +809,13 @@ async def _ensure_container(
     async def remake_ok(what: str) -> bool:
         # A remake removes and then MAKES: never begun while this house may
         # make nothing (the running player is left as it is, still playing).
+        if not await ours(what):
+            return False
         why_not = docker_names.create_refusal()
         if why_not is not None:
             note_left_alone(name, what, why_not)
             return False
-        return await ours(what)
+        return True
 
     if state is not None:
         host_ip = await _control_port_host_ip(name)
@@ -1212,13 +1214,13 @@ async def recreate_rooms(why: str) -> list[dict]:
                 # "missing" needs no removal; anything Docker can't say
                 # does nothing (the error names the room).
                 if await _presence(container):
+                    if not await _ours_to_touch(container, "making it again for the moved media folders"):
+                        raise RuntimeError(
+                            f"{container} is not provably this house's own player: left as it is")
                     if docker_names.create_refusal() is not None:
                         note_left_alone(container, "making it again for the moved media folders",
                                         docker_names.create_refusal() or "")
                         raise RuntimeError(f"{container} not made again: this house may make nothing yet")
-                    if not await _ours_to_touch(container, "making it again for the moved media folders"):
-                        raise RuntimeError(
-                            f"{container} is not provably this house's own player: left as it is")
                     rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                     if rc != 0 and "No such container" not in err:
                         raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
@@ -1405,13 +1407,13 @@ async def rebuild_image() -> dict:
                 try:
                     running = await _container_image(container)
                     if running is not None and running != image_id:
+                        if not await _ours_to_touch(container, "moving it to the rebuilt image"):
+                            raise RuntimeError(
+                                f"{container} is not provably this house's own player: left as it is")
                         if docker_names.create_refusal() is not None:
                             note_left_alone(container, "moving it to the rebuilt image",
                                             docker_names.create_refusal() or "")
                             raise RuntimeError(f"{container} not made again: this house may make nothing yet")
-                        if not await _ours_to_touch(container, "moving it to the rebuilt image"):
-                            raise RuntimeError(
-                                f"{container} is not provably this house's own player: left as it is")
                         rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                         if rc != 0:
                             raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
