@@ -681,13 +681,24 @@ async def test_a_cancelled_uninstall_cancels_the_hook(runtime) -> None:
     assert "hook cancelled" in runtime["log"]()
 
 
-async def test_an_uninstall_waiting_for_a_restart_is_refused(runtime) -> None:
+@pytest.mark.parametrize(
+    ("reason", "says"),
+    [("upgrade", "it was upgraded and its new code loads at the restart"),
+     (None, "it was upgraded and its new code loads at the restart"),   # a marker from before ``reason``
+     ("reinstall", "it was installed again and that copy loads at the restart")],
+)
+async def test_an_uninstall_waiting_for_a_restart_is_refused(runtime, reason, says) -> None:
     """An upgrade from a no-hook to a hook version, not yet restarted: the
-    cached code is the old one, so the hook can't honestly run."""
+    cached code is the old one, so the hook can't honestly run. Same after
+    an uninstall (keep) and an install again (cycle 160 LC-04: kiwix 1.4.5
+    reinstalled, then purged): the copy on disk has never run, so it waits
+    for the restart too, and the refusal names the step actually taken."""
     slug = _slug("pending")
     plugin_dir = _make_plugin(runtime["installed"], slug)
     runtime["row"] = _row_for(plugin_dir, enabled=True)
     LOADER.pending_restart[slug] = {"slug": slug, "from_version": "0.9.0", "to_version": "1.0.0"}
+    if reason:
+        LOADER.pending_restart[slug]["reason"] = reason
     try:
         with pytest.raises(installer.InstallError) as err:
             await installer.uninstall_plugin(slug, data="purge")
@@ -696,9 +707,20 @@ async def test_an_uninstall_waiting_for_a_restart_is_refused(runtime) -> None:
 
     assert err.value.code == "restart_required"
     assert err.value.status == 409
-    assert str(err.value).startswith("Restart Domovoi first to run Hook Test's cleanup")
+    assert str(err.value) == f"Restart Domovoi first to run Hook Test's cleanup: {says}"
     assert runtime["log"]() == []                 # nothing ran, nothing dropped
     assert plugin_dir.exists() and runtime["deleted"] == []
+
+
+def test_stage_restart_names_the_latest_step() -> None:
+    from domovoi.plugins_runtime.loader import PluginLoader
+
+    loader = PluginLoader()
+    loader.stage_restart("x", from_version="1.0.0", to_version="1.0.0", reason="reinstall")
+    assert loader.pending_restart["x"]["reason"] == "reinstall"
+    loader.stage_restart("x", from_version="1.0.0", to_version="1.1.0")
+    marker = loader.pending_restart["x"]
+    assert (marker["from_version"], marker["to_version"], marker["reason"]) == ("1.0.0", "1.1.0", "upgrade")
 
 
 # ─── a plugin whose code failed to load: its cleanup is skipped ──────────

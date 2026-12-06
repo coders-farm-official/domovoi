@@ -293,6 +293,7 @@ async def test_a_second_upgrade_before_the_restart_keeps_the_first_from_version(
     marker = LOADER.pending_restart[SLUG]
     # The code this process imported is still 1.0.0.
     assert (marker["from_version"], marker["to_version"]) == ("1.0.0", "1.2.0")
+    assert marker["reason"] == "upgrade"
 
     # Uninstalling leaves nothing to finish.
     await uninstall_plugin(SLUG, data="keep")
@@ -394,6 +395,7 @@ async def test_a_reinstall_in_the_same_process_waits_for_the_restart() -> None:
     assert sys.modules[f"{PKG}.core"] is old_core
     marker = LOADER.pending_restart[SLUG]
     assert (marker["from_version"], marker["to_version"]) == ("1.0.0", "1.0.1")
+    assert marker["reason"] == "reinstall"           # what an uninstall refusal names
     row = await reg.get_plugin(SLUG)
     assert row is not None and (row.version, row.enabled, row.status) == ("1.0.1", True, "ok")
 

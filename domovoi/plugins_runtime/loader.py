@@ -750,8 +750,9 @@ class PluginLoader:
           the first time a plugin's code runs.
 
         The installer refuses an uninstall while the plugin waits for a
-        restart after an upgrade (:attr:`pending_restart`), so the code
-        here is never older than the manifest that asks for the hook."""
+        restart after an upgrade or a reinstall (:attr:`pending_restart`),
+        so the code here is never older than the manifest that asks for
+        the hook."""
         lp = self.loaded.get(slug)
         if lp is not None:
             if lp.context.uninstall_callbacks:
@@ -887,15 +888,21 @@ class PluginLoader:
 
     # ── upgrades staged for the next restart ─────────────────────────────────
 
-    def stage_restart(self, slug: str, *, from_version: str, to_version: str) -> None:
+    def stage_restart(
+        self, slug: str, *, from_version: str, to_version: str, reason: str = "upgrade",
+    ) -> None:
         """Record that ``slug``'s installed version waits for a restart.
         A second upgrade before that restart keeps the first
-        ``from_version``: the code this process imported is still that one."""
+        ``from_version``: the code this process imported is still that one.
+        ``reason`` is what put it there, the latest step: ``upgrade`` or
+        ``reinstall`` (installed again after an uninstall, same version or
+        not), so a refusal can name the step the admin actually took."""
         earlier = self.pending_restart.get(slug)
         self.pending_restart[slug] = {
             "slug": slug,
             "from_version": earlier["from_version"] if earlier else from_version,
             "to_version": to_version,
+            "reason": reason,
             "since": earlier["since"] if earlier else _utc_now_iso(),
             # Which process holds the old code (the web adds its own).
             "where": ["core"],
