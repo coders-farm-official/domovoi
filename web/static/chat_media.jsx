@@ -112,7 +112,10 @@ const ChatMedia = (() => {
         </div>
         {media.more || (media.count || 0) > items.length ? (
           <div className="chat-media-more">
-            {media.more ? `more than ${media.count}` : `${media.count}`} found · the rest are on the Photos page
+            {media.more ? `more than ${media.count}` : `${media.count}`} found · the rest are on {
+              // Photos only shows photos (owner, 2026-12-06): videos are on Videos.
+              items.every((it) => it.kind === 'video') ? 'the Videos page'
+                : (items.some((it) => it.kind === 'video') ? 'the Photos and Videos pages' : 'the Photos page')}
           </div>
         ) : null}
         {playing && Overlay && (

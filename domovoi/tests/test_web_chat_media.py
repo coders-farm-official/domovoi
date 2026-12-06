@@ -132,8 +132,9 @@ def test_a_photo_opens_the_picture_and_a_video_plays_at_its_moment(cards):
     assert ov["video"]["library_id"] == "core:pictures" and ov["video"]["rel"] == "party.mp4"
 
 
-def test_the_rest_point_to_the_photos_page(cards):
-    assert cards["more"] == "14 found · the rest are on the Photos page"
+def test_the_rest_point_to_the_pages_that_hold_them(cards):
+    # The cards are a photo and a video; Photos holds photos only (owner, 2026-12-06).
+    assert cards["more"] == "14 found · the rest are on the Photos and Videos pages"
 
 
 # ─── inside the chat page, at a phone's width ────────────────────────────

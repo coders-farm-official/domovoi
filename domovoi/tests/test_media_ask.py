@@ -129,7 +129,9 @@ def test_the_spoken_answers() -> None:
     one = ask.Answer("found", _q("video", "sang happy birthday"), cards=[_card("video", 83.0)], count=1)
     req = ask.read_request("find the video where we sang happy birthday")
     assert ask.answer_text(one, req) == ("I found 1 video that might be the one where we sang happy birthday. "
-                                         "The best match is about 1:23 in. It's on the Photos page.")
+                                         "The best match is about 1:23 in. It's on the Videos page.")
+    mixed = ask.Answer("found", _q(None, "beach"), cards=[_card(), _card("video")], count=2)
+    assert ask.answer_text(mixed).endswith("They're on the Photos and Videos pages.")
     lots = ask.Answer("found", _q("image", "dog"), cards=[_card()] * 12, count=100, more=True)
     assert ask.answer_text(lots).startswith("I found more than 100 photos matching “dog”.")
     none = ask.Answer("none", _q("image", "beach", "2019"))
