@@ -4,7 +4,7 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-## 1.6.0 (unreleased) — Photos shows photos only; Faces is Photos ▸ People
+## Unreleased — Photos shows photos only; Faces is Photos ▸ People
 
 * **Photos lists photos only.** Its grid, search, counts and progress line
   leave videos out (the page asks `GET /api/media/search` with
