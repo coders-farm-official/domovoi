@@ -616,10 +616,17 @@ _ANSWER_TRIGGER = "followup"
 def _play_room(ctx: Context) -> dict[str, str]:
     """``{"play_room": <room>}`` for a question asked about a play in
     ANOTHER room ("play glass harber in the garage"): the answer plays
-    there, not where it is said (music_rooms.py). Empty otherwise."""
+    there, not where it is said (music_rooms.py). ``{"share_place": …}``
+    for one asked about a play for several rooms ("shuffle glass harber
+    everywhere"): the answer plays for that place again (INT-68). Empty
+    otherwise."""
+    out: dict[str, str] = {}
     if getattr(ctx, "asked_from_room", None) and ctx.room_id:
-        return {"play_room": ctx.room_id}
-    return {}
+        out["play_room"] = ctx.room_id
+    shared = getattr(ctx, "shared_place", None)
+    if isinstance(shared, str) and shared:
+        out["share_place"] = shared
+    return out
 
 
 

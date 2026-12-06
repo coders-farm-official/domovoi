@@ -838,6 +838,9 @@ class MusicRoomsMixin(RoomCommandsMixin):
         phrase = self._place_phrase(place)
         if run_play is None and ask.obj in THIS_WORDS:
             return await self._share_here(place or Place("everywhere", "everywhere"), rooms, ctx)
+        # A "did you mean …?" asked by the play below remembers the place,
+        # so its "yes" plays for every room again (INT-68, cycle 2).
+        ctx = ctx.model_copy(update={"shared_place": self._share_words(place)})
         # Rooms that can be in a shared queue: connected, with a music player
         # of their own (one adopted but never connected has none).
         online = [r for r in rooms if r.online and r.has_player]
@@ -890,6 +893,13 @@ class MusicRoomsMixin(RoomCommandsMixin):
             response.text = response.text.replace(f"in {host_room.spoken}", phrase)
         response.data = {**(response.data or {}), "group_rooms": [host_room.room_id, *others]}
         return response
+
+    @staticmethod
+    def _share_words(place: Place | None) -> str:
+        """``place`` as words read_place() reads back on a later turn."""
+        if place is None or place.kind == "everywhere":
+            return "everywhere"
+        return f"in {place.said}"
 
     async def _share_here(self, place: Place, rooms: list[Room], ctx: Context) -> Response:
         """Other rooms hear what plays here ("play this everywhere", "share
@@ -1062,6 +1072,14 @@ class MusicRoomsMixin(RoomCommandsMixin):
     async def handle_confirmation(self, kind, data, affirmative, ctx, session):
         if kind == ROOM_OR_TITLE_KIND:
             return await self._answer_room_or_title(data, affirmative, ctx, session)
+        if affirmative:
+            parent = super()
+            shared = await self._shared_answer(
+                data, ctx, session,
+                lambda target: parent.handle_confirmation(kind, data, affirmative, target, session),
+            )
+            if shared is not None:
+                return shared
         retarget = await self._retarget(data, ctx, session)
         if retarget is None:
             return await super().handle_confirmation(kind, data, affirmative, ctx, session)  # type: ignore[misc]
@@ -1072,6 +1090,13 @@ class MusicRoomsMixin(RoomCommandsMixin):
         return self._finish_in_room(response, room, ctx)
 
     async def handle_choice_reply(self, kind, data, transcript, ctx, session):
+        parent = super()
+        shared = await self._shared_answer(
+            data, ctx, session,
+            lambda target: parent.handle_choice_reply(kind, data, transcript, target, session),
+        )
+        if shared is not None:
+            return shared
         retarget = await self._retarget(data, ctx, session)
         if retarget is None:
             return await super().handle_choice_reply(kind, data, transcript, ctx, session)  # type: ignore[misc]
@@ -1080,6 +1105,30 @@ class MusicRoomsMixin(RoomCommandsMixin):
         room, target = retarget
         response = await super().handle_choice_reply(kind, data, transcript, target, session)  # type: ignore[misc]
         return self._finish_in_room(response, room, ctx)
+
+    async def _shared_answer(self, data: Any, ctx: Context, session: AsyncSession, answer: Any):
+        """For a "did you mean …?" asked about a play for several rooms
+        ("shuffle test tomes everywhere", "... upstairs"): the answer, played
+        for that place again — here (or in one of its rooms) with every
+        other connected one hearing it — where it used to play in the
+        speaking room alone (INT-68, cycle 2). A reply that plays nothing
+        (a "no", the question asked again) comes back as it is. None: an
+        ordinary question, answered as before."""
+        said_place = data.get("share_place") if isinstance(data, dict) else None
+        if not isinstance(said_place, str) or not said_place:
+            return None
+        rooms = await rooms_mod.household_rooms(session, ctx.app)
+        place = rooms_mod.read_place(said_place, rooms)
+        if place is None or place.kind not in ("everywhere", "group"):
+            return None
+        ask = _Ask(family="play", head="play", obj="", whole="", verb="", place=place)
+
+        async def _run(target: Context) -> Response | None:
+            return await answer(target)
+
+        if place.kind == "group":
+            return await self._in_group(ask, "play", place, ctx, session, run_play=_run)
+        return await self._everywhere(ask, "play", rooms, ctx, session, run_play=_run)
 
     async def _retarget(self, data: Any, ctx: Context, session: AsyncSession):
         """For a "did you mean …?" asked about another room's play: (that
