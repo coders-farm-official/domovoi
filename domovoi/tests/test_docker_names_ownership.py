@@ -20,6 +20,7 @@ Docker and the database are fakes throughout."""
 from __future__ import annotations
 
 import json
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -403,6 +404,15 @@ class _Result:
         return self.rows[0] if self.rows else None
 
 
+_DELETES: list[str] = []
+
+
+def _note_deletes(monkeypatch, into: list[str]) -> None:
+    """mpd_rooms rows the stand-in database deleted go into ``into``."""
+    global _DELETES
+    monkeypatch.setattr(sys.modules[__name__], "_DELETES", into)
+
+
 def _db(monkeypatch, room: tuple) -> None:
     from domovoi.db import session as db_session
 
@@ -412,6 +422,7 @@ def _db(monkeypatch, room: tuple) -> None:
             if sql.startswith("SELECT container_name"):
                 return _Result([(room[3],)])
             if sql.startswith("DELETE"):
+                _DELETES.append(str((params or {}).get("r")))
                 return _Result([(1,)])
             return _Result([room])
 
@@ -469,19 +480,50 @@ async def test_the_image_rebuild_moves_no_foreign_player(monkeypatch, tmp_path) 
     assert any("rebuilt image" in t for t in mp.ownership_problems())
 
 
-async def test_retiring_a_room_removes_no_foreign_player(monkeypatch, tmp_path) -> None:
+async def test_retiring_a_room_with_a_foreign_player_is_refused_before_anything_changes(
+        monkeypatch, tmp_path) -> None:
     a = await _ambiguous(tmp_path)
+    deleted: list[str] = []
     _db(monkeypatch, ("kitchen", 6650, 8050, NAME))
+    _note_deletes(monkeypatch, deleted)
     docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a))})
-    from domovoi.clients import mpd as mpd_module
+    with pytest.raises(mp.RetireRefused) as got:
+        await mp.remove_room("kitchen")
+    assert got.value.kind == "not_ours" and str(got.value) == mp.RETIRE_NOT_OURS
+    assert docker.acts() == [] and NAME in docker.containers and deleted == []
+    assert any("removing it with its room" in t for t in mp.ownership_problems())
 
-    monkeypatch.setattr(mpd_module, "_room_ports", {"kitchen": (6650, 8050)})
-    out = await mp.remove_room("kitchen")
-    # Its player still holds the room's ports: the row (the allocator's
-    # record) and the cached ports stay.
-    assert out == {"container": False, "row": False}
-    assert docker.acts() == [] and NAME in docker.containers
-    assert mpd_module._room_ports == {"kitchen": (6650, 8050)}
+
+@pytest.mark.parametrize("fails", ["presence", "labels", "rm"])
+async def test_retiring_while_docker_doesn_t_answer_changes_nothing_and_says_so(
+        monkeypatch, tmp_path, fails) -> None:
+    _house_c(tmp_path)
+    deleted: list[str] = []
+    bare = "domovoi-mpd-kitchen"
+    _db(monkeypatch, ("kitchen", 6650, 8050, bare))
+    _note_deletes(monkeypatch, deleted)
+    docker = _Docker(monkeypatch, **{bare: {"labels": {}}})
+    real = docker.__call__
+
+    async def flaky(*args, timeout=60.0):
+        hit = ((fails == "presence" and args[0] == "inspect" and args[2] == "{{.State.Status}}")
+               or (fails == "labels" and args[0] == "inspect" and args[2] == "{{json .Config.Labels}}")
+               or (fails == "rm" and args[0] == "rm"))
+        if hit:
+            docker.calls.append(args)
+            return 1, "", "Cannot connect to the Docker daemon"
+        return await real(*args, timeout=timeout)
+
+    monkeypatch.setattr(mp, "_run_docker", flaky)
+    with pytest.raises(mp.RetireRefused) as got:
+        await mp.remove_room("kitchen")
+    assert got.value.kind == "docker" and deleted == [] and bare in docker.containers
+    (line,) = mp.ownership_problems()
+    assert line.startswith("Domovoi couldn't retire the room kitchen") and "Docker is running" in line
+    # Docker answers again: the retirement goes through and the line goes.
+    monkeypatch.setattr(mp, "_run_docker", docker)
+    assert await mp.remove_room("kitchen") == {"container": True, "row": True}
+    assert deleted == ["kitchen"] and mp.ownership_problems() == []
 
 
 async def test_retiring_a_legacy_room_removes_its_player_as_before(monkeypatch, tmp_path) -> None:
@@ -491,6 +533,120 @@ async def test_retiring_a_legacy_room_removes_its_player_as_before(monkeypatch, 
     out = await mp.remove_room("kitchen")
     assert out == {"container": True, "row": True}
     assert docker.acts() == [("rm", "-f", "domovoi-mpd-kitchen")]
+
+
+async def test_retiring_a_room_whose_player_is_already_gone_needs_no_docker_rm(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    _db(monkeypatch, ("kitchen", 6650, 8050, "domovoi-mpd-kitchen"))
+    docker = _Docker(monkeypatch)
+    assert await mp.remove_room("kitchen") == {"container": False, "row": True}
+    assert docker.acts() == []
+
+
+# The satellite purge (DELETE /v1/admin/satellites/{room}?purge=true): the
+# player first, then the satellite's records; a refusal changes nothing.
+
+async def _purge(monkeypatch, room: str = "kitchen") -> tuple[Any, list[str]]:
+    from types import SimpleNamespace
+
+    from domovoi import command_captures, support_sessions
+    from domovoi import main as core_main
+    from domovoi.db import repositories
+
+    touched: list[str] = []
+
+    def note(what):
+        async def f(self, room_id, *a, **k):
+            touched.append(what)
+            return True
+        return f
+
+    monkeypatch.setattr(repositories.SatellitesRepository, "delete", note("satellite"))
+    monkeypatch.setattr(repositories.SatellitePairingRepository, "reset_pairing", note("pairing"))
+    monkeypatch.setattr(repositories.SatelliteApprovalRepository, "reject", note("approval"))
+
+    async def nothing(*a, **k):
+        return 0
+
+    class _Mgr:
+        async def end_for_satellite(self, *a, **k):
+            return None
+
+    monkeypatch.setattr(core_main, "_close_room_session", nothing)
+    monkeypatch.setattr(core_main, "_forget_timer_scope", nothing)
+    monkeypatch.setattr(command_captures, "forget_room", nothing)
+    monkeypatch.setattr(support_sessions, "get_manager", lambda app: _Mgr())
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(active_sessions={})))
+    try:
+        out = await core_main.admin_delete_satellite(room, request, purge=True)
+    except Exception as e:  # noqa: BLE001 — the test reads it
+        out = e
+    return out, touched
+
+
+async def _mpd_row(name: str) -> None:
+    from sqlalchemy import text
+
+    async with dn._session() as s:
+        await s.execute(text("DELETE FROM mpd_rooms WHERE room_id = 'kitchen'"))
+        await s.execute(text("INSERT INTO mpd_rooms (room_id, control_port, http_port, container_name) "
+                             "VALUES ('kitchen', 6900, 8300, :n)"), {"n": name})
+
+
+async def _mpd_row_there() -> bool:
+    from sqlalchemy import text
+
+    async with dn._session() as s:
+        return (await s.execute(text("SELECT 1 FROM mpd_rooms WHERE room_id = 'kitchen'"))).first() is not None
+
+
+@requires_db
+@pytest.mark.parametrize("case,status", [("not-ours", 409), ("docker", 503)])
+async def test_a_refused_purge_touches_no_satellite_record(db_session, monkeypatch, tmp_path,
+                                                           case, status) -> None:
+    from fastapi import HTTPException
+
+    try:
+        if case == "not-ours":
+            a = await _ambiguous(tmp_path)
+            await _mpd_row(NAME)
+            docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a))})
+        else:
+            _house_c(tmp_path)
+            await _mpd_row("domovoi-mpd-kitchen")
+            docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}}})
+
+            async def down(*args, timeout=60.0):
+                return 1, "", "Cannot connect to the Docker daemon"
+
+            monkeypatch.setattr(mp, "_run_docker", down)
+        out, touched = await _purge(monkeypatch)
+        assert isinstance(out, HTTPException) and out.status_code == status
+        assert out.detail == (mp.RETIRE_NOT_OURS if case == "not-ours" else mp.RETIRE_DOCKER)
+        assert "/" not in out.detail and SFX_A not in out.detail      # shown as is by the dashboard
+        assert touched == [] and await _mpd_row_there() and docker.acts() == []
+    finally:
+        async with dn._session() as s:
+            from sqlalchemy import text
+
+            await s.execute(text("DELETE FROM mpd_rooms WHERE room_id = 'kitchen'"))
+
+
+@requires_db
+async def test_a_legacy_house_s_purge_works_as_before(db_session, monkeypatch, tmp_path) -> None:
+    try:
+        _house_c(tmp_path)
+        await _mpd_row("domovoi-mpd-kitchen")
+        docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}}})
+        out, touched = await _purge(monkeypatch)
+        assert out == {"room_id": "kitchen", "purged": True, "deleted": True}
+        assert touched == ["satellite", "pairing", "approval"]
+        assert not await _mpd_row_there() and docker.acts() == [("rm", "-f", "domovoi-mpd-kitchen")]
+    finally:
+        async with dn._session() as s:
+            from sqlalchemy import text
+
+            await s.execute(text("DELETE FROM mpd_rooms WHERE room_id = 'kitchen'"))
 
 
 # ─── the container guard ─────────────────────────────────────────────────

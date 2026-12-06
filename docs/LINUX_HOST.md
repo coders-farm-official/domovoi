@@ -3139,8 +3139,9 @@ away from, are its own too, but only while nothing is unclear (a Friend
 Houses mount Docker can't name on its own, as Docker Desktop's always are,
 is not a doubt); one stamped for another data folder, or labelled for
 another house, never is. So a music-folder change, an `mpd.conf` change,
-the image rebuild, a room's retirement (its database row and ports are then
-kept) and every self-heal start leave such a player exactly as it is, and
+the image rebuild and every self-heal start leave such a player exactly as
+it is, and retiring its room is refused with nothing changed (also, with
+"try again", when Docker isn't answering), and
 Health names it to an admin: "Domovoi left the music player NAME exactly as
 it is instead of ...", with the reason and what to do (give the copy an
 identity of its own, below, or remove the player with `docker rm -f NAME`

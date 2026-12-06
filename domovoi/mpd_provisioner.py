@@ -424,7 +424,7 @@ async def _presence(name: str) -> bool:
         raise OwnershipUnknown(f"Docker didn't say whether {name} exists ({str(e)[:120]})") from e
     if rc == 0:
         return True
-    if "No such" in err:
+    if "no such" in err.lower():
         return False
     raise OwnershipUnknown(f"Docker didn't say whether {name} exists ({err.strip()[:120]})")
 
@@ -1832,8 +1832,24 @@ async def _heal(room_id: str) -> bool:
     return await _wait_for_mpd(settings.mpd_host, int(ctrl), timeout=5.0)
 
 
+class RetireRefused(RuntimeError):
+    """A room's retirement refused before anything changed: ``kind`` is
+    ``"not_ours"`` (its player isn't provably this house's own: Health says
+    why to an admin) or ``"docker"`` (Docker didn't answer: try again)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+RETIRE_NOT_OURS = ("Not retired: its music player isn't provably this house's own (an admin can "
+                   "see why in Health).")
+RETIRE_DOCKER = ("Not retired: Docker isn't answering about its music player. Nothing changed; "
+                 "try again.")
+
+
 async def remove_room(room_id: str) -> dict[str, bool]:
-    """Retire a room's MPD instance: stop and remove its container, drop its
+    """Retire a room's MPD instance: remove its container, drop its
     ``mpd_rooms`` row, and release the ports back to the pool.
 
     The VOLUME is deliberately kept. It holds that ROOM's music state -
@@ -1842,10 +1858,13 @@ async def remove_room(room_id: str) -> dict[str, bool]:
     for the same room should inherit it. Deleting it is irreversible and
     nobody has asked for it.
 
-    Best-effort on the docker half: a container that is already gone, or a
-    docker daemon that is not running, must not stop the row from being
-    removed - otherwise a room name stays claimed forever by a container
-    that no longer exists.
+    All or nothing (DKR-4): the container is removed only when it is
+    provably this house's own, and the row only once the container is gone
+    (or Docker clearly says there is none). Otherwise it raises
+    :class:`RetireRefused` before anything changed, so the caller (the
+    satellite purge, which calls this FIRST) changes nothing either: no row
+    is kept behind for a retired room. A refusal because Docker didn't
+    answer is a Health line until a retirement of that room gets through.
     """
     from domovoi.db.session import session_scope
 
@@ -1858,29 +1877,33 @@ async def remove_room(room_id: str) -> dict[str, bool]:
             )).scalar()
         if stored:
             name = str(stored)
-    except Exception as e:  # noqa: BLE001 - the docker half is best-effort
+    except Exception as e:  # noqa: BLE001 — the name this process knows (still judged below)
         log.warning("mpd: room %s's container name not read: %s", room_id, e)
+
+    def docker_down(why: str) -> RetireRefused:
+        _ownership_problems[name] = (
+            f"Domovoi couldn't retire the room {room_id}: Docker didn't answer about its music "
+            f"player {name} ({why[:120]}), so nothing was removed and the room is still set up. "
+            "Check that Docker is running, then retire the room again.")
+        log.error("%s", _ownership_problems[name])
+        return RetireRefused("docker", RETIRE_DOCKER)
+
     with _room_hold(room_id, "being removed"):
-        left = False
         try:
-            state = await _container_state(name)
-            if state is not None:
-                try:
-                    left = not await _ours_to_touch(name, "removing it with its room")
-                except OwnershipUnknown:
-                    left = True
-                if not left:
-                    await _run_docker("rm", "-f", name)
-                    removed_container = True
-        except Exception as e:  # noqa: BLE001 - see docstring
-            log.warning("mpd: could not remove container for room %s: %s", room_id, e)
-        if left:
-            # A player this house can't prove is its own still runs with the
-            # room's ports: the row (which reserves them from the allocator)
-            # and this process's memory of them stay.
-            log.warning("mpd: room %s's player %s left as it is; its row and ports are kept",
-                        room_id, name)
-            return {"container": False, "row": False}
+            present = await _presence(name)
+            if present and not await _ours_to_touch(name, "removing it with its room"):
+                raise RetireRefused("not_ours", RETIRE_NOT_OURS)
+        except OwnershipUnknown as e:
+            raise docker_down(str(e)) from e
+        if present:
+            try:
+                rc, _, err = await _run_docker("rm", "-f", name)
+            except Exception as e:  # noqa: BLE001 — a timeout says nothing
+                rc, err = 1, str(e)
+            if rc != 0 and "no such" not in err.lower():
+                raise docker_down(err.strip() or f"docker rm exited {rc}")
+            removed_container = True
+        _ownership_problems.pop(name, None)
 
         async with session_scope() as s:
             result = await s.execute(
