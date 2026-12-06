@@ -236,48 +236,41 @@ async def _read_metadata_block(resp: httpx.Response, metaint: int) -> bytes | No
 
     Returns the metadata bytes (without the length prefix), ``b""`` when
     the station reports "no change" (length byte 0), or ``None`` when
-    the interleave point never arrived within the audio budget.
+    the interleave point never arrived within the audio budget (or the
+    stream ended before the block did).
     """
+    # One iterator for the whole read: httpx streams a response once, and a
+    # second aiter_raw() raises StreamConsumed. The old reader asked for one
+    # whenever the length byte or the block ran past the chunk the boundary
+    # fell in, so a metaint of 4096 (the boundary at a chunk's very end, on
+    # every stream) read as "no ICY" (F-P018).
     audio_remaining = metaint
     total_consumed = 0
+    meta_len: int | None = None     # set once the length byte is read
+    meta_bytes = b""
     async for chunk in resp.aiter_raw(chunk_size=4096):
         total_consumed += len(chunk)
-        if total_consumed > _MAX_AUDIO_READ_BYTES and audio_remaining > 0:
-            return None
-        if len(chunk) < audio_remaining:
-            audio_remaining -= len(chunk)
-            continue
+        if audio_remaining > 0:
+            if len(chunk) <= audio_remaining:
+                audio_remaining -= len(chunk)
+                if audio_remaining > 0 and total_consumed > _MAX_AUDIO_READ_BYTES:
+                    return None
+                continue
+            # The audio/metadata boundary lands inside this chunk.
+            chunk = chunk[audio_remaining:]
+            audio_remaining = 0
 
-        # The audio/metadata boundary lands inside this chunk.
-        meta_offset = audio_remaining
-        audio_remaining = 0
+        if meta_len is None:
+            if not chunk:
+                continue
+            meta_len = chunk[0] * 16
+            chunk = chunk[1:]
+            if meta_len == 0:
+                return b""
 
-        while len(chunk) <= meta_offset:
-            # Length byte didn't make it into this chunk; grab another.
-            try:
-                more = await resp.aiter_raw(chunk_size=1).__anext__()
-            except StopAsyncIteration:
-                return None
-            chunk = chunk + more
-
-        length_byte = chunk[meta_offset]
-        meta_offset += 1
-        meta_len = length_byte * 16
-
-        if meta_len == 0:
-            return b""
-
-        meta_bytes = chunk[meta_offset:meta_offset + meta_len]
-        needed = meta_len - len(meta_bytes)
-        while needed > 0:
-            try:
-                more = await resp.aiter_raw(chunk_size=needed).__anext__()
-            except StopAsyncIteration:
-                return None
-            meta_bytes = meta_bytes + more
-            needed = meta_len - len(meta_bytes)
-
-        return meta_bytes
+        meta_bytes += chunk[: meta_len - len(meta_bytes)]
+        if len(meta_bytes) >= meta_len:
+            return meta_bytes
 
     return None    # stream closed before the first interleave point
 
