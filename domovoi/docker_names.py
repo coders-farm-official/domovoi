@@ -149,7 +149,16 @@ class _State:
     problem: str | None = None
     fh_problem: str | None = None
     copy_problem: str | None = None
+    # The copy_problem is the "another house's files AND one that can't be
+    # placed" kind (a real doubt), not a lone mount it can't read (Docker
+    # Desktop's WSL sources always are): only then does it hold back the
+    # rooms' unstamped and moved-folder players (:func:`player_refusal`).
+    copy_doubt: bool = False
     home_problem: str | None = None
+    # The data folder this house moved from at this boot (it is gone; the
+    # identity file travelled with the house): its Friend Houses mounts
+    # there are a move, not another house's (:func:`check_copy`).
+    moved_from: str | None = None
     # A soft line while containers stamped for a data folder this house
     # moved away from remain: (old folder, its stamp, the note).
     move_note: tuple[str, str, str] | None = None
@@ -398,7 +407,13 @@ def player_refusal(object_labels: dict[str, str] | None) -> str | None:
         return f"it is labelled for another house ({house})"
     if stamp and _STATE.home and stamp == _STATE.home:
         return None
-    if _STATE.copy_problem or _STATE.home_problem:
+    if home_dir and _STATE.home_dir and not opaque(home_dir):
+        # Made for THIS data folder (an identity file lost or rewritten
+        # gives a new salt, so an own player's older stamp no longer
+        # matches): this house's, as check_home_copy and classify_player say.
+        if host_path(_real(home_dir) or home_dir) == host_path(_STATE.home_dir):
+            return None
+    if _STATE.home_problem or (_STATE.copy_problem and _STATE.copy_doubt):
         return ("Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
                 "machine, and this player doesn't carry this house's own home stamp")
     if stamp:
@@ -515,6 +530,7 @@ def _set_home(file: Path | None, *, old_folder: str = "other") -> None:
     here = os.path.realpath(str(p.parent))
     salt, folder, since = read_home(p)
     moved = bool(salt) and since is not None and folder not in (None, here) and old_folder == "gone"
+    _STATE.moved_from = str(folder) if moved else None
     if moved:
         log.info("docker names: the data folder moved from %s to %s; the room players are "
                  "being remade for the new folder", folder, here)
@@ -1011,10 +1027,18 @@ async def check_copy(
     look = inspect or docker_mounts
     folder = root or fh_root()
     seen: dict[str, list[tuple[str, str]]] = {"ours": [], "other": [], "uncertain": []}
+    moved_fh = (Path(_STATE.moved_from) / "friend-houses") if _STATE.moved_from else None
     for base in FH_BASES:
         name = f"{base}-{sfx}"
         for src, _ in _fh_mounts(await look(name)):
-            seen[classify(src, folder)].append((name, src))
+            kind = classify(src, folder)
+            if (kind == "other" and moved_fh is not None and under(src, moved_fh)
+                    and not await asyncio.to_thread(os.path.exists, str(_STATE.moved_from))):
+                # This house's own folder before a move (gone, and the
+                # identity file came from it with its salt): not a copy.
+                kind = "ours"
+            seen[kind].append((name, src))
+    _STATE.copy_doubt = False
     if seen["ours"] or not seen["other"]:
         if seen["uncertain"] and not seen["ours"]:
             name, src = seen["uncertain"][0]
@@ -1029,6 +1053,7 @@ async def check_copy(
         return False
     if seen["uncertain"]:
         name, src = seen["uncertain"][0]
+        _STATE.copy_doubt = True
         _STATE.copy_problem = (
             f"Domovoi's container {name} uses another house's files, and {src}, which it can't "
             "place: it can't tell whether this house is a copy of another Domovoi on this "
@@ -2079,7 +2104,9 @@ def set_for_tests(instance: str | None,
     _STATE.problem = None
     _STATE.fh_problem = None
     _STATE.copy_problem = None
+    _STATE.copy_doubt = False
     _STATE.home_problem = None
+    _STATE.moved_from = None
     _STATE.home = home
     _STATE.home_dir = home_dir
     _STATE.home_salt = None

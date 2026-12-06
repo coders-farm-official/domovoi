@@ -408,6 +408,27 @@ def ownership_problems() -> list[str]:
     return list(_ownership_problems.values())
 
 
+class OwnershipUnknown(RuntimeError):
+    """Docker can't say whose a container is right now (an inspect that
+    failed or timed out): nothing is done to it, and the caller tries again
+    later (the warm's retry, the mpd.conf sweeper, the next start)."""
+
+
+async def _presence(name: str) -> bool:
+    """Whether container ``name`` exists: True, False on Docker's clear "No
+    such container", :class:`OwnershipUnknown` on any other answer (a
+    timeout, a daemon that isn't answering): never guessed as missing."""
+    try:
+        rc, _, err = await _run_docker("inspect", "-f", "{{.State.Status}}", name, timeout=10.0)
+    except Exception as e:  # noqa: BLE001 — a timeout says nothing
+        raise OwnershipUnknown(f"Docker didn't say whether {name} exists ({str(e)[:120]})") from e
+    if rc == 0:
+        return True
+    if "No such" in err:
+        return False
+    raise OwnershipUnknown(f"Docker didn't say whether {name} exists ({err.strip()[:120]})")
+
+
 async def _container_labels(name: str) -> dict[str, str] | None:
     """Container ``name``'s labels; None when Docker can't say."""
     rc, out, _ = await _run_docker("inspect", "-f", "{{json .Config.Labels}}", name, timeout=10.0)
@@ -442,14 +463,19 @@ async def _ours_to_touch(name: str, what: str) -> bool:
     """Whether container ``name`` is provably this house's own, so it may
     be ``what`` (stopped, removed, made again, started). When it isn't, it
     is left exactly as it is and Health says so; when Docker can't say
-    whose it is, it is left alone too (logged: the next look asks again)."""
+    whose it is, it is left alone and :class:`OwnershipUnknown` raised, so
+    the caller tries again later instead of counting it done."""
     from domovoi import docker_names
 
-    found = await _container_labels(name)
+    try:
+        found = await _container_labels(name)
+    except Exception as e:  # noqa: BLE001 — a timeout says nothing
+        found = None
+        _warn_hourly(f"own-unread:{name}", "docker inspect %s: %s", name, e)
     if found is None:
-        _warn_hourly(f"own-unread:{name}", "music player %s left as it is instead of %s: Docker "
-                     "can't say whose it is", name, what)
-        return False
+        _warn_hourly(f"own-unread:{name}", "music player %s left as it is instead of %s for now: "
+                     "Docker can't say whose it is; tried again later", name, what)
+        raise OwnershipUnknown(f"Docker can't say whose {name} is yet")
     why = docker_names.player_refusal(found)
     if why is None:
         _ownership_problems.pop(name, None)
@@ -719,6 +745,9 @@ async def _create_container(
         if "is already in use" not in err and "Conflict." not in err:
             await _run_docker("rm", "-f", "--", name, timeout=30.0)
         raise RuntimeError(f"docker run {name}: {err.strip()[:500]}")
+    # This house made it: whatever it once left alone under this name (an
+    # admin removed it, as the Health line said) is no longer said.
+    _ownership_problems.pop(name, None)
     await _check_ports(name)
 
 
@@ -808,8 +837,16 @@ async def _ensure_container(
     if state is not None and check_conf and room_id is not None:
         verdict, had = await _conf_verdict(room_id, name, state, control_port,
                                            overdue=conf_overdue)
-        if verdict == "recreate" and not await ours("making it again with the new mpd.conf"):
+        if verdict == "recreate":
+            try:
+                if not await ours("making it again with the new mpd.conf"):
+                    verdict = "not-ours"
+            except OwnershipUnknown:
+                verdict = "defer: Docker can say whose the player is"
+        if verdict == "not-ours":
             _conf_pending.pop(room_id, None)    # not this house's to remake: never retried
+            _conf_quiet_since.pop(room_id, None)
+            _conf_pending_since.pop(room_id, None)
         elif verdict == "recreate":
             await _stop_and_remove(name)
             state = None
@@ -1143,12 +1180,16 @@ async def recreate_rooms(why: str) -> list[dict]:
         entry = {"room": room_id, "error": None}
         try:
             with _room_hold(room_id, why):
-                if (await _container_state(container) is not None
-                        and not await _ours_to_touch(container, "making it again for the moved media folders")):
-                    raise RuntimeError(f"{container} is not provably this house's own player: left as it is")
-                rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
-                if rc != 0 and "No such container" not in err:
-                    raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
+                # Removed only on a clear "this house's own"; a clear
+                # "missing" needs no removal; anything Docker can't say
+                # does nothing (the error names the room).
+                if await _presence(container):
+                    if not await _ours_to_touch(container, "making it again for the moved media folders"):
+                        raise RuntimeError(
+                            f"{container} is not provably this house's own player: left as it is")
+                    rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
+                    if rc != 0 and "No such container" not in err:
+                        raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
                 await _ensure_container(
                     name=container, image=settings.mpd_image_tag, control_port=int(ctrl), http_port=int(http),
                     music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
@@ -1820,13 +1861,26 @@ async def remove_room(room_id: str) -> dict[str, bool]:
     except Exception as e:  # noqa: BLE001 - the docker half is best-effort
         log.warning("mpd: room %s's container name not read: %s", room_id, e)
     with _room_hold(room_id, "being removed"):
+        left = False
         try:
             state = await _container_state(name)
-            if state is not None and await _ours_to_touch(name, "removing it with its room"):
-                await _run_docker("rm", "-f", name)
-                removed_container = True
+            if state is not None:
+                try:
+                    left = not await _ours_to_touch(name, "removing it with its room")
+                except OwnershipUnknown:
+                    left = True
+                if not left:
+                    await _run_docker("rm", "-f", name)
+                    removed_container = True
         except Exception as e:  # noqa: BLE001 - see docstring
             log.warning("mpd: could not remove container for room %s: %s", room_id, e)
+        if left:
+            # A player this house can't prove is its own still runs with the
+            # room's ports: the row (which reserves them from the allocator)
+            # and this process's memory of them stay.
+            log.warning("mpd: room %s's player %s left as it is; its row and ports are kept",
+                        room_id, name)
+            return {"container": False, "row": False}
 
         async with session_scope() as s:
             result = await s.execute(
