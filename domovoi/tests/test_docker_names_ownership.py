@@ -41,6 +41,9 @@ OLD_MUSIC, NEW_MUSIC = "/srv/a-music", "/srv/c-music"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
+    from domovoi.container_guard import holds
+
+    holds.clear()                      # a room held by one test hides its player from the guard in the next
     dn.reset_for_tests()
     mp.reset_self_heal()
     mp._port_problems.clear()
@@ -53,6 +56,9 @@ def _clean(monkeypatch):
 
     monkeypatch.setattr(mp, "_after_start", after)
     yield
+    from domovoi.container_guard import holds
+
+    holds.clear()                      # a room held by one test hides its player from the guard in the next
     dn.reset_for_tests()
     mp.reset_self_heal()
     mp._port_problems.clear()
@@ -135,7 +141,7 @@ async def _ambiguous(tmp_path: Path) -> Path:
         return [(NAME, A_STAMP, str(a), time.time() - 3600)]
 
     assert await dn.check_home_copy(list_stamped=rows) is False
-    assert "changes nothing" in (dn._STATE.home_problem or "")
+    assert "makes no container" in (dn._STATE.home_problem or "")
     return a
 
 
@@ -156,7 +162,7 @@ async def test_ambiguous_a_music_folder_change_remakes_nothing_and_health_says_s
     assert docker.acts() == [], "the original's running player is never removed"
     assert NAME in docker.containers
     lines = [text for tone, text in dn.problems() if tone == "err"]
-    assert any("changes nothing" in t for t in lines)              # the copy check's line
+    assert any("makes no container" in t for t in lines)              # the copy check's line
     (mine,) = [t for t in lines if t.startswith("Domovoi left the music player")]
     assert mine == mp.ownership_line(
         NAME, "making it again for the new music folder",

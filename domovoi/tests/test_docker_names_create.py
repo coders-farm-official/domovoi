@@ -41,6 +41,9 @@ HOUSE_A = "1a2b3c4d-0000-4000-8000-000000000001"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
+    from domovoi.container_guard import holds
+
+    holds.clear()                      # a room held by one test hides its player from the guard in the next
     dn.reset_for_tests()
     mp.reset_self_heal()
     mp._port_problems.clear()
@@ -62,9 +65,13 @@ def _clean(monkeypatch):
     monkeypatch.setattr(mp, "frozen_by", unfrozen)
     monkeypatch.setattr(mp, "_wait_for_mpd", answers)
     yield
+    mp.forget_container_names()        # the rooms these tests named (office) never leak
     task = mp._warm_retry_task
     if task is not None and not task.done():
         task.cancel()
+    from domovoi.container_guard import holds
+
+    holds.clear()                      # a room held by one test hides its player from the guard in the next
     dn.reset_for_tests()
     mp.reset_self_heal()
     mp._port_problems.clear()
@@ -278,3 +285,101 @@ async def test_the_moved_line_clears_once_tor_and_the_players_are_remade(tmp_pat
     assert await dn.recheck_move(list_stamped=rows(f"domovoi-tor-{SFX_A}")) is True   # Tor still old
     assert await dn.recheck_move(list_stamped=rows()) is False
     assert dn._STATE.move_note is None and dn.problems() == []
+
+
+# ─── plugins: nothing named or labelled while the question is open ───────
+
+async def test_a_plugin_names_and_labels_nothing_while_the_copy_question_is_open(tmp_path) -> None:
+    from domovoi.plugins_runtime.loader import PluginContext
+
+    await _ambiguous(tmp_path)
+    ctx = PluginContext("romm", object())
+    for call in (lambda: ctx.docker_name("domovoi-romm"), ctx.docker_labels, ctx.docker_volume_labels):
+        with pytest.raises(dn.IdentityUnknown, match="can't tell yet"):
+            call()
+    # Settled: as before.
+    dn._STATE.home_problem = None
+    assert ctx.docker_name("domovoi-romm") == f"domovoi-romm-{SFX_A}"
+    assert ctx.docker_labels()[dn.HOUSE_LABEL] == SFX_A
+
+
+@pytest.mark.parametrize("house", ["clean", "lone-unreadable-fh-mount"])
+async def test_a_plugin_names_as_before_otherwise(tmp_path, house) -> None:
+    from domovoi.plugins_runtime.loader import PluginContext
+
+    _house_c(tmp_path)
+    if house != "clean":
+        await dn.check_copy(inspect=_fh({f"domovoi-tor-{SFX_A}": [OPAQUE]}),
+                            root=tmp_path / "c" / ".domovoi" / "friend-houses")
+    ctx = PluginContext("romm", object())
+    assert ctx.docker_name("domovoi-romm") == f"domovoi-romm-{SFX_A}"
+    assert ctx.docker_volume_labels() == {dn.HOUSE_LABEL: SFX_A}
+
+
+async def test_a_plugin_decoder_is_neither_removed_nor_made_while_open(monkeypatch, tmp_path) -> None:
+    from domovoi.plugins_runtime import isolated
+
+    await _doubt(tmp_path)
+    removed: list[str] = []
+
+    async def remove(name):
+        removed.append(name)
+
+    monkeypatch.setattr(isolated, "remove_container", remove)
+    worker = isolated._Instance.__new__(isolated._Instance)
+    worker.name = f"domovoi-plugin-decoder-romm-0-{SFX_A}"
+    with pytest.raises(OSError, match="can't tell yet"):
+        await isolated._Instance.start(worker, "sha256:img")
+    assert removed == []
+
+
+# ─── the home-stamp doubt: what to do, and a look every minute ───────────
+
+async def test_the_doubt_line_says_what_to_do_and_that_friend_houses_waits(tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    (line,) = [t for tone, t in dn.problems() if "can't tell whether" in t]
+    assert "clears once that container is made again" not in line
+    assert f"docker rm -f {NAME}" in line and "every minute" in line and "new-identity" in line
+    assert line.endswith(dn.FH_WAITS)
+    # Once, even with Friend Houses' own (lone) doubt beside it.
+    dn._STATE.copy_problem = "Domovoi can't tell which house's files its container uses"
+    assert sum(t.endswith(dn.FH_WAITS) for _, t in dn.problems()) == 1
+
+
+async def test_the_minute_look_clears_the_doubt_once_the_container_is_removed(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    assert dn._STATE.home_watch is not None                # looking again every minute
+
+    async def still(sfx):
+        return [(NAME, "a0" * 6, str(a), time.time() - 3600)]
+
+    async def gone(sfx):
+        return []
+
+    async def no(*a, **k):
+        raise AssertionError("a new identity is only ever taken at boot")
+
+    monkeypatch.setattr(dn, "reidentify", no)
+    monkeypatch.setattr(dn, "docker_stamped", still)
+    await dn.check_home_copy(may_reidentify=False)
+    assert dn.unresolved()
+    monkeypatch.setattr(dn, "docker_stamped", gone)        # the admin removed it
+    await dn.check_home_copy(may_reidentify=False)
+    assert not dn.unresolved() and dn.create_refusal() is None
+
+
+async def test_the_minute_look_never_takes_a_new_identity(monkeypatch, tmp_path) -> None:
+    a, _ = _house_c(tmp_path)
+    (a / dn.IDENTITY_FILE_NAME).write_text(f"instance_id {HOUSE_A}\n", encoding="utf-8")
+    dn._STATE.home_since = time.time()
+    dn._STATE.home_problem = "an open doubt"
+
+    async def clear(sfx):
+        return [(NAME, "a0" * 6, str(a), time.time() - 3600)]
+
+    async def no(*a, **k):
+        raise AssertionError("re-identified while running")
+
+    monkeypatch.setattr(dn, "reidentify", no)
+    assert await dn.check_home_copy(list_stamped=clear, may_reidentify=False) is False
+    assert dn._STATE.home_problem == "an open doubt"

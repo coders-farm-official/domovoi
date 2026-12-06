@@ -1058,6 +1058,11 @@ class _Instance:
         self._rid = 0
 
     async def start(self, image_id: str) -> None:
+        from domovoi import docker_names
+
+        if docker_names.unresolved():
+            # Neither removed nor made: the name may be another copy's (DKR-4).
+            raise OSError(docker_names.create_refusal() or "this house may be a copy of another")
         try:
             await remove_container(self.name)
         except DockerFailed as e:

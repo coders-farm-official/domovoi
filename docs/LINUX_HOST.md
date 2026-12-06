@@ -3150,8 +3150,13 @@ container needs an admin's attention. When Docker can't say whose a player
 is, nothing is done and it is asked again later. While the copy question
 is open the house also MAKES no room player (not even one a music command
 asks for after the other copy retired its room: its name may be that
-copy's) and Friend Houses makes, starts or stops nothing; Health names each
-player it didn't make ("Domovoi didn't make the music player NAME: ...").
+copy's), Friend Houses makes, starts or stops nothing (a Tor container
+Docker started may still run; Health says so), and plugins get no Docker
+names (docs/PLUGIN_DEVELOPMENT.md); Health names each player it didn't make
+("Domovoi didn't make the music player NAME: ..."). The doubt's line says
+what to do: remove the container it names if it is this house's own (left
+from a folder this house moved away from; the house looks again every
+minute and goes on by itself), or give a copy an identity of its own.
 The same holds while the house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
 container (one made with Domovoi 1.6.0) can't be told apart this way.
 And "before this house existed" means before Domovoi 1.6.0 first ran in

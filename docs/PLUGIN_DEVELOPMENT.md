@@ -2921,7 +2921,12 @@ System → Health. Your calls then fail closed: `ctx.docker_name` and
 `ctx.adopt_legacy` waits up to 30 seconds and then raises it (nothing is
 recorded), `ctx.house_suffix` and `ctx.legacy_decision` are None, and
 `ctx.docker_owned` is False. Catch it, create nothing, and try again on your
-next pass (a worker's next tick, or your next request).
+next pass (a worker's next tick, or your next request). The same while the
+house can't tell whether it is a restored copy of another house on the same
+machine (Health says so): `ctx.docker_name`, `ctx.docker_labels` and
+`ctx.docker_volume_labels` raise `IdentityUnknown` until that is settled,
+since your names may be the other copy's. What you already run is left
+alone.
 
 **Older plugins and older cores.** On a core before SDK 1.27,
 `hasattr(ctx, "docker_name")` is False: keep the bare names. A plugin
