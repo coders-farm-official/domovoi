@@ -165,6 +165,11 @@ class _State:
     move_watch: Any = None
     # The minute look at an open home-stamp doubt (:func:`_home_watch_loop`).
     home_watch: Any = None
+    # The work after a doubt settles on the minute look (doubt_settled).
+    settle_task: Any = None
+    # The running core booted with Docker: its rooms are made here (never
+    # in tests or tools, which settle a doubt without touching Docker).
+    runs_rooms: bool = False
     # The identity file couldn't be written (its path and why).
     write_problem: str | None = None
     # This house took a new identity this run (a copy of another): said.
@@ -1312,6 +1317,9 @@ async def check_home_copy(
     rows = await (list_stamped or docker_stamped)(sfx)
     clear: tuple[str, str] | None = None
     unsure: tuple[str, str] | None = None
+    # Every container that holds the doubt, not only the first: the line
+    # names them all, so removing the one it named clears it.
+    doubts: list[tuple[str, str]] = []
     mine = host_path(_STATE.home_dir)
     own_stamped = any(stamp == _STATE.home for _, stamp, _, _ in rows)
     since = _STATE.home_since
@@ -1321,6 +1329,7 @@ async def check_home_copy(
             continue                      # unstamped, or made here
         if not re.fullmatch(r"[0-9a-f]{%d}" % HOME_STAMP_LEN, stamp) or opaque(home_dir):
             unsure = unsure or (name, home_dir or "?")
+            doubts.append((name, home_dir or "?"))
             continue
         other = _real(home_dir) or home_dir
         if host_path(other) == mine:
@@ -1338,6 +1347,7 @@ async def check_home_copy(
             moved = moved or (name, home_dir)
         else:
             unsure = unsure or (name, home_dir)
+            doubts.append((name, home_dir))
     if clear and not may_reidentify:
         # The minute look of a running core: a new identity is only ever
         # taken at boot, before anything is made. The doubt stays said.
@@ -1372,25 +1382,59 @@ async def check_home_copy(
             "same machine\")."))
         _start_move_watch()
     if unsure:
-        name, where = unsure
-        _STATE.home_problem = (
-            f"Domovoi's container {name} was made from another data folder ({where}) than this "
-            "house's, and Domovoi can't tell whether this house is a copy of another Domovoi on "
-            "this machine, so until that is settled it changes and makes no container (rooms "
-            f"whose music player is missing stay without one). Check which house {name} serves. "
-            "If it is this house's own, left from a data folder this house moved away from, "
-            f"remove it (docker rm -f {name}): Domovoi looks again every minute and goes on by "
-            "itself. If this house is a copy of the one in that folder, stop this house's core and "
-            "give it a Docker identity of its own (python -m domovoi.docker_names new-identity; "
-            "docs/LINUX_HOST.md, \"A copy of a house on the same machine\").")
+        _STATE.home_problem = doubt_line(doubts or [unsure])
         _say("home-unsure", "%s", _STATE.home_problem)
         _start_home_watch()
     else:
         if _STATE.home_problem is not None:
             log.warning("docker names: the doubt about this house's containers is settled; "
-                        "they are made again as they are needed")
+                        "missing room players are made now")
+            _STATE.home_problem = None
+            if not unresolved():
+                _start_settled()
         _STATE.home_problem = None
     return False
+
+
+def doubt_line(doubts: list[tuple[str, str]]) -> str:
+    """The Health line of the home-stamp doubt, naming EVERY container that
+    holds it (``[(name, its data folder)]``)."""
+    names = [n for n, _ in doubts]
+    rm = " ".join(names)
+    if len(doubts) == 1:
+        name, where = doubts[0]
+        which = f"Domovoi's container {name} was made from another data folder ({where})"
+        check = f"Check which house {name} serves. If it is this house's own"
+        remove = f"remove it (docker rm -f {rm})"
+    else:
+        listed = "; ".join(f"{n} ({w})" for n, w in doubts)
+        which = (f"Domovoi's containers {listed} were made from another data folder")
+        check = "Check which house each serves. If they are this house's own"
+        remove = f"remove them all (docker rm -f {rm})"
+    return (
+        f"{which} than this house's, and Domovoi can't tell whether this house is a copy of "
+        "another Domovoi on this machine, so until that is settled it changes and makes no "
+        "container (rooms whose music player is missing stay without one). "
+        f"{check}, left from a data folder this house moved away from, {remove}: Domovoi looks "
+        "again every minute and goes on by itself. If this house is a copy of the one in that "
+        "folder, stop this house's core and give it a Docker identity of its own (python -m "
+        "domovoi.docker_names new-identity; docs/LINUX_HOST.md, \"A copy of a house on the "
+        "same machine\").")
+
+
+def _start_settled() -> None:
+    """The doubt settled in a running core: the room players it held back
+    (domovoi/mpd_provisioner.py doubt_settled), in the background."""
+    if not _STATE.runs_rooms:
+        return                       # tests, tools: nothing runs rooms
+    if _STATE.settle_task is not None and not _STATE.settle_task.done():
+        return
+    from domovoi import mpd_provisioner
+
+    try:
+        _STATE.settle_task = asyncio.get_running_loop().create_task(mpd_provisioner.doubt_settled())
+    except RuntimeError:
+        pass
 
 
 MOVE_RECHECK_SEC = 60.0
@@ -2152,6 +2196,7 @@ async def boot(*, use_docker: bool) -> None:
     until it is known and checked no Docker object is named. Never raises;
     retries in the background while it can't (Health says why)."""
     _STATE.required = True
+    _STATE.runs_rooms = bool(use_docker)
     if await settle(use_docker=use_docker):
         log.info("docker names: this house's suffix is %s", suffix())
         return
@@ -2198,6 +2243,10 @@ def set_for_tests(instance: str | None,
     if _STATE.home_watch is not None and not _STATE.home_watch.done():
         _STATE.home_watch.cancel()
     _STATE.home_watch = None
+    if _STATE.settle_task is not None and not _STATE.settle_task.done():
+        _STATE.settle_task.cancel()
+    _STATE.settle_task = None
+    _STATE.runs_rooms = False
     _STATE.last_said = {}
     _EXTRA_OWN.clear()
 
