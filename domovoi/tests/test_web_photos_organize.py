@@ -53,6 +53,10 @@ globalThis.DeviceIdentity = {{ id: () => 'dev-1', name: () => 'harness',
 globalThis.Auth = {{ status: {{ authenticated: false }}, subscribe: () => () => {{}},
   isLoggedIn: () => false, headers: () => ({{}}), modalOpen: false }};
 window.location.hash = {json.dumps(hash_)};
+window.__hl = [];
+window.addEventListener = (t, f) => {{ if (t === 'hashchange') window.__hl.push(f); }};
+window.removeEventListener = (t, f) => {{ const i = window.__hl.indexOf(f); if (i >= 0) window.__hl.splice(i, 1); }};
+window.history = {{ replaceState: (a, b, u) => {{ window.location.hash = String(u); }} }};
 """
 
 
@@ -131,6 +135,13 @@ BASE = {
     "GET /api/photos/items/1/similar": {"id": 1, "items": [HIT], "has_more": True, "next_cursor": "AQ", "capped": False},
     "GET /api/photos/favorites/people": {"people": [{"id": 4, "name": "Sam", "count": 1}], "me": None},
 }
+# A working address bar for the route tabs: hash change events and
+# history.replaceState, which the harness window doesn't have.
+HASH_GO = (
+    "const w = h.global('window');"
+    " const go = async (to) => { w.location.hash = to; w.__hl.slice().forEach((f) => f());"
+    " await h.settle(); h.rerender(); await h.settle(); h.rerender(); await h.settle(); };"
+)
 OPEN = "await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '') === 'open a.jpg'); await h.settle(); h.rerender();"
 
 
@@ -147,6 +158,16 @@ def driven(tmp_path_factory) -> dict:
                                                         "can_edit": False, "can_change_items": False}}}
     return _run({
         "timeline": _sc("PhotosOrgPage", BASE, _snap()),
+        # PHO-22: the first click on Favorites/Albums/Places after a fresh
+        # load used to be rewritten back to #photos by the Timeline's route tab.
+        "first_tab_click": _sc("PhotosOrgPage", BASE, _snap(HASH_GO + " await go('photos/albums');",
+                                                             "{ hash: h.global('window').location.hash }"),
+                               hash_="photos"),
+        # The Timeline's own route tab, still mounted when the address turns
+        # to an organizing view, must not rewrite it back to #photos.
+        "route_tab_keeps_albums": _sc("PhotosPage", BASE,
+                                      _snap("", "{ hash: h.global('window').location.hash }"),
+                                      hash_="photos/albums"),
         "timeline_places": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True)}, _snap()),
         "timeline_shared": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True)}, _snap(),
                                shared=True),
@@ -303,3 +324,16 @@ def test_more_like_this_footer_says_the_300_closest_not_a_total(driven) -> None:
     b = driven["similar"]["blob"]
     assert "showing 2 photos · More like this shows at most the 300 closest" in b
     assert "showing 2 of" not in b
+
+
+def test_the_first_tab_click_after_a_fresh_load_sticks(driven) -> None:
+    """PHO-22: #photos -> Albums stays on Albums (no rewrite back to #photos)."""
+    o = driven["first_tab_click"]
+    assert o["hash"].lstrip("#") == "photos/albums"
+    assert "Snow day" in o["blob"]
+
+
+def test_the_timelines_route_tab_never_rewrites_an_organizing_address(driven) -> None:
+    """PHO-22's cause: useRouteTab('photos', ...) didn't know favorites,
+    albums or places, and rewrote #photos/albums to #photos."""
+    assert driven["route_tab_keeps_albums"]["hash"].lstrip("#") == "photos/albums"

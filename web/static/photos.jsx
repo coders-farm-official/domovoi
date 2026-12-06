@@ -64,6 +64,11 @@ const PHOTOS_PAGE_SIZE = 40;
 // The page's two tabs (#photos/all, #photos/people); People only while
 // faces are shown here (PhotosPage).
 const PHOTOS_TABS = [{ id: 'all', label: 'Photos' }, { id: 'people', label: 'People' }];
+// The organizing views' addresses (1.6.0, photos_organize.jsx), known to the
+// route tab so a click on Favorites, Albums or Places isn't rewritten back to
+// #photos before that page takes over (PHO-22). Never drawn as tabs here.
+const PHOTOS_ORG_ROUTES = ['favorites', 'albums', 'album', 'places', 'place', 'similar'].map((id) => ({ id, label: id }));
+const PHOTOS_ROUTE_TABS = PHOTOS_TABS.concat(PHOTOS_ORG_ROUTES);
 
 // The People view an address names, from what follows #photos/people:
 // [] | ['person', id] | ['group', id] | ['hidden'].
@@ -616,7 +621,7 @@ const PhotosPage = () => {
   const guest = useGuestViewer();
   const shared = useSharedScreen();
   const facesOn = useFacesPage();
-  const [tab, setTab, rest] = useRouteTab('photos', PHOTOS_TABS, 'all');
+  const [tab, setTab, rest] = useRouteTab('photos', typeof PhotosOrgTabs === 'function' ? PHOTOS_ROUTE_TABS : PHOTOS_TABS, 'all');
   const peopleShown = !!facesOn && !guest && !shared;
   const onPeople = peopleShown && tab === 'people';
   return (
