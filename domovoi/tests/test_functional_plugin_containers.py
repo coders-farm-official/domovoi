@@ -207,6 +207,10 @@ def test_a_plugin_whose_name_is_a_setting_passes(guard, tmp_path) -> None:
     assert guard.check_plugin_fixed_containers([z], allow=False) == []
 
 
+#: What ft.py / vt.py pass as their own: the run's throwaway Postgres.
+OWN = {"DOMOVOI_PG_CONTAINER": "domovoi-l3-pg"}
+
+
 @pytest.mark.parametrize("env", [
     {"FRIEND_HOUSES_ENABLED": "true"},
     {"friend_houses_enabled": "1"},
@@ -214,18 +218,18 @@ def test_a_plugin_whose_name_is_a_setting_passes(guard, tmp_path) -> None:
     {"DOMOVOI_MANAGE_SEARXNG": "1"},
 ])
 def test_core_features_with_fixed_names_are_refused(guard, env) -> None:
-    merged = guard.fixed_container_env({}, env)
+    merged = guard.fixed_container_env({}, env, own=OWN)
     with pytest.raises(guard.FixedContainerRefused, match="--allow-fixed-containers"):
         guard.check_core_fixed_containers(merged, allow=False)
     assert guard.check_core_fixed_containers(merged, allow=True)
 
 
 def test_the_shell_cannot_turn_one_on_behind_the_harness(guard) -> None:
-    merged = guard.fixed_container_env({"FRIEND_HOUSES_ENABLED": "true"}, {})
+    merged = guard.fixed_container_env({"FRIEND_HOUSES_ENABLED": "true"}, {}, own=OWN)
     with pytest.raises(guard.FixedContainerRefused, match="domovoi-tor"):
         guard.check_core_fixed_containers(merged, allow=False)
     # ...but the shell's search-helper management is overridden by the harness.
-    merged = guard.fixed_container_env({"DOMOVOI_MANAGE_SEARXNG": "1"}, {})
+    merged = guard.fixed_container_env({"DOMOVOI_MANAGE_SEARXNG": "1"}, {}, own=OWN)
     assert merged["DOMOVOI_MANAGE_SEARXNG"] == "0"
     assert guard.check_core_fixed_containers(merged, allow=False) == []
 
@@ -233,7 +237,7 @@ def test_the_shell_cannot_turn_one_on_behind_the_harness(guard) -> None:
 @pytest.mark.parametrize("env", [{}, {"FRIEND_HOUSES_ENABLED": "false"},
                                  {"WAKE_WORD_TRAINER_ENABLED": ""}])
 def test_off_is_fine(guard, env) -> None:
-    assert guard.check_core_fixed_containers(guard.fixed_container_env({}, env), allow=False) == []
+    assert guard.check_core_fixed_containers(guard.fixed_container_env({}, env, own=OWN), allow=False) == []
 
 
 def test_both_cores_opt_out_of_search_helper_management(ft) -> None:
@@ -263,4 +267,28 @@ def test_the_table_names_every_fixed_container_the_core_has(guard) -> None:
             continue
         found |= {h["name"] for h in guard.fixed_containers_from_source(f.read_text(encoding="utf-8"))}
     listed = {n for names in guard.CORE_FIXED_CONTAINERS.values() for n in names if "<" not in n}
+    listed |= set(guard.CORE_NAMED_CONTAINERS.values())
     assert found == listed
+
+
+def test_backup_never_points_at_the_real_postgres(guard) -> None:
+    """House backup/restore `docker exec` into DOMOVOI_PG_CONTAINER, default
+    the real house's `domovoi-postgres`: unset or that name is refused; the
+    tool's own throwaway name passes; --env can't put the real one back."""
+    own = {"DOMOVOI_PG_CONTAINER": "domovoi-l3-pg"}
+    with pytest.raises(SystemExit, match="docker exec into domovoi-postgres"):
+        guard.check_core_fixed_containers(guard.fixed_container_env({}, {}), allow=False)
+    assert guard.check_core_fixed_containers(guard.fixed_container_env({}, {}, own=own), allow=False) == []
+    with pytest.raises(SystemExit, match="domovoi-postgres"):
+        guard.check_core_fixed_containers(
+            guard.fixed_container_env({}, {"DOMOVOI_PG_CONTAINER": "domovoi-postgres"}, own=own), allow=False)
+    # The shell's value never beats the tool's own.
+    merged = guard.fixed_container_env({"DOMOVOI_PG_CONTAINER": "domovoi-postgres"}, {}, own=own)
+    assert merged["DOMOVOI_PG_CONTAINER"] == "domovoi-l3-pg"
+
+
+def test_both_tools_name_their_own_postgres_for_backup() -> None:
+    for name in ("ft.py", "vt.py"):
+        src = (SUITE / name).read_text(encoding="utf-8")
+        assert '"DOMOVOI_PG_CONTAINER": PG_CONTAINER' in src, name
+        assert 'own={"DOMOVOI_PG_CONTAINER": PG_CONTAINER}' in src, name

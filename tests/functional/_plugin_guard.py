@@ -368,7 +368,9 @@ def fixed_container_refusal(slug: str, hits: list[dict]) -> FixedContainerRefuse
 #: ``domovoi/searxng_service.py``), and the names. Every one is off in a
 #: throwaway unless ``--allow-fixed-containers``.
 CORE_FIXED_CONTAINERS: dict[str, tuple[str, ...]] = {
-    "FRIEND_HOUSES_ENABLED": ("domovoi-tor", "domovoi-fh-listener", "domovoi-plugin-dec-<slug>-<n>"),
+    # domovoi-fh-direct is the fast-transfer helper (friend_houses/direct_runtime.py).
+    "FRIEND_HOUSES_ENABLED": ("domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct",
+                              "domovoi-plugin-dec-<slug>-<n>"),
     "WAKE_WORD_TRAINER_ENABLED": ("domovoi-wake-warm",),
     "DOMOVOI_MANAGE_SEARXNG": ("domovoi-searxng",),
 }
@@ -377,15 +379,26 @@ CORE_FIXED_CONTAINERS: dict[str, tuple[str, ...]] = {
 #: internet answer "never", and starts it under "always"), so the harness
 #: opts every throwaway core out.
 CORE_FIXED_CONTAINER_DEFAULTS: dict[str, str] = {"DOMOVOI_MANAGE_SEARXNG": "0"}
+#: Core settings that NAME a container the core acts on, with the
+#: machine-wide name it falls back to when unset. Whole-house backup and
+#: restore `docker exec` pg_dump / pg_restore into DOMOVOI_PG_CONTAINER
+#: (domovoi/house_backup/pg.py), default the real house's `domovoi-postgres`.
+#: The harness names each run's own throwaway Postgres (`own=` in
+#: :func:`fixed_container_env`); a final value equal to the default is refused.
+CORE_NAMED_CONTAINERS: dict[str, str] = {"DOMOVOI_PG_CONTAINER": "domovoi-postgres"}
 _OFF = {"", "0", "false", "no", "off"}
 
 
-def fixed_container_env(base: Mapping[str, str], overrides: Mapping[str, str]) -> dict[str, str]:
-    """The core environment as far as :data:`CORE_FIXED_CONTAINERS` goes,
-    before anything starts: ``base`` (the shell's), then the harness's own
-    values, then ``overrides`` (``--env``), keys upper-cased."""
+def fixed_container_env(base: Mapping[str, str], overrides: Mapping[str, str],
+                        own: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The core environment as far as :data:`CORE_FIXED_CONTAINERS` and
+    :data:`CORE_NAMED_CONTAINERS` go, before anything starts: ``base`` (the
+    shell's), then the harness's own values (the defaults, then ``own``, the
+    tool's per-run ones such as its Postgres container), then ``overrides``
+    (``--env``), keys upper-cased."""
     env = {str(k).upper(): str(v) for k, v in base.items()}
     env.update(CORE_FIXED_CONTAINER_DEFAULTS)
+    env.update({str(k).upper(): str(v) for k, v in (own or {}).items()})
     env.update({str(k).upper(): str(v) for k, v in overrides.items()})
     return env
 
@@ -414,6 +427,10 @@ def core_fixed_containers(env: Mapping[str, str]) -> list[tuple[str, str, tuple[
         value = env.get(key)
         if value is not None and str(value).strip().lower() not in _OFF:
             out.append((key, str(value), names))
+    for key, default in CORE_NAMED_CONTAINERS.items():
+        value = str(env.get(key) or "").strip()
+        if (value or default) == default:
+            out.append((key, value or "(unset)", (default,)))
     return out
 
 
@@ -423,7 +440,9 @@ def check_core_fixed_containers(env: Mapping[str, str], allow: bool, tool: str =
     hits = core_fixed_containers(env)
     if not hits:
         return []
-    lines = [f"{key}={value} makes the core run {', '.join(names)}" for key, value, names in hits]
+    lines = [f"{key}={value} makes the core "
+             f"{'docker exec into' if key in CORE_NAMED_CONTAINERS else 'run'} {', '.join(names)}"
+             for key, value, names in hits]
     if not allow:
         raise FixedContainerRefused(
             f"refusing to start: {'; '.join(lines)}. Those names are machine-wide: the owner's real "

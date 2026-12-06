@@ -1042,7 +1042,9 @@ def cmd_up(args) -> None:
     if with_core:
         for note in (_plugin_guard.check_plugin_fixed_containers(plugin_zips, allow_fixed)
                      + _plugin_guard.check_core_fixed_containers(
-                         _plugin_guard.fixed_container_env(os.environ, env_overrides), allow_fixed, TOOL)):
+                         _plugin_guard.fixed_container_env(
+                             os.environ, env_overrides, own={"DOMOVOI_PG_CONTAINER": PG_CONTAINER}),
+                         allow_fixed, TOOL)):
             say(note)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")

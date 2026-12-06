@@ -457,6 +457,10 @@ def core_env(home: Path, args) -> dict:
         # own fixture endpoint and nothing else (same rule as ft.py's feed
         # server). --env OUTBOUND_ALLOW_HOSTS=... wins.
         "OUTBOUND_ALLOW_HOSTS": f"host.docker.internal:{STREAM_PORT}",
+        # Whole-house backup and restore `docker exec` into the Postgres
+        # container (domovoi/house_backup/pg.py), default the real house's
+        # `domovoi-postgres`: name this run's throwaway one.
+        "DOMOVOI_PG_CONTAINER": PG_CONTAINER,
         "MUSIC_DIR": str(home / "Music"),
         "DOCUMENTS_DIR": str(home / "Documents"),
         "PICTURES_DIR": str(home / "Pictures"),
@@ -540,7 +544,8 @@ def cmd_up(args) -> None:
         if sep and key:
             env_over[key] = val
     for note in _plugin_guard.check_core_fixed_containers(
-            _plugin_guard.fixed_container_env(os.environ, env_over),
+            _plugin_guard.fixed_container_env(os.environ, env_over,
+                                              own={"DOMOVOI_PG_CONTAINER": PG_CONTAINER}),
             bool(getattr(args, "allow_fixed_containers", False)), TOOL):
         say(note)
     ensure_ft_voice()
