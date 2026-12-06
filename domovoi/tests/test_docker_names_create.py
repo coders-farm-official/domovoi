@@ -383,3 +383,50 @@ async def test_the_minute_look_never_takes_a_new_identity(monkeypatch, tmp_path)
     monkeypatch.setattr(dn, "reidentify", no)
     assert await dn.check_home_copy(list_stamped=clear, may_reidentify=False) is False
     assert dn._STATE.home_problem == "an open doubt"
+
+
+async def test_a_decoder_pool_makes_kills_and_removes_nothing_while_open(monkeypatch, tmp_path) -> None:
+    """A friend's item arriving on a copy with the question open: no
+    container is made, and the name (maybe the original's decoder, mid
+    decode) is never removed, not even by the clean-up after a refused
+    start."""
+    from pathlib import Path
+
+    from domovoi.plugins_runtime import isolated
+
+    await _doubt(tmp_path)
+    removed: list[str] = []
+    spawned: list = []
+
+    async def remove(name):
+        removed.append(name)
+
+    async def spawn(args):
+        spawned.append(args)
+        raise AssertionError("a decoder container was made")
+
+    async def prepare():
+        return "sha256:img"
+
+    monkeypatch.setattr(isolated, "remove_container", remove)
+    pool = isolated.DecoderPool("romm", install_dir=Path("."), manifest=None, spawn=spawn, prepare=prepare)
+    pool.image_id, pool.image_state = "sha256:img", "ready"
+    pool._prepared_at = pool._clock()
+    got = await pool._instance_for("sam")
+    assert isinstance(got, isolated.DecodeResult) and got.outcome == "unavailable"
+    assert "settled" in got.reason
+    assert removed == [] and spawned == [] and pool.instances == {}
+
+    # And the start's own refusal, should the question open between the
+    # pool's look and the start: no kill, so no removal.
+    monkeypatch.setattr(dn, "unresolved", lambda: False)
+    real_start = isolated._Instance.start
+
+    async def start_after_question_opened(self, image_id):
+        monkeypatch.setattr(dn, "unresolved", lambda: True)
+        return await real_start(self, image_id)
+
+    monkeypatch.setattr(isolated._Instance, "start", start_after_question_opened)
+    got = await pool._instance_for("sam")
+    assert isinstance(got, isolated.DecodeResult) and got.outcome == "unavailable"
+    assert removed == [] and spawned == [] and pool.instances == {}

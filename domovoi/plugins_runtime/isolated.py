@@ -1039,6 +1039,11 @@ async def _spawn_docker(argv: list[str]) -> Any:
     )
 
 
+class _CopyQuestionOpen(OSError):
+    """A start refused while a copy question is open: nothing was made, and
+    nothing under the name may be removed (it may be another copy's)."""
+
+
 class _Instance:
     """One friend's container: one request at a time; a byte it writes
     unasked kills it. It must first write :data:`READY_BYTE` (M3)."""
@@ -1062,7 +1067,7 @@ class _Instance:
 
         if docker_names.unresolved():
             # Neither removed nor made: the name may be another copy's (DKR-4).
-            raise OSError(docker_names.create_refusal() or "this house may be a copy of another")
+            raise _CopyQuestionOpen(docker_names.create_refusal() or "this house may be a copy of another")
         try:
             await remove_container(self.name)
         except DockerFailed as e:
@@ -1430,9 +1435,15 @@ class DecoderPool:
         return next(s for s in range(MAX_LIVE_PER_PLUGIN) if s not in used)
 
     async def _instance_for(self, friend: str) -> _Instance | DecodeResult:
+        from domovoi import docker_names
+
         async with self._lock:
             if self._stopped:
                 return _unavailable("the plugin's decoder is stopped")
+            if docker_names.unresolved():
+                # A copy question is open (DKR-4): the decoder's names may be
+                # another copy's, so nothing is made, evicted or removed.
+                return _unavailable("the decoder waits until this house's Docker names are settled")
             inst = self.instances.get(friend)
             if inst is not None and inst.dead is None:
                 return inst
@@ -1456,7 +1467,8 @@ class DecoderPool:
             except OSError as e:
                 st.retry_at = self._clock() + st.backoff
                 st.backoff = min(st.backoff * 2, BACKOFF_MAX_SEC)
-                await inst.kill()
+                if not isinstance(e, _CopyQuestionOpen):
+                    await inst.kill()          # never a name that may be another copy's
                 note_docker_problem(f"a decoder container couldn't start: {e}")
                 return _unavailable(f"the decoder couldn't start: {e}"[:REASON_MAX * 2])
             self.instances[friend] = inst
