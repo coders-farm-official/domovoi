@@ -2821,7 +2821,9 @@ have any pictures from Christmas") is answered by the app with no model
 asked; a text turn that mentions photos or videos also tells the model it
 may reply with only `FIND_MEDIA: <words>`, which the app runs instead of
 showing (held back like `LOOK_UP`). The reply says the count, what they
-might show, when, and "They're on the Photos page."; or, honestly, "Photo
+might show, when, and where they are ("They're on the Photos page." for
+photos, "the Videos page" for videos, "the Photos and Videos pages" for
+both); or, honestly, "Photo
 understanding is off; an admin can turn it on in Settings." (switch off),
 "I haven't looked through your photos yet." (nothing of that kind
 analysed). The row's `stats.model_role` is `media` (not retryable) and
@@ -3055,7 +3057,7 @@ conversational one and the tool-routing one — switchable independently.
 | `GET /api/models/jobs` | — | Running/finished pull jobs with progress. |
 | `POST /api/models/pull` | `PullBody` | **Admin (Bearer).** Start downloading a model (background job). A reference that names its own registry host (`host/ns/model:tag`) is `400` when that host fails the outbound-URL rules. Under `never` it is `409` before any `model_jobs` row is written and before Ollama is asked, unless the reference names a registry on the house network. |
 | `POST /api/models/pull/{job_id}/cancel` | — | **Admin (Bearer).** Cancel a pull: `{cancelled: <job_id>}`. `404` for an id with no pull; a pull that already ended answers `{cancelled: null, status}` (nothing was stopped). |
-| `GET /api/models/ai` | — | The household's AI switch for Settings → Chat & AI → Models: `{enabled, locked, ollama_reachable, internet_off, models: [{role, model, installed, download_gb, duplicate}], missing: [model], missing_gb}`. `models` are the `qa`, `tool` and `vision` role models; `installed` is null when Ollama can't be asked; `download_gb` is the size the repo records for the installers' models (null for another); `missing_gb` is what turning AI on would download (null when part of it is unknown). `locked`: `AI_FEATURES` is set in the server's environment, so the dashboard can't change it. |
+| `GET /api/models/ai` | — | The household's AI switch for Settings → Chat & AI → Models. **Tiered:** any caller (signed out, the household device token, a member's phone) gets `{enabled}` only; an admin (Bearer, the dashboard cookie, or a box with no admin yet) gets `{enabled, locked, ollama_reachable, internet_off, models: [{role, model, installed, download_gb, duplicate}], missing: [model], missing_gb}`. `models` are the `qa`, `tool` and `vision` role models; `installed` is null when Ollama can't be asked; `download_gb` is the size the repo records for the installers' models (null for another); `missing_gb` is what turning AI on would download (null when part of it is unknown). `locked`: `AI_FEATURES` is set in the server's environment, so the dashboard can't change it. |
 | `POST /api/models/ai` | `{enabled: bool, install?: bool}` | **Admin (Bearer).** Turn AI chat and questions on or off: writes `ai_features` through `POST /v1/admin/config` (answers as that does, plus `pulls` and `pull_errors`). With `enabled` and `install`, then starts a pull (as `POST /api/models/pull`) for each role model Ollama doesn't have; one that can't start is named in `pull_errors` with why. While AI is off, `POST /api/chat/uploads` answers `409` with `X-Domovoi-Refusal: ai-off`, and `POST /api/chat/threads/{id}/messages` does house commands only (its row says how); reading threads stays open. |
 
 ### 3.20 News

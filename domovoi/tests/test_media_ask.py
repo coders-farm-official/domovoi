@@ -129,7 +129,7 @@ def test_the_spoken_answers() -> None:
     one = ask.Answer("found", _q("video", "sang happy birthday"), cards=[_card("video", 83.0)], count=1)
     req = ask.read_request("find the video where we sang happy birthday")
     assert ask.answer_text(one, req) == ("I found 1 video that might be the one where we sang happy birthday. "
-                                         "The best match is about 1:23 in. It's on the Photos page.")
+                                         "The best match is about 1:23 in. It's on the Videos page.")
     lots = ask.Answer("found", _q("image", "dog"), cards=[_card()] * 12, count=100, more=True)
     assert ask.answer_text(lots).startswith("I found more than 100 photos matching “dog”.")
     none = ask.Answer("none", _q("image", "beach", "2019"))
@@ -137,6 +137,21 @@ def test_the_spoken_answers() -> None:
         "I couldn't find any photos that might show the beach, from 2019."
     sarah = ask.Answer("found", _q("image", ""), person="Sarah", cards=[_card()] * 2, count=2)
     assert ask.answer_text(sarah, ask.read_request("show me photos of sarah")).startswith("I found 2 photos of Sarah.")
+
+
+def test_the_answer_names_the_page_that_has_them() -> None:
+    """Photos lists photos only and Videos the videos (owner, 2026-12-06):
+    the answer sends a video to the Videos page, never to Photos."""
+    req = ask.read_request("show me pictures of the beach")
+    mixed = ask.Answer("found", _q(None, "beach"), cards=[_card(), _card("video", 12.0)], count=2)
+    assert ask.answer_text(mixed, req).endswith("They're on the Photos and Videos pages.")
+    clips = ask.Answer("found", _q(None, "beach"), cards=[_card("video")] * 3, count=3)
+    assert ask.answer_text(clips, req).endswith("They're on the Videos page.")
+    photos = ask.Answer("found", _q(None, "beach"), cards=[_card()] * 3, count=3)
+    assert ask.answer_text(photos, req).endswith("They're on the Photos page.")
+    # the kind asked for wins over the cards (a "more" past the cards)
+    asked = ask.Answer("found", _q("video", "beach"), cards=[], count=40, more=True)
+    assert ask.answer_text(asked, req).endswith("They're on the Videos page.")
 
 
 def test_the_honest_answers() -> None:

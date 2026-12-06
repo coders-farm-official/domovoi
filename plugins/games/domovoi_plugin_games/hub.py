@@ -8,10 +8,20 @@ Profiles are DEVICE-ONLY: a client introduces itself with its profile in
 ``hello``; the hub keeps it in memory while that player has a room seat or
 a live connection, and never writes it anywhere.
 
-A profile id is not a secret (every tablemate is told it), so ``hello``
-also carries the player's KEY, a secret the device made with the profile
-(R7-PLG-4). The hub binds a profile id to the key that first said hello
-with it and refuses a ``hello`` with that id and any other key while the
+A profile id is semi-secret: with the key it proves who a player is.
+Nobody is told another player's id (R7-KINFIELD-4): each table gives every
+seat an opaque SEAT ID (``Room.seat_ids``, kept with a by-mail table), and
+what a page or a friend house is sent (the room info, every view) names
+the other players by it. A player's own id stays as it is in what they
+are sent (they know it: reconnects, "your turn"), and so do a friend
+house's own players' ids in what goes to that house (older houses find
+their players that way). A move that names a seat id is turned back into
+the player id before the game sees it, so games, the by-mail log and the
+stored rows keep profile ids.
+
+``hello`` also carries the player's KEY, a secret the device made with
+the profile (R7-PLG-4). The hub binds a profile id to the key that first
+said hello with it and refuses a ``hello`` with that id and any other key while the
 player is connected or sitting at a table; the key is never sent to
 anyone and only its hash is kept (with a by-mail table's seats, so the
 binding outlives a restart). A ``hello`` with no key is given one in
@@ -76,8 +86,22 @@ CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ"   # no vowels: no accidental words
 NAME_MAX = 24
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}\Z")
-ICON_RE = re.compile(r"^[a-z_]{2,16}\Z")       # one of the page's cartoon pictures (games.jsx ICONS)
+# The page's cartoon pictures: the keys of games.jsx ICONS, in order (kit.ICON_IDS;
+# test_icons.py keeps the two lists the same). Any other icon is dropped, not
+# refused, so an old profile still loads: "constructor" or "__proto__" looked
+# up in a plain object broke every other player's room page (security F).
+ICON_IDS = ("cat", "fox", "owl", "bear", "frog", "bunny", "penguin", "panda",
+            "mouse", "dog", "robot", "ghost", "octopus", "bee", "dragon", "star")
+_ICON_SET = frozenset(ICON_IDS)
+
+
+def clean_icon(raw: Any) -> str | None:
+    """One of the kit's icon ids, or None (the page draws the initial)."""
+    return raw if isinstance(raw, str) and raw in _ICON_SET else None
 CHARACTER_MAX = 192 * 1024       # the character data (creator JSON + a small portrait)
+SEAT_ID_PREFIX = "s-"            # an opaque per-table seat id: "s-" + 12 hex (never a profile id: no "s-" ids are minted)
+SEAT_ID_RE = re.compile(r"^s-[0-9a-f]{12}\Z")
+ALIAS_DEPTH = 16                 # how deep a view or a move is searched for ids
 
 
 def replay(session: Any, events: list) -> None:
@@ -110,6 +134,25 @@ def _is_remote(pid: str) -> bool:
     return "|" in pid
 
 
+def _house_of(pid: str) -> str | None:
+    return pid.split("|", 1)[0] if _is_remote(pid) else None
+
+
+def _swap_ids(value: Any, names: dict, depth: int = 0) -> Any:
+    """``value`` with every string (and object key) that is one of
+    ``names``' keys replaced by its value."""
+    if not names or depth > ALIAS_DEPTH:
+        return value
+    if isinstance(value, str):
+        return names.get(value, value)
+    if isinstance(value, dict):
+        return {(names.get(k, k) if isinstance(k, str) else k): _swap_ids(v, names, depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_swap_ids(v, names, depth + 1) for v in value]
+    return value
+
+
 class GameError(ValueError):
     """A move or request the rules refuse; sent back as ``error``."""
 
@@ -138,7 +181,16 @@ class GameType(Protocol):
     picture references filled in; for any other game they become "").
     A session may also define ``tick(now) ->
     bool`` (True: views changed), ``tick_hz`` (a real-time game: the hub
-    ticks this often while it runs) and ``player_left(player_id)``."""
+    ticks this often while it runs) and ``player_left(player_id)``.
+
+    Player ids and seat ids (R7-KINFIELD-4): a session sees profile ids;
+    players see each other as seat ids. The hub turns ANY string in a move
+    that equals a seat id back into that player's id, free text included,
+    and a view swaps an id back only where it is the same whole string. So
+    echo a player's text unchanged, and keep player ids out of free text:
+    never build a sentence around an id, or cut or re-case one (put the id
+    in its own field and let the page write the name). Otherwise a
+    profile id could show to the table."""
 
     id: str
     name: str
@@ -204,6 +256,7 @@ class Room:
     source: str | None = None                     # the device that opened it (per-device caps)
     tick_fails: int = 0                           # ticks failed in a row (TICK_FAILS_MAX closes it)
     pushed_state: str = "lobby"                   # the state the views were last pushed in
+    seat_ids: dict = field(default_factory=dict)  # player id -> opaque seat id, for as long as the table lasts
 
     @property
     def state(self) -> str:
@@ -230,15 +283,19 @@ def clean_profile(raw: Any) -> Profile:
 
         if len(json.dumps(character)) > CHARACTER_MAX:
             raise GameError("character data is too large")
-    icon = raw.get("icon")
-    icon = icon if isinstance(icon, str) and ICON_RE.match(icon) else None
-    return Profile(pid, name, color, character, icon)
+    return Profile(pid, name, color, character, clean_icon(raw.get("icon")))
 
 
 def secrets_token() -> str:
     import secrets
 
     return secrets.token_urlsafe(24)
+
+
+def secrets_hex(n: int) -> str:
+    import secrets
+
+    return secrets.token_hex(n)
 
 
 def key_hash(key: str) -> str:
@@ -500,7 +557,7 @@ class Hub:
             room = self._room_of(pid)
             if room.session is None:
                 raise GameError("the game has not started")
-            payload = {k: v for k, v in msg.items() if k != "t"}
+            payload = self.unshown(room, {k: v for k, v in msg.items() if k != "t"})
             # A session returns False for a move that changes nothing
             # anyone sees yet (a real-time game's input): its next tick
             # pushes the views instead.
@@ -522,6 +579,9 @@ class Hub:
             # A page says hello once per connection; a second one would only
             # make the hub send the room and every view again.
             raise GameError("you've already said hello on this connection")
+        if SEAT_ID_RE.match(profile.id):
+            # Shaped like a seat id: a page makes itself a fresh id (GameTaken does that).
+            raise GameTaken("that profile id can't be used here")
         key = clean_key(msg.get("key"))
         minted = None
         bound = self.keys.get(profile.id)
@@ -556,7 +616,7 @@ class Hub:
             room.idle_since = None
             self._push_room(room)
             if room.session is not None:
-                self._out(conn, {"t": "view", "view": room.session.view(profile.id)})
+                self._out(conn, {"t": "view", "view": self.view_for(room, profile.id)})
 
     def _holds_key(self, pid: str) -> bool:
         """Is anyone still this player: connected, or sitting at a table
@@ -607,6 +667,7 @@ class Hub:
         room = Room(self._new_code(), game, pid, [pid],
                     self._clean_options(game, msg.get("options")), mode=mode, source=source)
         room.last_change_wall = self.wall()
+        self._seat_id(room, pid)
         self.rooms[room.code] = room
         self.seat_of[pid] = room.code
         self._persist(room)
@@ -650,6 +711,7 @@ class Hub:
             raise GameError("that room is full")
         self._unfocus(pid)
         room.seats.append(pid)
+        self._seat_id(room, pid)
         self.seat_of[pid] = code
         room.last_change_wall = self.wall()
         self._persist(room)
@@ -804,14 +866,57 @@ class Hub:
             for r in self.rooms.values()
         ]
 
-    def room_info(self, room: Room) -> dict:
+    # ── seat ids (R7-KINFIELD-4) ─────────────────────────────────────
+    def _seat_id(self, room: Room, pid: str) -> str:
+        """``pid``'s opaque id at this table, made the first time it sits."""
+        sid = room.seat_ids.get(pid)
+        if sid is None:
+            taken = set(room.seat_ids.values()) | set(room.seat_ids) | set(room.seats)
+            while sid is None or sid in taken:
+                sid = SEAT_ID_PREFIX + secrets_hex(6)
+            room.seat_ids[pid] = sid
+        return sid
+
+    def _names_for(self, room: Room, viewer: str | None = None, *, house: str | None = None) -> dict:
+        """Player id -> what ``viewer`` (or friend house ``house``) is shown
+        for it: a seat id, except the viewer's own id and, for a friend
+        house, its own players' ids."""
+        for s in room.seats:
+            self._seat_id(room, s)
+        if viewer is not None and house is None:
+            house = _house_of(viewer)
+        return {pid: sid for pid, sid in room.seat_ids.items()
+                if pid != viewer and not (house is not None and _house_of(pid) == house)}
+
+    def shown(self, room: Room, value: Any, viewer: str | None = None, *, house: str | None = None) -> Any:
+        """``value`` (a view, a room info) as ``viewer`` is shown it."""
+        return _swap_ids(value, self._names_for(room, viewer, house=house))
+
+    def unshown(self, room: Room, payload: Any) -> Any:
+        """A move as a player sent it, its seat ids turned back into player ids."""
+        return _swap_ids(payload, {sid: pid for pid, sid in room.seat_ids.items()})
+
+    def view_for(self, room: Room, pid: str) -> dict:
+        return self.shown(room, room.session.view(pid), pid)
+
+    def room_info(self, room: Room, viewer: str | None = None, *, house: str | None = None) -> dict:
+        """The table as ``viewer`` (a player here) or ``house`` (a friend
+        house, link/link.py) is shown it: the other players by seat id. A
+        friend house's seat says which house (``house``) to a page here,
+        for the invite list."""
+        names = self._names_for(room, viewer, house=house)
+        players = []
+        for s in room.seats:
+            if s not in self.profiles:
+                continue
+            entry = {**self.profiles[s].public(), "id": names.get(s, s), "connected": self._connected(s)}
+            if house is None and _is_remote(s):
+                entry["house"] = _house_of(s)
+            players.append(entry)
         return {
-            "code": room.code, "game": self.describe(room.game), "host": room.host,
+            "code": room.code, "game": self.describe(room.game), "host": names.get(room.host, room.host),
             "state": room.state, "options": room.options, "mode": room.mode, "where": room.code,
-            "players": [
-                {**self.profiles[s].public(), "connected": self._connected(s)}
-                for s in room.seats if s in self.profiles
-            ],
+            "players": players,
         }
 
     def _turn_timer(self, room: Room, now: float) -> None:
@@ -927,6 +1032,7 @@ class Hub:
         profile.id = rid
         self.profiles[rid] = profile
         room.seats.append(rid)
+        self._seat_id(room, rid)
         # A friend joining counts as a change, as a local join does: the
         # one-day sweep of unstarted by-mail tables starts again from now.
         room.last_change_wall = self.wall()
@@ -943,6 +1049,7 @@ class Hub:
             return
         if rid in room.resigned:
             return
+        payload = self.unshown(room, payload)
         self._back_from_quiet(room, rid)
         try:
             changed = room.session.apply(rid, payload)
@@ -981,6 +1088,7 @@ class Hub:
             "deal": ({"secret": room.deal["secret"].hex(), "secrets": [x.hex() for x in room.deal["secrets"]]}
                      if room.deal else None),
             "last_change_wall": room.last_change_wall,
+            "seat_ids": dict(room.seat_ids),
         })
 
     def restore_table(self, code: str, row: dict) -> bool:
@@ -993,14 +1101,23 @@ class Hub:
             if isinstance(seat.get("key"), str) and not _is_remote(seat["id"]):
                 self.keys.setdefault(seat["id"], seat["key"])
             if seat["id"] not in self.profiles:
-                icon = seat.get("icon")
                 self.profiles[seat["id"]] = Profile(seat["id"], seat.get("name") or "Player",
                                                     seat.get("color") or "#888888",
-                                                    icon=icon if isinstance(icon, str) and ICON_RE.match(icon) else None)
+                                                    icon=clean_icon(seat.get("icon")))
         room = Room(code, game, row["host"], [x["id"] for x in row.get("seats") or []],
                     dict(row.get("options") or {}), mode="mail")
         room.last_change_wall = float(row.get("last_change_wall") or self.wall())
         room.revealed = bool(row.get("revealed"))
+        # The seat ids the table had (a row saved before seat ids has none: new ones).
+        stored = row.get("seat_ids")
+        if isinstance(stored, dict):
+            room.seat_ids = {k: v for k, v in stored.items()
+                             if isinstance(k, str) and isinstance(v, str) and SEAT_ID_RE.match(v)
+                             and k in room.seats}
+            if len(set(room.seat_ids.values())) != len(room.seat_ids):
+                room.seat_ids = {}
+        for s in room.seats:
+            self._seat_id(room, s)
         if row.get("deal"):
             room.deal = {"secret": bytes.fromhex(row["deal"]["secret"]),
                          "secrets": [bytes.fromhex(x) for x in row["deal"]["secrets"]]}
@@ -1022,15 +1139,14 @@ class Hub:
             self._leave_room(rid, room)
 
     def push_one(self, room: Room, player: str) -> None:
-        self._send(player, {"t": "room", "room": self.room_info(room)}, room)
+        self._send(player, {"t": "room", "room": self.room_info(room, player)}, room)
         if room.session is not None:
-            self._send(player, {"t": "view", "view": room.session.view(player)}, room)
+            self._send(player, {"t": "view", "view": self.view_for(room, player)}, room)
 
     # ── pushes ───────────────────────────────────────────────────────
     def _push_room(self, room: Room) -> None:
-        info = self.room_info(room)
         for s in room.seats:
-            self._send(s, {"t": "room", "room": info}, room)
+            self._send(s, {"t": "room", "room": self.room_info(room, s)}, room)
 
     def _push_views(self, room: Room) -> None:
         if room.session is None:
@@ -1039,7 +1155,7 @@ class Hub:
         room.last_change_wall = self.wall()
         room.pushed_state = room.state
         for s in room.seats:
-            self._send(s, {"t": "view", "view": room.session.view(s)}, room)
+            self._send(s, {"t": "view", "view": self.view_for(room, s)}, room)
 
     def _broadcast_rooms(self) -> None:
         self._broadcast({"t": "rooms", "rooms": self.room_list()})

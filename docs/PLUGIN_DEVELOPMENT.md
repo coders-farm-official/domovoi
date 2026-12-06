@@ -326,7 +326,9 @@ domovoi plugin pack ./compliments
 `pack` runs full validation first — including the hashed-lockfile check if
 you declared Python requirements — then zips the tree (skipping
 `__pycache__`, `.git`, and pytest/mypy caches). Use `-o path.zip` to choose
-the output name.
+the output name, or `-o dist/` to put the zip in a folder (made when the
+`-o` ends with `/` or `\`; an existing folder works without it). A zip path
+in a folder that doesn't exist is refused with a message saying so.
 
 ### 2.7 Install via the dashboard
 

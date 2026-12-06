@@ -532,6 +532,14 @@ class MusicRoomsMixin(RoomCommandsMixin):
             if unknown.verb not in ("", "play") and not await self._worth_a_room(unknown, session):
                 return await self._as_without_place(transcript, ctx, session)
             return self._room_reply(ctx, unknown_room_text(unknown.place.said, rooms))
+        if (family == "play" and ask.obj in THIS_WORDS and ask.place.kind == "rooms"
+                and not any(r.room_id == ctx.room_id for r in ask.place.rooms)
+                and not await self._this_is_a_title(ask, session)):
+            # "play this in the kitchen", "put the music on in the garage":
+            # what plays here, shared with that room — the same as "play
+            # this in the kitchen too" (owner, 2026-12-05). A song the
+            # library knows by those words ("This") still plays as a song.
+            return await self._share_here(ask.place, rooms, ctx)
         if family == "play" and ask.verb != "play" and not await self._worth_a_room(ask, session):
             # "put the kettle on in the kitchen": not a name in the library,
             # so not a request for music — the router routes it on.
@@ -550,6 +558,14 @@ class MusicRoomsMixin(RoomCommandsMixin):
             return await self._here(ask, transcript, ctx, session)
         room = self._pick_room(place.rooms)
         return await self._in_room(ask, action, room, ctx, session, only=only)
+
+    async def _this_is_a_title(self, ask: _Ask, session: AsyncSession) -> bool:
+        """Whether "this" / "it" / "the music" of a play is a song's name
+        the library knows for sure (a song called "This")."""
+        from domovoi.handlers.shared import library_match
+
+        hit = await library_match.resolve_request(session, {"any": ask.obj})
+        return hit.decision == "play" and hit.best is not None
 
     async def _worth_a_room(self, ask: _Ask, session: AsyncSession) -> bool:
         """Whether a play's object is music for sure: words that mean any

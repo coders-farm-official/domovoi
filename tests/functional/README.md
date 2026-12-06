@@ -530,6 +530,75 @@ Apply the grouped actions:
 Run a route × caller item, then tick it; results still go to the card's
 `Run history`. The other boards keep one card per key.
 
+`--fail-items-only` (grouped mode only) is for a board whose full route ×
+caller plan lives in a private file, not on the cards, and whose
+checklists hold only what `api_matrix.py` found failing. With it a card
+covers its whole area: `**Covers:** area:<slug>` and
+`**Covers-count:** N` (the area's route count in the code). New area cards
+are drafted without a checklist; an existing card never gets `add_items`,
+`obsolete_items` or `reword_items` for a route its checklist doesn't name
+(a failure item whose route left the code is still renamed `OBSOLETE`);
+`update_covers` fires when the area's route count changes or the card is
+still in the key form; a card whose area left the code is obsoleted.
+
+**Auth tiers.** A route's `details.auth` is the strongest of three gates:
+its FastAPI dependencies (`details.dep_auth`), a check its handler makes
+on every call in its own body (`admin_auth.check_admin_request(...)` then
+a 401/403, or a same-module helper that does, such as the phone-grant
+routes' `_require_household_token`; a check under an `if` does not
+count), and, for a web route that forwards the caller's credentials
+(`auth_forward_headers`), the tier of the core route it calls.
+`details.gate_in` says which one set it (`dependency`, `handler`, `core`,
+`none`) and `details.gates` names them (`handler:check_admin_request`,
+`core:/v1/plugins/{}/enable`). Before this, the dependencies alone tiered
+the signed-in admin's own routes (`/api/auth/sessions`,
+`/api/auth/phone-grants`, the password change ...) and the plugin and
+room-music proxies `public`.
+
+## api_matrix.py: every API route as every caller
+
+```
+python api_matrix.py --inventory inventory.json [--area SLUG ...] \
+                     [--route-filter REGEX] [--first-check auth-public] \
+                     [--current runs/current.json] [--plan-only] -o OUT_DIR
+```
+
+Needs a `ft.py up --with-core` run (its `current.json`: the web and core
+addresses, the admin bearer, the household token); it only ever calls
+those two loopback addresses. It builds five callers (signed out, the
+paired device, a household member: a device it registers with a device
+key and makes a new person's through the product's own "Someone new" flow
+with self-add switched on for a moment, the admin, a random bearer) and
+sends every inventoried route once per caller: dummy ids in the path,
+`{}` as a write's body, writes included (it is a throwaway). It skips and
+marks `EGRESS` (anything that reaches the internet or the LAN),
+`FIXED-CONTAINER` (the Tor daemon, the wake trainer, the container
+guard's checks, the player image), `DESTRUCTIVE` (core restarts, a backup
+restore, a whole-table wipe) and `WEBSOCKET`. Routes that change the
+callers' own credentials run last and never as the admin; the run checks
+the admin bearer and the household token every 200 calls and stops, naming
+the last route, when one has stopped working.
+
+Each cell is `OPEN-GAP` (a caller below the route's tier got in: a 2xx,
+or a 404/422/other 4xx when the route's own dependency is above the caller,
+since FastAPI runs dependencies before validation and the handler),
+`TOO-STRICT` (a caller at the tier got 401/403), `SERVER-ERROR`,
+`NO-ANSWER` or `OK`; the module docstring has the exact rule and its
+exceptions. Outputs: `matrix-results.json`, `matrix-summary.txt` (per
+area: routes, tested, gaps, too strict, 5xx, skipped) and
+`fail-items.json` (per `area:<slug>` card: a one-line result and a
+`FAIL <VERDICT> · <METHOD> <path> · <callers and statuses> ⟦<key>⟧` item
+for each failing route only, which `board_sync.py --fail-items-only`
+leaves alone).
+
+`--first-check auth-public` runs only the routes the inventory tiers
+`public` in the auth areas and says, per route, the lowest caller it let
+in (`TIERING` when the inventory is wrong, `OPEN` when a caller with no
+credential gets in). Against an inventory from before the handler-gate
+tiering it checks the thirteen Auth routes that inventory called public;
+`--route-filter '^api:[A-Z]+ /api/auth/'` runs every Auth route whatever
+its tier. `--plan-only` writes the outputs without sending anything.
+
 ## _safety.py
 
 `check_port`, `check_url`, `check_text` and `check_env` raise

@@ -360,6 +360,21 @@ def _warn_if_pairing_lenient() -> bool:
     return True
 
 
+# How long the stop waits for in-flight turn writes before cancelling them
+# (the lifespan teardown's first step, inside shutdown_teardown_sec).
+TURN_WRITES_DRAIN_SEC = 2.0
+
+
+async def _drain_turn_writes(timeout: float) -> None:
+    """The lifespan teardown's "turn writes" step: what is still running
+    after ``timeout`` is cancelled and rolls back (streaming.drain_writes)."""
+    from domovoi import streaming
+
+    late = await streaming.drain_writes(timeout=timeout)
+    if late:
+        log.warning("shutdown: %d turn write(s) still running were cancelled", late)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # A fresh start, then SIGTERM/SIGINT flip the shutdown event the moment
@@ -1224,6 +1239,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
             [
+                # First: the turns' history, timing and recording writes
+                # still in flight finish, or are cancelled (and roll back):
+                # the loop must not close under one between its UPDATE and
+                # its COMMIT, which left its row locked (domovoi/streaming.py).
+                # Quick and independent of the rest, so it runs before a slow
+                # plugin can use up the budget and leave it only the cancel
+                # grace, too short to cancel anything.
+                ("turn writes", lambda: _drain_turn_writes(TURN_WRITES_DRAIN_SEC),
+                 TURN_WRITES_DRAIN_SEC + 1.5),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),

@@ -45,6 +45,17 @@ checklist alone holds them. Extra actions:
 * ``reword_items``   ``{card_id, item_id, new_text}``: an item whose
                      route's auth tier changed.
 
+``--fail-items-only`` (grouped mode): the full route × caller plan lives
+in a private file, not on the board; a matrix run (api_matrix.py) adds a
+checklist item only for a route that FAILED. So a card covers its whole
+area (``Covers: area:<slug>`` + ``Covers-count: N``, the number of the
+area's routes in the code), new area cards are drafted with no checklist,
+and an existing card never gets ``add_items``, ``obsolete_items`` or
+``reword_items`` for a route its checklist doesn't name (an item it does
+name whose route left the code is still renamed OBSOLETE). ``update_covers``
+fires when the area's route count changes (or the card's Covers line is
+not yet the area form); a card whose area left the code is obsoleted.
+
 Stdlib only. No network.
 """
 
@@ -474,7 +485,9 @@ def sync(inventory: dict, board: dict, board_name: str, sha: str | None = None,
 
 CHECKLIST = "Routes × callers"
 MAX_ITEM = 400
-AREA_COVERS_RE = re.compile(r"^area:([a-z0-9-]+)$")
+# ``area:<slug>`` (what this tool drafts) or ``area:<area name>``
+# (``area:core:admin/config``): both name the same area.
+AREA_COVERS_RE = re.compile(r"^area:([A-Za-z0-9:/{}_.-]+)$")
 COVERS_COUNT_RE = re.compile(r"^\*{0,2}Covers-count:\*{0,2}\s*(\d+)\s*$", re.M)
 AREA_NAME_RE = re.compile(r"^\s*API-([A-Z0-9]+(?:-[A-Z0-9]+)*) · ")
 ITEM_KEY_RE = re.compile(r" ⟦([^⟧]+)⟧\s*$")
@@ -543,7 +556,7 @@ def route_items(item: dict) -> list[str]:
 
 
 def _area_desc(area: str, title: str, its: list[dict], sha: str, date: str,
-               covers: list[str] | None = None) -> str:
+               covers: list[str] | None = None, area_form: bool = False) -> str:
     """The desc of an area card: the full Covers line when it fits in
     MAX_DESC, else ``area:<slug>`` and ``Covers-count`` (the checklist then
     holds the keys)."""
@@ -565,7 +578,7 @@ def _area_desc(area: str, title: str, its: list[dict], sha: str, date: str,
     keys = covers if covers is not None else [it["key"] for it in its]
     foot = ["---", f"Generated {date} @ {sha}"]
     desc = "\n".join(head + ["**Covers:** " + ", ".join(keys)] + foot)
-    if len(desc) > MAX_DESC:
+    if area_form or len(desc) > MAX_DESC:
         desc = "\n".join(head + [f"**Covers:** area:{area_slug(area)}", f"**Covers-count:** {len(keys)}"] + foot)
     if len(desc) > MAX_DESC:              # a huge Refs line: cut it, never the Covers lines
         over = len(desc) - MAX_DESC
@@ -593,7 +606,7 @@ def _card_area(card: dict, slugs: set[str]) -> str | None:
     for k in covers_of(card.get("desc") or ""):
         m = AREA_COVERS_RE.match(k)
         if m:
-            return m.group(1)
+            return area_slug(m.group(1))
     m = AREA_NAME_RE.match(card.get("name") or "")
     if m and m.group(1).lower() in slugs:
         return m.group(1).lower()
@@ -601,7 +614,7 @@ def _card_area(card: dict, slugs: set[str]) -> str | None:
 
 
 def sync_grouped(inventory: dict, board: dict, board_name: str, sha: str | None = None,
-                 today: str | None = None) -> dict:
+                 today: str | None = None, fail_items_only: bool = False) -> dict:
     sha = sha or inventory.get("sha") or "unknown"
     short = sha[:10]
     date = today or _dt.date.today().isoformat()
@@ -645,6 +658,10 @@ def sync_grouped(inventory: dict, board: dict, board_name: str, sha: str | None 
 
     # Area cards: what each covers, then the item-level diff.
     for slug, c in area_cards.items():
+        if fail_items_only:
+            _fail_only_card(slug, c, areas, all_items, short, covered, obsolete, reword, obsolete_items,
+                            update_covers)
+            continue
         desc = c.get("desc") or ""
         marked = bool(OBSOLETE_RE.match(desc))
         cl_items = _card_checklist_items(c)
@@ -714,11 +731,14 @@ def sync_grouped(inventory: dict, board: dict, board_name: str, sha: str | None 
         c = area_cards.get(slug)
         if c is None:
             list_name, exists = _pick_area_list(a, lists)
-            add.append({"area": a["area"], "keys": [it["key"] for it in new], "card": {
-                "name": f"API-{slug.upper()} · {a['title']}",
-                "list": list_name, "list_exists": exists,
-                "desc": _area_desc(a["area"], a["title"], new, short, date),
-                "checklists": [{"name": CHECKLIST, "items": [t for it in new for t in route_items(it)]}]}})
+            card = {"name": f"API-{slug.upper()} · {a['title']}",
+                    "list": list_name, "list_exists": exists,
+                    "desc": _area_desc(a["area"], a["title"], new, short, date, area_form=fail_items_only)}
+            if not fail_items_only:
+                card["checklists"] = [{"name": CHECKLIST, "items": [t for it in new for t in route_items(it)]}]
+            add.append({"area": a["area"], "keys": [it["key"] for it in new], "card": card})
+            continue
+        if fail_items_only:              # covered by the card's area: _fail_only_card
             continue
         add_items.append({"card_id": c.get("id"), "card_name": c.get("name"), "checklist": CHECKLIST,
                           "keys": [it["key"] for it in new], "items": [t for it in new for t in route_items(it)]})
@@ -751,12 +771,12 @@ def sync_grouped(inventory: dict, board: dict, board_name: str, sha: str | None 
               "area_cards": len(area_cards), "hand_cards": len(hand),
               "covered": len(covered & {it["key"] for it in here}), "add": len(add),
               "add_items": sum(len(a["items"]) for a in add_items)
-              + sum(len(cl["items"]) for a in add for cl in a["card"]["checklists"]),
+              + sum(len(cl["items"]) for a in add for cl in a["card"].get("checklists") or []),
               "update_covers": len(update_covers), "obsolete": len(obsolete),
               "obsolete_items": len(obsolete_items), "reword": len(reword),
               "reword_items": len(reword_items), "suggest_covers": len(suggestions)}
     new_lists = sorted({a["card"]["list"] for a in add if not a["card"]["list_exists"]})
-    lines = [f"Board: {board_name} (grouped by area)",
+    lines = [f"Board: {board_name} (grouped by area{'; failure items only' if fail_items_only else ''})",
              f"Inventory @ {short}, generated {inventory.get('generated', '?')}", ""]
     lines += [f"- {k.replace('_', ' ')}: {v}" for k, v in counts.items()]
     if new_lists:
@@ -769,12 +789,58 @@ def sync_grouped(inventory: dict, board: dict, board_name: str, sha: str | None 
         summary_desc = summary_desc[:MAX_DESC - 1] + "…"
     return {
         "board": board_name, "sha": sha, "date": date, "grouped": True,
+        "fail_items_only": fail_items_only,
         "add": add, "add_items": add_items, "update_covers": update_covers,
         "obsolete": obsolete, "obsolete_items": obsolete_items,
         "reword": reword, "reword_items": reword_items, "suggest_covers": suggestions,
         "summary": {"counts": counts, "new_lists": new_lists,
                     "card": {"name": f"Sync {date} @ {short}", "desc": summary_desc}},
     }
+
+
+def _fail_only_card(slug: str, c: dict, areas: dict, all_items: dict, short: str, covered: set,
+                    obsolete: list, reword: list, obsolete_items: list, update_covers: list) -> None:
+    """One area card under ``--fail-items-only``: it covers its whole area;
+    its checklist holds only failure items (a matrix run's), so a route
+    missing from it is not news. An item naming a route that left the code
+    is renamed OBSOLETE; the Covers-count follows the area's route count."""
+    desc = c.get("desc") or ""
+    cl_items = _card_checklist_items(c)
+    live_items = [i for i in cl_items if not ITEM_OBSOLETE_RE.match(i.get("name") or "")]
+    a = areas.get(slug)
+    area_keys = [it["key"] for it in a["items"]] if a else []
+    extra = [k for k in covers_of(desc) if not AREA_COVERS_RE.match(k)]
+    item_keys = [k for k in (item_key(i.get("name") or "") for i in live_items) if k]
+    if OBSOLETE_RE.match(desc):
+        if a:
+            reword.append({"card_id": c.get("id"), "card_name": c.get("name"), "keys": area_keys,
+                           "reason": "marked OBSOLETE, but its area is in the code again"})
+        return
+    covered.update(area_keys)
+    covered.update(k for k in extra + item_keys if k in all_items)
+    for i in live_items:
+        k = item_key(i.get("name") or "")
+        if k and k not in all_items:
+            obsolete_items.append({"card_id": c.get("id"), "item_id": i.get("id"), "key": k,
+                                   "new_text": f"OBSOLETE @ {short} · {i.get('name')}"})
+    if not a:
+        gone = [k for k in extra + item_keys if k not in all_items]
+        obsolete.append({"card_id": c.get("id"), "card_name": c.get("name"), "keys": gone,
+                         "prepend": f"Pile: OBSOLETE - area {slug} no longer in the code @ {short}"})
+        return
+    n = len(area_keys)
+    cm = COVERS_COUNT_RE.search(desc)
+    area_form = any(AREA_COVERS_RE.match(k) for k in covers_of(desc))
+    if area_form and cm and int(cm.group(1)) == n:
+        return
+    if area_form:
+        update_covers.append({"card_id": c.get("id"), "card_name": c.get("name"),
+                              "old_line": cm.group(0) if cm else None,
+                              "new_line": f"**Covers-count:** {n}"})
+    else:
+        update_covers.append({"card_id": c.get("id"), "card_name": c.get("name"),
+                              "old_line": _covers_line(desc),
+                              "new_line": f"**Covers:** area:{slug}\n**Covers-count:** {n}"})
 
 
 def _pick_area_list(area: dict, lists: list[dict]) -> tuple[str, bool]:
@@ -800,12 +866,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sha", help="the commit the cards are stamped with (default: the inventory's)")
     ap.add_argument("--group-by-area", action=argparse.BooleanOptionalAction, default=None,
                     help="one card per area with a route × caller checklist (default: on for the api board)")
+    ap.add_argument("--fail-items-only", action="store_true",
+                    help="grouped mode: cards cover their whole area (Covers: area:<slug> + Covers-count); "
+                         "no route × caller checklist is drafted or diffed (a matrix run adds failure items)")
     ap.add_argument("-o", "--output", type=Path, help="write JSON here (default: stdout)")
     args = ap.parse_args(argv)
     inventory = json.loads(args.inventory.read_text(encoding="utf-8"))
     board = json.loads(args.board.read_text(encoding="utf-8"))
     grouped = args.board_name == "api" if args.group_by_area is None else args.group_by_area
-    result = (sync_grouped if grouped else sync)(inventory, board, args.board_name, args.sha)
+    if args.fail_items_only and not grouped:
+        ap.error("--fail-items-only needs grouped mode (--board-name api or --group-by-area)")
+    if grouped:
+        result = sync_grouped(inventory, board, args.board_name, args.sha,
+                              fail_items_only=args.fail_items_only)
+    else:
+        result = sync(inventory, board, args.board_name, args.sha)
     text = json.dumps(result, indent=1, ensure_ascii=False) + "\n"
     if args.output:
         args.output.write_text(text, encoding="utf-8", newline="\n")

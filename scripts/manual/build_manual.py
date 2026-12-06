@@ -56,9 +56,11 @@ ROUTES: dict[str, dict] = {
     "podcasts": {"dashboard": "#podcasts", "app": {"screen": "Podcasts"}},
     "audiobooks": {"dashboard": "#audiobooks", "app": {"screen": "Audiobooks"}},
     "videos": {"dashboard": "#videos", "app": {"screen": "Videos"}},
-    # Photos and Faces (1.5.0): dashboard pages; the apps follow later.
+    # Photos and its People tab (1.5.0; People was the Faces page until
+    # 2026-12-06, and #faces still lands there): dashboard pages; the apps
+    # follow later.
     "photos": {"dashboard": "#photos", "app": {"dashboard": True}},
-    "faces": {"dashboard": "#faces", "app": {"dashboard": True}},
+    "photos/people": {"dashboard": "#photos/people", "app": {"dashboard": True}},
     "news": {"dashboard": "#news", "app": {"screen": "News"}},
     "calendar": {"dashboard": "#calendar", "app": {"screen": "Calendar"}},
     # The Android app's Lists screen (iOS follows Android).
@@ -281,6 +283,7 @@ PHRASES: dict[str, tuple] = {
     # Groups (1.3.0, music_rooms.py): rooms sharing one queue.
     "play some music everywhere": ("music", "fast", {}),
     "play this in the office too": ("music", "fast", {}),
+    "play this in the garage": ("music", "fast", {}),
     "play jazz upstairs": ("music", "fast", {}),
     "join the kitchen": ("music", "fast", {}),
     "leave the group": ("music", "fast", {}),
