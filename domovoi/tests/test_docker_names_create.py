@@ -765,3 +765,118 @@ async def test_a_retire_that_runs_first_leaves_nothing_to_make(monkeypatch, tmp_
     rooms.retire("den")
     lock.release()
     assert await make == "retired" and _made(docker) == []
+
+
+# ─── the warm takes the room lock too ────────────────────────────────────
+
+def _deleting_rooms(monkeypatch, rooms) -> None:
+    """The stand-in database also deletes a room's row (the retire)."""
+    from contextlib import asynccontextmanager
+
+    from domovoi.db import session as db_session
+    from domovoi.tests.test_docker_names_ownership import _Result
+
+    outer_scope = db_session.session_scope
+
+    class _Del:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def execute(self, stmt, params=None):
+            if str(stmt).startswith("DELETE"):
+                gone = rooms.rows.pop((params or {}).get("r"), None)
+                return _Result([(1,)] if gone else [])
+            return await self.inner.execute(stmt, params)
+
+    @asynccontextmanager
+    async def scope():
+        async with outer_scope() as s:
+            yield _Del(s)
+
+    monkeypatch.setattr(db_session, "session_scope", scope)
+
+
+async def test_a_purge_right_after_boot_waits_for_the_warm_and_leaves_no_orphan(monkeypatch, tmp_path) -> None:
+    """The warm read the rooms, re-checked den's row, and the admin's purge
+    arrives before its docker run: the purge waits, then removes the new
+    player and the row."""
+    import asyncio
+
+    _house_c(tmp_path)
+    den = f"domovoi-mpd-den-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("den", 6652, 8052, den))
+    _deleting_rooms(monkeypatch, rooms)
+    docker = _Docker(monkeypatch)
+    monkeypatch.setattr(mp, "schedule_warm_retry", lambda rooms: None)
+    real_check = mp._room_recorded
+    retire: dict = {}
+
+    async def check_then_retire(room_id, container):
+        ok = await real_check(room_id, container)
+        retire["task"] = asyncio.get_running_loop().create_task(mp.remove_room("den"))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return ok
+
+    monkeypatch.setattr(mp, "_room_recorded", check_then_retire)
+    assert await mp.warm_known_rooms() == 1
+    assert await asyncio.wait_for(retire["task"], 5) == {"container": True, "row": True}
+    assert den not in docker.containers and "den" not in rooms.rows
+    assert "den" not in mpd_module._room_ports
+
+
+async def test_a_purge_before_the_warm_s_turn_leaves_nothing_to_warm(monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    _house_c(tmp_path)
+    den = f"domovoi-mpd-den-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("den", 6652, 8052, den))
+    docker = _Docker(monkeypatch)
+    monkeypatch.setattr(mp, "schedule_warm_retry", lambda rooms: None)
+    lock = mp._room_lock("den")
+    await lock.acquire()                      # the purge holds den
+    warm = asyncio.get_running_loop().create_task(mp.warm_known_rooms())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not warm.done() and _made(docker) == []
+    rooms.retire("den")
+    lock.release()
+    assert await warm == 0 and _made(docker) == []
+    assert "den" not in mpd_module._room_ports
+
+
+async def test_the_moved_media_folders_and_the_rebuild_skip_a_retired_room(monkeypatch, tmp_path) -> None:
+    from domovoi import self_restart
+    from domovoi.container_guard import engine
+
+    _house_c(tmp_path)
+    den = f"domovoi-mpd-den-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("den", 6652, 8052, den))
+    docker = _Docker(monkeypatch)
+    real_check = mp._room_recorded
+
+    async def retired_meanwhile(room_id, container):
+        rooms.retire("den")                   # retired after the rooms were read
+        return await real_check(room_id, container)
+
+    monkeypatch.setattr(mp, "_room_recorded", retired_meanwhile)
+    (entry,) = await mp.recreate_rooms("the media folders moved")
+    assert entry["error"] == "the room was retired meanwhile" and _made(docker) == []
+
+    async def none(*a, **k):
+        return None
+
+    async def image_id(tag):
+        return "sha256:new"
+
+    async def baseline(*a, **k):
+        return "recorded"
+
+    rooms.rows["den"] = ("den", 6652, 8052, den)
+    monkeypatch.setattr(mp, "rebuild_unavailable", lambda: None)
+    monkeypatch.setattr(self_restart, "underway", lambda: False)
+    monkeypatch.setattr(mp, "_build_image", none)
+    monkeypatch.setattr(mp, "_image_id", image_id)
+    monkeypatch.setattr(engine, "note_mpd_image", baseline)
+    (entry,) = (await mp.rebuild_image())["rooms"]
+    assert entry["error"] == "the room was retired meanwhile" and _made(docker) == []

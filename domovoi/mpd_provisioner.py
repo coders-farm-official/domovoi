@@ -1294,27 +1294,32 @@ async def recreate_rooms(why: str) -> list[dict]:
     for room_id, ctrl, http, container in rows:
         entry = {"room": room_id, "error": None}
         try:
-            with _room_hold(room_id, why):
-                # Removed only on a clear "this house's own"; a clear
-                # "missing" needs no removal; anything Docker can't say
-                # does nothing (the error names the room).
-                if await _presence(container):
-                    if not await _ours_to_touch(container, "making it again for the moved media folders"):
-                        raise RuntimeError(
-                            f"{container} is not provably this house's own player: left as it is")
-                    if docker_names.create_refusal() is not None:
-                        note_left_alone(container, "making it again for the moved media folders",
-                                        docker_names.create_refusal() or "")
-                        _doubt_remakes[container] = (room_id, "making it again for the moved media folders")
-                        raise RuntimeError(f"{container} not made again: this house may make nothing yet")
-                    rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
-                    if rc != 0 and "No such container" not in err:
-                        raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
-                await _ensure_container(
-                    name=container, image=settings.mpd_image_tag, control_port=int(ctrl), http_port=int(http),
-                    music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
-                    room_id=room_id,
-                )
+            async with _room_lock(room_id):
+                with _room_hold(room_id, why):
+                    if not await _room_recorded(room_id, container):
+                        entry["error"] = "the room was retired meanwhile"
+                        out.append(entry)
+                        continue
+                    # Removed only on a clear "this house's own"; a clear
+                    # "missing" needs no removal; anything Docker can't say
+                    # does nothing (the error names the room).
+                    if await _presence(container):
+                        if not await _ours_to_touch(container, "making it again for the moved media folders"):
+                            raise RuntimeError(
+                                f"{container} is not provably this house's own player: left as it is")
+                        if docker_names.create_refusal() is not None:
+                            note_left_alone(container, "making it again for the moved media folders",
+                                            docker_names.create_refusal() or "")
+                            _doubt_remakes[container] = (room_id, "making it again for the moved media folders")
+                            raise RuntimeError(f"{container} not made again: this house may make nothing yet")
+                        rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
+                        if rc != 0 and "No such container" not in err:
+                            raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
+                    await _ensure_container(
+                        name=container, image=settings.mpd_image_tag, control_port=int(ctrl), http_port=int(http),
+                        music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
+                        room_id=room_id,
+                    )
         except Exception as e:  # noqa: BLE001 - the other rooms still move
             log.warning("music player for room=%s not recreated (%s): %s", room_id, why, e)
             entry["error"] = str(e)[:300]
@@ -1491,25 +1496,30 @@ async def rebuild_image() -> dict:
             for room_id, ctrl, http, container in rows:
                 entry = {"room": room_id, "recreated": False, "error": None}
                 try:
-                    running = await _container_image(container)
-                    if running is not None and running != image_id:
-                        if not await _ours_to_touch(container, "moving it to the rebuilt image"):
-                            raise RuntimeError(
-                                f"{container} is not provably this house's own player: left as it is")
-                        if docker_names.create_refusal() is not None:
-                            note_left_alone(container, "moving it to the rebuilt image",
-                                            docker_names.create_refusal() or "")
-                            _doubt_remakes[container] = (room_id, "moving it to the rebuilt image")
-                            raise RuntimeError(f"{container} not made again: this house may make nothing yet")
-                        rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
-                        if rc != 0:
-                            raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
-                        entry["recreated"] = True
-                    await _ensure_container(
-                        name=container, image=tag, control_port=int(ctrl), http_port=int(http),
-                        music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
-                        room_id=room_id,
-                    )
+                    async with _room_lock(room_id):
+                        if not await _room_recorded(room_id, container):
+                            entry["error"] = "the room was retired meanwhile"
+                            rooms.append(entry)
+                            continue
+                        running = await _container_image(container)
+                        if running is not None and running != image_id:
+                            if not await _ours_to_touch(container, "moving it to the rebuilt image"):
+                                raise RuntimeError(
+                                    f"{container} is not provably this house's own player: left as it is")
+                            if docker_names.create_refusal() is not None:
+                                note_left_alone(container, "moving it to the rebuilt image",
+                                                docker_names.create_refusal() or "")
+                                _doubt_remakes[container] = (room_id, "moving it to the rebuilt image")
+                                raise RuntimeError(f"{container} not made again: this house may make nothing yet")
+                            rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
+                            if rc != 0:
+                                raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
+                            entry["recreated"] = True
+                        await _ensure_container(
+                            name=container, image=tag, control_port=int(ctrl), http_port=int(http),
+                            music_dir=settings.music_dir, volume_name=_volume_name(room_id, container),
+                            room_id=room_id,
+                        )
                 except Exception as e:  # noqa: BLE001 — the other rooms still move
                     log.warning("music player for room=%s not moved to the rebuilt image: %s", room_id, e)
                     entry["error"] = str(e)[:300]
@@ -1555,18 +1565,27 @@ async def warm_known_rooms() -> int:
             log.info("music player for room=%s waits for its older player to be settled", room_id)
             continue
         try:
-            with _room_hold(room_id, "starting"):
-                await _ensure_container(
-                    name=container,
-                    image=settings.mpd_image_tag,
-                    control_port=int(ctrl),
-                    http_port=int(http),
-                    music_dir=settings.music_dir,
-                    volume_name=_volume_name(room_id, container),
-                    check_music_mount=True,
-                    room_id=room_id,
-                    check_conf=True,
-                )
+            # Every make takes the room's lock and re-checks its row inside it
+            # (_room_lock): a purge in the first seconds after boot either waits
+            # for this warm (and removes what it made) or runs first.
+            async with _room_lock(room_id):
+                if not await _room_recorded(room_id, container):
+                    log.info("music player for room=%s not warmed: the room is no longer recorded "
+                             "as %s", room_id, container)
+                    mpd_module._room_ports.pop(room_id, None)    # retired meanwhile
+                    continue
+                with _room_hold(room_id, "starting"):
+                    await _ensure_container(
+                        name=container,
+                        image=settings.mpd_image_tag,
+                        control_port=int(ctrl),
+                        http_port=int(http),
+                        music_dir=settings.music_dir,
+                        volume_name=_volume_name(room_id, container),
+                        check_music_mount=True,
+                        room_id=room_id,
+                        check_conf=True,
+                    )
             rooms_warmed += 1
         except Exception as e:
             log.warning("failed to warm MPD for room=%s: %s", room_id, e)
@@ -1873,7 +1892,9 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
 
 
 # room_id -> its lock: held by whatever MAKES the room's player (from the
-# re-check of its mpd_rooms row through the docker run) and by its
+# re-check of its mpd_rooms row through the docker run: the warm, its retry,
+# a heal, doubt_settled, ensure_room, the moved media folders' and the image
+# rebuild's remakes) and by its
 # retirement (remove_room), so the two never interleave (DKR-4d re-run: a
 # retire between the re-check and the run left an orphan player holding the
 # room's ports). Nothing holding one takes another: a make and a retire
