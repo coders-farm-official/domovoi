@@ -163,6 +163,8 @@ class _State:
     # moved away from remain: (old folder, its stamp, the note).
     move_note: tuple[str, str, str] | None = None
     move_watch: Any = None
+    # The minute look at an open home-stamp doubt (:func:`_home_watch_loop`).
+    home_watch: Any = None
     # The identity file couldn't be written (its path and why).
     write_problem: str | None = None
     # This house took a new identity this run (a copy of another): said.
@@ -237,9 +239,12 @@ def problems() -> list[tuple[str, str]]:
     if _STATE.required and not ready():
         out.append(("err", _STATE.problem or "Domovoi doesn't know this house's Docker identity "
                     "yet, so it makes, starts or removes no container until it does."))
+    # Said once, on the line that holds everything back (DKR-4): fh_ready
+    # refuses even a stop meanwhile.
+    holder = _STATE.home_problem or (_STATE.copy_problem if _STATE.copy_doubt else None)
     for text in (_STATE.fh_problem, _STATE.copy_problem, _STATE.home_problem, _STATE.write_problem):
         if text:
-            out.append(("err", text))
+            out.append(("err", text + FH_WAITS if text == holder else text))
     if _STATE.notice:
         out.append(("warn", _STATE.notice))
     for text in _STATE.room_problems.values():
@@ -256,6 +261,11 @@ def problems() -> list[tuple[str, str]]:
     if _STATE.move_note:
         out.append(("warn", _STATE.move_note[2]))
     return out
+
+
+#: Added to the line that holds everything back while a copy question is open.
+FH_WAITS = (" Friend Houses can't be started or stopped here until this is settled; a Tor "
+            "container may still be running.")
 
 
 def problem() -> str | None:
@@ -380,6 +390,28 @@ def foreign(object_labels: dict[str, str] | None) -> bool:
     return bool(house) and sfx is not None and house != sfx
 
 
+def unresolved() -> bool:
+    """Whether a copy question is open that could make this house share
+    names with another copy of itself: the home stamp check couldn't tell
+    (:func:`check_home_copy`), or Friend Houses' check found another house's
+    files AND one it can't place (:func:`check_copy`; a lone mount it can't
+    read, as Docker Desktop's always are, is not one)."""
+    return bool(_STATE.home_problem or (_STATE.copy_problem and _STATE.copy_doubt))
+
+
+def create_refusal() -> str | None:
+    """Why this house must not CREATE a container right now (DKR-4: an
+    unresolved copy made a missing player under the original's name, with
+    its own folder and music), in words, or None. A clean house and an
+    older core's (legacy) house create as before."""
+    if _STATE.required and not ready():
+        return "this house's Docker identity isn't known yet"
+    if unresolved():
+        return ("Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
+                "machine, and the name may be the other copy's")
+    return None
+
+
 def player_refusal(object_labels: dict[str, str] | None) -> str | None:
     """Why a room's music player with these labels must NOT be stopped,
     removed, made again or started by this house, in words, or None when it
@@ -413,7 +445,7 @@ def player_refusal(object_labels: dict[str, str] | None) -> str | None:
         # matches): this house's, as check_home_copy and classify_player say.
         if host_path(_real(home_dir) or home_dir) == host_path(_STATE.home_dir):
             return None
-    if _STATE.home_problem or (_STATE.copy_problem and _STATE.copy_doubt):
+    if unresolved():
         return ("Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
                 "machine, and this player doesn't carry this house's own home stamp")
     if stamp:
@@ -1153,6 +1185,10 @@ async def fh_ready() -> None:
     if not _STATE.required and not loaded():
         return
     require()
+    if unresolved():
+        # Its containers' names may be the other copy's: none is made,
+        # started, stopped or removed until that is settled (DKR-4).
+        raise DockerUnavailable(create_refusal() or "this house may be a copy of another")
     if decision(CORE, FH_GROUP) is not None:
         return
     outcome = await adopt_core_legacy()
@@ -1255,6 +1291,7 @@ async def check_home_copy(
     list_stamped: ListStamped | None = None,
     session_factory: Callable[[], Any] | None = None,
     file: Path | None = None,
+    may_reidentify: bool = True,
 ) -> bool:
     """A copy of this house on the same machine, found without Friend Houses
     (a Windows core never runs it): a container with this house's suffix
@@ -1301,6 +1338,10 @@ async def check_home_copy(
             moved = moved or (name, home_dir)
         else:
             unsure = unsure or (name, home_dir)
+    if clear and not may_reidentify:
+        # The minute look of a running core: a new identity is only ever
+        # taken at boot, before anything is made. The doubt stays said.
+        return False
     if clear:
         name, other = clear
         old = sfx
@@ -1335,11 +1376,19 @@ async def check_home_copy(
         _STATE.home_problem = (
             f"Domovoi's container {name} was made from another data folder ({where}) than this "
             "house's, and Domovoi can't tell whether this house is a copy of another Domovoi on "
-            "this machine, so it changes nothing. If this house's data folder was moved, this "
-            f"clears once that container is made again; if this house is a copy of another, "
-            f"remove that container (docker rm -f {name}) after checking which house it serves.")
+            "this machine, so until that is settled it changes and makes no container (rooms "
+            f"whose music player is missing stay without one). Check which house {name} serves. "
+            "If it is this house's own, left from a data folder this house moved away from, "
+            f"remove it (docker rm -f {name}): Domovoi looks again every minute and goes on by "
+            "itself. If this house is a copy of the one in that folder, stop this house's core and "
+            "give it a Docker identity of its own (python -m domovoi.docker_names new-identity; "
+            "docs/LINUX_HOST.md, \"A copy of a house on the same machine\").")
         _say("home-unsure", "%s", _STATE.home_problem)
+        _start_home_watch()
     else:
+        if _STATE.home_problem is not None:
+            log.warning("docker names: the doubt about this house's containers is settled; "
+                        "they are made again as they are needed")
         _STATE.home_problem = None
     return False
 
@@ -1369,6 +1418,26 @@ async def _move_watch_loop() -> None:
             await recheck_move()
         except Exception as e:  # noqa: BLE001 — looked at again next time
             log.debug("docker names: the old folder's containers not looked at: %s", e)
+
+
+async def _home_watch_loop() -> None:
+    """While the home-stamp doubt is open, look again every minute: an
+    admin who removed the container it names needn't restart the core."""
+    while _STATE.home_problem is not None:
+        await asyncio.sleep(MOVE_RECHECK_SEC)
+        try:
+            await check_home_copy(may_reidentify=False)
+        except Exception as e:  # noqa: BLE001 — looked at again next time
+            log.debug("docker names: the doubtful container not looked at again: %s", e)
+
+
+def _start_home_watch() -> None:
+    if _STATE.home_watch is not None and not _STATE.home_watch.done():
+        return
+    try:
+        _STATE.home_watch = asyncio.get_running_loop().create_task(_home_watch_loop())
+    except RuntimeError:
+        pass
 
 
 def _start_move_watch() -> None:
@@ -2126,6 +2195,9 @@ def set_for_tests(instance: str | None,
     if _STATE.move_watch is not None and not _STATE.move_watch.done():
         _STATE.move_watch.cancel()
     _STATE.move_watch = None
+    if _STATE.home_watch is not None and not _STATE.home_watch.done():
+        _STATE.home_watch.cancel()
+    _STATE.home_watch = None
     _STATE.last_said = {}
     _EXTRA_OWN.clear()
 

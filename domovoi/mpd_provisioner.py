@@ -454,6 +454,16 @@ def ownership_line(name: str, what: str, why: str) -> str:
         "Domovoi makes it again at its next start.")
 
 
+def not_made_line(name: str, why: str) -> str:
+    """The Health line for a room player that wasn't made."""
+    return (
+        f"Domovoi didn't make the music player {name}: {why}. Its room has no music until it is "
+        "made. If this house is a copy of another Domovoi on this machine (restored from its "
+        "backup), stop this house's core and give it a Docker identity of its own (python -m "
+        "domovoi.docker_names new-identity; docs/LINUX_HOST.md, \"A copy of a house on the same "
+        "machine\"); once the doubt is settled, Domovoi makes the player at its next start.")
+
+
 def note_left_alone(name: str, what: str, why: str) -> None:
     _ownership_problems[name] = ownership_line(name, what, why)
     _warn_hourly(f"own:{name}", "%s", _ownership_problems[name])
@@ -703,6 +713,14 @@ async def _create_container(
         # Its room waits for its older player's data (docker_names
         # settle_room_players): never a new, empty player meanwhile.
         raise RuntimeError(f"{name} is held back until its room's older player is settled")
+    # Every room player is made here (the warm, a music command's heal, the
+    # warm's retry, a new room, a remake): nothing while the house can't
+    # tell whether it is a copy, so it never takes another copy's name.
+    why_not = docker_names.create_refusal()
+    if why_not is not None:
+        _ownership_problems[name] = not_made_line(name, why_not)
+        _warn_hourly(f"not-made:{name}", "%s", _ownership_problems[name])
+        raise RuntimeError(f"{name} not made: {why_not}")
     user = run_user()
     await _label_new_volume(volume_name)
     await _own_data_volume(image, volume_name, user)
@@ -788,10 +806,21 @@ async def _ensure_container(
             owned["v"] = await _ours_to_touch(name, what)
         return owned["v"]
 
+    async def remake_ok(what: str) -> bool:
+        # A remake removes and then MAKES: never begun while this house may
+        # make nothing (the running player is left as it is, still playing).
+        if not await ours(what):
+            return False
+        why_not = docker_names.create_refusal()
+        if why_not is not None:
+            note_left_alone(name, what, why_not)
+            return False
+        return True
+
     if state is not None:
         host_ip = await _control_port_host_ip(name)
         if (host_ip is not None and host_ip != _CONTROL_BIND
-                and await ours("making it again with its control port on this machine only")):
+                and await remake_ok("making it again with its control port on this machine only")):
             # Created by an older provisioner that published the control
             # port on every interface. Port bindings can't be edited in
             # place, so recreate it; the named data volume survives, so the
@@ -828,7 +857,7 @@ async def _ensure_container(
                 if had is not None and not _same_dir(had, host_path.as_posix()):
                     why = f"has {had} at /music/{sub}, but that folder is now {host_path.as_posix()}"
                     break
-        if why is not None and await ours("making it again for the new music folder"):
+        if why is not None and await remake_ok("making it again for the new music folder"):
             log.warning("MPD container %s %s; recreating it (data volume kept)", name, why)
             rc, _, err = await _run_docker("rm", "-f", name, timeout=30.0)
             if rc != 0:
@@ -839,7 +868,7 @@ async def _ensure_container(
                                            overdue=conf_overdue)
         if verdict == "recreate":
             try:
-                if not await ours("making it again with the new mpd.conf"):
+                if not await remake_ok("making it again with the new mpd.conf"):
                     verdict = "not-ours"
             except OwnershipUnknown:
                 verdict = "defer: Docker can say whose the player is"
@@ -1169,6 +1198,7 @@ async def recreate_rooms(why: str) -> list[dict]:
     path stays /srv/media/music but the folder behind it changed
     (domovoi/media_folders.py). Each room is held for the container guard
     while it is replaced. A room that fails is named in the answer."""
+    from domovoi import docker_names
     from domovoi.db.session import session_scope
 
     async with session_scope() as s:
@@ -1187,6 +1217,10 @@ async def recreate_rooms(why: str) -> list[dict]:
                     if not await _ours_to_touch(container, "making it again for the moved media folders"):
                         raise RuntimeError(
                             f"{container} is not provably this house's own player: left as it is")
+                    if docker_names.create_refusal() is not None:
+                        note_left_alone(container, "making it again for the moved media folders",
+                                        docker_names.create_refusal() or "")
+                        raise RuntimeError(f"{container} not made again: this house may make nothing yet")
                     rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                     if rc != 0 and "No such container" not in err:
                         raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")
@@ -1345,6 +1379,7 @@ async def rebuild_image() -> dict:
     from contextlib import ExitStack
 
     from domovoi.container_guard import holds
+    from domovoi import docker_names
     from domovoi.container_guard.engine import note_mpd_image
     from domovoi.db.session import session_scope
 
@@ -1375,6 +1410,10 @@ async def rebuild_image() -> dict:
                         if not await _ours_to_touch(container, "moving it to the rebuilt image"):
                             raise RuntimeError(
                                 f"{container} is not provably this house's own player: left as it is")
+                        if docker_names.create_refusal() is not None:
+                            note_left_alone(container, "moving it to the rebuilt image",
+                                            docker_names.create_refusal() or "")
+                            raise RuntimeError(f"{container} not made again: this house may make nothing yet")
                         rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                         if rc != 0:
                             raise RuntimeError(f"docker rm -f {container}: {err.strip()[:200]}")

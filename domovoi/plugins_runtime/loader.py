@@ -215,10 +215,12 @@ class PluginContext:
         :meth:`adopt_legacy` for the group first, so an existing house's
         objects are never named anew. Raises
         ``domovoi.docker_names.IdentityUnknown`` while the house doesn't know
-        its identity yet (its database unreadable at boot): create nothing
-        then, and try again later."""
+        its identity yet (its database unreadable at boot), or while it can't
+        tell whether it is a copy of another house on this machine (the name
+        may be the other copy's): create nothing then, and try again later."""
         from domovoi import docker_names
 
+        _not_while_unresolved()
         return docker_names.docker_name(base, docker_names.plugin_owner(self.slug))
 
     def docker_labels(self) -> dict[str, str]:
@@ -231,6 +233,7 @@ class PluginContext:
         like :meth:`docker_name`."""
         from domovoi import docker_names
 
+        _not_while_unresolved()
         return docker_names.labels()
 
     def docker_volume_labels(self) -> dict[str, str]:
@@ -243,6 +246,7 @@ class PluginContext:
         Raises ``IdentityUnknown`` like :meth:`docker_name`."""
         from domovoi import docker_names
 
+        _not_while_unresolved()
         return docker_names.volume_labels()
 
     @property
@@ -1461,3 +1465,16 @@ def _probe_system_tools(manifest: PluginManifest) -> list[str]:
 
 
 LOADER = PluginLoader()
+
+
+def _not_while_unresolved() -> None:
+    """A plugin names and labels nothing while the house can't tell whether
+    it is a copy of another house on this machine (DKR-4): its compose up
+    could otherwise make the other copy's containers again, or write into
+    its volumes. The same error a plugin already meets at boot; what it
+    already runs is left alone."""
+    from domovoi import docker_names
+
+    if docker_names.unresolved():
+        raise docker_names.IdentityUnknown(docker_names.create_refusal()
+                                           or "this house may be a copy of another")

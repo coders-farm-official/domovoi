@@ -41,6 +41,9 @@ OLD_MUSIC, NEW_MUSIC = "/srv/a-music", "/srv/c-music"
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
+    from domovoi.container_guard import holds
+
+    holds.clear()                      # a room held by one test hides its player from the guard in the next
     dn.reset_for_tests()
     mp.reset_self_heal()
     mp._port_problems.clear()
@@ -53,6 +56,9 @@ def _clean(monkeypatch):
 
     monkeypatch.setattr(mp, "_after_start", after)
     yield
+    from domovoi.container_guard import holds
+
+    holds.clear()                      # a room held by one test hides its player from the guard in the next
     dn.reset_for_tests()
     mp.reset_self_heal()
     mp._port_problems.clear()
@@ -135,7 +141,7 @@ async def _ambiguous(tmp_path: Path) -> Path:
         return [(NAME, A_STAMP, str(a), time.time() - 3600)]
 
     assert await dn.check_home_copy(list_stamped=rows) is False
-    assert "changes nothing" in (dn._STATE.home_problem or "")
+    assert "makes no container" in (dn._STATE.home_problem or "")
     return a
 
 
@@ -156,7 +162,7 @@ async def test_ambiguous_a_music_folder_change_remakes_nothing_and_health_says_s
     assert docker.acts() == [], "the original's running player is never removed"
     assert NAME in docker.containers
     lines = [text for tone, text in dn.problems() if tone == "err"]
-    assert any("changes nothing" in t for t in lines)              # the copy check's line
+    assert any("makes no container" in t for t in lines)              # the copy check's line
     (mine,) = [t for t in lines if t.startswith("Domovoi left the music player")]
     assert mine == mp.ownership_line(
         NAME, "making it again for the new music folder",
@@ -173,9 +179,18 @@ async def test_ambiguous_an_unstamped_player_is_left_alone_too(monkeypatch, tmp_
     assert any(NAME in t for t in mp.ownership_problems())
 
 
-async def test_ambiguous_a_player_with_this_house_s_own_stamp_is_still_remade(monkeypatch, tmp_path) -> None:
+async def test_ambiguous_an_own_stamped_player_keeps_playing_until_it_can_be_made_again(
+        monkeypatch, tmp_path) -> None:
+    """Its own, but a remake removes and then MAKES, and an unresolved copy
+    makes nothing (DKR-4 re-run): it keeps playing the old folder, said on
+    Health, and is remade once the doubt is settled."""
     await _ambiguous(tmp_path)
     docker = _Docker(monkeypatch, **{NAME: _stamped(dn._STATE.home, dn._STATE.home_dir)})
+    await _warm()
+    assert docker.acts() == [] and NAME in docker.containers
+    assert any("instead of making it again for the new music folder" in t
+               for t in mp.ownership_problems())
+    dn._STATE.home_problem = None
     await _warm()
     assert ("rm", "-f", NAME) in docker.acts() and docker.acts()[-1][:2] == ("run", "-d")
     assert mp.ownership_problems() == []
@@ -289,6 +304,7 @@ async def test_a_line_left_by_a_refusal_goes_once_this_house_makes_the_player(mo
     await _warm()
     assert mp.ownership_problems()
     del docker.containers[NAME]                         # docker rm -f NAME, by the admin
+    dn._STATE.home_problem = None                       # and the copy question with it
     await _warm()
     assert mp.ownership_problems() == []
 
