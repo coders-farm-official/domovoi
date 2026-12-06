@@ -7,7 +7,8 @@ demand on a development machine, never against a real house.
 
     python ft.py up        # fresh Postgres + fixtures + web on :6390
     python ft.py status    # what's running, health, urls
-    python ft.py down      # kill web + feed server, drop container, delete run dir
+    python ft.py down      # kill web + feed server (and anything left listening on this
+                           # lane's own ports), drop container, delete run dir
     python ft.py reset     # down then up
     python ft.py logs      # tail the web log
     python ft.py sql "select count(*) from calendar_events"
@@ -22,6 +23,10 @@ demand on a development machine, never against a real house.
     python ft.py seed offline-room --room ft-kitchen  # one recipe
     python ft.py seed android [--device-id android-xxxx]   # the Android seeded pack (room 'bench')
     python ft.py room --room ft-bench --seconds 120   # hello-first WS satellite session on :6394
+    python ft.py up --with-core --internet always     # internet answer (default never)
+    python ft.py internet on|off|status               # change/show it on the current run
+    python ft.py chat-tool '{"tool": "...", "args": {}}'   # POST /v1/admin/chat-tool with the run's secret
+    python ft.py down --clean-env                     # + delete domovoi/.env if this run created it
 
 Second lane: FT_LANE=mobile runs a separate instance on its own ports,
 container names and run folder (web 6690, core 6694, Postgres 6636), so a
@@ -35,8 +40,9 @@ DOMOVOI_URL pointed at it, admin is claimed through /api/auth/setup (a
 password from FT_ADMIN_PASSWORD, else random and never stored; only the
 bearer is kept, in runs/current.json)
 and every --plugin zip goes through the core's staged install -> confirm ->
-enable, exactly like the dashboard flow. `down` removes the core and its
-MPD containers too.
+enable, exactly like the dashboard flow. `down` removes the core, its
+MPD containers and the lane-suffixed plugin containers it recorded
+(current.json plugin_containers) too.
 
 Isolation model (nothing here touches a real install):
   * Postgres: throwaway `postgres:16` container on 127.0.0.1:6435 with a
@@ -56,6 +62,24 @@ Isolation model (nothing here touches a real install):
     overrides it.
   * Core: without --with-core, DOMOVOI_URL points at a dead port so the
     web never proxies into some other core.
+  * Internet: the run's internet answer (internet_access) is `never` by
+    default (--internet never|always|unset), so the product's egress gate
+    refuses every outbound path, plugin HTTP clients included. With
+    --with-core it is set through the throwaway's own POST /v1/admin/config
+    right after the admin claim (before plugins install) and read back from
+    GET /v1/admin/internet; `up` fails when it did not take. It is NOT
+    pinned in the environment (the dashboard refuses to change a pinned
+    answer), so `ft.py internet on|off` and the dashboard can toggle it. An
+    INTERNET_ACCESS inherited from the shell is dropped; `--env
+    INTERNET_ACCESS=...` pins it on purpose. Without a core the web's
+    environment carries it, fixed for the run.
+  * Settings file: the core's Settings env_file is fixed to
+    <checkout>/domovoi/.env and every dashboard or admin save writes there
+    (the internet answer included), so `up` refuses to boot over an
+    existing one and names its keys (never values); --allow-existing-env
+    boots anyway. `down` warns when the run created it and deletes it only
+    with --clean-env. ft.py never edits or deletes a .env it did not see a
+    run create. One checkout per concurrent throwaway.
   * Advertised address: the URL a satellite, a spare laptop's install
     command, a room-mode QR code or a USB-adopted Pi is told to dial is
     SATELLITE_ADOPTION_ADVERTISE_URL. Its product default ("auto") is
@@ -68,7 +92,8 @@ Isolation model (nothing here touches a real install):
 
 Environment:
   DOMOVOI_REPO   the checkout to serve (default: the repo this file is in)
-  FT_LANE        web (default) or mobile: which port/container set to use
+  FT_LANE        web (default), mobile, or l3..l9 (parallel board agents):
+                 which port/container set to use
   FT_RUNS_DIR    where run folders and current.json go (default: <here>/runs)
   FT_WAKE        the wake word `ft.py room` announces in its hello frame
 """
@@ -95,21 +120,50 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _chat_callback  # noqa: E402
+import _env_guard  # noqa: E402
+import _internet  # noqa: E402
+import _plugin_guard  # noqa: E402
 import _safety  # noqa: E402
+import _sounds_cache  # noqa: E402
 
 # DOMOVOI_REPO lets a run serve another checkout (an integration worktree).
 REPO = Path(os.environ.get("DOMOVOI_REPO") or Path(__file__).resolve().parents[2]).resolve()
 MIGRATIONS = REPO / "domovoi" / "db" / "migrations"
+TOOL = "ft.py"
 
-# Two port lanes, so a browser run and a phone-app run can coexist.
+# Port lanes, so a browser run, a phone-app run and the board agents coexist.
+#
+#   lane    web  feed core  pg    MPD ctrl/http   plugin ports
+#   web     6390 6391 6394  6435  6760 / 8160     7370-7379
+#   mobile  6690 6691 6694  6636  6780 / 8180     7380-7389
+#   lN      7300+10i .. +5  (i = N-3)  6900+50i / 8300+50i   7390+10i .. +9
+#
+# "plugin ports" is the lane's band for plugin SERVICE ports (a RomM, a Kiwix
+# reader): every plugin --plugin installs has its port settings moved into
+# it before the plugin starts (_plugin_guard.py), so a throwaway plugin never
+# dials the real service on its default port. The bands (7370-7459) sit
+# above every lane's web-side ports (7300-7365) and below every live port.
 LANES = {
     "web": {"runs": "runs", "pg_container": "domovoi-ft-pg", "pg_port": 6435, "web_port": 6390,
             "feed_port": 6391, "core_port": 6394, "mpd_prefix": "domovoi-ft-mpd-",
-            "mpd_ctrl": 6760, "mpd_http": 8160},
+            "mpd_ctrl": 6760, "mpd_http": 8160, "plugin_ports": 7370},
     "mobile": {"runs": "runs-mobile", "pg_container": "domovoi-mob-pg", "pg_port": 6636,
                "web_port": 6690, "feed_port": 6691, "core_port": 6694,
-               "mpd_prefix": "domovoi-mob-mpd-", "mpd_ctrl": 6780, "mpd_http": 8180},
+               "mpd_prefix": "domovoi-mob-mpd-", "mpd_ctrl": 6780, "mpd_http": 8180,
+               "plugin_ports": 7380},
 }
+# Numbered lanes l3..l9 for parallel board agents (owner, 2026-12-04): each
+# gets 10 web-side ports from 7300, a 50-wide MPD band from 6900 / 8300 and a
+# 10-wide plugin-port band from 7390, clear of the web, mobile and vt.py bands
+# and of every live port.
+for _n in range(3, 10):
+    _i = _n - 3
+    LANES[f"l{_n}"] = {
+        "runs": f"runs-l{_n}", "pg_container": f"domovoi-l{_n}-pg", "pg_port": 7305 + _i * 10,
+        "web_port": 7300 + _i * 10, "feed_port": 7301 + _i * 10, "core_port": 7304 + _i * 10,
+        "mpd_prefix": f"domovoi-l{_n}-mpd-", "mpd_ctrl": 6900 + _i * 50, "mpd_http": 8300 + _i * 50,
+        "plugin_ports": 7390 + _i * 10}
 LANE_NAME = os.environ.get("FT_LANE", "web")
 if LANE_NAME not in LANES:
     raise SystemExit(f"FT_LANE must be one of {', '.join(LANES)} (got {LANE_NAME!r})")
@@ -143,7 +197,14 @@ MPD_PREFIX = LANE["mpd_prefix"]
 MPD_CTRL_BASE = LANE["mpd_ctrl"]
 MPD_HTTP_BASE = LANE["mpd_http"]
 
-_safety.check_ports([PG_PORT, WEB_PORT, FEED_PORT, CORE_PORT], "an ft.py default port")
+PLUGIN_PORT_BAND = _plugin_guard.lane_band(LANE["plugin_ports"])
+
+# The loopback relay that holds this run's chat-callback secret in memory
+# (_chat_callback.py): never written to current.json.
+CHAT_RELAY_PORT = LANE.get("chat_relay_port", WEB_PORT + 6)
+
+_safety.check_ports([PG_PORT, WEB_PORT, FEED_PORT, CORE_PORT, CHAT_RELAY_PORT, *PLUGIN_PORT_BAND],
+                    "an ft.py default port")
 
 
 def lan_ipv4() -> str | None:
@@ -311,6 +372,80 @@ def kill_tree(pid: int | None) -> None:
             pass
 
 
+# The ports this lane's own processes listen on. `down` stops whatever
+# listens on them, never anything else: no process is ever chosen by name.
+LANE_PROCESS_PORTS = (WEB_PORT, FEED_PORT, CORE_PORT, CHAT_RELAY_PORT)
+_NEVER_KILL = {0, 4}          # Windows' idle and System processes
+
+
+def parse_netstat_listeners(text: str, ports) -> dict[int, set[int]]:
+    """``netstat -ano -p TCP`` (Windows) -> {port: {pid, ...}} for the
+    LISTENING sockets on ``ports``. A listening socket is the one whose
+    foreign address is ``*:0``, which keeps this independent of the
+    localised state column."""
+    wanted = {int(p) for p in ports}
+    out: dict[int, set[int]] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[0].upper() != "TCP":
+            continue
+        local, foreign, pid = parts[1], parts[2], parts[-1]
+        if not (foreign.endswith(":0") or foreign.endswith(":*")):
+            continue
+        try:
+            port, number = int(local.rsplit(":", 1)[1]), int(pid)
+        except (IndexError, ValueError):
+            continue
+        if port in wanted and number not in _NEVER_KILL:
+            out.setdefault(port, set()).add(number)
+    return out
+
+
+def listening_pids(ports) -> dict[int, set[int]]:
+    """{port: pids} for the processes listening on ``ports`` right now."""
+    ports = [_safety.check_port(p, "a lane port") for p in ports]
+    if os.name == "nt":
+        r = sh(["netstat", "-ano", "-p", "TCP"], check=False)
+        return parse_netstat_listeners(r.stdout, ports)
+    out: dict[int, set[int]] = {}
+    if not shutil.which("lsof"):
+        return out
+    for port in ports:
+        r = sh(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False)
+        pids = {int(x) for x in r.stdout.split() if x.isdigit()} - _NEVER_KILL
+        if pids:
+            out[port] = pids
+    return out
+
+
+def stop_lane_processes(pids, ports=LANE_PROCESS_PORTS, timeout: float = 15.0) -> list[int]:
+    """Stop this run's processes for sure.
+
+    ``pids`` are what start_detached recorded. Under a venv on Windows that
+    is the venv's ``Scripts\\python.exe`` launcher, and the real interpreter
+    is its child, which can outlive a kill of the launcher. So after the
+    recorded trees, whatever still LISTENS on this lane's own ports (and
+    only those) is the run's real process: its tree is killed too, until
+    the ports are free. Returns the ports still held after ``timeout``."""
+    for pid in pids:
+        kill_tree(pid)
+    me = os.getpid()
+    deadline = time.time() + timeout
+    while True:
+        held = {port: pids_ - {me} for port, pids_ in listening_pids(ports).items() if pids_ - {me}}
+        if not held:
+            return []
+        if time.time() >= deadline:
+            for port, owners in sorted(held.items()):
+                say(f"WARNING: port {port} still held by pid(s) {sorted(owners)}")
+            return sorted(held)
+        for port, owners in sorted(held.items()):
+            for pid in sorted(owners):
+                say(f"stopping pid {pid} still listening on lane port {port}")
+                kill_tree(pid)
+        time.sleep(0.5)
+
+
 def http_ok(url: str, timeout: float = 2.0, device: bool = True) -> tuple[bool, str]:
     """True when the server answered at all. A degraded health body (no
     core reachable) is still 'up' for our purposes, so any HTTP status
@@ -330,14 +465,49 @@ def http_ok(url: str, timeout: float = 2.0, device: bool = True) -> tuple[bool, 
         return False, str(e)
 
 
-def wait_for(pred, timeout: float, what: str, interval: float = 1.0):
+def wait_for(pred, timeout: float, what: str, interval: float = 1.0, progress=None,
+             progress_every: float = 60.0, log=None):
+    """Poll ``pred`` until it is truthy or ``timeout`` passes. With
+    ``progress`` (a callable returning a short status), print a line every
+    ``progress_every`` seconds (through ``log``, default :func:`say`) so a
+    long wait is visibly alive."""
     t0 = time.time()
+    next_note = t0 + progress_every
     while time.time() - t0 < timeout:
         ok = pred()
         if ok:
             return ok
+        if progress is not None and time.time() >= next_note:
+            next_note += progress_every
+            try:
+                note = progress()
+            except Exception as e:  # noqa: BLE001 - a progress line never stops the wait
+                note = f"({type(e).__name__})"
+            (log or say)(f"still waiting for {what}: {time.time() - t0:.0f}s of {timeout:.0f}s; {note}")
         time.sleep(interval)
     raise SystemExit(f"timed out after {timeout:.0f}s waiting for {what}")
+
+
+#: How long `up` waits for the core's /v1/health. A first boot on an empty
+#: sounds dir renders ~150 Piper clips before it answers (_sounds_cache.py).
+CORE_HEALTH_TIMEOUT = 900.0
+
+
+def core_boot_progress(sounds_dir: Path, log_path: Path):
+    """The progress line for a core health wait: clips rendered so far
+    and the core log's last line."""
+    def note() -> str:
+        last = ""
+        try:
+            with open(log_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 4096))
+                lines = f.read().decode("utf-8", "replace").strip().splitlines()
+            last = lines[-1][:160] if lines else ""
+        except OSError:
+            pass
+        return f"{_sounds_cache.clip_count(sounds_dir)} sound clips rendered; last log: {last}"
+    return note
 
 
 def start_detached(cmd: list[str], cwd: Path, env: dict, log_path: Path) -> int:
@@ -485,9 +655,11 @@ async def migrate_and_seed(with_test_db: bool = False) -> dict:
 def core_boot(bind: str) -> str:
     """The `python -c` body that boots the core. `bind` is the uvicorn host:
     127.0.0.1 by default; 0.0.0.0 when a Docker-network client must reach
-    ws://host.docker.internal:<core port>."""
+    ws://host.docker.internal:<core port>. It seeds the run's chat-callback
+    secret first (_chat_callback.py)."""
     return (
-        "import uvicorn; from domovoi.config import settings; "
+        _chat_callback.boot_prefix()
+        + "import uvicorn; from domovoi.config import settings; "
         f"uvicorn.run('domovoi.main:app', host='{bind}', port={CORE_PORT}, "
         "log_level=settings.log_level.lower(), ws_ping_interval=settings.ws_ping_interval_sec, "
         "ws_ping_timeout=settings.ws_ping_timeout_sec)"
@@ -553,6 +725,15 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         "SATELLITE_ADOPTION_ADVERTISE_URL": advertised_core_url(),
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # Machine-wide container names stay off (the core would otherwise
+        # stop the real `domovoi-searxng` at boot under "never"):
+        # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
+        **_plugin_guard.CORE_FIXED_CONTAINER_DEFAULTS,
+        # Untold, the core believes it serves on the live house's core port:
+        # the player relay URLs it hands a room's MPD container and the chat
+        # tool callback follow these. Name THIS throwaway core instead.
+        "CORE_PORT": str(CORE_PORT),
+        "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
         # The fixture feed server is on loopback, which the product's
         # outbound-URL gate refuses by design (domovoi/net_safety.py). The
         # product ships this allowlist EMPTY; a throwaway run names its own
@@ -578,7 +759,9 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
     extra = overrides if overrides is not None else parse_env_overrides(getattr(args, "env", None))
     own.update(extra)
     _safety.check_env(own)
-    env = os.environ.copy()
+    # An INTERNET_ACCESS the shell happens to carry would pin the answer and
+    # lock it against the admin API; only --env may pin it.
+    env = _internet.without_internet_pin(os.environ)
     env.update(own)
     return env
 
@@ -647,6 +830,46 @@ def claim_admin(home: Path, password: str) -> str:
     return token
 
 
+def _admin_headers(token: str) -> dict:
+    return {"authorization": f"Bearer {token}"}
+
+
+def read_internet(core_url: str, token: str, answer: str) -> dict:
+    """``GET /v1/admin/internet``, refused unless it reports ``answer``
+    (``unset``: whatever the core found)."""
+    status, text = _request("GET", f"{core_url}{_internet.INTERNET_PATH}",
+                            headers=_admin_headers(token), timeout=30.0)
+    return _internet.check_internet_readback(status, text, answer)
+
+
+def plan_internet(answer: str, pin: str | None, with_core: bool) -> dict:
+    """The run's ``internet`` record before anything is sent: an
+    ``--env INTERNET_ACCESS=...`` pin wins (fixed for the run); a run with no
+    core carries ``answer`` in the web's environment (fixed too); a
+    --with-core run sets it through the admin API after the admin claim."""
+    if pin is not None:
+        return _internet.internet_record(pin.strip().lower(), pinned=True,
+                                         how="--env INTERNET_ACCESS (fixed for the run)")
+    if not with_core:
+        return _internet.internet_record(answer, pinned=answer != "unset",
+                                         how="web environment (no core: fixed for the run)")
+    return _internet.internet_record(answer, pinned=False, how="admin config API (pending the admin claim)")
+
+
+def apply_internet(core_url: str, token: str, answer: str) -> dict:
+    """Set the run's internet answer through the throwaway's own admin
+    config API (never the process environment: the dashboard refuses to
+    change an answer pinned there, and some cards toggle it), read it back,
+    and return the current.json record. ``unset`` sends nothing."""
+    body = _internet.internet_config_body(answer)
+    if body is not None:
+        status, text = _post_json(f"{core_url}{_internet.CONFIG_PATH}", body, token=token, timeout=60.0)
+        _internet.check_config_response(status, text)
+    doc = read_internet(core_url, token, answer)
+    return _internet.internet_record(answer, pinned=bool(doc.get("answer_locked")),
+                                     how="admin config API", read_back=doc.get("answer") or "")
+
+
 def install_plugin(zip_path: Path, token: str) -> dict:
     """Stage -> confirm -> enable through the core's admin API, exactly as the
     dashboard's staged-upgrade flow does it."""
@@ -670,6 +893,94 @@ def install_plugin(zip_path: Path, token: str) -> dict:
         if status != 200:
             say(f"WARNING: enable {slug} returned {status}: {text[:300]}")
     return {"zip": str(zip_path), "slug": slug, "staged_id": staged_id, "confirm": confirmed}
+
+
+def guard_plugin_ports(zips: list[Path], home: Path, pins: dict[str, str], ollama_url: str,
+                       alloc: "_plugin_guard.PortAllocator") -> dict[str, dict]:
+    """Before any plugin is installed (its install confirm loads and starts
+    it): move every plugin service-port setting into this lane's band by
+    seeding <home>/.domovoi/plugins/<slug>.env, the file the core's config
+    bridge reads when the plugin registers its settings. Refuses (SystemExit,
+    naming plugin, setting and port) a plugin whose port can't be moved
+    while something answers on it. ``pins`` is the environment the core will
+    see (OS env shadows the .env file)."""
+    plans: dict[str, dict] = {}
+    for z in zips:
+        found = _plugin_guard.scan_zip(z)
+        p = _plugin_guard.plan(found, alloc, pins, DEAD_URL, ollama_url, LANE_NAME)
+        env_file = home / ".domovoi" / "plugins" / f"{found.slug}.env"
+        _plugin_guard.write_env_file(env_file, p.env_file_values)
+        for name, (old, new) in p.moved.items():
+            say(f"plugin guard: {found.slug}.{name} {old!r} -> {new!r}")
+        if not found.ports():
+            say(f"plugin guard: {found.slug} declares no service-port settings")
+        plans[found.slug] = {"ports": dict(p.ports), "moved": {k: list(v) for k, v in p.moved.items()},
+                             "containers": list(p.containers)}
+    return plans
+
+
+def plugin_containers(plans: dict[str, dict]) -> list[str]:
+    """Every lane container name the guard gave a plugin (current.json
+    ``plugin_containers``: what `down` removes)."""
+    names: list[str] = []
+    for plan_ in plans.values():
+        for name in plan_.get("containers") or []:
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def remove_plugin_containers(cur: dict | None) -> None:
+    """`down`: remove the plugin containers this run recorded, each by its
+    exact name, and only names that carry this run's lane suffix
+    (_plugin_guard.containers_to_remove). Never matched by pattern."""
+    if not cur:
+        return
+    lane = cur.get("lane") or LANE_NAME
+    remove, refused = _plugin_guard.containers_to_remove(cur.get("plugin_containers") or [], lane)
+    for name in refused:
+        say(f"WARNING: not removing recorded container {name!r}: it lacks this lane's suffix "
+            f"{_plugin_guard.lane_container_suffix(lane)!r}")
+    for name in remove:
+        r = sh(["docker", "inspect", "-f", "{{.Name}}", name], check=False)
+        if r.returncode != 0:
+            continue                                  # never started, or already gone
+        if r.stdout.strip().lstrip("/") != name:
+            say(f"WARNING: docker answered {r.stdout.strip()!r} for {name!r}; left alone")
+            continue
+        sh(["docker", "rm", "-f", name], check=False)
+        say(f"removed plugin container {name}")
+
+
+def backstop_plugin_ports(slug: str, token: str, planned: dict[str, int],
+                          alloc: "_plugin_guard.PortAllocator") -> dict[str, int]:
+    """After install: read the plugin's rows from /v1/admin/config and
+    re-point (POST /v1/admin/config) any port setting the zip scan missed.
+    One that can't be re-pointed while its port answers is refused: the
+    plugin is disabled and ft.py exits non-zero."""
+    headers = {"authorization": f"Bearer {token}"}
+    status, text = _request("GET", f"{CORE_URL}/v1/admin/config", headers=headers)
+    if status != 200:
+        say(f"WARNING: plugin guard could not read /v1/admin/config ({status}); zip scan only")
+        return {}
+    rows = [r for r in (json.loads(text).get("plugin_fields") or []) if r.get("plugin") == slug]
+
+    def repoint(name: str, port: int) -> bool:
+        st, body = _post_json(f"{CORE_URL}/v1/admin/config",
+                              {"plugin": slug, "changes": {name: port}}, token)
+        ok = st == 200 and name in (json.loads(body).get("applied") or [])
+        if not ok and st == 200 and name in (json.loads(body).get("restart_required") or []):
+            ok = True
+        say(f"plugin guard: {slug}.{name} re-pointed to {port} through /v1/admin/config"
+            if ok else f"plugin guard: {slug}.{name} -> {port} rejected ({st}): {body[:200]}")
+        return ok
+
+    try:
+        return _plugin_guard.check_rows(slug, rows, planned, PLUGIN_PORT_BAND, repoint, alloc)
+    except _plugin_guard.PluginPortRefused:
+        _post_json(f"{CORE_URL}/v1/plugins/{slug}/disable", {}, token, timeout=300.0)
+        say(f"plugin guard: {slug} disabled")
+        raise
 
 
 async def run_sql(query: str) -> None:
@@ -701,6 +1012,12 @@ def cmd_up(args) -> None:
     _safety.check_url(args.ollama_url, "--ollama-url")
     if load_current():
         raise SystemExit(f"a run is already recorded in {CURRENT} - run `ft.py down` (or `reset`) first")
+    # The checkout's domovoi/.env is the core's AND the web's settings file:
+    # refuse to boot over one (keys named, values never read).
+    repo_env = _env_guard.check_env_at_up(REPO, bool(getattr(args, "allow_existing_env", False)), TOOL, RUNS)
+    if repo_env["existed_at_up"]:
+        say(f"WARNING: --allow-existing-env: booting over {repo_env['path']} "
+            f"(keys: {', '.join(repo_env['keys_at_up']) or 'none'}); this run's saves land in it")
     if not docker_ready():
         raise SystemExit("docker daemon is not reachable - start Docker first")
     if not MIGRATIONS.is_dir():
@@ -708,6 +1025,10 @@ def cmd_up(args) -> None:
     if with_core:
         ensure_ft_voice()
     env_overrides = parse_env_overrides(getattr(args, "env", None))
+    internet = getattr(args, "internet", None) or _internet.INTERNET_DEFAULT
+    if internet not in _internet.INTERNET_CHOICES:
+        raise SystemExit(f"--internet accepts {', '.join(_internet.INTERNET_CHOICES)} (got {internet!r})")
+    internet_pin = _internet.pinned_internet(env_overrides)
     skip_fixtures = set(getattr(args, "skip_fixture", None) or [])
     bad = skip_fixtures - set(FIXTURE_KINDS)
     if bad:
@@ -715,6 +1036,14 @@ def cmd_up(args) -> None:
     bind = getattr(args, "bind", None) or CORE_BIND_DEFAULT
     if bind != CORE_BIND_DEFAULT and not with_core:
         raise SystemExit("--bind only applies to the core (add --with-core)")
+    # Machine-wide container names (a plugin's fixed ones, a core feature's),
+    # before anything starts: refused unless --allow-fixed-containers.
+    allow_fixed = bool(getattr(args, "allow_fixed_containers", False))
+    if with_core:
+        for note in (_plugin_guard.check_plugin_fixed_containers(plugin_zips, allow_fixed)
+                     + _plugin_guard.check_core_fixed_containers(
+                         _plugin_guard.fixed_container_env(os.environ, env_overrides), allow_fixed, TOOL)):
+            say(note)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = RUNS / stamp
@@ -725,6 +1054,17 @@ def cmd_up(args) -> None:
         (home / sub).mkdir(parents=True, exist_ok=True)
     logs = run_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
+    # Plugin service ports, before anything starts: a refusal leaves nothing behind.
+    port_alloc = _plugin_guard.PortAllocator(PLUGIN_PORT_BAND)
+    plugin_guard: dict[str, dict] = {}
+    if plugin_zips:
+        pins = {k.upper(): v for k, v in os.environ.items()}
+        pins.update(env_overrides)
+        try:
+            plugin_guard = guard_plugin_ports(plugin_zips, home, pins, args.ollama_url, port_alloc)
+        except SystemExit:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
     say(f"run dir {run_dir} (lane {LANE_NAME})" + ("  (--with-core)" if with_core else "")
         + (f"  bind {bind}" if bind != CORE_BIND_DEFAULT else "")
         + (f"  env overrides {sorted(env_overrides)}" if env_overrides else "")
@@ -737,7 +1077,10 @@ def cmd_up(args) -> None:
     if with_core:
         _mpd_cleanup()
     say(f"starting {PG_IMAGE} as {PG_CONTAINER} on 127.0.0.1:{PG_PORT} (tmpfs, --rm)")
-    sh(["docker", "run", "-d", "--rm", "--name", PG_CONTAINER,
+    # Capped: the throwaway shares the PC (and Docker's WSL VM) with a live
+    # house, and the tmpfs data dir counts against --memory.
+    sh(["docker", "run", "-d", "--rm", "--name", PG_CONTAINER, "--cpus", "1",
+        "--memory", "1g", "--memory-swap", "1g",
         "-e", f"POSTGRES_DB={PG_DB}", "-e", f"POSTGRES_USER={PG_USER}", "-e", f"POSTGRES_PASSWORD={PG_PASS}",
         "-p", f"127.0.0.1:{PG_PORT}:5432", "--tmpfs", "/var/lib/postgresql/data", PG_IMAGE])
 
@@ -774,9 +1117,24 @@ def cmd_up(args) -> None:
     # 4b. --with-core: a real core on the same database, booted BEFORE the
     # web so the dashboard's first /api/health already sees it.
     core_pid = None
+    chat_callback = _chat_callback.new_secret() if with_core else None
     if with_core:
+        cenv = core_env(home, args, env_overrides)
+        cenv[_chat_callback.ENV_KEY] = chat_callback
+        sounds_dir = home / ".domovoi" / "sounds"
+        sounds_key = _sounds_cache.cache_key(REPO, FT_VOICE_FILES, cenv)
+        seeded = _sounds_cache.seed(sounds_dir, sounds_key)
+        say(f"sound clips: {seeded} seeded from {_sounds_cache.cache_dir(sounds_key)}" if seeded
+            else f"sound clips: no cache yet ({_sounds_cache.cache_dir(sounds_key)}); the first boot "
+                 "renders them (several minutes)")
         core_pid = start_detached([sys.executable, "-c", core_boot(bind)], cwd=REPO,
-                                  env=core_env(home, args, env_overrides), log_path=logs / "core.out.log")
+                                  env=cenv, log_path=logs / "core.out.log")
+        # The secret goes to the relay through its environment only; it is
+        # never written to disk (current.json records the relay's URL).
+        chat_relay_pid = start_detached(_chat_callback.relay_cmd(CHAT_RELAY_PORT, CORE_URL), cwd=HERE,
+                                        env={**os.environ, _chat_callback.ENV_KEY: chat_callback},
+                                        log_path=logs / "chat-relay.log")
+        chat_callback = None
         say(f"core pid {core_pid} (bind {bind}); loading whisper {args.whisper_model} - waiting for {CORE_URL}/v1/health")
 
         def core_healthy() -> bool:
@@ -784,14 +1142,16 @@ def cmd_up(args) -> None:
             return ok and '"status":"ok"' in body.replace(" ", "")
 
         try:
-            wait_for(core_healthy, 420, "core health", interval=3.0)
+            wait_for(core_healthy, CORE_HEALTH_TIMEOUT, "core health", interval=3.0,
+                     progress=core_boot_progress(sounds_dir, logs / "core.out.log"))
         except SystemExit:
             tail = (logs / "core.out.log").read_text(encoding="utf-8", errors="replace")[-4000:]
-            kill_tree(core_pid)
-            kill_tree(feed_pid)
+            stop_lane_processes([core_pid, feed_pid])
             _mpd_cleanup()
             sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
             raise SystemExit(f"core never became healthy. Last log:\n{tail}")
+        if _sounds_cache.save(sounds_dir, sounds_key):
+            say(f"sound clips cached in {_sounds_cache.cache_dir(sounds_key)} for the next run")
 
     # 5. The web backend, fully sandboxed via env.
     dom = home / ".domovoi"
@@ -806,8 +1166,12 @@ def cmd_up(args) -> None:
         "DOMOVOI_HOME": str(dom),
         "DOMOVOI_URL": CORE_URL if with_core else DEAD_URL,
         # The web talks to Ollama too (model lists, chat); same URL as the
-        # core: a dead port unless --ollama-url names a throwaway one.
+        # core: a dead port unless --ollama-url names a throwaway one. The
+        # web reads the model names too (chat, memory use's keep_alive), so
+        # it gets the core's: a real install shares one config between them.
         "OLLAMA_URL": args.ollama_url,
+        "OLLAMA_MODEL": args.ollama_model,
+        "OLLAMA_TOOL_MODEL": args.ollama_tool_model,
         "PODCASTS_DIR": str(dom / "podcasts"),
         "AUDIOBOOKS_DIR": str(dom / "audiobooks"),
         "MUSIC_DIR": str(home / "Music"),
@@ -835,9 +1199,13 @@ def cmd_up(args) -> None:
         "LOG_LEVEL": "INFO",
         "PYTHONUNBUFFERED": "1",
     }
+    if not with_core and internet_pin is None and internet != "unset":
+        # No core, so no admin API to set it through: the web's own
+        # environment carries the answer, fixed for the run.
+        web_own[_internet.INTERNET_ENV_KEY] = internet
     web_own.update(env_overrides)
     _safety.check_env(web_own)
-    env = os.environ.copy()
+    env = _internet.without_internet_pin(os.environ)
     env.update(web_own)
     web_pid = start_detached([sys.executable, "-m", "web.backend.main"], cwd=REPO, env=env,
                              log_path=logs / "web.out.log")
@@ -849,9 +1217,7 @@ def cmd_up(args) -> None:
         wait_for(lambda: http_ok(f"{WEB_URL}/", timeout=5.0)[0], 90, "web index")
     except SystemExit:
         tail = (logs / "web.out.log").read_text(encoding="utf-8", errors="replace")[-3000:]
-        kill_tree(web_pid)
-        kill_tree(feed_pid)
-        kill_tree(core_pid)
+        stop_lane_processes([web_pid, feed_pid, core_pid])
         if with_core:
             _mpd_cleanup()
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
@@ -886,15 +1252,30 @@ def cmd_up(args) -> None:
         "feed_url": FEED_URL,
         "person_id": info["person_id"],
         "started_at": datetime.now().isoformat(timespec="seconds"),
+        # The processes really listening on the lane's ports (under a venv on
+        # Windows these are the launchers' children, not web_pid/core_pid).
+        "listen_pids": {str(port): sorted(owners)
+                        for port, owners in listening_pids(LANE_PROCESS_PORTS).items()},
         "env_overrides": env_overrides,
+        # The checkout's domovoi/.env as `up` found it (`down` compares).
+        "repo_env": repo_env,
+        # The internet answer: `ft.py internet on|off|status` (--with-core runs).
+        "internet": plan_internet(internet, internet_pin, with_core),
         # What enrolment commands / QR codes / USB adoption tell a device to dial.
         "advertised_core_url": env.get("SATELLITE_ADOPTION_ADVERTISE_URL"),
         "skipped_fixtures": sorted(skip_fixtures),
         "fixtures": {k: manifest.get(k) for k in ("pictures", "videos", "documents")},
+        # Lane-suffixed container names the plugin guard gave plugins; `down`
+        # removes exactly these.
+        "plugin_containers": plugin_containers(plugin_guard),
     }
     if with_core:
         state.update({"core_pid": core_pid, "core_url": CORE_URL, "core_bind": bind,
-                      "core_ws_url": f"ws://127.0.0.1:{CORE_PORT}", "mpd_prefix": MPD_PREFIX})
+                      "core_ws_url": f"ws://127.0.0.1:{CORE_PORT}", "mpd_prefix": MPD_PREFIX,
+                      # POST /v1/admin/chat-tool goes through the loopback
+                      # relay that holds the per-boot secret (`ft.py chat-tool`).
+                      "chat_tool_url": _chat_callback.relay_url(CHAT_RELAY_PORT),
+                      "chat_relay_pid": chat_relay_pid})
         if bind != CORE_BIND_DEFAULT:
             # What a Docker-network client should dial.
             state["core_url_from_docker"] = f"http://host.docker.internal:{CORE_PORT}"
@@ -920,12 +1301,33 @@ def cmd_up(args) -> None:
         state["device_token"] = dev_token
         CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         say("device token re-read after the admin claim (rotated by setup)")
+        # The internet answer, BEFORE any plugin is installed (a plugin may
+        # reach out the moment it is enabled). A failure leaves the run
+        # recorded, so `ft.py down` still cleans up.
+        if internet_pin is None:
+            state["internet"] = apply_internet(CORE_URL, token, internet)
+        else:
+            doc = read_internet(CORE_URL, token, "unset")
+            state["internet"]["answer"] = doc.get("answer") or ""
+        CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        say(f"internet answer: {state['internet']['answer'] or 'unset'} "
+            f"(asked for {state['internet']['requested']}; {state['internet']['how']}; read back from "
+            f"{_internet.INTERNET_PATH})")
         installed = []
+        state["plugin_ports"] = plugin_guard
         for z in plugin_zips:
             say(f"installing plugin {z.name} ...")
             rec = install_plugin(z, token)
             installed.append(rec)
             say(f"  {rec['slug']}: {rec['confirm'].get('status')}  (staged {rec['staged_id']})")
+            if rec["slug"]:
+                guard = plugin_guard.setdefault(rec["slug"], {"ports": {}, "moved": {}})
+                try:
+                    guard["ports"].update(
+                        backstop_plugin_ports(rec["slug"], token, guard["ports"], port_alloc))
+                finally:
+                    state["plugins"] = installed
+                    CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         state["plugins"] = installed
         CURRENT.write_text(json.dumps(state, indent=2), encoding="utf-8")
         if installed:
@@ -947,18 +1349,31 @@ def cmd_up(args) -> None:
         "- this run's core")
 
 
-def cmd_down(_args) -> None:
+def cmd_down(args) -> None:
     cur = load_current()
     if cur:
         say(f"stopping web pid {cur.get('web_pid')} and feed pid {cur.get('feed_pid')}"
             + (f" and core pid {cur.get('core_pid')}" if cur.get("core_pid") else ""))
-        kill_tree(cur.get("web_pid"))
-        kill_tree(cur.get("feed_pid"))
-        kill_tree(cur.get("core_pid"))
+    # Recorded pids first, then whatever still listens on this lane's ports
+    # (the venv launcher's real child, an orphan from a crashed `up`).
+    held = stop_lane_processes([cur.get("web_pid"), cur.get("feed_pid"), cur.get("core_pid"),
+                                cur.get("chat_relay_pid")]
+                               if cur else [])
+    if held:
+        say(f"WARNING: lane port(s) {held} are still held; stop those processes by hand")
     _mpd_cleanup()
+    remove_plugin_containers(cur)
     if container_state():
         say(f"removing container {PG_CONTAINER} (tmpfs data dies with it)")
         sh(["docker", "rm", "-f", PG_CONTAINER], check=False)
+    # The checkout's domovoi/.env, after the processes are gone (nothing
+    # writes it any more). Never touched unless this run created it AND
+    # --clean-env was given.
+    if not cur or cur.get("repo_env") is not None:
+        for note in _env_guard.check_env_at_down(
+                cur.get("repo_env") if cur else None, REPO, RUNS,
+                bool(getattr(args, "clean_env", False)), TOOL, cur.get("stamp") if cur else None):
+            say(note)
     if cur:
         run_dir = Path(cur["run_dir"])
         logs = run_dir / "logs"
@@ -1004,12 +1419,59 @@ def cmd_status(_args) -> None:
           f"(header {cur.get('device_token_header', DEVICE_TOKEN_HEADER)}; every ft HTTP call sends it)")
     if cur.get("advertised_core_url"):
         print(f"devices are told to dial {cur['advertised_core_url']} (SATELLITE_ADOPTION_ADVERTISE_URL)")
+    net = cur.get("internet")
+    if net:
+        print(f"internet answer {net.get('answer') or 'unset'} ({net.get('how')}"
+              + ("; pinned" if net.get("pinned") else "; `ft.py internet on|off` changes it") + ")")
     if cur.get("env_overrides"):
         print(f"env overrides {cur['env_overrides']}")
     if cur.get("skipped_fixtures"):
         print(f"skipped fixtures {cur['skipped_fixtures']}")
     print(f"home {cur['home']}")
     print(f"dashboard {cur['web_url']}/")
+
+
+def cmd_internet(args) -> None:
+    """`ft.py internet on|off|status`: the current run's internet answer,
+    changed through the throwaway's own admin config API and read back."""
+    cur = load_current()
+    if not cur:
+        raise SystemExit(f"no recorded run ({CURRENT} missing) - `ft.py up --with-core` first")
+    token, core_url = cur.get("admin_token"), cur.get("core_url")
+    net = cur.get("internet") or {}
+    if args.action == "status":
+        if not (token and core_url):
+            print(f"internet answer {net.get('answer') or 'unset'} ({net.get('how', 'not recorded')})")
+            return
+        doc = read_internet(core_url, token, "unset")
+        conn = doc.get("connectivity") or {}
+        print(f"internet answer {doc.get('answer') or 'unset'}"
+              + (f" (locked: {doc.get('answer_source')})" if doc.get("answer_locked") else "")
+              + f"; connectivity {conn.get('reason')}; recorded {net.get('answer') or 'unset'}")
+        return
+    if not (token and core_url):
+        raise SystemExit("this run has no core and no admin bearer: its internet answer is fixed for the "
+                         "run (`ft.py up --with-core` to change it live)")
+    if net.get("pinned"):
+        raise SystemExit(f"this run's internet answer is pinned ({net.get('how')}); the core refuses to change it")
+    answer = _internet.internet_switch(args.action)
+    cur["internet"] = apply_internet(core_url, token, answer)
+    CURRENT.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+    say(f"internet answer now {cur['internet']['answer']} (read back from {_internet.INTERNET_PATH})")
+
+
+def cmd_chat_tool(args) -> None:
+    """`ft.py chat-tool '{"tool": ..., "args": {...}}'`: what the chat
+    agent's proxy tool does, POST /v1/admin/chat-tool with this boot's
+    X-Chat-Callback secret. Prints the status and the reply."""
+    cur = load_current()
+    if not cur or not cur.get("core_url"):
+        raise SystemExit(f"no --with-core run recorded ({CURRENT}) - `ft.py up --with-core` first")
+    body = _chat_callback.parse_body(args.body)
+    status, text = _chat_callback.post_via_relay(cur.get("chat_tool_url"), body, timeout=args.timeout)
+    print(f"{status} {text}")
+    if status != 200:
+        raise SystemExit(1)
 
 
 def cmd_reset(args) -> None:
@@ -1543,7 +2005,7 @@ def cmd_room(args) -> None:
         raise SystemExit(2)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn in (("up", cmd_up), ("reset", cmd_reset)):
@@ -1574,8 +2036,28 @@ def main() -> None:
         p.add_argument("--usb-gadget", action="store_true",
                        help="write <run>/usb-gadget/device-info.json and point "
                             "SATELLITE_ADOPTION_SCAN_DIRS at it (the USB adoption flow without hardware)")
+        p.add_argument("--allow-existing-env", action="store_true",
+                       help="boot even though the checkout has a domovoi/.env (the core's settings file; "
+                            "this run's saves land in it). Default: refuse and name its keys")
+        p.add_argument("--allow-fixed-containers", action="store_true",
+                       help="install a plugin whose code fixes a container name (romm's domovoi-romm), or "
+                            "turn on a core feature that runs one (--env FRIEND_HOUSES_ENABLED=true, "
+                            "WAKE_WORD_TRAINER_ENABLED=true, DOMOVOI_MANAGE_SEARXNG=1). Those names are "
+                            "machine-wide: only when no real install runs on this PC. Default: refuse")
+        if name == "reset":
+            p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
+                           help="the down half: delete the checkout's domovoi/.env if the old run created it")
+        p.add_argument("--internet", choices=_internet.INTERNET_CHOICES, default=_internet.INTERNET_DEFAULT,
+                       help="the run's internet answer (default never: no internet). --with-core sets it "
+                            "through the admin config API after the admin claim, so `ft.py internet on|off` "
+                            "can change it; without a core it rides in the web's environment, fixed for "
+                            "the run. unset leaves the question unanswered")
         p.set_defaults(fn=fn)
-    sub.add_parser("down").set_defaults(fn=cmd_down)
+    p = sub.add_parser("down")
+    p.add_argument("--clean-env", action=argparse.BooleanOptionalAction, default=True,
+                   help="delete the checkout's domovoi/.env, but only if this run created it "
+                        "(never one that was there before `up`)")
+    p.set_defaults(fn=cmd_down)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     p = sub.add_parser("logs")
     p.add_argument("--tail", type=int, default=60)
@@ -1633,7 +2115,30 @@ def main() -> None:
     p.add_argument("--url", help="WS base to dial instead of the current run's core (e.g. vt.py's ws://127.0.0.1:6392)")
     p.add_argument("--events", help="jsonl path for the frame log (default <run>/room-<room>.jsonl)")
     p.set_defaults(fn=cmd_room)
-    args = ap.parse_args()
+
+    p = sub.add_parser("internet", help="turn the current run's internet answer on or off, or show it",
+                       description=(
+                           "on = always, off = never, through the throwaway core's own admin config API "
+                           "(POST /v1/admin/config), read back from GET /v1/admin/internet and recorded "
+                           "in current.json. Needs a --with-core run whose answer is not pinned by "
+                           "--env INTERNET_ACCESS."))
+    p.add_argument("action", choices=("on", "off", "status"))
+    p.set_defaults(fn=cmd_internet)
+
+    p = sub.add_parser("chat-tool", help="call POST /v1/admin/chat-tool as the chat agent's proxy tool would",
+                       description=(
+                           "Posts {\"tool\": NAME, \"args\": {...}} to the --with-core run's "
+                           "/v1/admin/chat-tool through the run's loopback relay, which holds the "
+                           "X-Chat-Callback secret in memory (current.json chat_tool_url), and prints "
+                           "the status and reply."))
+    p.add_argument("body", help="""JSON, e.g. '{"tool": "play_music", "args": {"query": "ember waltz"}}'""")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.set_defaults(fn=cmd_chat_tool)
+    return ap
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     args.fn(args)
 
 

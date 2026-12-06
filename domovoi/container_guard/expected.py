@@ -356,9 +356,15 @@ def mpd_expectations(
     image_id: str | None,
     warm_done: bool,
     image_id_previous: str | None = None,
+    names: dict[str, str] | None = None,
 ) -> list[Expected]:
-    """One running music player per ``(room_id, container_name)`` row."""
+    """One running music player per ``(room_id, container_name)`` row.
+    ``names``: the rooms' display names ({room_id: "Kitchen"}): the label a
+    banner reads says the room as the dashboard does, its id only when it
+    has no name ("The music player for ft-kitchen is not running", the
+    satellite board, 2026-12-04)."""
     out: list[Expected] = []
+    names = names or {}
     for room_id, container in rooms:
         hold = holds.held(f"room:{room_id}")
         if hold is None and not warm_done:
@@ -368,7 +374,7 @@ def mpd_expectations(
                 name=container,
                 owner="core",
                 role="mpd",
-                label=f"the music player for {room_id}",
+                label=f"the music player for {(names.get(room_id) or '').strip() or room_id}",
                 state=RUNNING,
                 required=True,
                 image_ref=tag_ref,

@@ -16,6 +16,9 @@ is pinned:
 * a video's tile and the player have an "Info" button; a photo's tile has
   none (a tap opens its details); a moment in a video's details plays it
   from there; the player has no "Info" button when nothing handles it.
+  Photos lists photos only since 2026-12-06, so a video's tile is driven
+  on a person's page (Photos ▸ People), which lists their photos and videos;
+* a person or a group in the details links to Photos ▸ People.
 
 DB-free; needs ``node``. The endpoint itself: test_media_item_details.py.
 """
@@ -27,13 +30,19 @@ from pathlib import Path
 
 import pytest
 
-from domovoi.tests.test_web_photos_faces import EVIL, HITS, MU_ON, SNAP, _run, pytestmark  # noqa: F401
+from domovoi.tests.test_web_photos_faces import (  # noqa: F401
+    EVIL, FACES_API, HITS, MU_ON, PERSON_ITEMS_VIDEO, SNAP, _run, pytestmark,
+)
 
 FILES = ["web/static/components.jsx", "web/static/photos.jsx"]
 SETTINGS_HREF = "#settings/photos-and-videos"
 
 
-def _setup(*, shared=False, admin=False) -> str:
+# A person's page (Photos ▸ People): their photo a.jpg and video b.mp4.
+PERSON = "photos/people/person/7"
+
+
+def _setup(*, shared=False, admin=False, hash_="") -> str:
     return f"""
 globalThis.API_BASE = '';
 globalThis.withDeviceToken = (u) => u;
@@ -50,6 +59,7 @@ globalThis.DeviceIdentity = {{ id: () => 'dev-1', name: () => 'harness',
   sharedScreen: () => {str(shared).lower()}, canRegister: () => true, owner: () => null }};
 globalThis.Auth = {{ status: {{ authenticated: {str(admin).lower()} }}, subscribe: () => () => {{}},
   isLoggedIn: () => {str(admin).lower()}, headers: () => ({{}}), modalOpen: false }};
+window.location.hash = {json.dumps(hash_)};
 """
 
 
@@ -62,6 +72,9 @@ def _snap(before: str = "") -> str:
 
 
 def _sc(api: dict, before: str = "", **setup) -> dict:
+    if setup.get("hash_") == PERSON:
+        # faces on, and the person's photo and video
+        api = {**api, **FACES_API, "GET /api/faces/people/7/items": PERSON_ITEMS_VIDEO}
     return {"files": FILES, "component": "PhotosPage", "api": api, "setup": _setup(**setup), "script": _snap(before)}
 
 
@@ -129,17 +142,18 @@ def driven(tmp_path_factory) -> dict:
         "unanalysed": _sc(_api(UNANALYSED), OPEN_PHOTO),
         "failed": _sc(_api(FAILED), OPEN_PHOTO),
         "off": _sc(_api(OFF), OPEN_PHOTO),
-        "grid": _sc(_api()),
-        "video_info": _sc(_api(details_2=VIDEO), INFO_VIDEO),
+        "grid": _sc(_api(), hash_=PERSON),
+        "photos_grid": _sc(_api()),
+        "video_info": _sc(_api(details_2=VIDEO), INFO_VIDEO, hash_=PERSON),
         "video_moment": _sc(_api(details_2=VIDEO), INFO_VIDEO + " await h.settle(); h.rerender();"
-                            " await h.click((el) => el.type === 'button' && el.props['aria-label'] === 'play from 0:12');"),
+                            " await h.click((el) => el.type === 'button' && el.props['aria-label'] === 'play from 0:12');", hash_=PERSON),
         "video_face_moment": _sc(_api(details_2=VIDEO), INFO_VIDEO + " await h.settle(); h.rerender();"
-                                 " await h.click((el) => el.type === 'button' && el.props['aria-label'] === 'play from 0:40');"),
+                                 " await h.click((el) => el.type === 'button' && el.props['aria-label'] === 'play from 0:40');", hash_=PERSON),
         "video_more": _sc({**_api(details_2=VIDEO), "GET /api/media/items/2/details?segments_from=200": VIDEO_MORE},
                           INFO_VIDEO + " await h.settle(); h.rerender();"
-                          " await h.click({ type: 'button', text: 'show more of what is said' });"),
+                          " await h.click({ type: 'button', text: 'show more of what is said' });", hash_=PERSON),
         "player_info": _sc(_api(details_2=VIDEO), PLAY_VIDEO + " await h.settle(); h.rerender();"
-                           " const ov = h.global('__overlay'); h.global('__info')(); await h.settle(); h.rerender();"),
+                           " const ov = h.global('__overlay'); h.global('__info')(); await h.settle(); h.rerender();", hash_=PERSON),
         "overlay_with_info": {"files": ["web/static/components.jsx", "web/static/videos.jsx"], "component": "VideoOverlay",
                               "props": {"video": {"library_id": "core:videos", "rel": "clips/b.mp4", "name": "b.mp4"}},
                               "fnProps": ["onInfo", "onClose"], "setup": _setup(),
@@ -164,7 +178,8 @@ def test_a_photos_details_show_every_fact(driven) -> None:
                  f"Might show: {EVIL}", "<b>beach</b>, dog", "Text in it: <script>alert(2)</script>", "People"):
         assert word in blob, word
     assert "alex" in blob and "sam (suggested)" in blob and "someone not named yet" in blob
-    assert "#faces/person/7" in o["hrefs"] and "#faces/group/12" in o["hrefs"]
+    assert "#photos/people/person/7" in o["hrefs"] and "#photos/people/group/12" in o["hrefs"]
+    assert not [h for h in o["hrefs"] if h and h.startswith("#faces")]
     assert "Not analysed yet" not in blob and "Understanding is off" not in blob
     assert "/api/media/items/1/details" in o["hooks"]
 
@@ -201,6 +216,8 @@ def test_only_a_video_tile_has_an_info_button(driven) -> None:
     o = driven["grid"]
     assert o["infoLabels"] == ["info about b.mp4"]
     assert o["details"] == 0
+    # Photos itself has no video, so no Info button at all
+    assert driven["photos_grid"]["infoLabels"] == []
 
 
 def test_a_videos_details_show_frames_transcript_and_summary(driven) -> None:

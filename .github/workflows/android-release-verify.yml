@@ -80,7 +80,9 @@ jobs:
       - name: Build the commit's unsigned APKs in its own pinned image
         if: steps.which.outputs.check == 'true'
         run: |
-          docker build -q -t domovoi-android-build-env build/android/build-env >/dev/null
+          # The whole build log, so a failed step shows its own errors
+          # (a quiet build only said "failed to solve" for the apt step).
+          docker build --progress=plain -t domovoi-android-build-env build/android/build-env
           mkdir -p unsigned
           docker run --rm -v "$PWD/build:/build/domovoi" -v "$PWD/unsigned:/out" \
             domovoi-android-build-env bash /build/domovoi/android/build-env/build-apks.sh /build/domovoi /out

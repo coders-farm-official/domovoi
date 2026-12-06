@@ -232,14 +232,17 @@ def test_settings_says_where_it_looks_and_links_to_media_folders(driven) -> None
 
 def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
     o = driven["photos_first_use"]
-    assert "/api/media/search?q=&kind=image" in o["hooks"]   # photos only (owner, 2026-12-06)
-    for name in ("cat.jpg", "dog.jpg", "party.mp4", "broken.jpg"):
+    assert "/api/media/search?q=&kind=image" in o["hooks"]
+    for name in ("cat.jpg", "dog.jpg", "broken.jpg"):
         assert name in o["blob"], name
-    assert o["blob"].count("not looked at yet") == 2
+    # photos only (owner, 2026-12-06): the clip is on the Videos page
+    assert "party.mp4" not in o["blob"]
+    assert o["blob"].count("not looked at yet") == 1
     assert "being looked at now" in o["blob"] and "couldn’t be read" in o["blob"]
-    assert "None of 15 looked at so far." in o["blob"]
+    # the photos' count, not the photos' and the videos'
+    assert "None of 8 looked at so far." in o["blob"]
     assert "nothing looked at yet" not in o["blob"]
-    assert o["imgs"] >= 4
+    assert o["imgs"] >= 3
     assert "Search photos" in o["inputs"]
     assert "#settings/photos-and-videos" in o["hrefs"]
 
@@ -254,11 +257,12 @@ def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
     assert "Chat & AI" not in h["blob"] and "#settings/photos-and-videos" not in h["hrefs"]
     e = driven["photos_off_empty"]
     # 1.6.0: the catalogue walks with understanding off too.
-    assert "no photos or videos found yet" in e["blob"] and "Understanding photos and videos is off" in e["blob"]
+    assert "no photos found yet" in e["blob"] and "Understanding photos and videos is off" in e["blob"]
     assert "#files" in e["hrefs"]
     assert not [h for h in e["hooks"] if h.startswith("/api/media/search")]
     n = driven["photos_on_empty"]
-    assert "no photos or videos found yet" in n["blob"] and "#files" in n["hrefs"]
+    assert "no photos found yet" in n["blob"] and "#files" in n["hrefs"]
+    assert "Videos are on the Videos page" in n["blob"]
     assert "every hour (Rescan in Settings looks now)" in n["blob"]
 
 

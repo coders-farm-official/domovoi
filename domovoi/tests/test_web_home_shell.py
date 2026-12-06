@@ -362,7 +362,7 @@ def test_the_phone_strip_shows_only_primary_tabs() -> None:
     # each tab sized to its content (33px in headless Chrome at 375px) and
     # a long label ("Satellites", when it had a tab) spilled into its
     # neighbours.
-    assert ".sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; }" in phone
+    assert ".sidebar .nav-wrap { flex: 1; display: flex; min-width: 0; overflow: visible; margin: 0; padding: 0; }" in phone
     assert 'className="nav-wrap"' in _src("components.jsx")
     # The home row the desktop hides comes back in the strip, AFTER the
     # desktop rule so it wins at equal specificity.
@@ -476,12 +476,12 @@ def test_a_sidebar_handed_the_badges_polls_nothing_itself(driven) -> None:
     # the whole page: components.jsx ShareAddressStore)
     share = ["/api/lan-name", "/api/short-address"]
     alone = driven["sidebar_polls_alone"]["gets"]
-    # (and whether the Faces page is on: one shared read, FacesPageStore)
-    assert [g for g in alone if g not in share] == ["/api/plugins/radio/badge", "/api/capabilities", "/api/faces/status",
-                                                     "/api/nav-layout"]
+    # (not whether faces are on: Faces is on no launcher since 2026-12-06,
+    # so the sidebar never asks /api/faces/status)
+    assert [g for g in alone if g not in share] == ["/api/plugins/radio/badge", "/api/capabilities", "/api/nav-layout"]
     assert sorted(g for g in alone if g in share) == share
     given = driven["sidebar_given_badges"]
-    assert [g for g in given["gets"] if g not in share] == ["/api/capabilities", "/api/faces/status", "/api/nav-layout"]
+    assert [g for g in given["gets"] if g not in share] == ["/api/capabilities", "/api/nav-layout"]
     assert "4" in given["text"]
 
 

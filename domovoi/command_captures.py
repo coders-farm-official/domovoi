@@ -118,6 +118,9 @@ _CAPTURE_STAT_KEYS = (
     "voiced_frames",
     "trailing_silent_frames",
     "silence_limit_frames",
+    # Voiced frames the satellite dropped under its wake acknowledgement
+    # (someone talking over the greeting); absent from older satellites.
+    "ack_voiced_frames",
 )
 
 # A half-written file older than this is debris from a crash.

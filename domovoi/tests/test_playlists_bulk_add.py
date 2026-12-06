@@ -65,6 +65,17 @@ async def _seed(n: int) -> tuple[int, list[int]]:
     from web.backend.db import session_scope
 
     async with session_scope() as s:
+        # These tests don't take the db_session fixture, so they run on what
+        # the worker's earlier tests left: a db_session test TRUNCATEs with
+        # RESTART IDENTITY and may then insert library_tracks / playlists with
+        # explicit ids (id 1...), which never moves the sequence. The next
+        # plain INSERT here would be handed id 1 again (CI: "Key (id)=(1)
+        # already exists"). Move each sequence past the rows already there.
+        for table in ("library_tracks", "playlists"):
+            await s.execute(text(
+                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                f"(SELECT COALESCE(MAX(id), 0) + 1 FROM {table}), false)"
+            ))
         pid = (
             await s.execute(text("INSERT INTO playlists (name) VALUES ('bulk-add-test') RETURNING id"))
         ).scalar_one()

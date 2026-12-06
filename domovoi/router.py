@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
+from domovoi.clients.ollama import known_unreachable as _ollama_known_down
 from domovoi.config import settings
 from domovoi.confirmations import (
     CORE_KIND_PREFIX,
@@ -165,6 +166,11 @@ def _model_wait_line(warmth: str) -> str:
     for a model's answer ("" when ``ollama_cold_start_notice`` is off)."""
     if not settings.ollama_cold_start_notice:
         return ""
+    if _ollama_known_down():
+        # The model server just refused a connection (TURN-25): the turn is
+        # about to say the outage line; "One moment." first would promise
+        # an answer that isn't coming.
+        return ""
     return interim.line_for(warmth)
 
 
@@ -172,7 +178,8 @@ async def _waiting_for_model(ctx: Context, warmth: str, call: Any) -> Any:
     """Await a model ``call`` on this turn; when the room has waited
     interim.INTERIM_AFTER_SEC with no answer, say the line for ``warmth``
     first (once per turn, voice turns only: domovoi/interim.py)."""
-    return await interim.while_waiting(ctx, call, _model_wait_line(warmth))
+    # Read when the line is due, so a failure known by then says nothing.
+    return await interim.while_waiting(ctx, call, lambda: _model_wait_line(warmth))
 
 
 def heard_text(ctx: Any, text: str) -> str:
@@ -839,18 +846,22 @@ async def _persist_turn(
 def tool_action_offered(handler: Any, args: Any) -> bool:
     """Whether a tool call's ``action`` is one its schema lists (or one of
     the handler's ``tool_action_aliases``). A tool without an ``action``
-    enum takes anything; a call with no action is left to the handler (it
-    has its own default); so is a plugin's tool, whose handler may take
-    spellings its schema doesn't list."""
+    enum takes anything; so does a plugin's tool, whose handler may take
+    spellings its schema doesn't list. A call with no action is left to the
+    handler only when its schema doesn't require one; where it is required,
+    an empty one is declined like an unknown one (LLM-01: "explain what a
+    domovoi is" reached the memory tool with action "" and was answered
+    "I don't know how to  a memory.")."""
     if getattr(handler, "plugin_slug", None) is not None:
         return True
-    props = ((getattr(handler, "tool_schema", None) or {}).get("parameters") or {}).get("properties") or {}
+    params = (getattr(handler, "tool_schema", None) or {}).get("parameters") or {}
+    props = params.get("properties") or {}
     enum = (props.get("action") or {}).get("enum")
     if not isinstance(enum, list) or not enum:
         return True
     action = (args or {}).get("action") if isinstance(args, dict) else None
-    if action is None or action == "":
-        return True
+    if action is None or not str(action).strip():
+        return "action" not in (params.get("required") or [])
     allowed = {str(a).lower() for a in enum} | {str(a).lower() for a in getattr(handler, "tool_action_aliases", ())}
     return str(action).strip().lower() in allowed
 

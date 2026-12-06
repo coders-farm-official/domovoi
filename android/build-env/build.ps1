@@ -113,11 +113,16 @@ try {
         if ($LASTEXITCODE -ne 0) { Die 'git archive failed' }
         & tar.exe -xf $tar -C $ctx
         if ($LASTEXITCODE -ne 0) { Die 'unpacking the image context failed' }
+        # Quiet when it works; when it fails, the build's own log (a failed
+        # apt step at a flaky snapshot shows its errors, not just "failed").
         $ErrorActionPreference = 'Continue'
-        $null = & docker build -q -t $image $ctx
+        $buildLog = & docker build --progress=plain -t $image $ctx 2>&1 | ForEach-Object { "$_" }
         $built = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
-        if ($built -ne 0) { Die 'building the image failed' }
+        if ($built -ne 0) {
+            $buildLog | ForEach-Object { [Console]::Error.WriteLine($_) }
+            Die 'building the image failed (its log is above)'
+        }
     }
 
     $run = @('run', '--rm', '--name', $name)

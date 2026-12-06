@@ -365,6 +365,21 @@ def _warn_if_pairing_lenient() -> bool:
     return True
 
 
+# How long the stop waits for in-flight turn writes before cancelling them
+# (the lifespan teardown's first step, inside shutdown_teardown_sec).
+TURN_WRITES_DRAIN_SEC = 2.0
+
+
+async def _drain_turn_writes(timeout: float) -> None:
+    """The lifespan teardown's "turn writes" step: what is still running
+    after ``timeout`` is cancelled and rolls back (streaming.drain_writes)."""
+    from domovoi import streaming
+
+    late = await streaming.drain_writes(timeout=timeout)
+    if late:
+        log.warning("shutdown: %d turn write(s) still running were cancelled", late)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # A fresh start, then SIGTERM/SIGINT flip the shutdown event the moment
@@ -597,11 +612,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # if the configured TTS voice has changed since the last render.
     # No-op when up-to-date; doesn't hit the network when nothing needs
     # regenerating. Skipped under stubs to keep tests deterministic.
+    # In the background, bounded (2026-12-04, Testing's board: a hung
+    # ffmpeg on the first clip held the whole boot for 10+ minutes). The
+    # satellites keep the clips they have meanwhile and are told to re-sync
+    # when it is done (_run_sounds_regenerate).
     if not settings.use_stubs:
-        try:
-            await regenerate_canned_sounds()
-        except Exception as e:
-            log.warning("canned sound regeneration raised: %s", e)
+        app.state.sounds_boot_task = asyncio.create_task(_boot_sounds(), name="sounds-boot")
 
     # The container guard (docs/CONTAINER_GUARD.md): one per process, made
     # now so its boot grace counts from here and it reads the compose file
@@ -1263,6 +1279,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
             [
+                # First: the turns' history, timing and recording writes
+                # still in flight finish, or are cancelled (and roll back):
+                # the loop must not close under one between its UPDATE and
+                # its COMMIT, which left its row locked (domovoi/streaming.py).
+                # Quick and independent of the rest, so it runs before a slow
+                # plugin can use up the budget and leave it only the cancel
+                # grace, too short to cancel anything.
+                ("turn writes", lambda: _drain_turn_writes(TURN_WRITES_DRAIN_SEC),
+                 TURN_WRITES_DRAIN_SEC + 1.5),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
@@ -2111,6 +2136,7 @@ async def handlers() -> list[HandlerInfo]:
                 "icon": h.display.icon,
             },
             example_phrases=example_phrases_of(h),
+            chat_exposed=bool(getattr(h, "chat_exposed", False)),
         )
         for h in HANDLERS
     ]
@@ -7707,6 +7733,10 @@ async def admin_delete_room(room_id: str) -> dict[str, Any]:
     if result == "has_satellites":
         raise HTTPException(
             status_code=409, detail="the room still has satellites — move them first")
+    # Its last known wake word and device facts go with it (TURN-23).
+    from domovoi.streaming import forget_room_wake_state
+
+    forget_room_wake_state(app, room_id, keep_word=False)
     return {"room_id": room_id, "deleted": True}
 
 
@@ -7762,6 +7792,11 @@ async def admin_merge_rooms(room_id: str, body: _MergeRoomsBody) -> dict[str, An
                 "UPDATE satellites SET output_latency_us = NULL, calibrated_at = NULL "
                 "WHERE satellite_id = :s"), {"s": sid})
     await _after_moves([(sid, room_id) for sid in moved])
+    # The merged rooms are gone: so are their wake facts (TURN-23).
+    from domovoi.streaming import forget_room_wake_state
+
+    for r in others:
+        forget_room_wake_state(app, r, keep_word=False)
     log.info("rooms: merged %s into %s (moved %s)", others, room_id, moved)
     return {"room_id": room_id, "merged": others, "moved_satellites": moved,
             "learned_samples_dropped": dropped}
@@ -7944,6 +7979,25 @@ async def admin_name_satellite(satellite_id: str, body: _SatelliteNameBody) -> d
         if not await SatellitesRepository(s).set_name(satellite_id, name):
             raise HTTPException(status_code=404, detail=f"no satellite {satellite_id!r}")
     return {"satellite_id": satellite_id, "name": name}
+
+
+#: The longest the boot's clip render may run before it is given up.
+BOOT_SOUNDS_MAX_SEC = 600.0
+
+
+async def _boot_sounds() -> None:
+    """The boot's clip render (lifespan): never awaited by the boot itself,
+    given up after BOOT_SOUNDS_MAX_SEC, and every failure only logged: no
+    clip is better than no house."""
+    try:
+        await asyncio.wait_for(_run_sounds_regenerate(), timeout=BOOT_SOUNDS_MAX_SEC)
+    except asyncio.TimeoutError:
+        log.warning("canned sound regeneration ran past %.0fs at boot and was given up; "
+                    "the satellites keep the clips they have", BOOT_SOUNDS_MAX_SEC)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 — a clip is never worth the boot
+        log.warning("canned sound regeneration raised: %s", e)
 
 
 async def _run_sounds_regenerate() -> None:
@@ -9927,7 +9981,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         # Plugin-config write path (§4.6): the config bridge owns
         # validation, live apply, per-plugin .env persistence, and the
         # reapply-hook registry. Secrets never echo in errors.
-        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG
+        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, ConfigFieldRejected
 
         async with app.state.config_apply_lock:
             try:
@@ -9946,6 +10000,13 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                     status_code=404,
                     detail=f"plugin {body.plugin!r} has no registered config",
                 )
+            except ConfigFieldRejected as e:
+                # Under the field's name, as a core setting's refusal is (the
+                # dashboard keeps that edit and shows why); nothing applied.
+                return {
+                    "applied": [], "restart_required": [],
+                    "rejected": {e.field: str(e)},
+                }
             except ValueError as e:
                 return {
                     "applied": [], "restart_required": [],

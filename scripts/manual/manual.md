@@ -307,6 +307,7 @@ it.
 - "what's playing in the office"
 - "play some music everywhere" · "play this in the office too" (the rooms
   play the same music together)
+- "play this in the garage" (what's playing here plays there as well)
 - "play jazz upstairs" (a group of rooms you named in Settings →
   Household → Rooms)
 - "join the kitchen" · "leave the group" · "which rooms are playing this"
@@ -1409,11 +1410,12 @@ Podcasts, Audiobooks, and plugged-in drives.
   from Chat.
 - **App:** **Chat documents** holds drafts saved in a phone chat. Files
   shows it once it holds one.
-- **Dashboard:** [Photos](#photos) shows every photo and video, newest
-  first, and finds them by what is in them and when: "dog at the beach",
-  "christmas 2023", "snow last winter". A video found by a moment opens
-  there. A description reads "Might show: …": it's a computer's guess,
-  sometimes wrong. Domovoi looks at your photos on this server, at night,
+- **Dashboard:** [Photos](#photos) shows every photo, newest first, and
+  finds them by what is in them and when: "dog at the beach",
+  "christmas 2023", "snow last winter". Videos, the clips a phone saves
+  in Pictures too, are on [Videos](#videos), not Photos. A description
+  reads "Might show: …": it's a computer's guess, sometimes wrong.
+  Domovoi looks at your photos and videos on this server, at night,
   once **Understand photos and videos** is on in
   [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos).
   Photos lists them all straight away; a tile it hasn't looked at yet
@@ -1430,7 +1432,7 @@ Podcasts, Audiobooks, and plugged-in drives.
   Timeline, albums, favorites, places and On this day still work. These
   tabs hold photos only; videos, phone clips included, are on Videos.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
-  in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's
+  in Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo
   locations** on), the people in it (with **Recognize faces** on, not on
   a shared screen), whether it has been looked at yet and with which
@@ -1438,8 +1440,9 @@ Podcasts, Audiobooks, and plugged-in drives.
   and a summary. Tap a time to play the video from there.
 - With **Understand photos and videos** on
   ([Settings → Chat & AI → Photos and videos](#settings/photos-and-videos)), ask for them by voice or in a chat. The answer says
-  how many it found and that they're on the Photos page; a chat also
-  shows them. By voice, when it knows your voice and a phone is marked as
+  how many it found and that they're on the Photos page (videos: the
+  Videos page); a chat also shows them, and a video plays from the
+  moment that matched. By voice, when it knows your voice and a phone is marked as
   yours, it asks "Should I send them to your phone?" and a yes sends them there as
   a chat. With **Recognize faces** on, a name finds that person's
   photos, for a voice Domovoi recognizes, never a guest's.
@@ -2494,8 +2497,9 @@ turning it off deletes every face.
 
 **How to**
 
-- **Dashboard:** open [Faces](#faces). It's only there while faces are
-  on, and never for a guest or on a shared screen.
+- **Dashboard:** open [Photos → People](#photos/people). The **People**
+  tab is only there while faces are on, and never for a guest or on a
+  shared screen.
 - Name a group: open it, type a name (someone from People, or a new name)
   and press **add name**.
 - Check a person's faces: on their page, **yes, Sarah** or **not this

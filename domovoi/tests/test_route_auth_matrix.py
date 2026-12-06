@@ -217,9 +217,6 @@ ALLOWLIST: dict[tuple[str, str, str], str] = {
     # caller's credentials, so an ungated proxy cannot open a call.
     ("web", "POST", "/api/satellites/{room_id}/dropin/start"): "proxy — core require_admin_security gates it (auth forwarded; 501 before setup, CORE-14)",
     ("web", "POST", "/api/satellites/{room_id}/dropin/end"): "proxy — core require_device gates it (auth forwarded)",
-    ("web", "POST", "/api/models/active"): (
-        "proxy — the core's security tier gates the config write it forwards to"
-    ),
 }
 
 

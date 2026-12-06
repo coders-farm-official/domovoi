@@ -197,6 +197,12 @@ def _music_tabs() -> set[str]:
     return set(re.findall(r"id: '([\w-]+)'", block))
 
 
+def _photos_tabs() -> set[str]:
+    src = (STATIC / "photos.jsx").read_text(encoding="utf-8")
+    block = re.search(r"const PHOTOS_TABS = \[(.*?)\];", src, re.S).group(1)
+    return set(re.findall(r"id: '([\w-]+)'", block))
+
+
 def _app_screens() -> set[str]:
     src = (ANDROID / "ui" / "shell" / "Routes.kt").read_text(encoding="utf-8")
     block = re.search(r"enum class Route\(.*?\) \{(.*?)\n\}", src, re.S).group(1)
@@ -227,6 +233,9 @@ def test_every_dashboard_route_exists() -> None:
             assert "const PLAYER_SHEET_ROUTE = 'music/player';" in (STATIC / "player.jsx").read_text(encoding="utf-8")
         elif parts[0] == "music" and len(parts) > 1:
             assert parts[1] in music, f"{rid}: no Music tab {parts[1]}"
+        elif parts[0] == "photos" and len(parts) > 1:
+            # Photos ▸ People (2026-12-06; the Faces page before)
+            assert len(parts) == 2 and parts[1] in _photos_tabs(), f"{rid}: no Photos tab {parts[1:]}"
         else:
             assert len(parts) == 1, rid
 

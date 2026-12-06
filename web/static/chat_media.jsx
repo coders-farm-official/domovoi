@@ -99,6 +99,15 @@ const ChatMedia = (() => {
     );
   };
 
+  /* Where the rest are: Photos lists photos only and Videos the videos
+   * (owner, 2026-12-06), so the page follows what was found. */
+  const where = (items) => {
+    const video = items.some((it) => it.kind === 'video');
+    const photo = items.some((it) => it.kind !== 'video');
+    if (video && photo) return 'Photos and Videos pages';
+    return video ? 'Videos page' : 'Photos page';
+  };
+
   /* The cards under a reply; nothing when there are none. */
   const Cards = ({ media }) => {
     const [playing, setPlaying] = React.useState(null);   // { video, startSec }
@@ -112,10 +121,7 @@ const ChatMedia = (() => {
         </div>
         {media.more || (media.count || 0) > items.length ? (
           <div className="chat-media-more">
-            {media.more ? `more than ${media.count}` : `${media.count}`} found · the rest are on {
-              // Photos only shows photos (owner, 2026-12-06): videos are on Videos.
-              items.every((it) => it.kind === 'video') ? 'the Videos page'
-                : (items.some((it) => it.kind === 'video') ? 'the Photos and Videos pages' : 'the Photos page')}
+            {media.more ? `more than ${media.count}` : `${media.count}`} found · the rest are on the {where(items)}
           </div>
         ) : null}
         {playing && Overlay && (
@@ -126,7 +132,7 @@ const ChatMedia = (() => {
     );
   };
 
-  return { Cards, open, clock, dateText, thumbUrl };
+  return { Cards, open, clock, dateText, thumbUrl, where };
 })();
 
 window.ChatMedia = ChatMedia;

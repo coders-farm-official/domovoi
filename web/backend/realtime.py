@@ -532,8 +532,11 @@ class StatePollLoop:
                 # Photo and video results on a room's screen (1.5.0,
                 # domovoi/room_media.py): a digest, {room: results id},
                 # never a caption. The kiosk page reads its room's results
-                # from GET /api/satellites/{room}/media on it.
-                ("satellites.media", room_media_digest(snapshot)),
+                # from GET /api/satellites/{room}/media on it. Its own topic:
+                # it shared "satellites.media" with the SD-card build jobs
+                # (a list), so every poll compared [] with {} and pushed a
+                # change every ~3 s on an idle house (satellite board).
+                ("satellites.room_media", room_media_digest(snapshot)),
                 # Support sessions open now (1.5.0, domovoi/support_sessions.py):
                 # ids, the satellite and when it ends. Every page's banner
                 # rides `support_sessions.changed`.
@@ -945,14 +948,49 @@ async def _snapshot_chat() -> dict[str, Any]:
     §2.4). It moves on every message or thread change, and every socket
     gets it, so it carries no count, no time and no id: each client reads
     its own list again (``GET /api/chat/threads``), which shows it only
-    the chats it may see."""
+    the chats it may see.
+
+    A rename, an archive, the internet chip or a share changes no count,
+    time or id (a rename must not reorder the rail, which is by
+    ``updated_at``), so each thread's title and flags are folded in too,
+    as one md5 under the HMAC (F-036: a renamed chat kept its old name in
+    every other open rail)."""
     async with session_scope() as s:
         row = (
             await s.execute(
-                text("SELECT COUNT(*)::bigint, MAX(updated_at), MAX(id) FROM chat_threads")
+                text(
+                    "SELECT COUNT(*)::bigint, MAX(updated_at), MAX(id), md5(COALESCE(string_agg("
+                    "id::text || '|' || COALESCE(title, '') || '|' || archived::text || '|' "
+                    "|| internet_allowed::text || '|' || shared::text || '|' "
+                    "|| COALESCE(owner_device_id, '') || '|' || COALESCE(owner_person_id::text, ''), "
+                    "',' ORDER BY id), '')) FROM chat_threads"
+                )
             )
         ).one()
-    raw = f"{int(row[0])}|{_isoformat(row[1])}|{row[2]}".encode()
+    raw = f"{int(row[0])}|{_isoformat(row[1])}|{row[2]}|{row[3]}".encode()
+    return {"changed": hmac.new(_CHAT_DIGEST_KEY, raw, hashlib.sha256).hexdigest()[:16]}
+
+
+async def _snapshot_media_understanding() -> dict[str, Any]:
+    """``{"changed": <opaque digest>}`` of what Settings' "Understand photos
+    and videos" card shows (domovoi/media_understanding: its switches and
+    progress counts, the same reads GET /api/media-understanding makes).
+    Content-free, as chat's is: every socket gets it, and the card reads
+    the state again on it.
+
+    The ``media_understanding_changed`` NOTIFY was mapped to this channel
+    but no snapshot answered for it, so ``emit_for_channel`` did nothing and
+    the card kept "5 waiting" after the work was done (Testing's Settings
+    board, 2026-12-04)."""
+    import json as _json
+
+    from domovoi.media_understanding import switches
+    from domovoi.media_understanding.runner import progress
+
+    async with session_scope() as s:
+        sw = await switches.read(s)
+        prog = await progress(s)
+    raw = _json.dumps({"settings": sw, "progress": prog}, sort_keys=True, default=str).encode()
     return {"changed": hmac.new(_CHAT_DIGEST_KEY, raw, hashlib.sha256).hexdigest()[:16]}
 
 
@@ -1323,6 +1361,7 @@ StatePollLoop._CHANNEL_HELPERS = {
     "nav_layout": _snapshot_nav_layout,
     # The household's lists (V048): `lists.changed`.
     "lists": _snapshot_lists,
+    "media_understanding": _snapshot_media_understanding,
 }
 
 # The core realtime channels, frozen BEFORE any plugin mutates the helper

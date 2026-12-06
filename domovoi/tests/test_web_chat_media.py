@@ -132,9 +132,28 @@ def test_a_photo_opens_the_picture_and_a_video_plays_at_its_moment(cards):
     assert ov["video"]["library_id"] == "core:pictures" and ov["video"]["rel"] == "party.mp4"
 
 
-def test_the_rest_point_to_the_pages_that_hold_them(cards):
-    # The cards are a photo and a video; Photos holds photos only (owner, 2026-12-06).
+MORE_SCRIPT = r"""
+h.render(); await h.settle(); h.rerender();
+const more = h.find((el) => el.props && el.props.className === 'chat-media-more');
+const all = h.tree();
+return { more: more ? all.filter((x) => x === more || h.ancestors(x).includes(more)).map((x) => x.text)
+  .filter(Boolean).join(' ') : null };
+"""
+
+
+def _more(kinds: list[str]) -> str:
+    items = [it for it in MEDIA["items"] if it["kind"] in kinds]
+    out = _run({"files": ["web/static/components.jsx", "web/static/chat_media.jsx"], "component": "ChatMedia.Cards",
+                "props": {"media": {**MEDIA, "items": items}}, "setup": SETUP, "script": MORE_SCRIPT})
+    return out["more"]
+
+
+def test_the_rest_point_to_the_page_that_has_them(cards):
+    """Photos lists photos only and Videos the videos (owner, 2026-12-06):
+    a video never points to the Photos page."""
     assert cards["more"] == "14 found · the rest are on the Photos and Videos pages"
+    assert _more(["image"]) == "14 found · the rest are on the Photos page"
+    assert _more(["video"]) == "14 found · the rest are on the Videos page"
 
 
 # ─── inside the chat page, at a phone's width ────────────────────────────

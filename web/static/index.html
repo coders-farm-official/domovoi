@@ -186,10 +186,13 @@
       podcasts: () => window.PodcastsPage,
       audiobooks: () => window.AudiobooksPage,
       videos: () => window.VideosPage,
-      // Photos and the people in them (1.5.0, photos.jsx). Faces is on a
-      // launcher only while faces are on; the page says so by its address.
+      // Photos and the people in them (1.5.0, photos.jsx; People is its
+      // tab while faces are on). Faces is Photos ▸ People since 2026-12-06:
+      // the shell turns #faces into #photos/people first (PAGE_ROUTE_MOVES,
+      // components.jsx). Kept a core route, so no plugin can take the old
+      // address.
       photos: () => window.PhotosPage,
-      faces: () => window.FacesPage,
+      faces: () => window.PhotosPage,
       news: () => window.NewsPage,
       // Settings → Household → People since 2026-11-09: the shell turns
       // #people into #settings/people first (settingsTabRoute). Kept a core

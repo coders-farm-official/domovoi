@@ -12,6 +12,17 @@ whatever the host:
     6432   Postgres as an install publishes it
     11434  Ollama
 
+A plugin's own service on this machine is just as live. A throwaway that
+installs that plugin would, by default, dial the real one:
+
+    7676   RomM (the romm plugin's default http_port)
+
+Those are LIVE_SERVICE_PORTS: refused the same way. A plugin service port
+nobody lists here is caught by :func:`port_answers` instead: ft.py's plugin
+guard moves every plugin port into its lane's band, and refuses a plugin
+whose port it can't move while something already answers there (something
+that answers before the throwaway's plugin starts is not the throwaway's).
+
 Each tool calls :func:`check_port`, :func:`check_url` or :func:`check_env`
 on every address it is about to use or hand to a child process, and its
 own default ports are checked when it is imported. A refusal is a
@@ -23,11 +34,16 @@ Stdlib only.
 from __future__ import annotations
 
 import re
+import socket
 from typing import Iterable, Mapping
 from urllib.parse import urlsplit
 
 #: The ports a real Domovoi house answers on. Never a tool's target.
 LIVE_PORTS = frozenset({6369, 6370, 6432, 11434})
+#: Live plugin services on the owner's machines (RomM). Never a tool's target.
+LIVE_SERVICE_PORTS = frozenset({7676})
+#: Everything check_port / check_url refuse.
+REFUSED_PORTS = LIVE_PORTS | LIVE_SERVICE_PORTS
 
 _DEFAULT_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443, "postgresql": 5432,
                   "postgres": 5432, "postgresql+asyncpg": 5432}
@@ -41,8 +57,8 @@ class LiveTargetRefused(SystemExit):
 
 def _refuse(port: int, what: str) -> None:
     raise LiveTargetRefused(
-        f"refusing {what}: port {port} is where a real Domovoi house answers "
-        f"(refused ports: {', '.join(str(p) for p in sorted(LIVE_PORTS))}). "
+        f"refusing {what}: port {port} is where a real Domovoi house or one of its "
+        f"plugin services answers (refused ports: {', '.join(str(p) for p in sorted(REFUSED_PORTS))}). "
         "These tools only ever target their own throwaway instance; pick another port."
     )
 
@@ -53,7 +69,7 @@ def check_port(port: object, what: str = "the target") -> int:
         number = int(port)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         raise LiveTargetRefused(f"refusing {what}: {port!r} is not a port number") from None
-    if number in LIVE_PORTS:
+    if number in REFUSED_PORTS:
         _refuse(number, what)
     return number
 
@@ -78,7 +94,7 @@ def url_port(url: str) -> int | None:
 def check_url(url: str, what: str = "the target") -> str:
     """``url`` unchanged, or a refusal when it names a live-house port."""
     port = url_port(url)
-    if port is not None and port in LIVE_PORTS:
+    if port is not None and port in REFUSED_PORTS:
         _refuse(port, f"{what} ({url})")
     return url
 
@@ -111,3 +127,18 @@ def check_ports(ports: Iterable[object], what: str = "a default port") -> None:
     """Check a tool's own fixed ports (called at import)."""
     for p in ports:
         check_port(p, what)
+
+
+def port_answers(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    """True when something already accepts TCP connections on ``host:port``.
+
+    A refused port is never dialled: it counts as answering (it is live by
+    definition), so no probe ever touches a real house or its services."""
+    number = int(port)
+    if number in REFUSED_PORTS:
+        return True
+    try:
+        with socket.create_connection((host, number), timeout=timeout):
+            return True
+    except OSError:
+        return False

@@ -390,8 +390,42 @@ const GUIDES = {
     { title: 'Ghost hands', text: 'No computers? Four hands are dealt face down. Pick one; the rest sit out. With two players you can then play the two leftover hands, and whoever lost picks first.',
       art: () => <Fan cards={[null, null, null, null]} size="md" />, only: (v) => v && v.mode === 'ghosts' },
   ],
+  euchre: [
+    { title: 'Partners, five books', text: 'Four players, two teams: your partner sits across from you. Only 9s up to Aces are used. Everyone gets five cards, and each hand is five books.',
+      art: () => <Fan cards={[C('9', 'S'), C('10', 'H'), C('J', 'C'), C('Q', 'D'), C('A', 'S')]} size="md" /> },
+    { title: 'Picking trump', text: 'One card is turned up. In turn, each player can tell the dealer to pick it up (its suit becomes trump) or pass. If everyone passes, it is turned down and anyone may name a different suit.',
+      art: () => <div style={{ display: 'flex', gap: 14, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[null, null, null]} /><Fan cards={[C('K', 'H')]} size="md" mark={0} /></div> },
+    { title: 'Stuck dealer', text: 'If nobody names trump, the dealer has to. Or the dealer can ask to throw the hand in: if anyone agrees, the cards are thrown in and the deal moves on.',
+      art: () => <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[null, null, null, null, null]} /><span style={{ fontWeight: 800 }}>“throw it in?”</span></div> },
+    { title: 'The bowers', text: 'The Jack of trump is the best card. The other Jack of the same colour is next, and it counts as trump. Then Ace, King, Queen, 10 and 9 of trump.',
+      art: () => <div style={{ display: 'grid', gap: 6, justifyItems: 'center' }}><Fan cards={[C('J', 'H'), C('J', 'D'), C('A', 'H'), C('K', 'H')]} size="md" mark={0} /><span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>hearts are trump</span></div> },
+    { title: 'Follow suit', text: 'Play the suit that was led if you can (the second-best Jack counts as trump, not its own suit). The highest trump wins the book, otherwise the highest card of the suit led.',
+      art: () => <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[C('A', 'S')]} size="md" /><Arrow /><Fan cards={[C('9', 'S'), C('Q', 'S')]} /></div> },
+    { title: 'Points to 10', text: 'The team that picked trump needs 3 books: 1 point, or 2 for all five. Fewer than 3 and they are euchred: the other team gets 2. Go alone (your partner sits out) and win all five for 4. First team to 10 wins.',
+      art: () => <div style={{ display: 'flex', gap: 18, justifyContent: 'center', alignItems: 'center', fontWeight: 900, fontSize: 28 }}><span>1</span><span>2</span><span style={{ color: 'var(--brand-ink)' }}>4</span></div> },
+  ],
+  klondike: [
+    { title: 'Aces up to Kings', text: 'Win by moving every card up to the four piles at the top: one pile per suit, from the Ace up to the King.',
+      art: () => <Fan cards={[C('A', 'H'), C('2', 'H'), C('3', 'H'), C('4', 'H')]} size="md" mark={3} /> },
+    { title: 'Build down, red on black', text: 'In the seven columns, put a card on one that is one higher and the other colour: a red 6 on a black 7. Only a King can start an empty column.',
+      art: () => <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[C('6', 'D')]} size="md" /><Arrow /><Fan cards={[C('8', 'H'), C('7', 'C')]} /></div> },
+    { title: 'Tap to move', text: 'Tap a card to pick it up, along with every card on top of it, then tap where it goes. Tap it twice and it goes to its best spot by itself. A card turns over when the cards on it move away.',
+      art: () => <Fan cards={[null, null, C('9', 'S'), C('8', 'D')]} size="md" mark={2} /> },
+    { title: 'The stock', text: 'Stuck? Tap the face-down stock to turn up one card, or three, depending on how you started. When it runs out, tap again to turn the pile over. Undo takes moves back.',
+      art: () => <div style={{ display: 'flex', gap: 14, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[null]} size="md" /><Fan cards={[C('5', 'C'), C('J', 'H'), C('2', 'S')]} mark={2} /></div> },
+  ],
+  freecell: [
+    { title: 'Aces up to Kings', text: 'Every card starts face up in eight columns. Win by moving them all to the four piles at the top right, one per suit, from Ace to King.',
+      art: () => <Fan cards={[C('A', 'S'), C('2', 'S'), C('3', 'S')]} size="md" mark={2} /> },
+    { title: 'Build down, red on black', text: 'Put a card on one that is one higher and the other colour. Any card can go in an empty column.',
+      art: () => <div style={{ display: 'flex', gap: 10, justifyContent: 'center', alignItems: 'center' }}><Fan cards={[C('9', 'H')]} size="md" /><Arrow /><Fan cards={[C('J', 'D'), C('10', 'S')]} /></div> },
+    { title: 'Four free cells', text: 'The four spaces at the top left each hold one card while you dig out the one you need. Keep them free when you can.',
+      art: () => <Fan cards={[C('Q', 'C'), null, null, null]} size="md" mark={0} /> },
+    { title: 'Moving runs', text: 'A run in order moves together if there is room to do it a card at a time: more free cells and empty columns mean longer runs. The page tells you how many right now.',
+      art: () => <Fan cards={[C('7', 'S'), C('6', 'H'), C('5', 'C'), C('4', 'D')]} size="md" mark={0} /> },
+  ],
 };
-const GAME_TITLE = { countdown: 'Countdown', gofish: 'Go Fish', spades: 'Spades' };
+const GAME_TITLE = { countdown: 'Countdown', gofish: 'Go Fish', spades: 'Spades', euchre: 'Euchre', klondike: 'Klondike', freecell: 'FreeCell' };
 
 function RulesGuide({ game, view, onClose }) {
   const steps = (GUIDES[game] || []).filter((s) => !s.only || s.only(view));
@@ -1101,7 +1135,687 @@ function Spades({ view, act, me }) {
   );
 }
 
+/* ── Euchre ───────────────────────────────────────────────────────────
+ * Four seats, partners across; 24 cards, five books a hand. Trump is
+ * picked in two rounds (order the turned card up, or name another suit);
+ * a stuck dealer names one or asks to throw the hand in, and one yes from
+ * the others throws it in. Points to 10. */
+const SUIT_WORD = { S: 'spades', H: 'hearts', D: 'diamonds', C: 'clubs' };
+const SuitMark = ({ s, size = 18 }) => (
+  <span aria-label={SUIT_WORD[s]} style={{ fontSize: size, fontWeight: 800, color: RED[s] ? 'oklch(0.55 0.2 25)' : 'var(--fg)' }}>{SUIT_GLYPH[s]}</span>
+);
+
+async function euchreStep(e, api) {
+  const me = api.me;
+  const name = (id) => (id === me ? 'you' : spoken(seatNameOf(api.board(), id)));
+  const player = (b, id) => b.players.find((p) => p.id === id);
+  const seat = (id) => `seat-${id}`;
+  switch (e.event) {
+    case 'deal':
+      return 'stop';                                         // a new hand: the view takes over
+    case 'pass':
+      await api.say(seat(e.player), 'pass', { ms: 650 });
+      return null;
+    case 'order': {
+      const d = api.copy();
+      const dealer = e.player === d.dealer;
+      await api.say(seat(e.player), dealer ? 'I’ll pick it up' : 'pick it up!', { tone: 'brand', ms: 900 });
+      if (e.alone) await api.say(seat(e.player), 'going alone!', { tone: 'brand', ms: 900, big: true });
+      api.setBoard({ ...api.copy(), trump: e.suit, maker: e.player, alone: e.alone });
+      api.banner(`${SUIT_WORD[e.suit]} are trump`, 'brand', 1300);
+      await api.wait(500);
+      return null;
+    }
+    case 'pickup': {
+      const f = api.fly(e.card, 'upcard', seat(e.player), { up: true, ms: 480 });
+      const d = api.copy();
+      d.up = null;
+      const p = player(d, e.player);
+      if (p) p.cards += 1;
+      api.setBoard(d);
+      await f;
+      return null;
+    }
+    case 'kitty':
+      api.setBoard({ ...api.copy(), up: null });
+      return null;
+    case 'discard': {
+      const f = api.fly(null, seat(e.player), 'kitty', { up: false, ms: 420, w: 30, h: 42 });
+      const d = api.copy();
+      const p = player(d, e.player);
+      if (p) p.cards = Math.max(0, p.cards - 1);
+      api.setBoard(d);
+      await f;
+      return null;
+    }
+    case 'turn_down': {
+      const d = api.copy();
+      const card = d.up;
+      d.up = null; d.turned_down = e.suit;
+      const f = card ? api.fly(card, 'upcard', 'kitty', { up: true, turnTo: false, ms: 420, w: 30, h: 42 }) : null;
+      api.setBoard(d);
+      await f;
+      api.banner(`turned down · name another suit`, 'plain', 1300);
+      await api.wait(500);
+      return null;
+    }
+    case 'call':
+      await api.say(seat(e.player), `${SUIT_WORD[e.suit]}!`, { tone: 'brand', ms: 900, big: e.player === me });
+      if (e.alone) await api.say(seat(e.player), 'going alone!', { tone: 'brand', ms: 900, big: true });
+      api.setBoard({ ...api.copy(), trump: e.suit, maker: e.player, alone: e.alone });
+      api.banner(`${SUIT_WORD[e.suit]} are trump`, 'brand', 1300);
+      await api.wait(500);
+      return null;
+    case 'throw_ask':
+      await api.say(seat(e.player), 'throw it in?', { tone: 'plain', ms: 1000 });
+      return null;
+    case 'vote':
+      await api.say(seat(e.player), e.agree ? 'yes, throw it in' : 'no, play it', { tone: e.agree ? 'ok' : 'plain', ms: 900 });
+      return null;
+    case 'thrown_in':
+      api.banner('thrown in · the deal moves on', 'plain', 1400);
+      await api.wait(1200);
+      return null;
+    case 'stuck':
+      api.banner(`${name(e.player) === 'you' ? 'you’re' : `${name(e.player)} is`} stuck: name trump`, 'plain', 1400);
+      await api.wait(800);
+      return null;
+    case 'alone': {
+      api.setBoard({ ...api.copy(), out: e.out });
+      api.banner(`${name(e.player)} ${name(e.player) === 'you' ? 'go' : 'goes'} alone · ${name(e.out)} ${name(e.out) === 'you' ? 'sit' : 'sits'} out`, 'brand', 1500);
+      await api.wait(900);
+      return null;
+    }
+    case 'play': {
+      const mine = e.player === me;
+      const from = mine ? `card-${e.card.rank}${e.card.suit}` : seat(e.player);
+      const f = api.fly(e.card, from, `trick-${e.player}`, { up: mine, turnTo: true, ms: 440 });
+      const d = api.copy();
+      if (!d.trick.length) d.last_trick = [];
+      if (mine) d.hand = d.hand.filter((c) => !(c.rank === e.card.rank && c.suit === e.card.suit));
+      const p = player(d, e.player);
+      if (p) p.cards = Math.max(0, p.cards - 1);
+      api.setBoard(d);
+      await f;
+      const d2 = api.copy();
+      d2.trick = [...d2.trick, { player: e.player, card: e.card }];
+      api.setBoard(d2);
+      await api.wait(160);
+      return null;
+    }
+    case 'book': {
+      const who = name(e.player);
+      await api.say(`trick-${e.player}`, who === 'you' ? 'your book!' : `${who} takes it`,
+                    { tone: 'ok', ms: 850, big: e.player === me });
+      const d = api.copy();
+      const flights = d.trick.map((t) => api.fly(t.card, `trick-${t.player}`, `books-${e.player}`,
+                                                 { up: true, turnTo: false, ms: 500, w: 30, h: 42 }));
+      d.trick = [];
+      d.last_trick = [];
+      api.setBoard(d);
+      await Promise.all(flights);
+      const d2 = api.copy();
+      const p = player(d2, e.player);
+      if (p) { p.books += 1; d2.team_books[p.team] += 1; }
+      d2.book_no = e.book;
+      api.setBoard(d2);
+      if (e.book === 4) api.banner('last book!', 'brand', 1100);
+      await api.wait(220);
+      return null;
+    }
+    case 'hand_over': {
+      const b = api.board();
+      const mineTeam = (player(b, me) || {}).team;
+      const won = e.to === mineTeam;
+      const makers = teamLabel(b, e.makers);
+      const title = e.euchred ? (mineTeam === e.makers ? 'euchred!' : 'you euchred them!')
+        : e.march ? (e.alone ? 'all five, alone! +4' : 'all five! +2') : `${makers} +1`;
+      const sub = `${makers} took ${e.books[e.makers]} of 5 · ${teamLabel(b, e.to)} score ${e.points} · ${e.score[0]} to ${e.score[1]}`;
+      api.setBoard({ ...api.copy(), score: e.score });
+      api.overlay({ title, sub, burst: won && (e.march || e.euchred),
+                    tone: won ? 'brand' : 'plain', ms: 2400 });
+      await api.wait(2500);
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+function euchreAnnounce(v, was, api) {
+  const me = api.me;
+  const name = (id) => spoken(seatNameOf(v, id));
+  if (v.phase === 'over' && was.phase !== 'over' && was.phase) {
+    const mine = v.winners.includes(me);
+    const team = v.players.find((p) => p.id === v.winners[0]).team;
+    api.overlay({ title: mine ? 'you win!' : `${teamLabel(v, team)} win!`, sub: `${v.score[0]} to ${v.score[1]}`,
+                  burst: mine, tone: mine ? 'brand' : 'plain', ms: 3400 });
+    return;
+  }
+  if (v.turn !== me) {
+    if (v.phase === 'play' && was.phase && was.phase !== 'play' && !v.trick.length) api.banner(`${name(v.turn)} leads`, 'plain', 1200);
+    return;
+  }
+  const fresh = was.turn !== me || was.phase !== v.phase || was.hand_no !== v.hand_no;
+  if (!fresh) return;
+  if (v.phase === 'order') {
+    api.overlay({ title: 'your call', sub: v.dealer === me ? 'pick up the turned card, or pass' : 'tell the dealer to pick it up, or pass', ms: 1500 });
+  } else if (v.phase === 'call') {
+    api.overlay({ title: v.can_pass ? 'name trump?' : 'you’re stuck', sub: v.can_pass ? 'any suit but the one turned down, or pass'
+                  : v.can_throw_in ? 'name trump, or ask to throw it in' : 'nobody wanted to throw it in: name trump', ms: 1600 });
+  } else if (v.phase === 'discard') {
+    api.banner('you picked it up · tap a card to discard');
+  } else if (v.phase === 'vote') {
+    api.overlay({ title: 'throw it in?', sub: `${name(v.dealer)} is stuck and wants a new deal`, ms: 1500 });
+  } else if (v.phase === 'play') {
+    if (!v.trick.length) api.overlay({ title: v.book_no === 4 ? 'last book: your lead' : 'your lead', sub: `${SUIT_WORD[v.trump]} are trump`, ms: 1300 });
+    else api.banner('your play · follow suit if you can');
+  }
+}
+
+function Euchre({ view, act, me }) {
+  useCdxStyle();
+  const guide = useRulesGuide('euchre');
+  const show = usePlayback(view, me, { step: euchreStep, announce: euchreAnnounce });
+  const [alone, setAlone] = React.useState(false);
+  const { board, busy } = show;
+  const b = busy ? board : view;
+  const { Avatar } = kit();
+  const player = (id) => b.players.find((p) => p.id === id) || {};
+  const myTurn = view.turn === me && !busy;
+  React.useEffect(() => { setAlone(false); }, [view.hand_no, view.phase]);
+  const legal = new Set(myTurn && (view.phase === 'play' || view.phase === 'discard') ? view.legal.map((c) => c.rank + c.suit) : []);
+  const nm = (id) => (id === me ? 'you' : spoken(player(id).name || 'someone'));
+  const turnName = nm(b.turn);
+  const you = b.turn === me;                     // while a move plays out, it can still be yours
+  const is = you ? 'are' : 'is';
+  const myTeam = player(me).team;
+  const book = Math.min(b.book_no + 1, b.books_total);
+  const barText = b.phase === 'over' ? `game ${b.game_no} over`
+    : b.phase === 'order' ? (myTurn ? (b.dealer === me ? 'your call · pick it up, or pass' : 'your call · order it up, or pass') : `${turnName} ${is} deciding on the turned card`)
+    : b.phase === 'discard' ? (myTurn ? 'tap a card to discard' : `${turnName} ${is} picking a card to discard`)
+    : b.phase === 'call' ? (myTurn ? (view.can_pass ? 'name trump, or pass' : 'you’re stuck: name trump') : `${turnName} ${is} choosing trump`)
+    : b.phase === 'vote' ? (myTurn ? `throw it in? ${nm(b.dealer)} is stuck` : `${turnName} ${is} deciding: throw it in?`)
+    : myTurn ? (b.trick.length ? `your play · follow suit if you can · book ${book} of 5` : `your lead · book ${book} of 5`)
+    : `${turnName} ${b.trick.length ? `${is} playing` : you ? 'lead' : 'leads'} · book ${book} of 5`;
+  const onTable = b.trick.length ? b.trick : busy ? [] : b.last_trick;
+  const humans = b.players.filter((p) => !p.bot);
+  const bidding = myTurn && ['order', 'call', 'vote'].includes(view.phase);
+  const aloneToggle = (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 14, cursor: 'pointer', fontWeight: 600 }}>
+      <input type="checkbox" checked={alone} onChange={(e) => setAlone(e.target.checked)} />
+      go alone
+    </label>
+  );
+  return (
+    <Card padded>
+      <div ref={show.root} style={{ display: 'grid', gap: 16, position: 'relative' }}>
+        <HowToButton onClick={guide.show} />
+        {/* the score: points to 10, and games won */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+          {[0, 1].map((t) => (
+            <div key={t} style={{ padding: '8px 12px', borderRadius: 10, background: 'var(--sunken)', display: 'grid', gap: 6,
+                                  outline: myTeam === t ? '1px solid var(--brand)' : 'none' }}>
+              <div style={{ fontSize: 13, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{teamLabel(b, t)}</div>
+              <b style={{ fontSize: 22, lineHeight: 1, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{b.score[t]}<span style={{ fontSize: 12, color: 'var(--fg-muted)', fontWeight: 500 }}> / {b.to_win} points</span></b>
+              <div aria-hidden="true" style={{ height: 6, borderRadius: 3, background: 'var(--border)', overflow: 'hidden' }}>
+                <div style={{ width: `${Math.min(100, (b.score[t] / b.to_win) * 100)}%`, height: '100%', background: 'var(--brand)', transition: 'width 500ms' }} />
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--fg-muted)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0 8px' }}>
+                <span>{b.phase === 'play' || b.book_no ? `${b.team_books[t]} book${b.team_books[t] === 1 ? '' : 's'} this hand` : ' '}</span>
+                <span>games won {b.players.find((p) => p.team === t).wins}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <TurnBar mine={myTurn && b.phase !== 'over'} who={b.turn ? player(b.turn) : null} text={barText} busy={busy} onSkip={show.skip} live={b.phase !== 'over'} />
+
+        {/* the middle: the kitty, the turned card, and trump */}
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', padding: '4px 0' }}>
+          <div style={{ display: 'grid', justifyItems: 'center', gap: 4 }}>
+            <span data-spot="kitty" className={show.landed === 'kitty' ? 'cdx-anim-land' : ''}
+                  style={{ position: 'relative', width: 40, height: 46 }} aria-label="the kitty" role="img">
+              {[0, 1, 2].map((i) => (
+                <span key={i} style={{ position: 'absolute', left: i * 4, top: i * 2, width: 30, height: 42, borderRadius: 4,
+                                       border: '1px solid var(--border-strong)',
+                                       background: 'repeating-linear-gradient(45deg, var(--brand-soft) 0 4px, var(--sunken) 4px 8px)' }} />
+              ))}
+            </span>
+            <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>kitty</span>
+          </div>
+          {b.up ? (
+            <div style={{ display: 'grid', justifyItems: 'center', gap: 4 }}>
+              <span data-spot="upcard" className={b.phase === 'order' ? 'cdx-anim-pop' : ''} style={{ display: 'inline-flex' }}>
+                <PlayingCard card={b.up} size="lg" highlight={b.phase === 'order'} />
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>turned up · {nm(b.dealer)} {b.dealer === me ? 'deal' : 'deals'}</span>
+            </div>
+          ) : b.trump ? (
+            <div style={{ display: 'grid', justifyItems: 'center', gap: 2, padding: '8px 16px', borderRadius: 12, background: 'var(--brand-soft)' }}>
+              <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>trump</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><SuitMark s={b.trump} size={30} /><b>{SUIT_WORD[b.trump]}</b></span>
+              <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>picked by {nm(b.maker)}{b.alone ? ', alone' : ''}</span>
+            </div>
+          ) : b.turned_down ? (
+            <div style={{ display: 'grid', justifyItems: 'center', gap: 2, padding: '8px 16px', borderRadius: 12, background: 'var(--sunken)' }}>
+              <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>turned down</span>
+              <span style={{ opacity: 0.45, textDecoration: 'line-through' }}><SuitMark s={b.turned_down} size={26} /></span>
+              <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>name another suit</span>
+            </div>
+          ) : null}
+        </div>
+
+        {/* your call */}
+        {bidding && (
+          <div className="cdx-anim-slide" style={{ display: 'grid', gap: 10, padding: 14, borderRadius: 12, background: 'var(--brand-soft)' }}>
+            {view.phase === 'order' && (
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <Button variant="primary" onClick={() => act({ kind: 'order', alone })}>
+                  {view.dealer === me ? 'pick it up' : 'order it up'} · <SuitMark s={view.up.suit} size={16} />
+                </Button>
+                <Button onClick={() => act({ kind: 'pass' })}>pass</Button>
+                {aloneToggle}
+              </div>
+            )}
+            {view.phase === 'call' && (
+              <>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {['S', 'H', 'D', 'C'].map((s) => {
+                    const ok = view.can_call.includes(s);
+                    return (
+                      <button key={s} type="button" disabled={!ok} onClick={() => act({ kind: 'call', suit: s, alone })}
+                              aria-label={`${SUIT_WORD[s]} are trump`}
+                              style={{ minWidth: 58, height: 52, borderRadius: 10, border: '1px solid var(--border-strong)', background: 'var(--card)',
+                                       cursor: ok ? 'pointer' : 'not-allowed', opacity: ok ? 1 : 0.35, display: 'grid', placeItems: 'center' }}>
+                        <SuitMark s={s} size={26} />
+                      </button>
+                    );
+                  })}
+                  {aloneToggle}
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {view.can_pass && <Button onClick={() => act({ kind: 'pass' })}>pass</Button>}
+                  {view.can_throw_in && <Button onClick={() => act({ kind: 'throw_in' })}>ask to throw it in</Button>}
+                  {!view.can_pass && !view.can_throw_in && (
+                    <span style={{ fontSize: 13, color: 'var(--fg-muted)' }}>nobody agreed to throw it in: name trump</span>
+                  )}
+                </div>
+              </>
+            )}
+            {view.phase === 'vote' && (
+              <div style={{ display: 'grid', gap: 8 }}>
+                <div style={{ fontSize: 14 }}>{nm(view.dealer)} {view.dealer === me ? 'are' : 'is'} stuck and asks to throw the hand in. One yes is enough.</div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button variant="primary" onClick={() => act({ kind: 'vote', agree: true })}>throw it in</Button>
+                  <Button onClick={() => act({ kind: 'vote', agree: false })}>no, play it</Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+          {b.players.map((p) => {
+            const played = onTable.find((x) => x.player === p.id);
+            const playing = b.turn === p.id && b.phase !== 'over';
+            const won = b.phase === 'over' && b.winners.includes(p.id);
+            const out = b.out === p.id;
+            return (
+              <div key={p.id} style={{ display: 'grid', justifyItems: 'center', gap: 6, minWidth: 0, padding: '8px 2px', borderRadius: 10,
+                                       background: playing || won ? 'var(--brand-soft)' : 'transparent', transition: 'background 300ms',
+                                       outline: won ? '2px solid var(--brand)' : 'none', opacity: out ? 0.5 : 1 }}>
+                <div data-spot={`seat-${p.id}`} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13, fontWeight: playing ? 700 : 500, maxWidth: '100%', whiteSpace: 'nowrap' }}>
+                  {Avatar && <Avatar p={p} size={18} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.id === me ? 'you' : spoken(p.name)}</span>
+                  {p.dealer && <span title="dealer" style={{ marginLeft: 2, padding: '0 5px', borderRadius: 999, fontSize: 10, fontWeight: 800,
+                                                             background: 'var(--fg)', color: 'var(--card)' }}>D</span>}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--fg-muted)', textAlign: 'center' }}>
+                  {p.team === myTeam ? (p.id === me ? 'your team' : 'partner') : 'other team'}
+                  {p.bot && <><br />computer</>}
+                </div>
+                <span data-spot={`trick-${p.id}`} style={{ display: 'inline-flex', opacity: b.trick.length || !played ? 1 : 0.5 }}
+                      className={show.landed === `trick-${p.id}` ? 'cdx-anim-land' : ''}>
+                  {played ? <PlayingCard card={played.card} />
+                    : <span style={{ width: 52, height: 73, border: '1px dashed var(--border)', borderRadius: 6, display: 'grid', placeItems: 'center',
+                                     fontSize: 11, color: 'var(--fg-muted)' }}>{out ? 'sits out' : ''}</span>}
+                </span>
+                <span data-spot={`books-${p.id}`} className={show.landed === `books-${p.id}` ? 'cdx-anim-land' : ''} title="books">
+                  <BookPile n={p.books} />
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--fg-muted)', textAlign: 'center' }}>{`${p.cards} card${p.cards === 1 ? '' : 's'}`}{b.maker === p.id ? <><br />picked trump</> : ''}</span>
+              </div>
+            );
+          })}
+        </div>
+
+        {b.phase === 'over' && !busy && (
+          <div className="cdx-anim-slide" style={{ display: 'grid', gap: 12, padding: 14, borderRadius: 12, background: 'var(--sunken)' }}>
+            <div style={{ fontWeight: 800, fontSize: 18 }}>
+              {view.winners.includes(me) ? 'your team won this game' : `${teamLabel(view, player(view.winners[0]).team)} won this game`}
+              <span style={{ fontWeight: 500, color: 'var(--fg-muted)' }}> · {view.score[0]} to {view.score[1]}</span>
+            </div>
+            {humans.some((p) => p.id === me) && (
+              <div><Button variant="primary" onClick={() => act({ kind: 'new_game' })}>new game</Button></div>
+            )}
+          </div>
+        )}
+
+        <div>
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 6 }}>
+            {b.phase === 'discard' && myTurn ? 'your hand · tap the card to put down' : b.out === me ? 'your hand · your partner plays alone' : 'your hand'}
+          </div>
+          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', opacity: b.out === me ? 0.5 : 1 }}>
+            {b.hand.map((card, i) => {
+              const ok = legal.has(card.rank + card.suit);
+              const kind = view.phase === 'discard' ? 'discard' : 'play';
+              return (
+                <span key={`${b.game_no}-${b.hand_no}-${card.rank}${card.suit}`} data-spot={`card-${card.rank}${card.suit}`}
+                      className="cdx-anim-deal" style={{ display: 'inline-flex', animationDelay: `${i * 45}ms` }}>
+                  <PlayingCard card={card} highlight={ok} dim={myTurn && view.phase === 'play' && !ok}
+                               onClick={ok ? () => act({ kind, rank: card.rank, suit: card.suit }) : null} />
+                </span>
+              );
+            })}
+            {!b.hand.length && <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{b.phase === 'over' ? 'all played' : 'no cards'}</span>}
+          </div>
+        </div>
+        <TableLayer show={show} />
+      </div>
+      {show.overlay && <TableOverlay o={show.overlay} onClose={show.dismiss} />}
+      {guide.open && <RulesGuide game={view.game} view={view} onClose={guide.hide} />}
+    </Card>
+  );
+}
+
+/* ── Solitaire: Klondike and FreeCell ─────────────────────────────────
+ * One person's table. Tap a card to pick it up (and every card on it),
+ * then tap where it goes; tap it again (a double-click does the same) and
+ * it goes to its best spot, up to the foundations if it can. The page
+ * checks a drop before sending it, so tapping another card just picks
+ * that one up instead. */
+const SOL_VAL = { A: 1, J: 11, Q: 12, K: 13 };
+const solVal = (c) => SOL_VAL[c.rank] || Number(c.rank);
+const solRed = (c) => c.suit === 'H' || c.suit === 'D';
+const solOn = (a, b) => solVal(a) === solVal(b) - 1 && solRed(a) !== solRed(b);
+const SOL_SUITS = ['S', 'H', 'D', 'C'];
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+function SolCard({ card, w, down, sel, onClick, anim, style }) {
+  const h = Math.round(w * 1.4);
+  const base = {
+    position: 'absolute', width: w, height: h, borderRadius: Math.max(4, Math.round(w * 0.1)), boxSizing: 'border-box',
+    border: sel ? '2px solid var(--brand)' : '1px solid var(--border-strong)', padding: 0, cursor: onClick ? 'pointer' : 'default', userSelect: 'none',
+    boxShadow: sel ? '0 0 0 3px var(--brand-ring), 0 6px 14px rgba(0,0,0,.18)' : '0 1px 2px rgba(0,0,0,.12)',
+    transform: sel ? 'translateY(-3px)' : 'none', transition: 'transform 120ms ease, box-shadow 120ms ease', ...style,
+  };
+  if (down) {
+    return <span aria-label="face-down card" role="img" style={{ ...base, cursor: 'default',
+      background: 'repeating-linear-gradient(45deg, var(--brand-soft) 0 5px, var(--sunken) 5px 10px)' }} />;
+  }
+  const color = solRed(card) ? 'oklch(0.55 0.2 25)' : 'var(--fg)';
+  const word = `${card.rank} of ${SUIT_WORD[card.suit]}`;
+  const corner = Math.max(10, Math.round(w * 0.3));
+  const face = (
+    <>
+      <span style={{ position: 'absolute', left: Math.round(w * 0.08), top: Math.round(w * 0.05), fontSize: corner, fontWeight: 800,
+                     lineHeight: 1, letterSpacing: card.rank === '10' ? '-0.06em' : 0, whiteSpace: 'nowrap' }}>
+        {card.rank}<span style={{ fontSize: Math.round(corner * 0.85) }}>{SUIT_GLYPH[card.suit]}</span>
+      </span>
+      <span style={{ position: 'absolute', left: 0, right: 0, bottom: Math.round(h * 0.1), textAlign: 'center',
+                     fontSize: Math.round(w * 0.5), lineHeight: 1 }}>{SUIT_GLYPH[card.suit]}</span>
+    </>
+  );
+  const look = { ...base, background: 'var(--card)', color };
+  return onClick
+    ? <button type="button" aria-label={word} className={anim ? 'cdx-anim-land' : ''} style={look}
+              onClick={onClick}>{face}</button>
+    : <span role="img" aria-label={word} className={anim ? 'cdx-anim-land' : ''} style={look}>{face}</span>;
+}
+
+function SolSpot({ w, label, glow, onClick, aria, children }) {
+  const h = Math.round(w * 1.4);
+  return (
+    <div onClick={onClick} role={onClick ? 'button' : undefined} aria-label={aria} className={glow ? 'cdx-glow' : ''}
+         style={{ position: 'relative', width: w, height: h, borderRadius: Math.max(4, Math.round(w * 0.1)), flex: 'none',
+                  border: glow ? '2px solid var(--brand)' : '1px dashed var(--border-strong)', display: 'grid', placeItems: 'center', boxSizing: 'border-box',
+                  color: 'var(--fg-muted)', fontSize: Math.round(w * 0.36), cursor: onClick ? 'pointer' : 'default' }}>
+      {label}
+      {children}
+    </div>
+  );
+}
+
+function Solitaire({ view, act, me }) {
+  useCdxStyle();
+  const game = view.game;
+  const guide = useRulesGuide(game);
+  const free = game === 'freecell';
+  const root = React.useRef(null);
+  const [width, setWidth] = React.useState(360);
+  const [sel, setSel] = React.useState(null);              // { pile, n }
+  const [overlay, setOverlay] = React.useState(null);
+  const [now, setNow] = React.useState(Date.now() / 1000);
+  const [sure, setSure] = React.useState(false);
+  React.useEffect(() => {
+    const el = root.current;
+    if (!el) return undefined;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    setWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  React.useEffect(() => {
+    if (view.won) return undefined;
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, [view.won, view.deal]);
+  React.useEffect(() => { setSel(null); }, [view.log_n]);
+  const wasWon = React.useRef(view.won);
+  React.useEffect(() => {
+    if (view.won && !wasWon.current) {
+      setOverlay({ title: 'you win!', sub: `${view.moves} moves · ${mmss((view.won_at || now) - view.started)}`, burst: true, tone: 'brand', stay: true });
+    }
+    wasWon.current = view.won;
+  }, [view.won]);
+  React.useEffect(() => {
+    if (!sure) return undefined;
+    const t = setTimeout(() => setSure(false), 3000);
+    return () => clearTimeout(t);
+  }, [sure]);
+
+  const cols = view.columns.length;
+  const gap = width < 420 ? 4 : 8;
+  const w = Math.max(30, Math.min(76, Math.floor((width - gap * (cols - 1)) / cols)));
+  const h = Math.round(w * 1.4);
+  const last = (view.log || [])[view.log.length - 1];
+  const landed = last && last.event === 'move' ? last.to : null;
+
+  // what a pile holds right now, top last (for checking a drop here)
+  const topOf = (pile) => {
+    if (pile[0] === 't') { const c = view.columns[Number(pile.slice(1))]; return c.length ? c[c.length - 1] : undefined; }
+    if (pile[0] === 'c') return view.cells[Number(pile.slice(1))];
+    if (pile[0] === 'f') return view.foundations[pile.slice(1)];
+    if (pile === 'waste') return view.waste[view.waste.length - 1];
+    return undefined;
+  };
+  const cardsOf = (s) => {
+    if (s.pile[0] === 't') { const c = view.columns[Number(s.pile.slice(1))]; return c.slice(c.length - s.n); }
+    return [topOf(s.pile)];
+  };
+  const room = (toEmpty) => {
+    const cells = (view.cells || []).filter((c) => !c).length;
+    const empty = view.columns.filter((c) => !c.length).length - (toEmpty ? 1 : 0);
+    return (cells + 1) * 2 ** Math.max(0, empty);
+  };
+  const fits = (s, pile) => {
+    if (!s || s.pile === pile) return false;
+    const cards = cardsOf(s);
+    if (!cards.length || cards.some((c) => !c)) return false;
+    const c0 = cards[0];
+    if (pile[0] === 'f') {
+      const top = view.foundations[c0.suit];
+      return cards.length === 1 && s.pile !== `f${c0.suit}` && solVal(c0) === (top ? solVal(top) : 0) + 1;
+    }
+    if (pile[0] === 'c') return free && cards.length === 1 && !view.cells[Number(pile.slice(1))] && s.pile[0] !== 'c';
+    if (pile[0] === 't') {
+      const col = view.columns[Number(pile.slice(1))];
+      if (!col.length) return free ? cards.length <= room(true) : c0.rank === 'K';
+      const top = col[col.length - 1];
+      return !!top && solOn(c0, top) && (!free || cards.length <= room(false));
+    }
+    return false;
+  };
+  const tap = (pile, n) => {
+    if (view.won) return;
+    if (sel && sel.pile === pile && sel.n === n) { act({ kind: 'auto', from: pile, n }); setSel(null); return; }
+    if (sel && fits(sel, pile)) {
+      act({ kind: 'move', from: sel.pile, to: pile[0] === 'f' ? 'f' : pile, n: sel.n });
+      setSel(null);
+      return;
+    }
+    setSel(n ? { pile, n } : null);
+  };
+  const isSel = (pile, i, len) => sel && sel.pile === pile && i >= len - sel.n;
+
+  // a column: face-down cards close together, face-up ones further apart,
+  // squeezed when a long run would make it very tall
+  const column = (cards, ci) => {
+    const pile = `t${ci}`;
+    const downs = cards.filter((c) => !c).length;
+    const ups = cards.length - downs;
+    const downOff = Math.max(5, Math.round(h * 0.13));
+    const maxH = Math.max(h * 4.2, 520);
+    const upOff = ups > 1 ? Math.max(Math.round(h * 0.17), Math.min(Math.round(Math.max(h * 0.3, 18)), Math.floor((maxH - h - downs * downOff) / (ups - 1)))) : 0;
+    let y = 0;
+    const tops = cards.map((c) => { const t = y; y += c ? upOff : downOff; return t; });
+    const height = cards.length ? tops[tops.length - 1] + h : h;
+    const glow = sel && fits(sel, pile);
+    return (
+      <div key={ci} style={{ position: 'relative', width: w, height, flex: 'none' }}>
+        {!cards.length && <SolSpot w={w} label={free ? '' : 'K'} glow={glow} onClick={() => tap(pile, 0)} aria={`empty column ${ci + 1}`} />}
+        {cards.map((c, i) => (
+          <SolCard key={c ? `${c.rank}${c.suit}` : `d${i}`} card={c} w={w} down={!c} style={{ top: tops[i], left: 0 }}
+                   sel={isSel(pile, i, cards.length)} anim={landed === pile && i === cards.length - 1}
+                   onClick={c ? () => tap(pile, cards.length - i) : null} />
+        ))}
+        {glow && cards.length > 0 && (
+          <div onClick={() => tap(pile, 0)} className="cdx-glow" aria-hidden="true"
+               style={{ position: 'absolute', left: 0, top: tops[tops.length - 1], width: w, height: h, borderRadius: Math.max(4, Math.round(w * 0.1)),
+                        pointerEvents: 'none', border: '2px solid var(--brand)', boxSizing: 'border-box' }} />
+        )}
+      </div>
+    );
+  };
+
+  const foundation = (s) => {
+    const top = view.foundations[s];
+    const pile = `f${s}`;
+    const glow = sel && fits(sel, pile);
+    return (
+      <div key={s} style={{ position: 'relative', width: w, height: h, flex: 'none' }}>
+        <SolSpot w={w} label={SUIT_GLYPH[s]} glow={glow} onClick={() => tap(pile, 0)} aria={`${SUIT_WORD[s]} foundation`} />
+        {top && <SolCard card={top} w={w} style={{ top: 0, left: 0 }} sel={isSel(pile, 0, 1)} anim={landed === pile}
+                         onClick={() => (glow ? tap(pile, 0) : tap(pile, 1))} />}
+        {top && glow && (
+          <div className="cdx-glow" aria-hidden="true"
+               style={{ position: 'absolute', inset: 0, borderRadius: Math.max(4, Math.round(w * 0.1)), pointerEvents: 'none',
+                        border: '2px solid var(--brand)', boxSizing: 'border-box' }} />
+        )}
+      </div>
+    );
+  };
+
+  const elapsed = Math.max(0, (view.won ? view.won_at : now) - view.started);
+  const fan = Math.round(w * 0.32);
+  const wasteCards = view.waste || [];
+  return (
+    <Card padded>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, position: 'relative' }}>
+        <HowToButton onClick={guide.show} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+          <b style={{ fontSize: 15 }}>{free ? 'FreeCell' : `Klondike · draw ${view.draw}`}</b>
+          <span style={{ color: 'var(--fg-muted)' }}>deal #{view.deal}</span>
+          <span style={{ flex: 1 }} />
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{view.moves} move{view.moves === 1 ? '' : 's'}</span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{mmss(elapsed)}</span>
+          <span style={{ padding: '2px 10px', borderRadius: 999, background: 'var(--sunken)', fontVariantNumeric: 'tabular-nums' }}>
+            won {view.won_count} of {view.played}
+          </span>
+        </div>
+
+        <div ref={root} style={{ display: 'grid', gap: 14, width: '100%', minWidth: 0, overflow: 'hidden' }}>
+          {/* the top row: stock and waste, or the cells; then the foundations */}
+          <div style={{ display: 'flex', gap, alignItems: 'flex-start' }}>
+            {free ? view.cells.map((c, i) => {
+              const pile = `c${i}`;
+              const glow = sel && fits(sel, pile);
+              return (
+                <div key={i} style={{ position: 'relative', width: w, height: h, flex: 'none' }}>
+                  <SolSpot w={w} label="" glow={glow} onClick={() => tap(pile, 0)} aria={`free cell ${i + 1}`} />
+                  {c && <SolCard card={c} w={w} style={{ top: 0, left: 0 }} sel={isSel(pile, 0, 1)} anim={landed === pile}
+                                 onClick={() => tap(pile, 1)} />}
+                </div>
+              );
+            }) : (
+              <>
+                <div style={{ position: 'relative', width: w, height: h, flex: 'none' }}>
+                  {view.stock
+                    ? <button type="button" onClick={() => !view.won && act({ kind: 'draw' })} aria-label={`draw (${view.stock} left)`}
+                              style={{ position: 'absolute', inset: 0, padding: 0, borderRadius: Math.max(4, Math.round(w * 0.1)), cursor: 'pointer',
+                                       border: '1px solid var(--border-strong)', boxShadow: '0 2px 0 var(--border-strong)',
+                                       background: 'repeating-linear-gradient(45deg, var(--brand-soft) 0 5px, var(--sunken) 5px 10px)' }} />
+                    : <SolSpot w={w} label={view.waste_count ? '↻' : ''} onClick={view.waste_count ? () => act({ kind: 'draw' }) : null}
+                               aria="turn the waste over" />}
+                </div>
+                <div style={{ position: 'relative', width: w + fan * 2, height: h, flex: 'none' }}>
+                  {!wasteCards.length && <SolSpot w={w} label="" />}
+                  {wasteCards.map((c, i) => {
+                    const top = i === wasteCards.length - 1;
+                    return <SolCard key={`${c.rank}${c.suit}`} card={c} w={w} style={{ top: 0, left: i * fan }}
+                                    sel={top && isSel('waste', 0, 1)} anim={top && last && last.event === 'draw'}
+                                    onClick={top ? () => tap('waste', 1) : null} />;
+                  })}
+                </div>
+                <span style={{ flex: 1 }} />
+              </>
+            )}
+            {SOL_SUITS.map(foundation)}
+          </div>
+
+          <div style={{ display: 'flex', gap, alignItems: 'flex-start' }}>
+            {view.columns.map(column)}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button onClick={() => act({ kind: 'undo' })} disabled={!view.can_undo}>undo</Button>
+          {view.can_finish && <Button variant="primary" onClick={() => act({ kind: 'finish' })}>finish: all cards up</Button>}
+          <span style={{ flex: 1 }} />
+          {view.won || !view.moves || sure
+            ? <Button variant={view.won ? 'primary' : undefined} onClick={() => { setSure(false); act({ kind: 'new_game' }); }}>
+                {sure ? 'deal again?' : 'new game'}
+              </Button>
+            : <Button onClick={() => setSure(true)}>new game</Button>}
+        </div>
+        {sel && (
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            {sel.n > 1 ? `${sel.n} cards picked up` : 'card picked up'} · tap where it goes, or tap it again to send it to its best spot
+          </div>
+        )}
+        {free && !sel && (
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            right now up to {view.capacity} cards can move together
+          </div>
+        )}
+      </div>
+      {overlay && <TableOverlay o={overlay} onClose={() => setOverlay(null)} />}
+      {guide.open && <RulesGuide game={game} view={view} onClose={guide.hide} />}
+    </Card>
+  );
+}
+
 window.DomovoiPlugins = window.DomovoiPlugins || {};
 window.DomovoiPlugins.cards = window.DomovoiPlugins.cards || {};
-window.DomovoiPlugins.cards.games = Object.assign({}, window.DomovoiPlugins.cards.games, { countdown: Countdown, gofish: GoFish, spades: Spades });
+window.DomovoiPlugins.cards.games = Object.assign({}, window.DomovoiPlugins.cards.games, { countdown: Countdown, gofish: GoFish, spades: Spades, euchre: Euchre,
+  klondike: Solitaire, freecell: Solitaire });
 window.DomovoiPlugins.cards.kit = { PlayingCard, SUIT_GLYPH };

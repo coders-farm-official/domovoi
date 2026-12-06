@@ -150,8 +150,8 @@
     "dashboard": true
    }
   },
-  "faces": {
-   "dashboard": "#faces",
+  "photos/people": {
+   "dashboard": "#photos/people",
    "app": {
     "dashboard": true
    }
@@ -1425,6 +1425,12 @@
        "handler": "music",
        "path": "fast",
        "note": "the rooms play the same music together"
+      },
+      {
+       "text": "play this in the garage",
+       "handler": "music",
+       "path": "fast",
+       "note": "what's playing here plays there as well"
       },
       {
        "text": "play jazz upstairs",
@@ -3621,7 +3627,7 @@
        "only": "app"
       },
       {
-       "text": "[Photos](route:photos) shows every photo and video, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". A video found by a moment opens there. A description reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos). Photos lists them all straight away; a tile it hasn't looked at yet says so, and descriptions, places and people fill in as it goes.",
+       "text": "[Photos](route:photos) shows every photo, newest first, and finds them by what is in them and when: \"dog at the beach\", \"christmas 2023\", \"snow last winter\". Videos, the clips a phone saves in Pictures too, are on [Videos](route:videos), not Photos. A description reads \"Might show: …\": it's a computer's guess, sometimes wrong. Domovoi looks at your photos and videos on this server, at night, once **Understand photos and videos** is on in [Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos). Photos lists them all straight away; a tile it hasn't looked at yet says so, and descriptions, places and people fill in as it goes.",
        "only": "dashboard"
       },
       {
@@ -3629,11 +3635,11 @@
        "only": "dashboard"
       },
       {
-       "text": "Tap a photo, or a video's **Info** button (on its tile in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's name, folder and size, when it was taken, the place (with **Use photo locations** on), the people in it (with **Recognize faces** on, not on a shared screen), whether it has been looked at yet and with which model, and for a video what its frames might show, what is said in it and a summary. Tap a time to play the video from there.",
+       "text": "Tap a photo, or a video's **Info** button (on its tile in Videos, or in the player), for everything Domovoi knows about it: the file's name, folder and size, when it was taken, the place (with **Use photo locations** on), the people in it (with **Recognize faces** on, not on a shared screen), whether it has been looked at yet and with which model, and for a video what its frames might show, what is said in it and a summary. Tap a time to play the video from there.",
        "only": "dashboard"
       },
       {
-       "text": "With **Understand photos and videos** on ([Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos)), ask for them by voice or in a chat. The answer says how many it found and that they're on the Photos page; a chat also shows them. By voice, when it knows your voice and a phone is marked as yours, it asks \"Should I send them to your phone?\" and a yes sends them there as a chat. With **Recognize faces** on, a name finds that person's photos, for a voice Domovoi recognizes, never a guest's."
+       "text": "With **Understand photos and videos** on ([Settings → Chat & AI → Photos and videos](route:settings/photos-and-videos)), ask for them by voice or in a chat. The answer says how many it found and that they're on the Photos page (videos: the Videos page); a chat also shows them, and a video plays from the moment that matched. By voice, when it knows your voice and a phone is marked as yours, it asks \"Should I send them to your phone?\" and a yes sends them there as a chat. With **Recognize faces** on, a name finds that person's photos, for a voice Domovoi recognizes, never a guest's."
       }
      ]
     },
@@ -5743,7 +5749,7 @@
      "ordered": false,
      "items": [
       {
-       "text": "Open [Faces](route:faces). It's only there while faces are on, and never for a guest or on a shared screen.",
+       "text": "Open [Photos → People](route:photos/people). The **People** tab is only there while faces are on, and never for a guest or on a shared screen.",
        "only": "dashboard"
       },
       {

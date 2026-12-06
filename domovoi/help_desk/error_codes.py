@@ -491,6 +491,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                          "Its migrations break Domovoi's rules." + _PLUGIN_AUTHOR, "plugins"),
     "not_installed": _e("That plugin isn't installed",
                         "There's nothing by that name to change; reload Plugins.", "plugins"),
+    "open_endpoint_scan_busy": _e("The house was too busy to check the plugin",
+                                  "Checking which of its routes need no sign-in took too long while the "
+                                  "house was busy (starting up, or under heavy load). Nothing was installed. "
+                                  "Try the install again in a minute.", "plugins"),
     "open_endpoint_scan_failed": _e("The plugin's open routes couldn't be checked",
                                     "Domovoi couldn't check which of its routes need no sign-in." + _PLUGIN_AUTHOR,
                                     "plugins"),

@@ -208,6 +208,5 @@ async def test_execute_default_asks_for_clarification() -> None:
 @pytest.mark.asyncio
 async def test_execute_from_tool_unknown_action() -> None:
     ctx = Context(room_id="kitchen", online=True)
-    response = await WifiHandler().execute_from_tool({"action": "explode"}, ctx, None)
-    assert "explode" in response.text
-    assert response.matched_handler == "wifi"
+    # Declined (None): the Q&A model answers (LLM-01).
+    assert await WifiHandler().execute_from_tool({"action": "explode"}, ctx, None) is None

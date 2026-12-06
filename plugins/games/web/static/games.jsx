@@ -7,15 +7,19 @@
  * PROFILES ARE DEVICE-ONLY. They live in this browser's localStorage and
  * travel to the server only inside the live connection's `hello`, with the
  * profile's KEY: a secret made with it that proves this device is that
- * player (the profile id is told to every tablemate; the key never is). The
- * server forgets them when the player leaves. One profile is loaded at a
- * time; the most recently used one loads on the next visit. Download /
+ * player (tablemates see a per-table seat id, never the profile id, and the
+ * key goes nowhere but the hello). The server forgets them when the player
+ * leaves. One profile is loaded at a time; the most recently used one loads
+ * on the next visit. Download /
  * Upload move a profile between devices as a small JSON file.
  *
  * The live connection is the core's device-tier websocket
- * (ws://<this host>:<core port>/v1/plugins/games/live?token=<household token>;
- * the core port is the one the dashboard's own server names in its plugin
- * manifest, 6370 only when it names none).
+ * (ws://<this host>:<core port>/v1/plugins/games/live; the core port is the
+ * one the dashboard's own server names in its plugin manifest, 6370 only
+ * when it names none). The household token goes in the handshake as the
+ * domovoi.device-token-b64.<base64url> subprotocol (liveProtocols), never
+ * in the URL: a URL is printed in the console when a socket fails, and
+ * lands in any proxy's log (SDK 1.26).
  *
  * Games render themselves: each game plugin exports a component at
  * window.DomovoiPlugins[<plugin>].games[<game id>] taking
@@ -79,6 +83,15 @@ const ICONS = {
     {eyes(31, 5, 2.2)}<path d="M28.5 36 q3.5 3 7 0" stroke={INK} strokeWidth="1.5" fill="none" strokeLinecap="round" /></g>,
 };
 const ICON_IDS = Object.keys(ICONS);
+/* A key the object itself holds: never one it inherits ("constructor",
+ * "__proto__", "toString"). Every lookup by a string a player, a friend
+ * house or a stored file chose goes through it (security F). */
+const own = (obj, key) => (obj != null && typeof key === 'string'
+  && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
+const iconOf = (p) => {
+  const draw = own(ICONS, p && p.icon);
+  return typeof draw === 'function' ? draw : null;
+};
 
 /* ── device-only profile storage ─────────────────────────────────── */
 const loadStore = () => {
@@ -121,12 +134,13 @@ const newProfile = (name) => ({
   icon: ICON_IDS[Math.floor(Math.random() * ICON_IDS.length)], character: null, version: 1,
 });
 const validProfile = (p) => p && typeof p === 'object' && /^[A-Za-z0-9_-]{8,64}$/.test(p.id || '')
+  && !own(Object.prototype, p.id) && p.id !== '__proto__'
   && typeof p.name === 'string' && p.name.trim();
 
 function useProfiles() {
   const [store, setStore] = React.useState(loadStore);
   const update = (fn) => setStore((s) => { const n = fn({ ...s, profiles: { ...s.profiles } }); saveStore(n); return n; });
-  const current = store.current && store.profiles[store.current];
+  const current = (store.current && own(store.profiles, store.current)) || null;
   return {
     current,
     all: Object.values(store.profiles),
@@ -182,11 +196,21 @@ const coreHost = () => {
     return { secure: window.location.protocol === 'https:', host: window.location.hostname };
   }
 };
-const liveUrl = (token) => {
+const liveUrl = () => {
   const { secure, host } = coreHost();
-  const q = token ? `?token=${encodeURIComponent(token)}` : '';
   const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;   // an IPv6 literal
-  return `${secure ? 'wss' : 'ws'}://${h}:${corePort()}/v1/plugins/games/live${q}`;
+  return `${secure ? 'wss' : 'ws'}://${h}:${corePort()}/v1/plugins/games/live`;
+};
+/* The token as the subprotocol the core reads (only the base64url form:
+ * it is a legal subprotocol whatever the token holds, so the constructor
+ * can't throw with the token in its message). */
+const liveProtocols = (token) => {
+  if (!token) return [];
+  const bytes = new TextEncoder().encode(token);
+  let bin = '';
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return [`domovoi.device-token-b64.${b64}`];
 };
 
 /* The hub sends each big picture once per connection and then
@@ -234,7 +258,7 @@ function useHub(profile, onTaken) {
     let closed = false; let retry = 0; let timer = null;
     const open = () => {
       setState((s) => ({ ...s, status: 'connecting' }));
-      const ws = new WebSocket(liveUrl(token));
+      const ws = new WebSocket(liveUrl(), liveProtocols(token));
       let opened = false;
       wsRef.current = ws;
       ws.onopen = () => {
@@ -293,11 +317,11 @@ const portraitOf = (p) => {
   const src = p && p.character && p.character.portrait;
   return typeof src === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(src) ? src : null;
 };
-const Avatar = ({ p, size = 32 }) => (!portraitOf(p) && ICONS[p.icon]) ? (
+const Avatar = ({ p, size = 32 }) => (!portraitOf(p) && iconOf(p)) ? (
   <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true"
        style={{ flex: 'none', borderRadius: '50%', opacity: p.connected === false ? 0.45 : 1 }}>
     <circle cx="32" cy="32" r="32" fill={p.color || '#888'} />
-    {ICONS[p.icon]()}
+    {iconOf(p)()}
   </svg>
 ) : portraitOf(p) ? (
   <img src={portraitOf(p)} alt="" width={size} height={size}
@@ -431,6 +455,53 @@ function CreatorModal({ creator, character, onSave, onClose }) {
   );
 }
 
+/* ── back to where the person came from ──────────────────────────────
+ * A page that sends someone here to make a profile can say where to come
+ * back to: #household-games?return=<its route, encodeURIComponent'd>
+ * (e.g. #household-games?return=ranch). Saving the profile then goes
+ * straight back there. Without one, the route the person was on inside
+ * the dashboard before Play (remembered from the shell's hash changes
+ * since this script loaded) is offered as a "back to …" button once the
+ * profile is saved. Only a dashboard route is ever followed: a hash, so
+ * it can't leave the dashboard. */
+const PLAY_ROUTE = 'household-games';
+const RETURN_ROUTE_OK = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_.~-]+)*$/;
+const cleanReturn = (raw) => {
+  let r = String(raw || '').trim();
+  if (r.charAt(0) === '#') r = r.slice(1);
+  if (!RETURN_ROUTE_OK.test(r) || r.length > 200) return null;
+  return r.split('/')[0].toLowerCase() === PLAY_ROUTE ? null : r;
+};
+const routeOf = (url) => {
+  try { return String(new URL(url).hash || '').replace(/^#/, ''); } catch (_) { return ''; }
+};
+const askedReturn = () => {
+  const m = /[?&]return=([^&]*)/.exec(routeOf(window.location.href));
+  if (!m) return null;
+  try { return cleanReturn(decodeURIComponent(m[1])); } catch (_) { return null; }
+};
+let cameFrom = null;
+try {
+  window.addEventListener('hashchange', (e) => {
+    const to = routeOf(e.newURL).split(/[/?]/)[0].toLowerCase();
+    const from = cleanReturn(routeOf(e.oldURL).split('?')[0]);
+    if (to === PLAY_ROUTE && from) cameFrom = from;
+  });
+} catch (_) { /* no window events: no back button */ }
+/* What a route is called in the nav: a plugin page's nav label, else its
+ * first segment ("settings" → "Settings"). */
+const routeLabel = (route) => {
+  const first = String(route).split('/')[0].toLowerCase();
+  let m = null;
+  try { m = window.DomovoiPluginManifest; } catch (_) { m = null; }
+  for (const pl of (m && m.plugins) || []) {
+    for (const pg of pl.pages || []) {
+      if (pg.route === first && pg.nav_label) return pg.nav_label;
+    }
+  }
+  return first.charAt(0).toUpperCase() + first.slice(1).replace(/[-_]+/g, ' ');
+};
+
 function ProfileEditor({ profiles, onDone }) {
   const cur = profiles.current;
   const [draft, setDraft] = React.useState(cur || newProfile(''));
@@ -464,7 +535,7 @@ function ProfileEditor({ profiles, onDone }) {
       <div style={{ display: 'grid', gap: 12, gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <Avatar p={draft} size={56} />
-          <input className="input" value={draft.name} maxLength={24} placeholder="Name"
+          <input className="cal-inp" value={draft.name} maxLength={24} placeholder="Name"
                  aria-label="profile name" onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                  style={{ flex: '1 1 0', minWidth: 0, width: '100%', boxSizing: 'border-box' }} />
         </div>
@@ -553,7 +624,10 @@ function Invites({ hub }) {
 function InviteFriends({ hub, room }) {
   React.useEffect(() => { hub.send({ t: 'friends' }); }, [room.code]);
   const friends = hub.friends;
-  const seated = new Set(room.players.filter((p) => String(p.id).includes('|')).map((p) => String(p.id).split('|')[0]));
+  // A friend house's seat says which house (its id is a seat id, R7-KINFIELD-4;
+  // an older hub sent "<house>|<id>").
+  const houseOf = (p) => p.house || (String(p.id).includes('|') ? String(p.id).split('|')[0] : null);
+  const seated = new Set(room.players.map(houseOf).filter(Boolean));
   const why = (f) => {
     if (!f.has_plugin) return "hasn't turned games on for your house yet";
     if (room.game.max_friend_houses != null && !seated.has(f.house) && seated.size >= room.game.max_friend_houses)
@@ -644,7 +718,7 @@ function Lobby({ hub }) {
       {hub.online && <Invites hub={hub} />}
       <Card title="join a room" padded>
         <Row style={{ marginBottom: 12 }}>
-          <input className="input" value={code} maxLength={4} placeholder="CODE" aria-label="room code"
+          <input className="cal-inp" value={code} maxLength={4} placeholder="CODE" aria-label="room code"
                  onChange={(e) => setCode(e.target.value.toUpperCase())} style={{ width: 96, letterSpacing: 2, fontFamily: 'var(--ff-mono, monospace)' }} />
           <Button onClick={() => code && hub.send({ t: 'join', code })}>join</Button>
         </Row>
@@ -669,7 +743,7 @@ class GameBoundary extends React.Component {
   render() {
     if (this.state.failed) {
       return <Card padded><Row style={{ justifyContent: 'space-between' }}>
-        <div style={{ color: 'var(--fg-muted)' }}>This game couldn't be shown.</div>
+        <div style={{ color: 'var(--fg-muted)' }}>{this.props.what || "This game couldn't be shown."}</div>
         <Button onClick={() => this.setState({ failed: false })}>try again</Button>
       </Row></Card>;
     }
@@ -722,7 +796,7 @@ function RoomView({ hub }) {
             {g.options.map((o) => (
               <label key={o.key} style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
                 {o.label}{' '}
-                <select className="input" disabled={!isHost} value={String(room.options[o.key])}
+                <select className="cal-inp" disabled={!isHost} value={String(own(room.options, o.key))}
                         onChange={(e) => {
                           const v = o.choices.find((c) => String(c) === e.target.value);
                           hub.send({ t: 'options', options: { ...room.options, [o.key]: v } });
@@ -752,6 +826,19 @@ function RoomView({ hub }) {
 function GamesPage() {
   const profiles = useProfiles();
   const [editing, setEditing] = React.useState(!profiles.current);
+  // Where to go back to once a profile is made (see cleanReturn above):
+  // read when the page opens, so the address can change under it.
+  // Only for the person's FIRST profile here: editing one later stays on Play.
+  const [sentFrom] = React.useState(askedReturn);
+  const [firstProfile, setFirstProfile] = React.useState(!profiles.current);
+  const [backTo, setBackTo] = React.useState(null);
+  const profileSaved = () => {
+    setEditing(false);
+    if (!firstProfile) return;
+    setFirstProfile(false);
+    if (sentFrom) { window.location.hash = '#' + sentFrom; return; }
+    if (cameFrom) setBackTo(cameFrom);
+  };
   // The hub says another device holds this profile (its id is bound to
   // that device's key): stop connecting and ask, never start over silently.
   const [taken, setTaken] = React.useState(null);
@@ -769,6 +856,18 @@ function GamesPage() {
     <div className="page" style={{ maxWidth: 960 }}>
       <PageHeader title="Play" sub={cur && !editing ? `playing as ${cur.name}` : 'make a profile to play'}
         actions={cur && !editing ? <Button onClick={() => setEditing(true)}>profile</Button> : null} />
+      {backTo && !editing && (
+        <div role="status" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8, background: 'var(--brand-soft)',
+             fontSize: 13, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+          <span>Profile saved. Pick a game below, or go back.</span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            <Button icon="arrow-left" onClick={() => { const to = backTo; setBackTo(null); window.location.hash = '#' + to; }}>
+              back to {routeLabel(backTo)}
+            </Button>
+            <Button onClick={() => setBackTo(null)}>stay</Button>
+          </span>
+        </div>
+      )}
       {hub.notice && !hub.error && (
         <div role="status" style={{ margin: '0 0 12px', padding: '8px 12px', borderRadius: 8,
              background: 'var(--brand-soft)', fontSize: 13 }}>{hub.notice}</div>
@@ -789,7 +888,7 @@ function GamesPage() {
           </div>
         </div>
       ) : editing || !cur ? (
-        <ProfileEditor profiles={profiles} onDone={() => setEditing(false)} />
+        <ProfileEditor profiles={profiles} onDone={profileSaved} />
       ) : hub.status === 'refused' ? (
         <Empty title="can't reach the games server"
                sub={hub.token ? 'the core service may be down, or it did not accept this browser\'s household token (pair it again in Settings) — retrying'
@@ -797,7 +896,10 @@ function GamesPage() {
       ) : hub.status !== 'online' ? (
         <Empty title="connecting…" sub="the games server runs on the core service" />
       ) : hub.room ? (
-        <RoomView hub={hub} />
+        // One bad player (or a friend house's odd room) can't blank the page.
+        <GameBoundary resetKey={hub.room.where || hub.room.code} what="This table couldn't be shown.">
+          <RoomView hub={hub} />
+        </GameBoundary>
       ) : (
         <Lobby hub={hub} />
       )}
@@ -806,7 +908,7 @@ function GamesPage() {
 }
 
 /* Shared helpers for game plugins' renderers (cards, draw, …). */
-const GameKit = { Avatar, Row, PALETTE, ICONS, ICON_IDS, UnityHost, fetchBuild };
+const GameKit = { Avatar, Row, PALETTE, ICONS, ICON_IDS, iconOf, UnityHost, fetchBuild };
 
 window.DomovoiPlugins = window.DomovoiPlugins || {};
 window.DomovoiPlugins.games = window.DomovoiPlugins.games || {};

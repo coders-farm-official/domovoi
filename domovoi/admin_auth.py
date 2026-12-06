@@ -80,6 +80,7 @@ fingerprint pinning. v1 admin flows run over plain LAN HTTP.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -2297,14 +2298,48 @@ async def check_device_credential(
 # logs and Referer headers, and every HTTP caller can set the header.
 WS_TOKEN_QUERY_PARAM = "token"
 
+# A browser's other way to send it, and the one a page should use: the
+# ``domovoi.device-token-b64.<base64url(token)>`` SUBPROTOCOL, the element
+# the dashboard's /ws/state and document sockets already read
+# (web/backend/main.py). It travels in the handshake's
+# Sec-WebSocket-Protocol header, never in the URL, so it is not in the
+# browser's console when a socket fails, nor in a proxy's or the server's
+# access log. base64url keeps any token a legal RFC 6455 element.
+WS_DEVICE_TOKEN_SUBPROTOCOL_B64 = "domovoi.device-token-b64."
+
+
+def offered_device_subprotocol(ws: Any) -> tuple[str | None, str | None]:
+    """``(token, element)`` from a ``domovoi.device-token-b64.`` element in
+    ``Sec-WebSocket-Protocol``, or ``(None, None)``. The element is
+    returned even when it does not decode: whoever accepts the socket must
+    echo exactly the string offered, or the browser drops it."""
+    try:
+        raw = ws.headers.get("sec-websocket-protocol") or ""
+    except Exception:  # pragma: no cover — a scope without headers
+        return None, None
+    for offered in (part.strip() for part in raw.split(",")):
+        if offered.startswith(WS_DEVICE_TOKEN_SUBPROTOCOL_B64):
+            payload = offered[len(WS_DEVICE_TOKEN_SUBPROTOCOL_B64):]
+            try:
+                token = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                token = ""
+            return (token.strip() or None), offered
+    return None, None
+
 
 def device_token_from_websocket(ws: Any) -> str | None:
     """The household token a WS upgrade presents: ``X-Device-Token``
-    first (satellites and the Android app set it), then ``?token=`` (the
-    dashboard's browser socket, which cannot)."""
+    first (satellites and the Android app set it), then the
+    ``domovoi.device-token-b64.`` subprotocol (a browser page), then
+    ``?token=`` (older pages; a query string is logged by whatever sees the
+    URL, so a page sends the subprotocol instead)."""
     header = (ws.headers.get(DEVICE_TOKEN_HEADER.lower()) or "").strip()
     if header:
         return header
+    offered, _element = offered_device_subprotocol(ws)
+    if offered:
+        return offered
     try:
         query = (ws.query_params.get(WS_TOKEN_QUERY_PARAM) or "").strip()
     except Exception:  # pragma: no cover — scope without a query string
@@ -2316,7 +2351,7 @@ async def check_device_websocket(
     ws: Any, session: AsyncSession | None = None
 ) -> DeviceCheckResult:
     """:func:`check_device_request` for a WebSocket UPGRADE, with the
-    ``?token=`` fallback. Same result vocabulary."""
+    subprotocol and ``?token=`` fallbacks. Same result vocabulary."""
     return await _classify_device(ws, device_token_from_websocket(ws), session)
 
 

@@ -260,7 +260,7 @@ const DpReconnect = ({ show }) => show ? (
 
 /* Photo and video results asked for by voice in this room (1.5.0,
  * domovoi/room_media.py): GET /api/satellites/{room}/media, read again on
- * `satellites.media.changed`. Shown over everything until the server drops
+ * `satellites.room_media.changed`. Shown over everything until the server drops
  * them (the push says so) or `expires_in_ms` runs out here. Captions are a
  * picture model's words: text only, never markup, as "Might show: …".
  * Thumbnails go through the dashboard's own routes with the household
@@ -327,7 +327,7 @@ const useDpMedia = () => {
     } catch { setMedia(null); }
   }, []);
   React.useEffect(() => { refresh(); }, [refresh]);
-  useStateEvents(['satellites.media.changed'], () => refresh());
+  useStateEvents(['satellites.room_media.changed'], () => refresh());
   useStateEvents(['_status'], (ev) => { if (ev && ev.connected) refresh(); });
   // Gone by `expires_in_ms` even if no push comes (a dropped socket).
   React.useEffect(() => {
