@@ -3625,7 +3625,7 @@
        "only": "dashboard"
       },
       {
-       "text": "Photos has tabs: **Timeline** (by the date taken, with **Jump to** a month and **On this day** above it), **Favorites** (tap the heart; each person has their own, and **Liked by …** shows someone else's), **Albums** (kept in Domovoi only, your files never move; on your own phone or browser choose **Everyone at home** or **Only me (the photos stay in Pictures for everyone)**), **People** and **Places** (with **Use photo locations** on). A photo's **More like this** shows up to 30 like it, with **Load more**, while **Understand photos and videos** and AI are on. With it off, the Timeline, albums, favorites, places and On this day still work.",
+       "text": "Photos has tabs: **Timeline** (by the date taken, with **Jump to** a month and **On this day** above it), **Favorites** (tap the heart; each person has their own, and **Liked by …** shows someone else's), **Albums** (kept in Domovoi only, your files never move; on your own phone or browser choose **Everyone at home** or **Only me (the photos stay in Pictures for everyone)**), **People** and **Places** (with **Use photo locations** on). A photo's **More like this** shows up to 30 like it, with **Load more**, while **Understand photos and videos** and AI are on. With it off, the Timeline, albums, favorites, places and On this day still work. These tabs hold photos only; videos, phone clips included, are on Videos.",
        "only": "dashboard"
       },
       {

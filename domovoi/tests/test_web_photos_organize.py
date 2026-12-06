@@ -191,6 +191,20 @@ def test_the_timeline_reads_the_timeline_with_memories_and_the_month_jump(driven
     assert {"#photos", "#photos/favorites", "#photos/albums"} <= set(o["hrefs"])
 
 
+def test_photos_only_no_kind_filter_no_video_cover(driven) -> None:
+    """Owner, 2026-12-06: Photos shows photos only (videos live on the
+    Videos page), so the Timeline and month jump never ask for a kind, an
+    album cover is never a video poster, and the page says photos."""
+    o = driven["timeline"]
+    for h in o["hooks"]:
+        if h.startswith(("/api/photos/timeline", "/api/photos/months")):
+            assert "kind" not in h, h
+    src = (STATIC / "photos_organize.jsx").read_text(encoding="utf-8")
+    assert "kind=" not in src and "photosPosterUrl" not in src and "'video'" not in src
+    a = driven["look_only_albums"]["blob"]
+    assert "your photos, by what is in them and when" in a and "photos and videos, by" not in a
+
+
 def test_places_tab_only_with_locations_on_and_never_on_a_shared_screen(driven) -> None:
     assert "#photos/places" not in driven["timeline"]["hrefs"]
     assert "#photos/places" in driven["timeline_places"]["hrefs"]

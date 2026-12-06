@@ -21,6 +21,12 @@ time. Months and "On this day" are the household's days
 (:mod:`domovoi.household_time`), turned into UTC boundaries here, so the
 database never needs the zone's name.
 
+**Photos only** (owner, 2026-12-06): every view here (Timeline, months,
+Favorites, albums and their covers, Places, Memories, More like this) is
+``kind = 'image'``. Videos, phone camera clips included, live on the
+Videos page. A heart or album row left on a video from before this rule
+is simply never shown (no migration).
+
 **Files in their grace period** (``missing_since``: not seen at the last
 walk) are left out of every view. A file that is deleted leaves every
 album and Favorites by the ``ON DELETE CASCADE`` of V105.
@@ -225,19 +231,17 @@ def _hit(r: Any) -> dict[str, Any]:
 
 
 async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None = None,
-                params: dict[str, Any] | None = None, kind: str | None = None, cursor: str | None = None,
+                params: dict[str, Any] | None = None, cursor: str | None = None,
                 before: datetime | None = None, total_before: datetime | None = None,
                 limit: int = PAGE_DEFAULT) -> dict[str, Any]:
     """One page in Timeline order (date taken newest first, then id),
     keyed on the last row shown, so new arrivals never shift a page.
+    Photos only, always: no caller can ask for a video.
     ``total``: how many the whole list holds (from ``total_before`` on: a
     month jump's list), so "showing 69 of 1,204" is true on every page."""
     limit = max(1, min(int(limit), PAGE_MAX))
     p: dict[str, Any] = dict(params or {})
-    w = ["m.missing_since IS NULL", *(where or [])]
-    if kind in ("image", "video"):
-        w.append("m.kind = :kind")
-        p["kind"] = kind
+    w = ["m.missing_since IS NULL", "m.kind = 'image'", *(where or [])]
     tw = list(w)
     tp = dict(p)
     edge = total_before if total_before is not None else before
@@ -264,20 +268,21 @@ async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None =
     return {"items": [_hit(r) for r in rows], "has_more": more, "next_cursor": nxt, "total": total}
 
 
-async def timeline(s: Any, v: Viewer, *, kind: str | None = None, cursor: str | None = None,
+async def timeline(s: Any, v: Viewer, *, cursor: str | None = None,
                    month: tuple[int, int] | None = None, limit: int = PAGE_DEFAULT) -> dict[str, Any]:
     edge = month_end(*month) if month else None
-    return await _page(s, v, kind=kind, cursor=cursor, before=None if cursor else edge, total_before=edge,
+    return await _page(s, v, cursor=cursor, before=None if cursor else edge, total_before=edge,
                        limit=limit)
 
 
-async def months(s: Any, kind: str | None = None) -> list[dict[str, int]]:
-    """``[{year, month, count}]``, newest first, on the household's clock:
-    the month boundaries are worked out here and bucketed in SQL."""
+async def months(s: Any) -> list[dict[str, int]]:
+    """``[{year, month, count}]`` of photos, newest first, on the
+    household's clock: the month boundaries are worked out here and
+    bucketed in SQL."""
     from domovoi import household_time
 
-    kw = "AND kind = :kind " if kind in ("image", "video") else ""
-    p: dict[str, Any] = {"kind": kind} if kw else {}
+    kw = "AND kind = 'image' "
+    p: dict[str, Any] = {}
     lo, hi = (await s.execute(text(
         f"SELECT min(coalesce(taken_at, to_timestamp(mtime))), max(coalesce(taken_at, to_timestamp(mtime))) "
         f"FROM media_items WHERE missing_since IS NULL {kw}"), p)).first()
@@ -318,6 +323,19 @@ async def item_exists(s: Any, item_id: int) -> bool:
                             {"i": item_id})).first() is not None
 
 
+async def item_kind(s: Any, item_id: int) -> str | None:
+    """``'image'``, ``'video'``, or None when there is no such file here."""
+    return (await s.execute(text("SELECT kind FROM media_items WHERE id = :i AND missing_since IS NULL"),
+                            {"i": item_id})).scalar()
+
+
+async def video_ids(s: Any, ids: list[int]) -> list[int]:
+    """The ids among ``ids`` that are videos: photos only go in albums."""
+    return [int(x) for x in (await s.execute(text(
+        "SELECT id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) AND kind <> 'image' ORDER BY id"),
+        {"ids": ids})).scalars().all()]
+
+
 # Favorites are each person's own (owner, 2026-12-03): a heart is
 # (person, photo). Only a linked phone or browser hearts; the household
 # (never a guest or a shared screen) sees who liked a photo and can list
@@ -328,10 +346,10 @@ async def person_name(s: Any, person_id: int) -> str | None:
     return (await s.execute(text("SELECT name FROM people WHERE id = :p"), {"p": person_id})).scalar()
 
 
-async def favorites(s: Any, v: Viewer, person_id: int, *, cursor: str | None = None, kind: str | None = None,
+async def favorites(s: Any, v: Viewer, person_id: int, *, cursor: str | None = None,
                     limit: int = PAGE_DEFAULT) -> dict[str, Any]:
     return await _page(s, v, joins="JOIN photo_favorites pf ON pf.item_id = m.id AND pf.person_id = :liker ",
-                       params={"liker": person_id}, kind=kind, cursor=cursor, limit=limit)
+                       params={"liker": person_id}, cursor=cursor, limit=limit)
 
 
 async def set_favorite(s: Any, person_id: int, item_id: int, on: bool) -> None:
@@ -364,7 +382,7 @@ async def likers(s: Any) -> list[dict[str, Any]]:
     grace period not counted): the "Liked by" list."""
     rows = (await s.execute(text(
         "SELECT p.id, p.name, count(*) FROM photo_favorites f JOIN people p ON p.id = f.person_id "
-        "JOIN media_items m ON m.id = f.item_id AND m.missing_since IS NULL "
+        "JOIN media_items m ON m.id = f.item_id AND m.missing_since IS NULL AND m.kind = 'image' "
         "GROUP BY p.id, p.name ORDER BY lower(p.name), p.id"))).all()
     return [{"id": int(r[0]), "name": r[1], "count": int(r[2])} for r in rows]
 
@@ -513,16 +531,19 @@ def _album(r: Any, v: Viewer) -> dict[str, Any]:
     return out
 
 
+#: The cover: the chosen one when it is a photo still here, else the
+#: newest photo in the album (never a video, even one left from before
+#: photos only).
 _ALBUM_SQL = """
 SELECT a.id, a.name, a.private_to, a.created_by, a.updated_at,
        (SELECT count(*) FROM photo_album_items ai JOIN media_items mi ON mi.id = ai.item_id
-         WHERE ai.album_id = a.id AND mi.missing_since IS NULL) AS n,
+         WHERE ai.album_id = a.id AND mi.missing_since IS NULL AND mi.kind = 'image') AS n,
        c.id AS cover_id, c.library_id AS cover_library_id, c.rel_path AS cover_rel_path, c.kind AS cover_kind
   FROM photo_albums a
   LEFT JOIN LATERAL (
        SELECT mi.id, mi.library_id, mi.rel_path, mi.kind FROM media_items mi
-        WHERE mi.missing_since IS NULL AND (mi.id = a.cover_item_id OR (a.cover_item_id IS NULL AND mi.id IN
-              (SELECT item_id FROM photo_album_items WHERE album_id = a.id)))
+        WHERE mi.missing_since IS NULL AND mi.kind = 'image' AND (mi.id = a.cover_item_id OR mi.id IN
+              (SELECT item_id FROM photo_album_items WHERE album_id = a.id))
         ORDER BY (mi.id = a.cover_item_id) DESC, coalesce(mi.taken_at, to_timestamp(mi.mtime)) DESC, mi.id DESC
         LIMIT 1) c ON true
 """
@@ -555,9 +576,9 @@ async def create_album(s: Any, v: Viewer, name: str, private: bool) -> int:
 
 
 async def album_items(s: Any, v: Viewer, album_id: int, *, cursor: str | None = None,
-                      kind: str | None = None, limit: int = PAGE_DEFAULT) -> dict[str, Any]:
+                      limit: int = PAGE_DEFAULT) -> dict[str, Any]:
     return await _page(s, v, joins="JOIN photo_album_items ai ON ai.item_id = m.id AND ai.album_id = :album ",
-                       params={"album": album_id}, kind=kind, cursor=cursor, limit=limit)
+                       params={"album": album_id}, cursor=cursor, limit=limit)
 
 
 class AlbumGone(LookupError):
@@ -577,7 +598,7 @@ async def add_items(s: Any, album_id: int, ids: list[int]) -> int:
     r = await s.execute(text(
         "INSERT INTO photo_album_items (album_id, item_id) "
         "SELECT :a, id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) AND missing_since IS NULL "
-        "ON CONFLICT DO NOTHING"), {"a": album_id, "ids": ids})
+        "AND kind = 'image' ON CONFLICT DO NOTHING"), {"a": album_id, "ids": ids})
     await s.execute(text("UPDATE photo_albums SET updated_at = now() WHERE id = :a"), {"a": album_id})
     return int(r.rowcount or 0)
 
@@ -618,7 +639,7 @@ async def places(s: Any, home: tuple[float, float] | None) -> dict[str, Any]:
     rows = (await s.execute(text(
         "SELECT DISTINCT ON (m.place_name) m.place_name, count(*) OVER (PARTITION BY m.place_name) AS n, "
         "m.id, m.library_id, m.rel_path, m.kind FROM media_items m "
-        "WHERE m.missing_since IS NULL AND m.place_name IS NOT NULL AND m.place_name <> '' "
+        "WHERE m.missing_since IS NULL AND m.kind = 'image' AND m.place_name IS NOT NULL AND m.place_name <> '' "
         f"ORDER BY m.place_name, {WHEN_SQL} DESC, m.id DESC"))).mappings().all()
     towns = [{"name": r["place_name"], "count": int(r["n"]),
               "cover": {"id": int(r["id"]), "library_id": r["library_id"], "path": r["rel_path"],
@@ -627,11 +648,13 @@ async def places(s: Any, home: tuple[float, float] | None) -> dict[str, Any]:
     out: dict[str, Any] = {"places": towns, "at_home": None, "no_town": 0}
     if home is not None:
         n = int((await s.execute(text(
-            f"SELECT count(*) FROM media_items m WHERE m.missing_since IS NULL AND {geocode.near_sql('m')}"),
+            "SELECT count(*) FROM media_items m WHERE m.missing_since IS NULL AND m.kind = 'image' "
+            f"AND {geocode.near_sql('m')}"),
             {"home_lat": home[0], "home_lon": home[1], "home_km": geocode.HOME_KM})).scalar() or 0)
         out["at_home"] = {"count": n}
     out["no_town"] = int((await s.execute(text(
-        "SELECT count(*) FROM media_items WHERE missing_since IS NULL AND gps IS NOT NULL AND place_name = ''"
+        "SELECT count(*) FROM media_items WHERE missing_since IS NULL AND kind = 'image' AND gps IS NOT NULL "
+        "AND place_name = ''"
     ))).scalar() or 0)
     return out
 

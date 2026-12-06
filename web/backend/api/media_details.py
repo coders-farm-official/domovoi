@@ -60,8 +60,8 @@ a video's frames, transcript and summary empty, no faces.
 
 ``favorite`` (the caller's own heart; false for a phone or browser that
 isn't anyone's), ``can_like`` (this phone or browser may heart: it is
-someone's and not a shared screen), ``can_organize`` (it may add the photo
-to an album: someone's, or an admin's, never a shared screen), ``liked_by`` (who at home liked it; left out on a shared
+someone's and not a shared screen; never for a video), ``can_organize`` (it may add the photo
+to an album: someone's, or an admin's, never a shared screen; never for a video), ``liked_by`` (who at home liked it; left out on a shared
 screen), ``albums`` (the albums it is in
 that the caller may see: household ones and the caller's own private
 ones, never another person's) and ``similar`` (More like this is on offer:
@@ -232,8 +232,11 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
 
         who = await org_api.viewer(request, s)
         out["favorite"] = await organize.is_favorite(s, who.person_id, item_id)
-        out["can_like"] = who.person_id is not None and not who.shared
-        out["can_organize"] = who.can_change
+        # Photos only (owner, 2026-12-06): a video is never hearted or put
+        # in an album, so its sheet offers neither.
+        photo = m["kind"] == "image"
+        out["can_like"] = photo and who.person_id is not None and not who.shared
+        out["can_organize"] = photo and who.can_change
         if not who.shared:
             out["liked_by"] = await organize.liked_by(s, item_id)
         out["albums"] = await organize.item_albums(s, who, item_id)

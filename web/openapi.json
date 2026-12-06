@@ -6150,23 +6150,6 @@
         "operationId": "timeline_api_photos_timeline_get",
         "parameters": [
           {
-            "name": "kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^(image|video)$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Kind"
-            }
-          },
-          {
             "name": "month",
             "in": "query",
             "required": false,
@@ -6246,44 +6229,15 @@
         ],
         "summary": "Months",
         "operationId": "months_api_photos_months_get",
-        "parameters": [
-          {
-            "name": "kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^(image|video)$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Kind"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Months Api Photos Months Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -6315,23 +6269,6 @@
                 }
               ],
               "title": "Person Id"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^(image|video)$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Kind"
             }
           },
           {
@@ -6625,23 +6562,6 @@
             "schema": {
               "type": "integer",
               "title": "Album Id"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^(image|video)$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Kind"
             }
           },
           {

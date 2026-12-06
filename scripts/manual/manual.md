@@ -1427,7 +1427,8 @@ Podcasts, Audiobooks, and plugged-in drives.
   and **Places** (with **Use photo locations** on). A photo's **More
   like this** shows up to 30 like it, with **Load more**, while
   **Understand photos and videos** and AI are on. With it off, the
-  Timeline, albums, favorites, places and On this day still work.
+  Timeline, albums, favorites, places and On this day still work. These
+  tabs hold photos only; videos, phone clips included, are on Videos.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
   in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo

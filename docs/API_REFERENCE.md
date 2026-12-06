@@ -1562,7 +1562,9 @@ there, no answer carries a place, and More like this ignores people and
 places. **Favorites** are each person's own: only a linked device hearts
 (`403` otherwise); the household sees who liked a photo. Every photo in an
 answer has the shape of `/api/media/search`'s items without `score` and
-`near_home`; never a coordinate. Files in their grace period
+`near_home`; never a coordinate. **Photos only** (owner, 2026-12-06): no
+list here ever holds a video, phone camera clips included (they live on the
+Videos page), and no album cover is one. Files in their grace period
 (`missing_since`) are left out everywhere. Every paged list (Timeline,
 Favorites, an album, a place) also answers `total`: how many the whole
 list holds (a month jump's: from that month down), the same on every page.
@@ -1572,18 +1574,18 @@ in any answer.
 
 | Route | Tier | Body / query | Response |
 |---|---|---|---|
-| `GET /api/photos/timeline?kind=&month=YYYY-MM&cursor=&limit=` | **Device read** | `limit` 1–100 (40); `month`: start at the end of that month (household days) | `{items, has_more, next_cursor, total}`: date taken (the file's time when nothing better is known), newest first, the id breaking ties. The cursor is a keyset (`"<epoch µs>.<id>"`), so new arrivals never shift a page. `422` a bad cursor or month. |
-| `GET /api/photos/months?kind=` | **Device read** | — | `{months: [{year, month, count}]}`, newest first, on the household's clock: the month jump. |
-| `GET /api/photos/favorites?person_id=&kind=&cursor=&limit=` | **Device read**; shared screen `403` | `person_id`: whose ("Liked by"), the caller's own when left out | `{person: {id, name, me}, items, has_more, next_cursor}`. `422` no `person_id` from an unlinked device; `404` unknown person. |
+| `GET /api/photos/timeline?month=YYYY-MM&cursor=&limit=` | **Device read** | `limit` 1–100 (40); `month`: start at the end of that month (household days) | `{items, has_more, next_cursor, total}`: date taken (the file's time when nothing better is known), newest first, the id breaking ties. The cursor is a keyset (`"<epoch µs>.<id>"`), so new arrivals never shift a page. `422` a bad cursor or month. |
+| `GET /api/photos/months` | **Device read** | — | `{months: [{year, month, count}]}`, newest first, on the household's clock: the month jump. |
+| `GET /api/photos/favorites?person_id=&cursor=&limit=` | **Device read**; shared screen `403` | `person_id`: whose ("Liked by"), the caller's own when left out | `{person: {id, name, me}, items, has_more, next_cursor}`. `422` no `person_id` from an unlinked device; `404` unknown person. |
 | `GET /api/photos/favorites/people` | **Device read**; shared screen `403` | — | `{people: [{id, name, count}], me}`: everyone who has liked something. |
-| `PUT` / `DELETE /api/photos/items/{item_id}/favorite` | **Device**, linked only (`403` otherwise) | — | `{id, favorite, liked_by: [{id, name}]}`. Idempotent. `404` unknown photo. |
+| `PUT` / `DELETE /api/photos/items/{item_id}/favorite` | **Device**, linked only (`403` otherwise) | — | `{id, favorite, liked_by: [{id, name}]}`. Idempotent. `404` unknown photo; `422` on `PUT` for a video ("Only photos can be hearted"; taking an old heart off one still works). |
 | `GET /api/photos/items/{item_id}/albums` | **Device read** | — | `{id, albums: [{id, name, private}], favorite, can_like, liked_by?}` (`liked_by` left out on a shared screen). |
 | `GET /api/photos/albums` | **Device read** | — | `{albums: [{id, name, private, count, can_edit, can_change_items, mine, cover: {id, library_id, path, kind} \| null}], can_create, can_make_private}`: the albums the caller may see. |
 | `POST /api/photos/albums` | **Device**: a linked device or an admin, never a shared screen (`403`) | `{name (1–80), private: bool}` | The album. `private: true` needs a linked device (`403`). |
-| `GET /api/photos/albums/{album_id}?kind=&cursor=&limit=` | **Device read** | — | `{album, items, has_more, next_cursor}`. `404` unknown or not the caller's to see. |
-| `PATCH /api/photos/albums/{album_id}` | **Device**: a private album's owner; a household album's maker (linked) or an admin; never a shared screen | `{name?, private?, cover_item_id?}` | The album. Making a household album private: its maker only. The cover must be in the album. |
+| `GET /api/photos/albums/{album_id}?cursor=&limit=` | **Device read** | — | `{album, items, has_more, next_cursor}`. `404` unknown or not the caller's to see. |
+| `PATCH /api/photos/albums/{album_id}` | **Device**: a private album's owner; a household album's maker (linked) or an admin; never a shared screen | `{name?, private?, cover_item_id?}` | The album. Making a household album private: its maker only. The cover must be a photo in the album. |
 | `DELETE /api/photos/albums/{album_id}` | as PATCH | — | `{ok, id}`. Deletes the album, never a file. |
-| `POST` / `DELETE /api/photos/albums/{album_id}/items` | **Device**: a household album, a linked device or an admin; a private one, its owner; never a shared screen or an unlinked browser (`403`) | `{item_ids: [≤ 500]}` | `{added \| removed, album}`. `404` not visible, or deleted while the request was on its way. |
+| `POST` / `DELETE /api/photos/albums/{album_id}/items` | **Device**: a household album, a linked device or an admin; a private one, its owner; never a shared screen or an unlinked browser (`403`) | `{item_ids: [≤ 500]}` | `{added \| removed, album}`. `404` not visible, or deleted while the request was on its way. `POST`: `422` when any id is a video ("Only photos go in albums"); nothing is added. |
 | `GET /api/photos/places` | **Device read**; shared screen `403`; `409` while photo locations are off | — | `{places: [{name, count, cover}], at_home: {count} \| null, no_town}`. |
 | `GET /api/photos/places/items?name=\|at_home=true\|no_town=true&cursor=&limit=` | as above | one of the three | `{items, has_more, next_cursor}`. |
 | `GET /api/photos/memories?year=` | **Device read** | `year`: that one day, all of it (≤ 200) | `{date, groups: [{year, years_ago, count, title, items (≤ 12)}]}`: photos (not videos) whose own EXIF date is today's month and day in an earlier year, on the household's clock. `title`: "3 years ago", a household album holding most of the day, and the town when places may be shown; never a person, never a private album. |
@@ -1592,7 +1594,7 @@ in any answer.
 | `PUT /api/photos/settings` | **Admin** (`require_admin_mutation`) | `{memories_on_home: bool}` | The same. |
 
 `/api/media/items/{item_id}/details` gains `favorite` (the caller's own
-heart), `can_like`, `can_organize` (may add it to an album; and while
+heart), `can_like`, `can_organize` (may add it to an album; both false for a video; and while
 understanding is off its captions, tags, text, a video's frames,
 transcript and summary, and faces, are left empty), `liked_by` (not on a shared screen), `albums` (the
 visible ones) and `similar` (More like this is on offer).

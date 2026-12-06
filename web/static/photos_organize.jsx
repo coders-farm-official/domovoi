@@ -23,6 +23,10 @@
  * someone's: details' `can_like`), who liked it, the albums it is in, "Add
  * to album" and "More like this".
  *
+ * Photos only (owner, 2026-12-06): no video in the Timeline, Favorites,
+ * albums or anywhere here; videos live on the Videos page. The server
+ * leaves them out, so there is no photos/videos filter on these views.
+ *
  * Every name, caption and place from the server is a text child.
  *
  * Data: GET /api/photos/timeline|months|favorites|favorites/people|albums|
@@ -35,9 +39,10 @@ const PHOTOS_ORG_PRIVATE_LABEL = 'Only me (the photos stay in Pictures for every
 const PHOTOS_ORG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
   'September', 'October', 'November', 'December'];
 
-// What photos.jsx's PhotosPage asks of the Timeline.
+// What photos.jsx's PhotosPage asks of the Timeline. Photos only: the
+// first argument (photos.jsx's old kind) is ignored.
 const PHOTOS_ORG_TIMELINE = {
-  path: (kind, month) => `/api/photos/timeline?x=1${kind ? `&kind=${kind}` : ''}${month ? `&month=${month}` : ''}`,
+  path: (_kind, month) => `/api/photos/timeline${month ? `?month=${month}` : ''}`,
 };
 
 // "1 photo", "3 photos" (and the paged list's noun, by its total).
@@ -240,8 +245,7 @@ const PhotosOrgAddToAlbum = ({ ids, onClose }) => {
 };
 
 const PhotosOrgCover = ({ cover }) => {
-  const video = cover && cover.kind === 'video';
-  const src = cover ? (video ? photosPosterUrl(cover.library_id, cover.path) : photosThumbUrl(cover.library_id, cover.path)) : null;
+  const src = cover ? photosThumbUrl(cover.library_id, cover.path) : null;
   const thumb = useMediaThumb(src);
   if (!cover) return <span className="photos-org-cover photos-org-cover-empty"><Icon name="images" size={24}/></span>;
   return (
@@ -488,8 +492,8 @@ const PhotosOrgSimilar = ({ id }) => {
 
 /* ── the Timeline's month jump and "On this day" ──────────────────────── */
 
-const PhotosOrgMonthJump = ({ kind, month, onMonth }) => {
-  const { data } = useApiObject(`/api/photos/months${kind ? `?kind=${kind}` : ''}`, { quiet: true });
+const PhotosOrgMonthJump = ({ month, onMonth }) => {
+  const { data } = useApiObject('/api/photos/months', { quiet: true });
   const months = (data && data.months) || [];
   if (months.length < 2) return null;
   const key = (m) => `${m.year}-${String(m.month).padStart(2, '0')}`;
@@ -630,7 +634,7 @@ const PhotosOrgPage = () => {
   const tab = view.at === 'album' ? 'albums' : view.at === 'place' ? 'places' : view.at === 'similar' ? 'timeline' : view.at;
   return (
     <div className="page photos-page">
-      <PageHeader title="Photos" sub="your photos and videos, by what is in them and when"/>
+      <PageHeader title="Photos" sub="your photos, by what is in them and when"/>
       <PhotosOrgTabs at={tab}/>
       {body}
     </div>

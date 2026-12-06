@@ -769,11 +769,12 @@ async def test_months_counts_on_the_household_clock_and_the_month_jump(ph) -> No
     jan = await _item("jan.jpg", taken=datetime(2024, 1, 15, tzinfo=UTC))
     vid = await _item("v.mp4", kind="video", taken=datetime(2024, 3, 20, tzinfo=UTC))
     with household_time.use_zone(zone):
-        got = (await _call("GET", "/api/photos/months", "ben")).json()["months"]
-        assert got == [{"year": 2024, "month": 3, "count": 2}, {"year": 2024, "month": 2, "count": 1},
-                       {"year": 2024, "month": 1, "count": 1}]
-        only = (await _call("GET", "/api/photos/months", "ben", params={"kind": "image"})).json()["months"]
-        assert only[0] == {"year": 2024, "month": 3, "count": 1}
+        # Photos only (owner, 2026-12-06): the video counts nowhere, and an
+        # old ?kind=video is ignored, never obeyed.
+        for params in ({}, {"kind": "video"}):
+            got = (await _call("GET", "/api/photos/months", "ben", params=params)).json()["months"]
+            assert got == [{"year": 2024, "month": 3, "count": 1}, {"year": 2024, "month": 2, "count": 1},
+                           {"year": 2024, "month": 1, "count": 1}]
         jump = (await _call("GET", "/api/photos/timeline", "ben", params={"month": "2024-02"})).json()
         assert [i["id"] for i in jump["items"]] == [feb, jan]
     assert vid and mar
@@ -1291,3 +1292,81 @@ async def test_understanding_off_hides_words_in_details_and_searches_names_only(
 
     async with session_scope() as s:
         assert (await ask.find(s, "photos of the beach", people=False)).state == "off"
+
+
+# ─── photos only (owner, 2026-12-06) ─────────────────────────────────────
+
+
+@requires_db
+async def test_a_video_never_appears_in_timeline_months_favorites_albums_or_places(ph) -> None:
+    """Phone camera clips included: videos live on the Videos page. A heart
+    or album row left on a video from before the rule is simply not shown,
+    and never becomes an album's cover."""
+    from domovoi import home_location
+
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": True, "places": True})
+        await home_location.save(s, {"name": "Portland", "lat": 45.52, "lon": -122.67, "country": "US"})
+    town = "Portland, Oregon, United States"
+    photo = await _item("a.jpg", taken=datetime(2024, 5, 15, tzinfo=UTC), place=town, gps=True)
+    clip = await _item("DCIM/clip.mp4", kind="video", taken=datetime(2024, 6, 15, tzinfo=UTC), place=town, gps=True)
+    lost = await _item("sea.mp4", kind="video", place="", gps=True)
+    aid = await _album("ben", "Trip", items=[photo])
+    # Rows from before the rule, put straight into the tables.
+    await _sql("INSERT INTO photo_album_items (album_id, item_id) VALUES (:a, :i)", a=aid, i=clip)
+    await _sql("UPDATE photo_albums SET cover_item_id = :i WHERE id = :a", a=aid, i=clip)
+    await _sql("INSERT INTO photo_favorites (person_id, item_id) VALUES (:p, :i), (:p, :j)",
+               p=ph["ben"], i=photo, j=clip)
+
+    def ids(r: Any) -> list[int]:
+        return [i["id"] for i in r.json()["items"]]
+
+    for params in ({}, {"kind": "video"}, {"month": "2024-06"}):
+        r = await _call("GET", "/api/photos/timeline", "ben", params=params)
+        assert ids(r) == [photo] and r.json()["total"] == 1, params
+    months = (await _call("GET", "/api/photos/months", "ben")).json()["months"]
+    assert months == [{"year": 2024, "month": 5, "count": 1}]
+    assert ids(await _call("GET", "/api/photos/favorites", "ben", params={"kind": "video"})) == [photo]
+    people = (await _call("GET", "/api/photos/favorites/people", "ben")).json()["people"]
+    assert {p["id"]: p["count"] for p in people} == {ph["ben"]: 1}
+    r = await _call("GET", f"/api/photos/albums/{aid}", "ben", params={"kind": "video"})
+    assert ids(r) == [photo] and r.json()["album"]["count"] == 1
+    assert r.json()["album"]["cover"]["id"] == photo
+    listed = (await _call("GET", "/api/photos/albums", "ben")).json()["albums"]
+    assert [(a["id"], a["count"], a["cover"]["id"]) for a in listed] == [(aid, 1, photo)]
+    # Places, Memories and More like this were photos only already.
+    pl = (await _call("GET", "/api/photos/places", "ben")).json()
+    assert [(p["name"], p["count"], p["cover"]["id"]) for p in pl["places"]] == [(town, 1, photo)]
+    assert pl["at_home"] == {"count": 1} and pl["no_town"] == 0
+    for params in ({"name": town}, {"at_home": "true"}, {"no_town": "true"}):
+        got = ids(await _call("GET", "/api/photos/places/items", "ben", params=params))
+        assert clip not in got and lost not in got, params
+    # A cover can't be set to a video, even one left in the album.
+    r = await _call("PATCH", f"/api/photos/albums/{aid}", "ben", json={"cover_item_id": clip})
+    assert r.status_code == 422
+
+
+@requires_db
+async def test_hearting_or_adding_a_video_is_refused_with_422(ph) -> None:
+    photo = await _item("a.jpg")
+    clip = await _item("DCIM/clip.mp4", kind="video")
+    r = await _call("PUT", f"/api/photos/items/{clip}/favorite", "ben")
+    assert r.status_code == 422 and r.json()["detail"] == "Only photos can be hearted"
+    assert (await _sql("SELECT count(*) FROM photo_favorites WHERE item_id = :i", i=clip)) == 0
+    # Taking an old heart off a video still works (it tidies up).
+    await _sql("INSERT INTO photo_favorites (person_id, item_id) VALUES (:p, :i)", p=ph["ben"], i=clip)
+    assert (await _call("DELETE", f"/api/photos/items/{clip}/favorite", "ben")).status_code == 200
+    assert (await _sql("SELECT count(*) FROM photo_favorites WHERE item_id = :i", i=clip)) == 0
+    aid = await _album("ben", "Mixed")
+    for batch in ([clip], [photo, clip]):
+        r = await _call("POST", f"/api/photos/albums/{aid}/items", "ben", json={"item_ids": batch})
+        assert r.status_code == 422 and r.json()["detail"] == "Only photos go in albums", batch
+    # Nothing went in, not even the photo sent with the video.
+    assert (await _sql("SELECT count(*) FROM photo_album_items WHERE album_id = :a", a=aid)) == 0
+    assert (await _call("POST", f"/api/photos/albums/{aid}/items", "ben",
+                        json={"item_ids": [photo]})).status_code == 200
+    # A video's details offer no heart and no "Add to album".
+    det = (await _call("GET", f"/api/media/items/{clip}/details", "ben")).json()
+    assert det["can_like"] is False and det["can_organize"] is False
+    det = (await _call("GET", f"/api/media/items/{photo}/details", "ben")).json()
+    assert det["can_like"] is True and det["can_organize"] is True

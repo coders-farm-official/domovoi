@@ -195,8 +195,9 @@ by default** and an admin turns on **Use photo locations**.
 
 Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places**.
 
-- **Timeline:** every photo and video by the date it was taken, newest
-  first. **Jump to** picks a month. The search box still finds them by
+- **Timeline:** every photo by the date it was taken, newest first.
+  Photos only: videos, phone camera clips included, are on the Videos
+  page, and can't be hearted or put in an album. **Jump to** picks a month. The search box still finds them by
   words and times.
 - **On this day:** photos taken on today's date in earlier years, above
   the Timeline ("3 years ago · Snow day"). An admin can also show it on
