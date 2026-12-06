@@ -231,15 +231,16 @@ async def _details(item_id: int, request: Request, frames_from: int, frames_limi
         from web.backend.api import photos_organize as org_api
 
         who = await org_api.viewer(request, s)
-        out["favorite"] = await organize.is_favorite(s, who.person_id, item_id)
         # Photos only (owner, 2026-12-06): a video is never hearted or put
-        # in an album, so its sheet offers neither.
+        # in an album, so its sheet offers neither, and shows none of the
+        # hearts or album rows left on it from before (PHO-21).
         photo = m["kind"] == "image"
+        out["favorite"] = photo and await organize.is_favorite(s, who.person_id, item_id)
         out["can_like"] = photo and who.person_id is not None and not who.shared
         out["can_organize"] = photo and who.can_change
         if not who.shared:
-            out["liked_by"] = await organize.liked_by(s, item_id)
-        out["albums"] = await organize.item_albums(s, who, item_id)
+            out["liked_by"] = await organize.liked_by(s, item_id) if photo else []
+        out["albums"] = await organize.item_albums(s, who, item_id) if photo else []
         out["similar"] = m["kind"] == "image" and await org_api.similar_available(s)
 
         if places_shown:

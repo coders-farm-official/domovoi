@@ -416,6 +416,10 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     # A file not seen at the last walk (deleted or moved away, kept for its
     # grace period in case it comes back) is not listed (1.6.0).
     where: list[str] = ["m.missing_since IS NULL"]
+    if kind and query.kind and kind != query.kind:
+        # Asked for one kind ("clip" on the photos-only Photos page): the
+        # words want the other, so nothing matches, rather than every photo.
+        where.append("FALSE")
     kind = kind or query.kind
     if kind in ("image", "video"):
         where.append("m.kind = :kind")

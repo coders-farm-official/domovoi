@@ -238,13 +238,17 @@ def _public(a: dict[str, Any]) -> dict[str, Any]:
 async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
     async with session_scope() as s:
         v = await viewer(request, s)
-        if not await org.item_exists(s, item_id):
+        kind = await org.item_kind(s, item_id)
+        if kind is None:
             raise HTTPException(status_code=404, detail="no such photo or video")
-        out = {"id": item_id, "albums": await org.item_albums(s, v, item_id),
-               "favorite": await org.is_favorite(s, v.person_id, item_id),
-               "can_like": v.person_id is not None and not v.shared}
+        # Photos only (owner, 2026-12-06): a video shows no hearts or albums,
+        # even rows left on it from before (PHO-21).
+        photo = kind == "image"
+        out = {"id": item_id, "albums": await org.item_albums(s, v, item_id) if photo else [],
+               "favorite": photo and await org.is_favorite(s, v.person_id, item_id),
+               "can_like": photo and v.person_id is not None and not v.shared}
         if not v.shared:
-            out["liked_by"] = await org.liked_by(s, item_id)
+            out["liked_by"] = await org.liked_by(s, item_id) if photo else []
         return out
 
 

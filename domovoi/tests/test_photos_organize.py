@@ -1370,3 +1370,27 @@ async def test_hearting_or_adding_a_video_is_refused_with_422(ph) -> None:
     assert det["can_like"] is False and det["can_organize"] is False
     det = (await _call("GET", f"/api/media/items/{photo}/details", "ben")).json()
     assert det["can_like"] is True and det["can_organize"] is True
+
+
+async def test_old_hearts_and_album_rows_on_a_video_are_not_shown(ph) -> None:
+    """PHO-21: rows left on a video from before photos-only show nowhere."""
+    clip = await _item("DCIM/old.mp4", kind="video")
+    aid = await _album("ben", "Old")
+    await _sql("INSERT INTO photo_album_items (album_id, item_id) VALUES (:a, :i)", a=aid, i=clip)
+    await _sql("INSERT INTO photo_favorites (person_id, item_id) VALUES (:p, :i)", p=ph["ben"], i=clip)
+    det = (await _call("GET", f"/api/media/items/{clip}/details", "ben")).json()
+    assert det["favorite"] is False and det["albums"] == [] and det.get("liked_by", []) == []
+    got = (await _call("GET", f"/api/photos/items/{clip}/albums", "ben")).json()
+    assert got["albums"] == [] and got["favorite"] is False and got["can_like"] is False
+    assert got.get("liked_by", []) == []
+
+
+async def test_asking_photos_only_for_clips_finds_nothing_not_every_photo(ph) -> None:
+    """"clip" or "movie" on the photos-only Photos page: no match, not all photos."""
+    await _item("a.jpg")
+    await _item("DCIM/clip.mp4", kind="video")
+    for q in ("clip", "movie"):
+        got = (await _call("GET", "/api/media/search", "ben", params={"q": q, "kind": "image"})).json()["items"]
+        assert got == [], q
+    vids = (await _call("GET", "/api/media/search", "ben", params={"q": "clip"})).json()["items"]
+    assert [i["kind"] for i in vids] == ["video"]
