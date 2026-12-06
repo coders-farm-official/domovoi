@@ -128,18 +128,22 @@ def _is_connect_failure(exc: BaseException) -> bool:
     return isinstance(exc, httpx.ConnectError)
 
 
-def _short_check_failed(url: Any, exc: BaseException) -> None:
+def _short_check_failed(url: Any, exc: BaseException, *, refusals: bool = True) -> None:
     """A short (2 s) check of Ollama (the /api/ps warmth check, the
     /api/version check) failed. A refusal opens the fail-fast window, and
     so does a CONNECT that timed out: a refused connect takes ~2 s to come
     back on Windows, so inside the check's own 2 s limit it reads as a
     timeout (TURN-25 cycle 2: the window stayed shut, the room said "One
     moment." and the turn took ~6 s). A read that timed out had a
-    connection, and opens nothing. The window is short (UNREACHABLE_HOLD_SEC)
-    and any request that then connects closes it."""
+    connection, and opens nothing. The window runs out after
+    UNREACHABLE_HOLD_SEC (3 s); while it is open nothing tries the server.
+
+    ``refusals=False`` for a check through the gated client (_reach_gate):
+    the gate records a real refusal itself, and its own "refused moments
+    ago" error must not hold the window open again."""
     import httpx
 
-    if _is_connect_failure(exc) or isinstance(exc, httpx.ConnectTimeout):
+    if isinstance(exc, httpx.ConnectTimeout) or (refusals and _is_connect_failure(exc)):
         note_unreachable(url)
 
 
@@ -1549,7 +1553,9 @@ class RealOllamaClient:
             resp.raise_for_status()
             version = resp.json().get("version")
         except Exception as e:  # noqa: BLE001 — unknown version, not a failure
-            _short_check_failed(self._url, e)
+            # Through the gate when the client has one (its refusals are
+            # recorded there); a short-lived client's refusal counts here.
+            _short_check_failed(self._url, e, refusals=not (inner is not None and hasattr(inner, "get")))
             log.debug("ollama /api/version failed: %s", e)
             return None
         return _parse_ollama_version(version)

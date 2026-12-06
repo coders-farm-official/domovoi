@@ -916,3 +916,19 @@ async def test_a_no_to_an_everywhere_did_you_mean_plays_nothing(house, monkeypat
     assert answer.music_action != "start"
     assert music_groups.share_of("dining_room") is None
     assert house.lib.played == []
+
+
+@pytest.mark.parametrize("said", ["what time is it", "play jazz"])
+async def test_a_turn_that_is_not_an_answer_goes_back_to_the_router(house, monkeypatch, said) -> None:
+    """A reply to an everywhere question that answers nothing is handed
+    back (None) for the router to route, never "I couldn't play that."."""
+    from uuid import uuid4
+
+    from domovoi.tests.test_music_rooms import _music
+
+    parked = _did_you_mean(monkeypatch)
+    ctx = _ctx(session_id=uuid4())
+    await _say("shuffle glass harber everywhere", ctx, FakeDB())
+    (park,) = parked
+    assert await _music().handle_choice_reply(park["kind"], park["data"], said, ctx, FakeDB()) is None
+    assert music_groups.share_of("dining_room") is None

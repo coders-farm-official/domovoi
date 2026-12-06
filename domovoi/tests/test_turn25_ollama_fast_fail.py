@@ -239,3 +239,14 @@ async def test_streamed_answer_still_says_the_line_for_a_slow_live_model(monkeyp
     monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.1)
     seen, starts, _ = await _run_turn(monkeypatch, [0.4, "Ulaanbaatar."], interim.SLOW_TEXT)
     assert seen["synth"][0] == interim.SLOW_TEXT
+
+
+async def test_the_gates_own_refusal_does_not_hold_the_window_open(monkeypatch) -> None:
+    """The /api/version check goes through the gate: while the window is
+    open the gate's own "refused moments ago" error must not restart it."""
+    c = ollama_mod.RealOllamaClient(url=DEAD, qa_model="qa", tool_model="tool")
+    ollama_mod.note_unreachable(DEAD)
+    until = dict(ollama_mod._unreachable_until)
+    await asyncio.sleep(0.01)
+    assert await c._server_version() is None
+    assert ollama_mod._unreachable_until == until

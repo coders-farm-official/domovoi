@@ -140,6 +140,10 @@ def control_room_patterns(
 
 # ─── Groups' fast paths (shared queues, domovoi/music_groups.py) ─────────
 
+#: _shared_answer: not a question about a play for several rooms (or one
+#: turned away before the play); the reply is answered the ordinary way.
+_NOT_SHARED: Any = object()
+
 #: What "play <these> everywhere" means when it is the music playing now.
 THIS_WORDS = frozenset({
     "this", "it", "this song", "this music", "the music", "what's playing",
@@ -1078,7 +1082,7 @@ class MusicRoomsMixin(RoomCommandsMixin):
                 data, ctx, session,
                 lambda target: parent.handle_confirmation(kind, data, affirmative, target, session),
             )
-            if shared is not None:
+            if shared is not _NOT_SHARED:
                 return shared
         retarget = await self._retarget(data, ctx, session)
         if retarget is None:
@@ -1095,7 +1099,7 @@ class MusicRoomsMixin(RoomCommandsMixin):
             data, ctx, session,
             lambda target: parent.handle_choice_reply(kind, data, transcript, target, session),
         )
-        if shared is not None:
+        if shared is not _NOT_SHARED:
             return shared
         retarget = await self._retarget(data, ctx, session)
         if retarget is None:
@@ -1112,23 +1116,35 @@ class MusicRoomsMixin(RoomCommandsMixin):
         for that place again — here (or in one of its rooms) with every
         other connected one hearing it — where it used to play in the
         speaking room alone (INT-68, cycle 2). A reply that plays nothing
-        (a "no", the question asked again) comes back as it is. None: an
-        ordinary question, answered as before."""
+        (a "no", the question asked again) comes back as it is, and one that
+        is not an answer at all ("what time is it") comes back None, so the
+        router routes the turn. :data:`_NOT_SHARED`: an ordinary question,
+        or a check before the play turned it away (the place's rooms all
+        offline, the room may not reach others) — answered as before."""
         said_place = data.get("share_place") if isinstance(data, dict) else None
         if not isinstance(said_place, str) or not said_place:
-            return None
+            return _NOT_SHARED
         rooms = await rooms_mod.household_rooms(session, ctx.app)
         place = rooms_mod.read_place(said_place, rooms)
         if place is None or place.kind not in ("everywhere", "group"):
-            return None
+            return _NOT_SHARED
         ask = _Ask(family="play", head="play", obj="", whole="", verb="", place=place)
+        answered: list[Response | None] = []
 
         async def _run(target: Context) -> Response | None:
-            return await answer(target)
+            response = await answer(target)
+            answered.append(response)
+            return response
 
         if place.kind == "group":
-            return await self._in_group(ask, "play", place, ctx, session, run_play=_run)
-        return await self._everywhere(ask, "play", rooms, ctx, session, run_play=_run)
+            response = await self._in_group(ask, "play", place, ctx, session, run_play=_run)
+        else:
+            response = await self._everywhere(ask, "play", rooms, ctx, session, run_play=_run)
+        if not answered:
+            return _NOT_SHARED
+        if answered[0] is None:
+            return None
+        return response
 
     async def _retarget(self, data: Any, ctx: Context, session: AsyncSession):
         """For a "did you mean …?" asked about another room's play: (that
