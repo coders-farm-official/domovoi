@@ -1,0 +1,480 @@
+"""Only this house's own music players are stopped, removed, made again or
+started (Testing's DKR-4, domovoi/docker_names.py player_refusal).
+
+A restored copy of a house on the same machine, whose ownership the copy
+check couldn't settle (the original's docker-names.txt unreadable), said on
+Health that it "changes nothing", yet its start removed the original's
+RUNNING player and made it again for the copy's music folder. Now every
+path of the provisioner that touches an existing container asks first:
+
+* stamped with this house's own home stamp: as before;
+* an older core's bare, unstamped player (the owner's houses): as before,
+  while no copy check is unclear;
+* stamped for another data folder, labelled for another house, anything
+  unstamped while a copy check is unclear, anything while the identity is
+  unknown: left exactly as it is, and Health says which player and what an
+  admin can do.
+
+Docker and the database are fakes throughout."""
+
+from __future__ import annotations
+
+import json
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from domovoi import docker_names as dn
+from domovoi import mpd_provisioner as mp
+from domovoi.tests.conftest import requires_db
+from domovoi.tests.test_mpd_self_heal import guard_env  # noqa: F401 — the guard fixture
+
+HOUSE_A = "1a2b3c4d-0000-4000-8000-000000000001"
+SFX_A = "1a2b3c4d"
+NAME = f"domovoi-mpd-kitchen-{SFX_A}"
+OLD_MUSIC, NEW_MUSIC = "/srv/a-music", "/srv/c-music"
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    dn.reset_for_tests()
+    mp.reset_self_heal()
+    mp._port_problems.clear()
+    monkeypatch.setattr(mp, "run_user", lambda: "1000:1000")
+    monkeypatch.setattr(mp, "run_groups", lambda: [])
+    monkeypatch.setattr(mp, "_nested_mountpoints", lambda music_dir: [])
+
+    async def after(room_id, port):
+        return None
+
+    monkeypatch.setattr(mp, "_after_start", after)
+    yield
+    dn.reset_for_tests()
+    mp.reset_self_heal()
+    mp._port_problems.clear()
+
+
+class _Docker:
+    """Containers by name: labels, state, /music source, control-port
+    address, image. Every command recorded."""
+
+    def __init__(self, monkeypatch, **containers: dict[str, Any]) -> None:
+        self.containers = {n: dict(c) for n, c in containers.items()}
+        self.calls: list[tuple[str, ...]] = []
+        self.run_error: str | None = None
+        monkeypatch.setattr(mp, "_run_docker", self)
+
+    def acts(self) -> list[tuple[str, ...]]:
+        """What changed anything: stop, rm, start, run -d."""
+        return [c for c in self.calls if c[0] in ("stop", "rm", "start", "rename")
+                or c[:2] == ("run", "-d")]
+
+    async def __call__(self, *args: str, timeout: float = 60.0) -> tuple[int, str, str]:
+        self.calls.append(args)
+        name = args[-1]
+        c = self.containers.get(name)
+        if args[0] == "inspect":
+            fmt = args[2]
+            if c is None:
+                return 1, "", f"Error: No such object: {name}"
+            if fmt == "{{.State.Status}}":
+                return 0, c.get("state", "running") + "\n", ""
+            if fmt == "{{json .HostConfig.PortBindings}}":
+                return 0, json.dumps({"6600/tcp": [{"HostIp": c.get("bind", mp._CONTROL_BIND)}]}), ""
+            if fmt == "{{json .Config.Labels}}":
+                return 0, json.dumps(c.get("labels", {})), ""
+            if fmt == "{{json .NetworkSettings.Ports}}":
+                return 0, json.dumps({"6600/tcp": [{"HostPort": "6650"}]}), ""
+            if fmt == "{{.Image}}":
+                return 0, c.get("image", "sha256:old") + "\n", ""
+            if 'eq .Destination "/music"' in fmt:
+                return 0, c.get("music", OLD_MUSIC) + "\n", ""
+            return 0, "", ""
+        if args[0] == "rm":
+            self.containers.pop(name, None)
+            return 0, "", ""
+        if args[:2] == ("run", "-d"):
+            if self.run_error:
+                return 125, "", self.run_error
+            made = args[args.index("--name") + 1]
+            self.containers[made] = {"state": "running", "labels": {}, "music": NEW_MUSIC}
+            return 0, "id\n", ""
+        return 0, "", ""
+
+
+def _stamped(stamp: str, home_dir: str, *, house: str = SFX_A, **kw) -> dict[str, Any]:
+    return {"labels": {dn.HOUSE_LABEL: house, dn.HOME_LABEL: stamp, dn.HOME_DIR_LABEL: home_dir}, **kw}
+
+
+def _house_c(tmp_path: Path) -> tuple[Path, Path]:
+    """House C, a copy of A on the same machine: A's folder exists, C's is
+    this house. Returns (A's folder, C's folder)."""
+    a = tmp_path / "a" / ".domovoi"
+    c = tmp_path / "c" / ".domovoi"
+    a.mkdir(parents=True)
+    c.mkdir(parents=True)
+    dn.set_for_tests(HOUSE_A, required=True)
+    dn._set_home(c / dn.IDENTITY_FILE_NAME)
+    return a, c
+
+
+A_STAMP = "a0" * 6
+
+
+async def _ambiguous(tmp_path: Path) -> Path:
+    """DKR-4's ambiguous case: A's player carries this house's suffix and
+    A's stamp, and A's docker-names.txt can't be read (hidden), so the copy
+    check can't tell: a Health line, no new identity."""
+    a, _ = _house_c(tmp_path)
+
+    async def rows(sfx):
+        return [(NAME, A_STAMP, str(a), time.time() - 3600)]
+
+    assert await dn.check_home_copy(list_stamped=rows) is False
+    assert "changes nothing" in (dn._STATE.home_problem or "")
+    return a
+
+
+async def _warm(name: str = NAME, music_dir: str = NEW_MUSIC) -> None:
+    """What warm_known_rooms asks of a room's player at the core's start."""
+    await mp._ensure_container(name=name, image="domovoi-mpd:latest", control_port=6650,
+                               http_port=8050, music_dir=music_dir, volume_name="v",
+                               check_music_mount=True, room_id="kitchen")
+
+
+# ─── the music-folder change at the start (DKR-4 itself) ──────────────────
+
+async def test_ambiguous_a_music_folder_change_remakes_nothing_and_health_says_so(
+        monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a))})
+    await _warm()
+    assert docker.acts() == [], "the original's running player is never removed"
+    assert NAME in docker.containers
+    lines = [text for tone, text in dn.problems() if tone == "err"]
+    assert any("changes nothing" in t for t in lines)              # the copy check's line
+    (mine,) = [t for t in lines if t.startswith("Domovoi left the music player")]
+    assert mine == mp.ownership_line(
+        NAME, "making it again for the new music folder",
+        "Domovoi can't tell yet whether this house is a copy of another Domovoi on this machine, "
+        "and this player doesn't carry this house's own home stamp")
+    assert "new-identity" in mine and f"docker rm -f {NAME}" in mine and "LINUX_HOST.md" in mine
+
+
+async def test_ambiguous_an_unstamped_player_is_left_alone_too(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: {"labels": {}}})
+    await _warm()
+    assert docker.acts() == []
+    assert any(NAME in t for t in mp.ownership_problems())
+
+
+async def test_ambiguous_a_player_with_this_house_s_own_stamp_is_still_remade(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(dn._STATE.home, dn._STATE.home_dir)})
+    await _warm()
+    assert ("rm", "-f", NAME) in docker.acts() and docker.acts()[-1][:2] == ("run", "-d")
+    assert mp.ownership_problems() == []
+
+
+@pytest.mark.parametrize("labels", [
+    {dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: A_STAMP, dn.HOME_DIR_LABEL: "/home/other/.domovoi"},
+    {dn.HOUSE_LABEL: "0badc0de"},
+    {dn.HOUSE_LABEL: "0badc0de", dn.HOME_LABEL: A_STAMP, dn.HOME_DIR_LABEL: "/home/other/.domovoi"},
+], ids=["another-folder's-stamp", "another-house's-label", "both"])
+async def test_a_foreign_player_is_untouched(monkeypatch, tmp_path, labels) -> None:
+    _house_c(tmp_path)                                  # nothing unclear
+    docker = _Docker(monkeypatch, **{NAME: {"labels": labels}})
+    await _warm()
+    assert docker.acts() == []
+    (line,) = mp.ownership_problems()
+    assert line.startswith(f"Domovoi left the music player {NAME} exactly as it is")
+    assert ("another data folder" in line) or ("another house (0badc0de)" in line)
+
+
+async def test_an_own_stamped_player_is_remade_as_before(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(dn._STATE.home, dn._STATE.home_dir)})
+    await _warm()
+    assert [c[0] for c in docker.acts()] == ["rm", "run"]
+    assert docker.containers[NAME]["music"] == NEW_MUSIC
+    assert dn.problems() == []
+
+
+async def test_a_legacy_bare_player_is_remade_as_before(monkeypatch, tmp_path) -> None:
+    """The owner's houses: bare, unstamped players recorded in mpd_rooms,
+    no new identity ever; a music-folder change remakes their own player."""
+    _house_c(tmp_path)
+    bare = "domovoi-mpd-kitchen"
+    docker = _Docker(monkeypatch, **{bare: {"labels": {"domovoi.mpd-conf": "x"}}})
+    await _warm(bare)
+    assert [c[0] for c in docker.acts()] == ["rm", "run"]
+    assert dn.problems() == []
+
+
+async def test_a_player_stamped_for_the_folder_this_house_moved_from_is_remade(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    old_dir = str(tmp_path / "gone" / ".domovoi")
+    stamp = dn.home_stamp(old_dir, dn._STATE.home_salt)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(stamp, old_dir)})
+    await _warm()
+    assert [c[0] for c in docker.acts()] == ["rm", "run"]
+
+
+async def test_nothing_is_touched_while_the_identity_is_unknown(monkeypatch) -> None:
+    dn.set_for_tests(HOUSE_A, required=True, verified=False)
+    docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}}})
+    await _warm("domovoi-mpd-kitchen")
+    assert docker.acts() == []
+    assert any("identity isn't known yet" in t for t in mp.ownership_problems())
+
+
+async def test_docker_that_can_t_say_whose_it_is_remakes_nothing(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: {"labels": {}}})
+    real = docker.__call__
+
+    async def no_labels(*args, timeout=60.0):
+        if args[0] == "inspect" and args[2] == "{{json .Config.Labels}}":
+            docker.calls.append(args)
+            return 1, "", "Cannot connect to the Docker daemon"
+        return await real(*args, timeout=timeout)
+
+    monkeypatch.setattr(mp, "_run_docker", no_labels)
+    await _warm()
+    assert docker.acts() == []
+
+
+# ─── the provisioner's other paths ───────────────────────────────────────
+
+async def test_a_foreign_player_on_every_interface_is_not_remade(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a), bind="", music=NEW_MUSIC)})
+    await mp._ensure_container(name=NAME, image="i", control_port=6650, http_port=8050,
+                               music_dir=NEW_MUSIC, volume_name="v", room_id="kitchen")
+    assert docker.acts() == []
+    assert any("control port on this machine only" in t for t in mp.ownership_problems())
+
+
+async def test_a_legacy_player_on_every_interface_is_still_remade(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}, "bind": ""}})
+    await mp._ensure_container(name="domovoi-mpd-kitchen", image="i", control_port=6650,
+                               http_port=8050, music_dir=OLD_MUSIC, volume_name="v", room_id="kitchen")
+    assert [c[0] for c in docker.acts()] == ["rm", "run"]
+
+
+async def test_a_foreign_player_on_an_older_mpd_conf_is_not_remade(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a), music=NEW_MUSIC)})
+
+    async def verdict(*a, **k):
+        return "recreate", "older"
+
+    monkeypatch.setattr(mp, "_conf_verdict", verdict)
+    await mp._ensure_container(name=NAME, image="i", control_port=6650, http_port=8050,
+                               music_dir=NEW_MUSIC, volume_name="v", room_id="kitchen", check_conf=True)
+    assert docker.acts() == [] and "kitchen" not in mp.conf_pending()
+    assert any("with the new mpd.conf" in t for t in mp.ownership_problems())
+
+
+async def test_a_foreign_stopped_player_is_not_started(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a), state="exited", music=NEW_MUSIC)})
+    with pytest.raises(RuntimeError, match="not provably this house's own"):
+        await mp._ensure_container(name=NAME, image="i", control_port=6650, http_port=8050,
+                                   music_dir=NEW_MUSIC, volume_name="v", room_id="kitchen")
+    assert docker.acts() == []
+
+
+async def test_a_stopped_legacy_player_is_started_as_before(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}, "state": "exited"}})
+    await mp._ensure_container(name="domovoi-mpd-kitchen", image="i", control_port=6650,
+                               http_port=8050, music_dir=OLD_MUSIC, volume_name="v", room_id="kitchen")
+    assert docker.acts() == [("start", "--", "domovoi-mpd-kitchen")]
+
+
+async def test_a_name_taken_meanwhile_is_never_removed_after_a_failed_run(monkeypatch) -> None:
+    docker = _Docker(monkeypatch)
+    docker.run_error = (f'docker: Error response from daemon: Conflict. The container name "/{NAME}" '
+                        'is already in use by container "2cc7c9dd".')
+    with pytest.raises(RuntimeError, match="already in use"):
+        await mp._create_container(name=NAME, image="i", control_port=6650, http_port=8050,
+                                   music_dir=NEW_MUSIC, volume_name="v")
+    assert not [c for c in docker.calls if c[0] == "rm"]
+
+
+async def test_the_self_heal_starts_no_foreign_player(monkeypatch, tmp_path) -> None:
+    from domovoi.tests.test_mpd_self_heal import room_player
+
+    a = await _ambiguous(tmp_path)
+    obs = room_player(NAME, labels={dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: A_STAMP,
+                                    dn.HOME_DIR_LABEL: str(a)})
+    started: list[str] = []
+
+    async def inspect(target):
+        return obs
+
+    async def none(*a, **k):
+        return None
+
+    async def trusted():
+        return {obs.image_id}
+
+    async def start(target):
+        started.append(target)
+
+    monkeypatch.setattr(mp, "_inspect_room", inspect)
+    monkeypatch.setattr(mp, "frozen_by", none)
+    monkeypatch.setattr(mp, "_trusted_image_ids", trusted)
+    monkeypatch.setattr(mp, "_start_container", start)
+    assert await mp.start_stopped_room("kitchen", NAME, why="test") == "refused"
+    assert started == []
+    assert any("instead of starting it" in t for t in mp.ownership_problems())
+    # This house's own (its stamp) is started as before.
+    mp._ownership_problems.clear()
+    obs = room_player(NAME, labels={dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: dn._STATE.home,
+                                    dn.HOME_DIR_LABEL: dn._STATE.home_dir})
+    assert await mp.start_stopped_room("kitchen", NAME, why="test") == "started"
+    assert started == [obs.id]
+
+
+# The paths that read mpd_rooms: a stand-in database.
+
+class _Result:
+    def __init__(self, rows: list[tuple]) -> None:
+        self.rows, self.rowcount = rows, len(rows)
+
+    def all(self):
+        return self.rows
+
+    def scalar(self):
+        return self.rows[0][0] if self.rows else None
+
+    def first(self):
+        return self.rows[0] if self.rows else None
+
+
+def _db(monkeypatch, room: tuple) -> None:
+    from domovoi.db import session as db_session
+
+    class _S:
+        async def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if sql.startswith("SELECT container_name"):
+                return _Result([(room[3],)])
+            if sql.startswith("DELETE"):
+                return _Result([(1,)])
+            return _Result([room])
+
+    @asynccontextmanager
+    async def scope():
+        yield _S()
+
+    monkeypatch.setattr(db_session, "session_scope", scope)
+
+
+async def test_moved_media_folders_remake_no_foreign_player(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    _db(monkeypatch, ("kitchen", 6650, 8050, NAME))
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a))})
+    (entry,) = await mp.recreate_rooms("the media folders moved")
+    assert "not provably this house's own" in entry["error"]
+    assert docker.acts() == []
+
+
+async def test_moved_media_folders_remake_a_legacy_player_as_before(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    _db(monkeypatch, ("kitchen", 6650, 8050, "domovoi-mpd-kitchen"))
+    docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}}})
+    (entry,) = await mp.recreate_rooms("the media folders moved")
+    assert entry["error"] is None
+    assert [c[0] for c in docker.acts()] == ["rm", "run"]
+
+
+async def test_the_image_rebuild_moves_no_foreign_player(monkeypatch, tmp_path) -> None:
+    from domovoi import self_restart
+    from domovoi.container_guard import engine
+
+    a = await _ambiguous(tmp_path)
+    _db(monkeypatch, ("kitchen", 6650, 8050, NAME))
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a), music=NEW_MUSIC)})
+
+    async def none(*a, **k):
+        return None
+
+    async def image_id(tag):
+        return "sha256:new"
+
+    async def baseline(*a, **k):
+        return "recorded"
+
+    monkeypatch.setattr(mp, "rebuild_unavailable", lambda: None)
+    monkeypatch.setattr(self_restart, "underway", lambda: False)
+    monkeypatch.setattr(mp, "_build_image", none)
+    monkeypatch.setattr(mp, "_image_id", image_id)
+    monkeypatch.setattr(engine, "note_mpd_image", baseline)
+    out = await mp.rebuild_image()
+    (entry,) = out["rooms"]
+    assert entry["recreated"] is False and "not provably this house's own" in entry["error"]
+    assert docker.acts() == []
+    assert any("rebuilt image" in t for t in mp.ownership_problems())
+
+
+async def test_retiring_a_room_removes_no_foreign_player(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    _db(monkeypatch, ("kitchen", 6650, 8050, NAME))
+    docker = _Docker(monkeypatch, **{NAME: _stamped(A_STAMP, str(a))})
+    out = await mp.remove_room("kitchen")
+    assert out == {"container": False, "row": True}
+    assert docker.acts() == [] and NAME in docker.containers
+
+
+async def test_retiring_a_legacy_room_removes_its_player_as_before(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    _db(monkeypatch, ("kitchen", 6650, 8050, "domovoi-mpd-kitchen"))
+    docker = _Docker(monkeypatch, **{"domovoi-mpd-kitchen": {"labels": {}}})
+    out = await mp.remove_room("kitchen")
+    assert out == {"container": True, "row": True}
+    assert docker.acts() == [("rm", "-f", "domovoi-mpd-kitchen")]
+
+
+# ─── the container guard ─────────────────────────────────────────────────
+
+def test_the_guard_s_judge_is_the_provisioner_s(tmp_path) -> None:
+    """The guard's auto-start (engine._auto_start) asks
+    docker_names.player_refusal of the container's labels before it starts
+    anything; the cases it answers."""
+    _house_c(tmp_path)
+    own = {dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: dn._STATE.home, dn.HOME_DIR_LABEL: dn._STATE.home_dir}
+    other = {dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: A_STAMP, dn.HOME_DIR_LABEL: "/x/.domovoi"}
+    assert dn.player_refusal(own) is None
+    assert dn.player_refusal({}) is None
+    assert "another data folder" in (dn.player_refusal(other) or "")
+    assert "another house" in (dn.player_refusal({dn.HOUSE_LABEL: "0badc0de"}) or "")
+    dn._STATE.home_problem = "unclear"
+    assert dn.player_refusal(own) is None
+    assert "can't tell yet" in (dn.player_refusal({}) or "")
+
+
+@requires_db
+async def test_the_guard_starts_no_foreign_stopped_player(guard_env, tmp_path) -> None:
+    from domovoi.tests.test_mpd_self_heal import _check, stopped_player
+
+    guard, docker, clock, _, starts, _ = guard_env
+    _house_c(tmp_path)
+    docker.show(stopped_player(labels={dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: A_STAMP,
+                                       dn.HOME_DIR_LABEL: "/home/other/.domovoi"}))
+    status = await _check(guard, clock)
+    assert starts == []
+    (finding,) = status["findings"]
+    assert "Not started: it was made from another data folder" in finding["summary"]
+    # This house's own is started as before.
+    docker.show(stopped_player(labels={dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: dn._STATE.home,
+                                       dn.HOME_DIR_LABEL: dn._STATE.home_dir}))
+    await _check(guard, clock)
+    assert len(starts) == 1

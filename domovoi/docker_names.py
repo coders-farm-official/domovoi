@@ -241,6 +241,7 @@ def problems() -> list[tuple[str, str]]:
         from domovoi import mpd_provisioner
 
         out += [("err", text) for text in mpd_provisioner.port_problems()]
+        out += [("err", text) for text in mpd_provisioner.ownership_problems()]
     except Exception:  # noqa: BLE001 — Health never fails on this
         pass
     if _STATE.move_note:
@@ -368,6 +369,43 @@ def foreign(object_labels: dict[str, str] | None) -> bool:
     house = (object_labels or {}).get(HOUSE_LABEL)
     sfx = suffix()
     return bool(house) and sfx is not None and house != sfx
+
+
+def player_refusal(object_labels: dict[str, str] | None) -> str | None:
+    """Why a room's music player with these labels must NOT be stopped,
+    removed, made again or started by this house, in words, or None when it
+    is provably this house's own (DKR-4: a restored copy whose ownership
+    was unclear remade the original's running player for its own music
+    folder). Provably its own:
+
+    * stamped with this house's home stamp (made by this house, here);
+    * stamped for a data folder this house moved away from (the stamp is
+      this install's salt over that folder), while nothing is unclear;
+    * unstamped and not labelled for another house (an older core's bare
+      player, recorded in ``mpd_rooms``), while nothing is unclear.
+
+    Never anything while the running core doesn't know its identity, nor,
+    while a copy check is unclear (:func:`check_copy`,
+    :func:`check_home_copy`: Health says which container and what to do),
+    anything but a player with this house's own stamp."""
+    if _STATE.required and not ready():
+        return "this house's Docker identity isn't known yet"
+    found = object_labels or {}
+    house = str(found.get(HOUSE_LABEL) or "")
+    stamp = str(found.get(HOME_LABEL) or "")
+    home_dir = str(found.get(HOME_DIR_LABEL) or "")
+    if house and house != suffix():
+        return f"it is labelled for another house ({house})"
+    if stamp and _STATE.home and stamp == _STATE.home:
+        return None
+    if _STATE.copy_problem or _STATE.home_problem:
+        return ("Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
+                "machine, and this player doesn't carry this house's own home stamp")
+    if stamp:
+        if _STATE.home_salt and home_dir and stamp == home_stamp(home_dir, _STATE.home_salt):
+            return None                  # this house's, from the folder it moved away from
+        return f"it was made from another data folder ({home_dir or 'not named'})"
+    return None
 
 
 def strip_suffix(name: str) -> str:

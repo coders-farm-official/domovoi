@@ -619,6 +619,14 @@ class ContainerGuard:
             if shape:
                 notes[i] = f"Not started: {shape}."
                 continue
+            # Only this house's own player (DKR-4: a restored copy of the
+            # house shares its names until it takes an identity of its own).
+            from domovoi import docker_names
+
+            whose = docker_names.player_refusal(obs.labels)
+            if whose is not None:
+                notes[i] = f"Not started: {whose}."
+                continue
             starts = self._auto_starts.get(obs.id, [])
             if len(starts) >= AUTO_START_CAP:
                 notes[i] = (f"Domovoi started it {len(starts)} times in the last "

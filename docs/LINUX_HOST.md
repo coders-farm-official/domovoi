@@ -3131,7 +3131,17 @@ boot, before it makes anything, a house that finds a container with its
 own name but made, before this house existed, by the house whose folder
 holds its identity knows it is the copy, takes an identity of its own and
 says so on Settings → System → Health. Anything less clear is only a line
-there. The limit: a copy made before the original ever made a stamped
+there, and the house then stops, removes, makes again or starts only a
+room player that is provably its own: one with its own home stamp. An
+older core's unstamped player (recorded in the house's database) is its
+own too, but only while nothing is unclear; one stamped for another data
+folder, or labelled for another house, never is. So a music-folder change,
+an `mpd.conf` change, the image rebuild, a room's retirement and every
+self-heal start leave such a player exactly as it is, and Health names it:
+"Domovoi left the music player NAME exactly as it is instead of ...", with
+the reason and what to do (give the copy an identity of its own, below, or
+remove the player with `docker rm -f NAME` if it is this house's). The
+same holds while the house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
 container (one made with Domovoi 1.6.0) can't be told apart this way.
 And "before this house existed" means before Domovoi 1.6.0 first ran in
 that folder: if a copy on the same machine is upgraded to 1.6.0 before its
