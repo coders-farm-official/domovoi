@@ -117,7 +117,9 @@ More frames find more detail in a long video and cost more time.
   has been looked at, when, with which vision model and any error code,
   and for a video what its frames might show, what is said in it (with
   times) and its summary. A time plays the video from there.
-- **Videos page**: its search also looks inside videos.
+- **Videos page**: its search box matches file and folder names only. To
+  find a video by what is in it or said in it, ask by voice or in a chat,
+  or use the search in Settings → Chat & AI → Photos and videos.
 - **Words, times and places** can be mixed: "dog at the beach last summer",
   "Christmas 2021", "photos from Portland", "at home". A month, season or
   holiday with no year means every year's. A file that hasn't been looked
