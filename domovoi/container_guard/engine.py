@@ -102,6 +102,10 @@ AUTO_START_NOTES = 20
 # A container started this many times in this window is reported instead
 # of started again: it keeps stopping.
 AUTO_START_CAP = 3
+# What a stopped room player that isn't provably this house's own says
+# (DKR-4): fixed words, since every Health reader and the voice get it.
+NOT_OURS_NOTE = ("Not started: it isn't provably this house's own player (an admin can see why "
+                 "in Health).")
 AUTO_START_WINDOW_SEC = 30 * 60.0
 # Resolved incidents past the retention are pruned about once a day.
 PRUNE_EVERY_SEC = 24 * 3600.0
@@ -618,6 +622,20 @@ class ContainerGuard:
             shape = room_player_shape(obs)
             if shape:
                 notes[i] = f"Not started: {shape}."
+                continue
+            # Only this house's own player (DKR-4: a restored copy of the
+            # house shares its names until it takes an identity of its own).
+            from domovoi import docker_names
+
+            # Fixed words: the summary reaches every Health reader and the
+            # voice, so no folder or suffix; an admin sees the reason in
+            # Health's Docker names line.
+            whose = docker_names.player_refusal(obs.labels)
+            if whose is not None:
+                from domovoi import mpd_provisioner
+
+                mpd_provisioner.note_left_alone(obs.name.lstrip("/"), "starting it", whose)
+                notes[i] = NOT_OURS_NOTE
                 continue
             starts = self._auto_starts.get(obs.id, [])
             if len(starts) >= AUTO_START_CAP:

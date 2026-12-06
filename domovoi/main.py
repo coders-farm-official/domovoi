@@ -7368,6 +7368,21 @@ async def admin_delete_satellite(
                     "room device offline before retiring the room"
                 ),
             )
+    # The music player FIRST (DKR-4): it is removed only when it is provably
+    # this house's own and Docker answers; otherwise the purge is refused
+    # here, before any of the satellite's records change, so a refused
+    # retirement leaves the room exactly as it was (and no mpd_rooms row
+    # outlives a retired room).
+    removed_mpd: dict[str, bool] = {}
+    if purge and provisioned is not None:
+        from domovoi import mpd_provisioner
+
+        try:
+            removed_mpd = await mpd_provisioner.remove_room(room_id)
+        except mpd_provisioner.RetireRefused as e:
+            raise HTTPException(status_code=409 if e.kind == "not_ours" else 503,
+                                detail=str(e)) from None
+    async with session_scope() as s:
         removed_meta = await SatellitesRepository(s).delete(room_id)
         removed_pairing = await SatellitePairingRepository(s).reset_pairing(room_id)
         removed_approval = False
@@ -7383,12 +7398,6 @@ async def admin_delete_satellite(
     from domovoi import support_sessions
 
     await support_sessions.get_manager(app).end_for_satellite(room_id, "removed")
-    removed_mpd = {}
-    if purge and provisioned is not None:
-        from domovoi import mpd_provisioner
-
-        removed_mpd = await mpd_provisioner.remove_room(room_id)
-
     # Command recordings are not history: they exist to tune this room's
     # listening, and a room that is gone has nothing left to tune. Its
     # opt-in goes too, so a new satellite reusing the name starts off.
