@@ -55,7 +55,6 @@
 
 const PHOTOS_SETTINGS_HREF = '#settings/photos-and-videos';
 const PHOTOS_PAGE_SIZE = 40;
-const PHOTOS_KINDS = [{ id: '', label: 'all' }, { id: 'image', label: 'photos' }, { id: 'video', label: 'videos' }];
 
 const photosThumbUrl = (libraryId, path, size = 'm') => withDeviceToken(
   `${API_BASE}/api/images/thumb?library_id=${encodeURIComponent(libraryId)}`
@@ -550,7 +549,8 @@ const PhotosPage = () => {
     { quiet: true, eventTypes: ['media_understanding.changed'] });
   const [q, setQ] = React.useState('');
   const [asked, setAsked] = React.useState('');
-  const [kind, setKind] = React.useState('');
+  // Photos only (owner, 2026-12-06): videos live on the Videos page.
+  const kind = 'image';
   // Photos organizing (1.6.0, photos_organize.jsx): the Timeline (date
   // taken, newest first, with a month jump), "On this day", the tabs and
   // select mode. Without that file the page is the search grid it was.
@@ -582,19 +582,12 @@ const PhotosPage = () => {
       <>
         <PhotosProgressLine mu={mu} admin={admin}/>
         <form className="photos-search" role="search" onSubmit={submit}>
-          <input type="search" className="cal-inp" aria-label="Search photos and videos" maxLength={300}
+          <input type="search" className="cal-inp" aria-label="Search photos" maxLength={300}
                  placeholder="dog at the beach, christmas 2023, snow last winter" value={q}
                  onChange={(e) => setQ(e.target.value)}/>
           <Button type="submit" variant="primary" icon="search">Search</Button>
           {asked && <Button type="button" icon="x" onClick={clear}>clear</Button>}
         </form>
-        <div className="photos-kinds" role="group" aria-label="show">
-          {PHOTOS_KINDS.map((k) => (
-            <button key={k.id || 'all'} type="button" aria-pressed={kind === k.id}
-                    className={`btn btn-${kind === k.id ? 'primary' : 'secondary'}`}
-                    onClick={() => setKind(k.id)}>{k.label}</button>
-          ))}
-        </div>
         {facesOn && !shared && !org && <PhotosPeopleRow/>}
         {org && !asked && <PhotosOrgMemoriesStrip/>}
         {org && !asked && <PhotosOrgMonthJump kind={kind} month={month} onMonth={setMonth}/>}
@@ -602,10 +595,9 @@ const PhotosPage = () => {
         {!list.loading && !list.error && list.items.length === 0 && (
           asked
             ? <Empty title="nothing found" sub="Try other words, or a time like “last summer” or “2023”."/>
-            : <Empty title={kind === 'video' ? 'no videos yet' : (kind === 'image' ? 'no photos yet' : 'no photos or videos yet')}
-                     sub="Put them in the Pictures or Videos library." />
+            : <Empty title="no photos yet" sub="Put them in the Pictures library. Videos are on the Videos page." />
         )}
-        <PhotosGrid list={list} sel={sel}/>
+        <PhotosGrid list={list} sel={sel} noun="photos"/>
         {list.items.some((it) => it.might_show) && (
           <div className="photos-muted">Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong.</div>
         )}
@@ -615,7 +607,7 @@ const PhotosPage = () => {
 
   return (
     <div className="page photos-page">
-      <PageHeader title="Photos" sub="your photos and videos, by what is in them and when"/>
+      <PageHeader title="Photos" sub="your photos, by what is in them and when"/>
       {typeof PhotosOrgTabs === 'function' && !guest && <PhotosOrgTabs at="timeline"/>}
       {body}
     </div>

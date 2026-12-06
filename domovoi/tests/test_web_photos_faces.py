@@ -157,8 +157,7 @@ def driven(tmp_path_factory) -> dict:
         "photos_video": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
                             _snap("await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '').includes('play b.mp4'));")),
         "photos_search": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
-                             _snap("await h.type({ type: 'input' }, 'beach 2024'); await h.submit({ type: 'form' });"
-                                   " await h.click({ type: 'button', text: 'videos' });")),
+                             _snap("await h.type({ type: 'input' }, 'beach 2024'); await h.submit({ type: 'form' });")),
         "photos_off": _sc("PhotosPage", {"GET /api/media-understanding": {"settings": {"enabled": False}, "progress": {}}},
                           _snap()),
         "photos_off_admin_words": _sc("PhotosPage", {"GET /api/media-understanding": {"settings": {"enabled": False}, "progress": {}}},
@@ -239,11 +238,12 @@ def test_a_video_hit_opens_the_player_at_the_moment(driven) -> None:
     assert driven["photos_video"]["overlay"] == {"rel": "clips/b.mp4", "at": 83.0}
 
 
-def test_the_search_asks_the_server_with_the_words_and_the_kind(driven) -> None:
+def test_the_search_asks_the_server_with_the_words_for_photos_only(driven) -> None:
+    # Photos only (owner, 2026-12-06): no photos/videos switch; every search asks for images.
     hooks = driven["photos_search"]["hooks"]
-    assert "/api/media/search?q=" in hooks
-    assert "/api/media/search?q=beach%202024" in hooks
-    assert "/api/media/search?q=beach%202024&kind=video" in hooks
+    assert "/api/media/search?q=beach%202024&kind=image" in hooks
+    assert not [h for h in hooks if "kind=video" in h]
+    assert "photos and videos" not in driven["photos_search"]["blob"]
 
 
 def test_understanding_off_says_so_and_links_to_settings(driven) -> None:
@@ -254,7 +254,7 @@ def test_understanding_off_says_so_and_links_to_settings(driven) -> None:
     assert "turn it on" in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"]
     assert not [h for h in o["hooks"] if h.startswith("/api/media/search")]
-    assert "Search photos and videos" not in o["inputs"]
+    assert "Search photos" not in o["inputs"]
     assert "an admin turns it on" in driven["photos_off_admin_words"]["blob"]
 
 
@@ -266,7 +266,7 @@ def test_nothing_looked_at_yet_still_lists_them(driven) -> None:
     assert "nothing looked at yet" not in o["blob"]
     assert "None of 12 looked at so far." in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"]
-    assert "/api/media/search?q=" in o["hooks"]
+    assert "/api/media/search?q=&kind=image" in o["hooks"]
     assert "nothing found" in driven["photos_no_hits"]["blob"]
 
 

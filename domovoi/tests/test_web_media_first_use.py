@@ -232,7 +232,7 @@ def test_settings_says_where_it_looks_and_links_to_media_folders(driven) -> None
 
 def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
     o = driven["photos_first_use"]
-    assert "/api/media/search?q=" in o["hooks"]
+    assert "/api/media/search?q=&kind=image" in o["hooks"]   # photos only (owner, 2026-12-06)
     for name in ("cat.jpg", "dog.jpg", "party.mp4", "broken.jpg"):
         assert name in o["blob"], name
     assert o["blob"].count("not looked at yet") == 2
@@ -240,7 +240,7 @@ def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
     assert "None of 15 looked at so far." in o["blob"]
     assert "nothing looked at yet" not in o["blob"]
     assert o["imgs"] >= 4
-    assert "Search photos and videos" in o["inputs"]
+    assert "Search photos" in o["inputs"]
     assert "#settings/photos-and-videos" in o["hrefs"]
 
 
