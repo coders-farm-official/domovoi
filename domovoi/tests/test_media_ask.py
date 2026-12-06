@@ -154,6 +154,26 @@ def test_the_answer_names_the_page_that_has_them() -> None:
     assert ask.answer_text(asked, req).endswith("They're on the Videos page.")
 
 
+def test_the_words_follow_every_item_found_not_the_cards_shown() -> None:
+    """Testing, 2026-12-06: 13 found, the 12 cards shown photos and the
+    13th a video, said "13 photos … on the Photos page"."""
+    req = ask.read_request("show me pictures of the beach")
+    hidden_video = ask.Answer("found", _q(None, "beach"), cards=[_card()] * 12, count=13,
+                              kinds=("image", "video"))
+    text = ask.answer_text(hidden_video, req)
+    assert text.startswith("I found 13 photos and videos")
+    assert text.endswith("They're on the Photos and Videos pages.")
+    assert hidden_video.as_json()["kinds"] == ["image", "video"]
+    # past the search's limit the rest are unknown: both, unless asked
+    past = ask.Answer("found", _q(None, "beach"), cards=[_card()] * 12, count=100, more=True,
+                      kinds=("image",))
+    assert ask.answer_text(past, req).endswith("They're on the Photos and Videos pages.")
+    assert past.as_json()["kinds"] == ["image", "video"]
+    only_photos = ask.Answer("found", _q(None, "beach"), cards=[_card()] * 12, count=13, kinds=("image",))
+    assert ask.answer_text(only_photos, req).endswith("They're on the Photos page.")
+    assert only_photos.as_json()["kinds"] == ["image"]
+
+
 def test_the_honest_answers() -> None:
     assert ask.answer_text(ask.Answer("off", _q())) == \
         "Photo understanding is off; an admin can turn it on in Settings."

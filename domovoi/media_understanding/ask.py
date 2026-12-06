@@ -181,12 +181,19 @@ class Answer:
     cards: list[dict[str, Any]] = field(default_factory=list)
     count: int = 0
     more: bool = False
+    #: The kinds ("image", "video") among EVERY item found, not only the
+    #: cards shown: 12 photo cards and a 13th result that is a video are
+    #: "photos and videos" on both pages (Testing, 2026-12-06). With
+    #: ``more`` there are items past the search's limit whose kinds aren't
+    #: known: both kinds then, unless one was asked for (:func:`_kinds`).
+    kinds: tuple[str, ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         """The chat row's ``media`` (and a voice turn's ``data``)."""
         return {"state": self.state, "query": {"words": self.query.words, "kind": self.query.kind,
                                                "when": self.query.when},
-                "person": self.person, "count": self.count, "more": self.more, "items": self.cards}
+                "person": self.person, "count": self.count, "more": self.more,
+                "kinds": list(_kinds(self)), "items": self.cards}
 
 
 async def _analysed(s: Any, kind: str | None) -> bool:
@@ -296,10 +303,24 @@ async def _find(s: Any, q: str, *, people: bool, cards_max: int, places: bool = 
     items = page["items"]
     return Answer("found" if items else "none", parsed, person=person,
                   cards=[card(h, moments.get(h["id"])) for h in items[:cards_max]],
-                  count=len(items), more=bool(page["more"]))
+                  count=len(items), more=bool(page["more"]),
+                  kinds=tuple(sorted({h["kind"] for h in items} & {"image", "video"})))
 
 
 # ─── the words of the answer ─────────────────────────────────────────────
+
+
+def _kinds(ans: Answer) -> tuple[str, ...]:
+    """The kinds an answer's whole result holds: the one asked for; else
+    those of every item found (both when there are more past the limit);
+    else, for an answer built without them, those of its cards."""
+    if ans.query.kind in ("image", "video"):
+        return (ans.query.kind,)
+    if ans.more:
+        return ("image", "video")
+    if ans.kinds:
+        return tuple(ans.kinds)
+    return tuple(sorted({c.get("kind") for c in ans.cards} & {"image", "video"}))
 
 
 def _noun(kind: str | None, n: int, cards: list[dict[str, Any]]) -> str:
@@ -372,13 +393,14 @@ def answer_text(ans: Answer, req: Request | None = None) -> str:
         return f"I couldn't find any {_kind_words(q.kind)}{about}{when}."
     n = ans.count
     count = f"more than {n}" if ans.more else str(n)
-    noun = _noun(q.kind, 2 if ans.more else n, ans.cards)
+    kinds = [{"kind": k} for k in _kinds(ans)]
+    noun = _noun(q.kind, 2 if ans.more else n, kinds)
     out = f"I found {count} {noun}{about}{when}."
     best = ans.cards[0] if ans.cards else None
     if best is not None and best["kind"] == "video" and best.get("at_s") is not None and best["at_s"] >= 1:
         out += f" The best match is about {_clock(best['at_s'])} in."
     pronoun = "It's" if n == 1 and not ans.more else "They're"
-    return f"{out} {pronoun} on {_where(q.kind, ans.cards)}."
+    return f"{out} {pronoun} on {_where(q.kind, kinds)}."
 
 
 # ─── the chat model's view of results (untrusted, fenced) ────────────────

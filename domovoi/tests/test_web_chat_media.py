@@ -141,10 +141,13 @@ return { more: more ? all.filter((x) => x === more || h.ancestors(x).includes(mo
 """
 
 
-def _more(kinds: list[str]) -> str:
+def _more(kinds: list[str], whole: list[str] | None = None) -> str:
     items = [it for it in MEDIA["items"] if it["kind"] in kinds]
+    media = {**MEDIA, "items": items}
+    if whole is not None:
+        media["kinds"] = whole
     out = _run({"files": ["web/static/components.jsx", "web/static/chat_media.jsx"], "component": "ChatMedia.Cards",
-                "props": {"media": {**MEDIA, "items": items}}, "setup": SETUP, "script": MORE_SCRIPT})
+                "props": {"media": media}, "setup": SETUP, "script": MORE_SCRIPT})
     return out["more"]
 
 
@@ -154,6 +157,13 @@ def test_the_rest_point_to_the_page_that_has_them(cards):
     assert cards["more"] == "14 found · the rest are on the Photos and Videos pages"
     assert _more(["image"]) == "14 found · the rest are on the Photos page"
     assert _more(["video"]) == "14 found · the rest are on the Videos page"
+
+
+def test_the_rest_follow_the_whole_result_not_the_cards_shown():
+    """Testing, 2026-12-06: photo cards shown, a video among the rest."""
+    assert _more(["image"], whole=["image", "video"]) == \
+        "14 found · the rest are on the Photos and Videos pages"
+    assert _more(["image"], whole=["image"]) == "14 found · the rest are on the Photos page"
 
 
 # ─── inside the chat page, at a phone's width ────────────────────────────
