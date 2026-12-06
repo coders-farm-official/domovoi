@@ -131,6 +131,10 @@ class FakeRooms:
         monkeypatch.setattr(mpd_provisioner, "_after_start", self.after_start)
         monkeypatch.setattr(mpd_provisioner, "frozen_by", self.frozen_by)
         monkeypatch.setattr(mpd_provisioner, "_trusted_image_ids", self.trusted)
+        monkeypatch.setattr(mpd_provisioner, "_room_recorded", self.recorded)
+
+    async def recorded(self, room_id, container):
+        return True                     # every room here is in mpd_rooms
 
     def _name(self, target: str) -> str:
         return target[3:] if target.startswith("id-") else target

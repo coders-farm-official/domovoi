@@ -603,6 +603,11 @@ async def requirements(force: bool = False) -> dict[str, Any]:
         # The one reason that matters: the memory, disk and GPU lines are
         # about a trainer that can't be built here.
         refusals, notes = [unsupported], []
+    doubt = _create_refusal()
+    if doubt:
+        # A copy question is open (DKR-4): that is the one reason, never a
+        # GPU-or-CPU choice the server can't act on yet.
+        refusals, notes = [doubt_refusal(doubt)], []
     cpu_min = cpu_estimate_min(ncpu, physical)
     estimate = (
         {"device": "gpu", "minutes_per_word": GPU_MIN_PER_WORD, "first_minutes": GPU_FIRST_MIN,
@@ -768,7 +773,9 @@ def _probe_gpu() -> tuple[bool, str]:
     _progress("gpu", 0.0, "Checking that the trainer can use the GPU")
     why_not = _create_refusal()
     if why_not:
-        return False, f"not checked yet: {why_not}"
+        # Never reported as "no GPU": the caller refuses with the doubt's
+        # own words (_job), not the GPU-or-CPU offer.
+        raise Refused(doubt_refusal(why_not))
     try:
         r = _run(["docker", "run", "--rm", "--label", f"{WARM_LABEL}=probe", *_house_labels(),
                   "--gpus", "all",
@@ -808,6 +815,12 @@ def _remove_warm() -> None:
         pass
 
 
+def doubt_refusal(why: str) -> str:
+    """The trainer's plain refusal while no container may be made."""
+    return (f"Wake-word training can't be set up right now: {why}. Settle that first "
+            "(Settings → System → Health), then turn training on again.")
+
+
 def _create_refusal() -> str | None:
     """Why no trainer container may be made (or its name removed) now: a
     copy question is open, or the identity unknown (docker_names
@@ -822,8 +835,7 @@ def _warm() -> bool:
               "once)")
     why_not = _create_refusal()
     if why_not:
-        _fail("data", f"The training data wasn't downloaded yet: {why_not}. Settle it first "
-              "(Settings → System → Health).", [])
+        _fail("data", doubt_refusal(why_not), [])
         return False
     _remove_warm()
 
@@ -886,7 +898,11 @@ async def _job(cpu_ok: bool, gpus: list[dict[str, Any]], ncpu: int,
             return
         gpu, name = False, None
         if gpus:
-            gpu, name = await asyncio.to_thread(_probe_gpu)
+            try:
+                gpu, name = await asyncio.to_thread(_probe_gpu)
+            except Refused as e:          # a copy question opened meanwhile: its words
+                _fail("gpu", str(e), [])
+                return
             if not gpu and not cpu_ok:
                 est = cpu_estimate_min(ncpu, physical)
                 _fail("gpu",
@@ -961,6 +977,10 @@ async def start(cpu_ok: bool = False, disk_ok: bool = False) -> dict[str, Any]:
 
 async def _start(cpu_ok: bool, disk_ok: bool) -> dict[str, Any]:
     global _TASK, _CANCEL_REASON
+    why_not = _create_refusal()
+    if why_not:
+        # Before any GPU-or-CPU question: the doubt is the reason (DKR-4).
+        raise Refused(doubt_refusal(why_not))
     req = await requirements(force=True)
     if req["refusals"]:
         raise Refused(" ".join(req["refusals"]))

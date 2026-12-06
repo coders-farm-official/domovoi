@@ -261,6 +261,7 @@ def problems() -> list[tuple[str, str]]:
 
         out += [("err", text) for text in mpd_provisioner.port_problems()]
         out += [("err", text) for text in mpd_provisioner.ownership_problems()]
+        out += [("warn", text) for text in mpd_provisioner.later_notes()]
     except Exception:  # noqa: BLE001 — Health never fails on this
         pass
     if _STATE.move_note:

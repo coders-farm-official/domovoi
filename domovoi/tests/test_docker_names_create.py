@@ -152,6 +152,7 @@ async def test_a_music_command_s_heal_makes_no_player(monkeypatch, tmp_path) -> 
     down: nothing is made under the original's name."""
     await _ambiguous(tmp_path)
     docker = _Docker(monkeypatch)
+    _Rooms(monkeypatch, ("office", 6651, 8051, f"domovoi-mpd-office-{SFX_A}"))   # the copy's own record
     mpd_module._room_ports["office"] = (6651, 8051)
     mp._note_container("office", f"domovoi-mpd-office-{SFX_A}")
     assert await mp.heal_room("office") is False
@@ -523,7 +524,116 @@ async def test_the_wake_trainer_makes_and_removes_nothing_while_open(monkeypatch
     monkeypatch.setattr(wt, "_stream", lambda *a, **k: ran.append(a))
     monkeypatch.setattr(wt, "_progress", lambda *a, **k: None)
     monkeypatch.setattr(wt, "_fail", lambda stage, error, tail, **k: failed.append(error))
-    ok, why = wt._probe_gpu()
-    assert ok is False and "can't tell yet" in why
+    with pytest.raises(wt.Refused, match="can't tell yet"):
+        wt._probe_gpu()
     assert wt._warm() is False and "can't tell yet" in failed[0]
     assert ran == []
+
+
+# ─── DKR-4c follow-ups ───────────────────────────────────────────────────
+
+class _Rooms:
+    """mpd_rooms as a stand-in database: retire() drops a room's row."""
+
+    def __init__(self, monkeypatch, *rows: tuple) -> None:
+        from contextlib import asynccontextmanager
+
+        from domovoi.db import session as db_session
+        from domovoi.tests.test_docker_names_ownership import _Result
+
+        self.rows = {r[0]: r for r in rows}
+        outer = self
+
+        class _S:
+            async def execute(self, stmt, params=None):
+                sql = str(stmt)
+                if sql.startswith("SELECT container_name"):
+                    r = outer.rows.get((params or {}).get("r"))
+                    return _Result([(r[3],)] if r else [])
+                return _Result(list(outer.rows.values()))
+
+        @asynccontextmanager
+        async def scope():
+            yield _S()
+
+        monkeypatch.setattr(db_session, "session_scope", scope)
+
+    def retire(self, room: str) -> None:
+        self.rows.pop(room, None)
+
+
+async def test_a_room_retired_before_its_turn_gets_no_player(monkeypatch, tmp_path) -> None:
+    """doubt_settled read the rooms, then the room was retired: nothing is
+    made for it (its ports may go to another room)."""
+    _house_c(tmp_path)
+    office = f"domovoi-mpd-office-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("office", 6651, 8051, office))
+    docker = _Docker(monkeypatch)
+    real = mp._reconcile_room
+
+    async def retired_first(*a, **k):
+        rooms.retire("office")                      # retired while doubt_settled ran
+        return await real(*a, **k)
+
+    monkeypatch.setattr(mp, "_reconcile_room", retired_first)
+    got = await mp.doubt_settled()
+    assert got["made"] == [] and _made(docker) == []
+    monkeypatch.setattr(mp, "_reconcile_room", real)
+
+
+async def test_the_warm_retry_makes_no_player_for_a_retired_room(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    office = f"domovoi-mpd-office-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("office", 6651, 8051, office))
+    rooms.retire("office")
+    docker = _Docker(monkeypatch)
+    still = await mp.retry_warm([("office", 6651, 8051, office)], delays=(0.0,))
+    assert still == [] and _made(docker) == []
+    # Recorded (or recorded again): made as before.
+    rooms.rows["office"] = ("office", 6651, 8051, office)
+    assert await mp.retry_warm([("office", 6651, 8051, office)], delays=(0.0,)) == []
+    assert [c for c in docker.calls if c[:2] == ("run", "-d")]
+
+
+async def test_a_remake_held_by_the_doubt_is_a_soft_line_until_it_is_made(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    kitchen = f"domovoi-mpd-kitchen-{SFX_A}"
+    docker = _Docker(monkeypatch, **{kitchen: {"labels": {dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: dn._STATE.home,
+                                                          dn.HOME_DIR_LABEL: dn._STATE.home_dir}}})
+    await mp._ensure_container(name=kitchen, image="i", control_port=6650, http_port=8050,
+                               music_dir="/srv/elsewhere", volume_name="v", room_id="kitchen",
+                               check_music_mount=True)
+    dn._STATE.home_problem = None
+    _Rooms(monkeypatch, ("kitchen", 6650, 8050, kitchen))
+    await mp.doubt_settled()
+    line = mp.later_line("kitchen", kitchen, "making it again for the new music folder")
+    assert line == (f"kitchen's music player ({kitchen}) is made again at the next restart, for "
+                    "the new music folder; until then it plays as before.")
+    assert ("warn", line) in dn.problems() and mp.ownership_problems() == []
+    # The next start's warm remakes it: the line goes.
+    await mp._ensure_container(name=kitchen, image="i", control_port=6650, http_port=8050,
+                               music_dir="/srv/elsewhere", volume_name="v", room_id="kitchen",
+                               check_music_mount=True)
+    assert mp.later_notes() == [] and dn.problems() == []
+    del docker
+
+
+async def test_the_trainer_refuses_with_the_doubt_never_the_cpu_offer(monkeypatch, tmp_path) -> None:
+    from domovoi import wake_trainer_setup as wt
+
+    await _ambiguous(tmp_path)
+    with pytest.raises(wt.Refused) as got:
+        await wt.start(cpu_ok=False)
+    msg = str(got.value)
+    assert msg == wt.doubt_refusal(dn.create_refusal() or "")
+    assert "CPU" not in msg and "GPU" not in msg and "Health" in msg
+    # A job already past the start when the question opened: its words,
+    # no "use the CPU" offer.
+    failed: list = []
+    monkeypatch.setattr(wt, "source_tree_id", lambda: "src")
+    monkeypatch.setattr(wt, "_build", lambda src: True)
+    monkeypatch.setattr(wt, "_progress", lambda *a, **k: None)
+    monkeypatch.setattr(wt, "_fail", lambda stage, error, tail, **k: failed.append((error, k)))
+    await wt._job(False, [{"name": "a GPU"}], 8, 4)
+    (error, extra), = failed
+    assert error == msg and "needs_cpu_confirm" not in extra

@@ -128,6 +128,7 @@ def forget_container_names() -> None:
     _ownership_problems.clear()
     _doubt_not_made.clear()
     _doubt_remakes.clear()
+    _later_notes.clear()
     _conf_pending.clear()
     _conf_pending_since.clear()
     _conf_quiet_since.clear()
@@ -416,7 +417,28 @@ def ownership_problems() -> list[str]:
 # lines go: the missing ones are made then (doubt_settled), a remake waits
 # for the next start, as at boot.
 _doubt_not_made: set[str] = set()
-_doubt_remakes: set[str] = set()
+# name -> (room, what was held back): see _later_notes.
+_doubt_remakes: dict[str, tuple[str, str]] = {}
+
+# name -> a soft Health line: a remake the doubt held back waits for the
+# next restart (the room meanwhile plays as before). Goes once it is made.
+_later_notes: dict[str, str] = {}
+
+
+def later_notes() -> list[str]:
+    return list(_later_notes.values())
+
+
+def later_line(room: str, name: str, what: str) -> str:
+    """``what``: the act held back, as note_left_alone words it."""
+    if what.startswith("making it again "):
+        why = what[len("making it again "):]
+    elif what == "moving it to the rebuilt image":
+        why = "on the rebuilt image"
+    else:
+        why = what
+    return (f"{room}'s music player ({name}) is made again at the next restart, {why}; until "
+            "then it plays as before.")
 
 
 async def doubt_settled() -> dict[str, list[str]]:
@@ -431,10 +453,12 @@ async def doubt_settled() -> dict[str, list[str]]:
     from domovoi.db.session import session_scope
 
     out: dict[str, list[str]] = {"made": [], "later": [], "failed": []}
-    for name in _doubt_not_made | _doubt_remakes:
+    for name in _doubt_not_made | set(_doubt_remakes):
         _ownership_problems.pop(name, None)
     _doubt_not_made.clear()
     out["later"] = sorted(_doubt_remakes)
+    for name, (room, what) in _doubt_remakes.items():
+        _later_notes[name] = later_line(room, name, what)
     _doubt_remakes.clear()
     if out["later"]:
         log.info("music players %s are made again at the next start (a copy question held "
@@ -824,7 +848,8 @@ async def _create_container(
     # admin removed it, as the Health line said) is no longer said.
     _ownership_problems.pop(name, None)
     _doubt_not_made.discard(name)
-    _doubt_remakes.discard(name)
+    _doubt_remakes.pop(name, None)
+    _later_notes.pop(name, None)        # made again: the restart it waited for came
     await _check_ports(name)
 
 
@@ -873,7 +898,7 @@ async def _ensure_container(
         why_not = docker_names.create_refusal()
         if why_not is not None:
             note_left_alone(name, what, why_not)
-            _doubt_remakes.add(name)
+            _doubt_remakes[name] = (room_id or name, what)
             return False
         return True
 
@@ -1280,7 +1305,7 @@ async def recreate_rooms(why: str) -> list[dict]:
                     if docker_names.create_refusal() is not None:
                         note_left_alone(container, "making it again for the moved media folders",
                                         docker_names.create_refusal() or "")
-                        _doubt_remakes.add(container)
+                        _doubt_remakes[container] = (room_id, "making it again for the moved media folders")
                         raise RuntimeError(f"{container} not made again: this house may make nothing yet")
                     rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                     if rc != 0 and "No such container" not in err:
@@ -1474,7 +1499,7 @@ async def rebuild_image() -> dict:
                         if docker_names.create_refusal() is not None:
                             note_left_alone(container, "moving it to the rebuilt image",
                                             docker_names.create_refusal() or "")
-                            _doubt_remakes.add(container)
+                            _doubt_remakes[container] = (room_id, "moving it to the rebuilt image")
                             raise RuntimeError(f"{container} not made again: this house may make nothing yet")
                         rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                         if rc != 0:
@@ -1612,6 +1637,7 @@ def reset_self_heal() -> None:
     _ownership_problems.clear()
     _doubt_not_made.clear()
     _doubt_remakes.clear()
+    _later_notes.clear()
     _conf_pending.clear()
     _conf_quiet_since.clear()
     _conf_pending_since.clear()
@@ -1804,7 +1830,7 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
     does; a stopped one is started by :func:`start_stopped_room` (all its
     checks); a running one is left exactly as it is: never recreated here,
     whatever it mounts or binds (that is the warm's call, at the core's
-    next start). Returns ``"created"``, ``"started"``, ``"running"`` or
+    next start). Returns ``"created"``, ``"started"``, ``"running"``, ``"retired"`` (no longer recorded: nothing made) or
     what :func:`start_stopped_room` said (``"frozen"``, ``"busy"``,
     ``"refused"``, ...); raises when Docker refuses."""
     busy = room_busy(room_id)
@@ -1818,6 +1844,13 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
         with _room_hold(room_id, "being created again"):
             if await _container_state(container) is not None:
                 return "running"          # appeared meanwhile: someone else's start
+            if not await _room_recorded(room_id, container):
+                # Retired (or renamed) since the caller read its rooms: a
+                # player made now would hold ports the allocator may hand
+                # to another room.
+                log.info("music player for room=%s not made: the room is no longer recorded "
+                         "as %s", room_id, container)
+                return "retired"
             await _create_container(
                 name=container, image=settings.mpd_image_tag, control_port=ctrl,
                 http_port=http, music_dir=settings.music_dir,
@@ -1832,6 +1865,19 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
     if outcome == "started":
         await _after_start(room_id, ctrl)
     return outcome
+
+
+async def _room_recorded(room_id: str, container: str) -> bool:
+    """Whether ``mpd_rooms`` still records ``room_id`` with this player,
+    read right before one is made. Raises when the database can't say (the
+    caller makes nothing then, and tries again)."""
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        stored = (await s.execute(
+            text("SELECT container_name FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
+        )).scalar()
+    return stored is not None and str(stored) == str(container)
 
 
 async def retry_warm(
@@ -1863,6 +1909,8 @@ async def retry_warm(
             if outcome in ("started", "created"):
                 log.warning("music player for room=%s %s on try %d after the core's start",
                             room_id, outcome, attempt)
+            elif outcome == "retired":
+                continue                      # retired meanwhile: nothing left to start
             elif outcome != "running":
                 log.warning("music player for room=%s not started (%s; try %d of %d)",
                             room_id, outcome, attempt, len(delays))
@@ -2024,6 +2072,7 @@ async def remove_room(room_id: str) -> dict[str, bool]:
         mpd_module._clients.pop(room_id, None)
         _room_volumes.pop(room_id, None)
         _port_problems.pop(name, None)
+        _later_notes.pop(name, None)
         _room_containers.pop(room_id, None)
         _conf_pending.pop(room_id, None)
         _conf_quiet_since.pop(room_id, None)
