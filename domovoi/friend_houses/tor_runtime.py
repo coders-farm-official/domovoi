@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -341,13 +342,40 @@ async def state() -> str:
     return "running" if out.strip() == "true" else "stopped"
 
 
+async def _made_for_old_folder() -> bool:
+    """The container was made for a data folder this house moved away from:
+    its home stamp is this house's older one (docker_names.player_refusal:
+    this install's salt over that folder, or this very folder), not today's.
+    It still mounts the old path, so a start makes it again for the new one
+    (as the room players are), which also lets the "data folder moved" line
+    on Health clear. Another copy's container, or one Docker can't say
+    about, is never made again here."""
+    from domovoi import docker_names
+
+    now = docker_names.labels().get(docker_names.HOME_LABEL)
+    if not now:
+        return False
+    rc, out, _ = await _docker("inspect", "-f", "{{json .Config.Labels}}", container(), timeout=15.0)
+    if rc != 0:
+        return False
+    try:
+        found = json.loads(out.strip() or "null") or {}
+    except ValueError:
+        return False
+    if not isinstance(found, dict):
+        return False
+    stamp = str(found.get(docker_names.HOME_LABEL) or "")
+    return bool(stamp) and stamp != now and docker_names.player_refusal(found) is None
+
+
 async def image_current() -> bool:
-    """Whether the container exists and was made from the image :func:`start`
-    would run now (building it first when needed, as start does). False
-    means a start would recreate it, so it reads its config afresh."""
+    """Whether the container exists, was made from the image :func:`start`
+    would run now (building it first when needed, as start does) and for
+    this house's data folder as it is now. False means a start would
+    recreate it, so it reads its config afresh."""
     image_id = await ensure_image()
     rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
-    return rc == 0 and out.strip() == image_id
+    return rc == 0 and out.strip() == image_id and not await _made_for_old_folder()
 
 
 async def start(*, data: Path, run: Path) -> None:
@@ -357,7 +385,7 @@ async def start(*, data: Path, run: Path) -> None:
     image_id = await ensure_image()
     await ensure_network()
     rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
-    if rc == 0 and out.strip() != image_id:
+    if rc == 0 and (out.strip() != image_id or await _made_for_old_folder()):
         await remove()
         rc = 1
     if rc == 0:

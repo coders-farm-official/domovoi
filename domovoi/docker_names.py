@@ -380,6 +380,28 @@ def foreign(object_labels: dict[str, str] | None) -> bool:
     return bool(house) and sfx is not None and house != sfx
 
 
+def unresolved() -> bool:
+    """Whether a copy question is open that could make this house share
+    names with another copy of itself: the home stamp check couldn't tell
+    (:func:`check_home_copy`), or Friend Houses' check found another house's
+    files AND one it can't place (:func:`check_copy`; a lone mount it can't
+    read, as Docker Desktop's always are, is not one)."""
+    return bool(_STATE.home_problem or (_STATE.copy_problem and _STATE.copy_doubt))
+
+
+def create_refusal() -> str | None:
+    """Why this house must not CREATE a container right now (DKR-4: an
+    unresolved copy made a missing player under the original's name, with
+    its own folder and music), in words, or None. A clean house and an
+    older core's (legacy) house create as before."""
+    if _STATE.required and not ready():
+        return "this house's Docker identity isn't known yet"
+    if unresolved():
+        return ("Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
+                "machine, and the name may be the other copy's")
+    return None
+
+
 def player_refusal(object_labels: dict[str, str] | None) -> str | None:
     """Why a room's music player with these labels must NOT be stopped,
     removed, made again or started by this house, in words, or None when it
@@ -413,7 +435,7 @@ def player_refusal(object_labels: dict[str, str] | None) -> str | None:
         # matches): this house's, as check_home_copy and classify_player say.
         if host_path(_real(home_dir) or home_dir) == host_path(_STATE.home_dir):
             return None
-    if _STATE.home_problem or (_STATE.copy_problem and _STATE.copy_doubt):
+    if unresolved():
         return ("Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
                 "machine, and this player doesn't carry this house's own home stamp")
     if stamp:
@@ -1153,6 +1175,10 @@ async def fh_ready() -> None:
     if not _STATE.required and not loaded():
         return
     require()
+    if unresolved():
+        # Its containers' names may be the other copy's: none is made,
+        # started, stopped or removed until that is settled (DKR-4).
+        raise DockerUnavailable(create_refusal() or "this house may be a copy of another")
     if decision(CORE, FH_GROUP) is not None:
         return
     outcome = await adopt_core_legacy()

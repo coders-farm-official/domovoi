@@ -1,0 +1,280 @@
+"""An unresolved copy creates nothing (Testing's DKR-4 re-run), and a moved
+data folder remakes Friend Houses' Tor (domovoi/docker_names.py).
+
+While a restored copy of a house is still on the original's identity and
+the copy question is open (the home stamp check couldn't tell, or Friend
+Houses' check found another house's files AND one it can't place), the
+original retired a room and the copy made that room's player again, under
+the original's name, within seconds, for a music command. Now no path makes
+a room player then (the warm, a music command's heal, the warm's retry, a
+cached room's ensure), Friend Houses makes, starts or removes nothing, and
+Health says which player wasn't made and what to do. A clean house, a
+legacy house and a lone unreadable Friend Houses mount create as before.
+
+Docker and the database are fakes throughout."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from domovoi import docker_names as dn
+from domovoi import house_check
+from domovoi import mpd_provisioner as mp
+from domovoi.clients import mpd as mpd_module
+from domovoi.tests.test_docker_names_ownership import (
+    NAME,
+    NEW_MUSIC,
+    OPAQUE,
+    SFX_A,
+    _ambiguous,
+    _db,
+    _Docker,
+    _fh,
+    _house_c,
+)
+
+HOUSE_A = "1a2b3c4d-0000-4000-8000-000000000001"
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    dn.reset_for_tests()
+    mp.reset_self_heal()
+    mp._port_problems.clear()
+    monkeypatch.setattr(mp, "run_user", lambda: "1000:1000")
+    monkeypatch.setattr(mp, "run_groups", lambda: [])
+    monkeypatch.setattr(mp, "_nested_mountpoints", lambda music_dir: [])
+    monkeypatch.setattr(mpd_module, "_room_ports", {})
+
+    async def after(room_id, port):
+        return None
+
+    async def unfrozen():
+        return None
+
+    async def answers(*a, **k):
+        return True
+
+    monkeypatch.setattr(mp, "_after_start", after)
+    monkeypatch.setattr(mp, "frozen_by", unfrozen)
+    monkeypatch.setattr(mp, "_wait_for_mpd", answers)
+    yield
+    task = mp._warm_retry_task
+    if task is not None and not task.done():
+        task.cancel()
+    dn.reset_for_tests()
+    mp.reset_self_heal()
+    mp._port_problems.clear()
+
+
+def _made(docker) -> list[tuple[str, ...]]:
+    return [c for c in docker.calls if c[0] == "run" or c[:2] == ("volume", "create")]
+
+
+async def _create(name: str = NAME) -> None:
+    await mp._create_container(name=name, image="i", control_port=6650, http_port=8050,
+                               music_dir=NEW_MUSIC, volume_name="v")
+
+
+async def _doubt(tmp_path) -> None:
+    """Friend Houses' check: another house's files and one it can't place."""
+    _house_c(tmp_path)
+    table = {f"domovoi-tor-{SFX_A}": ["/home/b/.domovoi/friend-houses"],
+             f"domovoi-fh-listener-{SFX_A}": [OPAQUE]}
+    assert await dn.check_copy(inspect=_fh(table), root=tmp_path / "c" / ".domovoi" / "friend-houses") is False
+    assert dn.unresolved()
+
+
+# ─── every room player is made in one place: _create_container ───────────
+
+@pytest.mark.parametrize("how", ["home-stamp", "fh-doubt"])
+async def test_an_unresolved_copy_makes_no_player_and_health_says_which(monkeypatch, tmp_path, how) -> None:
+    if how == "home-stamp":
+        await _ambiguous(tmp_path)
+    else:
+        await _doubt(tmp_path)
+    docker = _Docker(monkeypatch)
+    with pytest.raises(RuntimeError, match="not made"):
+        await _create()
+    assert docker.calls == [], "not even its volume is made or handed over"
+    (line,) = mp.ownership_problems()
+    assert line == mp.not_made_line(NAME, dn.create_refusal())
+    assert "new-identity" in line and "LINUX_HOST.md" in line
+    # An admin reads the line; everyone else and the voice get the fixed words.
+    admin = await house_check.check_docker_names(admin=True)
+    other = await house_check.check_docker_names(admin=False)
+    assert NAME in admin.text
+    for text in (other.text, other.say):
+        assert NAME not in text and "/" not in text.replace("System → Health", "")
+
+
+@pytest.mark.parametrize("house", ["clean", "legacy", "lone-unreadable-fh-mount"])
+async def test_other_houses_make_missing_players_as_before(monkeypatch, tmp_path, house) -> None:
+    if house == "clean":
+        _house_c(tmp_path)
+    elif house == "legacy":
+        dn.set_for_tests(HOUSE_A, required=True)          # never stamped, never re-identified
+    else:
+        _house_c(tmp_path)
+        await dn.check_copy(inspect=_fh({f"domovoi-tor-{SFX_A}": [OPAQUE]}),
+                            root=tmp_path / "c" / ".domovoi" / "friend-houses")
+        assert dn._STATE.copy_problem and not dn.unresolved()
+    docker = _Docker(monkeypatch)
+    await _create()
+    assert [c for c in docker.calls if c[:2] == ("run", "-d")]
+    assert mp.ownership_problems() == []
+
+
+async def test_a_player_made_once_the_doubt_is_settled_clears_its_line(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch)
+    with pytest.raises(RuntimeError):
+        await _create()
+    dn._STATE.home_problem = None                       # settled (the admin removed that player)
+    await _create()
+    assert mp.ownership_problems() == [] and NAME in docker.containers
+
+
+# ─── each path that would make one ───────────────────────────────────────
+
+async def test_a_music_command_s_heal_makes_no_player(monkeypatch, tmp_path) -> None:
+    """The original retired the room; the copy's music command found it
+    down: nothing is made under the original's name."""
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch)
+    mpd_module._room_ports["office"] = (6651, 8051)
+    mp._note_container("office", f"domovoi-mpd-office-{SFX_A}")
+    assert await mp.heal_room("office") is False
+    assert _made(docker) == []
+    assert any(f"domovoi-mpd-office-{SFX_A}" in t for t in mp.ownership_problems())
+
+
+async def test_the_warm_makes_no_player_and_its_retry_neither(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    room = ("office", 6651, 8051, f"domovoi-mpd-office-{SFX_A}")
+    _db(monkeypatch, room)
+    docker = _Docker(monkeypatch)
+    scheduled: list = []
+    monkeypatch.setattr(mp, "schedule_warm_retry", lambda rooms: scheduled.append(rooms))
+    assert await mp.warm_known_rooms() == 0
+    assert _made(docker) == [] and scheduled == [[room]]
+    still = await mp.retry_warm([room], delays=(0.0,))
+    assert still == ["office"] and _made(docker) == []
+
+
+async def test_a_cached_room_s_ensure_makes_no_player(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch)
+    mpd_module._room_ports["office"] = (6651, 8051)
+    mp._note_container("office", f"domovoi-mpd-office-{SFX_A}")
+    assert await mp.ensure_room("office") == (6651, 8051)
+    assert _made(docker) == []
+
+
+async def test_the_guard_s_start_never_makes_a_missing_player(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch)
+    assert await mp.start_stopped_room("office", f"domovoi-mpd-office-{SFX_A}", why="t") == "missing"
+    assert _made(docker) == [] and not [c for c in docker.calls if c[0] == "start"]
+
+
+# ─── Friend Houses ───────────────────────────────────────────────────────
+
+class _TorDocker:
+    def __init__(self, labels: dict | None, image: str = "sha256:img") -> None:
+        self.labels, self.image = labels, image
+        self.calls: list[tuple[str, ...]] = []
+
+    async def __call__(self, *args: str, timeout: float = 60.0, stdin: bytes | None = None):
+        self.calls.append(args)
+        if args[0] == "inspect":
+            if self.labels is None:
+                return 1, "", "No such object"
+            if args[2] == "{{json .Config.Labels}}":
+                return 0, json.dumps(self.labels), ""
+            return 0, self.image + "\n", ""
+        return 0, "", ""
+
+
+def _tor(monkeypatch, docker):
+    from domovoi.friend_houses import tor_runtime as rt
+
+    async def image():
+        return "sha256:img"
+
+    async def network():
+        return None
+
+    monkeypatch.setattr(rt, "_docker", docker)
+    monkeypatch.setattr(rt, "ensure_image", image)
+    monkeypatch.setattr(rt, "ensure_network", network)
+    return rt
+
+
+async def test_an_unresolved_copy_s_friend_houses_touches_nothing(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    docker = _TorDocker(labels=None)
+    rt = _tor(monkeypatch, docker)
+    with pytest.raises(rt.DockerFailed, match="can't tell yet"):
+        await rt.start(data=tmp_path / "d", run=tmp_path / "r")
+    with pytest.raises(rt.DockerFailed):
+        await rt.stop()
+    assert docker.calls == []
+
+
+def _adopt_declined() -> None:
+    dn._STATE.decisions = {(dn.CORE, dn.FH_GROUP): (False, dn.FH_BASES)}
+
+
+async def test_after_a_move_tor_is_made_again_for_the_new_folder(monkeypatch, tmp_path) -> None:
+    _house_c(tmp_path)
+    _adopt_declined()
+    old_dir = str(tmp_path / "gone" / ".domovoi")
+    moved = {dn.HOUSE_LABEL: SFX_A, dn.HOME_DIR_LABEL: old_dir,
+             dn.HOME_LABEL: dn.home_stamp(old_dir, dn._STATE.home_salt)}
+    docker = _TorDocker(labels=moved)
+    rt = _tor(monkeypatch, docker)
+    assert await rt.image_current() is False            # so the boot's "already running" starts it
+    await rt.start(data=tmp_path / "c" / ".domovoi" / "friend-houses", run=tmp_path / "r")
+    assert ("rm", "-f", f"domovoi-tor-{SFX_A}") in docker.calls
+    run = [c for c in docker.calls if c[0] == "run"][0]
+    assert f"{dn.HOME_LABEL}={dn._STATE.home}" in run
+
+
+@pytest.mark.parametrize("case", ["today's stamp", "another folder's", "unstamped"])
+async def test_tor_is_not_made_again_otherwise(monkeypatch, tmp_path, case) -> None:
+    _house_c(tmp_path)
+    _adopt_declined()
+    labels = {dn.HOUSE_LABEL: SFX_A}
+    if case == "today's stamp":
+        labels.update({dn.HOME_LABEL: dn._STATE.home, dn.HOME_DIR_LABEL: dn._STATE.home_dir})
+    elif case == "another folder's":
+        labels.update({dn.HOME_LABEL: "a0" * 6, dn.HOME_DIR_LABEL: "/home/other/.domovoi"})
+    docker = _TorDocker(labels=labels)
+    rt = _tor(monkeypatch, docker)
+    assert await rt.image_current() is True
+    await rt.start(data=tmp_path / "d", run=tmp_path / "r")
+    assert not [c for c in docker.calls if c[0] in ("rm", "run")]
+    assert ("start", f"domovoi-tor-{SFX_A}") in docker.calls
+
+
+async def test_the_moved_line_clears_once_tor_and_the_players_are_remade(tmp_path) -> None:
+    """Every container stamped for the old folder, Friend Houses' included,
+    keeps the soft line; it goes once none is left."""
+    _house_c(tmp_path)
+    old_dir = str(tmp_path / "gone" / ".domovoi")
+    old = dn.home_stamp(old_dir, dn._STATE.home_salt)
+
+    def rows(*names):
+        async def look(sfx):
+            return [(n, old, old_dir, time.time() - 3600) for n in names]
+        return look
+
+    assert await dn.check_home_copy(list_stamped=rows(NAME, f"domovoi-tor-{SFX_A}")) is False
+    assert dn._STATE.move_note is not None
+    assert await dn.recheck_move(list_stamped=rows(f"domovoi-tor-{SFX_A}")) is True   # Tor still old
+    assert await dn.recheck_move(list_stamped=rows()) is False
+    assert dn._STATE.move_note is None and dn.problems() == []

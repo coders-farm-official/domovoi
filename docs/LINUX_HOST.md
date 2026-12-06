@@ -3147,8 +3147,12 @@ it is instead of ...", with the reason and what to do (give the copy an
 identity of its own, below, or remove the player with `docker rm -f NAME`
 if it is this house's). Everyone else, and the voice, hear only that a
 container needs an admin's attention. When Docker can't say whose a player
-is, nothing is done and it is asked again later. The same holds while the
-house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
+is, nothing is done and it is asked again later. While the copy question
+is open the house also MAKES no room player (not even one a music command
+asks for after the other copy retired its room: its name may be that
+copy's) and Friend Houses makes, starts or stops nothing; Health names each
+player it didn't make ("Domovoi didn't make the music player NAME: ...").
+The same holds while the house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
 container (one made with Domovoi 1.6.0) can't be told apart this way.
 And "before this house existed" means before Domovoi 1.6.0 first ran in
 that folder: if a copy on the same machine is upgraded to 1.6.0 before its
@@ -3158,7 +3162,8 @@ players are made anew (their settings, in the database, stay).
 Moving a house's data folder is not a copy: the old folder is gone, and
 `docker-names.txt` travels with the house and keeps its salt (the stamp
 already hashes the folder's real path, so no copy in another folder can
-match it either way). Its containers are made again for the new folder,
+match it either way). Its containers are made again for the new folder
+(room players at the start, Friend Houses' Tor when Friend Houses starts),
 said as information in the log, plus a soft line on Settings → System →
 Health while any container of the old folder is left ("This house's data
 folder moved from A to B ..."); it clears by itself once they are made

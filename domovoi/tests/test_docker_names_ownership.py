@@ -173,9 +173,18 @@ async def test_ambiguous_an_unstamped_player_is_left_alone_too(monkeypatch, tmp_
     assert any(NAME in t for t in mp.ownership_problems())
 
 
-async def test_ambiguous_a_player_with_this_house_s_own_stamp_is_still_remade(monkeypatch, tmp_path) -> None:
+async def test_ambiguous_an_own_stamped_player_keeps_playing_until_it_can_be_made_again(
+        monkeypatch, tmp_path) -> None:
+    """Its own, but a remake removes and then MAKES, and an unresolved copy
+    makes nothing (DKR-4 re-run): it keeps playing the old folder, said on
+    Health, and is remade once the doubt is settled."""
     await _ambiguous(tmp_path)
     docker = _Docker(monkeypatch, **{NAME: _stamped(dn._STATE.home, dn._STATE.home_dir)})
+    await _warm()
+    assert docker.acts() == [] and NAME in docker.containers
+    assert any("instead of making it again for the new music folder" in t
+               for t in mp.ownership_problems())
+    dn._STATE.home_problem = None
     await _warm()
     assert ("rm", "-f", NAME) in docker.acts() and docker.acts()[-1][:2] == ("run", "-d")
     assert mp.ownership_problems() == []
@@ -289,6 +298,7 @@ async def test_a_line_left_by_a_refusal_goes_once_this_house_makes_the_player(mo
     await _warm()
     assert mp.ownership_problems()
     del docker.containers[NAME]                         # docker rm -f NAME, by the admin
+    dn._STATE.home_problem = None                       # and the copy question with it
     await _warm()
     assert mp.ownership_problems() == []
 
