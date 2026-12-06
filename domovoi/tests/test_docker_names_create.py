@@ -637,3 +637,51 @@ async def test_the_trainer_refuses_with_the_doubt_never_the_cpu_offer(monkeypatc
     await wt._job(False, [{"name": "a GPU"}], 8, 4)
     (error, extra), = failed
     assert error == msg and "needs_cpu_confirm" not in extra
+
+
+# ─── DKR-4c re-run: the minute look shrinks the line (through the watch loop) ─
+
+@pytest.mark.parametrize("original_file", ["unreadable", "readable-again"])
+async def test_the_watch_loop_rewrites_the_line_after_one_of_two_is_removed(
+        monkeypatch, tmp_path, original_file) -> None:
+    """Testing's re-run: office removed, the line still named both 73 s
+    later. The original's docker-names.txt was readable again by then, so
+    the minute look took the "clear" branch, which returned before it
+    rewrote the line. Driven here through _home_watch_loop itself."""
+    import asyncio
+
+    a, _ = _house_c(tmp_path)
+    kitchen, office = f"domovoi-mpd-kitchen-{SFX_A}", f"domovoi-mpd-office-{SFX_A}"
+    present = [kitchen, office]
+    looks: list[int] = []
+
+    async def stamped(sfx):
+        looks.append(len(present))
+        return [(n, "a0" * 6, str(a), time.time() - 3600) for n in present]
+
+    async def no(*args, **kw):
+        raise AssertionError("a running core never takes a new identity")
+
+    monkeypatch.setattr(dn, "docker_stamped", stamped)
+    monkeypatch.setattr(dn, "reidentify", no)
+    monkeypatch.setattr(dn, "MOVE_RECHECK_SEC", 0.01)
+    await dn.check_home_copy(may_reidentify=False)              # the boot's doubt, as stored
+    before = dn._STATE.home_problem or ""
+    assert kitchen in before and office in before
+    if original_file == "readable-again":
+        (a / dn.IDENTITY_FILE_NAME).write_text(f"instance_id {HOUSE_A}\n", encoding="utf-8")
+    present.remove(office)                                      # docker rm -f office
+    n = len(looks)
+    task = asyncio.get_running_loop().create_task(dn._home_watch_loop())
+    try:
+        for _ in range(200):
+            if len(looks) > n:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+    finally:
+        task.cancel()
+    line = dn._STATE.home_problem or ""
+    assert line == dn.doubt_line([(kitchen, str(a))])
+    assert office not in line and f"docker rm -f {kitchen})" in line
+    assert dn.unresolved()

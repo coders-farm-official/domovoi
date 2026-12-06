@@ -1339,6 +1339,7 @@ async def check_home_copy(
         older = created is not None and since is not None and created < since
         if other_iid is not None and other_iid == _STATE.instance_id and older and not own_stamped:
             clear = clear or (name, other)
+            doubts.append((name, home_dir))   # holds it too, while no new identity is taken
         elif (other_iid is None and _STATE.home_salt
               and stamp == home_stamp(home_dir, _STATE.home_salt)
               and not await asyncio.to_thread(os.path.exists, home_dir)):
@@ -1351,7 +1352,11 @@ async def check_home_copy(
             doubts.append((name, home_dir))
     if clear and not may_reidentify:
         # The minute look of a running core: a new identity is only ever
-        # taken at boot, before anything is made. The doubt stays said.
+        # taken at boot, before anything is made. The doubt stays said,
+        # naming what holds it NOW (DKR-4c re-run: the line kept a container
+        # removed a minute before, because the original's docker-names.txt
+        # was readable again and this branch returned before rewriting it).
+        _STATE.home_problem = doubt_line(doubts)
         return False
     if clear:
         name, other = clear
