@@ -2821,7 +2821,9 @@ have any pictures from Christmas") is answered by the app with no model
 asked; a text turn that mentions photos or videos also tells the model it
 may reply with only `FIND_MEDIA: <words>`, which the app runs instead of
 showing (held back like `LOOK_UP`). The reply says the count, what they
-might show, when, and "They're on the Photos page."; or, honestly, "Photo
+might show, when, and where they are ("They're on the Photos page." for
+photos, "the Videos page" for videos, "the Photos and Videos pages" for
+both); or, honestly, "Photo
 understanding is off; an admin can turn it on in Settings." (switch off),
 "I haven't looked through your photos yet." (nothing of that kind
 analysed). The row's `stats.model_role` is `media` (not retryable) and
