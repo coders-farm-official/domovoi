@@ -686,3 +686,82 @@ async def test_the_watch_loop_rewrites_the_line_after_one_of_two_is_removed(
     assert line == dn.doubt_line([(kitchen, str(a))])
     assert office not in line and f"docker rm -f {kitchen})" in line
     assert dn.unresolved()
+
+
+# ─── DKR-4d re-run: a retire between the re-check and the docker run ─────
+
+async def test_a_retire_after_the_re_check_waits_for_the_make_and_leaves_no_orphan(
+        monkeypatch, tmp_path) -> None:
+    """Testing's timeline: the settle's re-check saw the den row, the purge
+    deleted it, then the docker run made den's player: an orphan holding
+    den's ports. Interleaved here exactly so: the retire starts right after
+    the re-check and before the run."""
+    import asyncio
+
+    from domovoi.tests.test_docker_names_ownership import _Result
+
+    _house_c(tmp_path)
+    den = f"domovoi-mpd-den-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("den", 6652, 8052, den))
+    # The stand-in database also deletes (the retire's row).
+    from contextlib import asynccontextmanager
+
+    from domovoi.db import session as db_session
+
+    outer_scope = db_session.session_scope
+
+    class _Del:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def execute(self, stmt, params=None):
+            if str(stmt).startswith("DELETE"):
+                gone = rooms.rows.pop((params or {}).get("r"), None)
+                return _Result([(1,)] if gone else [])
+            return await self.inner.execute(stmt, params)
+
+    @asynccontextmanager
+    async def scope():
+        async with outer_scope() as s:
+            yield _Del(s)
+
+    monkeypatch.setattr(db_session, "session_scope", scope)
+    docker = _Docker(monkeypatch)
+    real_check = mp._room_recorded
+    retire: dict = {}
+
+    async def check_then_retire(room_id, container):
+        ok = await real_check(room_id, container)
+        # The admin's purge arrives now, after the re-check, before the run.
+        retire["task"] = asyncio.get_running_loop().create_task(mp.remove_room("den"))
+        for _ in range(20):
+            await asyncio.sleep(0)            # let it run as far as it can
+        return ok
+
+    monkeypatch.setattr(mp, "_room_recorded", check_then_retire)
+    outcome = await mp._reconcile_room("den", 6652, 8052, den)
+    got = await asyncio.wait_for(retire["task"], 5)
+    assert outcome == "created"
+    assert got == {"container": True, "row": True}, "the retire waited, then removed the new player"
+    assert den not in docker.containers and "den" not in rooms.rows      # no orphan, no row
+    run_at = next(i for i, c in enumerate(docker.calls) if c[:2] == ("run", "-d"))
+    rm_at = next(i for i, c in enumerate(docker.calls) if c[:2] == ("rm", "-f"))
+    assert run_at < rm_at
+
+
+async def test_a_retire_that_runs_first_leaves_nothing_to_make(monkeypatch, tmp_path) -> None:
+    import asyncio
+
+    _house_c(tmp_path)
+    den = f"domovoi-mpd-den-{SFX_A}"
+    rooms = _Rooms(monkeypatch, ("den", 6652, 8052, den))
+    docker = _Docker(monkeypatch)
+    lock = mp._room_lock("den")
+    await lock.acquire()                       # the retire holds the room
+    make = asyncio.get_running_loop().create_task(mp._reconcile_room("den", 6652, 8052, den))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not make.done() and _made(docker) == []    # the make waits for the retire
+    rooms.retire("den")
+    lock.release()
+    assert await make == "retired" and _made(docker) == []

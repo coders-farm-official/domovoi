@@ -1634,6 +1634,7 @@ def reset_self_heal() -> None:
     global _warm_retry_task
     _heal_last.clear()
     _heal_tasks.clear()
+    _ROOM_LOCKS.clear()
     _ownership_problems.clear()
     _doubt_not_made.clear()
     _doubt_remakes.clear()
@@ -1841,21 +1842,25 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
         return "frozen"
     obs = await _inspect_room(container)
     if obs is None:
-        with _room_hold(room_id, "being created again"):
-            if await _container_state(container) is not None:
-                return "running"          # appeared meanwhile: someone else's start
-            if not await _room_recorded(room_id, container):
-                # Retired (or renamed) since the caller read its rooms: a
-                # player made now would hold ports the allocator may hand
-                # to another room.
-                log.info("music player for room=%s not made: the room is no longer recorded "
-                         "as %s", room_id, container)
-                return "retired"
-            await _create_container(
-                name=container, image=settings.mpd_image_tag, control_port=ctrl,
-                http_port=http, music_dir=settings.music_dir,
-                volume_name=_volume_name(room_id, container),
-            )
+        # The room's lock from the re-check of its row through the docker run:
+        # a retirement waits for this make (and then removes the new player) or
+        # runs first (and the re-check finds no row). Never an orphan.
+        async with _room_lock(room_id):
+            with _room_hold(room_id, "being created again"):
+                if await _container_state(container) is not None:
+                    return "running"          # appeared meanwhile: someone else's start
+                if not await _room_recorded(room_id, container):
+                    # Retired (or renamed) since the caller read its rooms: a
+                    # player made now would hold ports the allocator may hand
+                    # to another room.
+                    log.info("music player for room=%s not made: the room is no longer recorded "
+                             "as %s", room_id, container)
+                    return "retired"
+                await _create_container(
+                    name=container, image=settings.mpd_image_tag, control_port=ctrl,
+                    http_port=http, music_dir=settings.music_dir,
+                    volume_name=_volume_name(room_id, container),
+                )
         await _after_start(room_id, ctrl)
         return "created"
     if obs.running:
@@ -1865,6 +1870,23 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
     if outcome == "started":
         await _after_start(room_id, ctrl)
     return outcome
+
+
+# room_id -> its lock: held by whatever MAKES the room's player (from the
+# re-check of its mpd_rooms row through the docker run) and by its
+# retirement (remove_room), so the two never interleave (DKR-4d re-run: a
+# retire between the re-check and the run left an orphan player holding the
+# room's ports). Nothing holding one takes another: a make and a retire
+# call only the docker and database helpers, never each other, and the
+# guard's and a heal's starts (start_stopped_room) take none.
+_ROOM_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _room_lock(room_id: str) -> asyncio.Lock:
+    lock = _ROOM_LOCKS.get(str(room_id))
+    if lock is None:
+        lock = _ROOM_LOCKS[str(room_id)] = asyncio.Lock()
+    return lock
 
 
 async def _room_recorded(room_id: str, container: str) -> bool:
@@ -2039,44 +2061,47 @@ async def remove_room(room_id: str) -> dict[str, bool]:
         log.error("%s", _ownership_problems[name])
         return RetireRefused("docker", RETIRE_DOCKER)
 
-    with _room_hold(room_id, "being removed"):
-        try:
-            present = await _presence(name)
-            if present and not await _ours_to_touch(name, "removing it with its room"):
-                raise RetireRefused("not_ours", RETIRE_NOT_OURS)
-        except OwnershipUnknown as e:
-            raise docker_down(str(e)) from e
-        if present:
+    # The same lock a make holds (_reconcile_room, ensure_room): a make
+    # under way finishes first, and its player is removed here.
+    async with _room_lock(room_id):
+        with _room_hold(room_id, "being removed"):
             try:
-                rc, _, err = await _run_docker("rm", "-f", name)
-            except Exception as e:  # noqa: BLE001 — a timeout says nothing
-                rc, err = 1, str(e)
-            if rc != 0 and "no such" not in err.lower():
-                raise docker_down(err.strip() or f"docker rm exited {rc}")
-            removed_container = True
-        _ownership_problems.pop(name, None)
+                present = await _presence(name)
+                if present and not await _ours_to_touch(name, "removing it with its room"):
+                    raise RetireRefused("not_ours", RETIRE_NOT_OURS)
+            except OwnershipUnknown as e:
+                raise docker_down(str(e)) from e
+            if present:
+                try:
+                    rc, _, err = await _run_docker("rm", "-f", name)
+                except Exception as e:  # noqa: BLE001 — a timeout says nothing
+                    rc, err = 1, str(e)
+                if rc != 0 and "no such" not in err.lower():
+                    raise docker_down(err.strip() or f"docker rm exited {rc}")
+                removed_container = True
+            _ownership_problems.pop(name, None)
 
-        async with session_scope() as s:
-            result = await s.execute(
-                text("DELETE FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
-            )
-            removed_row = bool(result.rowcount)
-        # And this process's own memory of it. Left behind, the next connect
-        # of a room with the same id took the cached ports, started a
-        # container and wrote no mpd_rooms row - so the next retire found no
-        # row, left that container running, and the ports looked free to
-        # the allocator (2026-10-13, found by the Windows satellite's e2e).
-        from domovoi.clients import mpd as mpd_module
+            async with session_scope() as s:
+                result = await s.execute(
+                    text("DELETE FROM mpd_rooms WHERE room_id = :r"), {"r": room_id}
+                )
+                removed_row = bool(result.rowcount)
+            # And this process's own memory of it. Left behind, the next connect
+            # of a room with the same id took the cached ports, started a
+            # container and wrote no mpd_rooms row - so the next retire found no
+            # row, left that container running, and the ports looked free to
+            # the allocator (2026-10-13, found by the Windows satellite's e2e).
+            from domovoi.clients import mpd as mpd_module
 
-        mpd_module._room_ports.pop(room_id, None)
-        mpd_module._clients.pop(room_id, None)
-        _room_volumes.pop(room_id, None)
-        _port_problems.pop(name, None)
-        _later_notes.pop(name, None)
-        _room_containers.pop(room_id, None)
-        _conf_pending.pop(room_id, None)
-        _conf_quiet_since.pop(room_id, None)
-        _conf_pending_since.pop(room_id, None)
+            mpd_module._room_ports.pop(room_id, None)
+            mpd_module._clients.pop(room_id, None)
+            _room_volumes.pop(room_id, None)
+            _port_problems.pop(name, None)
+            _later_notes.pop(name, None)
+            _room_containers.pop(room_id, None)
+            _conf_pending.pop(room_id, None)
+            _conf_quiet_since.pop(room_id, None)
+            _conf_pending_since.pop(room_id, None)
     log.info(
         "mpd: retired room=%s (container=%s row=%s)",
         room_id, removed_container, removed_row,
@@ -2087,8 +2112,10 @@ async def remove_room(room_id: str) -> dict[str, bool]:
 async def ensure_room(room_id: str) -> tuple[int, int]:
     """Provision (or reuse) the MPD daemon for ``room_id`` — see
     :func:`_ensure_room`; held for the container guard while it runs."""
-    with _room_hold(room_id, "starting"):
-        return await _ensure_room(room_id)
+    # A retirement waits for this, as for any make (_room_lock).
+    async with _room_lock(room_id):
+        with _room_hold(room_id, "starting"):
+            return await _ensure_room(room_id)
 
 
 async def _ensure_room(room_id: str) -> tuple[int, int]:
