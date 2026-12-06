@@ -70,6 +70,25 @@ SCENARIOS = {
     # Send in the read-back sends the words, once.
     "send": _scenario(True, f"await h.key({BOX}, 'Enter'); await h.click({SEND}); await h.settle(); return snap();"),
     # The Rooms page's full Broadcast asks the same way.
+    # The core answers once every room has been sent the speech (a few
+    # seconds of text-to-speech): the read-back is gone and the box empty
+    # while that POST is still out, and the toast comes when it answers.
+    "slow": {**_scenario(True, f"await h.key({BOX}, 'Enter'); await h.settle(); h.rerender();"
+                               # Not h.click: that waits for the handler, which waits for the core.
+                               f" const sent = h.find({SEND}).props.onClick({{}}); await h.settle(); h.rerender();"
+                               f" const out = {{ ...snap(), box: h.find({BOX}).props.value, fired: (h.global('window').__fired || []).slice() }};"
+                               " h.global('window').__release(); await sent; await h.settle(); h.rerender();"
+                               " return { pending: out, after: { ...snap(), fired: h.global('window').__fired || [] } };"),
+             "setup": "window.__rec = (n) => (...a) => { (window.__fired = window.__fired || []).push([n, ...a]); };"
+                      " const __post = apiPost;"
+                      " apiPost = (p, b) => { const out = __post(p, b);"
+                      " return new Promise((r) => { window.__release = () => r(out); }); };"},
+    # A refused send still says so, and the words come back to send again.
+    "fails": {**_scenario(True, f"await h.key({BOX}, 'Enter'); await h.click({SEND}); await h.settle(); h.rerender();"
+                                f" return {{ ...snap(), box: h.find({BOX}).props.value, fired: h.global('window').__fired || [] }};"),
+              "api": {f"POST {ANNOUNCE}": {"__error": {"status": 503, "message": "no rooms connected"}}},
+              "setup": "window.__rec = (n) => (...a) => { (window.__fired = window.__fired || []).push([n, ...a]); };"
+                       " var reportMutationFailure = (fire, verb, e) => fire(`${verb} failed: ${e.message}`);"},
     "full": _scenario(False, "await h.click((e) => e.type === 'button' && /broadcast/.test(e.text || ''));"
                              " const before = snap(); await h.click(" + SEND + "); await h.settle();"
                              " return { before, after: snap() };"),
@@ -131,3 +150,24 @@ def test_the_rooms_page_broadcast_asks_too(driven) -> None:
     f = driven["full"]
     assert f["before"]["posts"] == [] and READ_BACK in f["before"]["texts"]
     assert f["after"]["posts"] == [[ANNOUNCE, {"message": "Dinner  is ready"}]]
+
+
+def test_send_closes_the_read_back_before_the_core_answers(driven) -> None:
+    """HOME-01 (Testing, 2026-12-05): after Send the read-back stayed up
+    with Send busy for about 4 s, until the core had sent the speech to
+    every room. It closes, and the box clears, when Send is pressed."""
+    s = driven["slow"]
+    p = s["pending"]
+    assert p["posts"] == [[ANNOUNCE, {"message": "Dinner  is ready"}]]
+    assert p["dialog"] is False and READ_BACK not in p["texts"]
+    assert p["box"] == ""
+    assert p["fired"] == []
+    assert ["fire", "broadcasted to 2 rooms"] in s["after"]["fired"], s["after"]["fired"]
+
+
+def test_a_failed_send_is_shown_and_the_words_come_back(driven) -> None:
+    s = driven["fails"]
+    assert s["posts"] == [[ANNOUNCE, {"message": "Dinner  is ready"}]]
+    assert s["dialog"] is False
+    assert ["fire", "broadcast failed: no rooms connected"] in s["fired"], s["fired"]
+    assert s["box"] == "Dinner  is ready"
