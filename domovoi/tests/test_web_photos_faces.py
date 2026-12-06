@@ -100,6 +100,7 @@ return Object.assign({
   checkboxes: els.filter((e) => e.type === 'input' && e.props.type === 'checkbox').length,
   selects: els.filter((e) => e.type === 'select').length,
   buttons: els.filter((e) => e.type === 'button').map((e) => String(e.text).trim()),
+  labels: els.filter((e) => e.type === 'button').map((e) => String(e.props['aria-label'] || '')),
   hooks: h.hookCalls.slice(),
   calls: h.calls.map((c) => ({ method: c.method, path: c.path, body: c.body })),
   overlay: h.global('__overlay'),
@@ -290,13 +291,25 @@ def test_the_source_never_renders_html() -> None:
     assert "window.confirm" not in (STATIC / "media_understanding.jsx").read_text(encoding="utf-8")
 
 
+def test_a_tile_is_the_picture_and_its_date_only(driven) -> None:
+    """Owner, 2026-12-06: no "Might show" guess under the tiles, and no
+    "a computer's guess" line under the grid; the description stays in the
+    photo's details. The tile's label is the file's name, never a caption."""
+    o = driven["photos_grid"]
+    assert "Might show" not in o["blob"] and "guess" not in o["blob"]
+    assert "a.jpg" not in o["blob"]                 # the name is the label, not text
+    assert "open a.jpg" in o["labels"]
+    assert not [x for x in o["labels"] if "Might show" in x or "beach" in x]
+    assert "Jul 1, 2024" in o["blob"] or "2024" in o["blob"]
+
+
 def test_photos_shows_no_video(driven) -> None:
     """Owner, 2026-12-06: Photos is photos only. The search asks for photos,
     and a video the server sends anyway is left off: no tile, no play
     button, no Info, no poster."""
     o = driven["photos_grid"]
-    assert "a.jpg" in o["blob"] or "Might show" in o["blob"]
-    assert "b.mp4" not in o["blob"]
+    assert "open a.jpg" in o["labels"]
+    assert "b.mp4" not in o["blob"] and not [x for x in o["labels"] if "b.mp4" in x]
     assert not [b for b in o["buttons"] if "b.mp4" in b or b == "Info"]
     assert not [h for h in o["hooks"] if "/api/videos/poster" in h]
     assert o["overlay"] is None

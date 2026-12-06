@@ -1377,13 +1377,15 @@ Podcasts, Audiobooks, and plugged-in drives.
 - **Dashboard:** [Photos](#photos) shows every photo, newest first, and
   finds them by what is in them and when: "dog at the beach",
   "christmas 2023", "snow last winter". Videos, the clips a phone saves
-  in Pictures too, are on [Videos](#videos), not Photos. A description
-  reads "Might show: …": it's a computer's guess, sometimes wrong.
+  in Pictures too, are on [Videos](#videos), not Photos. A tile shows
+  the picture and its date; tap it for what Domovoi worked out about it.
+  A description there reads "Might show: …": it's a computer's guess,
+  sometimes wrong.
   Domovoi looks at your photos and videos on this server, at night,
   once **Understand photos and videos** is on in
   [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos).
-  Photos lists them all straight away; a tile it hasn't looked at yet
-  says so, and descriptions, places and people fill in as it goes.
+  Photos lists them all straight away, a line on top says how many it
+  has looked at, and descriptions, places and people fill in as it goes.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
   in Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo
