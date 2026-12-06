@@ -126,6 +126,8 @@ def forget_container_names() -> None:
     _room_volumes.clear()
     _port_problems.clear()
     _ownership_problems.clear()
+    _doubt_not_made.clear()
+    _doubt_remakes.clear()
     _conf_pending.clear()
     _conf_pending_since.clear()
     _conf_quiet_since.clear()
@@ -406,6 +408,60 @@ _ownership_problems: dict[str, str] = {}
 
 def ownership_problems() -> list[str]:
     return list(_ownership_problems.values())
+
+
+# Players whose Health line is there only because a copy question was open
+# (docker_names.create_refusal): not made, or not made again. When the
+# minute look settles the question (docker_names.check_home_copy) their
+# lines go: the missing ones are made then (doubt_settled), a remake waits
+# for the next start, as at boot.
+_doubt_not_made: set[str] = set()
+_doubt_remakes: set[str] = set()
+
+
+async def doubt_settled() -> dict[str, list[str]]:
+    """The copy question was settled while the core runs: the lines it left
+    go, and every room whose player is MISSING gets one now, as a music
+    command's heal would make it (:func:`_reconcile_room`: held for the
+    guard, never while frozen or busy). A player that exists is left as it
+    is: one that wasn't made again (another music folder, mpd.conf, image)
+    is made again at the next start, as at boot, and the log says so.
+    Returns ``{"made": [...], "later": [...], "failed": [...]}``; never
+    raises."""
+    from domovoi.db.session import session_scope
+
+    out: dict[str, list[str]] = {"made": [], "later": [], "failed": []}
+    for name in _doubt_not_made | _doubt_remakes:
+        _ownership_problems.pop(name, None)
+    _doubt_not_made.clear()
+    out["later"] = sorted(_doubt_remakes)
+    _doubt_remakes.clear()
+    if out["later"]:
+        log.info("music players %s are made again at the next start (a copy question held "
+                 "them back; it is settled)", ", ".join(out["later"]))
+    try:
+        async with session_scope() as s:
+            rows = (await s.execute(text(
+                "SELECT room_id, control_port, http_port, container_name FROM mpd_rooms "
+                "ORDER BY created_at"))).all()
+    except Exception as e:  # noqa: BLE001 — the next music command heals them
+        log.warning("music players not made after the copy question was settled: %s", e)
+        return out
+    for room_id, ctrl, http, container in rows:
+        try:
+            if await _presence(str(container)):
+                continue
+            outcome = await _reconcile_room(str(room_id), int(ctrl), int(http), str(container))
+        except Exception as e:  # noqa: BLE001 — the next music command tries again
+            log.warning("music player for room=%s not made after the copy question was "
+                        "settled: %s", room_id, e)
+            out["failed"].append(str(room_id))
+            continue
+        if outcome == "created":
+            log.warning("music player for room=%s made now that the copy question is settled",
+                        room_id)
+            out["made"].append(str(room_id))
+    return out
 
 
 class OwnershipUnknown(RuntimeError):
@@ -719,6 +775,7 @@ async def _create_container(
     why_not = docker_names.create_refusal()
     if why_not is not None:
         _ownership_problems[name] = not_made_line(name, why_not)
+        _doubt_not_made.add(name)
         _warn_hourly(f"not-made:{name}", "%s", _ownership_problems[name])
         raise RuntimeError(f"{name} not made: {why_not}")
     user = run_user()
@@ -766,6 +823,8 @@ async def _create_container(
     # This house made it: whatever it once left alone under this name (an
     # admin removed it, as the Health line said) is no longer said.
     _ownership_problems.pop(name, None)
+    _doubt_not_made.discard(name)
+    _doubt_remakes.discard(name)
     await _check_ports(name)
 
 
@@ -814,6 +873,7 @@ async def _ensure_container(
         why_not = docker_names.create_refusal()
         if why_not is not None:
             note_left_alone(name, what, why_not)
+            _doubt_remakes.add(name)
             return False
         return True
 
@@ -1220,6 +1280,7 @@ async def recreate_rooms(why: str) -> list[dict]:
                     if docker_names.create_refusal() is not None:
                         note_left_alone(container, "making it again for the moved media folders",
                                         docker_names.create_refusal() or "")
+                        _doubt_remakes.add(container)
                         raise RuntimeError(f"{container} not made again: this house may make nothing yet")
                     rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                     if rc != 0 and "No such container" not in err:
@@ -1413,6 +1474,7 @@ async def rebuild_image() -> dict:
                         if docker_names.create_refusal() is not None:
                             note_left_alone(container, "moving it to the rebuilt image",
                                             docker_names.create_refusal() or "")
+                            _doubt_remakes.add(container)
                             raise RuntimeError(f"{container} not made again: this house may make nothing yet")
                         rc, _, err = await _run_docker("rm", "-f", container, timeout=30.0)
                         if rc != 0:
@@ -1548,6 +1610,8 @@ def reset_self_heal() -> None:
     _heal_last.clear()
     _heal_tasks.clear()
     _ownership_problems.clear()
+    _doubt_not_made.clear()
+    _doubt_remakes.clear()
     _conf_pending.clear()
     _conf_quiet_since.clear()
     _conf_pending_since.clear()

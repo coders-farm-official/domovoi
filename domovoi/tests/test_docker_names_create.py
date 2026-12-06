@@ -430,3 +430,100 @@ async def test_a_decoder_pool_makes_kills_and_removes_nothing_while_open(monkeyp
     got = await pool._instance_for("sam")
     assert isinstance(got, isolated.DecodeResult) and got.outcome == "unavailable"
     assert removed == [] and spawned == [] and pool.instances == {}
+
+
+# ─── DKR-4b follow-ups: every doubtful container named; lines go once settled ──
+
+async def test_the_doubt_line_names_every_container_that_holds_it(monkeypatch, tmp_path) -> None:
+    a, _ = _house_c(tmp_path)
+    kitchen, office = f"domovoi-mpd-kitchen-{SFX_A}", f"domovoi-mpd-office-{SFX_A}"
+
+    def rows(*names):
+        async def look(sfx):
+            return [(n, "a0" * 6, str(a), time.time() - 3600) for n in names]
+        return look
+
+    await dn.check_home_copy(list_stamped=rows(kitchen, office))
+    line = dn._STATE.home_problem or ""
+    assert kitchen in line and office in line and f"docker rm -f {kitchen} {office}" in line
+    await dn.check_home_copy(list_stamped=rows(kitchen), may_reidentify=False)   # office removed
+    line = dn._STATE.home_problem or ""
+    assert kitchen in line and office not in line and f"docker rm -f {kitchen})" in line
+    await dn.check_home_copy(list_stamped=rows(), may_reidentify=False)          # kitchen too
+    assert dn._STATE.home_problem is None and not dn.unresolved()
+
+
+async def test_a_settled_doubt_starts_the_rooms_work_only_in_the_running_core(monkeypatch, tmp_path) -> None:
+    a = await _ambiguous(tmp_path)
+    ran: list[str] = []
+
+    async def settled():
+        ran.append("settled")
+        return {}
+
+    monkeypatch.setattr(mp, "doubt_settled", settled)
+
+    async def gone(sfx):
+        return []
+
+    await dn.check_home_copy(list_stamped=gone, may_reidentify=False)       # tests, tools
+    assert ran == [] and dn._STATE.settle_task is None
+    dn._STATE.home_problem = "open"
+    dn._STATE.runs_rooms = True                                             # the core booted with Docker
+    await dn.check_home_copy(list_stamped=gone, may_reidentify=False)
+    await dn._STATE.settle_task
+    assert ran == ["settled"]
+    del a
+
+
+async def test_once_settled_the_lines_go_and_missing_players_are_made(monkeypatch, tmp_path) -> None:
+    await _ambiguous(tmp_path)
+    office, kitchen = f"domovoi-mpd-office-{SFX_A}", f"domovoi-mpd-kitchen-{SFX_A}"
+    docker = _Docker(monkeypatch, **{kitchen: {"labels": {dn.HOUSE_LABEL: SFX_A, dn.HOME_LABEL: dn._STATE.home,
+                                                          dn.HOME_DIR_LABEL: dn._STATE.home_dir}}})
+    with pytest.raises(RuntimeError):
+        await _create(office)                                      # not made: the doubt
+    await mp._ensure_container(name=kitchen, image="i", control_port=6650, http_port=8050,
+                               music_dir="/srv/elsewhere", volume_name="v", room_id="kitchen",
+                               check_music_mount=True)            # not made again: the doubt
+    assert len(mp.ownership_problems()) == 2
+    dn._STATE.home_problem = None                                  # settled on the minute look
+    _db(monkeypatch, ("office", 6651, 8051, office))
+    got = await mp.doubt_settled()
+    assert got == {"made": ["office"], "later": [kitchen], "failed": []}
+    assert mp.ownership_problems() == [] and office in docker.containers
+    assert docker.containers[kitchen].get("music") != "/srv/elsewhere"    # remade at the next start
+
+
+# ─── the short-lived unnamed container: what makes one, and its gate ─────
+
+async def test_the_volume_hand_over_runs_only_after_the_gate(monkeypatch, tmp_path) -> None:
+    """The unnamed ``--rm`` container with the house's labels that lives a
+    few seconds is _own_data_volume (chown of the room's data volume before
+    its player is made): only ever inside _create_container, after
+    create_refusal()."""
+    await _ambiguous(tmp_path)
+    docker = _Docker(monkeypatch)
+    with pytest.raises(RuntimeError, match="not made"):
+        await _create()
+    assert not [c for c in docker.calls if c[:2] == ("run", "--rm")]
+    dn._STATE.home_problem = None
+    await _create()
+    (hand,) = [c for c in docker.calls if c[:2] == ("run", "--rm")]
+    assert "--name" not in hand and "org.domovoi.role=room-player-volume" in hand
+
+
+async def test_the_wake_trainer_makes_and_removes_nothing_while_open(monkeypatch, tmp_path) -> None:
+    from domovoi import wake_trainer_setup as wt
+
+    await _ambiguous(tmp_path)
+    ran: list = []
+    failed: list = []
+    monkeypatch.setattr(wt, "_run", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(wt, "_stream", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(wt, "_progress", lambda *a, **k: None)
+    monkeypatch.setattr(wt, "_fail", lambda stage, error, tail, **k: failed.append(error))
+    ok, why = wt._probe_gpu()
+    assert ok is False and "can't tell yet" in why
+    assert wt._warm() is False and "can't tell yet" in failed[0]
+    assert ran == []

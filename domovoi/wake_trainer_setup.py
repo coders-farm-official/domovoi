@@ -766,6 +766,9 @@ def _build(src: str) -> bool:
 def _probe_gpu() -> tuple[bool, str]:
     """(torch sees a GPU through --gpus all, its name)."""
     _progress("gpu", 0.0, "Checking that the trainer can use the GPU")
+    why_not = _create_refusal()
+    if why_not:
+        return False, f"not checked yet: {why_not}"
     try:
         r = _run(["docker", "run", "--rm", "--label", f"{WARM_LABEL}=probe", *_house_labels(),
                   "--gpus", "all",
@@ -805,9 +808,23 @@ def _remove_warm() -> None:
         pass
 
 
+def _create_refusal() -> str | None:
+    """Why no trainer container may be made (or its name removed) now: a
+    copy question is open, or the identity unknown (docker_names
+    create_refusal; its suffixed name may be another copy's)."""
+    from domovoi import docker_names
+
+    return docker_names.create_refusal()
+
+
 def _warm() -> bool:
     _progress("data", 0.0, f"Downloading the training data (about {DATA_GB:.0f} GB, "
               "once)")
+    why_not = _create_refusal()
+    if why_not:
+        _fail("data", f"The training data wasn't downloaded yet: {why_not}. Settle it first "
+              "(Settings → System → Health).", [])
+        return False
     _remove_warm()
 
     def line(s: str) -> None:

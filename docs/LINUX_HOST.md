@@ -3154,9 +3154,11 @@ copy's), Friend Houses makes, starts or stops nothing (a Tor container
 Docker started may still run; Health says so), and plugins get no Docker
 names (docs/PLUGIN_DEVELOPMENT.md); Health names each player it didn't make
 ("Domovoi didn't make the music player NAME: ..."). The doubt's line says
-what to do: remove the container it names if it is this house's own (left
-from a folder this house moved away from; the house looks again every
-minute and goes on by itself), or give a copy an identity of its own.
+what to do: remove the containers it names (every one that holds the
+doubt) if they are this house's own (left from a folder this house moved
+away from; the house looks again every minute and goes on by itself:
+the players it didn't make are made then, and one it didn't make again is
+made again at the next start), or give a copy an identity of its own.
 The same holds while the house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
 container (one made with Domovoi 1.6.0) can't be told apart this way.
 And "before this house existed" means before Domovoi 1.6.0 first ran in
